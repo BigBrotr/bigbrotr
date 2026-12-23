@@ -30,6 +30,7 @@ use toml::de::{DeTable, DeValue};
 
 use crate::date::Date;
 use derived::Load;
+pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     COLD_PER_RELAY, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR,
     SOCKET, Split, WORKING_MEMORY, census_gap,

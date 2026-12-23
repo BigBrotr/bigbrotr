@@ -198,9 +198,10 @@ async fn want_refuses_a_relay_outside_the_registry() {
     assert_eq!(n, 0);
 }
 
-// Property: the cap of 1,000,000 rows per relay drops no announced id: a call that takes a relay above it adds every
-// new pair, and the count of the relay, the signal of its NIP-77 credit, shows it above the cap.
-// Source of truth: docs/spec/collect.md#limits, "Ids without body": the cap acts as no NIP-77 credit, not as a cut.
+// Property: the store cuts no announced id: a call that takes a relay above 1,000,000 rows, the largest cap, adds every
+// new pair, and the count of the relay, by which the plan starts its NIP-77 sessions, shows them all. The cap is of the
+// caller, which marks the session that it cuts. Source of truth: docs/spec/collect.md#wanted-room, #limits ("Ids
+// without body"); the rows by SQL.
 #[tokio::test]
 async fn want_above_the_relay_cap_keeps_every_id() {
     const CAP: u32 = 1_000_000;

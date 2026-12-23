@@ -13,7 +13,7 @@ use super::*;
 /// One signed event of 2023-11 for each kind of `kinds`, each with an id that starts with an even byte, so
 /// `Hostile::HideFromSet` leaves it out of its NIP-77 set (the rule of that mode); one of kind 1059 has a `p` tag, as a
 /// gift wrap has. The same kinds give the same events.
-fn hidden(kinds: &[u16]) -> Vec<Event> {
+pub(super) fn hidden(kinds: &[u16]) -> Vec<Event> {
     let keys = fixtures::keys();
     let to = hex::encode(keys[1].x_only_public_key().0.to_byte_array());
     let mut out = Vec::new();
@@ -45,7 +45,7 @@ fn hidden(kinds: &[u16]) -> Vec<Event> {
 /// A replay server whose first relays announce `corpus` and serve none of it by id, each by its mode of `announcers`
 /// (`AdvertisePopular`, which holds none of it, or `AuthIds`, which refuses each request by id), and whose last relay
 /// holds it out of its NIP-77 set and serves on its live socket what the test publishes; the relays with their ids.
-async fn announcers_and_source(
+pub(super) async fn announcers_and_source(
     db: &TempDb,
     corpus: Vec<Event>,
     announcers: &[Hostile],
@@ -70,7 +70,7 @@ async fn announcers_and_source(
 /// test publishes an event of that month there. A session that starts when the live copy is in the record has the event
 /// in its local set and does not find it in the relay's, so its have sample asks it by id and gets a `req` copy of
 /// `source` (docs/spec/collect.md#spot-checks).
-async fn source_reconciled(role: &mut Role, db: &TempDb, source: RelayId) {
+pub(super) async fn source_reconciled(role: &mut Role, db: &TempDb, source: RelayId) {
     role.until("the final row of 2023-11 of the source relay", || async {
         november_neg(db, source).await.is_some()
     })
@@ -110,6 +110,12 @@ pub(super) fn wanted_rows(
     relay: RelayId,
 ) -> impl std::future::Future<Output = i64> + '_ {
     pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", relay)
+}
+
+/// A relay of the registry that no server runs.
+pub(super) async fn lone(db: &TempDb) -> (RelayId, RelayUrl) {
+    let url = canonical("ws://lone.replay.test").unwrap();
+    (db.store().relay_id(&url, "operator").await.unwrap(), url)
 }
 
 /// Writes `rows` `wanted` rows of `relay`, each of an id that no relay holds.
@@ -224,8 +230,9 @@ async fn unserved_race_end_to_end() {
 // `neg` sighting of the id whose body comes on another relay only at its end, fetches each other body from its relay,
 // and ends `ok` with `missing` 0. The failed sessions get no `neg` sighting. R and V hold 3 events of 2023-11, none in
 // the record; Q holds them out of its NIP-77 set and serves on its live socket what the test publishes. The tap gives
-// the stage the first NEG end of R as `inconsistent` and of V as `violation`, whose wait of 15 min, at 1 s of plan time
-// a step, outlasts the test. Race, each step set by a fact (#1886; the order of the review of #1897, round 2): the
+// the stage the first NEG end of R as `inconsistent` and the first two of V as `violation`. The clock of the plan then
+// moves on by 20 min, past the wait of both, 15 min ± 20%; the second wait of V, 30 min ± 20%, at 1 s of plan time a
+// step, outlasts the test. Race, each step set by a fact (#1886; the order of the review of #1897, round 2): the
 // chain is held from the start; R's second session wants the same 3 ids and the tap holds its end, which the actor
 // sends after the stage wrote its rows and answered its samples; the chain goes on, and the final rows of the failed
 // sessions are in the record; then the first event is published on Q, and Q's sighting of it is in the record, which
@@ -252,16 +259,26 @@ async fn failed_delete_races() {
     let (r, v, q) = (relays[0].0, relays[1].0, relays[2].0);
     let wiring = Wiring {
         step_s: 1,
-        fail_first: vec![(r, Status::Inconsistent), (v, Status::Violation)],
+        fail_first: vec![
+            (r, Status::Inconsistent),
+            (v, Status::Violation),
+            (v, Status::Violation),
+        ],
         ..Wiring::default()
     };
     let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
     role.hold_chain.send_replace(true);
     role.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&role.tapped);
-    role.until("V's failed end passed, R's second end held", || async {
+    let failed = |t: &Tapped| t.ended.iter().filter(|e| e.1 != Status::Ok).count();
+    role.until("the first failed ends of R and V", || async {
+        failed(&tapped.lock().unwrap()) == 2
+    })
+    .await;
+    role.skip(20 * 60);
+    role.until("V's second failed end, R's second end held", || async {
         let t = tapped.lock().unwrap();
-        t.fail_first.is_empty() && t.need.len() == 3 && t.held.len() == 1
+        failed(&t) == 3 && t.need.len() == 4 && t.held.len() == 1
     })
     .await;
     let ids: BTreeSet<EventId> = events.iter().map(|e| e.id).collect();
@@ -271,9 +288,11 @@ async fn failed_delete_races() {
     assert_eq!(wanted_rows(&db, r).await, 3);
     role.hold_chain.send_replace(false);
     role.until("the final rows of the failed sessions", || async {
-        let failed = |rows: Vec<(String, u64, u64)>, status| rows.iter().any(|(s, ..)| s == status);
-        failed(neg_rows(&db, r).await, "inconsistent")
-            && failed(neg_rows(&db, v).await, "violation")
+        let failed = |rows: Vec<(String, u64, u64)>, status, n| {
+            rows.iter().filter(|(s, ..)| s == status).count() == n
+        };
+        failed(neg_rows(&db, r).await, "inconsistent", 1)
+            && failed(neg_rows(&db, v).await, "violation", 2)
     })
     .await;
     source_reconciled(&mut role, &db, q).await;
@@ -304,7 +323,7 @@ async fn failed_delete_races() {
 
     let (status, _, missing, unserved) = november_neg(&db, r).await.unwrap();
     assert_eq!((status.as_str(), missing, unserved.as_str()), ("ok", 0, ""));
-    for (relay, failed) in [(r, "inconsistent"), (v, "violation")] {
+    for (relay, failed) in [(r, vec!["inconsistent"]), (v, vec!["violation"; 2])] {
         let rows = neg_rows(&db, relay).await;
         let statuses: Vec<&str> = rows.iter().map(|(s, _, _)| s.as_str()).collect();
         assert_eq!(
@@ -312,8 +331,8 @@ async fn failed_delete_races() {
                 .into_iter()
                 .filter(|s| *s != "ok")
                 .collect::<Vec<_>>(),
-            [failed],
-            "the first session only"
+            failed,
+            "no other session failed"
         );
     }
     // R's second session announced the first id, whose body came while it waited for its end: its sighting.
@@ -1312,17 +1331,19 @@ async fn have_sample() {
     assert!(sample[0].is_subset(&gone));
 }
 
-// neg::wanted_above_the_bound (#1783). Property: after a restart with `wanted` above the governor's bound and no open
-// NEG session, collect fetches the bodies of those rows by the sweep, `wanted` goes below the bound, and NIP-77
-// sessions start again; none starts before. Two NIP-77 replay relays: A holds 30 events of 2023-11, C holds them too and
-// announces one made-up id that no `REQ` gets (`Hostile::Advertise`). The first role holds both NEG ends, so it fetches
-// nothing, and is killed with 61 rows of A and C on disk; a row of a relay with no actor (written by the test) makes
-// 62. The second role closes the open rows `interrupted` and runs with a governor of bound 1 that ticks beside the plan
-// and gives the runner its `neg`. Hostile: C announces what it never serves: the sweep asks it 3 times, the third
-// failure deletes its row. Restricted: the relay with no actor is asked nothing, and its row stays. Race: the governor
-// and the plan steps run on their own clocks: a NEG session opens only at a plan step after the change. Oracles: the
-// `neg` changes and the session opens that the tap saw, with their plan steps; the request log of C; `wanted` and
-// `sightings` read with SQL of this test; docs/spec/flow.md#neg, docs/spec/collect.md#sweep.
+// neg::wanted_above_the_bound (#1783, #2331). Property: after a restart with `wanted` above the governor's bound and no
+// open NEG session, collect fetches the bodies of those rows by the sweep and deletes the rows that it can ask of no
+// relay, `wanted` goes below the bound, and NIP-77 sessions start again; none starts before. Two NIP-77 replay relays:
+// A holds 30 events of 2023-11, C holds them too and announces one made-up id that no `REQ` gets
+// (`Hostile::Advertise`). The first role holds both NEG ends, so it fetches nothing, and is killed with 61 rows of A
+// and C on disk. Then the test writes 4 rows of D, which is `dormant`: three ids that no other relay announced, more
+// than the bound, and the first event. The second role closes the open rows `interrupted` and runs with a governor of
+// bound 1 that ticks beside the plan and gives the runner its `neg`. Hostile: C announces what it never serves: the
+// sweep asks it 3 times, the third failure deletes its row. Restricted: D is asked nothing; its row of the first event
+// goes with the body that A or C serves, and gives D its `neg` sighting. Race: the governor and the plan steps run on
+// their own clocks: a NEG session opens only at a plan step after the change. Oracles: the `neg` changes and the
+// session opens that the tap saw, with their plan steps; the request log of C; `wanted` and `sightings` read with SQL
+// of this test; docs/spec/flow.md#neg, docs/spec/collect.md#sweep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn wanted_above_the_bound() {
     let db = TempDb::new().await;
@@ -1340,16 +1361,14 @@ async fn wanted_above_the_bound() {
     })
     .await
     .unwrap();
-    let relays = relays(&db, &net).await;
+    let mut relays = relays(&db, &net).await;
     let [a, c] = [relays[0].0, relays[1].0];
-    let gone = db
-        .store()
-        .relay_id(&canonical("ws://gone.replay.test").unwrap(), "operator")
-        .await
-        .unwrap();
-    let lone = EventId([7; 32]);
-    db.store()
-        .want(gone, SystemTime::now(), &[lone])
+    let (d, url) = lone(&db).await;
+    db.postgres()
+        .execute(
+            "UPDATE relay SET state = 'dormant' WHERE id = $1",
+            &[&i32::try_from(d.0).unwrap()],
+        )
         .await
         .unwrap();
     let all = || {
@@ -1364,11 +1383,20 @@ async fn wanted_above_the_bound() {
     first.hold_neg_end.send_replace(true);
     let tapped = Arc::clone(&first.tapped);
     first
-        .until("both NEG ends held, 62 wanted rows", || async {
-            tapped.lock().unwrap().held.len() == 2 && all().await == 62
+        .until("both NEG ends held, 61 wanted rows", || async {
+            tapped.lock().unwrap().held.len() == 2 && all().await == 61
         })
         .await;
     first.kill().await;
+    let alone = [EventId([7; 32]), EventId([8; 32]), EventId([9; 32])];
+    db.store()
+        .want(
+            d,
+            SystemTime::now(),
+            &[&alone[..], &[events[0].id]].concat(),
+        )
+        .await
+        .unwrap();
     let made_up: Vec<EventId> = made_up(&tapped, &events).into_iter().collect();
     assert_eq!(made_up.len(), 1);
 
@@ -1376,6 +1404,8 @@ async fn wanted_above_the_bound() {
         wanted_max: Some(1),
         ..Wiring::default()
     };
+    // The second role has D in its list, and finds it `dormant` at its first read of the registry.
+    relays.push((d, url));
     let mut second = Role::start_with(&db, &relays, NOV_1, wiring).await;
     let tapped = Arc::clone(&second.tapped);
     let db = &db;
@@ -1422,14 +1452,15 @@ async fn wanted_above_the_bound() {
     }
     // 3 asks by the sweep, then 3 by the NEG session of C that wanted the id again.
     assert_eq!(times_asked(&net, 1, &made_up[0]), 6);
-    assert_eq!(all().await, 1);
-    assert_eq!(
-        pg_count(db, "SELECT count(*) FROM wanted WHERE relay = $1", gone).await,
-        1
-    );
-    for i in 0..2 {
-        assert_eq!(times_asked(&net, i, &lone), 0);
+    assert_eq!(all().await, 0);
+    for (i, id) in (0..2).flat_map(|i| alone.iter().map(move |id| (i, id))) {
+        assert_eq!(times_asked(&net, i, id), 0);
     }
+    for id in &alone {
+        assert_eq!(sightings_of(db, id).await, BTreeSet::new());
+    }
+    let first = sightings_of(db, &events[0].id).await;
+    assert!(first.contains(&(d.0, "neg".to_owned())), "{first:?}");
 }
 
 // neg::dropped_wanted_keys_leave (#1855). Property: a `wanted` row whose key the writer dropped at its limit leaves
@@ -1488,13 +1519,13 @@ async fn dropped_wanted_keys_leave() {
 // neg::sweep_reads_at_steps (review of PR #1924, must-fix 2). Property: the sweep reads `wanted` at the plan steps and
 // after the reports of its own requests only, at most `SWEEP_READS` pages from one step to the next, also while the
 // fetch reports of a NEG session come; and after a pass that asked no id, the next pass starts at least `SWEEP_REST` of
-// plan time after its end. A relay with no actor has 600,000 `wanted` rows (75 pages, 5 steps), which every pass
+// plan time after its end. A relay in its host pause has 600,000 `wanted` rows (75 pages, 5 steps), which every pass
 // leaves. A NIP-77 replay relay C announces 2,000 made-up ids that it never serves, so its NEG session sends fetch
 // reports that bring no body, and no `wanted` key waits in the writer for them: on such a report the sweep could read.
 // The tap holds the reports of C from its need list on, and the test releases them when a pass is at its first step:
 // C's fetch runs while that pass has 4 more steps of 1 s. The plan moves 300 s a step, so the rest is 2 steps.
 // Hostile: C announces what it never serves; rows that no pass can ask, in every page. Race: the fetch reports of C's
-// session during a pass. Restricted: a relay with no actor is asked nothing. Oracles: the `sweep page` events of the
+// session during a pass. Restricted: a paused host is asked nothing. Oracles: the `sweep page` events of the
 // runner, each with the plan step then; the fetch ends that the tap passed; `wanted` read with SQL of this test;
 // docs/spec/collect.md#sweep.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -1515,15 +1546,13 @@ async fn sweep_reads_at_steps() {
     })
     .await
     .unwrap();
-    let relays = relays(&db, &net).await;
+    let mut relays = relays(&db, &net).await;
     let c = relays[0].0;
-    let gone = db
-        .store()
-        .relay_id(&canonical("ws://gone.replay.test").unwrap(), "operator")
-        .await
-        .unwrap();
-    want_made_up(&db, gone, LEFT).await;
+    let (paused, url) = lone(&db).await;
+    relays.push((paused, url.clone()));
+    want_made_up(&db, paused, LEFT).await;
     let wiring = Wiring {
+        paused: vec![url],
         step_s: STEP,
         every: Duration::from_secs(1),
         hold_from: vec![(c, Trigger::Need)],
@@ -1581,7 +1610,7 @@ async fn sweep_reads_at_steps() {
         rested.iter().all(|(end, next)| next - end >= rest),
         "a pass less than {rest} steps after a pass that asked nothing: {passes:?}"
     );
-    assert_eq!(wanted_rows(&db, gone).await, LEFT);
+    assert_eq!(wanted_rows(&db, paused).await, LEFT);
 }
 
 // neg::sweep_waits_for_credit (review of PR #1924, round 2, must-fix 1). Property: while the history credit is 0, the

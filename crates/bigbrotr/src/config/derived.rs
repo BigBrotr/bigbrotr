@@ -4,6 +4,8 @@
 
 use std::time::Duration;
 
+use bigbrotr_store::governor::WANTED_MAX;
+
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
@@ -39,6 +41,10 @@ const MAP_ENTRY: u64 = 64;
 const MAP_DAYS: u64 = 2;
 /// The traffic model of docs/spec/deploy.md#sizing: 2,500 B per copy, 30.4 days a month.
 const COPY_BYTES: u64 = 2_500;
+/// A `wanted` row with its entry in the primary key, about (measured, docs/spec/flow.md#wanted-share).
+const WANTED_ROW: u64 = 180;
+/// The `wanted` rows of one relay are at most this part of all.
+const WANTED_PART: u64 = 5;
 const DAYS_A_MONTH_X10: u64 = 304;
 
 /// The gap between two opens of collect over all its addresses: 3/4 of `[resources] new_connections_per_second`
@@ -176,6 +182,27 @@ impl Split {
             collect,
             serve,
             postgres,
+        }
+    }
+}
+
+/// The bounds of `wanted`, in rows (docs/spec/flow.md#wanted-share).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct WantedRows {
+    /// Above it the governor holds new NIP-77 sessions, and a running one adds no row.
+    pub(crate) total: u64,
+    /// A relay with this many rows gets no more.
+    pub(crate) per_relay: u64,
+}
+
+impl WantedRows {
+    /// `share`: the PostgreSQL share. At the bound the table and its primary key fill it: past it each key comes from
+    /// the disk, and every statement of PostgreSQL waits for that.
+    pub(crate) fn of(share: u64) -> WantedRows {
+        let total = (share / WANTED_ROW).min(WANTED_MAX);
+        WantedRows {
+            total,
+            per_relay: total / WANTED_PART,
         }
     }
 }
@@ -346,6 +373,31 @@ fn mul_div(value: u64, num: u64, den: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the bounds of `wanted` follow the PostgreSQL share of `memory` up to 5,000,000 rows in all and
+    // 1,000,000 of one relay, and four relays at their cap leave room for the sessions of the others. Source of truth:
+    // the rule of docs/spec/flow.md#wanted-share by hand (3% of what the helper roles leave, 180 B a row, a fifth for
+    // one relay); its table names the same numbers.
+    #[test]
+    fn wanted_rows_follow_the_share() {
+        for (gb, total, per_relay) in [
+            (6, 642_086, 128_417),
+            (9, 1_142_086, 228_417),
+            (16, 2_308_752, 461_750),
+            (64, 5_000_000, 1_000_000),
+        ] {
+            let rows = WantedRows::of(Split::of(gb * GB).postgres);
+            assert_eq!(rows, WantedRows { total, per_relay }, "{gb} GB");
+            assert!(4 * rows.per_relay < rows.total, "{gb} GB");
+        }
+        assert_eq!(
+            WantedRows::of(0),
+            WantedRows {
+                total: 0,
+                per_relay: 0
+            }
+        );
+    }
 
     // Property (#1917): every value that `config check` takes, 1 to 1,000, gives the census a gap of ⌈4,000 / value⌉
     // ms and collect one of ⌈4,000 / (3 × value)⌉ ms, never zero, so no role that dials at the gap of its file runs
