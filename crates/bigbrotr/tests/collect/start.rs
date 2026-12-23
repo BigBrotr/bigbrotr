@@ -27,9 +27,9 @@ use super::common::role::{
     replay, urls, wait_until,
 };
 use super::{
-    assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since, invariants,
-    live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs, recovery_since,
-    relay_ids, w_ms,
+    UNANSWERED_GAP, assert_doctor_zero, assert_invariants_zero, copies, doctor, env, gap_since,
+    invariants, live_only, live_only_ticking, live_pos, lock_free, lock_holder, pairs,
+    recovery_since, relay_ids, w_ms,
 };
 
 pub(super) fn now_ms() -> i64 {
@@ -1964,7 +1964,7 @@ async fn announcement_races() {
 }
 
 // Property: a pause while each relay has a gap that no recovery answered keeps the gap's start: after a clean stop at
-// W1, a start whose recoveries get no `EOSE` (`Hostile::NoEose`) keeps each live `pos` at W1; an announcement pauses
+// W1, a start whose recoveries get no `EOSE` (`UNANSWERED_GAP`) keeps each live `pos` at W1; an announcement pauses
 // collect, which leaves each `pos` at W1, not at the W of the pause; after `migrate` gives up, each relay asks again
 // from W1 − 120 s, and the events published during the pause have their `req` sightings. Hostile: a recovery in
 // flight at the pause. Sources of truth: docs/spec/collect.md#live ("the kept start of a gap") and #start-stop-crash
@@ -1980,7 +1980,7 @@ async fn announcement_during_gap_keeps_its_start() {
     let ids = relay_ids(&db, &net).await;
     let w1 = w_ms(&db).await;
     for r in 0..2 {
-        net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
+        net.set_hostile(r, Some(UNANSWERED_GAP)).unwrap();
     }
     let census = stuck(&db).await;
     let c = live_only_ticking(&db, &urls(&net));

@@ -17,7 +17,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days, Limits};
-pub use day::{Day, check_day, closed_days};
+pub use day::{Day, check_day, closed_days, is_closed, last_closed};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 
@@ -168,7 +168,7 @@ pub struct Invariants {
     pub relays_missing_in_clickhouse: u64,
     /// PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against
     /// `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,
-    /// `sightings.src` and the runs that `prune --import` removed.
+    /// `sightings.src` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.
     pub identity_sequences_behind_data: u64,
 }
 
@@ -228,7 +228,8 @@ pub struct VerifyState {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Finding {
-    /// The key of this document that the finding is about, as a path: `invariants.sessions_beyond_data`.
+    /// What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting
+    /// of `bigbrotr.toml` (`serve.access`).
     pub key: String,
     pub severity: Severity,
     /// What was found, with the number.
@@ -266,10 +267,9 @@ pub struct Summary {
 const STORED_DAYS_NAMED: usize = 5;
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
-const RECONCILE_AGAIN: &str =
-    "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --json";
+const RECONCILE_AGAIN: &str = "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --report > report.json";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
-const REPORT: &str = "open an issue and attach: bigbrotr doctor --json";
+const REPORT: &str = "open an issue and attach: bigbrotr doctor --report > report.json";
 
 /// What a run of doctor reads besides the engines: the bound of its wait for the epoch in flight, the insert day of
 /// today, `--full`, and the facts outside the store that the app gives (`Facts`).
@@ -308,7 +308,7 @@ impl Args {
 }
 
 /// `doctor`, with the facts outside the store that the app gives (`Facts`): `disk_free_min` and the ClickHouse share of
-/// the checked configuration file, and the backup target.
+/// the checked configuration file, the backup target, and what stands in front of serve.
 pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, Error> {
     let mut doc = check(
         store,
@@ -328,8 +328,27 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
     )
     .await?;
     doc.setup.clone_from(&facts.setup);
+    if facts.public_without_proxy {
+        doc.warn(public_without_proxy());
+    }
     doc.folders(&facts.folders);
     Ok(doc)
+}
+
+/// The warning of a public serve with nothing in front of it (docs/spec/cli.md#doctor).
+fn public_without_proxy() -> Finding {
+    Finding {
+        key: "serve.access".to_owned(),
+        severity: Severity::Warning,
+        detail: "public mode without a proxy: serve answers everybody with no TLS in front of it, and it cannot tell \
+                 one visitor from another"
+            .to_owned(),
+        fix: vec![
+            "set COMPOSE_PROFILES=proxy and BIGBROTR_DOMAIN in .env, then: bigbrotr config env && docker compose up -d"
+                .to_owned(),
+            "with a reverse proxy of your own, write its address in [serve] trusted_proxies".to_owned(),
+        ],
+    }
 }
 
 /// `doctor` with the `Args` of a test.
@@ -443,6 +462,12 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 }
 
 impl DoctorDoc {
+    /// One more finding, a warning.
+    fn warn(&mut self, finding: Finding) {
+        self.findings.push(finding);
+        self.summary.warn += 1;
+    }
+
     /// Adds the wrong bind folders, first: a service that cannot write in its folder can be the cause of the others.
     fn folders(&mut self, wrong: &[WrongFolder]) {
         if wrong.is_empty() {
@@ -967,8 +992,11 @@ async fn invariants(
         .fetch_all()
         .await
         .map_err(ch_error("read the sessions after W"))?;
-    let (relay_max, session_max): (u32, u64) = ch
-        .query("SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions))")
+    let (relay_max, session_max, rank_max): (u32, u64, u32) = ch
+        .query(
+            "SELECT assumeNotNull((SELECT max(id) FROM relays)), assumeNotNull((SELECT max(id) FROM sessions)), \
+                    assumeNotNull((SELECT max(run) FROM rank_runs))",
+        )
         .fetch_one()
         .await
         .map_err(ch_error("read the largest ids"))?;
@@ -984,6 +1012,7 @@ async fn invariants(
         i128::from(progress.relay_next) <= i128::from(relay_max),
         i128::from(progress.session_next) * 1000 <= i128::from(session_max),
         i128::from(progress.import_next) <= i128::from(import_max),
+        i128::from(progress.rank_next) <= i128::from(rank_max),
     ];
 
     let invariants = Invariants {
@@ -1371,6 +1400,7 @@ struct Progress {
     relay_next: i64,
     session_next: i64,
     import_next: i64,
+    rank_next: i64,
     /// A cursor with no position claims nothing and is left out.
     cursors: Vec<reconcile::Cursor>,
 }
@@ -1386,6 +1416,7 @@ impl Progress {
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
+                     (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run), \
                      c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true"
                 ),
                 &[],
@@ -1399,11 +1430,12 @@ impl Progress {
             relay_next: at(1),
             session_next: at(2),
             import_next: at(3),
+            rank_next: at(4),
             cursors: rows
                 .iter()
                 .filter_map(|r| {
-                    let pos: i64 = r.get::<_, Option<i64>>(6)?;
-                    reconcile::Cursor::of(r.get(4), r.get(5), pos)
+                    let pos: i64 = r.get::<_, Option<i64>>(7)?;
+                    reconcile::Cursor::of(r.get(5), r.get(6), pos)
                 })
                 .collect(),
         })

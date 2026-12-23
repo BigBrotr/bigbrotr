@@ -23,6 +23,7 @@ use tokio::runtime::Runtime;
 use crate::cli::{Action, Class, Confirm, Failure, Global, Out, RebuildArgs, Style};
 use crate::config;
 use crate::date::Date;
+use crate::login::User;
 use crate::render::form::{DOT, span, thousands};
 use crate::render::plan;
 use crate::render::screen::words;
@@ -197,7 +198,7 @@ pub(crate) fn command(args: &RebuildArgs, global: &Global, out: &Out) -> u8 {
         )
         .print(out);
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
@@ -497,6 +498,16 @@ impl Run<'_> {
                     .into(),
                 vec![format!("wait for 00:00 UTC, then bigbrotr rebuild {table}")],
             ),
+            Jobs::NoRound => Failure::usage(
+                title,
+                format!(
+                    "{table} is of the days of the census, and no round has finished after the end of its day yet: a day \
+                     ends for the census with the round that is open at 00:00 UTC; nothing was changed"
+                ),
+                vec![format!(
+                    "start the role census, wait for its first round after 00:00 UTC, then bigbrotr rebuild {table}"
+                )],
+            ),
             Jobs::Waits { .. } => Failure::new(
                 Class::Runtime,
                 ProblemType::RebuildRunning,
@@ -737,10 +748,10 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
     let with = match drop.tables.as_slice() {
         [] => None,
         [one] => Some(format!(
-            "{one} is made from {table}: it loses these months too, when it is counted again"
+            "{one} goes with {table}: it loses these months too, when it is counted again"
         )),
         tables => Some(format!(
-            "{} are made from {table}: they lose these months too, when they are counted again",
+            "{} go with {table}: they lose these months too, when they are counted again",
             list(tables)
         )),
     };

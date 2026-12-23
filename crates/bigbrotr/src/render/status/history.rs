@@ -5,7 +5,7 @@ use super::super::form::{age_between, bytes, count, disk_size, minute, percent_w
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
-use super::{LABEL, history_done, runs, start};
+use super::{LABEL, history_done, no_collect, runs, start};
 use crate::cli::Style;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
@@ -19,6 +19,10 @@ const NOT_READ: &str = "not read";
 
 pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
+    if !doc.collects {
+        no_collect(&mut s, false);
+        return s.end();
+    }
     s.row("history", &[done(doc, style), windows(doc, style)]);
     let credit = if doc.credit_cap_bytes == 0 {
         "no credit: the last tick is of a job, not of collect".to_owned()

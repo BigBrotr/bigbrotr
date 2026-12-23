@@ -9,7 +9,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, Outcome, Refusal, RevisitReason, Socket, Tick,
+    self, Class, LiveFilter, Outcome, Refusal, RevisitReason, Socket, Tick,
 };
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
@@ -528,6 +528,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         last_error: Some("tls: certificate expired".to_owned()),
         live_rate: Some(12.5),
         live_event_at: Some(t(DAY_START - 2)),
+        live_filter: Some(LiveFilter::Known),
         bucket: Some(0.5),
         read_pause_ms: Some(250),
         credit_bytes: Some(1 << 20),

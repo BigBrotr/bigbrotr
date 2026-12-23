@@ -29,6 +29,21 @@ pub(crate) fn derived() -> Derived {
     derived_of(std::path::Path::new(path))
 }
 
+/// The limits that maintain starts with on the file of `init --store nothing`: collect does not run.
+pub(crate) fn monitor_only() -> Derived {
+    let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
+                [resources]\nmemory = \"6GB\"\n";
+    let (process, thread) = (std::process::id(), std::thread::current().id());
+    let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
+    let path = std::env::temp_dir().join(name);
+    std::fs::write(&path, text).unwrap();
+    let today = Date::parse_day("2027-01-21").unwrap();
+    let seeds = config::check_tests::fixture(3_000_000);
+    let start = config::for_role(&path, config::Service::Maintain, today, Some(Ok(seeds)));
+    std::fs::remove_file(&path).unwrap();
+    start.unwrap().derived.unwrap()
+}
+
 /// `derived` of the file at `path`.
 pub(crate) fn derived_of(path: &std::path::Path) -> Derived {
     let seeds = config::seeds::parse(
@@ -163,12 +178,13 @@ pub(crate) const TTY: Style = Style {
     width: 80,
 };
 
-// Property: the state and the heartbeat of collect come from `at_ms` of its part, never from the time of the row,
-// which a job's tick renews: older than 30 s is `stale`; a row with no part gives no `roles.collect`; a part that does
-// not parse is refused with its cause, never printed; one with a value that no collect gives is shown whole, with the
-// nearest value that is possible and the wrong one named on the first screen; a part from a clock ahead is `running`
-// with age 0. The rows go through PostgreSQL and `Coordination`. Source of truth: docs/spec/flow.md#status ("at_ms
-// older than 3 ticks (30 s) is stale") and docs/spec/api.md#res-status (`wrong_values`), the rows written here.
+// Property: the state and the heartbeat of collect come from `at_ms` of its part, never from the time of the row, which
+// a job's tick renews: older than 30 s is `stale`; a row with no part gives no `roles.collect` and the verdict of
+// `RoleDown`, as the rule says; a part that does not parse is refused with its cause, never printed; one with a value
+// that no collect gives is shown whole, with the nearest value that is possible and the wrong one named on the first
+// screen; a part from a clock ahead is `running` with age 0. The rows go through PostgreSQL and `Coordination`. Source
+// of truth: docs/spec/flow.md#status ("at_ms older than 3 ticks (30 s) is stale") and docs/spec/api.md#res-status
+// (`wrong_values`), the rows written here.
 #[tokio::test]
 async fn stale_collect() {
     let db = TempDb::new().await;
@@ -220,12 +236,12 @@ async fn stale_collect() {
     let mut c2 = Coordination::connect(&fresh.postgres_url()).await.unwrap();
     let v = build(&read(&mut c2, at(NOW)).await.unwrap(), &d, NOW).unwrap();
     assert_eq!(v.doc.roles.collect, None);
-    assert_eq!(v.doc.verdict.state, VerdictState::Unknown);
+    assert_eq!(v.doc.verdict.state, VerdictState::Fail);
     assert_eq!(
         v.doc.verdict.value.as_deref(),
-        Some("maintain does not run")
+        Some("collect has no status row")
     );
-    assert_eq!(v.doc.verdict.fix, ["docker compose up -d maintain"]);
+    assert_eq!(v.doc.verdict.fix, ["docker compose up -d collect"]);
     assert_eq!(v.doc.wrong_values, None);
     let first = text::status(&v.doc, &PIPE);
     assert!(first.contains("\ncollect\tno state\t"), "{first}");
@@ -825,7 +841,7 @@ async fn renders_from_document() {
         let stages = text::collect(&v.collect_part(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let doc = relay(&url, &relay_url, d.collect.cold_per_relay)
+    let doc = relay(&url, &relay_url, d.collect.cold_per_relay, true)
         .await
         .ok()
         .unwrap();
@@ -843,14 +859,20 @@ async fn renders_from_document() {
         assert!(out.contains("bad\\u{0007}sig 2"), "{out}");
     }
     assert!(matches!(
-        relay(&url, &canonical("wss://no.such.example.org").unwrap(), 1).await,
+        relay(
+            &url,
+            &canonical("wss://no.such.example.org").unwrap(),
+            1,
+            true
+        )
+        .await,
         Err(Failed::NoRelay(_))
     ));
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     assert!(matches!(
-        relay(&url, &added, 1).await,
-        Err(Failed::NoRelayRow(u)) if u == added.as_str()
+        relay(&url, &added, 1, true).await,
+        Err(Failed::NoRelayRow { url, collects: true }) if url == added.as_str()
     ));
 }
 
@@ -1190,7 +1212,7 @@ fn collect_part_without_entries() {
     ] {
         let out = text::collect(&view(entries).unwrap().collect_part(), &PIPE);
         let line = out.lines().find(|l| l.starts_with("dedupe")).unwrap();
-        assert!(line.ends_with(&format!("\t{want}")), "{line}");
+        assert!(line.split('\t').any(|cell| cell == want), "{line}");
     }
     for entries in [json!("24"), json!(-1), json!(24.0)] {
         let refused = view(Some(entries.clone()));
@@ -1976,8 +1998,9 @@ fn maintain_waits_for_the_lock() {
 }
 
 // status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of collect,
-// and is down after them, with a line of its own on the first screen in both cases. Source of truth:
-// docs/spec/flow.md#alerts (`RoleDown`); the start of collect in the row written here.
+// and is down after them, with a line of its own on the first screen in both cases; where the file runs no collect, the
+// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, and with no
+// session it is down. Source of truth: docs/spec/flow.md#alerts (`RoleDown`); the times written here.
 #[test]
 fn a_role_with_no_row() {
     for (age_ms, state, value) in [
@@ -2003,6 +2026,52 @@ fn a_role_with_no_row() {
             text.lines().any(|l| l.starts_with("census\tno state")),
             "{text}"
         );
+    }
+
+    // Where the file runs no collect, the census counts from the start of maintain; a collect that has no part of the row
+    // counts from the start of its session, and with no session it is down.
+    let verdict = |file: &Derived, since_ms: i64, session_ms: Option<i64>| {
+        let mut rows = rows(governor(NOW, None));
+        let mut maintain = ticked(Role::Maintain, NOW);
+        maintain.since = at(since_ms);
+        rows.roles = vec![maintain];
+        if file.collects {
+            rows.roles.push(ticked(Role::Census, NOW));
+        }
+        if let Some(ms) = session_ms {
+            rows.sessions.insert("collect".into(), Some(at(ms)));
+        }
+        build(&rows, file, NOW).unwrap().doc.verdict
+    };
+    let (none, some) = (monitor_only(), derived());
+    let day = NOW - 86_400_000;
+    for (file, since_ms, session_ms, state, value) in [
+        (&none, NOW - 120_000, None, VerdictState::Ok, None),
+        (
+            &none,
+            NOW - 120_001,
+            None,
+            VerdictState::Fail,
+            Some("census has no status row"),
+        ),
+        (&some, day, Some(NOW - 120_000), VerdictState::Ok, None),
+        (
+            &some,
+            day,
+            Some(NOW - 120_001),
+            VerdictState::Warn,
+            Some("collect late 2 min"),
+        ),
+        (
+            &some,
+            day,
+            None,
+            VerdictState::Fail,
+            Some("collect has no status row"),
+        ),
+    ] {
+        let v = verdict(file, since_ms, session_ms);
+        assert_eq!((v.state, v.value.as_deref()), (state, value));
     }
 }
 

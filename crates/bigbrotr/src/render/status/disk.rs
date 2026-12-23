@@ -4,7 +4,9 @@
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
 use super::super::screen::Screen;
-use super::{LABEL, NOTHING_LOST, days_words, docs, last_tick, no_state, runs, start, state_mark};
+use super::{
+    LABEL, NOTHING_LOST, days_words, docs, last_tick, no_collect, runs, start, state_mark,
+};
 use crate::cli::Style;
 use crate::status::STALE_MS;
 use crate::status::parts::{DiskDoc, Months};
@@ -35,7 +37,7 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     }
     s.row("disk", &free);
     match &doc.collect {
-        None => no_state(&mut s, "collect", true),
+        None => no_collect(&mut s, doc.collects),
         Some(c) if !runs(c.state) => {
             let tick = vec![last_tick(c.heartbeat_age_s)];
             s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);

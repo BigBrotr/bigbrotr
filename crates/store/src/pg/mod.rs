@@ -17,7 +17,7 @@ use std::time::SystemTime;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Class, EventId, RelayId, SessionId};
 use tokio::sync::Mutex;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 use crate::chain::Clock;
 use crate::writer::{Ack, Change, Epoch, Stream};
@@ -538,43 +538,19 @@ impl Store {
     /// registry, then the whole `endpoint` table (one row per tested key, fewer than the relays): a result written
     /// between them shows at the next read.
     pub async fn relay_endpoints(&self) -> Result<Vec<RelayEndpoint>, Error> {
-        let at = "read the endpoint rows";
-        let relays = self.relays().await?;
-        let rows = self
-            .postgres_run(Again::Always, |pg| async move {
-                pg.query(
-                    "SELECT host, scheme, port, parent, catch_all, catch_all_at, random_access, random_event, \
-                       random_doc_norm FROM endpoint",
-                    &[],
-                )
-                .await
-                .map_err(pg_error(at))
-            })
-            .await?;
-        let mut stored = HashMap::with_capacity(rows.len());
-        let mut bad = 0_usize;
-        for r in &rows {
-            match endpoint_row(r).map_err(pg_error(at))? {
-                Some(e) => {
-                    stored.insert(EndpointKey::of(&e), e);
-                }
-                None => bad += 1,
-            }
-        }
-        if bad > 0 {
-            tracing::warn!(
-                rows = bad,
-                "endpoint rows with catch_all true and no valid answers of the random path: read as none"
-            );
-        }
-        Ok(relays
-            .into_iter()
-            .map(|relay| {
-                let key = endpoint_key(&relay);
-                let row = key.as_ref().and_then(|k| stored.get(k)).cloned();
-                RelayEndpoint { relay, key, row }
-            })
-            .collect())
+        self.postgres_run(Again::Always, |pg| async move { endpoints(pg, None).await })
+            .await
+            .map(|(relays, _)| relays)
+    }
+
+    /// As `relay_endpoints`, of the relays of the host name `host`, `None` for all of them, with every `endpoint` row of
+    /// the hosts read: also one of a parent path that no relay has, which a candidate can have.
+    pub async fn alias_registry(
+        &self,
+        host: Option<&str>,
+    ) -> Result<(Vec<RelayEndpoint>, HashMap<EndpointKey, Endpoint>), Error> {
+        self.postgres_run(Again::Always, |pg| async move { endpoints(pg, host).await })
+            .await
     }
 
     /// Writes one result of step 1 of the path test into the `endpoint` row of its key: a new row, or every column of
@@ -669,6 +645,17 @@ pub struct EndpointKey {
 }
 
 impl EndpointKey {
+    /// The key of `url`, whose host has the id `host`. The canonical path is `""` or `/` and segments, none empty.
+    pub fn of_url(host: i32, url: &RelayUrl) -> EndpointKey {
+        let parent = url.path().rsplit_once('/').map_or("", |(parent, _)| parent);
+        EndpointKey {
+            host,
+            scheme: if url.tls() { Scheme::Wss } else { Scheme::Ws },
+            port: i32::from(url.port()),
+            parent: parent.to_owned(),
+        }
+    }
+
     fn of(e: &Endpoint) -> EndpointKey {
         EndpointKey {
             host: e.host,
@@ -694,20 +681,111 @@ pub struct RelayEndpoint {
     pub key: Option<EndpointKey>,
     /// The `endpoint` row of `key`; `None` when that key has none.
     pub row: Option<Endpoint>,
+    pub alias: AliasColumns,
+}
+
+/// The columns of a `relay` row that say when an alias test of it is due (docs/spec/census.md#alias-retest); the
+/// times in Unix ms.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AliasColumns {
+    /// `alias_of` of a row in state `alias`.
+    pub of: Option<RelayId>,
+    /// The latest alias decision is the user's: only `relay alias` changes it again.
+    pub operator: bool,
+    pub at_ms: Option<i64>,
+    pub recheck_ms: Option<i64>,
+    pub state_ms: i64,
+    /// Its health is `down`.
+    pub down: bool,
+    pub mentioned_ms: Option<i64>,
+}
+
+/// The relays of the host name `host`, `None` for all of them, in id order, and the `endpoint` rows of the hosts read.
+/// Two statements: `Store::relay_endpoints`.
+pub(crate) async fn endpoints(
+    pg: &impl GenericClient,
+    host: Option<&str>,
+) -> Result<(Vec<RelayEndpoint>, HashMap<EndpointKey, Endpoint>), Error> {
+    let at = "read the endpoint rows";
+    let relays = pg
+        .query(
+            "SELECT r.id, r.url, r.network, r.state, r.host, \
+               CASE WHEN r.state = 'alias' THEN r.alias_of END, coalesce(r.alias_method = 'operator', false), \
+               floor(extract(epoch FROM r.alias_at) * 1000)::bigint, \
+               floor(extract(epoch FROM r.recheck_at) * 1000)::bigint, \
+               floor(extract(epoch FROM r.state_at) * 1000)::bigint, r.health = 'down', \
+               floor(extract(epoch FROM r.last_mentioned_at) * 1000)::bigint \
+             FROM relay r WHERE r.id >= 0 AND ($1::text IS NULL OR r.host = (SELECT id FROM host WHERE name = $1)) \
+             ORDER BY r.id",
+            &[&host],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let rows = pg
+        .query(
+            "SELECT host, scheme, port, parent, catch_all, catch_all_at, random_access, random_event, \
+               random_doc_norm FROM endpoint \
+             WHERE $1::text IS NULL OR host = (SELECT id FROM host WHERE name = $1)",
+            &[&host],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let mut stored = HashMap::with_capacity(rows.len());
+    let mut bad = 0_usize;
+    for r in &rows {
+        match endpoint_row(r).map_err(pg_error(at))? {
+            Some(e) => {
+                stored.insert(EndpointKey::of(&e), e);
+            }
+            None => bad += 1,
+        }
+    }
+    if bad > 0 {
+        tracing::warn!(
+            rows = bad,
+            "endpoint rows with catch_all true and no valid answers of the random path: read as none"
+        );
+    }
+    let relays = relays
+        .iter()
+        .map(|r| {
+            let id: i32 = r.try_get(0)?;
+            let relay = Registered {
+                id: RelayId(u32::try_from(id).unwrap_or(0)),
+                url: r.try_get(1)?,
+                network: r.try_get(2)?,
+                state: r.try_get(3)?,
+                host: host_id(r.try_get(4)?),
+            };
+            let key = endpoint_key(&relay);
+            Ok(RelayEndpoint {
+                row: key.as_ref().and_then(|k| stored.get(k)).cloned(),
+                key,
+                relay,
+                alias: AliasColumns {
+                    of: r
+                        .try_get::<_, Option<i32>>(5)?
+                        .and_then(|of| u32::try_from(of).ok())
+                        .map(RelayId),
+                    operator: r.try_get(6)?,
+                    at_ms: r.try_get(7)?,
+                    recheck_ms: r.try_get(8)?,
+                    state_ms: r.try_get(9)?,
+                    down: r.try_get(10)?,
+                    mentioned_ms: r.try_get(11)?,
+                },
+            })
+        })
+        .collect::<Result<Vec<_>, tokio_postgres::Error>>()
+        .map_err(pg_error(at))?;
+    Ok((relays, stored))
 }
 
 /// The key of the endpoint and parent path of `relay`: its host row, and the scheme, the port and the path of its
-/// stored URL read by the URL rules. The canonical path is `""` or `/` and segments, none empty.
+/// stored URL read by the URL rules.
 fn endpoint_key(relay: &Registered) -> Option<EndpointKey> {
     let host = i32::try_from(relay.host).ok().filter(|h| *h > 0)?;
-    let url = canonical(&relay.url).ok()?;
-    let parent = url.path().rsplit_once('/').map_or("", |(parent, _)| parent);
-    Some(EndpointKey {
-        host,
-        scheme: if url.tls() { Scheme::Wss } else { Scheme::Ws },
-        port: i32::from(url.port()),
-        parent: parent.to_owned(),
-    })
+    Some(EndpointKey::of_url(host, &canonical(&relay.url).ok()?))
 }
 
 /// One row of `endpoint` read back, in the columns of `Store::relay_endpoints`. `None` for a row with `catch_all` true
@@ -1389,7 +1467,7 @@ fn wanted_columns(r: &tokio_postgres::Row) -> Result<Option<wanted::Wanted>, Err
 }
 
 /// Whether PostgreSQL ended the statement of `e` to break a deadlock (40P01): it rolled the statement back whole.
-fn deadlock(e: &Error) -> bool {
+pub(crate) fn deadlock(e: &Error) -> bool {
     matches!(e, Error::Postgres { source, .. }
         if source.code() == Some(&tokio_postgres::error::SqlState::T_R_DEADLOCK_DETECTED))
 }

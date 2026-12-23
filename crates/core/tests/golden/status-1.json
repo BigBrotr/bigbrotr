@@ -28,6 +28,7 @@
     "clickhouse": 9,
     "postgres": 6
   },
+  "collects": true,
   "roles": {
     "collect": {
       "state": "paused",

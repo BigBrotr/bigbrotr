@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
+use bigbrotr_net::records::Records;
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -35,9 +36,10 @@ impl Stopped {
     }
 }
 
-/// The start of `role`, before it reads its file or its secrets: its time, and the row of the last clean stop says
-/// `running` again (docs/spec/data.md#postgresql, `role_status`). A start that fails after this leaves a row that grows
-/// old. With no PostgreSQL to write into, the start goes on: it ends with the words of that failure.
+/// The start of `role`, before it reads its file or any secret but the password of PostgreSQL: its time, and the row of
+/// the last clean stop says `running` again (docs/spec/data.md#postgresql, `role_status`). A start that fails after this
+/// leaves a row that grows old. With no PostgreSQL to write into, the start goes on: it ends with the words of that
+/// failure.
 pub(crate) fn starts(role: Role) -> SystemTime {
     let since = SystemTime::now();
     // What the last run answered and evaluated says nothing of this one.
@@ -63,7 +65,7 @@ fn noted(write: impl AsyncFnOnce(Coordination) -> Result<(), Error>) {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build();
-    if let (Ok(pg), Ok(runtime)) = (std::env::var("BIGBROTR_POSTGRES_URL"), runtime) {
+    if let (Ok(Some(pg)), Ok(runtime)) = (crate::login::postgres(&crate::env), runtime) {
         let written =
             runtime.block_on(async { write(Coordination::connect_once(&pg).await?).await });
         if let Err(e) = written {
@@ -165,6 +167,13 @@ impl Resolve for Resolver {
         match self.fixed.get(host) {
             Some(ips) => Ok(ips.clone()),
             None => self.host.lookup(host).await,
+        }
+    }
+
+    async fn records(&self, guard: &Guard, host: &str) -> Records {
+        match self.fixed.get(host) {
+            Some(ips) => Records::of_addresses(Ok(ips.clone())),
+            None => self.host.records(guard, host).await,
         }
     }
 }

@@ -937,8 +937,22 @@ impl Flow {
         tracing::info!(credit = self.steer.credit.get(), %reason, "governor");
     }
 
-    /// One tick at `at`: the relay status rows, the stage summary of the same instant, then the governor row with it.
+    /// Whether an import can write bodies that the map does not see goes to the map before this tick writes its row: an
+    /// import waits for two such rows (docs/spec/collect.md#proven-ranges, "An import beside collect"). Only a yes waits
+    /// for the lock of the map; a no that finds it held is told by a later tick.
+    async fn importing(&self, store: &Store) {
+        let map = &self.summary.map;
+        if import_can_write(store).await {
+            super::admit::write_map(map).importing(true);
+        } else if let Ok(mut map) = map.try_write() {
+            map.importing(false);
+        }
+    }
+
+    /// One tick at `at`: the read of the imports, the relay status rows, the stage summary of the same instant, then the
+    /// governor row with it.
     async fn tick(&mut self, store: &Store, at: SystemTime) {
+        self.importing(store).await;
         let seen = self.rows.tick(at).await;
         let reading = self.reading(seen);
         // The one set point of the gauge (docs/spec/flow.md#metrics): the part and the gauge come from the same read.
@@ -1004,6 +1018,14 @@ impl Flow {
             verify: Some(stages::Worked::of(&self.summary.verify)),
         }
     }
+}
+
+/// Whether an import can write a body now; yes too when the read fails.
+pub(super) async fn import_can_write(store: &Store) -> bool {
+    store.import_can_write().await.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "the imports are not read: no range of the dedupe map is proven until they are");
+        true
+    })
 }
 
 /// The channel of the chain times, sized as the governor takes them.

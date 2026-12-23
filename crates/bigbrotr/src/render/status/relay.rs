@@ -68,22 +68,28 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
         &mut s,
         style,
         "live",
-        &[vec![
-            format!(
-                "{} events/s",
-                or_dash(doc.live_rate, |r| count(style, whole(f64::from(r))))
-            ),
-            format!(
-                "bucket {}",
-                or_dash(doc.bucket, |b| count(style, whole(f64::from(b))))
-            ),
-            format!(
-                "read pauses today {}",
-                or_dash(doc.read_pause_ms, |p| duration(
-                    u64::try_from(p).unwrap_or(0)
-                ))
-            ),
-        ]],
+        &[
+            vec![
+                format!(
+                    "{} events/s",
+                    or_dash(doc.live_rate, |r| count(style, whole(f64::from(r))))
+                ),
+                format!(
+                    "bucket {}",
+                    or_dash(doc.bucket, |b| count(style, whole(f64::from(b))))
+                ),
+                format!(
+                    "read pauses today {}",
+                    or_dash(doc.read_pause_ms, |p| duration(
+                        u64::try_from(p).unwrap_or(0)
+                    ))
+                ),
+            ],
+            vec![format!(
+                "asks {}",
+                or_dash(doc.live_filter.as_deref(), asks)
+            )],
+        ],
     );
     row(
         &mut s,
@@ -170,6 +176,17 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
     );
     row(&mut s, style, "written", &[vec![instant_s(doc.at_ms)]]);
     s.end()
+}
+
+/// What live asks of the relay, by the word of `live_filter` (docs/spec/collect.md#live-filter).
+fn asks(filter: &str) -> String {
+    match filter {
+        "kept" => "the kinds of the configuration".to_owned(),
+        "known" => "the known kinds".to_owned(),
+        "public" => "the known kinds but the private ones".to_owned(),
+        "all" => "all kinds".to_owned(),
+        other => inert(other),
+    }
 }
 
 /// The host line: the requests of all roles and the CLI, the new connections of this hour against the budget of the

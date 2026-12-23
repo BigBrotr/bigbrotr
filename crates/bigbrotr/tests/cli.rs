@@ -169,11 +169,12 @@ async fn schema_docs_prints_schema_md() {
 }
 
 // Property: with one pending migration, that of ClickHouse, `migrate --dry-run` prints the schema of each engine now
-// and after, the migration with its type and estimate, the backup and what a start does, and exits 0; `--json` has it
-// as `pending` and nothing as `applied`. The ledgers of both engines, their tables and the announcement stay as they
-// were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2, and so does `--dry-run`
-// beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file of
-// migrations/clickhouse/, the ledgers and the tables read by SQL.
+// and after, the migration with its type and estimate, what the release changes in the file of `-c`, the backup and
+// what a start does, and exits 0, also when that file cannot be read or has an error; `--json` has it as `pending`, and
+// nothing as `applied`. A run that applies has no `config`. The ledgers of both engines, their tables and the
+// announcement stay as they were, and the next `migrate` applies that one migration. The earlier flag `--plan` exits 2,
+// and so does `--dry-run` beside `--confirm`. Source of truth: the lines of docs/spec/cli.md#migrate for the first file
+// of migrations/clickhouse/, the ledgers and the tables read by SQL.
 #[tokio::test]
 async fn migrate_dry_run_applies_nothing() {
     let db = TempDb::unmigrated().await;
@@ -217,21 +218,50 @@ async fn migrate_dry_run_applies_nothing() {
         ("BIGBROTR_POSTGRES_URL", pg.as_str()),
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
-    let out = bigbrotr(&["migrate", "--dry-run"], &env);
-    let said = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(0), "{said}");
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        format!(
-            "schema  clickhouse 0000 → 0001 · postgres 0001\n\
-             \x20 ch 0001_record  online  < 1 s\n\
-             backup  pre-{} not checked: no backup target is set\n\
-             at start: online migrations\n",
-            env!("CARGO_PKG_VERSION").split('-').next().unwrap()
-        )
-    );
-    let out = bigbrotr(&["migrate", "--dry-run", "--json"], &env);
+    // Beside the secret files: a file of the installation, with one key that no release has.
+    let file = format!("{}/bigbrotr.toml", secrets.dir());
+    std::fs::write(
+        &file,
+        "[collect]\nold_key = 3\n[resources]\nmemory = \"13GB\"\n",
+    )
+    .unwrap();
+    let gone = format!("{}/no-such-file.toml", secrets.dir());
+    let old_key = "unknown key `old_key` in [collect]; remove it (every key: docs/spec/config.md)";
+    for (file, config) in [
+        (
+            &file,
+            format!("config  new keys: none · removed keys: [collect] old_key\n  {old_key}\n"),
+        ),
+        (
+            &gone,
+            format!("config  not read\n  no configuration file at {gone}\n"),
+        ),
+    ] {
+        let out = bigbrotr(&["-c", file, "migrate", "--dry-run"], &env);
+        let said = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{said}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap(),
+            format!(
+                "schema  clickhouse 0000 → 0001 · postgres 0001\n\
+                 \x20 ch 0001_record  online  < 1 s\n\
+                 {config}\
+                 backup  pre-{} not checked: no backup target is set\n\
+                 at start: online migrations\n",
+                env!("CARGO_PKG_VERSION").split('-').next().unwrap()
+            )
+        );
+    }
+    let out = bigbrotr(&["-c", &file, "migrate", "--dry-run", "--json"], &env);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        doc["config"],
+        serde_json::json!({
+            "not_read": null,
+            "new_keys": [],
+            "removed_keys": [{ "key": "[collect] old_key", "message": old_key }],
+        })
+    );
     assert_eq!(doc["pending"][0]["name"], "0001_record", "{doc}");
     assert_eq!(doc["applied"], serde_json::json!([]), "{doc}");
     assert_eq!(state().await, before);
@@ -246,6 +276,7 @@ async fn migrate_dry_run_applies_nothing() {
     let out = bigbrotr(&["migrate", "--json"], &env);
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["applied"].as_array().unwrap().len(), 1, "{doc}");
+    assert_eq!(doc["config"], Value::Null, "{doc}");
     assert_ne!(state().await, before);
 }
 
@@ -820,7 +851,7 @@ async fn exit_codes() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("invalid value 'nosuch'")
-            && stderr.contains("[possible values: collect, census, maintain]"),
+            && stderr.contains("[possible values: collect, census, maintain, serve]"),
         "{stderr}"
     );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
@@ -994,6 +1025,8 @@ fn v03_tree() {
         ],
         &["relay", "unblock", "17"],
         &["relay", "normalize", url, "https://relay.example.com"],
+        &["relay", "discover"],
+        &["relay", "discover", "--dry-run", "--since", "24h"],
         &["upgrade", "0.5.0", "--confirm=0.5.0"],
         &["upgrade", "--from", &file],
         &["config", "env"],
@@ -1013,6 +1046,8 @@ fn v03_tree() {
         &["relay", "show", url, "--sessions", "--checks"],
         &["relay", "add"],
         &["relay", "normalize"],
+        &["relay", "discover", "--since", "yesterday"],
+        &["relay", "discover", url],
         &["event", id, "--scan"],
         &["event", id, "--since", "180d"],
         &["event", id, "--raw", "--relays"],
@@ -1157,7 +1192,7 @@ fn v04_tree() {
          --cursor abc",
         "stats relay wss://relay.example.com --since 2026-10 --until 2026-11 --as-of 2026-12-09",
         "stats relay wss://relay.example.com --month 2026-11",
-        "relay alias wss://relay.example.com/inbox --of wss://relay.example.com",
+        "relay alias wss://relay.example.com/inbox --of wss://relay.example.com --confirm=relay.example.com",
         "relay alias wss://relay.example.com/inbox --none --confirm=wss://relay.example.com/inbox",
     ] {
         reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
@@ -1371,14 +1406,12 @@ fn stats_flags() {
     refuses(&["stats", "replication", "--count-by", "held"], "usage");
 }
 
-/// Property: each v0.5 row of the command tree in lane app parses with its flags and says that this build does not run
-/// it; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
+/// Property: each v0.5 row of the command tree in lane app that this build does not run parses with its flags and says
+/// so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
 /// asked for. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.5, #relay, #stats and #key.
 #[test]
 fn v05_app_tree() {
     for line in [
-        "key new probe",
-        "key new probe --confirm=probe",
         "relay check wss://relay.example.com --store",
         "stats delay",
         "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
@@ -1389,8 +1422,9 @@ fn v05_app_tree() {
         reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
     }
     for line in [
-        "key new nip85",
+        "key new nip86",
         "key import probe key.txt",
+        "key import nip85 key.txt",
         "relay check",
         "relay check wss://relay.example.com --store --store",
         "relay show wss://relay.example.com --store",
@@ -1519,10 +1553,10 @@ fn plain_terminal_is_ascii() {
     }
 }
 
-/// Property: an engine that refuses the login is named as such, with the URL variable to fix, never "does not
-/// answer", exits 2, and the wrong password is never printed. Source of truth: the engines of compose.yaml, asked with
-/// a password that they refuse; docs/spec/cli.md#rules (what, why, ways forward) and #exit-codes (2: a retry without a
-/// change fails again).
+/// Property: an engine that refuses the login is named as such, with the URL variable and the secret file to fix, never
+/// "does not answer", exits 2, and the wrong password is never printed. Source of truth: the engines of compose.yaml,
+/// asked with a password that they refuse; docs/spec/cli.md#rules (what, why, ways forward) and #exit-codes (2: a retry
+/// without a change fails again).
 #[test]
 fn refused_login_names_the_url() {
     let ch = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE.to_owned());
@@ -1532,18 +1566,20 @@ fn refused_login_names_the_url() {
         let (user, _) = head.rsplit_once(':').unwrap();
         format!("{user}:refused-pw@{host}")
     };
-    for (engine, ch, pg, var) in [
+    for (engine, ch, pg, var, file) in [
         (
             "ClickHouse",
             wrong(&ch),
             pg.clone(),
             "BIGBROTR_CLICKHOUSE_URL",
+            "secrets/ch_",
         ),
         (
             "PostgreSQL",
             ch.clone(),
             wrong(&pg),
             "BIGBROTR_POSTGRES_URL",
+            "secrets/pg_bigbrotr",
         ),
     ] {
         let out = bigbrotr(
@@ -1557,7 +1593,8 @@ fn refused_login_names_the_url() {
         assert_eq!(out.status.code(), Some(2), "{engine}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["title"], format!("{engine} refused the login"), "{doc}");
-        assert!(doc["fix"][0].as_str().unwrap().contains(var), "{doc}");
+        let fix = doc["fix"][0].as_str().unwrap();
+        assert!(fix.contains(var) && fix.contains(file), "{doc}");
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(!stderr.contains("refused-pw") && !doc.to_string().contains("refused-pw"));
     }
@@ -1693,7 +1730,7 @@ async fn reconcile_and_the_engines_that_answer() {
         (code, &doc["format"], &doc["ok"]),
         (Some(0), &"bigbrotr.reconcile/1".into(), &true.into())
     );
-    let (code, doc) = run(&["reconcile", "--json"], "http://127.0.0.1:1/bb");
+    let (code, doc) = run(&["reconcile", "--json"], "http://admin:none@127.0.0.1:1/bb");
     let doc: Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(code, Some(1), "{doc}");
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
@@ -2759,6 +2796,53 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
     assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
 }
 
+/// Property: maintain on the file of `init --store nothing`, with no collect on the database, leaves a `governor` row that
+/// `bigbrotr status` answers from, with exit 0, the verdict `ok` and no collect; 40 s after its start, past the 30 s in
+/// which it judges no role, `RoleDown` has not fired. A job writes that row too: that each tick does is
+/// `maintain::tick::tests::governor_row_with_no_collect`. Source of truth: docs/spec/config.md#questions (when
+/// every kind is `skip`, collect does not run), docs/spec/flow.md#alerts (`RoleDown`) and #governor.
+#[tokio::test]
+async fn maintain_with_no_collect() {
+    let db = TempDb::new().await;
+    let config = collect_file(
+        "maintain-no-collect",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n",
+    );
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".to_owned()),
+        ("BIGBROTR_CONFIG", config),
+        (
+            "BIGBROTR_SEEDS",
+            common::seeds(3_000_000).display().to_string(),
+        ),
+        ("BIGBROTR_CLICKHOUSE_URL", ch),
+        ("BIGBROTR_POSTGRES_URL", pg),
+    ];
+    let role = maintain_ticks(&db, &env).await;
+    common::role::wait_until("a governor row 40 s after the start", &role, || async {
+        let sql = "SELECT EXISTS (SELECT FROM governor g, role_status r WHERE r.role = 'maintain' \
+                   AND g.at > r.since + interval '40 s')";
+        db.postgres()
+            .query_one(sql, &[])
+            .await
+            .unwrap()
+            .get::<_, bool>(0)
+    })
+    .await;
+    let fired = "SELECT since IS NOT NULL FROM alert_state WHERE alert = 'RoleDown'";
+    let fired = db.postgres().query_one(fired, &[]).await.unwrap();
+    assert!(!fired.get::<_, bool>(0), "RoleDown has fired");
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let out = bigbrotr(&["status", "--json"], &env);
+    assert_eq!(out.status.code(), Some(0));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["verdict"]["state"], "ok", "{doc}");
+    assert_eq!(doc["roles"]["collect"], Value::Null);
+    maintain_stops(&db, role).await;
+}
+
 /// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with
 /// a file that `config check` refuses (exit 2) and with a ClickHouse that does not answer (exit 1) the row says
 /// `running`, `at` and `since` are of this start and `fields` are those of the last run but what it answered and
@@ -2779,7 +2863,10 @@ async fn a_start_that_fails_grows_old() {
         let mut env = vec![
             ("BIGBROTR_CONFIG", config),
             ("BIGBROTR_SEEDS", seeds.as_str()),
-            ("BIGBROTR_CLICKHOUSE_URL", "http://127.0.0.1:9/none"),
+            (
+                "BIGBROTR_CLICKHOUSE_URL",
+                "http://admin:none@127.0.0.1:9/none",
+            ),
         ];
         env.extend(pg.map(|pg| ("BIGBROTR_POSTGRES_URL", pg)));
         let out = bigbrotr(&[role, "--json"], &env);

@@ -117,7 +117,7 @@ impl<'a> FromSql<'a> for Id {
 }
 
 /// Column `i` of `row`, with the step in the error.
-fn get<'a, T: FromSql<'a>>(row: &'a Row, i: usize, at: &str) -> Result<T, Error> {
+pub(crate) fn get<'a, T: FromSql<'a>>(row: &'a Row, i: usize, at: &str) -> Result<T, Error> {
     row.try_get(i).map_err(pg_error(at))
 }
 

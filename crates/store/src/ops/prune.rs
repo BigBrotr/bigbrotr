@@ -1707,7 +1707,8 @@ impl Run {
                         "prune_log row {} has a form {} whose arg this build does not read",
                         r.id, r.what
                     ),
-                    fix: "open an issue and attach: bigbrotr doctor --json".to_owned(),
+                    fix: "open an issue and attach: bigbrotr doctor --report > report.json"
+                        .to_owned(),
                 })?;
                 Ok(Run {
                     id: r.id,
@@ -1810,7 +1811,11 @@ async fn steps(
         pause.prove().await?;
     }
     let mut rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
-    if let Some(import) = run.form.import() {
+    if let Form::Import(undo) = &mut run.form {
+        import::name_left(store, run.id, undo).await?;
+        let import = undo.import;
+        // Before the `imports` row goes: an answer finds these kinds in one of the two rows at any moment.
+        run.log(store, lock, "running").await?;
         rebuilds.extend(import::forget(store, lock, run.id, import).await?);
     }
     if run.form.has_keys() {
@@ -1856,7 +1861,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
             0
         }
         (Form::Import(undo), 1) => {
-            import::write(store, lock, run.id, *undo).await?;
+            import::write(store, lock, run.id, undo).await?;
             0
         }
         (Form::Keep(month), 2) => {

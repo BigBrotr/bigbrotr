@@ -361,6 +361,7 @@ pub(crate) async fn invariants(db: &TempDb) -> Vec<(&'static str, u64)> {
     match (OpsCmd::Doctor {
         full: false,
         strict: false,
+        report: false,
         facts: Default::default(),
     })
     .run(db.store())

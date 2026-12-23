@@ -1,6 +1,7 @@
 //! `bigbrotr status` (docs/spec/cli.md#status): the first screen, each line a field of `bigbrotr.status/1`, and in the
 //! modules below the parts, each from its own document. Ages are counted to `as_of_ms`, so a text depends on its
-//! document alone. A line is left out when its field is null, but `seen` and a collect that never ran, which say so.
+//! document alone. A line is left out when its field is null, but `seen` and a collect that never ran, which say so
+//! where the file runs a collect.
 
 mod backup;
 mod collect;
@@ -46,9 +47,10 @@ pub(super) const NOTHING_LOST: &str = "Nothing was deleted. No acknowledged epoc
 /// The text of `status`; `-q`: the verdict line alone.
 pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
-    let first = doc
-        .seen
-        .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
+    let first = doc.collects
+        && doc
+            .seen
+            .is_none_or(|n| doc.as_of_ms.saturating_sub(n.since_ms) < FIRST_MS);
     verdict(&mut s, doc, first);
     setup(&mut s, doc);
     version(&mut s, doc);
@@ -210,6 +212,16 @@ pub(super) fn no_state(s: &mut Screen<'_>, role: &str, starts: bool) {
     }
 }
 
+/// The line of collect where it has no state: with `collects` false none is to run.
+pub(super) fn no_collect(s: &mut Screen<'_>, collects: bool) {
+    if collects {
+        no_state(s, "collect", true);
+    } else {
+        let why = "does not run: every kind is skip";
+        s.row("collect", &[vec![why.to_owned()]]);
+    }
+}
+
 /// `last tick 31 s ago`.
 pub(super) fn last_tick(age_s: u64) -> String {
     format!("last tick {} ago", age(age_s.saturating_mul(1000)))
@@ -220,7 +232,8 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     // A role that waits for `migrate` waits again after a start.
     let starts = !doc.verdict.fix.iter().any(|f| f == MIGRATE_LOG);
     match &r.collect {
-        None => no_state(s, "collect", starts),
+        None if doc.collects => no_state(s, "collect", starts),
+        None => {}
         Some(c) => {
             let mut facts = collect_facts(style, doc, c);
             if let Some(by) = c.held_by.as_deref().filter(|_| c.state == RoleState::Late) {
@@ -374,7 +387,7 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
 
 /// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four daily jobs that a user plans around.
 /// The others end in a moment or run only when there is work for them; the document has every job
-/// (docs/spec/code.md#maintain-jobs).
+/// (docs/spec/code.md#maintain-jobs). Below them the month that `keep` removes next, once it is announced.
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
@@ -398,10 +411,21 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
             format!("{head}{name} {when}")
         })
         .collect();
-    if jobs.is_empty() {
-        return vec![vec!["no job is planned".to_owned()]];
-    }
-    vec![jobs]
+    let jobs = if jobs.is_empty() {
+        vec!["no job is planned".to_owned()]
+    } else {
+        jobs
+    };
+    let keep = m.keep.as_ref().map(|k| {
+        let when = if k.at_ms <= doc.as_of_ms {
+            "now".to_owned()
+        } else {
+            format!("in {}", age_between(doc.as_of_ms, k.at_ms))
+        };
+        let (month, keep) = (inert_line(&k.month), inert_line(&k.keep));
+        vec![format!("keep removes {month} {when} (keep = {keep})")]
+    });
+    std::iter::once(jobs).chain(keep).collect()
 }
 
 /// `0014_tags_codec running · 12 of 88 partitions · 310 GB`: the heavy migration whose rewrite has not ended, the space
@@ -439,7 +463,9 @@ fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
 fn seen(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let Some(n) = &doc.seen else {
-        s.row("seen", &[vec!["nothing yet".to_owned()]]);
+        if doc.collects {
+            s.row("seen", &[vec!["nothing yet".to_owned()]]);
+        }
         return;
     };
     let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));

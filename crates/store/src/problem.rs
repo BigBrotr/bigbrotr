@@ -211,13 +211,13 @@ impl Error {
     /// The problem of a ClickHouse request that failed at the step `at`.
     fn clickhouse(&self, at: &str, source: &clickhouse::error::Error) -> ProblemDoc {
         let text = source.to_string();
-        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
+        // A refused login is not an engine that does not answer: the fix is the URL or the secret file, not the engine.
         if login_refused(&text) {
             return ProblemDoc::new(
                 ProblemType::StoreUnavailable,
                 "ClickHouse refused the login".into(),
                 self.to_string(),
-                vec!["check the user and password in BIGBROTR_CLICKHOUSE_URL".into()],
+                vec!["check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>".into()],
             );
         }
         // The user logs in but lacks a grant that a migration gives.
@@ -245,7 +245,7 @@ impl Error {
                 ProblemType::StoreUnavailable,
                 "PostgreSQL refused the login".into(),
                 self.to_string(),
-                vec!["check the user and password in BIGBROTR_POSTGRES_URL".into()],
+                vec!["check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr".into()],
             );
         }
         if postgres_unreadable(&source.to_string()) {
@@ -632,7 +632,9 @@ mod errors {
                 ("store-unavailable", 503, 2),
                 "ClickHouse refused the login",
                 own,
-                &["check the user and password in BIGBROTR_CLICKHOUSE_URL"],
+                &[
+                    "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
+                ],
             ),
             (
                 Error::ChainHeld {
@@ -966,14 +968,14 @@ mod errors {
                 "store-unavailable",
                 "ClickHouse refused the login",
                 2,
-                "check the user and password in BIGBROTR_CLICKHOUSE_URL",
+                "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
             ),
             (
                 refused_pg.map(|_| ()).unwrap_err(),
                 "store-unavailable",
                 "PostgreSQL refused the login",
                 2,
-                "check the user and password in BIGBROTR_POSTGRES_URL",
+                "check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr",
             ),
             (
                 denied.unwrap_err(),

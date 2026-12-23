@@ -42,6 +42,10 @@
       "description": "The version of the binary that built the document.",
       "type": "string"
     },
+    "collects": {
+      "description": "The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is\nnull because none is to run.",
+      "type": "boolean"
+    },
     "config_applied": {
       "description": "The running roles use the configuration of `config_hash`.",
       "type": [
@@ -172,6 +176,7 @@
     "as_of_ms",
     "verdict",
     "schema",
+    "collects",
     "roles",
     "lag",
     "disk",

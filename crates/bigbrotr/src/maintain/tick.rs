@@ -1,16 +1,20 @@
 //! The 10 s tick of maintain (docs/spec/code.md#roles): the schema lock and a `migrate` that announces itself, the
 //! repair check after an unclean stop (docs/spec/data.md#unclean-stop, steps 1 and 2), the release of the epoch numbers
 //! of the writers that have stopped (docs/spec/flow.md#epoch-number, rule 3), the alert rules and where they go
-//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), the start of a due job
-//! (`jobs`), and the status row of maintain. Each step that fails is logged and tried again at the next tick: one failed
-//! read never stops the others. The clock is the caller's, so a test drives the tick over any span of time.
+//! (docs/spec/flow.md#alerts), the engine refusal of `disk_free_min` (docs/spec/flow.md#disk), how far the jobs
+//! are behind (`lag`), the start of a due job (`jobs`), and the status row of maintain. Each step that fails is logged
+//! and tried again at the next tick: one failed read never stops the others. The clock is the caller's, so a test
+//! drives the tick over any span of time.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_jobs::io::keep;
+use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
+use bigbrotr_store::governor;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::{doctor, repair};
 use bigbrotr_store::pg::rows::alert_state::Alert;
@@ -23,8 +27,9 @@ use crate::config::Derived;
 use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
+use crate::maintain::lag::Lag;
 use crate::status::{
-    self, BACKUP_TARGET, EVALUATED, MIGRATION, PENDING, SETUP, STALE_MS, WAITS, setup_gaps,
+    self, BACKUP_TARGET, EVALUATED, KEEP, MIGRATION, PENDING, SETUP, STALE_MS, WAITS, setup_gaps,
 };
 
 /// The name of maintain on the connection of its schema lock.
@@ -72,6 +77,7 @@ pub(crate) struct Maintain<'a> {
     pub(crate) silent_ms: Option<i64>,
     /// The last tick that evaluated the rules, Unix ms: `status` says `ok` only beside a new one.
     pub(crate) evaluated_ms: Option<i64>,
+    pub(crate) lag: Lag,
     pub(crate) jobs: Jobs,
 }
 
@@ -143,6 +149,9 @@ impl Maintain<'_> {
                 tracing::warn!(error = %e, "the writers of the open epoch numbers were not read; the next tick reads them")
             }
         }
+        if let Err(e) = self.governor(now).await {
+            tracing::warn!(error = %e, "the governor row was not written; the next tick writes it");
+        }
         let evaluation = match self.evaluate(now).await {
             Ok(e) => e,
             Err(why) => {
@@ -193,6 +202,12 @@ impl Maintain<'_> {
             Err(e) => {
                 tracing::warn!(error = %e, "the engine refusal was not written; the next tick writes it")
             }
+        }
+        let lag = self
+            .lag
+            .read(self.store, &self.coordination, self.target.is_some(), now);
+        if let Err(e) = lag.await {
+            tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
         }
         self.jobs.start(self.store, now).await;
     }
@@ -348,6 +363,16 @@ impl Maintain<'_> {
         self.coordination.growth_per_day(now).await
     }
 
+    /// The `governor` row at `now` where the file runs no collect: no other process writes it, and `status` and the
+    /// rules of the disk and of the engine read it (docs/spec/flow.md#governor). A collect that an earlier file started
+    /// still writes its own.
+    async fn governor(&self, now: SystemTime) -> Result<(), Error> {
+        if !self.derived.collects && !self.store.collect_locked().await? {
+            governor::tick_alone(self.store, self.disk_free_min, now).await?;
+        }
+        Ok(())
+    }
+
     /// The rules on the rows at `now`; `None` in the 30 s after maintain took the schema lock while the row of a role is
     /// old enough for `RoleDown`: it can be from before a `migrate` or a stop of the host, and the role starts beside
     /// maintain (docs/spec/flow.md#alerts).
@@ -383,6 +408,12 @@ impl Maintain<'_> {
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
+            map_broken: canon::check_chains(self.store)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(relay, _)| relay)
+                .collect(),
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
             record_parts_broken: match doctor::broken_parts(self.store).await {
                 Ok(n) => Some(n),
@@ -421,9 +452,15 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs and the heavy migration that is not done. A
-    /// write that fails is written at the next tick.
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced and the
+    /// heavy migration that is not done. A write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
+        if let Err(e) = self.write_status(now, state).await {
+            tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
+        }
+    }
+
+    async fn write_status(&self, now: SystemTime, state: State) -> Result<(), Error> {
         let mut fields = serde_json::Map::new();
         let next = self.jobs.next(unix_ms(now));
         fields.insert("next".into(), serde_json::json!(next));
@@ -433,6 +470,8 @@ impl Maintain<'_> {
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        let keep = self.coordination.queued_args(keep::JOB).await?;
+        fields.insert(KEEP.into(), serde_json::json!(keep));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
         fields.insert(WAITS.into(), serde_json::json!(self.waits));
@@ -444,9 +483,7 @@ impl Maintain<'_> {
             since: self.since,
             fields,
         };
-        if let Err(e) = self.coordination.upsert_role_status(&row).await {
-            tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
-        }
+        self.coordination.upsert_role_status(&row).await
     }
 }
 

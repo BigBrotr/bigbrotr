@@ -18,6 +18,8 @@ use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
 mod common;
+#[path = "alerts/doctor.rs"]
+mod doctor;
 #[path = "alerts/notify.rs"]
 mod notify;
 

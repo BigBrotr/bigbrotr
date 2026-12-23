@@ -11,7 +11,7 @@ use super::Cli;
 use crate::alerts;
 
 /// What a placeholder of a command can stand for.
-const VALUES: [&str; 11] = [
+const VALUES: [&str; 12] = [
     "collect",
     "postgres",
     "0.5.0",
@@ -19,6 +19,7 @@ const VALUES: [&str; 11] = [
     "2025-01",
     "a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18",
     "id_index",
+    "identity",
     "--yes",
     "--before 2025-01",
     " --out /mnt/x",
@@ -58,7 +59,7 @@ const SERVICES: [&str; 9] = [
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 12] = [
+const SENTENCES: [(&str, &str); 13] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
@@ -84,10 +85,9 @@ const SENTENCES: [(&str, &str); 12] = [
         "bigbrotr relay list shows the relays of the registry",
         "bigbrotr relay list",
     ),
-    (
-        "bigbrotr schema json with no name prints the name of every document",
-        "bigbrotr schema json",
-    ),
+    // The suggestion for a word that is no command of its group.
+    ("bigbrotr {} takes {}", "bigbrotr schema"),
+    ("bigbrotr init writes it", "bigbrotr init"),
     (
         "bigbrotr prune --before YYYY-MM frees space",
         "bigbrotr prune --before <YYYY-MM>",

@@ -11,13 +11,16 @@ use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::{Store, StoreCmd};
 
 use crate::cli::{Action, Failure, Global, Out};
+use crate::login::User;
 use crate::render;
 
 pub(crate) fn command(args: Box<Args>, global: &Global, out: &Out) -> u8 {
     if args.dry_run || args.confirm.is_some() || !std::io::stdin().is_terminal() {
         return crate::store(StoreCmd::Ops(OpsCmd::Restore(args)), global, out);
     }
-    match crate::with_store(out, async |store| asked(args, &store, out).await) {
+    match crate::with_store(User::Admin, out, async |store| {
+        asked(args, &store, out).await
+    }) {
         Ok(report) => match out.document(&report, |style| render::ops(&report, style)) {
             0 => report.exit_code(),
             failed => failed,

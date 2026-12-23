@@ -10,19 +10,20 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::unix_ms;
 use bigbrotr_store::governor::{self, Bulk, Disk};
 use bigbrotr_store::ops::LOCATORS;
 use bigbrotr_store::ops::prune::{self, History, Kept, Month};
+use bigbrotr_store::pg::rows::job;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Store, disk};
-use serde::{Deserialize, Serialize};
 
 use crate::Error;
 use crate::stats::run::{self, FROM_EVENTS, Job, Session, pg_failed};
 
 /// The job row of the announcement, and the job lock of a round.
-const JOB: &str = "keep";
+pub const JOB: &str = "keep";
 const DAY_MS: i64 = 86_400_000;
 /// An announcement counts up to this long after its time: maintain can miss some rounds. An older one was made for a
 /// record of another time, or the clock jumped.
@@ -103,14 +104,6 @@ pub struct Round {
     pub removed: Option<(Month, Kept)>,
     /// The plan after the removal; its `next` is announced when it is `asked`.
     pub plan: Plan,
-}
-
-/// The `args` of the job row.
-#[derive(Debug, Serialize, Deserialize)]
-struct Announcement {
-    month: String,
-    at_ms: i64,
-    keep: String,
 }
 
 /// The first month that `keep` keeps at `now` and the next removal; it changes nothing. A duration below 3 months is
@@ -482,20 +475,18 @@ fn running(now: SystemTime) -> u32 {
         .unwrap_or(EPOCH)
 }
 
-/// The announced month and its time. `None` with none, with one that this build cannot read, and with one whose time
-/// is not near `now`: more than 24 h ahead (the clock was set back) or long past (`LATE_MS`).
-async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
-    let row = session
-        .pg
-        .query_opt(
-            "SELECT args::text FROM job WHERE name = $1 AND state = 'queued'",
-            &[&JOB],
-        )
+/// The announcement in the job row. `None` with none, and with one that this build cannot read.
+pub async fn announcement(session: &Session) -> Result<Option<KeepNext>, Error> {
+    let args = job::queued_args(&session.pg, JOB)
         .await
-        .map_err(pg_failed("read the announcement of keep"))?;
-    let args: Option<Announcement> = row
-        .and_then(|row| row.get::<_, Option<String>>(0))
-        .and_then(|args| serde_json::from_str(&args).ok());
+        .map_err(Error::Store)?;
+    Ok(args.and_then(|args| serde_json::from_value(args).ok()))
+}
+
+/// The announced month and its time. `None` with no announcement, and with one whose time is not near `now`: more than
+/// 24 h ahead (the clock was set back) or long past (`LATE_MS`).
+async fn announced(session: &Session, now: SystemTime) -> Result<Option<(u32, i64)>, Error> {
+    let args = announcement(session).await?;
     let now = unix_ms(now);
     let near = now.saturating_sub(LATE_MS)..=now.saturating_add(DAY_MS);
     Ok(args.filter(|a| near.contains(&a.at_ms)).and_then(|a| {
@@ -518,7 +509,7 @@ async fn announce(session: &Session, keep: &Keep, plan: &Plan) -> Result<(), Err
             .map_err(pg_failed(at))?;
         return Ok(());
     };
-    let args = serde_json::to_string(&Announcement {
+    let args = serde_json::to_string(&KeepNext {
         month: next.month.to_string(),
         at_ms: next.at_ms,
         keep: keep.written.clone(),

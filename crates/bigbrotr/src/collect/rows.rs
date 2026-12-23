@@ -32,7 +32,7 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::verify::Reject;
 use bigbrotr_core::{Class, RelayId};
-use bigbrotr_net::actor::status::{Outcome, Socket, Status};
+use bigbrotr_net::actor::status::{LiveFilter, Outcome, Socket, Status};
 use bigbrotr_net::addr::Table;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Tick};
@@ -857,6 +857,15 @@ fn tick(relay: i32, base: Option<&Tick>, s: &Status, ours: Ours) -> Tick {
     t.last_error = s.last_error.and_then(reason);
     t.live_rate = Some(real(s.live_rate));
     t.live_event_at = s.live_event_at_ms.and_then(time);
+    // The row keeps the answer of the relay across a restart: the actor knows none until its first subscription.
+    if let Some(f) = s.live_filter {
+        t.live_filter = Some(match f {
+            LiveFilter::Kept => relay_status::LiveFilter::Kept,
+            LiveFilter::Known => relay_status::LiveFilter::Known,
+            LiveFilter::Public => relay_status::LiveFilter::Public,
+            LiveFilter::All => relay_status::LiveFilter::All,
+        });
+    }
     t.bucket = Some(real(s.bucket));
     t.read_pause_ms = Some(i64::try_from(s.read_pause.as_millis()).unwrap_or(i64::MAX));
     t.credit_bytes = Some(int(s.credit_bytes));
@@ -998,6 +1007,7 @@ pub(super) mod tests {
             last_error: None,
             live_rate: 0.0,
             live_event_at_ms: None,
+            live_filter: None,
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,

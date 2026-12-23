@@ -1,6 +1,6 @@
 //! `bigbrotr init` in a container as the install page runs it, and the wrapper that it writes, on real containers
-//! (docs/spec/cli.md#init, docs/spec/deploy.md#static-binary). The release compose.yaml is the block of
-//! docs/spec/deploy.md#compose-yaml, mounted where the image of the release holds it.
+//! (docs/spec/cli.md#init, docs/spec/deploy.md#static-binary). The release compose.yaml is
+//! mounted where the image of the release holds it.
 
 use std::fs;
 use std::os::unix::fs::{MetadataExt, symlink};
@@ -11,14 +11,14 @@ use bigbrotr_store::testkit::fresh_name;
 use serde_json::{Value, json};
 
 use super::Removed;
-use super::cli::spec_compose;
 use super::generated::{BASE, BIN, SEEDS, mounts, this_build};
+use super::stack::release_compose;
 
 /// `docker run … init FLAGS --json` in the folder `dir` of the host: the exit code and the document.
 fn init(dir: &Path, flags: &[&str]) -> (i32, Value) {
     let own = fs::metadata(dir).unwrap();
     let release = dir.with_file_name("release.yaml");
-    fs::write(&release, spec_compose()).unwrap();
+    fs::write(&release, release_compose()).unwrap();
     let mut run = Command::new("docker");
     run.args(["run", "--rm", "--network", "none", "-w", "/work", "--user"])
         .arg(format!("{}:{}", own.uid(), own.gid()))
@@ -121,7 +121,7 @@ fn wrapper_from_any_folder() {
     assert!(doc["data"]["free_bytes"].as_u64().unwrap() > 0, "{doc}");
     assert_eq!(
         fs::read_to_string(dir.join("compose.yaml")).unwrap(),
-        spec_compose()
+        release_compose()
     );
     let env = fs::read_to_string(dir.join(".env")).unwrap();
     assert!(env.contains("\nBIGBROTR_INSTANCE='my relays' "), "{env}");

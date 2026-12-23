@@ -20,7 +20,9 @@ SELECT
      transform(dictGetOrDefault('canon', 'canonical', toUInt64(l.alias_of), l.alias_of), urls.1, urls.2, ''),
      NULL) AS alias_of,
   r.discovered_at AS discovered_at,
-  toString(r.discovered_source) AS discovered_source
+  toString(r.discovered_source) AS discovered_source,
+  JSONExtract(f.facts, 'software', 'Nullable(String)') AS software,
+  JSONExtract(f.facts, 'version', 'Nullable(String)') AS version
 FROM relays AS r FINAL
 LEFT JOIN (SELECT relay, argMax(to_state, at) AS state,
                   toString(argMaxIf(reason, at, from_state != to_state)) AS state_reason,
@@ -28,6 +30,12 @@ LEFT JOIN (SELECT relay, argMax(to_state, at) AS state,
                   argMax(alias_of, at) AS alias_of
            FROM relay_state_log WHERE toUInt16(toDate(at, 'UTC')) <= {as_of:UInt16} GROUP BY relay) AS l
        ON l.relay = r.id
+-- what the document of the latest nip11 check up to the cut states; a check that got none leaves its relay out
+LEFT JOIN (SELECT c.relay AS relay, d.facts AS facts
+           FROM (SELECT relay, argMax(tuple(doc), at).1 AS doc FROM checks
+                 WHERE type = 'nip11' AND toUInt16(toDate(at, 'UTC')) <= {as_of:UInt16} GROUP BY relay) AS c
+           INNER JOIN (SELECT sha256, argMax(facts, rule_version) AS facts FROM docs GROUP BY sha256) AS d
+                   ON d.sha256 = c.doc) AS f ON f.relay = r.id
 WHERE toUInt16(toDate(r.discovered_at, 'UTC')) <= {as_of:UInt16}
   AND ({relay:UInt32} = 0 OR dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) = {relay:UInt32})
 SETTINGS join_use_nulls = 0

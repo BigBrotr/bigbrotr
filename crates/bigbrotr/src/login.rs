@@ -1,0 +1,229 @@
+//! The login of a command in the engines (docs/spec/deploy.md#secrets). The URLs of the release Compose file hold no
+//! password: each password is a file of `BIGBROTR_SECRETS_DIR`. A URL that holds its login, as those of the development
+//! stack do, is used as it is.
+
+use std::fmt::{self, Write as _};
+use std::path::{Path, PathBuf};
+
+use bigbrotr_store::migrations::secret::read_secret;
+
+use crate::cli::Failure;
+
+/// The ClickHouse user that a command logs in as (docs/spec/deploy.md#services).
+#[derive(Clone, Copy)]
+pub(crate) enum User {
+    Admin,
+    Collect,
+    Census,
+    Reader,
+}
+
+impl User {
+    const fn name(self) -> &'static str {
+        match self {
+            User::Admin => "admin",
+            User::Collect => "collect",
+            User::Census => "census",
+            User::Reader => "reader",
+        }
+    }
+}
+
+/// The PostgreSQL user of every role.
+const POSTGRES: &str = "bigbrotr";
+
+/// A password file that is missing or breaks the file rules. The text has the path and the rule, never a byte of it.
+#[derive(Debug)]
+pub(crate) struct Refused {
+    file: PathBuf,
+    why: String,
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "secret file {}: {}", self.file.display(), self.why)
+    }
+}
+
+impl From<Refused> for Failure {
+    fn from(refused: Refused) -> Failure {
+        Failure::config(
+            "the password of an engine cannot be read".into(),
+            refused.to_string(),
+            vec![format!(
+                "write the password into {} as one line, mode 0600, owned by the user that runs bigbrotr",
+                refused.file.display()
+            )],
+        )
+    }
+}
+
+/// `BIGBROTR_CLICKHOUSE_URL` of `env`, with the login of `user` when it names no user; `None` when it is not set.
+pub(crate) fn clickhouse(
+    user: User,
+    env: &impl Fn(&str) -> Option<String>,
+) -> Result<Option<String>, Refused> {
+    let user = user.name();
+    with_login(env, "BIGBROTR_CLICKHOUSE_URL", None, user)
+}
+
+/// `BIGBROTR_POSTGRES_URL` of `env`, with its password when it names the user of the roles and no password.
+pub(crate) fn postgres(env: &impl Fn(&str) -> Option<String>) -> Result<Option<String>, Refused> {
+    with_login(env, "BIGBROTR_POSTGRES_URL", Some(POSTGRES), POSTGRES)
+}
+
+/// The URL of `variable`. Its login is `bare` in the release Compose file: such a URL gets `user` and the password of
+/// its file. A text that is no URL stays as it is: the engine client says what is wrong with it.
+fn with_login(
+    env: &impl Fn(&str) -> Option<String>,
+    variable: &str,
+    bare: Option<&str>,
+    user: &str,
+) -> Result<Option<String>, Refused> {
+    let Some(url) = env(variable) else {
+        return Ok(None);
+    };
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return Ok(Some(url));
+    };
+    let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let (authority, after) = rest.split_at(end);
+    let (login, host) = match authority.rsplit_once('@') {
+        Some((login, host)) => (Some(login), host),
+        None => (None, authority),
+    };
+    if login != bare {
+        return Ok(Some(url));
+    }
+    let engine = if bare.is_none() { "ch" } else { "pg" };
+    let secrets = env("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| "/run/secrets".to_owned());
+    let password = password(&Path::new(&secrets).join(format!("{engine}_{user}")))?;
+    Ok(Some(format!("{scheme}://{user}:{password}@{host}{after}")))
+}
+
+/// The one line of `file`, percent-encoded for the login part of a URL.
+fn password(file: &Path) -> Result<String, Refused> {
+    let refused = |why: String| Refused {
+        file: file.to_owned(),
+        why,
+    };
+    let secret = read_secret(file).map_err(|r| refused(r.to_string()))?;
+    let line = secret.line().map_err(|rule| refused(rule.to_owned()))?;
+    let mut encoded = String::with_capacity(line.len());
+    for byte in line.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            encoded.push(char::from(byte));
+        } else {
+            let _ = write!(encoded, "%{byte:02X}");
+        }
+    }
+    Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs::Permissions;
+    use std::os::unix::fs::PermissionsExt;
+
+    use super::*;
+
+    /// The new folder of `test` with `files` (name, content, mode), and an environment that names it and the two URLs.
+    fn env(
+        test: &str,
+        files: &[(&str, &str, u32)],
+        ch: &str,
+        pg: &str,
+    ) -> (PathBuf, impl Fn(&str) -> Option<String> + use<>) {
+        let dir =
+            std::env::temp_dir().join(format!("bigbrotr-login-{test}-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        for (name, content, mode) in files {
+            let file = dir.join(name);
+            std::fs::write(&file, content).unwrap();
+            std::fs::set_permissions(&file, Permissions::from_mode(*mode)).unwrap();
+        }
+        let (secrets, ch, pg) = (dir.display().to_string(), ch.to_owned(), pg.to_owned());
+        let env = move |name: &str| match name {
+            "BIGBROTR_SECRETS_DIR" => Some(secrets.clone()),
+            "BIGBROTR_CLICKHOUSE_URL" => Some(ch.clone()),
+            "BIGBROTR_POSTGRES_URL" => Some(pg.clone()),
+            _ => None,
+        };
+        (dir, env)
+    }
+
+    const RELEASE: (&str, &str) = (
+        "http://clickhouse:8123/bigbrotr",
+        "postgres://bigbrotr@postgres:5432/bigbrotr",
+    );
+
+    /// docs/spec/deploy.md#secrets: a role reads `ch_<its ClickHouse user>` and `pg_bigbrotr`. The passwords hold each
+    /// character that ends or splits a part of a URL, and one that is not ASCII.
+    #[test]
+    fn login_comes_from_the_secret_files() {
+        let files = [
+            ("ch_collect", "a/b@c:d%\n", 0o600),
+            ("pg_bigbrotr", "p?q#r é", 0o400),
+        ];
+        let (dir, env) = env("files", &files, RELEASE.0, RELEASE.1);
+        assert_eq!(
+            clickhouse(User::Collect, &env).unwrap().unwrap(),
+            "http://collect:a%2Fb%40c%3Ad%25@clickhouse:8123/bigbrotr"
+        );
+        assert_eq!(
+            postgres(&env).unwrap().unwrap(),
+            "postgres://bigbrotr:p%3Fq%23r%20%C3%A9@postgres:5432/bigbrotr"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_url_with_its_login_reads_no_file() {
+        let (dir, _) = env("own", &[], "", "");
+        std::fs::remove_dir(&dir).unwrap();
+        for (ch, pg) in [
+            (
+                "http://admin:secret@127.0.0.1:8123/x",
+                "postgres://bigbrotr:p@127.0.0.1/x",
+            ),
+            ("http://default@h/x", "postgres://other@h/x"),
+            ("no url", "host=h user=bigbrotr"),
+        ] {
+            let env = |name: &str| match name {
+                "BIGBROTR_SECRETS_DIR" => Some(dir.display().to_string()),
+                "BIGBROTR_CLICKHOUSE_URL" => Some(ch.to_owned()),
+                _ => Some(pg.to_owned()),
+            };
+            assert_eq!(clickhouse(User::Reader, &env).unwrap().unwrap(), ch);
+            assert_eq!(postgres(&env).unwrap().unwrap(), pg);
+        }
+        assert!(clickhouse(User::Admin, &|_: &str| None).unwrap().is_none());
+    }
+
+    /// docs/spec/security.md#secrets, the key file rules: the refusal names the file and the rule, never a byte.
+    #[test]
+    fn a_refused_file_is_named_and_never_quoted() {
+        let files = [
+            ("ch_admin", "first-line\nsecond-line\n", 0o600),
+            ("ch_census", "open-to-all", 0o644),
+            ("ch_reader", "", 0o600),
+        ];
+        let (dir, env) = env("refused", &files, RELEASE.0, RELEASE.1);
+        for user in [User::Admin, User::Census, User::Reader, User::Collect] {
+            let text = clickhouse(user, &env).unwrap_err().to_string();
+            let file = dir.join(format!("ch_{}", user.name()));
+            let named = format!("secret file {}: ", file.display());
+            assert!(
+                text.starts_with(&named) && text.len() > named.len(),
+                "{text}"
+            );
+            assert!(
+                !text.contains("-line") && !text.contains("open-to"),
+                "{text}"
+            );
+        }
+        let text = postgres(&env).unwrap_err().to_string();
+        assert!(text.contains("pg_bigbrotr: missing"), "{text}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

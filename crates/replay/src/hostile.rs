@@ -58,6 +58,10 @@ pub enum Hostile {
     /// Answers a `REQ` with the stored events that match, and never with `EOSE`: the subscription gets the live
     /// events from the `REQ` on.
     NoEose,
+    /// `NoEose` for the subscriptions whose id starts with `sub`; a normal relay for every other request.
+    NoEoseOf {
+        sub: &'static str,
+    },
     Refuse(Refusal),
     /// Keeps at most `buffer` live events per connection that the socket has not taken, and skips the rest
     /// (`Counters::skipped`), like strfry for a client that does not read.
@@ -78,6 +82,11 @@ pub enum Hostile {
     },
     /// Has the corpus, the ids every normal relay holds, in its NIP-77 set, and serves none of them.
     AdvertisePopular,
+    /// Has the events of `ids` in its NIP-77 set with the others it holds, and serves none of `ids`: real events, which
+    /// another relay can serve.
+    Withhold {
+        ids: Vec<EventId>,
+    },
     /// Leaves the events of `hidden` out of its NIP-77 set, and with `broad_req` out of the answers of a filter
     /// without `ids` too; a filter with `ids` gets them.
     HideFromSet {
@@ -160,6 +169,11 @@ pub enum Hostile {
         write: WriteGate,
         serve: bool,
     },
+    /// Reads open; every `EVENT` gets `OK false` with this text.
+    RefuseWrites(&'static str),
+    /// Takes an `EVENT` with `OK true` and serves it only from `Handle::index` on, as a relay whose readers find an
+    /// event some time after it was taken.
+    LateRead,
 }
 
 /// When a `NoReadChallenge` relay takes an `EVENT`.
@@ -359,6 +373,9 @@ pub(crate) fn hold(mode: Option<&Hostile>, corpus: &[Event]) -> Holding {
         Some(Hostile::Advertise { ids, serve: true }) => stored.extend(advertised(*ids, true)),
         Some(Hostile::Advertise { ids, serve: false }) => announced = advertised(*ids, false),
         Some(Hostile::AdvertisePopular) => announced = std::mem::take(&mut stored),
+        Some(Hostile::Withhold { ids }) => {
+            announced = stored.extract_if(.., |e| ids.contains(&e.id)).collect();
+        }
         Some(Hostile::DepthLimit { days }) => {
             let newest = corpus.iter().map(|e| e.created_at).max().unwrap_or(0);
             depth_from = newest.saturating_sub(u64::from(*days) * 86_400);
@@ -537,6 +554,9 @@ pub(crate) fn admit_write(
 ) -> Result<Event, &'static str> {
     if let Some(Hostile::WriteAuth { .. }) = mode {
         return Err("auth-required: this relay takes writes only after AUTH");
+    }
+    if let Some(Hostile::RefuseWrites(text)) = mode {
+        return Err(text);
     }
     if wants_auth_to_write(mode, authed) {
         return Err("auth-required: authenticate to write here");
