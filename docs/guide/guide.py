@@ -233,10 +233,10 @@ def run(binary, *args):
 
 
 def help_commands(text):
-    """The commands that a help lists, in order: each stands two columns in, and no option does. Those of `bigbrotr`
-    itself are in groups."""
+    """The commands that a help lists, in order and once: each stands two columns in, and no option does. Those of
+    `bigbrotr` itself are in groups, and `config` is in two."""
     listed = text.split("\nGlobal options:\n")[0]
-    return re.findall(r"^  ([a-z][a-z0-9-]*)(?:\s|$)", listed, re.M)
+    return list(dict.fromkeys(re.findall(r"^  ([a-z][a-z0-9-]*)(?:\s|$)", listed, re.M)))
 
 
 def pre(text):
