@@ -48,9 +48,9 @@ const EVENTS: &str = "month_events";
 const BODIES: &str = "month_bodies";
 /// What the slices of a month count.
 const SLICED_BY: &[&str] = &[BODIES];
-/// A row of `month_events` is made of an event, its copies, about 5, and the facts that are joined to it, about 2.8 KB in
-/// all (measured on a month of the corpus): so a slice of a month has this many times fewer events than a slice of a day
-/// has rows (docs/spec/statistics.md#slices).
+/// A row of `month_events` is made of an event, its copies, about 5, and the facts that are joined to it, about 2.8 KB
+/// in all (measured on a month of the corpus): so a slice of a month has this many times fewer events than a slice of a
+/// day has rows (docs/spec/statistics.md#slices).
 const ROWS_OF_AN_EVENT: u64 = 8;
 /// The job lock of `month_events`.
 pub(super) const LOCK: &str = "month_events";
@@ -92,9 +92,9 @@ pub fn tables() -> Result<[Table; 9], Error> {
 #[derive(Clone, Copy, Debug)]
 pub struct Table {
     pub name: &'static str,
-    /// The `INSERT INTO <name>_next … SELECT` of the month `{m}` from `month_events`: every row that it writes has the month
-    /// `{m}` (`Table::partition`: a `{m:Date}` reads `YYYYMMDD`) and `as_of` = `{d}`. With `Reads::Authors` it reads the
-    /// working table of `author_volume`, and its `{m}` is `YYYYMM`.
+    /// The `INSERT INTO <name>_next … SELECT` of the month `{m}` from `month_events`: every row that it writes has the
+    /// month `{m}` (`Table::partition`: a `{m:Date}` reads `YYYYMMDD`) and `as_of` = `{d}`. With `Reads::Authors` it
+    /// reads the working table of `author_volume`, and its `{m}` is `YYYYMM`.
     pub sql: &'static str,
     /// The file joins rows of other tables to the events, so it goes slice by slice, as `INSERT INTO <name>_slice …
     /// SELECT` (`Sliced::sql`). The rows of one key from two slices stay apart, and the read sums them.
@@ -193,13 +193,13 @@ pub enum Reads {
     Ranks,
     /// No parameter: the working table of `author_volume`, which has the events of each author of the month.
     Authors,
-    /// `{restricted}`: the kinds that a relay serves only to a party. The targets of the deletion requests, and what a check
-    /// or an audit found of them later.
+    /// `{restricted}`: the kinds that a relay serves only to a party. The targets of the deletion requests, and what a
+    /// check or an audit found of them later.
     Requests,
     /// No parameter: the removals of the month with their causes, and the audits that could find one.
     Holders,
-    /// No parameter. As `Holders`, and what each relay states: `absence` fills its working table with the file, and counts
-    /// two tables from that.
+    /// No parameter. As `Holders`, and what each relay states: `absence` fills its working table with the file, and
+    /// counts two tables from that.
     Expected,
 }
 
@@ -285,8 +285,8 @@ struct Growth {
     names: u64,
 }
 
-/// The months with a due table, the one with the oldest run of a table first, each with these tables, in the order in which
-/// they read each other: what `run` takes at once.
+/// The months with a due table, the one with the oldest run of a table first, each with these tables, in the order in
+/// which they read each other: what `run` takes at once.
 pub async fn waiting(job: Job<'_>, session: &Session) -> Result<Vec<(u32, Vec<Table>)>, Error> {
     let mut months: BTreeMap<u32, (Option<u16>, Vec<Table>)> = BTreeMap::new();
     for table in tables()? {
@@ -371,10 +371,10 @@ struct Pass {
     slices: Vec<Slice>,
 }
 
-/// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to the last insert day that
-/// `Table::grows_in` holds, and puts it in place of the month before. It reads the events of the month once for all of
-/// them, one part of at most `k` rows at a time. A table that fails holds back no other one; an error of the events
-/// themselves is the error of the call.
+/// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to the last insert day
+/// that `Table::grows_in` holds, and puts it in place of the month before. It reads the events of the month once for
+/// all of them, one part of at most `k` rows at a time. A table that fails holds back no other one; an error of the
+/// events themselves is the error of the call.
 pub async fn run(
     job: Job<'_>,
     session: &Session,

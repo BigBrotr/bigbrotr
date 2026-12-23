@@ -186,9 +186,9 @@ async fn answered() -> Rig {
     rig
 }
 
-// Property: slices of seven events (K is 8 times that), which cut the days of an author, give the rows of one slice in each of the four
-// tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one slice, whose cells
-// are counted by hand here, and which each table's own test compares with a direct query.
+// Property: slices of seven events (K is 8 times that), which cut the days of an author, give the rows of one slice in
+// each of the four tables, the distinct days of `selective_absence_author` included. Source of truth: the run in one
+// slice, whose cells are counted by hand here, and which each table's own test compares with a direct query.
 #[tokio::test]
 async fn slices_sum() {
     let rig = answered().await;
@@ -208,9 +208,9 @@ async fn slices_sum() {
 
 // Property: the due tables of a month run together, from one read of its events: `month_events` alone reads `sightings`
 // over the month, once per slice, and the slices do not overlap; `month_bodies` alone reads `events` over it, once.
-// `deletion_compliance` reads the sightings and the bodies of the requests that it found by their keys, and no other table
-// reads either. Every table has one `as_of` and the
-// rows that a run of it alone gives. Source of truth: `system.query_log`, and the runs of one table.
+// `deletion_compliance` reads the sightings and the bodies of the requests that it found by their keys, and no other
+// table reads either. Every table has one `as_of` and the rows that a run of it alone gives. Source of truth:
+// `system.query_log`, and the runs of one table.
 #[tokio::test]
 async fn one_read_for_all() {
     let rig = Rig::new().await;

@@ -1,8 +1,8 @@
 -- What the versions of day_new changed in list_span, for the lists of the kinds {kinds} of the authors {p} to {q}
--- (docs/spec/statistics.md#list-span), from list_versions: the spans of now that were not there before {d1}, or that end at
--- another time, and with gone = 1 the spans of before that begin at another version now. A span is the unbroken run of
--- versions that name a key; with the zero key each version is a span of its own. The valid p tags of a version: 64 hex
--- digits, no key of 32 zero bytes and not the author.
+-- (docs/spec/statistics.md#list-span), from list_versions: the spans of now that were not there before {d1}, or that
+-- end at another time, and with gone = 1 the spans of before that begin at another version now. A span is the unbroken
+-- run of versions that name a key; with the zero key each version is a span of its own. The valid p tags of a version:
+-- 64 hex digits, no key of 32 zero bytes and not the author.
 INSERT INTO list_span_slice
 SELECT kind, target, author, t_from, list, if(is_now, to_now, to_before), ins, known, {d2:UInt16}, NOT is_now
 FROM (

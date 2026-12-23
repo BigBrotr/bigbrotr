@@ -32,9 +32,9 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
-    /// One statement per slice on the record itself, no working table; and one that reads windows, which have no id to cut
-    /// by. The slices count the rows of the insert days that the step starts from: those of the table `of`, from `back.0`
-    /// days before the first day to `back.1` before the last one. The rows go into `<table>_part`.
+    /// One statement per slice on the record itself, no working table; and one that reads windows, which have no id to
+    /// cut by. The slices count the rows of the insert days that the step starts from: those of the table `of`, from
+    /// `back.0` days before the first day to `back.1` before the last one. The rows go into `<table>_part`.
     Range {
         file: &'static str,
         of: &'static str,
@@ -52,7 +52,8 @@ enum Fill {
     Classes(&'static str),
     /// `list_span`: the lists of these kinds, for the authors with a new version (`lists`).
     Lists(&'static [u16]),
-    /// `write_relay_span`: the lists of kind 10002, for the authors with a new version, through the URL rules (`lists`).
+    /// `write_relay_span`: the lists of kind 10002, for the authors with a new version, through the URL rules
+    /// (`lists`).
     WriteRelays,
     /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
     Sessions(&'static str),
@@ -89,8 +90,9 @@ impl Step {
     }
 
     /// Whether a rebuild fills the table one month at a time, of `created_at` or `asked_at`: the working tables, the
-    /// record itself or `samples` give all of its rows. Two more read the working tables only to find what a day touched,
-    /// the periods of `active_authors` and the authors of a list: a rebuild makes them from every row, by their step.
+    /// record itself or `samples` give all of its rows. Two more read the working tables only to find what a day
+    /// touched, the periods of `active_authors` and the authors of a list: a rebuild makes them from every row, by
+    /// their step.
     pub(in crate::stats) fn by_month(&self) -> bool {
         self.of_samples()
             || matches!(self.fill, Fill::Range { .. })
@@ -474,8 +476,9 @@ pub(in crate::stats) async fn census_days(job: Job<'_>) -> Result<Option<(u16, u
     Ok(ended.map(|&(first, open)| (first, open - 1)))
 }
 
-/// Runs `step` for the insert days `days`, whose working tables have `slices`, and writes its checkpoint with the last one. The error of a step leaves `failed` in the checkpoint, but for a `sum`
-/// table whose rows never began to go in place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
+/// Runs `step` for the insert days `days`, whose working tables have `slices`, and writes its checkpoint with the last
+/// one. The error of a step leaves `failed` in the checkpoint, but for a `sum` table whose rows never began to go in
+/// place: it is whole, and the step runs again (docs/spec/statistics.md#sum-once).
 pub(super) async fn run(
     job: Job<'_>,
     session: &Session,

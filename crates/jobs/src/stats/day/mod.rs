@@ -1,6 +1,6 @@
-//! The job per insert day (docs/spec/statistics.md#day-job): for the closed insert days that a statistics table lacks, the
-//! oldest first, it fills the working tables once and runs the step of each table, each followed by its checkpoint. A run
-//! makes one pass, for as many days as fit, so another heavy job can go between two.
+//! The job per insert day (docs/spec/statistics.md#day-job): for the closed insert days that a statistics table lacks,
+//! the oldest first, it fills the working tables once and runs the step of each table, each followed by its checkpoint.
+//! A run makes one pass, for as many days as fit, so another heavy job can go between two.
 
 mod lists;
 pub(super) mod pass;
@@ -38,8 +38,8 @@ pub(crate) fn tables_of_insert_days() -> Vec<&'static str> {
 pub struct Report {
     /// The last closed insert day; `None`: no day is closed.
     pub closed: Option<Day>,
-    /// The days that the run worked on: those of its pass, then the last closed one for the whole tables, which are made
-    /// once no day waits.
+    /// The days that the run worked on: those of its pass, then the last closed one for the whole tables, which are
+    /// made once no day waits.
     pub days: Vec<Done>,
     pub failed: Vec<Failure>,
     /// More days wait: the next run takes them.
@@ -93,8 +93,8 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
-/// Whether a table or the checks lack a day at `now` that `run` can bring: a closed insert day, or one that ended for the
-/// census. As a run does, it queues the rebuild of a failed `sum` table, which gets its days no other way.
+/// Whether a table or the checks lack a day at `now` that `run` can bring: a closed insert day, or one that ended for
+/// the census. As a run does, it queues the rebuild of a failed `sum` table, which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
     let tables = tables(job, &session, now).await?;
@@ -102,9 +102,9 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 }
 
 /// Brings the statistics tables and the checks forward by one pass, up to the last closed insert day at `now`, within
-/// `limits`; `Report::waits`: another run goes on. `None`: another run or a rebuild holds the working tables, and nothing
-/// changed. A step that fails is in the report, and the tables that do not wait for it go on; an error of the job itself,
-/// as a failed pass, is the error of the call, with every ended step kept.
+/// `limits`; `Report::waits`: another run goes on. `None`: another run or a rebuild holds the working tables, and
+/// nothing changed. A step that fails is in the report, and the tables that do not wait for it go on; an error of the
+/// job itself, as a failed pass, is the error of the call, with every ended step kept.
 pub async fn run(
     job: Job<'_>,
     now: SystemTime,

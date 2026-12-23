@@ -1,5 +1,5 @@
-//! The day pass (docs/spec/statistics.md#day-job): the working tables that every step of a range of insert days reads. A
-//! rebuild runs the same files for one month of `created_at` at a time (docs/spec/statistics.md#rebuild).
+//! The day pass (docs/spec/statistics.md#day-job): the working tables that every step of a range of insert days reads.
+//! A rebuild runs the same files for one month of `created_at` at a time (docs/spec/statistics.md#rebuild).
 
 use std::ops::RangeInclusive;
 
@@ -33,8 +33,8 @@ pub(in crate::stats) const COUNTED: &[&str] = &["sightings", BODIES];
 /// (docs/spec/statistics.md#slices): so it takes this many slices at once.
 const KNOWN_SLICES: u64 = 8;
 
-/// Makes the working tables new and fills all of them with the insert days `d1` to `d2`, one slice of at most `k` rows of
-/// those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
+/// Makes the working tables new and fills all of them with the insert days `d1` to `d2`, one slice of at most `k` rows
+/// of those days at a time, and returns the slices. `session` holds the job lock `day_pass`.
 pub async fn pass(
     job: Job<'_>,
     session: &Session,
@@ -45,11 +45,11 @@ pub async fn pass(
     fill(job, session, &wanted, days, 0..=u64::MAX, k).await
 }
 
-/// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events whose
-/// `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys that the
-/// days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is the end of
-/// its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content gives a facet,
-/// then every other kind, whose content it does not read. Returns the slices, which hold every row.
+/// Makes the working tables new and fills those of `wanted`, with the ones that they are made from, with the events
+/// whose `created_at` is in `range`. From the insert day 0 on every row is wanted, so no statement looks for the keys
+/// that the days touched, and no event was known before. With no `day_events` the arrival of an event in `day_new` is
+/// the end of its insert day. With `FACETS` wanted the copy of the bodies takes two sends: the kinds whose content
+/// gives a facet, then every other kind, whose content it does not read. Returns the slices, which hold every row.
 pub(in crate::stats) async fn fill(
     job: Job<'_>,
     session: &Session,

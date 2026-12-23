@@ -1,10 +1,10 @@
--- The versions of the lists of the kinds {kinds} of the authors {p} to {q}, each with the end of the span in which it held
--- (docs/spec/statistics.md#lists), in two states: now, with every version up to the insert day {d2}, and before {d1}. A
--- version competes by the rules of current: not more than 86,400 s after its arrival, and at an equal created_at the lowest
--- id last, so the other ones hold for no time. The arrival is the one of day_new: each pair on its first insert day, and only
--- the pairs known by the first insert day of the version. n: the place among the versions of the author that hold; one that
--- does not has a place apart, next to no other one. {every}: of every author, as a rebuild reads them; else of those with a
--- version in day_new.
+-- The versions of the lists of the kinds {kinds} of the authors {p} to {q}, each with the end of the span in which it
+-- held (docs/spec/statistics.md#lists), in two states: now, with every version up to the insert day {d2}, and before
+-- {d1}. A version competes by the rules of current: not more than 86,400 s after its arrival, and at an equal
+-- created_at the lowest id last, so the other ones hold for no time. The arrival is the one of day_new: each pair on
+-- its first insert day, and only the pairs known by the first insert day of the version. n: the place among the
+-- versions of the author that hold; one that does not has a place apart, next to no other one. {every}: of every
+-- author, as a rebuild reads them; else of those with a version in day_new.
 INSERT INTO list_versions_slice
 WITH
   stored AS (

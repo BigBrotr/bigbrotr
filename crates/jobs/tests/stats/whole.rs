@@ -69,8 +69,8 @@ async fn equals_a_rebuild(rig: &Rig, day: i32) {
 
 // Property: a day reads the lists of the authors with a new version alone, and after each day the two tables equal a
 // rebuild from every version: with versions in a random order, late ones between two older ones, two of one second, a
-// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month takes the versions of
-// it out by the rebuild that it queues, and the day after it goes on right. Source of truth: the rebuild, whose rows
+// date in the future, lists at `meta`, and an author whose every version is new. A prune of a month takes the versions
+// of it out by the rebuild that it queues, and the day after it goes on right. Source of truth: the rebuild, whose rows
 // `graph::follow_span_equals_direct` and `authors::relay_list_equals_direct` compare with the record.
 #[tokio::test]
 async fn changed_authors_equals_rebuild() {

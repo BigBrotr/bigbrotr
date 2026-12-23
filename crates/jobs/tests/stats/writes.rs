@@ -61,12 +61,12 @@ async fn direct(rig: &Rig, asked: &[(&str, u32, u64)]) -> Vec<(String, String)> 
 // order in which they came: three versions on three insert days, the newest first; of two with one `created_at` the
 // lowest id holds and the other has an empty span; one dated 86,401 s after its arrival is in no row, and one dated
 // 86,400 s after it is; a version at `meta` has its span and no relay, and the read answers `unknown`,
-// `list_not_kept`; a time before the first version answers `unknown`, `no_list`. A relay with the marker `read`, or with
-// one that NIP-65 does not know, is no write relay; a marker of that sort beside none has no row. A URL that the rules
-// refuse is in no row, two forms of one URL are one row, and an alias keeps its URL and counts for its relay. A version
-// stored at `meta` and at `full` has its relays, whichever row came first. The arrival is the one of the first insert
-// day, from no import: an earlier time on a later day or in an import takes no version out. A version that came after the
-// last day of the job is not in the table yet. Source of truth: the rows and answers written here
+// `list_not_kept`; a time before the first version answers `unknown`, `no_list`. A relay with the marker `read`, or
+// with one that NIP-65 does not know, is no write relay; a marker of that sort beside none has no row. A URL that the
+// rules refuse is in no row, two forms of one URL are one row, and an alias keeps its URL and counts for its relay. A
+// version stored at `meta` and at `full` has its relays, whichever row came first. The arrival is the one of the first
+// insert day, from no import: an earlier time on a later day or in an import takes no version out. A version that came
+// after the last day of the job is not in the table yet. Source of truth: the rows and answers written here
 // (docs/spec/statistics.md#claim-tests), and the direct query over `events` and `sightings`.
 #[tokio::test]
 async fn write_relay_span_equals_versions() {

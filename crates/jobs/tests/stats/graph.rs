@@ -64,14 +64,15 @@ async fn gained_and_lost(rig: &Rig, key: &str, (t0, t1): (u64, u64)) -> String {
     rig.read(&sql).await.remove(0)
 }
 
-// Property: the graph at a past cut is the one that the installation knew then, and the newest one is `bb.follows`. Author
-// A has three lists (B and C; then B and D, D twice, with a value that is no hex, itself and the zero key; then none), E
-// a second list that came two days after its `created_at`, F two lists of one second, of which the lowest id holds, G a
-// list at `meta`, whose follows are not known, and H a list dated in the future, which is in no row; B, C and D have no
-// list. An import with an earlier sighting takes no list out, a list stored at `meta` and at `full` has its follows, and
-// one that came after the last day of the job is not there yet. A follower is gained when the list before named the key
-// not, never by a first list, and lost by the next list, an empty one too. Source of truth: the edges and counts of
-// docs/spec/statistics.md#list-span, the versions written here, and the direct query over `events` and `sightings`.
+// Property: the graph at a past cut is the one that the installation knew then, and the newest one is `bb.follows`.
+// Author A has three lists (B and C; then B and D, D twice, with a value that is no hex, itself and the zero key; then
+// none), E a second list that came two days after its `created_at`, F two lists of one second, of which the lowest id
+// holds, G a list at `meta`, whose follows are not known, and H a list dated in the future, which is in no row; B, C
+// and D have no list. An import with an earlier sighting takes no list out, a list stored at `meta` and at `full` has
+// its follows, and one that came after the last day of the job is not there yet. A follower is gained when the list
+// before named the key not, never by a first list, and lost by the next list, an empty one too. Source of truth: the
+// edges and counts of docs/spec/statistics.md#list-span, the versions written here, and the direct query over `events`
+// and `sightings`.
 #[tokio::test]
 async fn follow_span_equals_direct() {
     let rig = Rig::new().await;
@@ -171,10 +172,10 @@ async fn follow_span_equals_direct() {
     assert_eq!(gained_and_lost(&rig, &d, from).await, "1 0");
 }
 
-// Property: the open rows of kind 10000 are the public `p` tags of the current kind 10000 of each author: each valid key once, none of an
-// older list, of another kind, of itself or of the zero key, and none that stands in the content, whose private part is
-// encrypted; an empty newest list has no row, and a list of a later day replaces the one before. Source of truth: the
-// edges written here (docs/spec/statistics.md#mutes).
+// Property: the open rows of kind 10000 are the public `p` tags of the current kind 10000 of each author: each valid
+// key once, none of an older list, of another kind, of itself or of the zero key, and none that stands in the content,
+// whose private part is encrypted; an empty newest list has no row, and a list of a later day replaces the one before.
+// Source of truth: the edges written here (docs/spec/statistics.md#mutes).
 #[tokio::test]
 async fn mutes_equals_direct() {
     let rig = Rig::new().await;

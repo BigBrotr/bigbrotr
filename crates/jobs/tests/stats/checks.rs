@@ -24,11 +24,11 @@ async fn lone_sighting(rig: &Rig, n: u64, ins: i32) {
 }
 
 // Property: the pass that fills the tables stores both checks of each of its days, and names each fault on its day: a
-// sighting with no body, and a body with no sighting. No fault is an event that only an import holds, a body on a day with
-// provenance `off`, one that `prune_kept` names, one of a month that `prune --provenance` took, one whose sighting came a
-// day before or a day after it, and a second row of a body of an earlier day. While a prune runs no check is stored, and
-// the tables go on; after it a pass counts the days that wait, with no step. Source of truth: the events written here and
-// docs/spec/data.md#write-chain.
+// sighting with no body, and a body with no sighting. No fault is an event that only an import holds, a body on a day
+// with provenance `off`, one that `prune_kept` names, one of a month that `prune --provenance` took, one whose sighting
+// came a day before or a day after it, and a second row of a body of an earlier day. While a prune runs no check is
+// stored, and the tables go on; after it a pass counts the days that wait, with no step. Source of truth: the events
+// written here and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn found_by_the_pass() {
     let rig = Rig::new().await;

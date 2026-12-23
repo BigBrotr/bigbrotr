@@ -1,8 +1,9 @@
 -- The body rows of the insert days {d1} to {d2}, copied once for a pass (docs/spec/statistics.md#day-job), so that no
--- slice reads events again: its key begins with the kind and the author, and a slice is a range {a} to {b} of created_at
--- with the ids {i} to {j}. No grouping: each row of a key is a row here. {bodies}: with false the tags are not read.
--- With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two sends: with
--- {content} true the kinds whose content is read, with {content} false every other kind, and then no content is read.
+-- slice reads events again: its key begins with the kind and the author, and a slice is a range {a} to {b} of
+-- created_at with the ids {i} to {j}. No grouping: each row of a key is a row here. {bodies}: with false the tags are
+-- not read. With {facets} true each row has its facets (docs/spec/statistics.md#day-tags), and the copy takes two
+-- sends: with {content} true the kinds whose content is read, with {content} false every other kind, and then no
+-- content is read.
 INSERT INTO day_bodies_slice
 SELECT kind, pubkey, created_at, id, content_len, level,
        if({bodies:Bool} AND (kind IN (0, 3, 5, 62) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999),

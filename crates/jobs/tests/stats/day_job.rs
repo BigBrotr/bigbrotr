@@ -259,10 +259,9 @@ async fn stopped_run_goes_on() {
     assert_eq!(content(&rig).await, whole);
 }
 
-// Property: with a bound that one day fills, days with no row and days with rows are done one at a time, the oldest first,
-// up to the last closed one;
-// a day that has not ended is not worked on. A day whose checks maintain has stored is still closed for the job, also
-// when no other day is. Source of truth: the days written here.
+// Property: with a bound that one day fills, days with no row and days with rows are done one at a time, the oldest
+// first, up to the last closed one; a day that has not ended is not worked on. A day whose checks maintain has stored
+// is still closed for the job, also when no other day is. Source of truth: the days written here.
 #[tokio::test]
 async fn days_oldest_first() {
     let rig = Rig::new().await;
@@ -313,8 +312,8 @@ pub(crate) async fn working(rig: &Rig) -> [Vec<String>; 4] {
 // Property: a day with rows in two months and one hour above K gives the same working tables in slices of 1,000 rows as
 // in one slice; every statement of a slice names its bounds, the slices do not overlap, and each holds at most K rows;
 // `day_new` has each event new on the day once, with the level and the tags of the richest row. A second fill begins on
-// new tables: nothing of the first one stays. Source of truth: the rows written here, counted by the test's own SQL, and
-// `system.query_log`.
+// new tables: nothing of the first one stays. Source of truth: the rows written here, counted by the test's own SQL,
+// and `system.query_log`.
 #[tokio::test]
 async fn slices_equal_one_pass() {
     const K: u64 = 1_000;

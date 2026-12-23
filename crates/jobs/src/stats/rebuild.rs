@@ -481,9 +481,10 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
-/// relays by another relay map than the loaded one, one with a level raise after its wait, a table of lists after a prune
-/// of its kinds, `deletion` once a refetch of requests has ended, and one with a queued job row `rebuild:<table>`. `None`: no table needs it, no insert day is
-/// closed (for `relay_reach`: no day has ended for the census), or another process rebuilds one of them.
+/// relays by another relay map than the loaded one, one with a level raise after its wait, a table of lists after a
+/// prune of its kinds, `deletion` once a refetch of requests has ended, and one with a queued job row
+/// `rebuild:<table>`. `None`: no table needs it, no insert day is closed (for `relay_reach`: no day has ended for the
+/// census), or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
     now: SystemTime,
@@ -1076,8 +1077,8 @@ impl Rebuild<'_> {
         Ok(gone)
     }
 
-    /// Runs every month of `tables` again, one month of all of them at a time, but the removed ones, which keep their rows or
-    /// lose them after the last run. A table that fails is left out of the months after it.
+    /// Runs every month of `tables` again, one month of all of them at a time, but the removed ones, which keep their
+    /// rows or lose them after the last run. A table that fails is left out of the months after it.
     async fn monthly(
         &self,
         tables: &[monthly::Table],

@@ -170,8 +170,8 @@ impl Rig {
             .collect()
     }
 
-    /// Runs the job at 00:15 UTC after the insert day `day`, within `limits`, until no day waits or a step fails; returns
-    /// what all the runs did. A run works on a day exactly when `day::due` says so.
+    /// Runs the job at 00:15 UTC after the insert day `day`, within `limits`, until no day waits or a step fails;
+    /// returns what all the runs did. A run works on a day exactly when `day::due` says so.
     pub(crate) async fn run_k(&self, day: i32, limits: impl Into<Limits>) -> Report {
         let limits = limits.into();
         let mut all = Report::default();

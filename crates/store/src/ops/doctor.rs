@@ -1,7 +1,8 @@
 //! `bigbrotr doctor`: the engines, the schema, the data counts, the six record invariants, the parts of the record
 //! tables and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It writes
-//! nothing. The two invariants that read the record come from `invariant_day` for the days that the day job checked and are
-//! read on the record for the open days; a closed day that it has not checked is named, and `--full` reads every day.
+//! nothing. The two invariants that read the record come from `invariant_day` for the days that the day job checked and
+//! are read on the record for the open days; a closed day that it has not checked is named, and `--full` reads every
+//! day.
 
 mod backup;
 mod day;
@@ -57,8 +58,8 @@ pub struct DoctorDoc {
     /// record (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_checked_to: Option<String>,
-    /// The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent when
-    /// there is none, and with `--full` (v0.5).
+    /// The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent
+    /// when there is none, and with `--full` (v0.5).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_not_checked: Option<NotChecked>,
     /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending

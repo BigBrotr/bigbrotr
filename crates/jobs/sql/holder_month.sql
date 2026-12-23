@@ -1,7 +1,7 @@
 -- The events of the month {m}, each counted once per dim by the set of canonical relays that were seen holding it
--- (docs/spec/statistics.md#holder-month): cover, by the holder with the best place; no_other_host and no_other_network, by
--- the one host or network of every holder. The restricted kinds are left out, as in seen_only_here. g: the relays of the
--- rank rows of the run, the place of each, its host, and the number and the name of its network.
+-- (docs/spec/statistics.md#holder-month): cover, by the holder with the best place; no_other_host and no_other_network,
+-- by the one host or network of every holder. The restricted kinds are left out, as in seen_only_here. g: the relays of
+-- the rank rows of the run, the place of each, its host, and the number and the name of its network.
 INSERT INTO holder_month_next
 WITH (
   SELECT (groupArray(ranked.relay), groupArray(ranked.position), groupArray(r.host),

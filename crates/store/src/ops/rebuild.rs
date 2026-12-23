@@ -512,8 +512,8 @@ mod tests {
     use super::{Lock, shown};
     use crate::testkit::TempDb;
 
-    // Property: the lock of a rebuild is freed once: the next take gets it, and a session that lost it gives an error at
-    // its release and not a clean end. Source of truth: the answer of `pg_advisory_unlock` on another session.
+    // Property: the lock of a rebuild is freed once: the next take gets it, and a session that lost it gives an error
+    // at its release and not a clean end. Source of truth: the answer of `pg_advisory_unlock` on another session.
     #[tokio::test]
     async fn a_release_of_a_lost_lock_is_an_error() {
         const NAME: &str = "rebuild:by_time";

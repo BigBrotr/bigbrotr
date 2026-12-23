@@ -645,8 +645,8 @@ fix\tinvariants.cursors_beyond_acknowledged\tbigbrotr doctor
         assert!(judged.contains("events without sighting 6 ✗"), "{judged}");
     }
 
-    // Property: the closed insert days that no pass has checked are named beside the counts, with no mark: one day and a
-    // range, for people and in a pipe. Source of truth: docs/spec/cli.md#doctor ("not checked").
+    // Property: the closed insert days that no pass has checked are named beside the counts, with no mark: one day and
+    // a range, for people and in a pipe. Source of truth: docs/spec/cli.md#doctor ("not checked").
     #[test]
     fn doctor_names_the_days_not_checked() {
         let of = |from: &str, to: &str| DoctorDoc {

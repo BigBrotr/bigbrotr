@@ -241,8 +241,8 @@ async fn overlap_equals_pair_join() {
     assert_eq!(rig.read(OVERLAP).await, direct);
 }
 
-// Property: as `overlap_equals_pair_join`, for the slices. Source of truth: the same month in one slice, and the statements
-// of the slices in `system.query_log`.
+// Property: as `overlap_equals_pair_join`, for the slices. Source of truth: the same month in one slice, and the
+// statements of the slices in `system.query_log`.
 #[tokio::test]
 async fn monthly_slices_exact() {
     let rig = Rig::new().await;

@@ -1,5 +1,5 @@
-//! The day pass (docs/spec/statistics.md#day-job): what it reads, and that its tables follow the record whatever the days
-//! and the slices of a pass.
+//! The day pass (docs/spec/statistics.md#day-job): what it reads, and that its tables follow the record whatever the
+//! days and the slices of a pass.
 
 use std::collections::BTreeMap;
 
@@ -10,8 +10,8 @@ use crate::day_job::checked;
 use crate::rebuild::rows;
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
-/// Events of the insert day `day` for the tables of a day: notes and lists of three authors on two relays, one of a month
-/// before, one that an import holds, and one more relay for the note of the day before.
+/// Events of the insert day `day` for the tables of a day: notes and lists of three authors on two relays, one of a
+/// month before, one that an import holds, and one more relay for the note of the day before.
 fn a_day(day: i32) -> Vec<Ev> {
     let at = u64::try_from(day).unwrap() * DAY;
     let id = |n: u64| hex32(0x10, at + n);
@@ -53,10 +53,10 @@ async fn tables(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
     tables
 }
 
-// Property: a pass over three days that wait gives every table the rows of three passes over one day, also when a step of
-// it stops: its table stays behind, the others go on, and the next pass takes the three days for it. No list and no
-// deletion changes here what a relay owes for an event of a day before, which a pass reads as of its last day. Source of
-// truth: the tables of one day at a time.
+// Property: a pass over three days that wait gives every table the rows of three passes over one day, also when a step
+// of it stops: its table stays behind, the others go on, and the next pass takes the three days for it. No list and no
+// deletion changes here what a relay owes for an event of a day before, which a pass reads as of its last day. Source
+// of truth: the tables of one day at a time.
 #[tokio::test]
 async fn several_at_once() {
     let written = async || {
@@ -133,9 +133,9 @@ const DIRECT: [(&str, &str); 4] = [
 ];
 
 // Property: the tables made from the one copy of the bodies equal a direct count over the record, whatever the slices:
-// with a body in two rows of one day, a second row of a body of the day before, an event of a month before, one that only
-// an import holds, a pair whose body came a day before, and a kind that a prune took out. Source of truth: the direct
-// queries, which group the record and name no working table.
+// with a body in two rows of one day, a second row of a body of the day before, an event of a month before, one that
+// only an import holds, a pair whose body came a day before, and a kind that a prune took out. Source of truth: the
+// direct queries, which group the record and name no working table.
 #[tokio::test]
 async fn copy_equals_slices() {
     let rig = Rig::new().await;
@@ -186,9 +186,9 @@ async fn copy_equals_slices() {
     assert_eq!(of_k[0], of_k[1]);
 }
 
-/// Writes a month of `of_month` events on three relays each that came on the insert day `D - 1`, and `of_day` that came on
-/// `D`, 9 of 10 of them dated on that day, then runs the job for `D` with slices of `k` rows and
-/// returns the rows that it read.
+/// Writes a month of `of_month` events on three relays each that came on the insert day `D - 1`, and `of_day` that came
+/// on `D`, 9 of 10 of them dated on that day, then runs the job for `D` with slices of `k` rows and returns the rows
+/// that it read.
 async fn rows_read(of_month: u64, of_day: u64, k: u64) -> u64 {
     let rig = Rig::new().await;
     let write = async |first: u64, n: u64, at: String, ins: i32| {
@@ -235,8 +235,8 @@ async fn rows_read(of_month: u64, of_day: u64, k: u64) -> u64 {
 }
 
 // Property: a day costs what it brought: with the same new events and the same K, the job reads at most twice the rows
-// when the month holds ten times the events. A pass that asked the month once per slice would read it once more for each
-// one. Source of truth: `system.query_log`.
+// when the month holds ten times the events. A pass that asked the month once per slice would read it once more for
+// each one. Source of truth: `system.query_log`.
 #[tokio::test]
 async fn cost_follows_the_day() {
     let (small, large) = tokio::join!(

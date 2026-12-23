@@ -1,13 +1,13 @@
--- The events of the slice {a} to {b} of a month with the ids {i} to {j}, one row each, with all that the monthly tables ask
--- of an event (docs/spec/statistics.md#month-events): its facts, the removal rules that hold for it, the write relays of its
--- author at created_at, and its copies, one per canonical relay seen holding it. From the rows up to the insert day {d}. A
--- pseudo relay of an import holds nothing. The bodies come from month_bodies.
+-- The events of the slice {a} to {b} of a month with the ids {i} to {j}, one row each, with all that the monthly tables
+-- ask of an event (docs/spec/statistics.md#month-events): its facts, the removal rules that hold for it, the write
+-- relays of its author at created_at, and its copies, one per canonical relay seen holding it. From the rows up to the
+-- insert day {d}. A pseudo relay of an import holds nothing. The bodies come from month_bodies.
 INSERT INTO month_events_slice
 WITH
   toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
   toDateTime64(0, 3, 'UTC') AS never,
-  -- a pair has a removal in force at the end of {d} when its newest gone row, or the horizon above created_at, has no back
-  -- row after it and no sighting, by any method, at or after it (docs/spec/data.md#presence)
+  -- a pair has a removal in force at the end of {d} when its newest gone row, or the horizon above created_at, has no
+  -- back row after it and no sighting, by any method, at or after it (docs/spec/data.md#presence)
   moved AS (
     SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
            maxIf(at, state = 'gone') AS gone_at, maxIf(at, state = 'back') AS back_at
@@ -40,7 +40,8 @@ WITH
     SELECT p.created_at AS created_at, p.id AS id, any(p.k) AS kind, min(p.since) AS first,
            has({restricted:Array(UInt16)}, kind) AS restricted,
            groupArray((p.r, p.given, p.served,
-                       -- an audit of the event: its window holds it, it asked the kind, and it ended after the first sighting
+                       -- an audit of the event: its window holds it, it asked the kind, and it ended after the first
+                       -- sighting
                        arrayExists(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 > p.since
                                         AND NOT arrayExists(s -> s.1 <= p.k AND p.k <= s.2, w.3), audits.rows),
                        p.since, p.own,

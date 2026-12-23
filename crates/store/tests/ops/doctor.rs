@@ -1458,9 +1458,9 @@ async fn stored_invariants() {
     assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (1, 1));
 }
 
-// Property: a closed day that no pass has checked is said and not read: a fault on it is in no count, the document names
-// the days, and from the second one on a warning does too, since one waits some minutes each night; `--full` reads the
-// days itself. Source of truth: docs/spec/cli.md#doctor, the fault seeded here with SQL.
+// Property: a closed day that no pass has checked is said and not read: a fault on it is in no count, the document
+// names the days, and from the second one on a warning does too, since one waits some minutes each night; `--full`
+// reads the days itself. Source of truth: docs/spec/cli.md#doctor, the fault seeded here with SQL.
 #[tokio::test]
 async fn closed_days_not_checked_are_said() {
     let db = TempDb::new().await;
@@ -1999,8 +1999,8 @@ async fn detached_read_denied_is_an_error() {
 }
 
 /// The memory limit of each read of a record check in the query log of `db`, in the order the reads started:
-/// `("parts", limit)` for the count of the rows of its parts, `("doctor", limit)` for one of the faults, the limit "" for a
-/// read that set none; once there are `n`.
+/// `("parts", limit)` for the count of the rows of its parts, `("doctor", limit)` for one of the faults, the limit ""
+/// for a read that set none; once there are `n`.
 async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
     db.query_log(
         &format!(
@@ -2021,9 +2021,9 @@ const CHECK_READ: &str = "(startsWith(query, 'SELECT bitShiftRight(reinterpretAs
 const READ_KIND: &str = "if(startsWith(query, 'SELECT bitShiftRight'), 'parts', 'doctor')";
 
 // Property: each read of the two record checks by doctor on the open days, the count of the rows of its parts included,
-// carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"` (1.19 GB), 8 GB at
-// `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's own
-// `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
+// carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"`
+// (1.19 GB), 8 GB at `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's
+// own `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
 // the rule of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_memory_follows_the_share() {
@@ -2066,9 +2066,9 @@ async fn check_memory_follows_the_share() {
 }
 
 // Property (restricted, hostile input): a check that needs more memory than its limit fails as its own query, with a
-// line that names the limit. The share 0, whose half ClickHouse would read as no limit, gives the least limit, 1 B, over
-// which every read goes. Source of truth: the engine's own error (`MEMORY_LIMIT_EXCEEDED`, code 241), the fault seeded here with SQL on D, and
-// docs/spec/data.md#write-chain.
+// line that names the limit. The share 0, whose half ClickHouse would read as no limit, gives the least limit, 1 B,
+// over which every read goes. Source of truth: the engine's own error (`MEMORY_LIMIT_EXCEEDED`, code 241), the fault
+// seeded here with SQL on D, and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_over_its_memory_fails_alone() {
     let db = TempDb::new().await;

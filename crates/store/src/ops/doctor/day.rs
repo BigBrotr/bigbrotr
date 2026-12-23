@@ -1,6 +1,6 @@
-//! The two record invariants per insert day (docs/spec/data.md#write-chain, "What each check costs"): when a day is closed
-//! (docs/spec/statistics.md#day-job), the rows of `invariant_day` that the pass of the day job gives, and the reads of a
-//! range of days that `doctor` runs for the open days.
+//! The two record invariants per insert day (docs/spec/data.md#write-chain, "What each check costs"): when a day is
+//! closed (docs/spec/statistics.md#day-job), the rows of `invariant_day` that the pass of the day job gives, and the
+//! reads of a range of days that `doctor` runs for the open days.
 
 use std::ops::RangeInclusive;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -26,10 +26,11 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 /// of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
 const KEY_BYTES: u64 = 1_000;
 
-/// The memory limit of each read of a check of insert days (docs/spec/data.md#write-chain): min(8 GB, `share` / 2), where `share` is the ClickHouse share of `[resources]
-/// memory` in bytes (docs/spec/config.md#shares). A read that needs more fails as its own query, and the other half of
-/// the share stays for the inserts of the writer and the merges. `None`, with no checked configuration file: 8 GB. At
-/// least 1 B: ClickHouse reads `max_memory_usage = 0` as no limit.
+/// The memory limit of each read of a check of insert days (docs/spec/data.md#write-chain): min(8 GB, `share` / 2),
+/// where `share` is the ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares). A read that
+/// needs more fails as its own query, and the other half of the share stays for the inserts of the writer and the
+/// merges. `None`, with no checked configuration file: 8 GB. At least 1 B: ClickHouse reads `max_memory_usage = 0` as
+/// no limit.
 pub(super) fn memory(share: Option<u64>) -> u64 {
     share.map_or(DAY_MEMORY, |s| (s / 2).clamp(1, DAY_MEMORY))
 }
@@ -303,8 +304,8 @@ pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
     unchecked(store, checked, closed).await
 }
 
-/// The insert days after `checked`, the last one with stored checks, up to the closed day `closed`, oldest first; with no
-/// checked day, from the first insert day of the record.
+/// The insert days after `checked`, the last one with stored checks, up to the closed day `closed`, oldest first; with
+/// no checked day, from the first insert day of the record.
 pub(super) async fn unchecked(
     store: &Store,
     checked: Option<Day>,
@@ -347,8 +348,9 @@ pub async fn off_days(store: &Store) -> Result<Vec<u16>, Error> {
 }
 
 /// Writes the two checks of each closed insert day of `days`, which one pass of the day job read together in `took`
-/// (docs/spec/statistics.md#day-job): `found` has the faults, more than one row for a day added up, and a day with no row
-/// of a check has none. A day checked again replaces its rows. In the order of the days, so the checked days have no gap.
+/// (docs/spec/statistics.md#day-job): `found` has the faults, more than one row for a day added up, and a day with no
+/// row of a check has none. A day checked again replaces its rows. In the order of the days, so the checked days have
+/// no gap.
 pub async fn put_checks(
     store: &Store,
     days: RangeInclusive<Day>,

@@ -38,8 +38,8 @@ impl Part {
     }
 }
 
-/// The authors in parts of at most `k` rows, from the rows by the first byte of their keys, in the order of the bytes. A
-/// byte above `k` is a part of its own. The parts hold every author.
+/// The authors in parts of at most `k` rows, from the rows by the first byte of their keys, in the order of the bytes.
+/// A byte above `k` is a part of its own. The parts hold every author.
 fn parts(weights: &[(u8, u64)], k: u64) -> Vec<Part> {
     let mut parts = Vec::new();
     let mut open = Part {
@@ -61,8 +61,8 @@ fn parts(weights: &[(u8, u64)], k: u64) -> Vec<Part> {
     parts
 }
 
-/// The lists that one fill reads: those of the kinds `kinds` up to the insert day `d2`, of the authors with a new version
-/// in `day_new`, or from the insert day 0 on of every author.
+/// The lists that one fill reads: those of the kinds `kinds` up to the insert day `d2`, of the authors with a new
+/// version in `day_new`, or from the insert day 0 on of every author.
 struct Lists<'a> {
     job: Job<'a>,
     session: &'a Session,
@@ -106,8 +106,8 @@ impl<'a> Lists<'a> {
         }))
     }
 
-    /// Sends the file `file`, which fills `<table>_slice` of `target`, for each of `parts`, and for the halves of one that
-    /// does not fit.
+    /// Sends the file `file`, which fills `<table>_slice` of `target`, for each of `parts`, and for the halves of one
+    /// that does not fit.
     async fn send(&self, file: &str, target: Target, parts: &[Part]) -> Result<(), Error> {
         let statement = Statement {
             target,
@@ -129,7 +129,8 @@ impl<'a> Lists<'a> {
     }
 }
 
-/// Fills `list_span_next` with the spans that the insert days `days` changed, or with every span from the insert day 0 on.
+/// Fills `list_span_next` with the spans that the insert days `days` changed, or with every span from the insert day 0
+/// on.
 pub(super) async fn spans(
     job: Job<'_>,
     session: &Session,
@@ -202,8 +203,8 @@ pub(super) async fn relays(
 const OTHER: &str = "other";
 
 /// `rows` with the URL of each one in canonical form, without the rows whose URL the rules reject and without the
-/// duplicates that the forms of one URL make. A relay that a list names with no marker too has no row with `OTHER`: both
-/// stand for no marker in `relay_list`.
+/// duplicates that the forms of one URL make. A relay that a list names with no marker too has no row with `OTHER`:
+/// both stand for no marker in `relay_list`.
 fn canonical_rows(rows: Vec<Written>) -> Vec<Written> {
     let mut rows: Vec<Written> = rows
         .into_iter()
@@ -228,8 +229,8 @@ fn canonical_rows(rows: Vec<Written>) -> Vec<Written> {
 mod tests {
     use super::{Part, parts};
 
-    // Property: the parts follow each other over every author, each with at most K rows, but a byte above K, which is alone.
-    // Source of truth: the counts written here.
+    // Property: the parts follow each other over every author, each with at most K rows, but a byte above K, which is
+    // alone. Source of truth: the counts written here.
     #[test]
     fn parts_of_at_most_k_rows() {
         let part = |first: u8, last: u8| {

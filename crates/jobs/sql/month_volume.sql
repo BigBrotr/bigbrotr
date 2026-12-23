@@ -1,7 +1,7 @@
 -- The events per month of created_at, 2020 to 2039, with an insert day up to {d}, and those up to the last run of the
 -- month: the insert day at its place in {runs}, 0 for a month that {months} lacks
--- (docs/spec/statistics.md#author-volume-rerun). Kind 1059 is left out, as in author_volume_month. `names` changes when a
--- release moves a kind that the month had at that run to another NIP or family.
+-- (docs/spec/statistics.md#author-volume-rerun). Kind 1059 is left out, as in author_volume_month. `names` changes when
+-- a release moves a kind that the month had at that run to another NIP or family.
 SELECT e.m AS month, [(sum(e.now), sum(e.at_run))] AS inputs,
        groupBitXorIf(sipHash64(e.kind, k.nip, if(k.family = '', 'other', k.family)), e.at_run > 0) AS names
 FROM (

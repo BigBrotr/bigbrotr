@@ -2,9 +2,10 @@
 //! (docs/spec/deploy.md#upgrade, step 2; docs/spec/flow.md#give-up-order, step 3). Each statement that copies or reads
 //! the record in bulk carries a query id of its record database (`Ids`): the `BACKUP` of each piece and the `RESTORE`s
 //! that count its rows, the `RESTORE`s and the `CHECK TABLE` of a verify step, the inserts of a rebuild and of the
-//! repair of a marked day, the reads of a scrub, and each statement of `crates/jobs` (`Store::job_query` and `Store::job_insert`, the bulk door). The `OPTIMIZE`s of
-//! compaction have their ids of docs/spec/data.md#compaction (`compact::query_ids`). The engine goes on with a statement
-//! whose client went (a killed maintain), so only an id finds each one.
+//! repair of a marked day, the reads of a scrub, and each statement of `crates/jobs` (`Store::job_query` and
+//! `Store::job_insert`, the bulk door). The `OPTIMIZE`s of compaction have their ids of docs/spec/data.md#compaction
+//! (`compact::query_ids`). The engine goes on with a statement whose client went (a killed maintain), so only an id
+//! finds each one.
 
 use std::collections::BTreeSet;
 use std::hash::{BuildHasher, RandomState};

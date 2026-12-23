@@ -155,9 +155,10 @@ async fn authors_exclude_gift_wrap_keys() {
     assert_eq!(rig.read(AUTHOR_RELAY).await, [format!("{author} 1 {D} 1")]);
 }
 
-// Property: the open rows of kind 3 are the edges of the current kind 3 of each author only: each valid key once, no self-follow, no
-// key of 32 zero bytes, no key in upper case, too short or no hex, and no follow of an older version; a version that
-// comes later replaces the edges of its author and leaves those of the others. Source of truth: the edges written here.
+// Property: the open rows of kind 3 are the edges of the current kind 3 of each author only: each valid key once, no
+// self-follow, no key of 32 zero bytes, no key in upper case, too short or no hex, and no follow of an older version; a
+// version that comes later replaces the edges of its author and leaves those of the others. Source of truth: the edges
+// written here.
 #[tokio::test]
 async fn follows_equals_direct() {
     let rig = Rig::new().await;
@@ -242,10 +243,10 @@ async fn relay_list_equals_direct() {
     assert_eq!(rig.read(joined).await, ["4"]);
 }
 
-// Property: `list_span` and `write_relay_span` made in parts of few authors equal the lists that one statement reads over
-// all winners, with authors at the first and the last key of a part, at 0x00 and at 0xff; the parts have at most K rows,
-// each first byte above K alone. Source of truth: the test's own statement over all winners (each URL here is canonical
-// already), and `system.query_log`.
+// Property: `list_span` and `write_relay_span` made in parts of few authors equal the lists that one statement reads
+// over all winners, with authors at the first and the last key of a part, at 0x00 and at 0xff; the parts have at most K
+// rows, each first byte above K alone. Source of truth: the test's own statement over all winners (each URL here is
+// canonical already), and `system.query_log`.
 #[tokio::test]
 async fn lists_in_parts() {
     let rig = Rig::new().await;
