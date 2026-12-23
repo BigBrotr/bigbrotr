@@ -2697,9 +2697,10 @@ async fn need_split() {
             (fresh.id, fresh.created_at, fresh.kind, a, now + 1)
         ]
     );
+    // No read checked the body of the live copy: the chain does.
     assert!(
         sent.iter()
-            .any(|i| matches!(i, Item::Copy(c, Seen::New, _) if c.event().id == fresh.id))
+            .any(|i| matches!(i, Item::Copy(c, Seen::Unsure, _) if c.event().id == fresh.id))
     );
 }
 
