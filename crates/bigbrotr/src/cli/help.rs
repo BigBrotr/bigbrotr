@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use bigbrotr_store::Engine;
 use bigbrotr_store::migrations::list;
-use clap::{Arg, Command, CommandFactory};
+use clap::{Arg, ArgMatches, Command, CommandFactory};
 
 use super::Cli;
 use crate::render::form::DOT;
@@ -339,6 +339,13 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
     ("serve", &[("serve --config bigbrotr.toml", "")]),
     ("maintain", &[("maintain --config bigbrotr.toml", "")]),
 ];
+
+/// The command line of this process. Only one that prints a help or a usage line needs them, and the help of the whole
+/// tree is most of the time of a short command: so that one is read again with `command`.
+pub(crate) fn matches() -> Result<ArgMatches, clap::Error> {
+    let plain = Cli::command().try_get_matches();
+    plain.or_else(|_| command().try_get_matches())
+}
 
 /// The command tree with the help and the usage line of each command.
 pub(crate) fn command() -> Command {

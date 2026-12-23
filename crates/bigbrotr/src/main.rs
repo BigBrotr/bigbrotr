@@ -69,7 +69,7 @@ use login::User;
 use render::screen::{WIDTH, words};
 
 fn main() -> ExitCode {
-    let read = cli::help::command().try_get_matches();
+    let read = cli::help::matches();
     let cli = match read.and_then(|m| Cli::from_arg_matches(&m)) {
         Ok(cli) => cli,
         Err(e) => return ExitCode::from(usage(e)),
