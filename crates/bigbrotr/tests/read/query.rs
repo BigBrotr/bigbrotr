@@ -3,6 +3,7 @@
 
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
@@ -376,4 +377,94 @@ async fn time_values_one_grammar() {
             "{command:?} {form}"
         );
     }
+}
+
+/// The rows of `events` in `by_arrival` under the number `epoch`, and the `batch` row of `writer`, which acknowledges it.
+async fn acknowledged(db: &TempDb, writer: BodyWriter, epoch: u64, events: &[Ev]) {
+    for e in events {
+        record::event(db, e).await;
+        let sql = format!(
+            "INSERT INTO by_arrival SELECT {epoch}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+             FROM events WHERE id = unhex('{}')",
+            e.id
+        );
+        record::ch(db, &sql).await;
+    }
+    let sql = format!(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
+         VALUES ({epoch}, '{writer}', to_timestamp({epoch} / 1000.0), 0, {}, 1)",
+        events.len()
+    );
+    record::pg(db, &sql).await;
+    open_epoch::acknowledged(db.postgres(), epoch)
+        .await
+        .unwrap();
+}
+
+// Property: while an import holds an open number, `query --sort arrived_ms` gives no row above it, also of epochs that
+// collect acknowledged; once the block is written and acknowledged, the walk goes on from its cursor with the rows of
+// the block, then those of the two epochs, each id once, and `--arrived-until` ends it. Source of truth:
+// docs/spec/flow.md#epoch-number, docs/spec/api.md#arrival, the numbers that `open_epoch::take` gave and the events
+// written here.
+#[tokio::test]
+async fn arrival_waits_for_an_open_epoch() {
+    let now = record::now_ms();
+    let (db, env) = pages::installed(1, now).await;
+    let import = BodyWriter::Import(7.try_into().unwrap());
+    let created = u64::try_from(now / 1000).unwrap() - 7_200;
+    let of = |n: u64| note(n, n, 1, created - n, "gm");
+    let take = async |writer, seal_ms| {
+        open_epoch::take(db.postgres(), writer, seal_ms)
+            .await
+            .unwrap()
+    };
+
+    let first = take(BodyWriter::Collect, now - 60_000).await;
+    acknowledged(&db, BodyWriter::Collect, first, &[of(1)]).await;
+    let open = take(import, now - 50_000).await;
+    for (n, seal_ms) in [(4, now - 40_000), (5, now - 30_000)] {
+        let epoch = take(BodyWriter::Collect, seal_ms).await;
+        assert!(epoch > open);
+        acknowledged(&db, BodyWriter::Collect, epoch, &[of(n)]).await;
+    }
+
+    let walk = |cursor: Option<&str>| {
+        // `--all` goes to the end of the data; it starts a walk and takes no cursor
+        let rest = cursor.map_or(vec!["--all"], |c| vec!["--cursor", c]);
+        let args = [
+            "query",
+            "--sort",
+            "arrived_ms",
+            "--arrived-since",
+            "24h",
+            "--json",
+        ];
+        let shown = pages::printed(&[&args[..], &rest].concat(), &env);
+        let docs: Vec<Value> = shown
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let items = pages::items(&docs);
+        let id = |i: &Value| i["event"]["id"].as_str().unwrap().to_owned();
+        (
+            items.iter().map(id).collect::<Vec<_>>(),
+            docs.last().unwrap()["next"].as_str().unwrap().to_owned(),
+        )
+    };
+    let (got, next) = walk(None);
+    assert_eq!(got, [of(1).id]);
+    assert_eq!(walk(Some(&next)), (vec![], next.clone()));
+
+    acknowledged(&db, import, open, &[of(2), of(3)]).await;
+    let (got, _) = walk(Some(&next));
+    let mut block = [of(2).id, of(3).id];
+    block.sort();
+    let [two, three] = block;
+    assert_eq!(got, [two.clone(), three.clone(), of(4).id, of(5).id]);
+
+    let second = (open / 1_000).to_string();
+    let bounded = ["query", "--sort", "arrived_ms", "--arrived-until", &second];
+    let ended = document(&bounded, &env);
+    assert_eq!(ids(&ended), [&of(1).id, &two, &three]);
+    assert_eq!(ended["next"], Value::Null);
 }

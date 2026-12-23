@@ -378,3 +378,96 @@ fn keys_of_the_vocabulary() {
     }
     assert!(parsed(&json!({ "since": 9, "until": 9 })).since.is_some());
 }
+
+// Property: a bound of the arrival is an instant of the clock in milliseconds, a second, a day and a month as the end
+// with their last one, and goes with `sort=arrived_ms` only; `now` starts a walk and ends none. The hash takes a span and
+// `now` as written, so it is the same at each request, and every other form as its instant. A range that no request can
+// read is refused by `parse`; one that a span moves against a date is judged with the window of its page. Source of
+// truth: docs/spec/api.md#time-values and #pagination ("one window"), with the epoch seconds computed by hand.
+#[test]
+fn bounds_of_the_arrival() {
+    let arrival = |fields: Value| {
+        let mut json = json!({ "sort": "arrived_ms" });
+        for (k, v) in fields.as_object().unwrap() {
+            json[k] = v.clone();
+        }
+        json
+    };
+    for (value, first, last) in [
+        (json!(1_795_874_591), 1_795_874_591_000, 1_795_874_591_999),
+        (
+            json!("2026-11-28T14:03:11.250Z"),
+            1_795_874_591_250,
+            1_795_874_591_250,
+        ),
+        (json!("2026-11-30"), 1_795_996_800_000, 1_796_083_199_999),
+        (json!("2026-11"), 1_793_491_200_000, 1_796_083_199_999),
+    ] {
+        let f = parsed(&arrival(
+            json!({ "arrived_since": value, "arrived_until": value }),
+        ));
+        assert_eq!(
+            (f.arrived_since, f.arrived_until),
+            (Some(first), Some(last)),
+            "{value}"
+        );
+        assert!(f.written.is_empty() && f.check().is_ok(), "{value}");
+    }
+
+    let at =
+        |now_ms: i64, json: &Value| Filter::parse(json.to_string().as_bytes(), now_ms).unwrap();
+    for written in [
+        json!({ "since": "24h", "kinds": [1] }),
+        arrival(json!({ "arrived_since": "now", "arrived_until": "2026-12-31" })),
+        arrival(json!({ "arrived_since": "30d", "arrived_until": "1h" })),
+    ] {
+        let (one, later) = (at(NOW_MS, &written), at(NOW_MS + 3_600_000, &written));
+        assert_ne!(one.written, BTreeMap::new());
+        assert_eq!(
+            (one.canonical(), one.hash()),
+            (later.canonical(), later.hash())
+        );
+    }
+    let hour = at(NOW_MS, &json!({ "since": "1h" }));
+    let canonical = serde_json::from_str(&hour.canonical()).unwrap();
+    assert_eq!(at(NOW_MS, &canonical), hour);
+    assert_eq!(
+        hour.since,
+        Some(u64::try_from(NOW_MS / 1000).unwrap() - 3_600)
+    );
+    let instant = at(NOW_MS, &json!({ "since": hour.since }));
+    assert_ne!(instant.hash(), hour.hash());
+
+    let field = |name: &str| (400, vec![name.to_owned()]);
+    for (bad, name) in [
+        (
+            json!({ "arrived_since": "1h", "arrived_until": "24h" }),
+            "arrived_since",
+        ),
+        (
+            json!({ "arrived_since": "2026-12", "arrived_until": "2026-11" }),
+            "arrived_since",
+        ),
+        (json!({ "arrived_until": "now" }), "arrived_until"),
+        (
+            json!({ "arrived_since": 1_795_874_591_250_u64 }),
+            "arrived_since",
+        ),
+        (json!({ "arrived_since": -1 }), "arrived_since"),
+        (json!({ "since": "now" }), "since"),
+    ] {
+        assert_eq!(refused(&arrival(bad.clone())), field(name), "{bad}");
+    }
+    let judged = |f: &Filter| -> Vec<String> {
+        match f.check() {
+            Err(ReadError::InvalidFilter { errors }) => {
+                errors.into_iter().map(|e| e.field).collect()
+            }
+            other => panic!("{f:?} gave {other:?}"),
+        }
+    };
+    let moved = parsed(&json!({ "since": "1h", "until": "2026-11" }));
+    assert_eq!(judged(&moved), ["since"]);
+    let by_created_at = parsed(&json!({ "arrived_since": "now", "arrived_until": "2026-11" }));
+    assert_eq!(judged(&by_created_at), ["arrived_since", "arrived_until"]);
+}

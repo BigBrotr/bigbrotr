@@ -4,12 +4,12 @@
 
 use bigbrotr_core::doc::{CountBy as Counted, Question};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::time::{DayOrMonth, Time};
+use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
 use clap::builder::{NonEmptyStringValueParser, PossibleValuesParser, TypedValueParser};
 use clap::{Subcommand, ValueEnum};
 
-use super::args::{Network, State, clock_since, clock_until, parse_month};
+use super::args::{Network, State, parse_month};
 use crate::date::Date;
 
 /// `author <hex|npub|nprofile>`.
@@ -100,12 +100,6 @@ pub(crate) struct QueryArgs {
     /// created_at: newest first (the default); arrived_ms: as the events arrived here, to follow new data
     #[arg(long, value_enum)]
     pub(crate) sort: Option<EventSort>,
-    /// Start the walk by arrival here: a day, a month, a UTC time, Unix seconds, a span (24h, 30d) or now
-    #[arg(long, value_name = "T", value_parser = parse_arrived_since)]
-    pub(crate) arrived_since: Option<ArrivedSince>,
-    /// End the walk by arrival here: the same forms but now
-    #[arg(long, value_name = "T", value_parser = clock_until)]
-    pub(crate) arrived_until: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,
     /// Print the exact count of the filter in place of the events
@@ -145,6 +139,12 @@ pub(crate) struct Fields {
     /// Only the events seen on this relay
     #[arg(long, value_name = "URL")]
     relay: Option<String>,
+    /// With --sort arrived_ms, the first arrival: the forms of --since, or now
+    #[arg(long, value_name = "T")]
+    arrived_since: Option<String>,
+    /// With --sort arrived_ms, the last arrival, included: the forms of --since
+    #[arg(long, value_name = "T")]
+    arrived_until: Option<String>,
 }
 
 impl Fields {
@@ -161,6 +161,8 @@ impl Fields {
             ("until", &self.until),
             ("month", &self.month),
             ("relay", &self.relay),
+            ("arrived_since", &self.arrived_since),
+            ("arrived_until", &self.arrived_until),
         ];
         let lists = lists
             .into_iter()
@@ -198,20 +200,6 @@ impl From<EventSort> for bigbrotr_query::EventSort {
             EventSort::ArrivedMs => bigbrotr_query::EventSort::ArrivedMs,
         }
     }
-}
-
-/// `--arrived-since`: `now` is the end of the data, not a time of a clock (docs/spec/api.md#arrival).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum ArrivedSince {
-    Now,
-    At(Time),
-}
-
-fn parse_arrived_since(text: &str) -> Result<ArrivedSince, String> {
-    if text == "now" {
-        return Ok(ArrivedSince::Now);
-    }
-    clock_since(text).map(ArrivedSince::At)
 }
 
 /// `stats <question>`: the questions of v0.4, and `delay`, whose table comes with v0.5.

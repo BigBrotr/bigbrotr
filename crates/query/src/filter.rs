@@ -7,7 +7,7 @@ use std::fmt;
 
 use bigbrotr_core::doc::ProblemField;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
-use bigbrotr_core::time::{self, Axis, End};
+use bigbrotr_core::time::{self, Axis, End, Time};
 use bigbrotr_core::url::{self, RelayUrl};
 use bigbrotr_core::{EventId, PubKey};
 use serde::Deserialize;
@@ -44,6 +44,51 @@ impl EventSort {
     }
 }
 
+/// A bound of the filter that a time value gives (docs/spec/api.md#time-values), in the order in which a cursor holds
+/// them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Bound {
+    Since,
+    Until,
+    ArrivedSince,
+    ArrivedUntil,
+}
+
+/// The two bounds of a range, the start first.
+const CREATED: [Bound; 2] = [Bound::Since, Bound::Until];
+const ARRIVED: [Bound; 2] = [Bound::ArrivedSince, Bound::ArrivedUntil];
+
+/// `arrived_since=now`: the end of the data, which is no time of a clock (docs/spec/api.md#arrival).
+const NOW: &str = "now";
+
+impl Bound {
+    const ALL: [Bound; 4] = [
+        Bound::Since,
+        Bound::Until,
+        Bound::ArrivedSince,
+        Bound::ArrivedUntil,
+    ];
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Bound::Since => "since",
+            Bound::Until => "until",
+            Bound::ArrivedSince => "arrived_since",
+            Bound::ArrivedUntil => "arrived_until",
+        }
+    }
+
+    /// The axis of its instant, and the end of a day, a month or a second that it takes.
+    fn reads(self) -> (Axis, End) {
+        match self {
+            Bound::Since => (Axis::CreatedAt, End::First),
+            Bound::Until => (Axis::CreatedAt, End::Last),
+            Bound::ArrivedSince => (Axis::Clock, End::First),
+            Bound::ArrivedUntil => (Axis::Clock, End::Last),
+        }
+    }
+}
+
 /// A NIP-01 filter. An empty list puts no condition; `parse` refuses an empty list in the JSON, which NIP-01 reads as
 /// "matches nothing". Every read of `Query` checks the limits again (`Filter::check`), so a filter that an adapter
 /// built by hand is held to them too.
@@ -66,15 +111,24 @@ pub struct Filter {
     /// NIP-50, from v0.9.
     pub search: Option<String>,
     pub sort: EventSort,
+    /// With `ArrivedMs`: the first epoch number of the walk, milliseconds, inclusive. `None` for `now` until a cursor
+    /// gives the end at which its walk began.
+    pub arrived_since: Option<u64>,
+    /// With `ArrivedMs`: the last epoch number of the walk, milliseconds, inclusive.
+    pub arrived_until: Option<u64>,
+    /// The bounds measured from the request, as written: a span back from now, or `now`. The hash takes them so,
+    /// because the next page has another "now"; its cursor has their instants.
+    pub written: BTreeMap<Bound, String>,
     pub limit: u16,
 }
 
 impl Filter {
     /// The filter of a JSON object with the keys of NIP-01 (`ids`, `authors`, `kinds`, `#<letter>`, `since`, `until`,
-    /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`). `since`,
-    /// `until` and `month` take a time value (docs/spec/api.md#time-values), a span back from `now_ms`. The canonical
-    /// JSON has these keys without `limit`, and `since` and `until` for a `month`, so `parse(canonical(f))` gives `f`
-    /// again with the default page size. An unknown or repeated key, a value of the wrong form, a list over its limit
+    /// `limit`), NIP-50 (`search`) and the extensions of this core (`coordinates`, `relay`, `month`, `sort`,
+    /// `arrived_since`, `arrived_until`). The bounds and `month` take a time value (docs/spec/api.md#time-values), a span
+    /// back from `now_ms`. The canonical JSON has these keys without `limit`, and `since` and `until` for a `month`, so
+    /// `parse(canonical(f))` gives `f` again with the default page size, but for the instants of the arrival, which it
+    /// holds in milliseconds. An unknown or repeated key, a value of the wrong form, a list over its limit
     /// or an empty list is `400 invalid-filter`, with one entry per field, its first reason.
     pub fn parse(json: &[u8], now_ms: i64) -> Result<Filter, ReadError> {
         let entries = match serde_json::from_slice::<Entries>(json) {
@@ -112,8 +166,12 @@ impl Filter {
                 "month",
                 "not beside since or until: it is short for both".to_owned(),
             ));
-        } else if filter.since.zip(filter.until).is_some_and(|(s, u)| s > u) {
-            errors.push(ProblemField::new("since", "after until".to_owned()));
+        } else {
+            // A span moves against a date: a later page has the bounds of the first one in its cursor, so `check` judges
+            // these two.
+            let is_written = |b: Bound| filter.written.contains_key(&b);
+            let fixed = |[s, u]: [Bound; 2]| is_written(s) == is_written(u);
+            errors.extend(filter.reversed(fixed));
         }
         if !errors.is_empty() {
             return Err(invalid(errors));
@@ -187,8 +245,10 @@ impl Filter {
                 self.kinds = list(value, |v| v.as_u64().and_then(|k| u16::try_from(k).ok()))
                     .map_err(|e| e.words("a kind (0 to 65535)"))?;
             }
-            "since" => self.since = Some(created_at(value, End::First, now_ms)?),
-            "until" => self.until = Some(created_at(value, End::Last, now_ms)?),
+            "since" => self.set_bound(Bound::Since, value, now_ms)?,
+            "until" => self.set_bound(Bound::Until, value, now_ms)?,
+            "arrived_since" => self.set_bound(Bound::ArrivedSince, value, now_ms)?,
+            "arrived_until" => self.set_bound(Bound::ArrivedUntil, value, now_ms)?,
             "month" => {
                 let (first, last) = time::month(value.as_str().ok_or("not a string")?)?;
                 (self.since, self.until) = (Some(first), Some(last));
@@ -223,6 +283,64 @@ impl Filter {
         Ok(())
     }
 
+    /// The time value `value` of `bound`: a number of seconds, as NIP-01 has it, or a text.
+    fn set_bound(&mut self, bound: Bound, value: &Value, now_ms: i64) -> Result<(), String> {
+        let (axis, end) = bound.reads();
+        let time = match (value.as_str(), value.as_u64()) {
+            (Some(NOW), _) if bound == Bound::ArrivedSince => {
+                self.written.insert(bound, NOW.to_owned());
+                return Ok(());
+            }
+            (Some(text), _) => time::parse(text, axis, end)?,
+            (None, Some(seconds)) => time::parse(&seconds.to_string(), axis, end)?,
+            (None, None) => {
+                return Err("not a whole number of seconds from 0 to 2^64 - 1".to_owned());
+            }
+        };
+        if let Time::Back(span) = time {
+            self.written.insert(bound, span.to_string());
+        }
+        *self.instant_mut(bound) = Some(time.resolve(axis, now_ms));
+        Ok(())
+    }
+
+    /// The instant of `bound`, on its axis; `None` without it, and for a `now` that no walk has read yet.
+    pub(crate) fn instant(&self, bound: Bound) -> Option<u64> {
+        match bound {
+            Bound::Since => self.since,
+            Bound::Until => self.until,
+            Bound::ArrivedSince => self.arrived_since,
+            Bound::ArrivedUntil => self.arrived_until,
+        }
+    }
+
+    pub(crate) fn instant_mut(&mut self, bound: Bound) -> &mut Option<u64> {
+        match bound {
+            Bound::Since => &mut self.since,
+            Bound::Until => &mut self.until,
+            Bound::ArrivedSince => &mut self.arrived_since,
+            Bound::ArrivedUntil => &mut self.arrived_until,
+        }
+    }
+
+    /// Whether the walk by arrival starts at the end of the data, on its first page.
+    pub(crate) fn is_from_now(&self) -> bool {
+        self.arrived_since.is_none() && self.written.contains_key(&Bound::ArrivedSince)
+    }
+
+    /// The refusal of each range that `of` takes and whose start is after its end.
+    fn reversed(&self, of: impl Fn([Bound; 2]) -> bool) -> Vec<ProblemField> {
+        let is_reversed = |[since, until]: &[Bound; 2]| {
+            let range = self.instant(*since).zip(self.instant(*until));
+            range.is_some_and(|(since, until)| since > until)
+        };
+        [CREATED, ARRIVED]
+            .into_iter()
+            .filter(|range| of(*range) && is_reversed(range))
+            .map(|[s, u]| ProblemField::new(s.as_str(), format!("after {}", u.as_str())))
+            .collect()
+    }
+
     /// Each list whose order no answer shows, sorted with no repeat.
     fn normalize(&mut self) {
         sort(&mut self.authors);
@@ -232,7 +350,7 @@ impl Filter {
         }
     }
 
-    /// The limits of the filter, for one that did not come through `parse`.
+    /// What `parse` leaves to the request, and the limits of a filter that did not come through it.
     pub fn check(&self) -> Result<(), ReadError> {
         let mut errors = Vec::new();
         for (field, n) in [
@@ -267,6 +385,15 @@ impl Filter {
                 "limit",
                 "a page by arrival has at least 1 event".to_owned(),
             ));
+        }
+        errors.extend(self.reversed(|_| true));
+        if self.sort != EventSort::ArrivedMs {
+            let is_given = |b: &Bound| self.instant(*b).is_some() || self.written.contains_key(b);
+            let given = ARRIVED.into_iter().filter(is_given);
+            errors
+                .extend(given.map(|b| {
+                    ProblemField::new(b.as_str(), "only with sort=arrived_ms".to_owned())
+                }));
         }
         if errors.is_empty() {
             Ok(())
@@ -312,11 +439,11 @@ impl Filter {
                 map.insert(format!("#{letter}"), Value::from(values.clone()));
             }
         }
-        if let Some(since) = f.since {
-            map.insert("since".into(), Value::from(since));
-        }
-        if let Some(until) = f.until {
-            map.insert("until".into(), Value::from(until));
+        for bound in Bound::ALL {
+            let written = f.written.get(&bound).map(|text| Value::from(text.as_str()));
+            if let Some(value) = written.or_else(|| f.instant(bound).map(Value::from)) {
+                map.insert(bound.as_str().into(), value);
+            }
         }
         if let Some(relay) = &f.relay {
             map.insert("relay".into(), Value::from(relay.as_str()));
@@ -370,17 +497,6 @@ fn number(text: &str) -> Value {
         .then(|| text.parse::<u64>().ok())
         .flatten()
         .map_or_else(|| Value::from(text), Value::from)
-}
-
-/// The seconds of `since` or `until`: a number, as NIP-01 has it, or the text of a time value.
-fn created_at(value: &Value, end: End, now_ms: i64) -> Result<u64, String> {
-    let axis = Axis::CreatedAt;
-    match value.as_str() {
-        Some(text) => time::parse(text, axis, end).map(|t| t.resolve(axis, now_ms)),
-        None => value
-            .as_u64()
-            .ok_or_else(|| "not a whole number of seconds from 0 to 2^64 - 1".to_owned()),
-    }
 }
 
 /// The first of each repeat, in the order of the list.

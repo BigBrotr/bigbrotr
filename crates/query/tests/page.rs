@@ -14,8 +14,8 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::{Filter, Query};
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, done, filter, ids_of, merge,
-    next_of, now, query, query_storing, rebuild, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, direct, done, filter,
+    ids_of, merge, next_of, now, query, query_storing, rebuild, rows, run, too_broad,
 };
 use serde_json::Value;
 
@@ -290,6 +290,36 @@ async fn not_found_and_limit() {
         .unwrap_err()
         .problem();
     assert_eq!((over.status, &*over.errors[0].field), (400, "limit"));
+}
+
+// Property: page 2 of `since=24h`, asked one hour later with the cursor of page 1, has the window of page 1: the event
+// that the span leaves by then is on it, and the walk gives each event of the first window once; the same filter with
+// no cursor has the window of its own hour. Source of truth: docs/spec/api.md#pagination ("All pages of a walk have one
+// window"), and the four events written here.
+#[tokio::test]
+async fn one_window() {
+    let db = database().await;
+    let now_ms = i64::try_from(T0 + 86_400).unwrap() * 1_000;
+    // at the start of the window, 30 min and 90 min after it, and a second before it
+    let at = format!("{T0} + [-1, 0, 1800, 5400][number + 1]");
+    bodies(&db, "w", 4, ["1", &format!("unhex('{A1}')"), &at, "[]"]).await;
+    done(&db, "deletion", INS, "ok").await;
+    rebuild(&db, &ALL).await;
+    let q = query(&db).await;
+    let asked = |hours: i64| {
+        let json = br#"{"kinds": [1], "since": "24h", "limit": 2}"#;
+        Filter::parse(json, now_ms + hours * 3_600_000).unwrap()
+    };
+    let first = q.events(&asked(0), None, ANSWER).await.unwrap();
+    let after = next_of(&first).unwrap();
+    let second = q.events(&asked(1), Some(&after), ANSWER).await.unwrap();
+    assert_eq!(next_of(&second), None);
+    let walked = [ids_of(&first), ids_of(&second)].concat();
+    let window = format!("created_at >= {T0}");
+    assert_eq!(walked, direct(&db, &window).await);
+    assert_eq!(walked.len(), 3);
+    let later = q.events(&asked(1), None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&later), walked[..1]);
 }
 
 /// The id of the event `n` of `marks_of_items`; that of an even one ends with a zero byte.

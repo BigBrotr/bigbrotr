@@ -7,15 +7,13 @@ use bigbrotr_core::doc::{
     EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought, Source,
 };
 use bigbrotr_core::nip19::{Input, decode};
-use bigbrotr_core::time::{Axis, DayOrMonth};
+use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
-use crate::cli::read::{
-    ArrivedSince, Asked, AuthorArgs, CoverageArgs, EventSort, QueryArgs, Range, StatsCmd,
-};
+use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
@@ -93,23 +91,6 @@ async fn events(core: &Query, filter: &Filter, cursor: Option<&str>) -> Result<E
 /// The filter of `query` at `now_ms`: the JSON or its fields as flags, then the order and the page size of the flags
 /// that go with both.
 fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
-    if args.arrived_since.is_some() || args.arrived_until.is_some() {
-        if args.sort != Some(EventSort::ArrivedMs) {
-            return Err(Failure::usage(
-                "--arrived-since and --arrived-until bound the walk by arrival".into(),
-                "a walk by created_at takes since and until in its filter".into(),
-                vec!["add --sort arrived_ms".into()],
-            ));
-        }
-        let since = match args.arrived_since {
-            Some(ArrivedSince::At(since)) => Some(since),
-            _ => None,
-        };
-        let [since, until] =
-            [since, args.arrived_until].map(|t| t.map(|t| t.resolve(Axis::Clock, now_ms)));
-        in_order(since, until, ["arrived_since", "arrived_until"])?;
-        return Err(Failure::unbuilt("query --arrived-since"));
-    }
     let mut filter = match &args.filter {
         Some(json) => Filter::parse(json.as_bytes(), now_ms),
         None => Filter::of_parameters(&args.fields.parameters(), now_ms),
@@ -120,6 +101,10 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
     }
     if let Some(limit) = args.page.limit {
         filter.limit = limit;
+    }
+    // The bounds of a later page are in its cursor: the core judges them there.
+    if args.page.cursor.is_none() {
+        filter.check().map_err(|e| Failure::read(&e))?;
     }
     Ok(filter)
 }

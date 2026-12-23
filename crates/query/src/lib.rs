@@ -99,7 +99,8 @@ impl Query {
 
     /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows
     /// (docs/spec/api.md#res-events), refused with `422 query-too-broad` when its estimate is over `budget`. A page by
-    /// arrival with `items` always has a `next` (docs/spec/api.md#arrival). A page of a filter with `ids` or `coordinates`
+    /// arrival with `items` has a `next`, but at the end of a walk that `arrived_until` ends (docs/spec/api.md#arrival). A
+    /// page of a filter with `ids` or `coordinates`
     /// says which of them are `not_found`.
     pub async fn events(
         &self,
@@ -107,7 +108,7 @@ impl Query {
         after: Option<&Cursor>,
         budget: Budget,
     ) -> Result<EventsDoc, ReadError> {
-        let (plan, page) = self.admit(f, after, budget)?;
+        let (plan, page, f) = &self.admit(f, after, budget)?;
         let mut doc = EventsDoc {
             format: EventsFormat::V1,
             items: None,
@@ -124,10 +125,10 @@ impl Query {
             doc.missing = not_collected("items");
             return Ok(doc);
         }
-        let reads = walk::Reads::new(self, plan, budget);
+        let reads = walk::Reads::new(self, *plan, budget);
         let page = match plan {
-            Plan::Arrival => reads.by_arrival(f, page).await?,
-            _ => reads.by_created_at(f, page).await?,
+            Plan::Arrival => reads.by_arrival(f, *page).await?,
+            _ => reads.by_created_at(f, *page).await?,
         };
         doc.not_found = page.not_found;
         doc.missing = self.unknown_marks(&page.items);
@@ -138,13 +139,13 @@ impl Query {
 
     /// The exact count of the distinct events of `f` (docs/spec/api.md#counts), by the path of `events`; refused with
     /// `422 query-too-broad` when it cannot be exact inside `budget`. A count has no order: `sort` and `limit` say
-    /// nothing here.
+    /// nothing here, and the bounds of a walk by arrival are refused.
     pub async fn count(&self, f: &Filter, budget: Budget) -> Result<CountDoc, ReadError> {
         let f = &Filter {
             sort: EventSort::CreatedAt,
             ..f.clone()
         };
-        let (plan, _) = self.admit(f, None, budget)?;
+        let (plan, _, _) = self.admit(f, None, budget)?;
         let mut doc = CountDoc {
             format: CountFormat::V1,
             count: None,
@@ -164,19 +165,21 @@ impl Query {
         Ok(doc)
     }
 
-    /// The plan of `f` and the position of `after`: the checks that hold before any read.
+    /// The plan of `f`, the position of `after`, and `f` with the window of its page 1: the checks that hold before any
+    /// read.
     fn admit(
         &self,
         f: &Filter,
         after: Option<&Cursor>,
         budget: Budget,
-    ) -> Result<(Plan, Option<cursor::Key>), ReadError> {
-        f.check()?;
+    ) -> Result<(Plan, Option<cursor::Key>, Filter), ReadError> {
         let page = after.map(|c| c.key(f)).transpose()?;
-        let plan = plan::choose(f);
-        match walk::refused(plan, f, budget) {
+        let f = after.map_or_else(|| f.clone(), |c| c.window(f));
+        f.check()?;
+        let plan = plan::choose(&f);
+        match walk::refused(plan, &f, budget) {
             Some(e) => Err(e),
-            None => Ok((plan, page)),
+            None => Ok((plan, page, f)),
         }
     }
 

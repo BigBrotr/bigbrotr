@@ -46,9 +46,9 @@ pub struct Filter {
     pub relay: Option<RelayUrl>,              // extension: only events seen on this relay
     pub search: Option<String>,               // NIP-50, from v0.9
     pub sort: EventSort,                      // CreatedAt (newest first, default) or ArrivedMs (epoch number, oldest first)
-    pub arrived_since: Option<i64>,           // with ArrivedMs: the instant where the walk starts, milliseconds (#arrival)
-    pub arrived_until: Option<i64>,           // with ArrivedMs: the instant where it ends
-                                              // a span and `now` are kept as written for the filter hash (#pagination)
+    pub arrived_since: Option<u64>,           // with ArrivedMs: the instant where the walk starts, milliseconds (#arrival)
+    pub arrived_until: Option<u64>,           // with ArrivedMs: the instant where it ends
+    pub written: BTreeMap<Bound, String>,     // the bounds given as a span or `now`, as written, for the filter hash (#pagination)
     pub limit: u16,                           // default 100, at most 500
 }
 pub struct Budget { pub max_rows_to_read: u64, pub max_time: Duration } // memory: the profile of the user (#budget)
@@ -416,7 +416,7 @@ Every list is a page:
 ```
 
 - `next` is a stateless keyset cursor: base64url, with no padding, of `{"k": <sort key of the last row>, "f": <filter hash>}`. The filter hash is the first 8 bytes of BLAKE3 over the canonical JSON of the filter, written as 16 lower-case hex characters. The canonical JSON leaves out `limit`: a walk may change its page size and keep its cursor ([Following new data](#arrival)). Every list of every surface uses this one form, and the CLI prints and takes the same string (`--cursor`). The cursor of the example of [Event list](#res-events) reads `{"k":[1795874591,"9d2dc522…f06b"],"f":"44e0c1f9a2b7d356"}`, the id in full. The server keeps no cursor state; a restart invalidates nothing.
-- **All pages of a walk have one window.** The hash takes a span (`24h`) and `now` as written, and every other time value as its instant. The cursor of a filter with a span or `now` also holds the bounds that page 1 used (`b`: the two instants); a later page reads them there. So page 2 of `since=24h`, asked one hour later, has the window of page 1, and the CLI and the API print the same string.
+- **All pages of a walk have one window.** The hash takes a span (`24h`) and `now` as written, and every other time value as its instant. The cursor of a filter with a span or `now` also holds the instants that these bounds had on page 1 (`b`: one for each of them, in the order `since`, `until`, `arrived_since`, `arrived_until`); a later page reads them there. The instant of `now` is the end of the walk on page 1. So page 2 of `since=24h`, asked one hour later, has the window of page 1, and the CLI and the API print the same string.
 - **All pages of a statistic have one cut.** The cursor of a statistics page holds the `as_of` of page 1 (`c`). Its filter hash is over the JSON array of the question and the arguments of the command in its `cite` line, without `--as-of`: one filter has one text there. For a question that reads a table of the monthly job, the array holds too each recorded month of the filter with the insert day of its run ([Citing a number](#cut)). A per-period table answers page 2 at the cut of page 1; `authors` with a newer state, and a question of the monthly job after a new run of one of its months, answer `400 cursor-filter-mismatch`: start again. A day that closes with no such run leaves the walk of the monthly job as it is.
 - A cursor sent with another filter gets `400 cursor-filter-mismatch`.
 - Fixed order per object: events by (`created_at` DESC, `id` ASC), or with `sort=arrived_ms` by (epoch number ASC, `id` ASC); the relays of an event with a sighting first, by (`first_seen_ms` ASC, relay URL ASC), then those with none by relay URL, whose sort key is `[null, <relay URL>]`; relays by the `sort` parameter, then URL; checks and sessions by time DESC; the coverage by relay URL, then method, or by month DESC.

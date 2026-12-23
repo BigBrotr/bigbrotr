@@ -1147,15 +1147,20 @@ fn v04_tree() {
         "",
         "--sort created_at --limit 4 --cursor abc",
         "--sort arrived_ms --cursor abc",
+        "--count",
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
+    }
+    for flags in [
         "--sort arrived_ms --arrived-since now",
         "--sort arrived_ms --arrived-since 1795874591 --arrived-until 2026-11-28T14:03:11.250Z",
         "--sort arrived_ms --arrived-since 30d --arrived-until 24h",
         "--sort arrived_ms --arrived-since 2026-11-28T14:03:11.900Z --arrived-until 2026-11-28T14:03:11Z",
         "--sort arrived_ms --arrived-since 2026-11-28 --arrived-until 2026-11",
-        "--count",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
-        reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
+        reads_its_arguments(&[&["query"][..], &flags].concat());
     }
     reads_its_arguments(
         &"query --ids HEX --coordinates 30023:HEX:a --authors HEX --kinds 1,6 --kinds 7 --tag t=nostr --tag e= \
@@ -1212,17 +1217,29 @@ fn v04_tree() {
     for flags in [
         "--sort created",
         "--order arrival",
-        "--arrived-since now",
-        "--sort created_at --arrived-until 2026-11",
-        "--sort arrived_ms --arrived-until now",
-        "--sort arrived_ms --arrived-since 1795874591000",
-        "--sort arrived_ms --arrived-since 2026-11-31",
+        "--sort arrived_ms --arrived-since now",
         "--count --cursor abc",
         "--count --sort arrived_ms",
         "--limit 0",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         refuses(&[&["query", FILTER][..], &flags].concat(), "usage");
+    }
+    for (flags, field) in [
+        ("--arrived-since now", "arrived_since"),
+        ("--sort created_at --arrived-until 2026-11", "arrived_until"),
+        ("--sort arrived_ms --arrived-until now", "arrived_until"),
+        (
+            "--sort arrived_ms --arrived-since 1795874591000",
+            "arrived_since",
+        ),
+        (
+            "--sort arrived_ms --arrived-since 2026-11-31",
+            "arrived_since",
+        ),
+    ] {
+        let flags: Vec<&str> = flags.split_whitespace().collect();
+        refuses_field(&[&["query"][..], &flags].concat(), field);
     }
     for line in [
         "coverage --since 2026-12 --until 2026-11",
@@ -1238,7 +1255,6 @@ fn v04_tree() {
     ] {
         let walk = [
             "query",
-            FILTER,
             "--sort",
             "arrived_ms",
             "--arrived-since",

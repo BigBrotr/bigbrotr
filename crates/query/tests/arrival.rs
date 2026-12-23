@@ -749,3 +749,177 @@ fn admitted(e: &Event, relay: RelayId) -> bigbrotr_core::verify::Admitted {
     })
     .unwrap()
 }
+
+/// `n` events that arrive in the epoch `number`, acknowledged by `writer`.
+async fn epoch_of(db: &TempDb, writer: &str, number: u64, n: u64) {
+    let salt = format!("e{number}-");
+    let at = format!("{T0} + number");
+    bodies(db, &salt, n, ["1", &format!("unhex('{A1}')"), &at, "[]"]).await;
+    let cond =
+        format!("id IN (SELECT SHA256(concat('{salt}', toString(number))) FROM numbers({n}))");
+    arrive(db, &number.to_string(), &cond).await;
+    db.postgres()
+        .execute(
+            "UPDATE batch SET writer = $1 WHERE epoch = $2",
+            &[&writer, &i64::try_from(number).unwrap()],
+        )
+        .await
+        .unwrap();
+}
+
+/// The page of `f` after `after`, with no limit of the budget in the way.
+async fn page(q: &Query, f: &Filter, after: Option<&Cursor>) -> (Vec<Arrived>, Option<Cursor>) {
+    let page = q.events(f, after, ANSWER).await.unwrap();
+    (arrived(&page), next_of(&page))
+}
+
+/// The items of `f` in pages of its limit, and the cursor to poll with; none when `arrived_until` ended the walk.
+async fn to_its_end(q: &Query, f: &Filter) -> (Vec<Arrived>, Option<Cursor>) {
+    let (mut items, mut after) = (Vec::new(), None);
+    loop {
+        let (of_page, next) = page(q, f, after.as_ref()).await;
+        items.extend(of_page);
+        if next.is_none() || next == after {
+            return (items, next);
+        }
+        after = next;
+        assert!(items.len() < 1_000);
+    }
+}
+
+/// The millisecond `ms` of the minute of `E0`, as a time value: `E0` is 2026-12-01T04:40:00Z.
+fn instant(ms: u64) -> String {
+    let ms = ms - E0;
+    assert!(ms < 60_000);
+    format!("2026-12-01T04:40:{:02}.{:03}Z", ms / 1_000, ms % 1_000)
+}
+
+// Property: `arrived_since=T` gives every row of the epoch at T and of the later ones once, and none of the earlier;
+// `arrived_until=T` ends with the epoch at T. It has no `next` once the end of the walk is at or after T, and polls as
+// every walk while an epoch at or before T can still come: before a later one is acknowledged, and while a number is
+// open. The same whoever wrote the epochs: T at an epoch of collect, inside a run of import blocks, after the last
+// epoch of collect, and on a record of an import alone. A cursor made by hand moves no walk before its start. Source of
+// truth: docs/spec/api.md#arrival ("Where the walk starts"), and the epochs written here, read by SQL.
+#[tokio::test]
+async fn arrival_starts_at_an_instant() {
+    let collect = [E0, E0 + STEP, E0 + 2 * STEP];
+    let import = [10, 20, 30].map(|ms| E0 + 2 * STEP + ms);
+    for (of_collect, of_import) in [(&collect[..], &import[..]), (&[], &import)] {
+        let db = database().await;
+        for number in of_collect {
+            epoch_of(&db, "collect", *number, 3).await;
+        }
+        for number in of_import {
+            epoch_of(&db, "import:7", *number, 3).await;
+        }
+        let q = query(&db).await;
+        let epochs = [of_collect, of_import].concat();
+        let last = import[2];
+        for t in [
+            E0,
+            E0 + STEP,
+            import[0] - 5,
+            import[1],
+            import[1] + 1,
+            last,
+            last + 1,
+        ] {
+            for limit in [2, 500] {
+                let since = by_arrival(&format!(r#""arrived_since": "{}""#, instant(t)), limit);
+                let (items, next) = to_its_end(&q, &since).await;
+                assert_eq!(
+                    items,
+                    stored(&db, &format!("epoch >= {t}")).await,
+                    "from {t}"
+                );
+                assert_eq!(items.len(), 3 * epochs.iter().filter(|e| **e >= t).count());
+                assert!(next.is_some(), "from {t}");
+
+                let until = by_arrival(&format!(r#""arrived_until": "{}""#, instant(t)), limit);
+                let (items, next) = to_its_end(&q, &until).await;
+                assert_eq!(items, stored(&db, &format!("epoch <= {t}")).await, "to {t}");
+                assert_eq!(items.len(), 3 * epochs.iter().filter(|e| **e <= t).count());
+                assert_eq!(next.is_none(), t <= last, "to {t}");
+            }
+        }
+        // a second as the end holds its last millisecond, so the blocks of the import
+        let second = (E0 + 2 * STEP) / 1_000;
+        let both = format!(r#""arrived_since": {second}, "arrived_until": {second}"#);
+        let (items, next) = to_its_end(&q, &by_arrival(&both, 2)).await;
+        assert_eq!(
+            items,
+            stored(&db, &format!("epoch >= {}", second * 1_000)).await
+        );
+        assert!(next.is_some());
+
+        // by hand, before the start
+        let since = by_arrival(&format!(r#""arrived_since": "{}""#, instant(last)), 500);
+        let (_, next) = page(&q, &since, None).await;
+        let hand = moved(&db, &next.unwrap(), 0, &"00".repeat(32)).await;
+        let (items, _) = page(&q, &since, Some(&hand)).await;
+        assert_eq!(items, stored(&db, &format!("epoch = {last}")).await);
+
+        // the epoch at the end comes late: its number is open below one that is acknowledged
+        let t = last + 10;
+        let until = by_arrival(&format!(r#""arrived_until": "{}""#, instant(t)), 500);
+        let (_, before) = to_its_end(&q, &until).await;
+        db.postgres()
+            .batch_execute(&format!("INSERT INTO open_epoch VALUES ({t}, 'import:7')"))
+            .await
+            .unwrap();
+        epoch_of(&db, "collect", t + 1, 1).await;
+        let (items, wait) = page(&q, &until, before.as_ref()).await;
+        assert!(items.is_empty() && wait.is_some());
+        epoch_of(&db, "import:7", t, 2).await;
+        let (items, next) = page(&q, &until, wait.as_ref()).await;
+        assert_eq!(items, stored(&db, &format!("epoch = {t}")).await);
+        assert_eq!((items.len(), next), (2, None));
+    }
+}
+
+// Property: `arrived_since=now` gives no item and the cursor of the end of the data, which gives the next epoch and
+// nothing before it, also one whose number was open at that moment and also from a record with no epoch; with an
+// `arrived_until` that has passed there is nothing to wait for. Source of truth: docs/spec/api.md#arrival, and the
+// epochs written here.
+#[tokio::test]
+async fn arrival_starts_now() {
+    let db = database().await;
+    let q = query(&db).await;
+    let now = by_arrival(r#""arrived_since": "now""#, 500);
+    let (items, empty) = page(&q, &now, None).await;
+    assert!(items.is_empty() && empty.is_some());
+
+    epoch_of(&db, "collect", E0, 3).await;
+    let (items, next) = page(&q, &now, None).await;
+    assert!(items.is_empty());
+    assert_eq!(page(&q, &now, next.as_ref()).await, (vec![], next.clone()));
+    epoch_of(&db, "import:7", E0 + 1, 2).await;
+    let (items, _) = page(&q, &now, next.as_ref()).await;
+    assert_eq!(items, stored(&db, &format!("epoch = {}", E0 + 1)).await);
+    assert_eq!(items.len(), 2);
+    let (items, _) = page(&q, &now, empty.as_ref()).await;
+    assert_eq!(items, stored(&db, "1").await);
+
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({}, 'import:7')",
+            E0 + 5
+        ))
+        .await
+        .unwrap();
+    epoch_of(&db, "collect", E0 + 6, 1).await;
+    let (_, next) = page(&q, &now, None).await;
+    epoch_of(&db, "import:7", E0 + 5, 1).await;
+    let (items, _) = page(&q, &now, next.as_ref()).await;
+    let epochs: Vec<u64> = items.iter().map(|(epoch, _)| *epoch).collect();
+    assert_eq!(epochs, [E0 + 5, E0 + 6]);
+
+    let passed = format!(
+        r#""arrived_since": "now", "arrived_until": "{}""#,
+        instant(E0 + 2)
+    );
+    assert_eq!(
+        page(&q, &by_arrival(&passed, 500), None).await,
+        (vec![], None)
+    );
+}
