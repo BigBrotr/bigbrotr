@@ -113,7 +113,8 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The backup is before the jobs that can run for hours, and its
-/// verify after it.
+/// verify after it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole locator wait
+/// for no more than the run of `locators` that goes on.
 pub(crate) const TABLE: [Job; 8] = [
     Job {
         heavy: false,
@@ -128,11 +129,11 @@ pub(crate) const TABLE: [Job; 8] = [
     daily("backup_verify", Work::BackupVerify),
     Job {
         every: Every::Needed,
-        ..daily("locators", Work::Locators)
+        ..daily("marked_days", Work::MarkedDays)
     },
     Job {
         every: Every::Needed,
-        ..daily("marked_days", Work::MarkedDays)
+        ..daily("locators", Work::Locators)
     },
     Job {
         go_ahead: false,
