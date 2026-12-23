@@ -28,6 +28,7 @@ use crate::config::serve::{NO_PROXY, public_without_proxy};
 use crate::config::{self, Config, Service};
 use crate::deploy::env;
 use crate::host::{Signals, Stopped, cause};
+use crate::login::User;
 use crate::{open, read};
 
 const ROLE: &str = "serve";
@@ -48,7 +49,7 @@ const STOP_WAIT: Duration = Duration::from_secs(8);
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     let config = match config::start(&global.config, Service::Serve, seeds, out) {
-        Ok(start) => start.config,
+        Ok((start, _)) => start.config,
         Err(code) => return code,
     };
     let env = |name: &str| std::env::var(name).ok();
@@ -64,7 +65,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(failure) => return Failure::print(failure, out),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

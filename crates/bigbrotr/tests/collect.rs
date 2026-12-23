@@ -27,6 +27,8 @@ mod evidence;
 mod flow;
 #[path = "collect/history.rs"]
 mod history;
+#[path = "collect/live.rs"]
+mod live;
 #[path = "collect/memory.rs"]
 mod memory;
 #[path = "collect/pause.rs"]
@@ -944,11 +946,15 @@ async fn first_start_asks_no_gap() {
                     "zero_w {zero_w}, relay {r}: {q:?}"
                 );
                 if q.sub == "live" {
+                    // Which kinds a list has is the property of `live::new_kind_joins_the_list`.
+                    let mut filters = q.filters;
+                    let kinds = filters[0].kinds.take();
+                    assert!(kinds.is_some_and(|k| k.contains(&bigbrotr_core::Kind(1))));
                     let live = Filter {
                         limit: Some(0),
                         ..Filter::default()
                     };
-                    assert_eq!(q.filters, [live], "zero_w {zero_w}, relay {r}");
+                    assert_eq!(filters, [live], "zero_w {zero_w}, relay {r}");
                 }
             }
         }
@@ -1010,10 +1016,19 @@ async fn restart_asks_gap_from_w() {
         assert_eq!(since, gap_since(w), "relay {r}");
         assert!(until >= w_s, "relay {r}: until {until}, W {w_s}");
         let (_, filter, started, ..) = sessions.iter().find(|s| s.0 == *id).unwrap();
+        // The row names the list of the kinds that the relay was asked.
+        let asked = gaps[0].kinds.as_ref().unwrap();
+        let listed: String = db
+            .clickhouse()
+            .query("SELECT name FROM kind_lists FINAL WHERE kinds = ?")
+            .bind(asked.iter().map(|k| k.0).collect::<Vec<u16>>())
+            .fetch_one()
+            .await
+            .unwrap();
         assert_eq!(
             filter,
             &format!(
-                r#"{{"since":{since},"until":{until},"limit":500,"skipped":[[20000,29999]]}}"#
+                r#"{{"since":{since},"until":{until},"limit":500,"listed":"{listed}","skipped":[[20000,29999]]}}"#
             )
         );
         assert_eq!(until, u64::try_from(started.div_euclid(1000)).unwrap());
@@ -1033,6 +1048,13 @@ async fn restart_asks_gap_from_w() {
     assert_doctor_zero(&db);
 }
 
+/// How the subscription id of each recovery `REQ` starts (docs/spec/collect.md#live, "Recovery after a gap").
+const GAP: &str = "gap";
+
+/// A relay that answers no recovery with `EOSE`, and the live `REQ`s as a normal relay: collect asks a gap only after
+/// live, which waits 30 s for each `EOSE` that does not come.
+const UNANSWERED_GAP: Hostile = Hostile::NoEoseOf { sub: GAP };
+
 /// The `since` of each recovery `REQ` that replay relay `r` got, over every connection, in order: the subscriptions
 /// `gap` and `gap-<n>` (docs/spec/collect.md#live, "Recovery after a gap"). A live `REQ` that replaces one whose relay
 /// ignored `limit` 0 has a `since` too, and is no recovery.
@@ -1040,7 +1062,7 @@ fn recovery_since(net: &bigbrotr_replay::Handle, r: usize) -> Vec<Option<u64>> {
     net.counters(r)
         .reqs
         .into_iter()
-        .filter(|q| q.sub.starts_with("gap"))
+        .filter(|q| q.sub.starts_with(GAP))
         .map(|q| q.filters[0].since)
         .collect()
 }
@@ -1077,7 +1099,7 @@ async fn live_pos_null(db: &TempDb, ids: &[u32]) -> Vec<u32> {
 
 // Property: a stop while each relay has a gap that no recovery answered loses no part of it (from v0.2). A clean stop
 // with no gap leaves each live `pos` NULL. The next start sets each `pos` to W1, the W of that stop, and while its
-// recovery `REQ`s get no `EOSE` (`Hostile::NoEose`) each stays W1, also after W has moved on by 2 s; a kill then
+// recovery `REQ`s get no `EOSE` (`UNANSWERED_GAP`) each stays W1, also after W has moved on by 2 s; a kill then
 // loses nothing: the third start asks each relay again from W1 − 120 s, not from the W of the kill, and the relay
 // whose `pinned` the test set to p = W1 − 30 s asks from p − 120 s and gets `pos` = p. Each event with a second in
 // the asked span, published while collect was stopped or while the first recovery waited, has a `req` sighting of
@@ -1116,7 +1138,7 @@ async fn kill_during_gap() {
         net.publish(1, e.clone());
     }
     for r in 0..2 {
-        net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
+        net.set_hostile(r, Some(UNANSWERED_GAP)).unwrap();
     }
     let second = live_only(&db, &urls(&net));
     wait_until("every recovery is open", &second, || async {
@@ -1152,7 +1174,7 @@ async fn kill_during_gap() {
         .fetch_all()
         .await
         .unwrap();
-    // The recoveries, and the `req` sessions of the events that the live subscriptions got before an `EOSE`.
+    // The recoveries.
     assert!(open.len() >= 2, "{open:?}");
     // The first two seconds of the span, which a start from W2 − 120 s would not ask.
     let killed = synthetic_at(2, gs);
@@ -1212,7 +1234,7 @@ async fn kill_during_gap() {
 }
 
 // Property: a gap that a dropped socket opened survives a stop while its recoveries get no answer. Two cuts of every
-// relay (`cut_all`), the relays sending no `EOSE` (`Hostile::NoEose`) after the first: the first ends each live
+// relay (`cut_all`), the recoveries getting no `EOSE` (`UNANSWERED_GAP`) after the first: the first ends each live
 // session `interrupted`, and its final row writes the live `pos` = its `ended`; the second ends the recovery that
 // asked from it with no answer, and its final row keeps that `pos`. Once each `pos` is that `ended`, collect is killed
 // (on a second database: stopped by SIGTERM); after the restart each relay asks its gap again from that `ended` −
@@ -1229,7 +1251,7 @@ async fn kill_after_live_drop() {
         live_open(&db, &first, 2).await;
         let ids = relay_ids(&db, &net).await;
         for r in 0..2 {
-            net.set_hostile(r, Some(Hostile::NoEose)).unwrap();
+            net.set_hostile(r, Some(UNANSWERED_GAP)).unwrap();
         }
         let recoveries = |n: usize| {
             let net = &net;
@@ -1404,8 +1426,8 @@ async fn gap_rows(db: &TempDb) -> Vec<GapRow> {
 // relays hold 600 events of the gap, more than the `limit` of the recovery (500), and 50 events after it, and answer
 // newest first: relay 0 with 500 of the 600 and `EOSE`; relay 1 with the 50 after `until` (`IgnoreUntil`), which
 // admission drops as `out_of_filter`, and 450 of the 600; relay 2 none and `EOSE` (`EmptyAnswer`: an answer cut before
-// the events of the window); relay 3 no `EOSE` (`NoEose`). While relay 3 has no answer, a second collect exits 1, then
-// relay 3 drops its socket: its next recovery asks from the same start, and the clean stop ends it.
+// the events of the window); relay 3 no `EOSE` (`UNANSWERED_GAP`). While relay 3 has no answer, a second collect exits
+// 1, then relay 3 drops its socket: its next recovery asks from the same start, and the clean stop ends it.
 // Source of truth: docs/spec/collect.md#live ("Recovery after a gap", "The session of a recovery"), #sessions
 // (`interrupted`: a live recovery, also at its `EOSE`), #start-stop-crash (step 6), #role (one instance); W from the
 // `batch` rows by the SQL of this file; the events published to the replay relays and their `REQ` log.
@@ -1435,7 +1457,7 @@ async fn gap_session_claims_no_window() {
     }
     net.set_hostile(1, Some(Hostile::IgnoreUntil)).unwrap();
     net.set_hostile(2, Some(Hostile::EmptyAnswer)).unwrap();
-    net.set_hostile(3, Some(Hostile::NoEose)).unwrap();
+    net.set_hostile(3, Some(UNANSWERED_GAP)).unwrap();
 
     let second = live_only(&db, &urls(&net));
     let ids = relay_ids(&db, &net).await;

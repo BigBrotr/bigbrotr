@@ -346,7 +346,7 @@
           "minimum": 0
         },
         "identity_sequences_behind_data": {
-          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,\n`sightings.src` and the runs that `prune --import` removed.",
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,\n`sightings.src` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0

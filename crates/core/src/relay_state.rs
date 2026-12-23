@@ -139,7 +139,7 @@ pub enum CheckReason {
 
 impl CheckReason {
     /// A `CLOSED` prefix other than `rate-limited:`: the relay answered the `REQ`.
-    fn is_answer(self) -> bool {
+    pub fn is_answer(self) -> bool {
         matches!(
             self,
             CheckReason::AuthRequired
@@ -271,6 +271,9 @@ pub struct Change {
 pub struct Round {
     pub at_ms: i64,
     pub outcome: Outcome,
+    /// When the relay said what the outcome rests on: `at_ms`, but in a slice in which only a `live` row answered,
+    /// whose round starts with the slice, the newest `last_at` of its `live` rows.
+    pub evidence_ms: i64,
 }
 
 /// What one round says: the outcome, with the facts of a refused answer that the run of refusals keeps.
@@ -350,10 +353,13 @@ pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Round>, Vec<Change>) {
     }
     let mut attempts: Vec<&Attempt> = slice.attempts.iter().collect();
     attempts.sort_by_key(|a| a.at_ms);
-    let live = slice
+    let last_live = slice
         .live
         .iter()
-        .any(|&(at, last_at)| at < slice.to_ms && last_at >= slice.from_ms);
+        .filter(|&&(at, last_at)| at < slice.to_ms && last_at >= slice.from_ms)
+        .map(|&(_, last_at)| last_at)
+        .max();
+    let live = last_live.is_some();
 
     if slice.unknown {
         // The slice judges nothing and discards the collect rows; it ends both runs of failures.
@@ -391,14 +397,14 @@ pub fn judge(relay: &Relay, slice: &Slice) -> (Relay, Vec<Round>, Vec<Change>) {
         rounds.push(apply(&mut r, slice, a.at_ms, s, &mut changes));
     }
     // A socket that delivered is an answered round when no fresh connection gave an outcome.
-    if live && rounds.is_empty() {
-        rounds.push(apply(
-            &mut r,
-            slice,
-            slice.from_ms,
-            Said::Answered,
-            &mut changes,
-        ));
+    if let Some(evidence_ms) = last_live
+        && rounds.is_empty()
+    {
+        let round = apply(&mut r, slice, slice.from_ms, Said::Answered, &mut changes);
+        rounds.push(Round {
+            evidence_ms,
+            ..round
+        });
     }
     (r, rounds, changes)
 }
@@ -488,7 +494,11 @@ fn apply(r: &mut Relay, slice: &Slice, at_ms: i64, s: Said, changes: &mut Vec<Ch
             reason: to_dormant.unwrap_or(ChangeReason::Round),
         });
     }
-    Round { at_ms, outcome }
+    Round {
+        at_ms,
+        outcome,
+        evidence_ms: at_ms,
+    }
 }
 
 /// An answered, `limited` or failed round ends the run of refusals and its 403 rule.

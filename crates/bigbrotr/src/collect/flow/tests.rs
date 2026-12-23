@@ -115,8 +115,11 @@ fn shared(ids: Arc<dyn Ids>, net: &NetMetrics, map: &admit::SharedMap) -> Shared
         Guard::default(),
         ids,
         (
-            Limits::start(512 << 10),
-            Arc::new(KindPolicy::all(Level::Full)),
+            (
+                Limits::start(512 << 10),
+                Arc::new(KindPolicy::all(Level::Full)),
+            ),
+            None,
         ),
         admit::fingerprints(map),
         (
@@ -2896,8 +2899,11 @@ async fn bandwidth_caps_history() {
         Guard::default(),
         Counter::from(0),
         (
-            Limits::start(512 << 10),
-            Arc::new(KindPolicy::all(Level::Full)),
+            (
+                Limits::start(512 << 10),
+                Arc::new(KindPolicy::all(Level::Full)),
+            ),
+            None,
         ),
         admit::fingerprints(&map),
         (
@@ -3120,5 +3126,6 @@ mod dedupe;
 mod evidence;
 mod hold;
 mod pace;
+mod proven;
 mod stages;
 mod transfer;

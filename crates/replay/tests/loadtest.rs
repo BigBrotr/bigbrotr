@@ -717,6 +717,7 @@ fn row0_counts_beside_a_writer() {
 /// step 1.
 struct NegCase {
     status: &'static str,
+    t_from: u64,
     missing: u64,
     unserved: Vec<u16>,
     lacking: Vec<u16>,
@@ -732,6 +733,7 @@ impl NegCase {
     fn new(missing: u64, unserved: &[u16], lacking: &[u16]) -> NegCase {
         NegCase {
             status: "ok",
+            t_from: 1_690_000_000,
             missing,
             unserved: unserved.to_vec(),
             lacking: lacking.to_vec(),
@@ -776,9 +778,10 @@ impl NegCase {
             .collect();
         ch.query(&format!(
             "INSERT INTO {name}.sessions (id, relay, method, status, t_from, t_to, started, ended, missing, unserved) \
-             SELECT 7, 1, 'neg', '{}', 1690000000, 1700000001, fromUnixTimestamp64Milli({T0}), \
+             SELECT 7, 1, 'neg', '{}', {}, 1700000001, fromUnixTimestamp64Milli({T0}), \
              fromUnixTimestamp64Milli({}), {}, CAST([{}], 'Array(FixedString(32))')",
             self.status,
+            self.t_from,
             T0 + 20,
             self.missing,
             unserved.join(", ")
@@ -850,16 +853,24 @@ fn row0_unserved_hostile() {
     );
 }
 
-// Property: a `neg` session that did not end `ok` covers nothing, so its `unserved` list exempts nothing. Source of
-// truth: the session row planted by hand, read against docs/spec/data.md#sessions (the status table).
+// Property: the `unserved` list of a `neg` session exempts only when the session covers its window: it ended `ok`, or
+// the room of `wanted` cut it (`no_credit`) after a stretch that it covers. One with any other status, or cut before
+// its first piece, exempts nothing. Source of truth: the session row planted by hand, read against
+// docs/spec/data.md#sessions (the status table).
 #[test]
 fn row0_unserved_needs_an_ok_session() {
-    let c = NegCase {
-        status: "interrupted",
-        ..NegCase::new(1, &[0xE], &[0xE])
-    }
-    .row0();
-    assert_eq!((c.missing, c.unserved), (1, 0));
+    let of = |status, t_from| {
+        let c = NegCase {
+            status,
+            t_from,
+            ..NegCase::new(1, &[0xE], &[0xE])
+        }
+        .row0();
+        (c.missing, c.unserved)
+    };
+    assert_eq!(of("interrupted", 1_690_000_000), (1, 0));
+    assert_eq!(of("no_credit", 1_690_000_000), (0, 1));
+    assert_eq!(of("no_credit", 1_700_000_001), (1, 0));
 }
 
 // Property: a copy that was served before the step quiesced and is recorded only after the first count (it waited in
@@ -2965,6 +2976,19 @@ mod row0 {
         assert_eq!(case(2, &[&e[0], &e[1]], &[&e[1], &e[2]]), (1, 1));
         assert_eq!(case(150, &[], &[&e[3]]), (0, 3));
         assert_eq!(case(150, &[], &[]), (0, 4));
+        // A `neg` session cut by the room of `wanted` is judged over its stretch as an `ok` one is.
+        for (missing, want) in [(2, (0, 2)), (1, (2, 0))] {
+            let db = record();
+            session(&db, 9, 1, "neg", (T, T + 10), missing, &[&e[0], &e[1]]);
+            db.ch
+                .query(&format!(
+                    "ALTER TABLE {}.sessions UPDATE status = 'no_credit' WHERE id = 9 SETTINGS mutations_sync = 2",
+                    db.name
+                ))
+                .unwrap();
+            sightings(&db, 1, &[&e[2], &e[3]], "req", T0 + 10);
+            assert_eq!(judged(&db, &held.store), want);
+        }
         // A `req` session counts no id unserved.
         let db = record();
         session(&db, 9, 1, "req", (T, T + 10), 2, &[&e[0], &e[1]]);

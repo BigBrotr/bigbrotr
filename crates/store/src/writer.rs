@@ -13,6 +13,7 @@ mod samples;
 mod stopped;
 mod transitions;
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::future::Future;
 use std::sync::Arc;
@@ -30,8 +31,8 @@ use tracing::Instrument;
 
 pub(crate) use census::{COLLECT_METHOD, StateLogRecord};
 pub use census::{
-    CensusAck, CensusEpoch, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
-    ProbeSlot, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
+    CensusAck, CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family,
+    HostCopy, IpInfoRow, ProbeSlot, Refused, RelayCopy, Round, RoundRow, StateLogRow, Tcp, Verify,
 };
 use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
@@ -48,7 +49,7 @@ use transitions::{RetentionRecord, TransitionRecord};
 
 use crate::calendar::{day, partition};
 use crate::chain::Inputs;
-use crate::dedupe::fallback::{self, Key};
+use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
 use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
@@ -134,6 +135,18 @@ struct Body {
     unsure: bool,
 }
 
+/// What `events` held of the ids of the `Unsure` bodies of an epoch, by id, before its first `events` insert.
+type Found = HashMap<[u8; 32], Stored>;
+
+impl Body {
+    /// Whether it replaces a poorer row of a stored id.
+    fn raises(&self, found: &Found) -> bool {
+        found.get(&self.row.id).map_or(self.stored.is_some(), |s| {
+            s.raised_by_value(self.row.level).is_some()
+        })
+    }
+}
+
 /// The merged moves of one cursor: the last `pos`, the last `pinned` change, every `wanted` id.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Move {
@@ -173,8 +186,8 @@ impl Epoch {
 
     /// An admitted copy: its body at the level of its kind when the dedupe map does not know the id, and its
     /// sighting. A known id writes only its sighting (docs/spec/data.md#events); with provenance `off` it is only
-    /// counted (`push_copy`). The body of an `Unsure` copy is written as any other; the chain reads its key first and
-    /// counts it in `Ack::repeated` when `events` holds it.
+    /// counted (`push_copy`). The body of an `Unsure` copy is written as any other; the chain reads its key first, and
+    /// when `events` holds it, its rows take the first insert day of the id and `Ack::repeated` counts it.
     pub fn push(&mut self, a: Admitted, seen: Seen) {
         self.push_copy(&a, seen, None);
     }
@@ -265,9 +278,9 @@ impl Epoch {
     }
 
     /// The bodies that replace a poorer row of a stored id, by kind.
-    pub(crate) fn richer_kinds(&self) -> BTreeMap<u16, u64> {
+    fn richer_kinds(&self, found: &Found) -> BTreeMap<u16, u64> {
         let mut kinds = BTreeMap::new();
-        for b in self.bodies.iter().filter(|b| b.stored.is_some()) {
+        for b in self.bodies.iter().filter(|b| b.raises(found)) {
             *kinds.entry(b.row.kind).or_default() += 1;
         }
         kinds
@@ -544,13 +557,13 @@ impl Epoch {
     }
 
     /// The rows of the bodies of stored ids, by month partition: each repeats a stored `events` key
-    /// (docs/spec/data.md#compaction). `found`: the ids of the `Unsure` bodies whose key the store held.
-    fn stored_bodies(&self, found: &HashSet<[u8; 32]>) -> BTreeMap<u32, u64> {
+    /// (docs/spec/data.md#compaction).
+    fn stored_bodies(&self, found: &Found) -> BTreeMap<u32, u64> {
         let mut out = BTreeMap::new();
         for b in self
             .bodies
             .iter()
-            .filter(|b| b.stored.is_some() || found.contains(&b.row.id))
+            .filter(|b| b.stored.is_some() || found.contains_key(&b.row.id))
         {
             *out.entry(partition(b.row.created_at)).or_default() += 1;
         }
@@ -769,10 +782,10 @@ struct Written {
     skipped: Vec<Locator>,
     steps: Duration,
     locators: Duration,
-    /// The ids of the `Unsure` bodies whose key `events` held before the first `events` insert of the epoch; `None`
-    /// until that read answers. One read per epoch: after an `events` insert that failed, a read could find the rows
-    /// that the engine took anyway (docs/spec/data.md#writer-stopped).
-    found: Option<HashSet<[u8; 32]>>,
+    /// Empty until `asked`: the read of it has answered. One read per epoch: after an `events` insert that failed, a
+    /// read could find the rows that the engine took anyway (docs/spec/data.md#writer-stopped).
+    found: Found,
+    asked: bool,
 }
 
 impl Written {
@@ -785,7 +798,8 @@ impl Written {
             skipped: Vec::new(),
             steps: Duration::ZERO,
             locators: Duration::ZERO,
-            found: None,
+            found: Found::new(),
+            asked: false,
         }
     }
 
@@ -829,6 +843,19 @@ impl Written {
         self.step(table.as_str(), Some(out.map(Option::unwrap_or_default)))
     }
 
+    /// The insert days to mark of the skipped locators: the day of the epoch, and of `tags` also those of the richer
+    /// rows. Such a row keeps the first insert day of its id and can bring the first tags of it, and the rebuild of a
+    /// marked day reads the `events` rows of that day (docs/spec/data.md#locators).
+    fn marks(&self, epoch: &Epoch) -> Vec<(Locator, u16)> {
+        let mut marks: Vec<(Locator, u16)> = self.skipped.iter().map(|&t| (t, epoch.ins)).collect();
+        if self.skipped.contains(&Locator::Tags) {
+            let raised = epoch.bodies.iter().filter(|b| b.raises(&self.found));
+            let days: BTreeSet<u16> = raised.map(|b| first_ins(&b.row, &self.found)).collect();
+            marks.extend(days.into_iter().map(|d| (Locator::Tags, d)));
+        }
+        marks
+    }
+
     /// The rows that this epoch writes again over stored keys, by table and month partition: the bodies of stored ids,
     /// the `Unsure` bodies whose key the store held, and every row of a record step that an earlier attempt sent and
     /// that failed (docs/spec/data.md#compaction).
@@ -841,7 +868,7 @@ impl Written {
                 *events.entry(partition(b.row.created_at)).or_default() += 1;
             }
         } else {
-            events = epoch.stored_bodies(self.found.as_ref().unwrap_or(&HashSet::new()));
+            events = epoch.stored_bodies(&self.found);
         }
         if self.failed.contains("sightings") {
             for s in epoch.sightings.values() {
@@ -1116,9 +1143,8 @@ impl Writer {
 
     /// What `epoch` adds to the row `seen`; `found` as in `stored_bodies`. A body that an insert of this epoch wrote
     /// twice is one new event.
-    fn added(&self, epoch: &Epoch, found: Option<&HashSet<[u8; 32]>>) -> seen::Added {
-        let none = HashSet::new();
-        let stored: u64 = epoch.stored_bodies(found.unwrap_or(&none)).values().sum();
+    fn added(&self, epoch: &Epoch, found: &Found) -> seen::Added {
+        let stored: u64 = epoch.stored_bodies(found).values().sum();
         let relays: HashSet<i32> = epoch
             .sightings
             .values()
@@ -1166,10 +1192,11 @@ impl Writer {
         // On the heap: the steps hold the futures of every insert at once.
         let steps = Box::pin(self.ch_steps(epoch, &mut w, &m)).await;
         w.steps += start.elapsed();
-        let skipped = w.skipped.clone();
+        let marks = w.marks(epoch);
         let repeated = w.repeated(epoch);
-        let added = self.added(epoch, w.found.as_ref());
-        let found = w.found.as_ref().map_or(0, HashSet::len);
+        let added = self.added(epoch, &w.found);
+        let richer = epoch.richer_kinds(&w.found);
+        let found = w.found.len();
         let locators = w.locators;
         self.written = Some(w);
         steps?;
@@ -1202,9 +1229,10 @@ impl Writer {
                     &ack,
                     epoch,
                     &wanted,
-                    &skipped,
+                    &marks,
                     &repeated,
                     &added,
+                    &richer,
                     &mut self.sent,
                 ),
             ),
@@ -1306,7 +1334,7 @@ impl Writer {
                 self.copy_registry(epoch.relays(), epoch.hosts(), &mut copies)
             ),
             timed(m, "journal", self.write_journal(epoch)),
-            maybe(w.found.is_none(), self.unsure_found(epoch, m))
+            maybe(!w.asked, self.unsure_found(epoch, m))
         );
         self.copied.extend(&copies.relays);
         self.hosts.extend(&copies.hosts);
@@ -1319,7 +1347,8 @@ impl Writer {
         copied?;
         journal?;
         if let Some(found) = found {
-            w.found = Some(found?);
+            w.found = found?;
+            w.asked = true;
         }
         // Before any body, synced and waited for: a body with no `by_arrival` row would never be on the walk by arrival
         // (docs/spec/data.md#locators).
@@ -1330,7 +1359,7 @@ impl Writer {
         w.step("by_arrival", by_arrival.await)?;
         let events = maybe(
             !w.has("events"),
-            timed(m, "events", self.insert_events(epoch)),
+            timed(m, "events", self.insert_events(epoch, &w.found)),
         );
         w.step("events", events.await)?;
         let at = Instant::now();
@@ -1344,7 +1373,7 @@ impl Writer {
         };
         let (id_index, tags, by_time, by_author) = (
             locator(Locator::IdIndex, Rows::IdIndex(id_index_rows(epoch))),
-            locator(Locator::Tags, Rows::Tags(tag_rows(epoch))),
+            locator(Locator::Tags, Rows::Tags(tag_rows(epoch, &w.found))),
             locator(Locator::ByTime, Rows::ByTime(by_time_rows(epoch))),
             locator(Locator::ByAuthor, Rows::ByAuthor(by_author_rows(epoch))),
         );
@@ -1595,22 +1624,18 @@ impl Writer {
         }
     }
 
-    /// Step 1, beside the relay copies: the ids of the `Unsure` bodies of the epoch whose `events` key the store
-    /// holds, by the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was
-    /// written before it: the body repeats that key. The chain runs one epoch at a time, so the epoch before has
+    /// Step 1, beside the relay copies: what the store holds of the `events` keys of the `Unsure` bodies of the epoch, by
+    /// the fallback read as this writer. No body of the epoch is sent yet, so a key that the read finds was written
+    /// before it: the body repeats that key. The chain runs one epoch at a time, so the epoch before has
     /// written its bodies, also those of a copy that came first. No read, and no time in the step `unsure` of
     /// `bb_store_chain_seconds`, for an epoch with no `Unsure` body.
-    async fn unsure_found(
-        &self,
-        epoch: &Epoch,
-        m: &StoreMetrics,
-    ) -> Result<HashSet<[u8; 32]>, Error> {
+    async fn unsure_found(&self, epoch: &Epoch, m: &StoreMetrics) -> Result<Found, Error> {
         let keys = epoch.unsure_keys();
         if keys.is_empty() {
-            return Ok(HashSet::new());
+            return Ok(Found::new());
         }
-        let found = timed(m, "unsure", fallback::read(&self.ch, &keys)).await?;
-        Ok(found.into_iter().map(|f| f.key.id.0).collect())
+        let found = timed(m, "unsure", fallback::stored(&self.ch, &keys)).await?;
+        Ok(found.into_iter().map(|s| (s.id, s)).collect())
     }
 
     /// Step 2, before the bodies: the `by_arrival` rows, one INSERT with no deadline and no skip.
@@ -1619,9 +1644,18 @@ impl Writer {
             .await
     }
 
-    /// Step 2, after `by_arrival`: the bodies, one INSERT per month partition, so each insert makes one part.
-    async fn insert_events(&self, epoch: &Epoch) -> Result<u64, Error> {
+    /// Step 2, after `by_arrival`: the bodies, one INSERT per month partition, so each insert makes one part. A row of an
+    /// id in `found` is a copy with the first insert day, for the time of the insert of its month.
+    async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
         for (month, rows) in event_months(epoch) {
+            let rows: Vec<Cow<'_, EventRow>> = rows
+                .into_iter()
+                .map(|row| match first_ins(row, found) {
+                    ins if ins == row.ins => Cow::Borrowed(row),
+                    ins => Cow::Owned(EventRow { ins, ..row.clone() }),
+                })
+                .collect();
+            let rows: Vec<&EventRow> = rows.iter().map(Cow::as_ref).collect();
             self.chain_send(
                 &self.ch,
                 "events",
@@ -1967,6 +2001,12 @@ fn event_months(epoch: &Epoch) -> BTreeMap<u32, Vec<&EventRow>> {
     months
 }
 
+/// The insert day of `row`: of an id in `found`, the day of its first body (docs/spec/data.md#events, "`ins` of a stored
+/// id").
+fn first_ins(row: &EventRow, found: &Found) -> u16 {
+    found.get(&row.id).map_or(row.ins, |s| s.ins)
+}
+
 /// The `id_index` row of each body row (docs/spec/data.md#locators): every level.
 fn id_index_rows(epoch: &Epoch) -> Vec<IdIndexRow> {
     epoch
@@ -2034,7 +2074,7 @@ enum Rows {
 }
 
 /// The `tags` rows: the single-letter tags with a value that each body row keeps.
-fn tag_rows(epoch: &Epoch) -> Vec<TagRow> {
+fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
     epoch
         .bodies
         .iter()
@@ -2048,7 +2088,7 @@ fn tag_rows(epoch: &Epoch) -> Vec<TagRow> {
                     kind: b.kind,
                     pk4: prefix(&b.pubkey),
                     id4: prefix(&b.id),
-                    ins: b.ins,
+                    ins: first_ins(b, found),
                 }),
                 _ => None,
             })
@@ -2182,11 +2222,13 @@ struct SessionRecord {
 impl From<SessionRow> for SessionRecord {
     fn from(s: SessionRow) -> SessionRecord {
         // The written window is what the session covers: nothing for a refusal, a violation, an inconsistency, and
-        // for a `neg` session that did not end `ok`, which is all or nothing. Unserved ids do not take an `ok` window:
-        // collect already made a session with too many of them a `violation` (docs/spec/collect.md#nip77).
+        // for a `neg` session that neither ended `ok` nor was cut, which ends `no_credit` with the stretch that it
+        // finished. Unserved ids do not take that window: collect already made a session with too many of them a
+        // `violation` (docs/spec/collect.md#nip77).
         let nothing = s.status != Status::Open
             && (s.status.covers_nothing()
-                || (s.method == SessionMethod::Neg && s.status != Status::Ok));
+                || (s.method == SessionMethod::Neg
+                    && !matches!(s.status, Status::Ok | Status::NoCredit)));
         SessionRecord {
             id: s.id.0,
             relay: s.relay.0,

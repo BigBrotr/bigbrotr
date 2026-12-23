@@ -12,8 +12,9 @@ use sha2::{Digest, Sha256};
 
 use super::check_tests::seed_list;
 use super::keys::{self, KEYS};
+use super::rank::RankPublish;
 use super::role::{Given, for_role, role_file, role_hash};
-use super::{Census, Config, File, Finding, Identity, Publish, Service, kinds};
+use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, kinds};
 use crate::date::today;
 use crate::maintain;
 
@@ -26,7 +27,7 @@ const SERVICES: [(Service, &str); 5] = [
 ];
 
 /// A value of each key that is not its default, as the file writes it.
-const SET: [(&str, &str); 34] = [
+pub(super) const SET: [(&str, &str); 37] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
@@ -66,6 +67,12 @@ const SET: [(&str, &str); 34] = [
     ("census.publish.key_file", "\"secrets/monitor_key\""),
     ("census.publish.extended", "true"),
     ("census.publish.vantage", "\"u0\""),
+    (
+        "rank.seeds",
+        "[\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]",
+    ),
+    ("rank.publish.enabled", "true"),
+    ("rank.publish.relays", "[\"wss://r.example.com\"]"),
     ("serve.access", "\"public\""),
     ("serve.allowed_origins", "[\"https://App.example.org:443\"]"),
     ("serve.trusted_proxies", "[\"10.0.0.5\", \"2001:db8::/32\"]"),
@@ -107,6 +114,15 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
                 key_file,
                 extended,
                 vantage,
+            },
+        rank:
+            Rank {
+                seeds: rank_seeds,
+                publish:
+                    RankPublish {
+                        enabled: rank_enabled,
+                        relays: rank_relays,
+                    },
             },
         serve:
             Settings {
@@ -151,6 +167,9 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("extended", format!("{extended:?}")),
         ("vantage", format!("{vantage:?}")),
         ("canary", format!("{canary:?}")),
+        ("rank_seeds", format!("{rank_seeds:?}")),
+        ("rank_enabled", format!("{rank_enabled:?}")),
+        ("rank_relays", format!("{rank_relays:?}")),
         ("access", format!("{access:?}")),
         ("allowed_origins", format!("{allowed_origins:?}")),
         ("trusted_proxies", format!("{trusted_proxies:?}")),
@@ -175,7 +194,7 @@ fn changed(config: &Config) -> BTreeSet<&'static str> {
     now.filter(differs).map(|(name, _)| name).collect()
 }
 
-fn write(name: &str, text: &str) -> PathBuf {
+pub(super) fn write(name: &str, text: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!("bigbrotr-role-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(format!("{name}.toml"));
@@ -212,7 +231,7 @@ fn alone(path: &str, value: &str) -> Config {
 }
 
 /// A file with the lines `set`, each under its table.
-fn toml(set: &[(&str, &str)]) -> String {
+pub(super) fn toml(set: &[(&str, &str)]) -> String {
     let mut text = String::new();
     for table in keys::tables() {
         text.push_str(&format!("[{table}]\n"));
@@ -444,11 +463,18 @@ fn role_derives_what_the_file_gives() {
         ("collect.kinds", "{ encrypted = \"skip\" }"),
     ];
     let relays = ("collect.relays", "[\"wss://a.example.com\"]");
-    let one = |path, value| [relays, MEMORY, (path, value)];
+    let one = |path, value| {
+        let mut set = vec![relays, MEMORY, (path, value)];
+        if path == "rank.publish.enabled" {
+            let needs = ["rank.seeds", "rank.publish.relays"];
+            set.extend(SET.iter().filter(|(path, _)| needs.contains(path)));
+        }
+        toml(&set)
+    };
     let mut files: Vec<String> = SET
         .iter()
         .filter(|(path, _)| *path != MEMORY.0 && *path != relays.0)
-        .map(|(path, value)| toml(&one(path, value)))
+        .map(|(path, value)| one(path, value))
         .collect();
     files.push(toml(&[relays, skip[0], skip[1], MEMORY]));
     let mut runs = BTreeSet::new();

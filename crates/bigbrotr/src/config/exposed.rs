@@ -25,6 +25,8 @@ pub(crate) struct ExposedDoc {
     pub(crate) events: Option<String>,
     /// `[census.publish] enabled`: the NIP-66 events go out.
     pub(crate) publishes_nip66: bool,
+    /// `[rank.publish] enabled`: the NIP-85 assertions go out.
+    pub(crate) publishes_nip85: bool,
     /// `null` in `private` mode.
     pub(crate) proxy: Option<ProxyPlan>,
 }
@@ -82,6 +84,7 @@ impl ExposedDoc {
             anonymous: is_public.then(AnonymousPlan::of_serve),
             events: is_public.then(|| MARKED.join(" ")),
             publishes_nip66: config.publish.enabled,
+            publishes_nip85: config.rank.publish.enabled,
             proxy: is_public.then_some(ProxyPlan {
                 profile,
                 domain,

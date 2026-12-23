@@ -22,7 +22,7 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
-use crate::config::{SMALLEST_MEMORY, best_list};
+use crate::config::{Helpers, SMALLEST_MEMORY, best_list};
 use crate::date::Date;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
@@ -395,12 +395,17 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     }
     // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
     let whole = available / crate::config::GB * crate::config::GB;
-    let narrower = best_list(host.seeds, draft.config.bandwidth, whole, false)
-        .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < draft.derived.load.relays))
-        .map(|(n, need)| {
-            let numbers = format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
-            ("--relays", format!("seeds:{n}"), numbers)
-        });
+    let narrower = best_list(
+        host.seeds,
+        draft.config.bandwidth,
+        whole,
+        Helpers::default(),
+    )
+    .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < draft.derived.load.relays))
+    .map(|(n, need)| {
+        let numbers = format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
+        ("--relays", format!("seeds:{n}"), numbers)
+    });
     Some(Misfit {
         what: format!(
             "{} GB of memory does not fit in {} GB available",

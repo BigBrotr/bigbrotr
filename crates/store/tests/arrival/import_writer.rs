@@ -34,10 +34,12 @@ async fn import(db: &TempDb, store: &Store) -> ImportWriter {
     import_from(db, store, &Checkpoint::new()).await
 }
 
-/// `import` of a run that starts at `first`.
+/// `import` of a run that starts at `first`, with its `imports` row.
 async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWriter {
     let given = format!("SELECT setval('import_id', {RUN})");
     db.postgres().batch_execute(&given).await.unwrap();
+    let row = format!("INSERT INTO imports (id, meta_kinds) VALUES ({RUN}, [])");
+    db.clickhouse().query(&row).execute().await.unwrap();
     let writer = store.import(RUN, first).await.unwrap();
     writer.with_clock(Arc::new(Manual::new(SEAL_MS)))
 }
@@ -596,6 +598,101 @@ async fn pauses_for_a_prune() {
     assert!(!lock_is_free(&pg).await);
     assert_eq!(numbers(&db, "import:7").await.len(), 2);
     assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4);
+}
+
+// Property: while a session holds the collect lock, an import writes nothing until `governor.at` has changed twice from
+// the time when its job row was `running` and its job lock held: one change is not enough, the tick of collect may have
+// begun before. So also after the pause for a prune, which gives the lock back; a block after the wait does not wait
+// again. From its start on `import_can_write` is true, so the tick of the second change saw it; it is false in the pause
+// and after the end of the run. Source of truth: docs/spec/collect.md#proven-ranges ("An import beside collect"); the
+// ticks written here, `events` by SQL. Race: the reads of the wait go on between two ticks.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waits_for_two_ticks() {
+    let db = TempDb::without_fsync().await;
+    let relay = relays(&db, 1).await[0];
+    let events = synthetic(4);
+    let (collect, prune, pg) = (session(&db).await, session(&db).await, session(&db).await);
+    let (lock, pause) = (
+        "x'6262636f6c6c6563'::bigint",
+        "hashtext('prune_pause')::bigint",
+    );
+    let tick = async |second: u32| {
+        pg.execute(
+            &format!(
+                "INSERT INTO governor VALUES (1, to_timestamp({second}), 0, 0, 0, 'reading', 'may_start', 'none', \
+                 0, 0, 0, 0, 0, 0, 0, '', '{{}}') ON CONFLICT (id) DO UPDATE SET at = excluded.at"
+            ),
+            &[],
+        )
+        .await
+        .unwrap();
+    };
+    // The import has read the tick twice more: what the first of them saw did not end its wait.
+    let looked = async || {
+        let last = async || -> (Option<SystemTime>, i64) {
+            let row = pg
+                .query_one(
+                    "SELECT max(query_start), count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                     AND pid <> pg_backend_pid() AND query LIKE '%FROM governor WHERE id = 1%'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            (row.get(0), row.get(1))
+        };
+        for _ in 0..2 {
+            let before = last().await;
+            while last().await.0 <= before.0 {}
+        }
+    };
+    let events_now = async || ch_count(&db, "SELECT count() FROM events").await;
+    collect
+        .batch_execute(&format!("SELECT pg_advisory_lock({lock})"))
+        .await
+        .unwrap();
+    tick(1).await;
+    assert!(!db.store().import_can_write().await.unwrap());
+    let run = Arc::new(import(&db, db.store()).await);
+    assert!(db.store().import_can_write().await.unwrap());
+    let write = |at: usize| {
+        let (run, block) = (Arc::clone(&run), block(&events[at..=at], relay));
+        tokio::spawn(async move { run.block(block, |_| progress(json!({"a": 1}))).await })
+    };
+    let waits = async |waiting: &tokio::task::JoinHandle<_>, ticks: [u32; 2], stored: u64| {
+        looked().await;
+        tick(ticks[0]).await;
+        looked().await;
+        assert!(!waiting.is_finished(), "one tick is not enough");
+        assert_eq!(events_now().await, stored);
+        tick(ticks[1]).await;
+    };
+
+    let waiting = write(0);
+    waits(&waiting, [11, 21], 0).await;
+    waiting.await.unwrap().unwrap();
+    assert_eq!(events_now().await, 1);
+    // The next block needs no tick.
+    write(1).await.unwrap().unwrap();
+
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_lock({pause})"))
+        .await
+        .unwrap();
+    let waiting = write(2);
+    while !lock_is_free(&pg).await {
+        assert!(!waiting.is_finished(), "the block did not wait");
+    }
+    assert!(!db.store().import_can_write().await.unwrap());
+    prune
+        .batch_execute(&format!("SELECT pg_advisory_unlock({pause})"))
+        .await
+        .unwrap();
+    while lock_is_free(&pg).await {}
+    waits(&waiting, [31, 41], 2).await;
+    waiting.await.unwrap().unwrap();
+    assert_eq!(events_now().await, 3);
+    Arc::into_inner(run).unwrap().finish().await.unwrap();
+    assert!(!db.store().import_can_write().await.unwrap());
 }
 
 // Property: a block whose call is dropped while it waits for a prune, with the job lock free, ends the run: a later

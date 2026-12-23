@@ -22,10 +22,13 @@ mod live {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
-    use bigbrotr_core::policy::Selector;
+    use bigbrotr_core::policy::{LiveLists, Selector};
     use bigbrotr_core::session::Status;
-    use bigbrotr_core::{Class, Event, Kind, KindPolicy, Level, Method, SessionId, Window};
-    use bigbrotr_net::actor::{Report, Stop};
+    use bigbrotr_core::{
+        Class, Digest, Event, Kind, KindPolicy, Level, Method, SessionId, Sha256, Window,
+    };
+    use bigbrotr_net::actor::status::LiveFilter;
+    use bigbrotr_net::actor::{FirstAnswer, Report, Stop};
     use bigbrotr_replay::{Filter, Hostile, fixtures};
     use futures_util::{SinkExt, StreamExt};
     use tokio::net::{TcpListener, TcpStream};
@@ -34,7 +37,7 @@ mod live {
     use tokio_tungstenite::tungstenite::Message;
 
     use crate::common::actor::{
-        BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, turn, unix_s,
+        BASE_MS, Run, config, replay, spawn, spawn_admitting, spawn_at, spawn_listing, turn, unix_s,
     };
     use crate::common::tap::{Play, Tap, Up};
 
@@ -85,7 +88,7 @@ mod live {
     /// One case of `kept_kinds_filter`: the rules and the default, the `kinds` of the live `REQ`, the note of its rows.
     type Case = (Vec<(Selector, Level)>, Level, Option<String>, String);
 
-    /// The live filter from the kind levels (docs/spec/collect.md#live, "The filter"; #sessions, the `filter`
+    /// The live filter from the kind levels (docs/spec/collect.md#live-filter; #sessions, the `filter`
     /// column). When at most 64 kinds are at a level other than `skip` (with `default = "skip"` and a short list, or
     /// an open default whose rules skip all other kinds), the live `REQ` lists them and the session row carries
     /// `kept`; with 65, the `REQ` asks for all kinds and the row carries `skipped`, every kind at `skip`, the
@@ -233,8 +236,407 @@ mod live {
         run.stop(Stop::Clean).await;
     }
 
+    /// The kinds of the registry file that live lists, with `more`, read from the file apart from the code: each line
+    /// of one kind or of a range of at most 100, the ephemeral ones left out; ascending.
+    fn registry(more: &[u16]) -> Vec<u16> {
+        let file = include_str!("../../../config/kinds.tsv");
+        let mut kinds: Vec<u16> = file
+            .lines()
+            .flat_map(|l| {
+                let kinds = l.split('\t').next().unwrap();
+                let (lo, hi) = kinds.split_once('-').unwrap_or((kinds, kinds));
+                let (lo, hi): (u16, u16) = (lo.parse().unwrap(), hi.parse().unwrap());
+                (lo..=hi).filter(move |_| hi - lo < 100)
+            })
+            .chain(more.iter().copied())
+            .filter(|k| !(20_000..30_000).contains(k))
+            .collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        kinds
+    }
+
+    /// `registry` without the kinds that a relay can refuse to an anonymous reader: those with a mark in the file, and
+    /// 14, 15, 444, 1058 and 1060 (docs/spec/collect.md#live-filter).
+    fn public(more: &[u16]) -> Vec<u16> {
+        let file = include_str!("../../../config/kinds.tsv");
+        let marked: HashSet<u16> = file
+            .lines()
+            .filter(|l| l.split('\t').nth(4).is_some_and(|marks| !marks.is_empty()))
+            .flat_map(|l| {
+                let kinds = l.split('\t').next().unwrap();
+                let (lo, hi) = kinds.split_once('-').unwrap_or((kinds, kinds));
+                lo.parse::<u16>().unwrap()..=hi.parse().unwrap()
+            })
+            .chain([14, 15, 444, 1058, 1060])
+            .collect();
+        let mut kinds = registry(more);
+        kinds.retain(|k| !marked.contains(k));
+        kinds
+    }
+
+    /// The name of a list: the first 16 hex digits of the sha256 of its kinds joined by commas.
+    fn name(kinds: &[u16]) -> String {
+        let text: Vec<String> = kinds.iter().map(u16::to_string).collect();
+        let hash = Sha256::digest(text.join(","));
+        hash.iter().take(8).map(|b| format!("{b:02x}")).collect()
+    }
+
+    /// The lists of the default policy of collect over a record with the kinds `record`.
+    fn lists(record: &[u16]) -> Arc<LiveLists> {
+        let policy = KindPolicy::new(&[], Level::Full).unwrap();
+        let record = record.iter().map(|k| Kind(*k));
+        Arc::new(LiveLists::of(&policy, record).unwrap())
+    }
+
+    /// The live `REQ` with the id `sub` for `kinds`, for all kinds with none.
+    fn live_req(sub: &str, kinds: Option<&[u16]>) -> String {
+        match kinds {
+            Some(k) => format!(
+                r#"["REQ","{sub}",{{"kinds":{},"limit":0}}]"#,
+                list(k.iter().copied())
+            ),
+            None => format!(r#"["REQ","{sub}",{{"limit":0}}]"#),
+        }
+    }
+
+    /// Live asks for the kinds of the registry and those of the record, not for every kind: the frames of the relay hold
+    /// no ephemeral kind, and one number of a range of 1,000 only when the record has it. The live row and the recovery
+    /// row name the list, inside the 907 B of the `filter` column. A list that changes while the session runs is asked by
+    /// the next live `REQ` and its recovery. Source of truth: `config/kinds.tsv` read by the test, the frames, and
+    /// docs/spec/collect.md#live-filter, #sessions.
+    #[tokio::test(start_paused = true)]
+    async fn lists_known_kinds() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (tx, rx) = tokio::sync::watch::channel(lists(&[5_050, 48_123]));
+        let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+        let mut relay = accept(&listener).await;
+        let known = registry(&[5_050, 48_123]);
+        for k in [0, 1, 4, 1_059, 5_050, 10_002, 30_023, 48_123] {
+            assert!(known.contains(&k), "{k}");
+        }
+        for k in [5_051, 6_050, 20_001, 21_421, 24_133, 48_124] {
+            assert!(!known.contains(&k), "{k}");
+        }
+        let asked = read(&mut relay).await;
+        assert_eq!(asked, live_req("live", Some(&known)));
+        assert!(asked.len() < 16_384, "{}", asked.len());
+        assert_eq!(run.actor.status().live_filter, None);
+        // The kind joins while the session runs: nothing is asked again.
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let answer = loop {
+            match run.next().await {
+                Report::Answered { answer, .. } => break answer,
+                Report::Dial(_) => {}
+                other => panic!("want the first answer, got {other:?}"),
+            }
+        };
+        assert_eq!(answer, FirstAnswer::Eose);
+        let open = run.open().await;
+        assert_eq!(
+            open.filter,
+            format!(
+                r#"{{"limit":0,"listed":"{}","skipped":[[20000,29999]],"start":"eose"}}"#,
+                name(&known)
+            )
+        );
+        assert!(open.filter.len() <= 907);
+        assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+        tx.send_replace(lists(&[5_050, 48_123, 48_124]));
+        tokio::time::advance(Duration::from_secs(20)).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), read(&mut relay))
+                .await
+                .is_err(),
+            "no new REQ while the session runs"
+        );
+        relay.close(None).await.unwrap();
+        let end = run.end().await;
+        assert_eq!(end.filter, open.filter);
+
+        let mut relay = accept(&listener).await;
+        let known = registry(&[5_050, 48_123, 48_124]);
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+        // The relay took a list before, so its gap is asked with no wait for the `EOSE`.
+        let gap = read(&mut relay).await;
+        let since = unix_s(end.ended_ms) - 120;
+        let head = format!(
+            r#"["REQ","gap",{{"kinds":{},"since":{since},"until":"#,
+            list(known.iter().copied())
+        );
+        assert!(gap.starts_with(&head), "{}", &gap[gap.len() - 80..]);
+        let open = loop {
+            if let Report::SessionOpen(o) = run.next().await {
+                break o;
+            }
+        };
+        assert_eq!(open.method, Method::Req);
+        let named = format!(r#""listed":"{}""#, name(&known));
+        assert!(open.filter.contains(&named), "{}", open.filter);
+        assert!(!open.filter.contains(r#""kinds""#), "{}", open.filter);
+        assert!(open.filter.len() <= 907);
+        run.stop(Stop::Clean).await;
+    }
+
+    /// What the relay of `refused_list_falls_back` answers to a list.
+    #[derive(Clone, Copy, Debug)]
+    enum Says {
+        Closed(&'static str),
+        Notice,
+        /// A `NOTICE` with a word of the refused class: it pauses the host too.
+        Limit,
+        Nothing,
+    }
+
+    /// A relay that does not take the list of kinds gets the next filter on the same socket: the public kinds, then all.
+    /// Its `CLOSED`, `NOTICE` or silence is no refusal: no host pause, no first answer, no session row, no failure. An
+    /// event that is published while a filter is refused comes by the recovery, which asks from the first `REQ` with
+    /// the kinds of the filter that the relay took. A relay that refuses only the open filter keeps the list. A `NOTICE`
+    /// that reads as a refusal of any request (`limit`) pauses the host, and the list is still not taken: the next filter
+    /// goes out after the silence and the pause. Source of truth: the frames of the scripted relay and
+    /// docs/spec/collect.md#live-filter.
+    #[tokio::test(start_paused = true)]
+    async fn refused_list_falls_back() {
+        const MANY: Says = Says::Closed("error: too many kinds in filter: 10");
+        const AUTH: Says = Says::Closed("auth-required: kind 4 is for its receiver");
+        const BLOCKED: Says = Says::Closed("blocked: too many kinds");
+        let (known, public) = (registry(&[]), public(&[]));
+        assert!(public.len() < known.len());
+        // The answers to the lists before the one that the relay takes, and how long the actor waits for each.
+        let cases: [(&[Says], u64); 11] = [
+            (&[], 0),
+            (&[AUTH], 0),
+            (&[MANY, MANY], 0),
+            (&[BLOCKED, AUTH], 0),
+            (&[Says::Notice], 5),
+            (&[Says::Notice, Says::Notice], 5),
+            (&[Says::Nothing], 30),
+            (&[Says::Nothing, Says::Nothing], 30),
+            (&[AUTH, Says::Nothing], 30),
+            (&[Says::Limit], 30),
+            (&[Says::Limit, Says::Limit], 30),
+        ];
+        for (says, wait_s) in cases {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+            let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+            let mut relay = accept(&listener).await;
+            let filters = [
+                (Some(known.as_slice()), LiveFilter::Known),
+                (Some(public.as_slice()), LiveFilter::Public),
+                (None, LiveFilter::All),
+            ];
+            let mut subs: Vec<String> = Vec::new();
+            let mut first = 0;
+            for (says, (kinds, _)) in says.iter().zip(filters) {
+                let asked = read(&mut relay).await;
+                let sub = asked.split('"').nth(3).unwrap().to_owned();
+                assert_eq!(asked, live_req(&sub, kinds), "{says:?}");
+                if subs.is_empty() {
+                    first = run.clock.unix_ms_at(Instant::now());
+                }
+                let at = Instant::now();
+                match says {
+                    Says::Closed(text) => {
+                        write(&mut relay, &format!(r#"["CLOSED","{sub}","{text}"]"#)).await;
+                    }
+                    Says::Notice | Says::Limit | Says::Nothing => {
+                        let text = match says {
+                            Says::Notice => Some("filter is too large"),
+                            Says::Limit => Some("too many kinds in filter, the limit is 100"),
+                            _ => None,
+                        };
+                        if let Some(text) = text {
+                            write(&mut relay, &format!(r#"["NOTICE","{text}"]"#)).await;
+                        }
+                        assert_eq!(
+                            read(&mut relay).await,
+                            format!(r#"["CLOSE","{sub}"]"#),
+                            "{says:?}"
+                        );
+                        let waited = at.elapsed().as_secs();
+                        assert!((wait_s..=wait_s + 1).contains(&waited), "{waited}");
+                    }
+                }
+                subs.push(sub);
+            }
+            // The next one is taken: its session names its list, and the time since the first `REQ` is a gap of it.
+            let (kinds, taken) = filters[says.len()];
+            let asked = read(&mut relay).await;
+            let sub = asked.split('"').nth(3).unwrap().to_owned();
+            assert_eq!(asked, live_req(&sub, kinds), "{says:?}");
+            write(&mut relay, &format!(r#"["EOSE","{sub}"]"#)).await;
+            let mut open = Vec::new();
+            let mut answers = Vec::new();
+            while open.is_empty() {
+                match run.next().await {
+                    Report::Answered { answer, .. } => answers.push(answer),
+                    Report::SessionOpen(o) if o.method == Method::Live => open.push(o),
+                    // The recovery beside an open filter, which waits for no answer.
+                    Report::SessionOpen(_) | Report::Dial(_) => {}
+                    Report::Refused { .. } if matches!(says.first(), Some(Says::Limit)) => {}
+                    other => panic!("{says:?}: {other:?}"),
+                }
+            }
+            assert_eq!(answers, [FirstAnswer::Eose], "{says:?}");
+            assert_eq!(run.actor.status().live_filter, Some(taken), "{says:?}");
+            assert_eq!(run.actor.status().failed_run, 0, "{says:?}");
+            assert_eq!(run.table.paused(&run.url), None, "{says:?}");
+            match kinds {
+                Some(k) => {
+                    let named = format!(r#""listed":"{}""#, name(k));
+                    assert!(open[0].filter.contains(&named), "{}", open[0].filter);
+                }
+                None => assert!(!open[0].filter.contains("listed"), "{}", open[0].filter),
+            }
+            if !says.is_empty() {
+                let gap = read(&mut relay).await;
+                let kinds = kinds.map_or(String::new(), |k| {
+                    format!(r#""kinds":{},"#, list(k.iter().copied()))
+                });
+                let since = unix_s(first) - 120;
+                let head = format!(r#"["REQ","gap",{{{kinds}"since":{since},"until":"#);
+                assert!(
+                    gap.starts_with(&head),
+                    "{says:?}: {since} {}",
+                    &gap[gap.len() - 90..]
+                );
+                let e = &fixtures::synthetic(1)[0];
+                write(&mut relay, &event_msg("gap", e)).await;
+                let copy = loop {
+                    if let Report::Copy { copy, .. } = run.next().await {
+                        break copy;
+                    }
+                };
+                assert_eq!((copy.event().id, copy.method()), (e.id, Method::Req));
+            }
+            // Never a second connection, and no filter after the one that the relay took.
+            assert!(
+                tokio::time::timeout(Duration::from_secs(45), listener.accept())
+                    .await
+                    .is_err(),
+                "{says:?}"
+            );
+            run.stop(Stop::Clean).await;
+        }
+    }
+
+    /// A list that the relay took, by its `EOSE` or by an event of it, and closes 10 s after the `REQ` ends its session as
+    /// any other: no other filter goes out, the socket ends, and the next connection asks the same list. Source of truth:
+    /// the frames; docs/spec/collect.md#live-filter ("before any `EOSE` or event of it").
+    #[tokio::test(start_paused = true)]
+    async fn a_taken_list_is_not_refused() {
+        let known = registry(&[]);
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+        let run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+        let event = event_msg("live", &fixtures::synthetic(1)[0]);
+        for taken in [r#"["EOSE","live"]"#, event.as_str()] {
+            let mut relay = accept(&listener).await;
+            assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+            write(&mut relay, taken).await;
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            write(&mut relay, r#"["CLOSED","live","error: shutting down"]"#).await;
+            while let Some(Ok(frame)) = relay.next().await {
+                let live = matches!(&frame, Message::Text(t) if !t.starts_with(r#"["REQ","gap""#));
+                assert!(!live, "{frame:?}");
+            }
+            assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Known));
+        }
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+        run.stop(Stop::Clean).await;
+    }
+
+    /// Hostile: a relay that closes every filter gets the three of one connection, then nothing until the wait of a
+    /// failure is over, and again: the filters make no loop. Then it takes the list: a connection starts at the known
+    /// kinds. A relay that ends the socket at the list gets the next filter on the next connection. An `EOSE` after a
+    /// `NOTICE` answers the list, which stays. A list that was refused is tried again after a probe with a result.
+    /// Source of truth: the frames and their times; docs/spec/collect.md#live-filter, #backoff.
+    #[tokio::test(start_paused = true)]
+    async fn refused_filters_make_no_loop() {
+        let (known, public) = (registry(&[]), public(&[]));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let (_tx, rx) = tokio::sync::watch::channel(lists(&[]));
+        let mut run = spawn_listing(listener.local_addr().unwrap(), None, rx);
+        let mut ended: Option<Instant> = None;
+        for round in 0..3_u32 {
+            let mut relay = accept(&listener).await;
+            if let Some(ended) = ended {
+                let least = Duration::from_millis(800 * (1 << (round - 1)));
+                assert!(
+                    ended.elapsed() >= least,
+                    "round {round}: {:?}",
+                    ended.elapsed()
+                );
+            }
+            for kinds in [Some(known.as_slice()), Some(public.as_slice()), None] {
+                let asked = read(&mut relay).await;
+                let sub = asked.split('"').nth(3).unwrap().to_owned();
+                assert_eq!(asked, live_req(&sub, kinds), "round {round}");
+                write(&mut relay, &format!(r#"["CLOSED","{sub}","error: no"]"#)).await;
+            }
+            // The socket ends at the third; the recovery went out beside the open filter.
+            while let Some(Ok(frame)) = relay.next().await {
+                let live = matches!(&frame, Message::Text(t) if !t.starts_with(r#"["REQ","gap""#));
+                assert!(!live, "{frame:?}");
+            }
+            ended = Some(Instant::now());
+        }
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+        // The relay drops the connection at the list, with no `CLOSED`.
+        relay.close(None).await.unwrap();
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&public)));
+        write(&mut relay, r#"["NOTICE","slow today"]"#).await;
+        tokio::time::advance(Duration::from_secs(3)).await;
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let open = loop {
+            if let Report::SessionOpen(o) = run.next().await
+                && o.filter.contains(r#""start""#)
+            {
+                break o;
+            }
+        };
+        let named = format!(r#""listed":"{}""#, name(&public));
+        assert!(open.filter.contains(&named), "{}", open.filter);
+        assert_eq!(run.actor.status().live_filter, Some(LiveFilter::Public));
+
+        // The relay keeps its filter on the next connection; after a probe with a result it is tried again.
+        relay.close(None).await.unwrap();
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&public)));
+        write(&mut relay, r#"["EOSE","live"]"#).await;
+        let probed = run.actor.probe(Vec::new());
+        let mut history = accept(&listener).await;
+        let old = &fixtures::synthetic(1)[0];
+        let answers = async {
+            loop {
+                let frame = read(&mut history).await;
+                let sub = frame.split('"').nth(3).unwrap().to_owned();
+                if frame.starts_with(r#"["REQ""#) {
+                    if frame.contains(r#""limit":1}"#) {
+                        write(&mut history, &event_msg(&sub, old)).await;
+                    }
+                    write(&mut history, &format!(r#"["EOSE","{sub}"]"#)).await;
+                } else if frame.starts_with(r#"["NEG-OPEN""#) {
+                    write(&mut history, &format!(r#"["NEG-ERR","{sub}","no"]"#)).await;
+                }
+            }
+        };
+        tokio::select! {
+            () = answers => unreachable!(),
+            result = probed => drop(result.expect("the probe has a result")),
+        }
+        relay.close(None).await.unwrap();
+        let mut relay = accept(&listener).await;
+        assert_eq!(read(&mut relay).await, live_req("live", Some(&known)));
+        run.stop(Stop::Clean).await;
+    }
+
     /// The `req` rows of the live socket note the kinds as a history row does. Kinds 1 and 24133 are kept: the live
-    /// `REQ` and its recovery ask both (docs/spec/collect.md#live, "The filter"), and the live row notes both kept. But
+    /// `REQ` and its recovery ask both (docs/spec/collect.md#live-filter), and the live row notes both kept. But
     /// relays do not store ephemeral events, so the history coverage of kind 24133 stays unknown
     /// (docs/spec/collect.md#levels): the rows of the early events and of the recovery note kind 1 only. Hostile: the
     /// relay answers `limit:0` with an event of kind 24133, and serves one to the recovery too. Each is a `req` copy

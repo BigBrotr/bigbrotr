@@ -1,6 +1,6 @@
 //! The columns `tbl` and `state` of `level_raise`: a derived table to rebuild after a level raise of a kind. The jobs
-//! write the rows and decide the rebuild, and an import adds its rows to `late`; docs/spec/statistics.md#level-raise says
-//! which raise marks which table.
+//! write the rows and decide the rebuild, and each writer of bodies adds its richer rows to `late`;
+//! docs/spec/statistics.md#level-raise says which raise marks which table.
 
 use std::collections::BTreeMap;
 

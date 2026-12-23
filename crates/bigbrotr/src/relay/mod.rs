@@ -1,9 +1,11 @@
 //! The relay commands of v0.3 (docs/spec/cli.md#relay): `relay list` and `relay show` read `store::lookup` and print
 //! `bigbrotr.relays/1`, `bigbrotr.relay/1` and the pages of its sessions and checks; `relay add` validates in this
-//! process (`add`); `relay block` and `relay unblock` write the user transitions of the store
+//! process (`add`); `relay block`, `relay unblock` and `relay alias` (`alias`) write the user transitions of the store
 //! (docs/spec/census.md#registry-writes); `relay normalize` writes nothing.
 
 mod add;
+mod alias;
+mod discover;
 mod normalize;
 #[cfg(test)]
 mod tests;
@@ -23,14 +25,17 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 pub(crate) use add::{AddDoc, command as add};
+pub(crate) use alias::{AliasDoc, command as alias};
+pub(crate) use discover::{DiscoverDoc, command as discover};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{CheckType, Health, Network, Requires, Scope, Socket, Sort, State};
 use crate::cli::{
-    Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
-    RelayShowArgs, RelaySyncArgs, Style, relay_reference,
+    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
+    RelaySyncArgs, Style, relay_reference,
 };
 use crate::config::{self, Relays};
+use crate::login::User;
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
@@ -75,7 +80,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     } else {
         render::relay::relays
     };
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         let (collect, now_ms) = (collect(&config), crate::date::now_ms());
         out.pages(
             &args.page,
@@ -94,7 +99,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
 
 /// `relay list --candidates`: the queue of the URLs that wait for validation.
 fn candidates(page: &Page, out: &Out) -> u8 {
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         out.pages(
             page,
             async |cursor| {
@@ -206,7 +211,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
             Err(code) => return code,
         }
     };
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         let now_ms = crate::date::now_ms();
         // The relay document is a list of one page: clap takes the page flags with `--sessions` and `--checks` only.
         out.pages(
@@ -306,7 +311,9 @@ where
     F: FnOnce(Coordination) -> Fut,
     Fut: std::future::Future<Output = Result<T, Error>>,
 {
-    let ((_, pg), runtime) = crate::engines_and_runtime(out)?;
+    let pg = crate::postgres_url("the registry of the relays is in PostgreSQL")
+        .map_err(|failure| failure.print(out))?;
+    let runtime = crate::runtime(out)?;
     runtime
         .block_on(async { work(Coordination::connect(&pg).await?).await })
         .map_err(|e| Failure::store(&e).print(out))
@@ -363,14 +370,6 @@ pub(crate) struct UnblockDoc {
 pub(crate) enum UnblockFormat {
     #[serde(rename = "bigbrotr.relay.unblock/1")]
     V1,
-}
-
-/// `relay alias <url> --of <url>|--none`: the user's decision on an address. This build reads its URLs and does not
-/// write the decision yet.
-pub(crate) fn alias(args: &RelayAliasArgs) -> Result<u8, Failure> {
-    crate::cli::relay_url(&args.url)?;
-    args.of.as_deref().map(crate::cli::relay_url).transpose()?;
-    Err(Failure::unbuilt("relay alias"))
 }
 
 /// `relay sync <relay>` with one window: this build reads its arguments and does not queue the job yet.
@@ -455,7 +454,7 @@ const UNKNOWN: &str = "unknown";
 /// What `relay block` would end for `url`: nothing is written. The sockets and the copies are those that `relay show`
 /// prints.
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
-    crate::with_store(out, async |store| {
+    crate::with_store(User::Reader, out, async |store| {
         // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
         let collect = collect(&config::Config::default());
         let read = lookup::relay(&store, url, &collect, crate::date::now_ms()).await;

@@ -117,6 +117,8 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[3],
     files::TABLES[4],
     files::TABLES[5],
+    files::TABLES[6],
+    files::TABLES[7],
 ];
 
 const TERMINAL: Style = Style {
@@ -487,7 +489,10 @@ fn enter_at_every_question() {
     let again = crate::deploy::env::write(crate::deploy::env::Run::Again, || {
         Ok((
             hash.clone(),
-            (11 * GB, crate::config::Split::of(11 * GB, false)),
+            (
+                11 * GB,
+                crate::config::Split::of(11 * GB, Default::default()),
+            ),
         ))
     });
     assert_eq!(again.unwrap().files, Vec::<String>::new());

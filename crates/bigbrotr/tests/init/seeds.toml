@@ -62,6 +62,13 @@ relays = [                           # the best 20 of seeds.txt (2027-01-20), in
 # extended = false                   # also publish the extended facts as extra tags
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
+[rank]
+# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+
+[rank.publish]
+# enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
+# relays = []                        # push them here; empty: served only by the relay interface
+
 [resources]
 memory = "6GB"                       # the whole installation; computed need for these answers: 5.9 GB; the smallest supported memory
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3

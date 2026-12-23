@@ -17,6 +17,7 @@ use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsC
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
+use crate::login::User;
 use crate::render;
 
 pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
@@ -30,8 +31,8 @@ pub(crate) fn coverage(args: &CoverageArgs) -> Result<u8, Failure> {
     Err(Failure::unbuilt("coverage"))
 }
 
-/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as the user of
-/// `BIGBROTR_CLICKHOUSE_URL`, under the budget of the operator.
+/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
+/// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
 pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     let filter = match asked(args, now_ms()) {
         Ok(filter) => filter,
@@ -42,7 +43,7 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

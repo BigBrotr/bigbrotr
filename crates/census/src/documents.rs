@@ -45,6 +45,8 @@ pub struct Settled {
     pub docs: Vec<DocRow>,
     /// The version of each relay, for `Documents::stored`.
     pub versions: Vec<(RelayId, DocVersion)>,
+    /// The host of each relay that had another version before.
+    pub changed: Vec<u32>,
 }
 
 /// The version that each relay had at its last document in a stored round of this run.
@@ -83,12 +85,12 @@ impl Documents {
             .map_err(Error::Store)?
             .into_iter()
             .collect();
-        // The version that the relay of `f` had before, when the document is still that version.
-        let same = |f: &Found| {
+        let before = |f: &Found| {
             let relay = RelayId(f.row.relay);
-            let before = self.last.get(&relay).or_else(|| read.get(&relay));
-            before.copied().filter(|v| v.doc_norm == f.doc_norm)
+            self.last.get(&relay).or_else(|| read.get(&relay)).copied()
         };
+        // The version that the relay of `f` had before, when the document is still that version.
+        let same = |f: &Found| before(f).filter(|v| v.doc_norm == f.doc_norm);
         let mut wanted: Vec<[u8; 32]> = found
             .iter()
             .filter(|f| f.body.is_some())
@@ -107,6 +109,9 @@ impl Documents {
         let mut out = Settled::default();
         let mut written: HashSet<[u8; 32]> = HashSet::new();
         for f in found {
+            if before(&f).is_some_and(|v| v.doc_norm != f.doc_norm) {
+                out.changed.push(f.row.host);
+            }
             let before = same(&f).map(|v| v.doc);
             let mut row = f.row;
             let doc = match (before, f.body) {

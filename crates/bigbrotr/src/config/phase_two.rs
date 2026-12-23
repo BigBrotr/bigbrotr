@@ -8,6 +8,7 @@ use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
+use crate::key::npub_text;
 use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
@@ -170,11 +171,11 @@ impl File {
         }
         // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes: then only a smaller `connections`
         // passes, and with the floor not held it needs the memory of "auto" as well.
-        match derived::memory_for(asked, load.events_per_day, config.tor()) {
+        match derived::memory_for(asked, load.events_per_day, config.helpers()) {
             Some(gb) => writes.push(format!("memory >= \"{gb}GB\"")),
             None if !floor_held => {
                 let auto = derived::sockets_needed(relays, config.bandwidth);
-                if let Some(gb) = derived::memory_for(auto, load.events_per_day, config.tor()) {
+                if let Some(gb) = derived::memory_for(auto, load.events_per_day, config.helpers()) {
                     writes.push(format!("connections = \"auto\" and memory >= \"{gb}GB\""));
                 }
             }
@@ -235,17 +236,17 @@ impl File {
         let c = &derived.collect;
         let fixed = derived::fixed_parts(c.map_bytes) + HISTORY_FLOOR * SOCKET;
         // The floor of 20 sockets fits far below `u64::MAX` bytes; the largest memory is the bound all the same.
-        let smallest = derived::memory_for(HISTORY_FLOOR, load.events_per_day, config.tor())
+        let smallest = derived::memory_for(HISTORY_FLOOR, load.events_per_day, config.helpers())
             .unwrap_or(u64::MAX / GB);
         let live_then = Collect::of(
-            Split::of(smallest * GB, config.tor()).collect,
+            Split::of(smallest * GB, config.helpers()).collect,
             load.relays,
             load.events_per_day,
             config.bandwidth,
             config.connections,
         )
         .live;
-        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.tor());
+        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.helpers());
         let mut fixes = vec![
             format!(
                 "memory >= \"{smallest}GB\" ({} of {} relays live)",
@@ -494,6 +495,13 @@ impl File {
             if set(key) || shown {
                 values.push(plain(key, value));
             }
+        }
+        let rank = &config.rank;
+        let seeds: Vec<String> = rank.seeds.iter().map(|k| npub_text(*k)).collect();
+        values.push(plain("rank.seeds", json!(seeds)));
+        values.push(plain("rank.publish.enabled", json!(rank.publish.enabled)));
+        if set("rank.publish.relays") {
+            values.push(plain("rank.publish.relays", urls(&rank.publish.relays)));
         }
         values.extend([
             plain("resources.memory", json!(derived.memory)),

@@ -414,7 +414,7 @@ async fn each_byte_in_one_session() {
         t_from: SYNTHETIC_BASE - 1_000,
         t_to: SYNTHETIC_BASE + 1_000,
     };
-    let local = LocalSet(corpus[10..].iter().map(ids).collect());
+    let local = LocalSet::from(corpus[10..].iter().map(ids).collect::<Vec<_>>());
     run.actor
         .history(w, Class::Nip77, SessionId(101), Some(local));
     seen.extend(until(&mut run, |r| matches!(r, Report::Samples { .. })).await);

@@ -111,6 +111,11 @@ impl Nip42 {
         Some(ClientMsg::Auth { event }.encode())
     }
 
+    /// The socket holds a challenge that no `AUTH` answered.
+    pub(crate) fn challenged(&self) -> bool {
+        self.challenge.is_some()
+    }
+
     /// The `AUTH` of the socket went out and its `OK` did not come yet.
     pub(crate) fn waits(&self) -> bool {
         matches!(self.sent, Sent::Waits(_))

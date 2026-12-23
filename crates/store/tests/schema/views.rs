@@ -11,6 +11,7 @@ use crate::fixture::{
     PRUNE_DAY, S0,
 };
 use crate::presence::{Answer, presence, presence_of, removal};
+use crate::statistics_views;
 
 /// Every row of each scan view, as TSV lines in a fixed order.
 async fn scan_views(db: &TempDb) -> Vec<(&'static str, Vec<String>)> {
@@ -233,6 +234,60 @@ async fn views_exact_after_replay() {
         )
         .await,
         [format!("relay_latest {INS} ok")]
+    );
+}
+
+// Property: an `ssl` row, whose key has the port of the handshake, is a check of the relays of that port alone, and the
+// one of port 0 of the relays with no public certificate: two `wss` relays of a host on two ports, one with a port in its
+// path, an IPv6 literal with a port and two with none, whose last group is no port, a `ws` relay and two overlay relays
+// have one `ssl` row each, and the `dns` row of its host. Source of truth:
+// docs/spec/census.md#checks ("Not applicable"); the rows written here.
+#[tokio::test]
+async fn an_ssl_check_is_of_its_port() {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://p.example', 'clearnet', 1), \
+         (2, 'wss://p.example:8443', 'clearnet', 1), (3, 'ws://p.example', 'clearnet', 1), \
+         (4, 'wss://[2001:db8::1]:444', 'clearnet', 2), (5, 'wss://x.onion', 'tor', 3), \
+         (6, 'wss://[2a01:4f8::1]', 'clearnet', 4), (7, 'wss://[2606:4700::1111]/x', 'clearnet', 5), \
+         (8, 'wss://x.onion:444', 'tor', 3), (9, 'wss://p.example/a:8443', 'clearnet', 1)",
+        "INSERT INTO relay_latest (host, relay, type, port, at, status) VALUES \
+         (1, 0, 'ssl', 443, now64(3), 'ok'), (1, 0, 'ssl', 8443, now64(3), 'fail'), (1, 0, 'ssl', 0, now64(3), 'skip'), \
+         (2, 0, 'ssl', 444, now64(3), 'ok'), (3, 0, 'ssl', 0, now64(3), 'skip'), \
+         (4, 0, 'ssl', 443, now64(3), 'ok'), (5, 0, 'ssl', 443, now64(3), 'fail'), \
+         (4, 0, 'dns', 0, now64(3), 'skip'), (5, 0, 'dns', 0, now64(3), 'skip'), \
+         (1, 0, 'dns', 0, now64(3), 'ok'), (2, 0, 'dns', 0, now64(3), 'skip'), (3, 0, 'dns', 0, now64(3), 'skip')",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let rows: Vec<String> = fixture::rows(
+        &db,
+        "SELECT concat(relay, ' ', toString(type), ' ', toString(status)) AS r FROM bb.relay_check_latest ORDER BY r",
+    )
+    .await;
+    assert_eq!(
+        rows,
+        [
+            "ws://p.example dns ok",
+            "ws://p.example ssl skip",
+            "wss://[2001:db8::1]:444 dns skip",
+            "wss://[2001:db8::1]:444 ssl ok",
+            "wss://[2606:4700::1111]/x dns skip",
+            "wss://[2606:4700::1111]/x ssl fail",
+            "wss://[2a01:4f8::1] dns skip",
+            "wss://[2a01:4f8::1] ssl ok",
+            "wss://p.example dns ok",
+            "wss://p.example ssl ok",
+            "wss://p.example/a:8443 dns ok",
+            "wss://p.example/a:8443 ssl ok",
+            "wss://p.example:8443 dns ok",
+            "wss://p.example:8443 ssl fail",
+            "wss://x.onion dns skip",
+            "wss://x.onion ssl skip",
+            "wss://x.onion:444 dns skip",
+            "wss://x.onion:444 ssl skip",
+        ]
     );
 }
 
@@ -1100,7 +1155,7 @@ async fn presence_reads_prune_forms() {
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
-const ARGS: [(&str, &str); 8] = [
+const ARGS: [(&str, &str); 9] = [
     ("event_by_id", "(id = '00')"),
     ("sightings_of", "(id = '00')"),
     ("events_of", "(author = '00', kinds = [])"),
@@ -1112,6 +1167,7 @@ const ARGS: [(&str, &str); 8] = [
         "(relay = '', id = '00', at = '2026-12-01 00:00:00.000')",
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
+    ("relay_reach", "(days = 30)"),
 ];
 
 // Property: a row of relay_health_day reads under the relay that the loaded map gives its address: its own URL before
@@ -1215,6 +1271,585 @@ async fn relay_health_day_canonical() {
     }
 }
 
+/// The id of the event `n` of `presence_reads_removals`: no two share their first 8 bytes.
+fn removed_id(n: u64) -> String {
+    format!("{n:02x}").repeat(32)
+}
+
+/// The rows of bb.presence_of for the event `n` of `presence_reads_removals`, `hour` hours and `ms` ms after S0, as
+/// `relay presence reason cause as_of` with the hours of `absent_as_of`, and the proofs beside them. bb.presence gives
+/// one relay, each in its turn, the same row.
+async fn after_removals(db: &TempDb, n: u64, hour: i64, ms: i64) -> Vec<(String, String)> {
+    let at = S0 + hour * HOUR + ms;
+    let id = removed_id(n);
+    let of = |from: String| {
+        format!(
+            "SELECT concat(relay, ' ', presence, ' ', ifNull(reason, '-'), ' ', ifNull(cause, '-'), ' ', \
+             ifNull(toString((toUnixTimestamp64Milli(absent_as_of) - {S0}) / {HOUR}), '-'), '|', proof) \
+             FROM bb.{from} ORDER BY relay"
+        )
+    };
+    let all = fixture::rows(db, &of(format!("presence_of(id = '{id}', at = {at})"))).await;
+    let turn = usize::try_from(at.unsigned_abs() + n).unwrap() % 3;
+    let relay = ["wss://a.example", "wss://b.example", "wss://c.example"][turn];
+    let one = format!("presence(relay = '{relay}', id = '{id}', at = {at})");
+    assert_eq!(
+        fixture::rows(db, &of(one)).await,
+        all[turn..=turn],
+        "event {n} at {hour} h {ms} ms"
+    );
+    all.into_iter()
+        .map(|r| {
+            let (answer, proof) = r.split_once('|').unwrap();
+            (answer.to_owned(), proof.to_owned())
+        })
+        .collect()
+}
+
+// Property: a removal of an event on a relay, a `gone` row of any address of the relay or a horizon above its
+// created_at, makes the answer `absent` with its cause and its end from its own millisecond on, until a later `back` or
+// a sighting at or after it, by any method; the newest removal counts, and a horizon is the cause before any other. An
+// event at the horizon is not below it. A horizon proves absence also on a relay that never gave the event; a session
+// that proves absence has no cause. A kind of the restricted set has no removal and no absence. An event that a prune
+// removed is `unknown` also after a gone row, and one that came again after the prune has its removals. bb.presence_of
+// gives the answers of bb.presence. Source of truth: docs/spec/data.md#presence and the rows written here, answered by
+// hand.
+#[tokio::test]
+async fn presence_reads_removals() {
+    let db = TempDb::new().await;
+    crate::canon_loader(&db).await;
+    let h = |hour: i64| format!("fromUnixTimestamp64Milli({})", S0 + hour * HOUR);
+    let run = async |sql: String| {
+        db.clickhouse()
+            .query_raw(&sql)
+            .execute()
+            .await
+            .unwrap_or_else(|e| panic!("{sql}: {e}"));
+    };
+    // address 4 is an alias of relay 2; relay 3 answered a walk over every second at 2 h
+    for sql in [
+        "INSERT INTO relays (id, url, network, host) VALUES (1, 'wss://a.example', 'clearnet', 1), \
+         (2, 'wss://b.example', 'clearnet', 2), (3, 'wss://c.example', 'clearnet', 3), (4, 'ws://b.example', 'clearnet', 2)"
+            .to_owned(),
+        "INSERT INTO relay_canon VALUES (4, 2, 1, now64(3), 'alias-test')".to_owned(),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             VALUES (1, 1, 'anon', 'live', '{{}}', 0, 0, {S}, {S}, 'ok'), (2, 2, 'anon', 'live', '{{}}', 0, 0, {S}, {S}, 'ok'), \
+             (3, 3, 'anon', 'req', '{{\"since\":0,\"until\":{C1}}}', 0, {C1}, {S}, {}, 'ok')",
+            h(2),
+            S = h(0),
+        ),
+    ] {
+        run(sql).await;
+    }
+    // the events: number, kind, created_at, tags
+    let events = [
+        (1, 1, 1_600_000_001_u64, "[]"),
+        (2, 1, 1_600_000_002, "[]"),
+        (3, 1, 1_600_000_003, "[]"),
+        (4, 1, 1_700_000_000, "[]"),
+        (5, 1, 1_700_000_999, "[]"),
+        (6, 1, 1_700_001_000, "[]"),
+        (7, 1059, 1_700_000_500, "[]"),
+        (8, 1, 1_600_000_008, "[]"),
+        (9, 0, 1_600_000_009, "[]"),
+        (10, 1, 1_600_000_010, "[]"),
+        (11, 1, 1_600_000_011, "[['expiration', '1796083200']]"),
+        (12, 1, 1_600_000_012, "[]"),
+        (13, 1, 1_600_000_013, "[]"),
+        (14, 1, 1_600_000_014, "[]"),
+    ];
+    for (n, kind, ca, tags) in events {
+        run(format!(
+            "INSERT INTO events (id, pubkey, kind, created_at, level, ins, content, tags) VALUES \
+             (unhex('{}'), unhex('{P1}'), {kind}, {ca}, 'full', {INS}, 'x', {tags})",
+            removed_id(n)
+        ))
+        .await;
+        run(format!(
+            "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events \
+             WHERE id = unhex('{}')",
+            removed_id(n)
+        ))
+        .await;
+    }
+    let ca = |n: u64| events.iter().find(|e| e.0 == n).unwrap().2;
+    // the sightings: event, address, method, hour
+    for (n, relay, method, hour) in [
+        (1, 1, "req", 1),
+        (2, 1, "req", 1),
+        (2, 1, "live", 7),
+        (3, 1, "req", 1),
+        (3, 1, "live", 5),
+        (4, 1, "req", 1),
+        (5, 1, "req", 1),
+        (6, 1, "req", 1),
+        (7, 1, "req", 1),
+        (8, 4, "live", 1),
+        (8, 2, "req", 7),
+        (9, 1, "neg", 1),
+        (10, 1, "req", 1),
+        (11, 1, "req", 1),
+        (13, 1, "live", 3),
+        (14, 1, "req", 1),
+        (14, 1, "live", 9),
+    ] {
+        run(format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
+             SELECT created_at, id, {relay}, '{method}', 0, kind, {}, {INS} FROM events WHERE id = unhex('{}')",
+            h(hour),
+            removed_id(n)
+        ))
+        .await;
+    }
+    // the gone and back rows: event, address, state, hour, session
+    for (n, relay, state, hour, session) in [
+        (1, 1, "gone", 5, 100),
+        (1, 1, "back", 9, 101),
+        (1, 1, "gone", 12, 102),
+        (2, 1, "gone", 5, 100),
+        (3, 1, "gone", 5, 100),
+        (4, 1, "gone", 5, 100),
+        (7, 1, "gone", 5, 100),
+        (8, 4, "gone", 5, 103),
+        (9, 1, "gone", 5, 100),
+        (10, 1, "gone", 5, 100),
+        (11, 1, "gone", 5, 100),
+        (12, 1, "gone", 5, 100),
+        (13, 1, "gone", 5, 100),
+        (14, 1, "gone", 5, 100),
+        (14, 1, "back", 6, 104),
+        (14, 1, "gone", 7, 105),
+    ] {
+        run(format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             VALUES ({}, unhex('{}'), {relay}, {}, '{state}', {session})",
+            ca(n),
+            removed_id(n),
+            h(hour)
+        ))
+        .await;
+    }
+    for sql in [
+        // the horizons of relay 1, the second lower than the first, and one of relay 2 at its alias
+        format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+             (1, {}, 200, 'anon', 1700000000, 1700001000, 3), (1, {}, 201, 'auth', 1700000000, 1700000999, 0), \
+             (4, {}, 202, 'anon', 1700000000, 1700001000, 0)",
+            h(8),
+            h(10),
+            h(8)
+        ),
+        // a newer profile, a request to delete event 10, and the prune of the events 12 and 13 at 2 h
+        format!(
+            "INSERT INTO current VALUES (0, unhex('{P1}'), '', (1600000100, unhex('{}')), 2)",
+            "f".repeat(64)
+        ),
+        format!(
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{P1}'), '', 1600000100)",
+            removed_id(10)
+        ),
+        format!(
+            "INSERT INTO prune_log VALUES (1, {at}, 'id', '[\"{}\",\"{}\"]', ['sightings'], 'done', 3, 1, {at})",
+            removed_id(12),
+            removed_id(13),
+            at = h(2)
+        ),
+    ] {
+        run(sql).await;
+    }
+
+    let gone = |hour: i64, session: u64, cause: &str, method: &str| {
+        format!(
+            r#"{{"transition":{{"change":"gone","at_ms":{},"session":{session},"cause":"{cause}"}},"served_before":{{"method":"{method}","first_seen_ms":{}}}}}"#,
+            S0 + hour * HOUR,
+            S0 + HOUR
+        )
+    };
+    let below = |hour: i64, session: u64, access: &str, t_min: u64, before: &str| {
+        format!(
+            r#"{{"retention":{{"at_ms":{},"session":{session},"access":"{access}","t_from":1700000000,"t_min":{t_min},"cause":"retention"}},"served_before":{before}}}"#,
+            S0 + hour * HOUR
+        )
+    };
+    let req = format!(r#"{{"method":"req","first_seen_ms":{}}}"#, S0 + HOUR);
+    // event, hour, ms, relay a, relay b, the proof on a when it is a removal
+    let cases: &[(u64, i64, i64, &str, &str, String)] = &[
+        (
+            1,
+            5,
+            -1,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            1,
+            5,
+            0,
+            "absent - unexplained 5",
+            "unknown not_asked - -",
+            gone(5, 100, "unexplained", "req"),
+        ),
+        (
+            1,
+            9,
+            -1,
+            "absent - unexplained 5",
+            "unknown not_asked - -",
+            gone(5, 100, "unexplained", "req"),
+        ),
+        (
+            1,
+            9,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            1,
+            12,
+            0,
+            "absent - unexplained 12",
+            "unknown not_asked - -",
+            gone(12, 102, "unexplained", "req"),
+        ),
+        (
+            2,
+            6,
+            0,
+            "absent - unexplained 5",
+            "unknown not_asked - -",
+            gone(5, 100, "unexplained", "req"),
+        ),
+        (
+            2,
+            7,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            2,
+            20,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            3,
+            5,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            4,
+            7,
+            0,
+            "absent - unexplained 5",
+            "unknown not_asked - -",
+            gone(5, 100, "unexplained", "req"),
+        ),
+        (
+            4,
+            8,
+            0,
+            "absent - retention 8",
+            "absent - retention 8",
+            below(8, 200, "anon", 1_700_001_000, &req),
+        ),
+        (
+            4,
+            10,
+            0,
+            "absent - retention 10",
+            "absent - retention 8",
+            below(10, 201, "auth", 1_700_000_999, &req),
+        ),
+        (
+            5,
+            10,
+            0,
+            "absent - retention 8",
+            "absent - retention 8",
+            below(8, 200, "anon", 1_700_001_000, &req),
+        ),
+        (
+            6,
+            10,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            7,
+            10,
+            0,
+            "served - - -",
+            "unknown restricted_kind - -",
+            String::new(),
+        ),
+        (
+            8,
+            4,
+            0,
+            "unknown not_asked - -",
+            "served - - -",
+            String::new(),
+        ),
+        (
+            8,
+            6,
+            0,
+            "unknown not_asked - -",
+            "absent - unexplained 5",
+            String::new(),
+        ),
+        (
+            8,
+            7,
+            0,
+            "unknown not_asked - -",
+            "served - - -",
+            String::new(),
+        ),
+        (
+            9,
+            4,
+            0,
+            "announced - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            9,
+            5,
+            0,
+            "absent - superseded 5",
+            "unknown not_asked - -",
+            gone(5, 100, "superseded", "neg"),
+        ),
+        (
+            10,
+            5,
+            0,
+            "absent - deleted 5",
+            "unknown not_asked - -",
+            gone(5, 100, "deleted", "req"),
+        ),
+        (
+            11,
+            5,
+            0,
+            "absent - expired 5",
+            "unknown not_asked - -",
+            gone(5, 100, "expired", "req"),
+        ),
+        (
+            12,
+            6,
+            0,
+            "unknown removed - -",
+            "unknown removed - -",
+            String::new(),
+        ),
+        (
+            13,
+            4,
+            0,
+            "served - - -",
+            "unknown removed - -",
+            String::new(),
+        ),
+        (
+            13,
+            6,
+            0,
+            "absent - unexplained 5",
+            "unknown removed - -",
+            String::new(),
+        ),
+        (
+            14,
+            6,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+        (
+            14,
+            8,
+            0,
+            "absent - unexplained 7",
+            "unknown not_asked - -",
+            gone(7, 105, "unexplained", "req"),
+        ),
+        (
+            14,
+            9,
+            0,
+            "served - - -",
+            "unknown not_asked - -",
+            String::new(),
+        ),
+    ];
+    for (n, hour, ms, a, b, proof) in cases {
+        let got = after_removals(&db, *n, *hour, *ms).await;
+        let words: Vec<&str> = got.iter().map(|r| r.0.as_str()).collect();
+        let c = match n {
+            7 => "unknown restricted_kind - -",
+            12 | 13 => "unknown removed - -",
+            _ => "absent - - 2",
+        };
+        let want = [
+            format!("wss://a.example {a}"),
+            format!("wss://b.example {b}"),
+            format!("wss://c.example {c}"),
+        ];
+        assert_eq!(words, want, "event {n} at {hour} h {ms} ms");
+        if !proof.is_empty() {
+            assert_eq!(got[0].1, *proof, "event {n} at {hour} h {ms} ms");
+        }
+    }
+    // a relay that never gave the event is below its horizon all the same
+    assert_eq!(
+        after_removals(&db, 4, 9, 0).await[1].1,
+        below(8, 202, "anon", 1_700_001_000, "null")
+    );
+}
+
+// Property: bb.relay_removal_month counts the rows of every audit day of a month under each cause, and as `audited` the
+// ids of one pass: per month of created_at the largest day, summed over those months. Two audit days over one window
+// give the larger one. A relay with `audited` 0 has no share. A row written twice counts once, a row after the
+// checkpoint is not read. Source of truth: the rows written here, summed by hand;
+// docs/spec/statistics.md#relay-removal-month.
+#[tokio::test]
+async fn relay_removal_month_one_pass() {
+    let db = statistics_views::database().await;
+    let rows = "INSERT INTO relay_removal_month VALUES \
+        (1, 202611, 202610, 20760, 1, 2, 3, 4, 5, 6, 100), (1, 202611, 202610, 20761, 0, 0, 0, 0, 5, 1, 140), \
+        (1, 202611, 202609, 20760, 0, 0, 0, 0, 2, 0, 60), (1, 202612, 202610, 20790, 0, 0, 0, 0, 1, 0, 8), \
+        (3, 202611, 202610, 20761, 0, 0, 0, 0, 7, 0, 0), (3, 202612, 202610, 20800, 0, 0, 0, 0, 9, 0, 9)";
+    statistics_views::run(&db, rows).await;
+    assert_eq!(
+        statistics_views::read(&db, "relay_removal_month").await,
+        [""; 0]
+    );
+    statistics_views::run(&db, rows).await;
+    statistics_views::done(&db, "relay_removal_month", 20790).await;
+    assert_eq!(
+        statistics_views::read(&db, "relay_removal_month").await,
+        [
+            "wss://a.example 2026-11-01 1 2 3 4 12 7 200 0.06 2026-12-03",
+            "wss://a.example 2026-12-01 0 0 0 0 1 0 8 0.125 2026-12-03",
+            "wss://b.example 2026-11-01 0 0 0 0 7 0 0 \\N 2026-12-03",
+        ]
+    );
+}
+
+// Property: a `transitions` key written twice reads as one row of bb.transition; the rows of an alias address name its
+// canonical relay in bb.transition, bb.retention and bb.presence; bb.delay_first and bb.relay_lag give their tables
+// summed over the insert days up to the checkpoint, each bucket by its two bounds, with the arrivals before created_at
+// under NULL. Source of truth: the rows written here, mapped and summed by hand; docs/spec/data.md#views.
+#[tokio::test]
+async fn v05_scan_views_canonical() {
+    use statistics_views::{done, read, run};
+    let db = statistics_views::database().await;
+    let id = format!("{:064x}", 0xab);
+    run(&db, "SYSTEM STOP MERGES transitions").await;
+    for sql in [
+        "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')".to_owned(),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!(
+            "INSERT INTO events (id, pubkey, kind, created_at, level, ins) \
+             VALUES (unhex('{id}'), unhex('{P1}'), 1, 1600000000, 'lean', {INS})"
+        ),
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, kind, first_seen, ins) \
+             VALUES (1600000000, unhex('{id}'), 2, 'req', 0, 1, '2026-12-01 00:00:00.000', {INS})"
+        ),
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+         VALUES (2, '2026-12-03 00:00:00.500', 8, 'auth', 1500000000, 1600000001, 4)"
+            .to_owned(),
+    ] {
+        run(&db, &sql).await;
+    }
+    for _ in 0..2 {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO transitions VALUES (1600000000, unhex('{id}'), 2, '2026-12-02 00:00:00.500', 'gone', 7), \
+                 (1600000000, unhex('{id}'), 3, '2026-12-02 00:00:00.500', 'back', 9)"
+            ),
+        )
+        .await;
+    }
+    assert_eq!(
+        read(&db, "transition").await,
+        [
+            format!("{id} 1600000000 wss://a.example gone 2026-12-02 00:00:00.500 7"),
+            format!("{id} 1600000000 wss://b.example back 2026-12-02 00:00:00.500 9"),
+        ]
+    );
+    assert_eq!(
+        read(&db, "retention").await,
+        ["wss://a.example auth 2026-12-03 00:00:00.500 8 1500000000 1600000001 4"]
+    );
+    for (day, cause) in [(2, "unexplained"), (3, "retention")] {
+        assert_eq!(
+            fixture::rows(
+                &db,
+                &format!(
+                    "SELECT concat(relay, ' ', presence, ' ', assumeNotNull(cause)) \
+                     FROM bb.presence(relay = 'wss://a.example', id = '{id}', at = '2026-12-0{day} 00:00:01.000')"
+                )
+            )
+            .await,
+            [format!("wss://a.example absent {cause}")]
+        );
+    }
+
+    let delays = "INSERT INTO delay_first VALUES (202611, 1, -1, 'no', 20760, 2), (202611, 1, 0, 'no', 20760, 3), \
+        (202611, 1, 0, 'no', 20761, 4), (202611, 1, 1, 'no', 20761, 5), (202611, 1, 12, 'sync', 20761, 6), \
+        (202611, 1, 12, 'backdated', 20761, 7), (202611, 1, 31, 'unclassified', 20761, 1), (202611, 7, 0, 'no', 20762, 9)";
+    let lags = "INSERT INTO relay_lag VALUES (1, 202611, 0, 20760, 2), (1, 202611, 0, 20761, 3), \
+        (3, 202611, 4, 20761, 1), (3, 202611, 4, 20762, 9)";
+    for (table, sql) in [("delay_first", delays), ("relay_lag", lags)] {
+        run(&db, sql).await;
+        run(&db, sql).await;
+        assert_eq!(read(&db, table).await, [""; 0], "{table}");
+        done(&db, table, 20761).await;
+    }
+    assert_eq!(
+        read(&db, "delay_first").await,
+        [
+            "2026-11-01 1 \\N 0 no 2 2026-11-04",
+            "2026-11-01 1 0 1 no 7 2026-11-04",
+            "2026-11-01 1 1 2 no 5 2026-11-04",
+            "2026-11-01 1 2048 4096 sync 6 2026-11-04",
+            "2026-11-01 1 2048 4096 backdated 7 2026-11-04",
+            "2026-11-01 1 1073741824 2147483648 unclassified 1 2026-11-04",
+        ]
+    );
+    assert_eq!(
+        read(&db, "relay_lag").await,
+        [
+            "wss://a.example 2026-11-01 0 1 5 2026-11-04",
+            "wss://b.example 2026-11-01 8 16 1 2026-11-04",
+        ]
+    );
+}
+
 /// The column list of a `CREATE VIEW` text: name, type and comment of each column, in order.
 fn declared(create: &str) -> Vec<(String, String, String)> {
     let open = create.find(" (").unwrap() + 2;
@@ -1256,7 +1891,7 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
 }
 
 // Property: the views are exactly the base and lookup views of v0.3, the statistics and current-state views of v0.4,
-// bb.relay_health_day of v0.5, the views of the questions, and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
+// bb.relay_health_day, the question views and the summaries of v0.5, the views of the questions, and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
 // column, and each column a reader gets has the name and type that the view declares. Source of truth: the list of views
 // of docs/spec/data.md#views, and the result columns that the engine gives the reader (DESCRIBE of a SELECT * through
 // the view), against the column list of its CREATE text.
@@ -1292,6 +1927,8 @@ async fn views_declare_their_columns() {
             "current_follows",
             "current_profile",
             "current_relay_list",
+            "delay_first",
+            "delay_summary",
             "deletion",
             "deletion_compliance",
             "derived_state",
@@ -1303,11 +1940,13 @@ async fn views_declare_their_columns() {
             "feed",
             "follow_span",
             "follows",
+            "gone_month",
             "headline_log",
             "help",
             "holder_month",
             "id_checks",
             "kind_day",
+            "kind_list",
             "mutes",
             "no_holder_left",
             "overlap",
@@ -1316,18 +1955,27 @@ async fn views_declare_their_columns() {
             "rank",
             "rank_runs",
             "relay",
+            "relay_census_day",
             "relay_check_latest",
             "relay_cover",
             "relay_day",
             "relay_declared",
+            "relay_first",
             "relay_health_day",
             "relay_kind_month",
+            "relay_lag",
+            "relay_lag_summary",
             "relay_list",
             "relay_list_stats",
+            "relay_reach",
+            "relay_removal_month",
             "relay_span",
             "replication",
             "replication_month",
             "replication_summary",
+            "restricted_served",
+            "retention",
+            "retention_horizon",
             "seen_day",
             "seen_on_no_other",
             "selective_absence",
@@ -1337,6 +1985,7 @@ async fn views_declare_their_columns() {
             "sightings_of",
             "spot_check",
             "tagged",
+            "transition",
             "write_relay_span",
             "zap_month",
             "zap_signer_month",

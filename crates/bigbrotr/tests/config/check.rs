@@ -20,6 +20,8 @@ pub(super) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
+#[path = "rank.rs"]
+mod rank;
 #[path = "serve.rs"]
 mod serve;
 
@@ -506,6 +508,8 @@ fn example_file_passes_with_origins() {
         ("ephemeral kinds", "default".to_owned()),
         ("census.canary", "default".to_owned()),
         ("census.publish.enabled", "default".to_owned()),
+        ("rank.seeds", "default".to_owned()),
+        ("rank.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",
@@ -577,9 +581,9 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}marked = \"meta\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
+            6,
         ),
         (
             "alert-target",
@@ -1461,54 +1465,14 @@ fn identity_keys_of_v04() {
     }
 }
 
-/// The example of docs/spec/config.md#config-check without the lines of its table "Lines of the example": a table of
-/// the file or a label goes with the lines under it, a text alone. The version is the one of this binary, and `hash`
-/// the one of the file.
+/// The example of docs/spec/config.md#config-check without its first line, the command. The version is the one of this
+/// binary, and `hash` the one of the file.
 fn example_of_this_build(hash: &str) -> String {
-    let spec = spec("config.md");
-    let part = spec.split("<a id=\"config-check\"></a>").nth(1).unwrap();
-    let table = part
-        .split("| Lines of the example | From |")
-        .nth(1)
-        .unwrap();
-    let later: Vec<&str> = table
-        .lines()
-        .skip(2)
-        .take_while(|l| l.starts_with('|'))
-        .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
-        .collect();
-    assert!(later.contains(&"[rank]"), "{later:?}");
-    let example = block(&spec, "config-check", "```");
-    let mut found = Vec::new();
-    let mut kept = Vec::new();
-    // The indent of a group that goes; its lines are deeper, and the keys of a table have the indent 2.
-    let mut group: Option<usize> = None;
-    for line in example.lines().skip(1) {
-        let indent = line.len() - line.trim_start().len();
-        let table = line.starts_with('[');
-        if group.is_some_and(|g| indent > g && !table) {
-            continue;
-        }
-        group = None;
-        let first = line.trim().split("  ").next().unwrap();
-        // A key can stand one space from its value: `  disk_free_min 10GB`.
-        let name = later.iter().find(|l| **l == line.trim() || **l == first);
-        match name {
-            Some(name) => {
-                found.push(*name);
-                // A text of a summary line has no lines of its own under it.
-                group = (indent < 12).then_some(indent);
-            }
-            None => kept.push(line),
-        }
-    }
-    found.sort_unstable();
-    let mut listed = later.clone();
-    listed.sort_unstable();
-    assert_eq!(found, listed, "each line of the table is in the example");
+    let example = block(&spec("config.md"), "config-check", "```");
     let version = env!("CARGO_PKG_VERSION");
     let minor = version.rsplit_once('.').unwrap().0;
-    format!("{}\n", kept.join("\n"))
+    let lines = example.split_once('\n').unwrap().1;
+    format!("{}\n", lines.trim_end())
         .replace("hash 5e1d07c2", &format!("hash {hash}"))
         .replace("bigbrotr/0.6.0", &format!("bigbrotr/{version}"))
         .replace("docs/0.6/", &format!("docs/{minor}/"))
@@ -1521,8 +1485,7 @@ fn default_file() -> String {
 
 /// Property: the default file passes `--strict` and prints the example of the specification, line by line, in the
 /// install folder of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the example
-/// of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is the
-/// SHA-256 of the file, computed here.
+/// of docs/spec/config.md#config-check, read from the spec text; the hash is the SHA-256 of the file, computed here.
 #[test]
 fn default_example() {
     use sha2::{Digest, Sha256};
@@ -2756,10 +2719,10 @@ fn errors_v03() {
         ),
         (
             "later key",
-            collect("marked = \"lean\"\n"),
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
-            "marked in [collect]",
+            6,
+            "url in [serve]",
         ),
         (
             "later table",
@@ -2875,13 +2838,15 @@ fn level_warnings_and_filters() {
         "{w}"
     );
     assert!(doc["filters"]["live_kinds"].is_null());
+    assert_eq!(doc["filters"]["live_known"], true, "{doc}");
     assert_eq!(doc["notes"], serde_json::json!([]));
 
-    // More than 64 kept kinds: the filter asks for all kinds.
+    // More than 64 kept kinds under `default = "skip"`: the filter asks for all kinds.
     let wide = file("wide", "default = \"skip\"\n", "\"1000-1064\" = \"meta\"\n");
     let (code, doc) = check(&wide, &[]);
     assert_eq!(code, 0, "{doc}");
     assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+    assert_eq!(doc["filters"]["live_known"], false, "{doc}");
 
     // An open default whose rules skip all but one stored and one ephemeral kind lists them, as the actor does.
     let narrow = file(
@@ -3117,11 +3082,16 @@ fn exposed_block_private() {
     let (mut doc, _) = on_terminal(&serving("api", "surfaces = [\"api\"]"), &[]);
     let api = "exposed\n  api           with a token only\n";
     assert_eq!(exposed(&self::text(&doc, true)), api);
-    doc.exposed.as_mut().unwrap().publishes_nip66 = true;
-    assert_eq!(
-        exposed(&self::text(&doc, true)),
-        format!("{api}  published     NIP-66 on\n")
-    );
+    for (nip66, nip85, says) in [
+        (true, false, "NIP-66 on"),
+        (false, true, "NIP-85 on"),
+        (true, true, "NIP-66 on · NIP-85 on"),
+    ] {
+        let block = doc.exposed.as_mut().unwrap();
+        (block.publishes_nip66, block.publishes_nip85) = (nip66, nip85);
+        let says = format!("{api}  published     {says}\n");
+        assert_eq!(exposed(&self::text(&doc, true)), says);
+    }
     let pipe = self::text(&doc, false);
     assert!(
         pipe.contains("\nexposed\tapi\twith a token only\n"),

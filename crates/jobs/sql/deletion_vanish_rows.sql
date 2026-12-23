@@ -2,6 +2,7 @@
 -- with no relay, which marks nothing, else the relays (docs/spec/statistics.md#deletion).
 INSERT INTO deletion_next
 SELECT 'v', unhex(author), unhex(author),
-       multiIf(every, '', empty(urls), 'none', arrayStringConcat(urls, ' ')) AS scope, max(created_at)
-FROM input('author String, urls Array(String), every UInt8, created_at UInt64')
+       multiIf(every, '', empty(urls), 'none', arrayStringConcat(urls, ' ')) AS scope, max(created_at),
+       max((created_at, toFixedString(unhex(request), 32)))
+FROM input('author String, urls Array(String), every UInt8, created_at UInt64, request String')
 GROUP BY author, scope

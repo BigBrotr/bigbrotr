@@ -9,6 +9,10 @@
 //! Plain functions cut the bytes, so the read needs SELECT on `events` and no more: the table function `format` on
 //! the same bytes needs CREATE TEMPORARY TABLE ON *.*, which the user of collect does not have. An external table
 //! would need a file part, which the client does not send.
+//!
+//! The `PREWHERE` reads the column `id` alone of the marks that the key picks. The read method is for the memory: the
+//! default of the engine keeps about 100 KB for each read that misses the page cache to the end of the query, so a full
+//! queue would pass the limit of the query on a large record and be sent again with no end.
 
 use bigbrotr_core::{Event, EventId, Kind, Level, PubKey};
 use serde::Deserialize;
@@ -66,7 +70,7 @@ struct Row {
 pub struct Stored {
     pub id: [u8; 32],
     level: i8,
-    ins: u16,
+    pub(crate) ins: u16,
     lowered: u8,
 }
 
@@ -141,16 +145,19 @@ where
             .map(|n| format!("{{k{n}:String}}"))
             .collect();
         // The offsets are those of `KEY_BYTES`, from 1.
+        let bytes = format!("WITH unhex(concat({})) AS bytes", params.join(", "));
         let sql = format!(
             "SELECT {columns} FROM events \
-             WHERE (kind, pubkey, created_at, id) IN (\
-             WITH unhex(concat({})) AS bytes \
+             PREWHERE id IN ({bytes} \
+             SELECT toFixedString(substring(bytes, n * {KEY_BYTES} + 43, 32), 32) \
+             FROM (SELECT arrayJoin(range(intDiv(length(bytes), {KEY_BYTES}))) AS n)) \
+             WHERE (kind, pubkey, created_at, id) IN ({bytes} \
              SELECT reinterpretAsUInt16(substring(k, 1, 2)), toFixedString(substring(k, 3, 32), 32), \
              reinterpretAsUInt64(substring(k, 35, 8)), toFixedString(substring(k, 43, 32), 32) \
              FROM (SELECT arrayJoin(arrayMap(n -> substring(bytes, n * {KEY_BYTES} + 1, {KEY_BYTES}), \
              range(intDiv(length(bytes), {KEY_BYTES})))) AS k)) \
-             GROUP BY kind, pubkey, created_at, id",
-            params.join(", ")
+             GROUP BY kind, pubkey, created_at, id \
+             SETTINGS local_filesystem_read_method = 'pread'"
         );
         let mut query = ch.query(&sql);
         for (n, field) in fields.into_iter().enumerate() {

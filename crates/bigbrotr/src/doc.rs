@@ -9,7 +9,8 @@ use serde::Serialize;
 use crate::around::Around;
 use crate::config::exposed::ExposedDoc;
 use crate::config::{
-    self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
+    Setting, kinds,
 };
 use crate::deploy::FilesPlan;
 
@@ -17,9 +18,24 @@ use crate::deploy::FilesPlan;
 pub(crate) fn documents() -> Vec<Document> {
     let own = [
         Document {
+            name: "migrate",
+            major: 1,
+            schema: || schemars::schema_for!(MigrateDoc),
+        },
+        Document {
             name: "config.check",
             major: 1,
             schema: || schemars::schema_for!(ConfigCheckDoc),
+        },
+        Document {
+            name: "config_keys",
+            major: 1,
+            schema: || schemars::schema_for!(config::ConfigKeysDoc),
+        },
+        Document {
+            name: "alert_rules",
+            major: 1,
+            schema: || schemars::schema_for!(crate::alerts::AlertRulesDoc),
         },
         Document {
             name: "config.env",
@@ -42,6 +58,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::init::SecretsDoc),
         },
         Document {
+            name: "report",
+            major: 1,
+            schema: || schemars::schema_for!(crate::report::ReportDoc),
+        },
+        Document {
             name: "relay.probe",
             major: 1,
             schema: || schemars::schema_for!(crate::probe::ProbeDoc),
@@ -62,9 +83,19 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::relay::UnblockDoc),
         },
         Document {
+            name: "relay.alias",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::AliasDoc),
+        },
+        Document {
             name: "relay.normalize",
             major: 1,
             schema: || schemars::schema_for!(crate::relay::NormalizeDoc),
+        },
+        Document {
+            name: "relay.discover",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::DiscoverDoc),
         },
         Document {
             name: "keys",
@@ -152,6 +183,17 @@ pub(crate) fn documents() -> Vec<Document> {
         .collect()
 }
 
+/// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
+/// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct MigrateDoc {
+    #[serde(flatten)]
+    pub(crate) store: bigbrotr_store::MigrateDoc,
+    /// With `--dry-run`: the keys that this release adds and the file of `-c` does not write, and the keys of the file
+    /// that this binary does not read; else `null`.
+    pub(crate) config: Option<Changes>,
+}
+
 /// `bigbrotr.config.check/1`: every value used with its origin, what memory becomes, the errors and the warnings
 /// (docs/spec/config.md#config-check).
 #[derive(Debug, Serialize, JsonSchema)]
@@ -182,6 +224,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) estimate: Option<EstimateDoc>,
     /// `null` with `keep = "off"`, or when the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `null` with no `[rank] seeds`, or when the file has an error.
+    pub(crate) rank: Option<RankPlan>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kinds`, and the rule that decides it; empty without `--kinds`.
@@ -224,6 +268,41 @@ pub(crate) struct KeepPlan {
     pub(crate) history_guard_bytes: Option<u64>,
 }
 
+/// The ranking from the seeds of the file, and its NIP-85 publication (docs/spec/config.md#rank).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RankPlan {
+    /// The seed keys, each counted once.
+    pub(crate) seeds: u64,
+    /// `rank_runs.seeds_hash`, 64 hex digits: the SHA-256 of the seed keys in byte order.
+    pub(crate) seeds_sha256: String,
+    pub(crate) algorithm: u16,
+    /// The most memory of the ranking job, a part of what maintain has.
+    pub(crate) bound_bytes: u64,
+    /// The newest run that converged, by any seeds; `null`: there is none, or the runs were not read.
+    pub(crate) last_run: Option<u32>,
+    /// The keys above the uniform score in it.
+    pub(crate) floor: Option<u64>,
+    /// `null` with `enabled = false` in `[rank.publish]`.
+    pub(crate) publish: Option<RankPublishPlan>,
+}
+
+/// Who signs the NIP-85 assertions and where they go (docs/spec/nip85.md#enable).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct RankPublishPlan {
+    /// The permission bits of the file `nip85_key`, as `0600`.
+    pub(crate) secret_mode: Option<String>,
+    /// The npub that signs the assertions of the view of these seeds.
+    pub(crate) service_key: String,
+    /// Why it is not the service key of the newest run that has one; `null`: it is the same, or the runs were not read.
+    pub(crate) service_key_new: Option<String>,
+    /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
+    pub(crate) relays: Vec<String>,
+    /// The events of the first push, by the floor set of `last_run`; `null`: it is not known, or nothing is pushed.
+    pub(crate) first_push_events: Option<u64>,
+    /// Their bytes (estimate).
+    pub(crate) first_push_bytes: Option<u64>,
+}
+
 /// One kind of `--kinds` (docs/spec/config.md#filters).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct KindLine {
@@ -241,8 +320,11 @@ pub(crate) struct KindLine {
 /// The filters of docs/spec/config.md#filters.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct FilterPlan {
-    /// The kinds that live asks for; `null`: all kinds, the skipped ones dropped at admission.
+    /// The kinds that live asks for; `null`: the known kinds with `live_known`, else all kinds, the skipped ones
+    /// dropped at admission.
     pub(crate) live_kinds: Option<Vec<u16>>,
+    /// Live asks for the known kinds: those that a NIP names and those of the record.
+    pub(crate) live_known: bool,
     /// The kinds that history asks for; `null`: all kinds; `[]`: history sends no request.
     pub(crate) history_kinds: Option<Vec<u16>>,
     /// Ephemeral kinds stored from live only: history never asks for them.
@@ -261,10 +343,12 @@ pub(crate) enum ConfigCheckFormat {
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct MemorySplit {
     pub(crate) memory_bytes: u64,
-    /// census and maintain, 1 GiB each, and the Tor proxy.
+    /// census and maintain, 1 GiB each, the bound of the ranking and the Tor proxy.
     pub(crate) fixed_bytes: u64,
     /// The part of the Tor proxy in it: 256 MiB with `"tor"` in `networks`, else 0.
     pub(crate) tor_bytes: u64,
+    /// The bound of the ranking job in the part of maintain: 1/16 of `memory` with `[rank] seeds`, else 0.
+    pub(crate) rank_bytes: u64,
     pub(crate) clickhouse_bytes: u64,
     pub(crate) collect_bytes: u64,
     pub(crate) serve_bytes: u64,
@@ -497,6 +581,7 @@ impl ConfigCheckDoc {
             .unwrap_or_default();
         let filters = read.map(|(_, d)| FilterPlan {
             live_kinds: d.filters.live.clone(),
+            live_known: d.filters.known,
             history_kinds: d.filters.history.clone(),
             live_only: d.filters.live_only.clone(),
             live: d.filters.live_text(),
@@ -513,6 +598,7 @@ impl ConfigCheckDoc {
                     memory_bytes: d.memory,
                     fixed_bytes: d.split.fixed,
                     tor_bytes: if c.tor() { config::TOR } else { 0 },
+                    rank_bytes: d.split.maintain - config::MAINTAIN,
                     clickhouse_bytes: d.split.clickhouse,
                     collect_bytes: d.split.collect,
                     serve_bytes: d.split.serve,
@@ -564,6 +650,7 @@ impl ConfigCheckDoc {
             values: checked.values,
             registry_relays: around.relays,
             keep: around.keep,
+            rank: around.rank,
             memory,
             collect,
             disk,
