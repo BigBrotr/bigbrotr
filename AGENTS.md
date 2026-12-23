@@ -16,7 +16,7 @@ A session is the coordinator (`docs/LOOP.md`) unless started as the implementer 
 
 1. Reads `gh issue view <each> --comments`. One bundle = the branch of the start line (pushed by an earlier run, else new, named after the first) = one PR = one review = one train entry.
 2. Makes it work end to end, then right.
-3. Runs `tools/gate fast`, never `tools/gate full` (the train does); reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, narration, a shorter way to the same result), fixes what it finds; pushes once.
+3. Runs `tools/gate fast`, never `tools/gate full` (the train does); reads its whole diff (each box met by code and a test, an input that breaks each new path, a second path, dead code, a shorter way), fixes what it finds; pushes once.
 4. Opens the PR (`--body-file`): one `Closes #N` line per issue, the boxes of each, ticked with evidence (a box that names `tools/gate full`: the output of the tests it names, and "full gate: the train runs it"); an open box names its leftover issue; a "Spec change:" line per changed spec section.
 5. Work beyond boxes, lane or locks: end and say so.
 
@@ -57,12 +57,12 @@ Only in the phase `build` (`DECISIONS.md`, "Build first, harden after").
 | Rule | Replaces in the playbook |
 |---|---|
 | One PR = a bundle of up to 20 issues and 40 boxes on one subject (`tools/next`), no line limit | rule 7: under 400 lines |
-| A fresh reviewer reads every PR and every commit after the last "Review:"; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
+| A fresh reviewer reads every PR and every commit after the last "Review:", but its own small repair; escalation: the rule in `DECISIONS.md` | rule 14: by risk; round 4 goes to the plan |
 | Stages v0.1 to v0.10, then release `0.1.0`, corrective releases, `1.0.0`; from it only security or data-loss patches | rule 19: any version |
 
 ## Facts outside the code
 
 - Development VM, 28 cores, 70 GB. Scratch: `/work/scratch`, never `/tmp` (RAM); `rm` by literal path; never kill by pattern; servers bind 127.0.0.1.
 - The test corpus `/work/archive/bigbrotr-python-2026` is the only copy: never write under `/work/archive`. `/data`: Docker data only. No production credential here.
-- Staging (soak, runs): `/work/staging`.
+- Staging: `/work/staging`.
 - Simple Technical English. No AI attribution anywhere.
