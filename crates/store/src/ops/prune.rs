@@ -8,8 +8,8 @@
 //! one whole month by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is
 //! written first, so a removed window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no
 //! go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk). Every form that removes events
-//! runs its steps inside the pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a
-//! new token of the collect fence, and a writer of collect that has stopped.
+//! runs its steps inside the pause of the writers (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a
+//! new token of the collect fence, and a collect and imports that have stopped.
 
 mod keys;
 mod kinds;
@@ -32,9 +32,10 @@ use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::open_epoch::BodyWriter;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
-use crate::writer::Rewrite;
+use crate::writer::{Rewrite, Runs};
 use crate::{Error, Store, ch_error};
 
 pub use self::kinds::KindList;
@@ -425,7 +426,7 @@ const STOP_POLL: Duration = Duration::from_millis(100);
 /// `prune --before month`: refuses while `since` asks history for a month before `month` or the confirmation is not
 /// the month, finishes an action that stopped in the middle, plans the drop from `system.parts`, and with
 /// `dry_run` changes nothing; else it pauses collect and runs the steps, and returns what it removed.
-/// `Err(CollectNotStopped)` when the writer of collect has not stopped in 300 s: no row is written and nothing removed.
+/// `Err(CollectNotStopped)` when collect or an import has not stopped in 300 s: no row is written and nothing removed.
 pub async fn before(
     store: &Store,
     month: Month,
@@ -1241,7 +1242,7 @@ impl Lock {
 
 /// Runs the next steps of every action that stopped in the middle (`prune_log` `running`): maintain calls it at start,
 /// before its first job (docs/spec/data.md#prune-restart). Returns the ids it finished; `Err(PruneRunning)` while
-/// the action still runs in another process; `Err(CollectNotStopped)` when the writer of collect has not stopped in
+/// the action still runs in another process; `Err(CollectNotStopped)` when collect or an import has not stopped in
 /// 300 s, with each row as it was.
 pub async fn finish_running(store: &Store) -> Result<Vec<u64>, Error> {
     finish_running_with(store, Hooks::default()).await
@@ -1343,7 +1344,7 @@ impl Pause {
             .map(Some)
     }
 
-    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until the writer of collect has
+    /// Takes `prune_pause`, replaces the token of the collect fence, then waits until collect and the imports have
     /// stopped. At `bound`, or at an error after the take, it frees the lock and returns the error: no step has run.
     async fn take(store: &Store, bound: Duration) -> Result<Pause, Error> {
         let pause = Pause(JobLock::take(store, Key::PRUNE_PAUSE).await?);
@@ -1351,7 +1352,7 @@ impl Pause {
         // the new token, and one that took it before is the holder that the wait sees (docs/spec/collect.md#collect-fence).
         let stopped = async {
             store.fence_collect().await?;
-            writer_stopped(store, bound).await
+            writers_stopped(store, bound).await
         };
         match stopped.await {
             Ok(()) => Ok(pause),
@@ -1392,50 +1393,70 @@ async fn free(pause: Option<Pause>) {
     }
 }
 
-/// Waits until the writer of collect has stopped: no session holds the collect lock and no insert with a chain id
-/// runs (docs/spec/data.md#writer-stopped). The lock first: an insert that a start sends after the free lock was
-/// read belongs to a writer that took the lock after the new fence token and reads `prune_pause` before it writes.
-/// A writer that has stopped at the call passes also with a `bound` of 0. Each read has the bound `STOP_WAIT`
-/// whatever `bound` is, so a hung read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names
-/// what still ran.
-async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
+/// Waits until every writer of bodies has stopped: collect, then each import with a `running` job row
+/// (docs/spec/data.md#writer-stopped). A writer that has stopped stays so while the pause is held: one that starts
+/// reads `prune_pause` under its lock before it writes, and its earlier process has nothing left that runs. Writers that
+/// have stopped at the call pass also with a `bound` of 0. Each read has the bound `STOP_WAIT` whatever `bound` is, so a
+/// hung read never hangs the prune. At `bound`: `Err(CollectNotStopped)`, exit 1, which names a writer and what still
+/// ran of it.
+async fn writers_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
     let called = tokio::time::Instant::now();
     loop {
         let read = async {
-            let locked = store.collect_locked().await?;
-            let inserts = if locked {
-                0
-            } else {
-                store.chain_inserts_running().await?
-            };
-            Ok::<_, Error>((locked, inserts))
+            match store.what_runs(BodyWriter::Collect).await? {
+                Runs::Nothing => {
+                    let live = store.live_imports().await?;
+                    let first = live.first().copied();
+                    Ok(first.map(|(run, runs)| (BodyWriter::Import(run), runs)))
+                }
+                runs => Ok::<_, Error>(Some((BodyWriter::Collect, runs))),
+            }
         };
-        let (locked, inserts) = tokio::time::timeout(STOP_WAIT, read).await.map_err(|_| {
+        let live = tokio::time::timeout(STOP_WAIT, read).await.map_err(|_| {
             Error::CollectNotStopped {
                 detail: format!(
-                    "the engines did not say in {} s whether collect has stopped",
+                    "the engines did not say in {} s whether collect and the imports have stopped",
                     STOP_WAIT.as_secs()
                 ),
+                fix: "bigbrotr doctor, then run the prune again".to_owned(),
             }
         })??;
-        if !locked && inserts == 0 {
+        let Some((writer, runs)) = live else {
             return Ok(());
-        }
+        };
         let waited = called.elapsed();
         if waited >= bound {
-            let waited = waited.as_secs();
-            return Err(Error::CollectNotStopped {
-                detail: if locked {
-                    format!("collect did not stop in {waited} s: it still holds its lock")
-                } else {
-                    format!(
-                        "collect did not stop in {waited} s: its lock is free and {inserts} of its inserts still run \
-                         in ClickHouse"
-                    )
-                },
-            });
+            return Err(not_stopped(writer, runs, waited.as_secs()));
         }
         tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
+    }
+}
+
+/// The error of a prune that gave up after `waited` seconds, while `runs` was left of `writer`.
+fn not_stopped(writer: BodyWriter, runs: Runs, waited: u64) -> Error {
+    let (name, fix) = match writer {
+        BodyWriter::Collect => (
+            "collect".to_owned(),
+            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50"
+                .to_owned(),
+        ),
+        BodyWriter::Import(run) => (
+            format!("import {run}"),
+            format!(
+                "run the prune again; if import {run} does not stop again: stop it with Ctrl-C, and run the same \
+                 import again after the prune; it goes on after its last block"
+            ),
+        ),
+    };
+    let left = match runs {
+        Runs::Inserts(n) => {
+            format!("its lock is free and {n} of its inserts still run in ClickHouse")
+        }
+        Runs::Lock | Runs::Nothing => "it still holds its lock".to_owned(),
+    };
+    Error::CollectNotStopped {
+        detail: format!("{name} did not stop in {waited} s: {left}"),
+        fix,
     }
 }
 

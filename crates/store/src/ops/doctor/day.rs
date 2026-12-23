@@ -10,8 +10,9 @@ use crate::calendar;
 use crate::ops::OFF_DAYS;
 use crate::ops::bulk::Ids;
 use crate::ops::prune::Run;
-use crate::pg::lock::{self, Key};
+use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
+use crate::pg::rows::open_epoch::BodyWriter;
 use crate::{Error, Store, ch_error, pg_error};
 
 /// The most memory of a check of insert days (docs/spec/data.md#write-chain): above the 4 GB of a reader; a part of the
@@ -248,26 +249,28 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
 /// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
 /// session and then write an epoch that it sealed on *d*. A running import has stopped when no session holds its job
-/// lock `import:<id>`. A writer that has not stopped and has no `batch` row keeps every day open. A read error is the
-/// error of the call and closes no day.
+/// lock and no insert with an import id of its run runs: the last insert of a killed one lands after its lock is free
+/// (docs/spec/data.md#writer-stopped). A writer that has not stopped and has no `batch` row keeps every day open. A read
+/// error is the error of the call and closes no day.
 ///
-/// The mark is read before the `batch` rows: a writer that starts after a true mark writes rows of its own seal days
-/// only, which are after every closed day, and a `batch` row read later is only newer.
+/// The mark and the imports are read before the `batch` rows: a writer that starts after them writes rows of its own
+/// seal days only, which are after every closed day, and a `batch` row read later is only newer.
 pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
+    let live = store.live_imports().await?;
+    let live: Vec<String> = live
+        .into_iter()
+        .map(|(run, _)| BodyWriter::Import(run).to_string())
+        .collect();
     let row = store
         .postgres()
         .query_one(
-            &format!(
-                "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
-                   SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
-                   UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = j.name \
-                     AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = j.name AND o.epoch < b.epoch)) \
-                   FROM job AS j \
-                   WHERE j.name LIKE 'import:%' AND j.state = 'running' AND {}) AS open",
-                lock::held_sql("hashtext(j.name)::bigint")
-            ),
-            &[&today, &clean],
+            "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
+               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
+               UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
+                 AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = live.name AND o.epoch < b.epoch)) \
+               FROM unnest($3::text[]) AS live (name)) AS open",
+            &[&today, &clean, &live],
         )
         .await
         .map_err(pg_error("read the writers of the open days"))?;

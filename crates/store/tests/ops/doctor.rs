@@ -836,8 +836,8 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // d + 1. With the mark false, d stays open while collect has no such row, with the collect lock held and with it free
 // (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
 // day that no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is
-// open again. A day that has not ended is never closed. A running import holds its own job lock and keeps the day open
-// the same way. The days come oldest first, from the first insert day of the record, and a checked day is not given
+// open again. A day that has not ended is never closed. A running import keeps the day open the same way while it holds
+// its own job lock, and with that lock free while an insert with an id of its run still runs. The days come oldest first, from the first insert day of the record, and a checked day is not given
 // again. Source of truth: the rule of docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on
 // chosen insert days, the mark read with `Store::collect_clean`, and the locks taken here.
 #[tokio::test]
@@ -924,11 +924,32 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1]
     );
+    // Its process dies in an insert: the lock is free, and D + 2 stays open until the engine has ended the insert.
+    let id = import_id(&db, 7, &token(&db).await);
+    insert_of_a_dead_client(&db, db.clickhouse().clone(), &id, 1_800_000_000).await;
     drop(import);
     within("the import lock is free", async {
-        while closed_days(db.store(), D + 4).await.unwrap().len() < 4 {}
+        let held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = \
+                    (SELECT oid FROM pg_database WHERE datname = current_database())";
+        while db
+            .postgres()
+            .query_one(held, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            > 0
+        {}
     })
     .await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1]
+    );
+    kill(&db, &id).await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1, D + 2, D + 3]
+    );
 
     // The next take clears the mark: D + 3 is open again, and its first batch of a later day closes it.
     let lock = collect.collect_lock().await.unwrap();
@@ -1144,7 +1165,8 @@ async fn open_days_checked() {
     assert!(!finding.detail.contains("stored"), "{finding:?}");
 }
 
-// Property (restricted): the day closure reads no system table of ClickHouse. As the user `census`, which has no grant
+// Property (restricted): with no import that stopped before its end, the day closure reads no system table of
+// ClickHouse. As the user `census`, which has no grant
 // on `system.processes` (its read is ACCESS_DENIED), `closed_days` closes D and D + 1 where collect never ran, no day
 // after a collect that went with no clean end, and both again after a clean stop. Source of truth: the grants of
 // migrations/clickhouse, the lock taken and the mark set by a chain that ends normally here.
@@ -2604,6 +2626,55 @@ pub(crate) async fn token(db: &TempDb) -> String {
 /// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
     format!("chain:{}:{table}:{token}", db.name())
+}
+
+/// The id of an insert of the import run `run`, in the form of docs/spec/data.md#writer-stopped, built here.
+pub(crate) fn import_id(db: &TempDb, run: u16, token: &str) -> String {
+    format!("import:{}:{run}:1:{token}", db.name())
+}
+
+/// An insert of `ch` into `sightings` with the query id `id` whose client died: the engine goes on with it
+/// (docs/spec/data.md#writer-stopped). 5 rows of the relay 99 from the second `created_at` on land at once, then empty
+/// blocks keep it running for 1,800 s, as long as `within` waits, so only the test ends it.
+pub(crate) async fn insert_of_a_dead_client(
+    db: &TempDb,
+    ch: clickhouse::Client,
+    id: &str,
+    created_at: u64,
+) {
+    let insert = tokio::spawn({
+        let id = id.to_owned();
+        async move {
+            ch.query(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(180000) \
+                 WHERE number < 10 OR sleepEachRow(0.01) != 0",
+            )
+            .bind(created_at)
+            .with_setting("query_id", id)
+            .with_setting("max_threads", "1")
+            .with_setting("max_block_size", "5")
+            .with_setting("min_insert_block_size_rows", "1")
+            .with_setting("min_insert_block_size_bytes", "1")
+            .execute()
+            .await
+        }
+    });
+    until_running(db, id).await;
+    within("the first block of the insert lands", async {
+        while db
+            .clickhouse()
+            .query("SELECT count() FROM sightings WHERE relay = 99")
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            < 5
+        {}
+    })
+    .await;
+    insert.abort();
+    assert!(insert.await.unwrap_err().is_cancelled());
+    assert_eq!(running(db, id).await, 1);
 }
 
 /// The queries with the id `id` that run, as the admin user reads `system.processes`.

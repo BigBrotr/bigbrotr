@@ -694,10 +694,10 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the prune cannot find the event now: the index is incomplete".into(),
             fix.as_str(),
         ),
-        Error::CollectNotStopped { .. } => (
+        Error::CollectNotStopped { fix, .. } => (
             ProblemType::CollectNotStopped,
-            "collect did not stop for the prune".into(),
-            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
+            "a writer of the record did not stop for the prune".into(),
+            fix.as_str(),
         ),
         Error::SchemaHeld { .. } => (
             ProblemType::SchemaLocked,

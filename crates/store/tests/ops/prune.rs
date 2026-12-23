@@ -5,11 +5,12 @@
 //! `prune_log`, `job`) with SQL written here.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::num::NonZeroU16;
 use std::time::Duration;
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Event, KindPolicy, Level, RelayId};
+use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, RelayId};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
 use bigbrotr_store::dedupe::{Map, Seen};
@@ -18,7 +19,9 @@ use bigbrotr_store::ops::doctor::{self, DoctorDoc, Severity};
 use bigbrotr_store::ops::prune::{self, Action, Args, History, KindList, Month, Poorer, PruneDoc};
 use bigbrotr_store::ops::{Hooks, Marks, OpsCmd, OpsReport};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::{Epoch, SessionMethod, SessionRow, Writer};
+use bigbrotr_store::writer::{
+    Block, Checkpoint, Epoch, ImportSighting, ImportWriter, SessionMethod, SessionRow, Writer,
+};
 use bigbrotr_store::{Error, Store};
 
 use super::doctor::within;
@@ -1528,14 +1531,19 @@ fn assert_may_not_drop(e: &Error, user: &str) {
     );
 }
 
-/// The give-up after 0 s of the wait for the writer of collect: exit 1, and the text of `e` names `still`, what of
-/// collect still ran.
+/// The give-up after 0 s of the wait for the writers: exit 1, and the text of `e` names `still`, what of collect still
+/// ran.
 fn assert_collect_not_stopped(e: &Error, still: &str) {
+    assert_not_stopped(e, "collect", still);
+}
+
+/// `assert_collect_not_stopped` for the writer that the text names `writer`.
+fn assert_not_stopped(e: &Error, writer: &str, still: &str) {
     assert!(matches!(e, Error::CollectNotStopped { .. }), "{e}");
     assert_eq!(e.exit_code(), 1);
     assert_eq!(
         e.to_string(),
-        format!("collect did not stop in 0 s: {still}; the prune removed nothing more")
+        format!("{writer} did not stop in 0 s: {still}; the prune removed nothing more")
     );
 }
 
@@ -1671,44 +1679,16 @@ async fn pauses_collect() {
 // least twice while the insert runs and writes no row and drops nothing; the engine ends the insert before the prune's
 // first drop of `sightings` starts, and the rows that the insert wrote go with their month. Source of truth:
 // docs/spec/data.md#writer-stopped, the insert sent here as `collect` with the id built from the token read by SQL,
-// and `system.processes` and `system.query_log` (the engine's own times) read as the admin user. The insert: 5 rows
-// land at once, then empty blocks keep it running for 1,800 s, as long as `within` waits, so only the test ends it.
+// and `system.processes` and `system.query_log` (the engine's own times) read as the admin user.
 #[tokio::test]
 async fn waits_for_a_killed_insert() {
-    use super::doctor::{chain_id, kill, processes_reads, running, token, until_running};
+    use super::doctor::{chain_id, insert_of_a_dead_client, kill, processes_reads, running, token};
 
     let (db, _, _) = setup().await;
     let all = partitions(&db).await;
     let id = chain_id(&db, "sightings", &token(&db).await);
-    let ch = db.clickhouse_as("collect");
     let nov = month("2024-11").start_s() + 100_000;
-    let insert = tokio::spawn({
-        let id = id.clone();
-        async move {
-            ch.query(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(180000) \
-                 WHERE number < 10 OR sleepEachRow(0.01) != 0",
-            )
-            .bind(nov)
-            .with_setting("query_id", id)
-            .with_setting("max_threads", "1")
-            .with_setting("max_block_size", "5")
-            .with_setting("min_insert_block_size_rows", "1")
-            .with_setting("min_insert_block_size_bytes", "1")
-            .execute()
-            .await
-        }
-    });
-    until_running(&db, &id).await;
-    within("the first block of the insert lands", async {
-        while sightings_of(&db, RelayId(99)).await < 5 {}
-    })
-    .await;
-    // The client dies: the engine goes on with an insert (docs/spec/data.md#writer-stopped).
-    insert.abort();
-    assert!(insert.await.unwrap_err().is_cancelled());
-    assert_eq!(running(&db, &id).await, 1);
+    insert_of_a_dead_client(&db, db.clickhouse_as("collect"), &id, nov).await;
 
     // At its bound the prune gives up and names the insert: no session holds the lock.
     let e = prune::before_with(
@@ -1909,6 +1889,138 @@ async fn give_up_writes_no_row() {
     drop(lock);
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     assert_eq!(log(&db).await[0].3, "done");
+}
+
+/// The run of the imports of these tests.
+const RUN: NonZeroU16 = NonZeroU16::new(7).unwrap();
+
+/// The writer of `RUN` through `store`, with the id taken from the sequence `import_id`.
+async fn import(db: &TempDb, store: &Store) -> ImportWriter {
+    let given = format!("SELECT setval('import_id', {RUN})");
+    db.postgres().batch_execute(&given).await.unwrap();
+    store.import(RUN).await.unwrap()
+}
+
+/// A block of an import: the full body of each event and its sighting on `relay`.
+fn import_block(events: &[Event], relay: RelayId) -> Block {
+    let mut block = Block::default();
+    for e in events {
+        block.push_body(&copy(e, relay, W_MS));
+        block.push_sighting(ImportSighting {
+            id: e.id,
+            created_at: e.created_at,
+            kind: e.kind,
+            relay,
+            method: Method::Req,
+            access: Access::Anon,
+            first_seen_ms: W_MS,
+        });
+    }
+    block
+}
+
+/// The ids of `events`, lower-case hex.
+fn ids(events: &[Event]) -> BTreeSet<String> {
+    events.iter().map(|e| hex::encode(e.id.0)).collect()
+}
+
+/// The ids of the rows of `table` that `cond` keeps, lower-case hex.
+async fn ids_in(db: &TempDb, table: &str, cond: &str) -> BTreeSet<String> {
+    let sql = format!("SELECT DISTINCT lower(hex(id)) FROM {table} FINAL WHERE {cond}");
+    let ids: Vec<String> = db.clickhouse().query(&sql).fetch_all().await.unwrap();
+    ids.into_iter().collect()
+}
+
+/// The sessions that hold the job lock of `RUN`.
+async fn job_locks(db: &TempDb) -> i64 {
+    let held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 \
+                AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:7')::bigint";
+    let row = db.postgres().query_one(held, &[]).await.unwrap();
+    row.get(0)
+}
+
+// Property (race): an import that holds its job lock between two blocks holds a prune before its row. The import reads
+// `prune_pause` before its next block and frees the lock; the prune then removes the months, with the rows that the
+// import wrote there, and the import goes on after `done`: its next block is in the record, `finish` ends its job row,
+// and `doctor` finds nothing. Source of truth: docs/spec/collect.md#prune-pause (step 3), the events written here, the
+// rows by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn waits_for_an_import() {
+    let (db, _, relays) = setup().await;
+    let all = partitions(&db).await;
+    let importing = another_store(&db).await;
+    let run = import(&db, &importing).await;
+    let old = synthetic_at(3, month("2024-11").start_s() + 200_000);
+    let new = synthetic_at(3, month(M).start_s() + 200_000);
+    let ack = run.block(import_block(&old, relays[0]), |_| Checkpoint::new());
+    assert_eq!(ack.await.unwrap().new, 3);
+    assert_eq!(ids_in(&db, "sightings", "src = 7").await, ids(&old));
+
+    let token = fence_token(&db).await;
+    let store = another_store(&db).await;
+    let mut pruning = tokio::spawn(async move { prune_m(&store).await });
+    tokio::select! {
+        () = until_paused(&db, &token) => {}
+        r = &mut pruning => panic!("the prune ended beside an import that holds its lock: {r:?}"),
+    }
+    assert!(log(&db).await.is_empty());
+    assert_eq!(partitions(&db).await, all);
+    let ack = run.block(import_block(&new, relays[0]), |_| Checkpoint::new());
+    let (ack, doc) = within("the prune and the import end", async {
+        tokio::join!(ack, pruning)
+    })
+    .await;
+    assert_eq!(doc.unwrap().unwrap().id, Some(1));
+    assert_eq!(ack.unwrap().new, 3);
+    assert_eq!(before_m(&db).await, (0, 0, 0));
+    assert_eq!(ids_in(&db, "sightings", "src = 7").await, ids(&new));
+    run.finish().await.unwrap();
+    assert_eq!(log(&db).await[0].3, "done");
+    let (code, doc) = doctor(&db).await;
+    assert_eq!(code, 0, "{doc:?}");
+}
+
+// Property (fault injection): an import that does not stop makes the prune give up at its bound, exit 1, with an error
+// that names the run and what still runs of it: its job lock, or with that lock free an insert with an id of the run
+// that outlived its process. No `prune_log` row is written, no partition goes and `prune_pause` is free. Once the insert
+// has ended the prune runs with the same bound, though the job row is still `running`. Source of truth: docs/spec/collect.md#prune-pause (step 3),
+// docs/spec/data.md#writer-stopped (the import id, built here from the token read by SQL), `prune_log`, `system.parts`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gives_up_on_a_stuck_import() {
+    use super::doctor::{import_id, insert_of_a_dead_client, kill, token};
+
+    let (db, _, _) = setup().await;
+    let all = partitions(&db).await;
+    let gives_up = async |still: &str| {
+        let bound = Hooks::bounded(Duration::ZERO);
+        let e = prune::before_with(db.store(), month(M), History::LiveOnly, bound)
+            .await
+            .unwrap_err();
+        assert_not_stopped(&e, "import 7", still);
+        assert!(!prune::pause_held(db.store()).await.unwrap());
+        assert!(log(&db).await.is_empty());
+        assert_eq!(partitions(&db).await, all);
+    };
+    let importing = another_store(&db).await;
+    let run = import(&db, &importing).await;
+    gives_up(LOCK_HELD).await;
+
+    let id = import_id(&db, RUN.get(), &token(&db).await);
+    let nov = month("2024-11").start_s() + 100_000;
+    insert_of_a_dead_client(&db, db.clickhouse().clone(), &id, nov).await;
+    drop((run, importing));
+    within("the lock of the import is free", async {
+        while job_locks(&db).await > 0 {}
+    })
+    .await;
+    gives_up("its lock is free and 1 of its inserts still run in ClickHouse").await;
+
+    kill(&db, &id).await;
+    let bound = Hooks::bounded(Duration::ZERO);
+    let doc = prune::before_with(db.store(), month(M), History::LiveOnly, bound).await;
+    assert_eq!(doc.unwrap().id, Some(1));
+    assert_eq!(before_m(&db).await, (0, 0, 0));
 }
 
 // Property (restricted): `pause_held` reads only the key of `prune_pause`. A session of the test that holds the lock

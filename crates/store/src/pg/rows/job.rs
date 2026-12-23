@@ -6,10 +6,12 @@
 //! (docs/spec/flow.md#alerts), and `crates/bigbrotr` holds no PostgreSQL client (docs/spec/code.md#dependency-rules,
 //! rule 7).
 
+use std::num::NonZeroU16;
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
 
+use super::open_epoch::BodyWriter;
 use super::{get, json, text_enum};
 use crate::coordination::Coordination;
 use crate::pg::Again;
@@ -86,6 +88,27 @@ pub async fn states(
     .iter()
     .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
     .collect()
+}
+
+/// The import runs with a `running` row, in the order of their ids: each writes now, waits, or its process went before
+/// its end. A name `import:` with no run id is an error, never a row that is left out.
+pub async fn running_imports(c: &impl GenericClient) -> Result<Vec<NonZeroU16>, Error> {
+    let at = "read the running imports";
+    let mut runs = Vec::new();
+    for row in c
+        .query(
+            "SELECT DISTINCT name FROM job WHERE name LIKE 'import:%' AND state = 'running'",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?
+    {
+        if let BodyWriter::Import(run) = get(&row, 0, at)? {
+            runs.push(run);
+        }
+    }
+    runs.sort_unstable();
+    Ok(runs)
 }
 
 /// Writes a new row of `name` in state `running` since `at` and returns its id.

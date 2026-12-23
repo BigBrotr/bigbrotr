@@ -40,6 +40,7 @@ pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
 pub(crate) use level::Rewrite;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
+pub(crate) use stopped::Runs;
 pub use transitions::{Retention, Transition};
 use transitions::{RetentionRecord, TransitionRecord};
 
