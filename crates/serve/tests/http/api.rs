@@ -4,7 +4,6 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::SystemTime;
 
-use axum::Router;
 use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
@@ -17,7 +16,7 @@ use bigbrotr_query::{
     Budget, By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter,
     Scope, SessionFilter, Sort,
 };
-use bigbrotr_serve::http;
+use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
@@ -25,7 +24,7 @@ use serde_json::json;
 use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 
-use crate::common::{app, bare, get, query, send, start};
+use crate::common::{app, as_ops, get, open_to_all, private, query, send, start};
 use crate::world::{AUTHOR, id, world};
 
 const BUDGET: Budget = Budget::OPERATOR;
@@ -60,7 +59,7 @@ async fn same<T: Serialize>(
     let doc = doc.unwrap_or_else(|e| panic!("{target}: {e:?}"));
     let doc = serde_json::to_string(&doc).unwrap();
     assert!(doc.contains(holds), "{target} has no {holds}: {doc}");
-    let answer = get(addr, target).await;
+    let answer = as_ops(addr, target).await;
     assert_eq!(answer.status, 200, "{target}: {}", answer.text());
     assert_eq!(timeless(answer.text()), timeless(&doc), "{target}");
 }
@@ -71,9 +70,8 @@ async fn same<T: Serialize>(
 #[tokio::test]
 async fn data_routes_equal_query() {
     let db = world().await;
-    let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
-    let q = &app.query;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let q = &query(&db, db.store_as(&db.reader().await).await).await;
     let one = Input::Hex(event_id(1));
 
     let doc = q.event(&one, None, BUDGET).await;
@@ -160,9 +158,8 @@ async fn data_routes_equal_query() {
 #[tokio::test]
 async fn stats_routes_equal_query() {
     let db = world().await;
-    let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
-    let q = &app.query;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let q = &query(&db, db.store_as(&db.reader().await).await).await;
     let month = Range::month(202_611);
     let page = Paging {
         limit: 100,
@@ -252,9 +249,8 @@ async fn stats_routes_equal_query() {
 #[tokio::test]
 async fn relay_routes_equal_query() {
     let db = world().await;
-    let app = app(&db).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
-    let q = &app.query;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let q = &query(&db, db.store_as(&db.reader().await).await).await;
 
     let f = RelayFilter {
         scope: Scope::Known,
@@ -302,7 +298,7 @@ async fn relay_routes_equal_query() {
 #[tokio::test]
 async fn refused_by_name() {
     let db = TempDb::new().await;
-    let addr = start(app(&db).await, http::api(), Router::new()).await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
     let event = format!("/v1/events/{}", id(1));
     let checks = "/v1/relays/wss/r1.example/-/checks";
     for (target, fields) in [
@@ -397,10 +393,10 @@ async fn no_caller_no_answer() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let surfaces = [bigbrotr_serve::settings::Surface::Api];
-    let router = bigbrotr_serve::router(bare(&db).await, &surfaces);
+    let router = bigbrotr_serve::router(private(&db).await, &surfaces);
     tokio::spawn(http::serve(listener, router, std::future::pending()));
 
-    let routes = get(addr, "/openapi.json").await.ok();
+    let routes = as_ops(addr, "/openapi.json").await.ok();
     let paths = routes["paths"].as_object().unwrap();
     assert!(paths.len() > 15, "{}", paths.len());
     for (path, methods) in paths {
@@ -463,9 +459,10 @@ async fn status_without_clickhouse() {
             });
         }
     });
-    let store = db.store_through(&db.reader().await, proxy).await;
-    let app = query(&db, store).await;
-    let addr = start(Arc::clone(&app), http::api(), Router::new()).await;
+    let reader = db.reader().await;
+    let through = async || db.store_through(&reader, proxy).await;
+    let app = open_to_all(&db, through().await, through().await).await;
+    let addr = start(Arc::clone(&app), http::api(), Pages::default()).await;
     let count = "/v1/events/count?kinds=1";
     assert_eq!(get(addr, count).await.ok()["count"], 0);
     governor::upsert(db.postgres(), &tick()).await.unwrap();
@@ -477,7 +474,7 @@ async fn status_without_clickhouse() {
     let gone = get(addr, count).await;
     assert_eq!(gone.status, 503, "{}", gone.text());
     assert_eq!(gone.json()["type"], "/docs/problems#store-unavailable");
-    let status = get(addr, "/v1/status").await.ok();
+    let status = as_ops(addr, "/v1/status").await.ok();
     assert_eq!(status["format"], "bigbrotr.status/1");
     assert_eq!(status["verdict"]["state"], "ok", "{status}");
     assert_eq!(status["roles"]["maintain"]["state"], "running", "{status}");

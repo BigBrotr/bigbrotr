@@ -4,6 +4,7 @@
 //! router, its shared rules and the listener; `web` holds the pages; `settings` are the values of `[serve]`
 //! and `tokens` the file of the tokens.
 
+pub mod access;
 pub mod http;
 pub mod settings;
 pub mod tokens;
@@ -13,7 +14,7 @@ use std::sync::Arc;
 
 use axum::Router;
 
-use http::App;
+use http::{App, Pages};
 use settings::Surface;
 
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
@@ -23,17 +24,16 @@ pub enum ServeCmd {
     Serve,
 }
 
-/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others. A route that
-/// reads takes a `Caller`, and no layer here names one yet: each answers `401 token-required` (docs/spec/api.md#access).
+/// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others.
 pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
     let on = |surface| surfaces.contains(&surface);
     http::router(
         app,
         on(Surface::Api).then(http::api),
         if on(Surface::Web) {
-            web::router()
+            web::pages()
         } else {
-            Router::new()
+            Pages::default()
         },
     )
 }

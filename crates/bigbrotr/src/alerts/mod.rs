@@ -134,6 +134,8 @@ pub(crate) struct Backup {
 /// the values of a role that stopped writing are old, and `RoleDown` judges that role.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Inputs {
+    /// The file runs a collect. With `false` the rules on its values do not exist (docs/spec/config.md#questions).
+    pub(crate) collects: bool,
     /// The `governor` row is not stale.
     pub(crate) fresh: bool,
     /// `lag.live_p95_s` of the part of collect.
@@ -230,6 +232,10 @@ fn relay_of(w: &Alert) -> Option<i32> {
     relay.parse().ok()
 }
 
+fn with_collect(i: &Inputs) -> bool {
+    i.collects
+}
+
 fn with_target(i: &Inputs) -> bool {
     i.backup.is_some()
 }
@@ -245,7 +251,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 5 * 60,
         at_once: None,
-        exists: always,
+        exists: with_collect,
         read: |i, _| i.live_lag_p95_s.is_some(),
         says: "the chain or the engine cannot keep up, or the epoch has grown",
         fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
@@ -256,7 +262,7 @@ pub(crate) const RULES: &[Rule] = &[
         condition: |i| (i.credit? == 0).then(|| "credit 0".to_owned()),
         hold_s: 30 * 60,
         at_once: None,
-        exists: always,
+        exists: with_collect,
         read: |i, _| i.credit.is_some(),
         says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
                read, or the day's share of the monthly transfer limit is spent",
@@ -285,7 +291,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 0,
         at_once: None,
-        exists: always,
+        exists: with_collect,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
         fix: "`bigbrotr status collect` (dedupe line); report it with the output of `bigbrotr doctor`",
@@ -343,7 +349,7 @@ pub(crate) const RULES: &[Rule] = &[
         },
         hold_s: 0,
         at_once: None,
-        exists: always,
+        exists: with_collect,
         // The share of the relay that fired it, or the news that collect asks that relay no more: `relay block`.
         read: |i, w| {
             relay_of(w).is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
@@ -725,6 +731,7 @@ pub(crate) fn inputs(
         })
         .collect();
     Ok(Inputs {
+        collects: derived.collects,
         fresh: g.is_some(),
         live_lag_p95_s: collect.map(|c| c.lag.live_p95_s),
         credit: collect.and(g).map(|g| g.credit),

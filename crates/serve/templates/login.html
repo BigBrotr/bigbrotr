@@ -1,0 +1,15 @@
+{% extends "base.html" %}
+{% import "blocks.html" as b %}
+{% block main %}
+{{ title }}
+<div class="state-page">
+{% if refused %}
+<p class="lede" id="refused">This token opens nothing: it is mistyped, or its line left the tokens file.</p>
+{% endif %}
+<form method="post" action="/login"><label for="token">Token</label> <input class="field" id="token" name="token" type="password" autocomplete="current-password" spellcheck="false" required{% if refused %} aria-invalid="true" aria-describedby="refused"{% endif %}> <button class="btn primary">Log in</button></form>
+{% call b::block("how", "Where the token is") %}<ul class="marks">
+{% call b::line() %}On the host, <code>bigbrotr open</code> prints a link that logs this browser in.{% endcall %}
+{% call b::line() %}The session ends after 12 hours, or when the token leaves the tokens file.{% endcall %}
+</ul>{% endcall %}
+</div>
+{% endblock %}

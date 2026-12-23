@@ -51,7 +51,7 @@ impl Problem {
         Problem::not_found(Sought::Route, detail)
     }
 
-    /// `401 token-required`.
+    /// `401 token-required`: one text for no token and for one that opens nothing.
     pub fn token_required() -> Problem {
         Problem::new(
             ProblemType::TokenRequired,
@@ -59,6 +59,18 @@ impl Problem {
             "this request has no valid token, and this resource needs one",
             &["send Authorization: Bearer <token>", "log in at /login"],
         )
+    }
+
+    /// `403 token-scope`: a token with the scope `read` on an operator resource.
+    pub(super) fn token_scope() -> Problem {
+        let mut problem = Problem::new(
+            ProblemType::TokenScope,
+            "The token does not open this resource",
+            "an operator resource needs a token with the scope ops, and this one has the scope read",
+            &["use a token with the scope ops"],
+        );
+        problem.doc.needs = Some("ops".to_owned());
+        problem
     }
 
     /// `413 body-too-large`: a body over `params::MAX_BODY`.

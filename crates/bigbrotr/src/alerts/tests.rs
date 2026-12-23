@@ -785,6 +785,47 @@ async fn monitor_only_no_collect() {
     assert_eq!(judged(&rows, &monitor_only()), (VerdictState::Fail, census));
 }
 
+// Property: a rule on the values of collect that fires when every kind of the file becomes `skip` ends at the next tick,
+// and the verdict is `ok` again; where the file runs a collect, the same rows do not say that it ended, so it goes on.
+// Source of truth: docs/spec/flow.md#alerts ("Which roles `RoleDown` judges"), and the rows written here.
+#[test]
+fn rules_of_collect_end_with_it() {
+    let fired = [
+        ("LiveLagHigh", "live lag 9.00 s"),
+        ("HistoryCreditZero", "credit 0"),
+        ("RepeatedBodies", "repeated bodies 2.00%"),
+        ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
+    ];
+    let stored = fired.map(|(name, value)| alert_state::Alert {
+        alert: name.to_owned(),
+        severity: alert_state::Severity::Warn,
+        state: alert_state::State::Firing,
+        since: Some(at(NOW - DAY_MS)),
+        value: Some(value.to_owned()),
+        resolved_at: None,
+        notified_at: None,
+        notify_error: None,
+        reading: None,
+    });
+    let rows = rows(governor(NOW, Some(part(NOW - 3_600_000))));
+    let beside = Beside {
+        collected: BTreeSet::from([7]),
+        ..Beside::default()
+    };
+    let after = |file: &Derived| {
+        let i = inputs(&rows, &[], file, &beside, NOW).unwrap();
+        let e = evaluate(&i, &Previous::restore(stored.to_vec()), NOW);
+        let goes_on = |name: &str| {
+            let on =
+                |r: &&alert_state::Alert| r.alert == name && r.state == alert_state::State::Firing;
+            e.next.rows().iter().any(on)
+        };
+        (fired.map(|(name, _)| goes_on(name)), e.verdict.state)
+    };
+    assert_eq!(after(&monitor_only()), ([false; 4], VerdictState::Ok));
+    assert_eq!(after(&derived()), ([true; 4], VerdictState::Fail));
+}
+
 // Property: the share that the tick of collect writes fires `SeenOnNoOtherHigh` for its relay. 30,000 bodies that live
 // made new put about 470 ids in the sample of 1 in 64: no relay has a share, the column is NULL and no alert fires.
 // 100,000 put about 1,560 there: the relay alone on each of them has 100%, the other relay 0%, and one alert fires,

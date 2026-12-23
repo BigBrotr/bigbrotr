@@ -98,7 +98,8 @@ pub struct RelayItem {
     /// v0.10.
     pub reach: Option<Reach>,
     pub missing: Missing,
-    pub links: SelfLink,
+    /// Null for a relay with a secret path, for every caller but an `ops` token (docs/spec/api.md#access).
+    pub links: Option<SelfLink>,
 }
 
 /// The socket of collect at a relay, from the status that collect writes every 10 s (docs/spec/collect.md#backoff).

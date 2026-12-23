@@ -425,7 +425,7 @@ async fn relays_and_backup_parts() {
 }
 
 // Property: with a file in which every kind is `skip`, a missing `governor` row names maintain, which writes it, and a
-// relay with no row of collect names what measures it. With the row, `status` answers with no collect and the verdict
+// relay with no row of collect, or with one of an earlier file, names what measures it. With the row, `status` answers with no collect and the verdict
 // `ok`, and `status backup` and `status relays` answer too; the rows that a collect of an earlier file left (a relay in
 // the revisit, one in backoff) are no work of now, and a paused host stays. Each document is valid under its schema.
 // Source of truth: docs/spec/cli.md#status ("Where every kind of the file is `skip`"), docs/spec/flow.md#governor, and
@@ -481,8 +481,10 @@ async fn an_installation_with_no_collect() {
     relay_status::pause_host(pg, host, now, end, 60)
         .await
         .unwrap();
+    let title = "no collect runs, so this relay has no status";
+    let left = refused(&["status", "relay", "wss://small.example.net"]);
+    assert_eq!(left["title"], title, "a row of an earlier collect");
     let doc = refused(&["status", "relay", "wss://added.example.net/$(x)"]);
-    let title = "no collect runs, so this relay has no status row";
     assert_eq!(doc["title"], title);
     let show = "bigbrotr relay show 'wss://added.example.net/$(x)'";
     assert_eq!(doc["fix"], json!([show]));

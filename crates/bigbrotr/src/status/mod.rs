@@ -184,7 +184,7 @@ pub(crate) enum Failed {
     /// The views gave no counts of the census.
     Counts(LookupError),
     NoRelay(String),
-    /// A relay of the registry with no `relay_status` row: collect has not written it yet, or none is to run.
+    /// A relay of the registry with no `relay_status` row of now: collect has not written it yet, or none is to run.
     NoRelayRow {
         url: String,
         collects: bool,
@@ -205,7 +205,8 @@ pub(crate) async fn view(postgres_url: &str, limits: &Limits, now_ms: i64) -> Re
         .map_err(Failed::Read)
 }
 
-/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer.
+/// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer, and
+/// neither can one whose row an earlier file's collect left where none runs (`collects`).
 async fn relay(
     postgres_url: &str,
     url: &RelayUrl,
@@ -217,7 +218,7 @@ async fn relay(
         .map_err(Failed::Store)?;
     let now_ms = crate::date::now_ms();
     match c.relay(url).await.map_err(Failed::Store)? {
-        RelayLookup::Row(r) => {
+        RelayLookup::Row(r) if collects => {
             let host = c.url_host(url, instant(now_ms)).await;
             // `None` is a host with no relay: this one left the registry between the two reads.
             let Some((counts, host)) = host.map_err(Failed::Store)? else {
@@ -227,7 +228,7 @@ async fn relay(
             Ok(RelayDoc::of(url.as_str(), &r, cold_per_relay, host))
         }
         RelayLookup::NoRelay => Err(Failed::NoRelay(url.as_str().to_owned())),
-        RelayLookup::NoRow => {
+        RelayLookup::Row(_) | RelayLookup::NoRow => {
             let url = url.as_str().to_owned();
             Err(Failed::NoRelayRow { url, collects })
         }
@@ -483,7 +484,7 @@ impl Failed {
                 collects: false,
             } => Failure::unavailable(
                 ProblemType::NoStatus,
-                "no collect runs, so this relay has no status row".into(),
+                "no collect runs, so this relay has no status".into(),
                 format!(
                     "{}: every kind of the configuration is skip; the census measures the relay",
                     crate::render::inert(url)

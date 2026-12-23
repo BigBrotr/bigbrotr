@@ -94,7 +94,7 @@ impl Query {
             Ok(months) => doc.months = Some(months),
             Err(word) => doc.missing.0.push(("months".to_owned(), word)),
         }
-        Ok(doc)
+        Ok(self.give(doc))
     }
 
     /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
@@ -294,16 +294,16 @@ impl<'a> Author<'a> {
                FROM bigbrotr.author_kind WHERE pubkey = {key} AND (kind != {GIFT_WRAP} OR {gift_wrap_key}) \
                GROUP BY kind HAVING events > 0), \
              newest AS ( \
-               SELECT kind, argMax(level, (ver, id)) AS level FROM bigbrotr.events \
+               SELECT kind, toString(argMax(level, (ver, id))) AS level FROM bigbrotr.events \
                WHERE pubkey = {key} AND (kind, created_at) IN (SELECT kind, last FROM counts) GROUP BY kind) \
-             SELECT c.kind, c.events, if(n.kind = c.kind, toString(n.level), '') AS stored, c.first, c.last \
-             FROM counts AS c LEFT JOIN newest AS n ON n.kind = c.kind ORDER BY c.events DESC, c.kind \
-             SETTINGS join_use_nulls = 1"
+             SELECT c.kind, c.events, n.level, c.first, c.last \
+             FROM counts AS c LEFT JOIN newest AS n ON n.kind = c.kind ORDER BY c.events DESC, c.kind"
         );
-        let rows: Vec<(u16, u64, Option<String>, u64, u64)> =
+        // no body of the kind: the empty text, as the join fills a column with no row
+        let rows: Vec<(u16, u64, String, u64, u64)> =
             self.q.read(&sql, "kinds of the author", self.rest).await?;
-        let rows = rows.into_iter().map(|(kind, events, stored, first, last)| {
-            let level = stored.filter(|level| !level.is_empty());
+        let rows = rows.into_iter().map(|(kind, events, level, first, last)| {
+            let level = Some(level).filter(|level| !level.is_empty());
             let level = level.map(|level| level_of(&level)).transpose()?;
             Ok((
                 KindEvents {

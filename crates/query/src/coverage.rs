@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::lookup::{LookupError, RelayPlace};
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -31,7 +31,7 @@ const TABLES: [&str; 4] = ["coverage_month", "coverage_span", "kind_day", "relay
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum By {
-    /// A relay and a method, in the order of the URLs.
+    /// A relay and a method, in the order of the URLs (`RelayPlace`).
     #[default]
     Relay,
     /// A month of `created_at`, the newest first.
@@ -152,6 +152,15 @@ struct Spans {
     failed: Vec<(u64, u64, String)>,
 }
 
+/// The key of an item by relay: the place of its URL and its method.
+type Key = (RelayPlace, String);
+
+impl Spans {
+    fn key(&self) -> Key {
+        (RelayPlace::of(&self.url, self.relay), self.method.clone())
+    }
+}
+
 /// The words of one month for the relays that covered nothing of it.
 #[derive(Clone, Copy, Debug, Default, Row, Deserialize)]
 struct Uncovered {
@@ -209,7 +218,7 @@ impl Query {
                 (CoverageItems::Months(items), next)
             }
         };
-        Ok(CoverageDoc {
+        Ok(self.give(CoverageDoc {
             format: CoverageFormat::V1,
             items,
             complete_to: day.map(|day| date(day.into())),
@@ -218,7 +227,7 @@ impl Query {
                 plan: "coverage".to_owned(),
                 as_of_ms,
             },
-        })
+        }))
     }
 
     /// The items by relay after the key `after`, and the key of the last one when more follow.
@@ -226,10 +235,10 @@ impl Query {
         &self,
         f: &CoverageFilter,
         limit: usize,
-        after: Option<(String, String)>,
+        after: Option<Key>,
         day: Option<u16>,
         rest: Rest,
-    ) -> Result<(Vec<RelayCoverage>, Option<(String, String)>), LookupError> {
+    ) -> Result<(Vec<RelayCoverage>, Option<Key>), LookupError> {
         let mut cond = vec!["true".to_owned()];
         if let Some(url) = &f.relay {
             let (relay, _) = self.canonical(url, rest).await?;
@@ -248,28 +257,23 @@ impl Query {
         if let Some(method) = f.method {
             cond.push(format!("c.method = '{}'", method.as_str()));
         }
-        let mut params = Vec::new();
-        if let Some((url, method)) = &after {
-            let key = "({after_url:String}, {after_method:String})";
-            cond.push(format!("(r.url, toString(c.method)) > {key}"));
-            params = vec![
-                ("after_url", url.as_str()),
-                ("after_method", method.as_str()),
-            ];
-        }
-        // Every relay after the cursor, not a page of them: a `status` is known only once the windows are made. The
-        // table has a row for each relay, access and method, so about two for each relay.
+        // Every relay, not a page of them: a `status` is known only once the windows are made. The table has a row for
+        // each relay, access and method, so about two for each relay.
         let sql = format!(
             "SELECT c.relay AS relay, r.url AS url, toString(c.method) AS method, \
                     arrayMap(s -> (s.1, s.2), c.spans) AS spans, c.holes AS holes, \
                     arrayMap(w -> (w.1, w.2, toString(w.3)), c.failed) AS failed \
              FROM bigbrotr.coverage_span AS c FINAL INNER JOIN bb.relay AS r ON r.relay_id = c.relay \
-             WHERE {} ORDER BY url, method, c.access",
+             WHERE {} ORDER BY relay, method, c.access",
             cond.join(" AND ")
         );
-        let found: Vec<Spans> = self
-            .read_with(&sql, &params, "coverage of the relays", rest)
-            .await?;
+        let found: Vec<Spans> = self.read(&sql, "coverage of the relays", rest).await?;
+        let mut found: Vec<(Key, &[Spans])> = found
+            .chunk_by(|a, b| (a.relay, &a.method) == (b.relay, &b.method))
+            .filter_map(|rows| Some((rows.first()?.key(), rows)))
+            .filter(|(key, _)| after.as_ref().is_none_or(|after| key > after))
+            .collect();
+        found.sort_by(|(a, _), (b, _)| a.cmp(b));
         let asked = self.door(rest).asked_at(day).await?;
         let since = asked.map_or(u64::MAX, |asked| asked.since);
         // The end of the last closed day: nothing after it is asked for yet.
@@ -277,7 +281,8 @@ impl Query {
         let end = f.until.map_or(end, |until| end.min(until + 1));
 
         let (mut items, mut ids, mut next) = (Vec::new(), BTreeMap::new(), None);
-        for rows in found.chunk_by(|a, b| (a.relay, &a.method) == (b.relay, &b.method)) {
+        let mut last = None;
+        for (key, rows) in found {
             let Some(Spans {
                 relay, url, method, ..
             }) = rows.first()
@@ -292,11 +297,10 @@ impl Query {
                 continue;
             }
             if items.len() == limit {
-                next = items
-                    .last()
-                    .map(|i: &RelayCoverage| (i.relay.clone(), i.method.as_str().to_owned()));
+                next = last;
                 break;
             }
+            last = Some(key);
             ids.insert((*relay, method.clone()), items.len());
             items.push(RelayCoverage {
                 relay: url.clone(),

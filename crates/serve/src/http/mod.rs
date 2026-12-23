@@ -18,46 +18,34 @@ use std::io;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::middleware::from_fn;
-use bigbrotr_query::{Installation, Query};
+use axum::middleware::{from_fn, from_fn_with_state};
 use tokio::net::TcpListener;
 
 pub use api::api;
-pub use caller::Caller;
+pub use caller::{App, Caller};
 pub use document::Document;
+pub(crate) use front::OwnPage;
 pub use front::Relay;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
-pub use routes::Routes;
+pub use routes::{Pages, Routes};
 
-/// What the handlers share, as their axum state `State<Arc<App>>`.
-pub struct App {
-    pub query: Arc<Query>,
-    /// What the operator resources read with ClickHouse down.
-    pub installation: Installation,
-}
-
-/// The surfaces as one service: the routes of the API, the pages, and the front layer around both. With no `api`, no
-/// path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not here: they are on
-/// the metrics port (docs/spec/deploy.md#services).
-pub fn router(app: Arc<App>, api: Option<Routes>, web: Router<Arc<App>>) -> Router {
+/// The surfaces as one service: the routes of the API, the pages, and the front layer with the access check around both.
+/// With no `api`, no path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not
+/// here: they are on the metrics port (docs/spec/deploy.md#services).
+pub fn router(app: Arc<App>, api: Option<Routes>, web: Pages) -> Router {
     let routes = api
         .map_or_else(Router::new, Routes::into_router)
-        .merge(web)
-        .method_not_allowed_fallback(async || {
-            Problem::http(
-                axum::http::StatusCode::METHOD_NOT_ALLOWED,
-                "the route does not take this method",
-            )
-        })
+        .merge(web.into_router())
         .route_layer(from_fn(front::template))
         .fallback(async || Problem::no_route("no route has this path"))
-        .with_state(app);
-    // The front layer runs before the routes match, so it can take the relay out of the path.
+        .with_state(Arc::clone(&app));
+    // The front layer runs before the routes match, so it can refuse a request for any path, and take the relay out of
+    // the path.
     Router::new()
         .fallback_service(routes)
-        .layer(from_fn(front::front))
+        .layer(from_fn_with_state(app, front::front))
 }
 
 /// Answers on `listener` until `stop`; then no new connection, and each open one ends after its answer.

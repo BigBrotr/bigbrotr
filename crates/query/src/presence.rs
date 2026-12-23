@@ -115,6 +115,7 @@ impl Query {
         let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
         lookup::event_relays(door, id, at, now_ms, filter, limit, after)
             .await
+            .map(|doc| self.give(doc))
             .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
