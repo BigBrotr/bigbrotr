@@ -27,11 +27,13 @@ pub(in crate::render) const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 pub(in crate::render) const PIPE: Style = Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// The document of the first example of docs/spec/cli.md#status.
@@ -352,8 +354,13 @@ fn part_screens_of_the_spec() {
     }
 }
 
+/// The line of a cursor is one word to copy, so it is never broken (docs/spec/cli.md#first-screen, rule 4).
+fn cursor(line: &&str) -> bool {
+    line.starts_with("next: --cursor ")
+}
+
 fn assert_fits(name: &str, text: &str) {
-    for line in text.lines() {
+    for line in text.lines().filter(|l| !cursor(l)) {
         assert!(width(line) <= WIDTH, "{name}: {}: {line}", width(line));
     }
 }
@@ -476,7 +483,8 @@ fn largest_census() -> CensusStatusDoc {
 
 // render::first_screen_fits. Property: no line of a screen of `status` is wider than 80 columns, in its characters and
 // in its ASCII form, at the largest values of a document: five alerts, a cap of `"999TB"`, a derived cell of four tables,
-// counts of 13 digits, a URL of 200 characters; and in a pipe that URL is whole. Source of truth:
+// counts of 13 digits, a URL of 200 characters; nor of `relay` and `event`, with an event of 40 tags; and in a pipe that
+// URL is whole. Source of truth:
 // docs/spec/cli.md#first-screen, rule 1, the columns counted here by hand as the characters of the ASCII text.
 #[test]
 fn first_screen_fits() {
@@ -543,6 +551,7 @@ fn first_screen_fits() {
                 census::status(&largest_census(), style),
             ),
         ]);
+        all.extend(super::super::golden_texts::largest_reads(style));
         all
     };
     let color = Style { color: true, ..TTY };
@@ -550,7 +559,7 @@ fn first_screen_fits() {
         assert_fits(name, &text);
     }
     for (name, text) in all(&TTY) {
-        for line in super::super::ascii(&text).lines() {
+        for line in super::super::ascii(&text).lines().filter(|l| !cursor(l)) {
             assert!(line.is_ascii(), "{name}: {line}");
             assert!(line.len() <= 80, "{name}: {line}");
         }

@@ -635,6 +635,7 @@ mod tests {
                 tty: false,
                 color: false,
                 quiet: false,
+                width: 80,
             },
         )
     }
@@ -976,6 +977,7 @@ mod tests {
             tty,
             color: false,
             quiet,
+            width: 80,
         };
         assert_eq!(
             super::text(&doc, &style(true, false)),

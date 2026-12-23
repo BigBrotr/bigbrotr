@@ -195,6 +195,7 @@ pub(super) mod tests {
             tty: true,
             color: false,
             quiet: false,
+            width: 80,
         }
     }
 
@@ -306,6 +307,7 @@ pub(super) mod tests {
             tty: false,
             color: false,
             quiet: false,
+            width: 80,
         };
         let text = status(&doc, &pipe);
         for line in [

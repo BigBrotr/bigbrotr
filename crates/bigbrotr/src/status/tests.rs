@@ -117,11 +117,13 @@ pub(crate) const PIPE: Style = Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
 pub(crate) const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 // Property: the state and the heartbeat of collect come from `at_ms` of its part, never from the time of the row,

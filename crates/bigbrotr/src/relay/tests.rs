@@ -300,11 +300,13 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// `doc` written as JSON and read back.

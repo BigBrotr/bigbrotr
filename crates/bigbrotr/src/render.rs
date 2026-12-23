@@ -366,11 +366,13 @@ mod tests {
         tty: true,
         color: false,
         quiet: false,
+        width: 80,
     };
     const PIPE: Style = Style {
         tty: false,
         color: false,
         quiet: false,
+        width: 80,
     };
 
     fn quiet(style: Style) -> Style {

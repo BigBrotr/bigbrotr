@@ -312,6 +312,7 @@ mod tests {
             tty,
             color: false,
             quiet: false,
+            width: 80,
         });
         let quiet = styles.map(|s| Style { quiet: true, ..s });
         // The sightings of api.md with its two `absent` items, so each kind of proof is in the page.
@@ -465,10 +466,9 @@ mod tests {
         ] {
             assert!(names.contains(&field), "{field} not among {names:?}");
         }
-        // A long value of a screen of `status` goes on in its own column, so there the lines that start before it
-        // count.
-        let shape = |doc: &str, tty: bool, text: &str| {
-            let own = |l: &&str| !tty || !doc.starts_with("status") || !l.starts_with("          ");
+        // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it count.
+        let shape = |tty: bool, text: &str| {
+            let own = |l: &&str| !tty || !l.starts_with("         ");
             (text.lines().filter(own).count(), text.matches('\t').count())
         };
         let mut own = std::collections::BTreeMap::new();
@@ -480,7 +480,7 @@ mod tests {
                     .map_or(name.trim_end_matches(" (own strings)"), |(d, _)| d);
                 let key = (doc.to_owned(), style.tty, style.quiet);
                 if name.ends_with("(own strings)") {
-                    own.insert(key, shape(doc, style.tty, &text));
+                    own.insert(key, shape(style.tty, &text));
                     continue;
                 }
                 assert!(
@@ -489,7 +489,7 @@ mod tests {
                 );
                 assert!(!text.chars().any(|c| listed().contains(&c)), "{name}");
                 assert_eq!(
-                    Some(&shape(doc, style.tty, &text)),
+                    Some(&shape(style.tty, &text)),
                     own.get(&key),
                     "{name} tty={} quiet={}: {text}",
                     style.tty,

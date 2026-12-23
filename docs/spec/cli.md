@@ -220,10 +220,10 @@ By default a command prints what it understood, the plan with sizes, one line pe
 
 <a id="first-screen"></a>**The first screen.** What a command prints on a terminal before a person adds a flag follows four rules. An example that the line `Built today:` precedes still has the shape that the binary prints, and the issue that the line names redraws it; each other example that is wider than 80 columns (`#backup` with `restore`, `#prune`, the progress lines of `#rebuild`) takes the shape in the pull request that changes its renderer:
 
-1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. A fact that is longer than its line breaks between its words, a long value (a URL) is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
+1. **At most 80 columns** on a terminal of 80 columns. A wider terminal gets more columns of a table, never longer lines. The width is `COLUMNS` when it is a number, else the size of the terminal, else 80; a narrower terminal gets the lines of 80. The long column of a table (a URL, a reason) is cut where the line would pass the width, and a sentence of a row stands under it. A fact that is longer than its line breaks between its words, a long value (a URL) is cut at its end with `…`, and a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`); `--json` and a pipe are never cut.
 2. **A mark has two places, and no other.** First on its line, after the label, when it is the state or the result of the whole line (`✓ engines …`, `collect   ● running`, `✗ cursors beyond acknowledged: …`). Last on its line, when it flags one value of that line: `!` and `✗` for a value past its threshold (`backup    s3 · last ok 31 h ago !`), `✓` for one fact that the line proves (`release   0.4.0 → 0.5.0 · the next release ✓`). A mark never stands in the middle of a line: a line with two facts to mark is two lines.
 3. **A state has its mark.** A role, a relay and a check print the state mark before the state word.
-4. **A way forward has its own line**, under what it mends, as a whole command that is never cut (a longer one goes on in the next line): after `fix:` under a verdict or an alert, at column 4 under `ways forward` in an error.
+4. **A way forward has its own line**, under what it mends, as a whole command that is never cut (a longer one goes on in the next line; the cursor of a next page is one word to copy, so its line is never broken): after `fix:` under a verdict or an alert, at column 4 under `ways forward` in an error.
 
 A size of the configuration prints as its shortest exact text with at most one decimal (`6GB`, `512KiB`, `1.5TB` for `"1500GB"` in the file), but in `config check` as the file writes it; an estimate has two digits (`about 2.2 TB`). The examples are the look: the render tests print each example document and compare the text with the example, line by line and space by space, and the test `render::first_screen_fits` fails on a line of more than 80 columns ([JSON contract](#json-contract)).
 
@@ -717,24 +717,23 @@ The registry and its rules (URL rules v1, candidates, validation, aliases, state
 
 `relay list` reads the registry (PostgreSQL), the per-relay status row of collect and the statistics tables. Every column and the footer are fields of `bigbrotr.relays/1` ([api.md#res-relays](api.md#res-relays)):
 
-Built today: #2425 redraws the examples of this section, which a gate test reads (`render::golden_texts`).
-
 ```
 $ ./bigbrotr relay list
-URL                       STATE   HEALTH CLASS OPEN P50 SEEN 30D     ON NO OTHER 2026-11
-wss://relay.damus.io      active  up     nip77 121 ms   18,204,118   3.1 % (of 1,294 covering)
-wss://nos.lol             active  up     nip77 143 ms   16,912,005   1.9 % (of 1,294 covering)
-wss://relay.primal.net    active  up     paged 188 ms   14,880,417   4.4 % (of 1,294 covering)
-wss://relay.nostr.bg      active  flaky  paged 402 ms    2,901,330   0.8 % (of 1,294 covering)
-wss://relay.noswhere.com  active  up     live  347 ms      611,020   0.2 % (of 1,294 covering)
-wss://relay.example.net   active  down   —     —                 0   —
+URL                       STATE     HEALTH  CLASS  OPEN P50
+wss://relay.damus.io      ● active  up      nip77  121 ms
+wss://nos.lol             ● active  up      nip77  143 ms
+wss://relay.primal.net    ● active  up      paged  188 ms
+wss://relay.nostr.bg      ◐ active  flaky   paged  402 ms
+wss://relay.noswhere.com  ● active  up      live   347 ms
+wss://relay.example.net   ○ active  down    —      —
 … 1,476 more
-1,482 matching · collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604 · paused (rate limit) 9 · refuse this installation 3 · candidates 1,184 (--candidates) · aliases 27 (--aliases)
-seen 30d: events of the last 30 days seen by this installation on the relay.
-on no other: events of 2026-11 seen on this relay and on no other collected relay, restricted kinds
-left out, as a share of its events that month; "of 1,294 covering" is relays_covered, the collected
-relays that covered the month and could have held its events (statistics.md#coverage).
+1,482 matching
+collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604
+paused (rate limit) 9 · refuse this installation 3
+candidates 1,184 (--candidates) · aliases 27 (--aliases)
 ```
+
+A terminal of 96 columns adds `SEEN 30D` (`18,204,118`), one of 120 columns `ON NO OTHER 2026-11` (`3.1 % (of 1,294 covering)`), each with a sentence under the footer that says what the column counts. A pipe has every column at any width, and `--json` every field. The mark of a relay is that of its health while it is `active` (`●` up, `◐` flaky, `○` down, `◌` unknown); a relay that is `dormant`, `blocked` or an `alias` has `○`, and one that refuses this installation `◌` in `relay show`.
 
 `CLASS` is the relay class found by `relay check` (`live`: the relay gives no history). `OPEN P50` is `open_p50_ms` (it is not a round trip): the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `ON NO OTHER` (`seen_on_no_other`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `ON NO OTHER` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_share` of that month is below `low_coverage_ratio`, the header reads `ON NO OTHER 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr status census`.
 
@@ -754,20 +753,32 @@ $ ./bigbrotr relay list --json | jq -c '{format, n: (.items | length), counts, n
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com
-wss://relay.example.com · relay 204 · clearnet · state active · health up · class nip77
+wss://relay.example.com · relay 204 · clearnet · class nip77
+state       ● active    health up
 discovered  2024-03-11 08:02:51 UTC · source event
-aliases     wss://relay.example.com/inbox · wss://relay.example.com/nostr (their sightings count here)
+aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
+            their sightings count here
 twin        same host also as ws://relay.example.com
-live        socket connected · sockets live 1, history 1 · session 4,118,022 open since 2026-12-09 04:20:00 UTC
-received    544,918 in the sessions of the last 24 h · 1,733,207 in all sessions · 0 rejected
-history     from 2021-01-01 · 98.0 % of the window covered by ok sessions · last history session ok
-collection  seen 30 d 38,204,117 · on no other relay 2026-11: 0.4 % (of 1,294 covering; declared by the author 64 %)
-removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0 · unexplained 112 (0.009 % of 1,220,400 audited) · back 12
-checks      14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok · write —
-latency     24 h median from this installation: open 188 ms · read 240 ms (48 checks)
+live        socket connected · sockets live 1, history 1
+            session 4,118,022 open since 2026-12-09 04:20:00 UTC
+received    544,918 in the sessions of the last 24 h
+            1,733,207 in all sessions · 0 rejected
+history     from 2021-01-01 · 98.0 % of the window covered by ok sessions
+            last history session ok
+collection  seen 30 d 38,204,117 · on no other relay 2026-11: 0.4 %
+            of 1,294 covering · declared by the author 64 %
+removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0
+            unexplained 112 (0.009 % of 1,220,400 audited) · back 12
+checks      14:05 UTC · open 187 ms ok · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+            read 243 ms ok
+            write —
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
 rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
-nip11       strfry 1.0.4 · declared NIPs 1 2 4 9 11 22 28 40 70 77 · tested 11 77 · fetched 14:00 UTC
-            limitation max_limit 500 · max_message_length 131072 · auth_required false
+nip11       strfry 1.0.4 · fetched 14:00 UTC
+            declared NIPs 1 2 4 9 11 22 28 40 70 77 · tested 11 77
+            max_limit 500 · max_message_length 131072 · auth_required false
             retention kinds 1 7: 90 d · all: 365 d (as declared)
 ssl         verify ok · Let's Encrypt · expires 2027-01-28 (50 days)
 dns · http  203.0.113.45 · no AAAA · http 101 · nginx/1.26.2
@@ -776,7 +787,8 @@ alerts      none
 
 | Line | Field of `bigbrotr.relay/1` | From |
 |---|---|---|
-| header | `url`, `relay_id`, `network`, `state` (with `alias_of` for an alias), `health`, `class` | v0.3 |
+| header | `url`, `relay_id`, `network`, `class` | v0.3 |
+| state | `state` (with `alias_of` for an alias), `health` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
@@ -796,32 +808,42 @@ No line says which events reached this installation first from a relay: no table
 
 ```
 $ ./bigbrotr relay show wss://relay.example.com/inbox
-wss://relay.example.com/inbox · relay 1310 · clearnet · state alias of wss://relay.example.com
-no measurements: while its target is not an alias itself, its sightings count under wss://relay.example.com
+wss://relay.example.com/inbox · relay 1310 · clearnet
+state       ○ alias     of wss://relay.example.com
+no measurements: while its target is not an alias itself, its sightings count
+under wss://relay.example.com
 $ ./bigbrotr relay show wss://paid.example.org
-wss://paid.example.org · relay 2204 · clearnet · state active · refuses this installation · class paged
-refused   refuses this installation since 2026-11-02 (HTTP 429 with Retry-After; host paused until 14:32:10)
-pace      checked every 60 min, not 30: host paid.example.org has 40 active relays (host ceiling 60 new connections an hour)
+wss://paid.example.org · relay 2204 · clearnet · class paged
+state       ◌ active    refuses this installation
+refused     refuses this installation since 2026-11-02 (HTTP 429 with
+            Retry-After; host paused until 14:32:10)
+pace        checked every 60 min, not 30: host paid.example.org has 40 active
+            relays (host ceiling 60 new connections an hour)
 …
 $ ./bigbrotr relay show wss://busy.example.net
-wss://busy.example.net · relay 731 · clearnet · state active · health up · class nip77
-limited   12 rounds in 24 h: new connections fail while the sockets of this installation get answers (HTTP 503 without Retry-After)
+wss://busy.example.net · relay 731 · clearnet · class nip77
+state       ● active    health up
+limited     12 rounds in 24 h: new connections fail while the sockets of this
+            installation get answers (HTTP 503 without Retry-After)
 …
 $ ./bigbrotr relay show wss://gone.example.com
-wss://gone.example.com · relay 88 · clearnet · state dormant (refused-30d, refused since 2026-10-02) · re-checked daily
-refused   blocked by the CDN's bot protection since 2026-10-02 (HTTP 403, cf-mitigated challenge; one connection a day)
+wss://gone.example.com · relay 88 · clearnet
+state       ○ dormant   refused-30d · refused since 2026-10-02
+                        re-checked daily
+refused     blocked by the CDN's bot protection since 2026-10-02 (HTTP 403,
+            cf-mitigated challenge; one connection a day)
 …
 ```
 
 A relay whose run of refused rounds is 7 days or more shows "refuses this installation" in place of its health word, and before that "paused (rate limit)" in its `refused` line beside the health word ([census.md#refusals](census.md#refusals)). `down` reads "unreachable from this installation".
 
-`--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since` and `--until`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check.
+`--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since` and `--until`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check. `WINDOW` is in `created_at`. A terminal of 96 columns adds `MISSING` to the sessions, one of 120 columns `ACCESS` and `TOOK`.
 
 ```
 $ ./bigbrotr relay show wss://relay.primal.net --sessions --limit 2
-STARTED (UTC)     SESSION   METHOD  ACCESS  WINDOW (created_at, UTC)  FOUND   MISSING  STATUS  TOOK
-2026-12-03 12:59  81402215  neg     anon    2026-11-28 → 2026-11-29    1,204        0  ok      28 s
-2026-11-28 17:05  81266077  req     anon    2026-11-01 → 2026-11-28   41,022        0  ok      3 min 32 s
+STARTED (UTC)     SESSION   METHOD  WINDOW (UTC)             FOUND   STATUS
+2026-12-03 12:59  81402215  neg     2026-11-28 → 2026-11-29   1,204  ok
+2026-11-28 17:05  81266077  req     2026-11-01 → 2026-11-28  41,022  ok
 next: --cursor eyJrIjpbMTc5NTg4NTUwMDAxNl0sImYiOiI1YTBjOWUyZDQxYjc4ZjMzIn0
 $ ./bigbrotr relay show wss://relay.primal.net --checks --type open --since 30d --limit 2
 TIME (UTC)        TYPE  ROUND  STATUS  MS  REASON
@@ -898,44 +920,53 @@ Release: v0.3 (`status census`), v0.5 (`relay discover`, the full status)
 
 `event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of its stored versions (`versions` of `bigbrotr.event/1`, "current version of 3"); the older ones carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
 
-The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then the presence line in the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
-
-Built today: #2425 redraws the examples of this section, which a gate test reads (`render::golden_texts`).
+The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then one line for each of the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
 
 ```
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
-kind 1 · created 2027-05-14 08:58:21 UTC · level full · id ✓ signature ✓ (checked at admission)
+kind 1 · created 2027-05-14 08:58:21 UTC · level full
 id       a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
+verified ✓ id and signature · checked at admission
 author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
-content  first light from the relay in the attic. bigbrotr on an old laptop, 100 relays, 6GB
-tags     t attic · client nostrudel
+content  first light from the relay in the attic. bigbrotr on an old laptop, 100
+         relays, 6GB
+tags     2 tags: t attic, client nostrudel
 
-on 3 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at)
-of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 4 · announced on 1 · absent at the last check on 61 · unknown on 34
-  unknown: not asked 29 · refused 3 · not provable 2
-  relay                     presence   method  first seen (UTC)          after created_at
-  wss://relay.damus.io      served     live    2027-05-14 08:58:22.104   < 2 s
-  wss://nos.lol             served     live    2027-05-14 08:58:22.231   < 2 s
-  wss://relay.primal.net    served     live    2027-05-14 08:58:22.617   < 2 s
-  wss://nostr.mom           served     live    2027-05-14 08:58:25.080   +4.1 s
-  wss://relay.snort.social  announced  neg     2027-05-14 09:31:07.112   —
-absent    an ok history session covered 08:58:21 without it, or a later audit found it gone · each as of its session's end
+on 3 of the author's 4 write relays
+  their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at
+of 100 collected relays, at 2027-05-14 09:41:12 UTC
+  ● served    4
+  ◐ announced 1
+  ○ absent    61 · at the last check
+  ◌ unknown   34 · not asked 29 · refused 3 · not provable 2
+  relay                     presence     method  first seen (UTC)
+  wss://relay.damus.io      ● served     live    2027-05-14 08:58:22.104
+  wss://nos.lol             ● served     live    2027-05-14 08:58:22.231
+  wss://relay.primal.net    ● served     live    2027-05-14 08:58:22.617
+  wss://nostr.mom           ● served     live    2027-05-14 08:58:25.080
+  wss://relay.snort.social  ◐ announced  neg     2027-05-14 09:31:07.112
+absent    an ok history session covered 08:58:21 without it, or a later audit
+          found it gone; each as of its session's end
           --absence lists them with proofs and dates
-unknown   not asked: no ok session covers that time yet · refused: the relay refused that window
-          not provable: a session exists but cannot prove absence · removed: the window was removed (prune, keep)
-          restricted kind: relays serve this kind only to a party, so absence is never claimed (collect.md#restricted)
-cited by 2 notes · reactions 14 · reposts 1 · zaps 0   (bigbrotr query '{"#e":["a095f20f…"]}')
+unknown   not asked: no ok session covers that time yet
+          refused: the relay refused that window
+          not provable: a session exists but cannot prove absence
+cited by 2 notes · reactions 14 · reposts 1 · zaps 0
 ```
 
-"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the summary says "absent at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the presence line adds `stopped` among `absent`, with its removal causes ("absent at the last check on 61, stopped 1: unexplained 1"): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
+A terminal of 96 columns adds the column `after created_at` (`< 2 s`, `+4.1 s`). The lines under `unknown` explain the reasons that hold a relay: `removed: the window was removed (prune, keep)` and `restricted kind: relays serve this kind only to a party, so absence is never claimed`, with its page of the documentation, are the two others. In a pipe the content is whole and each tag is a field.
+
+"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the line `absent` says "at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the line `absent` adds `stopped`, with its removal causes (`○ absent    61 · at the last check · stopped 1: unexplained 1`): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
 `--at <time>` gives the presence at an earlier instant (a day, a month or an RFC 3339 time, UTC; the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it. From v0.4 `--relays` gives the page `bigbrotr.event_relays/1` (`api.md#res-event-relays`), one row per collected relay: `--presence <list>` takes the four words (the default is `served,announced`), and `--relay <relay>` gives the one row of that relay, whatever its word. It replaces `--absence`, which is `--relays --presence absent`. In the text the word for a relay that stopped serving the event is `gone` (`presence.gone`, `gone_by_cause`), a mark reads `deletion requested 2026-12-01` (`marks.deletion_requested`), an imported sighting reads `imported (import 3)` from `import_id`, and the name of a replaceable or addressable event is its `coordinate`.
 
 ```
 $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence --limit 2
-RELAY                            PRESENCE  AS OF (UTC)       PROOF
-wss://relay.snort.social         absent    2026-12-02 15:10  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
-wss://nostr.einundzwanzig.space  absent    2026-12-03 13:00  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
+RELAY                            PRESENCE  AS OF (UTC)
+wss://relay.snort.social         ○ absent  2026-12-02 15:10
+  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
+wss://nostr.einundzwanzig.space  ○ absent  2026-12-03 13:00
+  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
 next: --cursor eyJrIjoid3NzOi8vbm9zdHIuZWludW5kendhbnppZy5zcGFjZSIsImYiOiIzZjFjOGE2ZTUyZDkwYjQ3In0
 ```
 
@@ -945,15 +976,26 @@ The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res
 
 ```
 $ ./bigbrotr event 30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log
-kind 30023 · created 2027-05-13 19:02:44 UTC · level full · id ✓ signature ✓ (checked at admission)
-address  30023:52f22665…39a1:attic-log · current version of 3 (older ones: --json, marks.replaced)
+kind 30023 · created 2027-05-13 19:02:44 UTC · level full
+…
+address  30023:52f22665…39a1:attic-log
+         current version of 3 (older ones: --json, marks.replaced)
+verified ✓ id and signature · checked at admission
 author   npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj
 content  # Attic log, week 2 …
-on 2 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at)
-of 100 collected relays, at 2027-05-14 09:41:12 UTC: served on 2 · announced on 0 · absent at the last check on 31 · unknown on 67
-  unknown: not asked 67
-  wss://nos.lol             served     live    2027-05-13 19:02:44.910   < 2 s
-  wss://relay.damus.io      served     live    2027-05-13 19:02:45.212   < 2 s
+tags     1 tag: d attic-log
+
+on 2 of the author's 4 write relays
+  their kind 10002 5c1e88a0…a0b2 of 2027-05-02, the list at created_at
+of 100 collected relays, at 2027-05-14 09:41:12 UTC
+  ● served    2
+  ◐ announced 0
+  ○ absent    31 · at the last check
+  ◌ unknown   67 · not asked 67
+  relay                 presence  method  first seen (UTC)
+  wss://nos.lol         ● served  live    2027-05-13 19:02:44.910
+  wss://relay.damus.io  ● served  live    2027-05-13 19:02:45.212
+…
 ```
 
 ```

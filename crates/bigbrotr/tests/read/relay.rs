@@ -500,7 +500,8 @@ async fn list_all_pages() {
     });
     assert_eq!(code, Some(0), "{shown}");
     let lines: Vec<&str> = shown.lines().collect();
-    assert_eq!(lines.len(), 252, "{shown}");
+    // The header, the rows, and the four lines of the footer.
+    assert_eq!(lines.len(), 255, "{shown}");
     assert!(lines[0].starts_with("URL "), "{shown}");
     assert!(
         lines[1].starts_with("wss://r001.example ")

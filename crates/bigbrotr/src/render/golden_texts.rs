@@ -1,13 +1,14 @@
 //! Property: each v0.3 read document renders to the text of its example in docs/spec/cli.md, with the lines of v0.4
 //! and v0.5 left out as the release columns of docs/spec/cli.md#relay and #event say. Source of truth: the examples
 //! of the specification, read from docs/spec/cli.md and docs/spec/api.md at test time (the documents of api.md as
-//! `crates/core/tests/golden/` holds them, checked equal to api.md by the core tests). `status` is compared space by
-//! space, as docs/spec/cli.md#first-screen asks; the texts of `relay` and `event` line by line with each run of spaces
-//! as one, and `table_columns` below checks the look of the tables.
+//! `crates/core/tests/golden/` holds them, checked equal to api.md by the core tests). A text is compared line by
+//! line and space by space, as docs/spec/cli.md#first-screen asks.
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
+    ChecksDoc, EventDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc, Sighting,
+    SightingsDoc, StatusDoc,
 };
+use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::page::Page;
@@ -33,6 +34,7 @@ const TTY: Style = Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// Each line with its spaces at the ends taken off and each run of spaces inside as one.
@@ -40,14 +42,6 @@ fn content(text: &str) -> Vec<String> {
     text.lines()
         .map(|l| l.split_whitespace().collect::<Vec<_>>().join(" "))
         .collect()
-}
-
-fn assert_content(got: &str, want: &str) {
-    assert_eq!(
-        content(got),
-        content(want),
-        "\n--- got\n{got}--- want\n{want}"
-    );
 }
 
 #[test]
@@ -62,18 +56,18 @@ fn status_of_cli_md() {
 }
 
 /// The lines of `relay show` whose fields come at v0.4 or v0.5 (docs/spec/cli.md#relay, the table of lines), with
-/// the lines that continue them; and the write check of the `checks` line (v0.5).
+/// the lines that continue them; and the write check of the `checks` lines (v0.5).
 fn without_later_lines(text: &str) -> String {
     let later = ["collection", "removals", "nip11", "ssl", "dns · http"];
     let mut out = String::new();
     let mut dropping = false;
     for line in text.lines() {
-        if line.starts_with(' ') && dropping {
+        if line.starts_with(' ') && dropping || line.trim() == "write —" {
             continue;
         }
         dropping = later.iter().any(|l| line.starts_with(&format!("{l} ")));
         if !dropping {
-            out.push_str(&line.replace(" · write —", ""));
+            out.push_str(line);
             out.push('\n');
         }
     }
@@ -88,7 +82,7 @@ fn relay_show_of_api_md() {
         "relay",
         "$ ./bigbrotr relay show wss://relay.example.com",
     );
-    assert_content(&relay(&doc, &TTY), &without_later_lines(&want));
+    assert_eq!(relay(&doc, &TTY), without_later_lines(&want));
 }
 
 #[test]
@@ -99,7 +93,7 @@ fn checks_of_api_md() {
         "relay",
         "$ ./bigbrotr relay show wss://relay.primal.net --checks --type open --since 30d --limit 2",
     );
-    assert_content(&checks(&doc, &TTY), &want);
+    assert_eq!(checks(&doc, &TTY), want);
 }
 
 #[test]
@@ -110,7 +104,7 @@ fn sessions_of_api_md() {
         "relay",
         "$ ./bigbrotr relay show wss://relay.primal.net --sessions --limit 2",
     );
-    assert_content(&sessions(&doc, &TTY), &want);
+    assert_eq!(sessions(&doc, &TTY), want);
 }
 
 /// One row of the table of docs/spec/cli.md#relay as an item of `bigbrotr.relays/1`; `seen` is the value of
@@ -196,19 +190,9 @@ fn relay_page(v04: bool) -> RelaysDoc {
 #[test]
 fn relay_list_of_cli_md() {
     let want = output("cli.md", "relay", "$ ./bigbrotr relay list");
-    assert_content(&relays(&relay_page(true), &TTY), &want);
-
-    // At v0.3 the two statistics columns are `—` and nothing explains them; the rest is the same.
-    let v03 = relays(&relay_page(false), &TTY);
-    let (got, full) = (content(&v03), content(&want));
-    assert!(got[0].ends_with("SEEN 30D ON NO OTHER"), "{v03}");
-    for (row, full_row) in got[1..7].iter().zip(&full[1..7]) {
-        let cells: Vec<&str> = row.rsplitn(3, ' ').collect();
-        assert_eq!(&cells[..2], ["—", "—"], "{row}");
-        assert!(full_row.starts_with(cells[2]), "{row} / {full_row}");
-    }
-    assert_eq!(got[7..9], full[7..9]);
-    assert_eq!(got.len(), 9, "{v03}");
+    assert_eq!(relays(&relay_page(true), &TTY), want);
+    // The two columns of the statistics are not in this width, so v0.3 prints the same.
+    assert_eq!(relays(&relay_page(false), &TTY), want);
 
     // `-q` prints only the URLs (docs/spec/cli.md#relay, `--health down,flaky -q`).
     let mut page = relay_page(true);
@@ -227,6 +211,166 @@ fn relay_list_of_cli_md() {
             "$ ./bigbrotr relay list --health down,flaky -q"
         )
     );
+}
+
+/// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
+/// 120, with the sentence of each column that it adds, and no line is longer than the width, also with a URL of 200
+/// characters, which is cut. Source of truth: docs/spec/cli.md#relay and #first-screen, rule 1.
+#[test]
+fn wider_terminal_adds_columns() {
+    let mut page = relay_page(true);
+    page.items[1].url = format!("wss://relay.example.org/{}", "a".repeat(176));
+    let titles = [
+        "URL",
+        "STATE",
+        "HEALTH",
+        "CLASS",
+        "OPEN P50",
+        "SEEN 30D",
+        "ON NO OTHER 2026-11",
+    ];
+    for (width, columns) in [(80, 5), (95, 5), (100, 6), (119, 6), (120, 7), (400, 7)] {
+        let text = relays(&page, &Style { width, ..TTY });
+        let lines: Vec<&str> = text.lines().collect();
+        let header: Vec<&str> = lines[0]
+            .split("  ")
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .collect();
+        assert_eq!(header, titles[..columns], "{width}");
+        assert!(
+            lines.iter().all(|l| l.chars().count() <= width),
+            "{width}: {text}"
+        );
+        assert!(lines[2].contains("aaa… "), "{width}: {text}");
+        assert_eq!(text.contains("seen 30d: "), columns > 5, "{text}");
+        assert_eq!(
+            text.contains("on no other: events of 2026-11"),
+            columns > 6,
+            "{text}"
+        );
+        assert!(lines[1].contains("18,204,118") == (columns > 5), "{text}");
+        assert!(
+            lines[1].ends_with("3.1 % (of 1,294 covering)") == (columns > 6),
+            "{text}"
+        );
+    }
+}
+
+/// The texts of `relay` and `event` at the largest values of their documents: a URL of 200 characters, an event with 40
+/// tags, a content of 60 words, counts of 20 digits (10 in the table of sessions), each proof of an absence.
+pub(super) fn largest_reads(style: &Style) -> Vec<(&'static str, String)> {
+    let far = format!("wss://relay.example.org/{}", "a".repeat(176));
+    let words = "a reason of many words ".repeat(12);
+    let mut list = relay_page(true);
+    (list.matching, list.counts.collected) = (u64::MAX, u64::MAX);
+    list.items[0].url.clone_from(&far);
+    list.items[0].open_p50_ms = Some(u64::MAX);
+    let mut one: RelayDoc = golden("relay");
+    one.url.clone_from(&far);
+    one.aliases = vec![far.clone(); 5];
+    one.twin = Some(far.clone());
+    (one.received.last_24h, one.received.total) = (u64::MAX, u64::MAX);
+    one.latest.open.as_mut().unwrap().reason_text = Some(words.clone());
+    one.latest.open.as_mut().unwrap().reason = Some("timeout".to_owned());
+    let mut sessions_page: SessionsDoc = golden("sessions");
+    // A window to the second, and the longest status.
+    sessions_page.items[0].t_from += 1;
+    sessions_page.items[0].t_to += 1;
+    (sessions_page.items[0].id, sessions_page.items[0].found) = (9_999_999_999, 9_999_999_999);
+    let mut checks_page: ChecksDoc = golden("checks");
+    checks_page.items[1].reason_text = Some(words.clone());
+    let (mut doc, mut page) = attic_event();
+    doc.event.kind = 30_023;
+    let tag = |n: usize| vec!["d".to_owned(), format!("{n}{}", "x".repeat(300))];
+    doc.event.tags = Some((0..40).map(tag).collect());
+    doc.event.content = Some(words);
+    doc.verified.sig = false;
+    // The counts of a presence add up.
+    let n = 1_000_000_000_000_u64;
+    let counts = json!({ "relays": 6 * n + 5, "served": 4, "announced": 1, "absent": n, "gone": null,
+        "unknown": 5 * n, "gone_by_cause": null,
+        "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
+    doc.presence.as_mut().unwrap().counts = serde_json::from_value(counts).unwrap();
+    if let Sighting::Seen { relay, .. } = &mut page.items[0] {
+        relay.clone_from(&far);
+    }
+    let mut proofs: Value = golden("sightings");
+    proofs["items"] = Value::Array(absent_items());
+    proofs["items"][0]["relay"] = json!(far);
+    let proofs: SightingsDoc = serde_json::from_value(proofs).unwrap();
+    vec![
+        ("relay list", relays(&list, style)),
+        ("relay show", relay(&one, style)),
+        ("relay show --sessions", sessions(&sessions_page, style)),
+        ("relay show --checks", checks(&checks_page, style)),
+        ("event", event(&doc, &page, style)),
+        ("event --absence", absence(&proofs, style)),
+    ]
+}
+
+/// render::relay_list_pipe_has_every_field. Property: in a pipe `relay list` prints every field of each row, separated
+/// by tabs, uncut and with no mark, at any width. Source of truth: docs/spec/cli.md#output, the row "Pipe or file", and
+/// the values of the page.
+#[test]
+fn relay_list_pipe_has_every_field() {
+    let mut page = relay_page(true);
+    let long = format!("wss://relay.example.org/{}", "a".repeat(176));
+    page.items[1].url.clone_from(&long);
+    page.items.truncate(2);
+    let mut bare = relay_page(true).items.pop().unwrap();
+    bare.events_30d = None;
+    page.items.push(bare);
+    let want = format!(
+        "wss://relay.damus.io\tactive\tup\tnip77\t121\t18204118\t0.031\n\
+         {long}\tactive\tup\tnip77\t143\t16912005\t0.019\n\
+         wss://relay.example.net\tactive\tdown\t—\t—\t—\t—\n"
+    );
+    for width in [80, 200] {
+        let pipe = Style {
+            tty: false,
+            width,
+            ..TTY
+        };
+        assert_eq!(relays(&page, &pipe), want);
+    }
+}
+
+/// Property: the state line of `relay show` has the mark of the relay and what the word means here: a relay that
+/// refuses this installation is no `down` one, and a dormant relay says since when. Source of truth: the examples of
+/// docs/spec/cli.md#relay (`wss://paid.example.org`, `wss://gone.example.com`) and the sentence under them.
+#[test]
+fn state_line_of_a_relay() {
+    let mut doc: RelayDoc = golden("relay");
+    let state = |doc: &RelayDoc| {
+        let text = relay(doc, &TTY);
+        let lines: Vec<&str> = text.lines().skip(1).collect();
+        let end = lines
+            .iter()
+            .position(|l| l.starts_with("discovered"))
+            .unwrap();
+        lines[..end].join("\n")
+    };
+    doc.health = Health::Down;
+    assert_eq!(
+        state(&doc),
+        "state       ○ active    unreachable from this installation"
+    );
+    doc.refused.words = Some(Words::Refuses);
+    assert_eq!(
+        state(&doc),
+        "state       ◌ active    refuses this installation"
+    );
+    doc.state = RelayState::Dormant;
+    doc.state_reason = "refused-30d".to_owned();
+    doc.refused.since_ms = Some(1_790_899_200_000);
+    let gone = output(
+        "cli.md",
+        "relay",
+        "$ ./bigbrotr relay show wss://gone.example.com",
+    );
+    let gone: Vec<&str> = gone.lines().skip(1).take(2).collect();
+    assert_eq!(state(&doc), gone.join("\n"));
 }
 
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
@@ -293,7 +437,7 @@ fn event_of_cli_md() {
         .filter(|l| !l.starts_with("cited by "))
         .map(|l| format!("{l}\n"))
         .collect();
-    assert_content(&event(&doc, &page, &TTY), &v03);
+    assert_eq!(event(&doc, &page, &TTY), v03);
 }
 
 /// The event of docs/spec/api.md#res-event with the first page of its sightings: its presence line holds the
@@ -302,30 +446,26 @@ fn event_of_cli_md() {
 fn event_of_api_md() {
     let doc: EventDoc = golden("event");
     let page: SightingsDoc = golden("sightings");
-    let text = event(&doc, &page, &TTY);
+    let text = event(&doc, &page, &Style { width: 96, ..TTY });
+    for line in [
+        "of 1,482 collected relays, at 2026-12-09 10:42:17 UTC",
+        "  ● served    24",
+        "  ◐ announced 2",
+        "  ○ absent    1,204 · at the last check",
+        "  ◌ unknown   252 · not asked 230 · refused 14 · not provable 8",
+        "on 3 of the author's 4 write relays",
+        "  their kind 10002 5c1e88a0…a0b2 of 2026-10-01, the list at created_at",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}: {text}");
+    }
     let lines = content(&text);
-    assert!(
-        lines.contains(
-            &"of 1,482 collected relays, at 2026-12-09 10:42:17 UTC: served on 24 · announced on 2 · absent at the \
-              last check on 1,204 · unknown on 252"
-                .to_owned()
-        ),
-        "{text}"
-    );
-    assert!(
-        lines.contains(&"unknown: not asked 230 · refused 14 · not provable 8".to_owned()),
-        "{text}"
-    );
     for row in [
-        "wss://relay.damus.io served live 2026-11-28 14:03:11.412 < 2 s",
-        "wss://relay.nostr.bg served req 2026-11-28 17:05:02.118 —",
+        "relay presence method first seen (UTC) after created_at",
+        "wss://relay.damus.io ● served live 2026-11-28 14:03:11.412 < 2 s",
+        "wss://relay.nostr.bg ● served req 2026-11-28 17:05:02.118 —",
     ] {
         assert!(lines.contains(&row.to_owned()), "{row}: {text}");
     }
-    assert!(
-        lines.contains(&"on 3 of the author's 4 write relays (their kind 10002 5c1e88a0…a0b2 of 2026-10-01, the list at created_at)".to_owned()),
-        "{text}"
-    );
 }
 
 /// The items of `presence=absent` of docs/spec/api.md#res-sightings as a page: the `--absence` text of
@@ -346,7 +486,7 @@ fn absence_of_api_md() {
         "event",
         "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence --limit 2",
     );
-    assert_content(&absence(&page, &TTY), &want);
+    assert_eq!(absence(&page, &TTY), want);
 }
 
 /// The document of `backup list` of docs/spec/cli.md#backup gives the text of its example, and in a pipe its row with
@@ -411,7 +551,8 @@ fn pages_of_one_table() {
     assert_eq!(first.lines().count(), 1 + list.items.len(), "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
-    assert_eq!(last.lines().count(), list.items.len() + 1, "{last}");
+    // The footer has four lines.
+    assert_eq!(last.lines().count(), list.items.len() + 4, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"

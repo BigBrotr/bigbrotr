@@ -6,24 +6,29 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, ReadCheck, RelayDoc, RelayState, RelaysDoc,
-    SessionsDoc,
+    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 
-use super::form::thousands;
 use super::form::{
-    DOT, Listing, between, clock, count, day, hour_minute, labelled, minute, on_addresses, or_dash,
-    percent, second, secs_ms, window, word,
+    Columns, DOT, Listing, between, clock, count, day, first_items, hour_minute, minute,
+    on_addresses, or_dash, percent, second, secs_ms, thousands, window, word,
 };
 use super::inert::{inert, inert_cut, inert_line};
+use super::mark::Mark;
+use super::screen::{Screen, WIDTH, words, wrap};
+use super::status::docs;
 use crate::cli::Style;
 
-/// The widest URL in the column of a table on a terminal; the view of one relay cuts it at `LINE_CHARS`.
+/// The widest URL in the column of a table on a terminal.
 const URL_CHARS: usize = 60;
 
-/// The column of the line labels of `relay show`.
+/// The column of the text of `relay show`, after the labels.
 const LABEL: usize = 12;
+
+/// The columns of `relay list` that a wider terminal adds.
+const SEEN: usize = 5;
+const NO_OTHER: usize = 6;
 
 /// A URL of a relay as stored: whole in a pipe and in `-q`, cut to the column on a terminal.
 fn url(style: &Style, url: &str) -> String {
@@ -34,8 +39,20 @@ fn url(style: &Style, url: &str) -> String {
     }
 }
 
+/// The mark of a relay: that of its health while it is active, and `◌` while it refuses this installation, which says
+/// nothing about its health; a relay that is not collected has the ring.
+fn mark(state: RelayState, health: Health, refuses: bool) -> Mark {
+    match (state, health) {
+        (RelayState::Active, _) if refuses => Mark::Dotted,
+        (RelayState::Active, Health::Up) => Mark::Full,
+        (RelayState::Active, Health::Flaky) => Mark::Half,
+        (RelayState::Active, Health::Unknown) => Mark::Dotted,
+        _ => Mark::Ring,
+    }
+}
+
 /// `relay list`: one row per relay, then `… N more`, the footer of `matching` and `counts`, and what the two columns
-/// of the statistics mean once they hold values. `-q`: the URLs; in a pipe: the rows alone.
+/// of the statistics mean where they stand and hold values. `-q`: the URLs; in a pipe: the rows alone.
 pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     if style.quiet {
@@ -56,9 +73,14 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         .items
         .iter()
         .map(|r| {
+            let state = word(&r.state);
             vec![
                 url(style, &r.url),
-                word(&r.state),
+                if style.tty {
+                    format!("{} {state}", mark(r.state, r.health, false).show(style))
+                } else {
+                    state
+                },
                 word(&r.health),
                 or_dash(r.class.as_ref(), word),
                 or_dash(r.open_p50_ms, |ms| {
@@ -83,10 +105,15 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
             ]
         })
         .collect();
-    let header = [
-        "URL", "STATE", "HEALTH", "CLASS", "OPEN P50", "SEEN 30D", &no_other,
-    ];
-    listing.rows(&mut s, style, &header, &[5], &rows);
+    let columns = Columns {
+        header: &[
+            "URL", "STATE", "HEALTH", "CLASS", "OPEN P50", "SEEN 30D", &no_other,
+        ],
+        right: &[SEEN],
+        from: &[(SEEN, 96), (NO_OTHER, 120)],
+        cut: Some(0),
+    };
+    listing.rows(&mut s, style, &columns, &rows);
     if !style.tty || listing.more {
         return s;
     }
@@ -95,157 +122,137 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         let _ = writeln!(s, "… {} more", thousands(doc.matching - shown));
     }
     let c = &doc.counts;
-    let _ = writeln!(
-        s,
-        "{} matching · collected {} {} · known {} · paused (rate limit) {} · refuse this installation {} · \
-         candidates {} (--candidates) · aliases {} (--aliases)",
-        thousands(doc.matching),
-        thousands(c.collected),
-        on_addresses(style, c.addresses.collected, c.addresses.collected_cdn),
-        thousands(c.known),
-        thousands(c.paused),
-        thousands(c.refusing),
-        thousands(c.candidates),
-        thousands(c.aliases),
-    );
-    if doc.items.iter().any(|r| r.events_30d.is_some()) {
-        let _ = writeln!(
-            s,
+    let addresses = on_addresses(style, c.addresses.collected, c.addresses.collected_cdn);
+    for facts in [
+        vec![format!("{} matching", thousands(doc.matching))],
+        vec![
+            format!("collected {} {addresses}", thousands(c.collected)),
+            format!("known {}", thousands(c.known)),
+        ],
+        vec![
+            format!("paused (rate limit) {}", thousands(c.paused)),
+            format!("refuse this installation {}", thousands(c.refusing)),
+        ],
+        vec![
+            format!("candidates {} (--candidates)", thousands(c.candidates)),
+            format!("aliases {} (--aliases)", thousands(c.aliases)),
+        ],
+    ] {
+        for line in wrap(&facts, DOT, WIDTH) {
+            let _ = writeln!(s, "{line}");
+        }
+    }
+    let mut meaning = Vec::new();
+    if columns.shows(SEEN, style) && doc.items.iter().any(|r| r.events_30d.is_some()) {
+        meaning.push(
             "seen 30d: events of the last 30 days seen by this installation on the relay."
+                .to_owned(),
         );
     }
-    if let Some(m) = month {
-        let _ = writeln!(
-            s,
-            "on no other: events of {} seen on this relay and on no other collected relay, restricted kinds\n\
-             left out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected\n\
-             relays that covered the month and could have held its events (statistics.md#coverage).",
+    if let Some(m) = month.filter(|_| columns.shows(NO_OTHER, style)) {
+        meaning.push(format!(
+            "on no other: events of {} seen on this relay and on no other collected relay, restricted kinds left \
+             out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected relays \
+             that covered the month and could have held its events: {}",
             inert_line(&m.month),
-            thousands(m.relays_covered)
-        );
+            thousands(m.relays_covered),
+            docs(env!("CARGO_PKG_VERSION"), "coverage"),
+        ));
+    }
+    for line in meaning.iter().flat_map(|text| words(text, WIDTH)) {
+        let _ = writeln!(s, "{line}");
     }
     s
 }
 
-/// `relay show`: the header, then one labelled line per fact of `bigbrotr.relay/1` that v0.3 fills
-/// (docs/spec/cli.md#relay, the table of lines).
+/// `relay show`: the URL and what the relay is, its state, then one labelled line per group of facts of
+/// `bigbrotr.relay/1` that v0.3 fills (docs/spec/cli.md#relay, the table of lines).
 pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
-    let mut s = String::new();
-    let sep = if style.tty { DOT } else { "\t" };
-    let line = |s: &mut String, label: &str, parts: &[String]| {
-        labelled(s, style, LABEL, label, &parts.join(sep));
-    };
-    let _ = writeln!(s, "{}", header(doc).join(sep));
-    line(
-        &mut s,
+    let mut s = Screen::new(style, LABEL);
+    head(&mut s, doc);
+    s.row(
         "discovered",
-        &[
+        &[vec![
             format!("{} UTC", second(doc.discovered.at_ms)),
             format!("source {}", inert_line(&doc.discovered.source)),
-        ],
+        ]],
     );
     if !doc.aliases.is_empty() {
-        // One line on a terminal, cut as one; in a pipe each alias is a field of its own.
-        let list = if style.tty {
-            inert_line(&doc.aliases.join(DOT))
+        let list: Vec<&str> = doc.aliases.iter().map(String::as_str).collect();
+        if style.tty {
+            let counted = "their sightings count here".to_owned();
+            s.row("aliases", &[vec![first_items("URL", &list)], vec![counted]]);
         } else {
-            let each: Vec<String> = doc.aliases.iter().map(|a| inert(a)).collect();
-            each.join("\t")
-        };
-        line(
-            &mut s,
-            "aliases",
-            &[format!("{list} (their sightings count here)")],
-        );
+            // Each alias is a field of its own.
+            s.row("aliases", &[list.into_iter().map(inert).collect()]);
+        }
     }
     if let Some(twin) = &doc.twin {
-        line(
-            &mut s,
+        s.row(
             "twin",
-            &[format!("same host also as {}", inert_line(twin))],
+            &[vec![format!("same host also as {}", inert(twin))]],
         );
     }
     let form = form(style);
-    if let Some(text) = refusal::refused(&doc.refused, &form) {
-        line(&mut s, "refused", &[text]);
+    let pace = doc.pace.as_ref().and_then(|p| refusal::pace(p, &form));
+    for (label, text) in [
+        ("refused", refusal::refused(&doc.refused, &form)),
+        ("limited", refusal::limited(&doc.limited, &form)),
+        ("pace", pace),
+    ] {
+        if let Some(text) = text {
+            s.row(label, &[vec![text]]);
+        }
     }
-    if let Some(text) = refusal::limited(&doc.limited, &form) {
-        line(&mut s, "limited", &[text]);
-    }
-    if let Some(text) = doc.pace.as_ref().and_then(|p| refusal::pace(p, &form)) {
-        line(&mut s, "pace", &[text]);
-    }
-    line(
-        &mut s,
-        "live",
-        &match &doc.live {
-            None => vec!["not collected".to_owned()],
-            Some(l) => vec![
-                format!("socket {}", inert_line(&l.socket)),
-                format!(
-                    "sockets live {}, history {}",
-                    l.sockets.live, l.sockets.history
-                ),
-                match (l.session, l.since_ms) {
-                    (Some(id), Some(t)) => {
-                        format!("session {} open since {} UTC", count(style, id), second(t))
-                    }
-                    (Some(id), None) => format!("session {} open", count(style, id)),
-                    _ => "no live session".to_owned(),
-                },
-            ],
-        },
-    );
+    s.row("live", &live(style, doc));
     let c = &doc.received;
-    line(
-        &mut s,
+    s.row(
         "received",
         &[
-            format!(
+            vec![format!(
                 "{} in the sessions of the last 24 h",
                 count(style, c.last_24h)
-            ),
-            format!("{} in all sessions", count(style, c.total)),
-            format!("{} rejected", count(style, c.rejected)),
+            )],
+            vec![
+                format!("{} in all sessions", count(style, c.total)),
+                format!("{} rejected", count(style, c.rejected)),
+            ],
         ],
     );
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {
-        line(
-            &mut s,
+        s.row(
             "history",
             &[
-                format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
-                format!(
-                    "{} of the window covered by ok sessions",
-                    percent(h.covered_share)
-                ),
-                format!("last history session {}", word(&h.last_status)),
+                vec![
+                    format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
+                    format!(
+                        "{} of the window covered by ok sessions",
+                        percent(h.covered_share)
+                    ),
+                ],
+                vec![format!("last history session {}", word(&h.last_status))],
             ],
         );
     }
-    line(&mut s, "checks", &checks_line(style, doc));
+    s.row("checks", &latest(doc));
     let l = &doc.latency;
-    line(
-        &mut s,
+    s.row(
         "latency",
         &[
-            format!(
-                "{} median from this installation: open {}",
-                window(&l.last),
-                or_dash(l.open_p50_ms, |ms| format!("{ms} ms"))
-            ),
-            format!(
-                "read {} ({} checks)",
-                or_dash(l.read_p50_ms, |ms| format!("{ms} ms")),
-                count(style, l.checks)
-            ),
+            vec![
+                format!("{} median from this installation", window(&l.last)),
+                format!("{} checks", count(style, l.checks)),
+            ],
+            vec![
+                format!("open {}", or_dash(l.open_p50_ms, |ms| format!("{ms} ms"))),
+                format!("read {}", or_dash(l.read_p50_ms, |ms| format!("{ms} ms"))),
+            ],
         ],
     );
     let o = &doc.open_success;
-    line(
-        &mut s,
+    s.row(
         "rounds",
-        &[
+        &[vec![
             format!("{}: {} ok", window(&o.last), count(style, o.ok)),
             format!("{} limited", count(style, o.limited)),
             format!("{} refused", count(style, o.refused)),
@@ -254,63 +261,74 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
                 count(style, o.unknown),
                 count(style, o.attempted)
             ),
-        ],
+        ]],
     );
-    let alerts: Vec<String> = doc
+    let mut alerts: Vec<Vec<String>> = doc
         .alerts
         .iter()
         .map(|a| {
-            format!(
+            vec![format!(
                 "{} since {} UTC: {}",
                 inert_line(&a.name),
                 minute(a.since_ms),
                 inert_line(&a.value)
-            )
+            )]
         })
         .collect();
     if alerts.is_empty() {
-        line(&mut s, "alerts", &["none".to_owned()]);
-    } else {
-        line(&mut s, "alerts", &alerts);
+        alerts.push(vec!["none".to_owned()]);
     }
-    s
+    s.row("alerts", &alerts);
+    s.end()
 }
 
-/// `wss://relay.example.com · clearnet · state active · health up · class nip77`. A relay whose run of refused
-/// rounds is 7 days or more shows "refuses this installation" in place of its health word; `down` reads
+/// `wss://relay.example.com · relay 204 · clearnet · class nip77`, then the line `state` with its mark. A relay whose
+/// run of refused rounds is 7 days or more shows "refuses this installation" in place of its health word; `down` reads
 /// "unreachable from this installation"; a `dormant` relay shows its reason (docs/spec/cli.md#relay).
-fn header(doc: &RelayDoc) -> Vec<String> {
-    let mut parts = vec![
-        inert_line(&doc.url),
-        format!("relay {}", doc.relay_id),
-        word(&doc.network),
-    ];
-    let refusing = doc.refused.words.is_some_and(Words::refuses);
-    match doc.state {
-        RelayState::Active => {
-            parts.push("state active".to_owned());
-            parts.push(match doc.health {
-                _ if refusing => refusal::REFUSES.to_owned(),
-                Health::Down => "unreachable from this installation".to_owned(),
-                h => format!("health {}", word(&h)),
-            });
-        }
-        RelayState::Dormant => {
-            let reason = inert_line(&doc.state_reason);
-            parts.push(match doc.refused.since_ms {
-                Some(t) if doc.state_reason == "refused-30d" => {
-                    format!("state dormant ({reason}, refused since {})", day(t))
-                }
-                _ => format!("state dormant ({reason})"),
-            });
-            parts.push("re-checked daily".to_owned());
-        }
-        other => parts.push(format!("state {}", word(&other))),
-    }
+fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
+    let mut facts = vec![format!("relay {}", doc.relay_id), word(&doc.network)];
     if let Some(class) = &doc.class {
-        parts.push(format!("class {}", word(class)));
+        facts.push(format!("class {}", word(class)));
     }
-    parts
+    s.name(&inert(&doc.url), &facts);
+    let refusing = doc.refused.words.is_some_and(Words::refuses);
+    let beside = match doc.state {
+        RelayState::Active => vec![match doc.health {
+            _ if refusing => refusal::REFUSES.to_owned(),
+            Health::Down => "unreachable from this installation".to_owned(),
+            h => format!("health {}", word(&h)),
+        }],
+        RelayState::Dormant => {
+            let mut facts = vec![inert_line(&doc.state_reason)];
+            if let (Some(t), "refused-30d") = (doc.refused.since_ms, doc.state_reason.as_str()) {
+                facts.push(format!("refused since {}", day(t)));
+            }
+            facts.push("re-checked daily".to_owned());
+            facts
+        }
+        _ => Vec::new(),
+    };
+    let mark = mark(doc.state, doc.health, refusing);
+    s.state("state", mark, &word(&doc.state), &[beside]);
+}
+
+fn live(style: &Style, doc: &RelayDoc) -> [Vec<String>; 2] {
+    let Some(l) = &doc.live else {
+        return [vec!["not collected".to_owned()], Vec::new()];
+    };
+    let sockets = format!(
+        "sockets live {}, history {}",
+        l.sockets.live, l.sockets.history
+    );
+    let session = match (l.session, l.since_ms) {
+        (Some(id), Some(t)) => format!("session {} open since {} UTC", count(style, id), second(t)),
+        (Some(id), None) => format!("session {} open", count(style, id)),
+        _ => "no live session".to_owned(),
+    };
+    [
+        vec![format!("socket {}", inert_line(&l.socket)), sockets],
+        vec![session],
+    ]
 }
 
 /// The values of the lines of `census::refusal`, as every other line of this view has them.
@@ -328,20 +346,44 @@ fn form(style: &Style) -> refusal::Form {
     }
 }
 
-/// `14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok`.
-fn checks_line(style: &Style, doc: &RelayDoc) -> Vec<String> {
+/// `14:05 UTC · open 187 ms ok · v4`, its phases, then `read 243 ms ok`.
+fn latest(doc: &RelayDoc) -> Vec<Vec<String>> {
     let (open, read) = (doc.latest.open.as_ref(), doc.latest.read.as_ref());
     let Some(at) = open.map(|o| o.at_ms).or(read.map(|r| r.at_ms)) else {
-        return vec!["none yet".to_owned()];
+        return vec![vec!["none yet".to_owned()]];
     };
-    let mut parts = vec![format!("{} UTC", hour_minute(at))];
+    let mut lines = vec![vec![format!("{} UTC", hour_minute(at))]];
     if let Some(o) = open {
-        parts.push(open_text(style, o));
+        let (status, reason) = (o.status, o.reason.as_deref());
+        let text = result(o.ms, status, reason, o.reason_text.as_deref());
+        lines[0].push(format!("open {text}"));
+        lines[0].extend(o.family.as_deref().map(inert_line));
+        lines.push(phases(o));
     }
     if let Some(r) = read {
-        parts.push(read_text(r));
+        let (status, reason) = (r.status, r.reason.as_deref());
+        let text = result(r.ms, status, reason, r.reason_text.as_deref());
+        lines.push(vec![format!("read {text}")]);
     }
-    parts
+    lines
+}
+
+/// `dns 18 · tcp 61 · tls 72 · upgrade 54`; nothing for a check that measured none.
+fn phases(o: &OpenCheck) -> Vec<String> {
+    let p = &o.phases_ms;
+    let phases = [
+        ("dns", p.dns),
+        ("tcp", p.tcp),
+        ("tls", p.tls),
+        ("upgrade", p.upgrade),
+    ];
+    if phases.iter().all(|(_, ms)| ms.is_none()) {
+        return Vec::new();
+    }
+    phases
+        .iter()
+        .map(|(name, ms)| format!("{name} {}", or_dash(*ms, |ms| ms.to_string())))
+        .collect()
 }
 
 /// The result of one check: `187 ms ok`, `fail timeout: no TCP connect in 10 s`.
@@ -360,48 +402,6 @@ fn result(
         }
     }
     out
-}
-
-fn open_text(style: &Style, o: &OpenCheck) -> String {
-    let mut out = format!(
-        "open {}",
-        result(
-            o.ms,
-            o.status,
-            o.reason.as_deref(),
-            o.reason_text.as_deref()
-        )
-    );
-    let p = &o.phases_ms;
-    let phases = [
-        ("dns", p.dns),
-        ("tcp", p.tcp),
-        ("tls", p.tls),
-        ("upgrade", p.upgrade),
-    ];
-    if phases.iter().any(|(_, v)| v.is_some()) {
-        let list: Vec<String> = phases
-            .iter()
-            .map(|(name, v)| format!("{name} {}", or_dash(*v, |ms| ms.to_string())))
-            .collect();
-        let _ = write!(out, " ({})", list.join(if style.tty { DOT } else { ", " }));
-    }
-    if let Some(f) = &o.family {
-        let _ = write!(out, " {}", inert_line(f));
-    }
-    out
-}
-
-fn read_text(r: &ReadCheck) -> String {
-    format!(
-        "read {}",
-        result(
-            r.ms,
-            r.status,
-            r.reason.as_deref(),
-            r.reason_text.as_deref()
-        )
-    )
 }
 
 /// `relay show --sessions`: one row per session, newest first, then the cursor of the next page.
@@ -425,18 +425,23 @@ pub(crate) fn sessions(doc: &SessionsDoc, style: &Style, listing: &mut Listing) 
             ]
         })
         .collect();
-    let header = [
-        "STARTED (UTC)",
-        "SESSION",
-        "METHOD",
-        "ACCESS",
-        "WINDOW (created_at, UTC)",
-        "FOUND",
-        "MISSING",
-        "STATUS",
-        "TOOK",
-    ];
-    listing.rows(&mut s, style, &header, &[5, 6], &rows);
+    let columns = Columns {
+        header: &[
+            "STARTED (UTC)",
+            "SESSION",
+            "METHOD",
+            "ACCESS",
+            "WINDOW (UTC)",
+            "FOUND",
+            "MISSING",
+            "STATUS",
+            "TOOK",
+        ],
+        right: &[5, 6],
+        from: &[(6, 96), (3, 120), (8, 120)],
+        cut: Some(4),
+    };
+    listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());
     s
 }
@@ -473,8 +478,12 @@ pub(crate) fn checks(doc: &ChecksDoc, style: &Style, listing: &mut Listing) -> S
             ]
         })
         .collect();
-    let header = ["TIME (UTC)", "TYPE", "ROUND", "STATUS", "MS", "REASON"];
-    listing.rows(&mut s, style, &header, &[], &rows);
+    let columns = Columns {
+        header: &["TIME (UTC)", "TYPE", "ROUND", "STATUS", "MS", "REASON"],
+        cut: Some(5),
+        ..Columns::default()
+    };
+    listing.rows(&mut s, style, &columns, &rows);
     listing.next(&mut s, style, doc.next.as_ref());
     s
 }

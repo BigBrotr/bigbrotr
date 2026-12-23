@@ -14,6 +14,7 @@ use clap::{ArgAction, Parser, Subcommand, ValueEnum};
 use serde::Serialize;
 
 use crate::render::form::Listing;
+use crate::render::screen::WIDTH;
 use crate::render::{self, mark::Mark};
 
 pub(crate) mod args;
@@ -261,6 +262,8 @@ pub(crate) struct Style {
     pub(crate) tty: bool,
     pub(crate) color: bool,
     pub(crate) quiet: bool,
+    /// The columns of the terminal. Only a table takes more than 80 of them (docs/spec/cli.md#first-screen, rule 1).
+    pub(crate) width: usize,
 }
 
 impl Style {
@@ -322,6 +325,8 @@ impl Out {
             std::io::stdout().is_terminal(),
             std::io::stderr().is_terminal(),
         );
+        let size = rustix::termios::tcgetwinsize(std::io::stdout()).ok();
+        let width = terminal_width(&env, size.map(|s| s.ws_col));
         Out {
             json: global.json,
             ascii: global.progress == Progress::Plain || dumb || !utf8_locale(&env),
@@ -330,11 +335,13 @@ impl Out {
                 tty: out_tty,
                 color: colored(out_tty),
                 quiet: global.quiet,
+                width,
             },
             stderr_style: Style {
                 tty: err_tty,
                 color: colored(err_tty),
                 quiet: global.quiet,
+                width,
             },
         }
     }
@@ -568,6 +575,16 @@ pub(crate) fn utf8_locale(env: &impl Fn(&str) -> Option<String>) -> bool {
 /// `TERM=dumb`: a terminal that shows neither the symbols nor a color sequence.
 pub(crate) fn dumb_terminal(env: &impl Fn(&str) -> Option<String>) -> bool {
     env("TERM").as_deref() == Some("dumb")
+}
+
+/// The columns of a terminal of `size` columns: `COLUMNS` when it is a number, else the size, else 80. A narrower one
+/// counts as 80, the width that every screen is laid out for.
+pub(crate) fn terminal_width(env: &impl Fn(&str) -> Option<String>, size: Option<u16>) -> usize {
+    env("COLUMNS")
+        .and_then(|v| v.parse().ok())
+        .filter(|&columns| columns > 0)
+        .or(size.map(usize::from))
+        .map_or(WIDTH, |columns: usize| columns.max(WIDTH))
 }
 
 /// NO_COLOR set and not empty (no-color.org).
