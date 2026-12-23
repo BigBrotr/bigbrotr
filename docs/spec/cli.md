@@ -1361,6 +1361,8 @@ From v0.3 `doctor` warns when the file is not applied to a running role, or when
 
 While a `prune` or `keep` action is `running` in `prune_log` (it stopped in the middle, or it runs now), `doctor` warns `prune in progress: <what> <arg>, step <n> of 3` and does not count `events_without_sighting` and `sightings_without_event` as broken; the next start of maintain finishes the action ([data.md#prune-restart](data.md#prune-restart)).
 
+While the `state` of a locator is not `ok`, after a restore or while a whole rebuild runs or has stopped before its end, `doctor` warns `derived` and names each such locator: a search that misses in it answers "index incomplete", never "not found". The fix has `bigbrotr rebuild <locator>` for each ([statistics.md#rebuild](statistics.md#rebuild)). A warning, not a problem: the record is whole, and the locator is rebuilt from it.
+
 While an epoch of collect has its events written and not yet its sightings, `doctor` waits before it counts `events_without_sighting`: until collect acknowledges that epoch, or until no session holds the collect lock ([data.md#write-chain](data.md#write-chain)). Beside a healthy collect the wait is seconds. When the epoch is still in flight after 300 s (start value), `doctor` exits 1 with the problem `epoch-in-flight` (status 503): `collect acknowledged no epoch after epoch <n> in 300 s`, and the way forward: run `bigbrotr doctor` again, then `docker compose logs collect --tail 50` if the same epoch stays in flight. It prints no `doctor/1` document then, so no invariant shows 0 for a check that was not done ([Output conventions](#output)). A slow or stuck chain is a state of collect and not a finding about the record, and a run later can succeed ([Exit codes](#exit-codes)).
 
 From v0.2, when the writer of collect has stopped ([data.md#writer-stopped](data.md#writer-stopped): no session holds the collect lock and no insert with a chain id runs) and an `epoch_journal` row exists, collect stopped between the `events` and `sightings` steps of that epoch. Its bodies are not a fault: `doctor` does not count in `events_without_sighting` a body whose key a journal row holds, and warns `epoch-cut`: `collect stopped in epoch <n> after its bodies; its next start writes their <k> sightings`, with the fix `docker compose start collect` ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3.0). A warning, not a problem: exit 0 unless another check fails. A body with no sighting and no journal row still counts. One warning per row that holds a body which the second read still finds with no sighting; `<k>` counts the entries of the row for those bodies, one per id, relay and method, as the start writes them. A row with no such body gives none: its bodies did not land, or a start has just written their sightings. `doctor` takes nothing of a row that cannot be read (its `n` disagrees with its bytes): it prints no document, and its error names the epoch of the row, as the start of collect does.
@@ -1373,7 +1375,7 @@ At v0.1 `doctor` already reports all six invariants, but `reconcile` arrives at 
 
 `parts` reads `part_snapshot` ([data.md#postgresql](data.md#postgresql)): each block range that maintain recorded at its last daily snapshot must lie inside an active part of the same partition, unless `prune` or `keep` dropped that partition since; an uncovered range is a problem (exit 3), the sign of a part lost in a move ([deploy.md#move-clickhouse](deploy.md#move-clickhouse)). `setup` has the shape of the `setup` list of `bigbrotr.status/1` ([api.md#res-status](api.md#res-status)).
 
-Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
+Release: v0.1 (`doctor/1` settled; frozen at v1.0; the wait for an epoch in flight), v0.3 (stored invariants, `--full`, detached parts, `parts`, `bind_folders`, `setup`, backup, alerts, generated files, keys, `prune in progress`, `collect-unclean-stop`, `derived`), v0.6 (`public mode without a proxy`), v0.7 (`--report`)
 
 <a id="backup"></a>
 ## backup and restore
@@ -1461,7 +1463,13 @@ cursors    3,604 rebuilt from sessions · newest acknowledged 2027-05-16T09:11:0
 scrub      sample of 100,000 events: id ✓ signature ✓
 orphans    1,204 events without a restored sighting removed (written after sightings was copied); collect fetches them again
 config     wrote bigbrotr.toml.restored (the file of the backup); compare, then: mv bigbrotr.toml.restored bigbrotr.toml
-derived    locators and statistics: maintain rebuilds them after start
+derived    no backup holds the locators: a search that misses answers "index
+           incomplete", never "not found", until each is rebuilt whole, by
+             bigbrotr rebuild id_index
+             bigbrotr rebuild tags
+             bigbrotr rebuild by_time
+             bigbrotr rebuild by_author
+           statistics: maintain rebuilds them after start
 ✓ restored in 3 h 27 min · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor
 Events after 2027-05-16 09:11 are fetched again from the relays; their first_seen will be the new arrival time.
 What a prune removed or lowered after that time is back: run those prunes again.
@@ -1506,7 +1514,7 @@ Nothing was changed.
 $ echo $?
 2
 $ ./bigbrotr prune --before 2025-01
-plan     drop 49 months 2020-11 → 2024-12 of events, sightings, samples, locators · 412 GB · frees at once
+plan     drop 49 months 2020-11 → 2024-12 of events, sightings, transitions, samples, locators · 412 GB · frees at once
          statistics keep these rows (counts of what was observed); to remove them: bigbrotr rebuild <table> --drop-removed
 check    bigbrotr.toml: since = "2025-01-01" ✓
 Type the month to confirm: 2025-01
