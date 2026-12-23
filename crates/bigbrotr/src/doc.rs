@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::around::Around;
-use crate::config::edit::Change;
+use crate::config::edit::{Change, Probe, probes};
 use crate::config::{
     self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
     Setting, kinds,
@@ -235,6 +235,9 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) changes: Vec<Change>,
     /// The one way to apply the file; empty when every role runs it and the generated files are current.
     pub(crate) apply: Vec<String>,
+    /// The checks from another network once `apply` has run, when the file makes the installation public and it has a
+    /// public name; else empty.
+    pub(crate) then: Vec<Probe>,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
     pub(crate) setup: Vec<String>,
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
@@ -244,6 +247,15 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code.
     pub(crate) notes: Vec<String>,
+}
+
+/// The install folder around the file, for `config check`.
+pub(crate) struct Install {
+    pub(crate) files: FilesPlan,
+    pub(crate) applied: Applied,
+    pub(crate) changes: Vec<Change>,
+    /// `deploy::env::public_name`.
+    pub(crate) public_name: Option<String>,
 }
 
 /// What `keep` takes from the record (docs/spec/config.md#keep).
@@ -546,8 +558,7 @@ pub(crate) struct TrafficPlan {
 }
 
 impl ConfigCheckDoc {
-    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`);
-    /// `files`: `deploy::check`.
+    /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`).
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -555,11 +566,11 @@ impl ConfigCheckDoc {
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
-        install: Option<(FilesPlan, Applied, Vec<Change>)>,
+        install: Option<Install>,
     ) -> ConfigCheckDoc {
-        let (files, roles, changes) = match install {
-            Some((files, roles, changes)) => (Some(files), roles, changes),
-            None => (None, Applied::default(), Vec::new()),
+        let (files, roles, changes, public) = match install {
+            Some(i) => (Some(i.files), i.applied, i.changes, i.public_name),
+            None => (None, Applied::default(), Vec::new(), None),
         };
         let not_applied = roles.not_applied();
         let stale = files.as_ref().is_some_and(|f| !f.generated_current);
@@ -670,6 +681,9 @@ impl ConfigCheckDoc {
             collect_since_ms: roles
                 .collect_since_ms
                 .filter(|_| roles.collect == Some(false)),
+            then: read.map_or_else(Vec::new, |(config, _)| {
+                probes(&changes, &config.serve, public.as_deref())
+            }),
             changes,
             apply: if stale || !not_applied.is_empty() {
                 apply_steps()

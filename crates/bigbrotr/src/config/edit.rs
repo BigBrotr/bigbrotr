@@ -7,6 +7,7 @@ use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_jobs::stats::level_raise::rebuilt;
+use bigbrotr_serve::settings::{Access, Settings, Surface};
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::Value;
@@ -33,8 +34,8 @@ pub(crate) struct Change {
     pub(crate) kinds: Option<String>,
     /// What a `prune` of them would take now; `null` when it was not counted, and when nothing goes down.
     pub(crate) stored: Option<Stored>,
-    /// What a level does to new events and to the rows already stored, in order, and what a list gains and loses; empty
-    /// for every other key.
+    /// What a level does to new events and to the rows already stored, in order, what a list gains and loses, and who
+    /// reads with another `access`; empty for every other key.
     pub(crate) effects: Vec<Effect>,
 }
 
@@ -53,6 +54,13 @@ pub(crate) struct Effect {
     pub(crate) text: String,
     /// The command that the text names.
     pub(crate) run: Option<String>,
+}
+
+/// A command to run from another network after `apply`, and the HTTP status that it must print.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub(crate) struct Probe {
+    pub(crate) run: String,
+    pub(crate) status: u16,
 }
 
 /// Kinds that go to a poorer level, for the count of their stored rows.
@@ -97,11 +105,12 @@ pub(crate) fn changes(
         };
         changes.push(Change {
             origin: origin(&path),
-            key: path,
             effects: match (&before, &after) {
                 (Some(before), Some(after)) => moved(before, after),
+                _ if path == ACCESS => vec![reads(&now.serve)],
                 _ => Vec::new(),
             },
+            key: path,
             old: shown(old, &before),
             new: shown(new, &after),
             roles: roles(key),
@@ -110,6 +119,44 @@ pub(crate) fn changes(
         });
     }
     changes
+}
+
+const ACCESS: &str = "serve.access";
+
+/// Who reads with the new `access` (docs/spec/config.md#serve).
+fn reads(serve: &Settings) -> Effect {
+    if serve.access == Access::Private {
+        return effect("every request needs a token".to_owned(), None);
+    }
+    let surfaces = serve.surfaces.iter().map(|surface| match surface {
+        Surface::Web => "the pages",
+        Surface::Api => "/v1",
+    });
+    let surfaces = surfaces.collect::<Vec<_>>().join(" and ");
+    effect(
+        format!("anyone who reaches the port reads {surfaces} with no token"),
+        None,
+    )
+}
+
+/// The checks of docs/spec/deploy.md#public for a file that makes the installation public: a reader with no token gets
+/// the pages and not the operator view. None without a public `name`, which `exposed` marks.
+pub(crate) fn probes(changes: &[Change], serve: &Settings, name: Option<&str>) -> Vec<Probe> {
+    let public = serve.access == Access::Public && changes.iter().any(|c| c.key == ACCESS);
+    let Some(name) = name.filter(|_| public) else {
+        return Vec::new();
+    };
+    let probe = |surface: &Surface| match surface {
+        Surface::Web => Probe {
+            run: format!("curl -sI https://{name}/"),
+            status: 200,
+        },
+        Surface::Api => Probe {
+            run: format!("curl -s  https://{name}/v1/status"),
+            status: 401,
+        },
+    };
+    serve.surfaces.iter().map(probe).collect()
 }
 
 /// `default` and `[collect.kinds]`, which `levels` compares kind by kind.

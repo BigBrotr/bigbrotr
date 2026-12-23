@@ -279,10 +279,11 @@ fn config_check(
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
-    let install = deploy::check(&mut checked).map(|(files, now)| {
-        let roles = around::applied(&now, &env, &mut checked.notes);
-        let changes = around::changed(&mut checked, deploy::last_file(seeds), &env);
-        (files, roles, changes)
+    let install = deploy::check(&mut checked).map(|(files, now)| doc::Install {
+        files,
+        applied: around::applied(&now, &env, &mut checked.notes),
+        changes: around::changed(&mut checked, deploy::last_file(seeds), &env),
+        public_name: deploy::env::public_name(),
     });
     let path = path.display().to_string();
     ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, install)

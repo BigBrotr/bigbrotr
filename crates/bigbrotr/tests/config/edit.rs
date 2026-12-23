@@ -12,7 +12,7 @@ use super::{Checked, check_text, seeds::Seeds};
 use crate::around::Around;
 use crate::cli::{Cli, Style};
 use crate::deploy::FilesPlan;
-use crate::doc::ConfigCheckDoc;
+use crate::doc::{ConfigCheckDoc, Install};
 
 const TERMINAL: Style = Style {
     tty: true,
@@ -41,6 +41,41 @@ fn file(collect: &str, kinds: &str) -> Checked {
 
 fn unread(_: &Lowered<'_>) -> Option<Stored> {
     None
+}
+
+/// The install folder of a file with these changes.
+fn install(applied: Applied, changes: Vec<Change>) -> Install {
+    Install {
+        files: FilesPlan {
+            generated_current: false,
+            data: "./data".into(),
+            uid: 1000,
+            free_bytes: None,
+            not_mounted: Vec::new(),
+        },
+        applied,
+        changes,
+        public_name: None,
+    }
+}
+
+/// The document of `config check` for the file `new` in it.
+fn document(new: Checked, install: Install) -> ConfigCheckDoc {
+    let around = Around {
+        relays: None,
+        keep: None,
+        rank: None,
+    };
+    let install = Some(install);
+    ConfigCheckDoc::new(
+        "bigbrotr.toml".into(),
+        new,
+        around,
+        false,
+        &[],
+        Vec::new(),
+        install,
+    )
 }
 
 /// Property: the changes of the second example print as docs/spec/config.md#config-check says, line by line, no line is
@@ -85,28 +120,7 @@ fn change_block_renders() {
         // 2027-11-02 08:14 UTC.
         collect_since_ms: Some(1_825_143_240_000),
     };
-    let files = FilesPlan {
-        generated_current: false,
-        data: "./data".into(),
-        uid: 1000,
-        free_bytes: None,
-        not_mounted: Vec::new(),
-    };
-    let around = Around {
-        relays: None,
-        keep: None,
-        rank: None,
-    };
-    let install = Some((files, applied, changes));
-    let mut doc = ConfigCheckDoc::new(
-        "bigbrotr.toml".into(),
-        new,
-        around,
-        false,
-        &[],
-        Vec::new(),
-        install,
-    );
+    let mut doc = document(new, install(applied, changes));
     doc.hash = Some("5be091c2".into());
     let text = crate::render::config_check(&doc, &TERMINAL);
     for line in text.lines() {
@@ -356,6 +370,62 @@ fn changes_of_other_keys() {
     ];
     let shown: Vec<Value> = of.iter().map(|c| json!(c)).collect();
     assert_eq!(shown, want);
+    // Each effect is printed once.
+    let text =
+        crate::render::config_check(&document(new, install(Applied::default(), of)), &TERMINAL);
+    for once in ["added 2 items", "in another order", "added 1 item: mine"] {
+        assert_eq!(text.matches(once).count(), 1, "{once}: {text}");
+    }
+}
+
+/// Property: a file that makes the installation public says who reads from then on, and gives the two checks of the
+/// example, each on a line of its own; with one surface only its own words and check; with no public name, on the way
+/// back to private, and for another change of a public file none. Source of truth: the second example of
+/// docs/spec/config.md#config-check.
+#[test]
+fn change_to_public() {
+    let of = |old: &str, new: &str, name: Option<&str>| {
+        let [old, new] = [old, new].map(|serve| {
+            checked(&format!(
+                "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"11GB\"\n[serve]\n{serve}\n"
+            ))
+        });
+        let changes = changes(&new, &old, unread);
+        let mut install = install(Applied::default(), changes);
+        install.public_name = name.map(str::to_owned);
+        crate::render::config_check(&document(new, install), &TERMINAL)
+    };
+    let (private, public) = ("access = \"private\"", "access = \"public\"");
+    let name = Some("bigbrotr.example.org");
+    let of_spec = spec("config.md");
+    let example = of_spec.split("Example, the change to public mode").nth(1);
+    let example = block(&format!("<a id=\"x\"></a>{}", example.unwrap()), "x", "```");
+    let text = of(private, public, name);
+    let reads = "      anyone who reaches the port reads the pages and /v1 with no token\n";
+    assert!(example.contains(reads) && text.contains(reads), "{text}");
+    let then = |text: &str| text.find("then    ").map(|at| text[at..].to_owned());
+    let checks = then(&example).unwrap();
+    assert!(checks.ends_with("→ 401\n"), "{checks}");
+    assert!(then(&text).unwrap().starts_with(&checks), "{text}");
+
+    let api = format!("{public}\nsurfaces = [\"api\"]");
+    let text = of("", &api, name);
+    assert!(
+        text.contains("reads /v1 with no token") && !text.contains("example.org/  "),
+        "{text}"
+    );
+    assert!(
+        then(&text).unwrap().contains("/v1/status → 401\n"),
+        "{text}"
+    );
+
+    let back = of(public, private, name);
+    assert!(
+        back.contains("      every request needs a token\n"),
+        "{back}"
+    );
+    let none = [back, of(private, public, None), of(public, &api, name)];
+    assert!(none.iter().all(|text| then(text).is_none()), "{none:?}");
 }
 
 /// Property (#747): the raise of kind 30023 from lean to full names `bigbrotr refetch --kinds 30023`, and the binary
