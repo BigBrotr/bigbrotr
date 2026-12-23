@@ -167,6 +167,9 @@ pub(crate) struct Disk {
     /// The stored events of history and their bytes, once.
     pub(crate) history_events: u64,
     pub(crate) history: u64,
+    /// The same two of the text index beside the record; 0 with search off, or with no bytes of text in the seed list.
+    pub(crate) index_month: u64,
+    pub(crate) index_history: u64,
     /// The free space at which inserts are refused and the one at which history stops, when the largest partition is a
     /// month of these events. A percent of the volume counts as `"auto"`: the volume is not known here.
     pub(crate) refuse: u64,
@@ -174,7 +177,16 @@ pub(crate) struct Disk {
 }
 
 impl Disk {
-    fn of(per: &PerEvent, seeds: &Seeds, load: &Load, config: &Config, today: Date) -> Disk {
+    fn of(
+        per: &PerEvent,
+        seeds: &Seeds,
+        load: &Load,
+        config: &Config,
+        today: Date,
+        text: Option<&Text>,
+    ) -> Disk {
+        let index = |of: fn(&Text) -> u64| text.map_or(0, |text| index_bytes(of(text)));
+        let index_month = index(|text| text.month);
         let since = config.since.resolve(today);
         let month = mul_div(load.events_per_day, 304, 10);
         let events = history_events(seeds, load, since, today);
@@ -182,7 +194,7 @@ impl Disk {
             table: "events".into(),
             partition: String::new(),
             parts: 1,
-            bytes: per.bytes(month, per.rows),
+            bytes: per.bytes(month, per.rows) + index_month,
             record: true,
         };
         // A whole GB: the sizes under it are estimates.
@@ -195,6 +207,8 @@ impl Disk {
             month: per.bytes(month, per.total),
             history_events: mul_div(events, per.stored, PPM),
             history: per.bytes(events, per.total),
+            index_month,
+            index_history: index(|text| text.history),
             refuse,
             guard: thresholds(refuse).history,
         }
@@ -212,12 +226,101 @@ impl Disk {
         (size > 0).then_some(size)
     }
 
+    /// What history takes with its text index.
+    pub(crate) fn once(&self) -> u64 {
+        self.history.saturating_add(self.index_history)
+    }
+
     /// The months until history stops on a disk with `free` bytes, after the bytes of history; `None` when history
     /// itself does not fit.
     pub(crate) fn months(&self, free: u64) -> Option<u64> {
-        let left = free.checked_sub(self.history.saturating_add(self.guard))?;
-        Some(left.checked_div(self.month).unwrap_or(u64::MAX))
+        let left = free.checked_sub(self.once().saturating_add(self.guard))?;
+        let month = self.month + self.index_month;
+        Some(left.checked_div(month).unwrap_or(u64::MAX))
     }
+}
+
+/// A row of the table of docs/spec/config.md#search-cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct IndexRow {
+    /// The most text in one part of `events`, uncompressed.
+    pub(crate) text: u64,
+    /// The memory of the text index for such a part.
+    pub(crate) index: u64,
+    /// The `memory` that holds it.
+    pub(crate) memory: u64,
+}
+
+impl IndexRow {
+    pub(crate) const TABLE: [IndexRow; 2] = [
+        IndexRow {
+            text: 48 * GB,
+            index: 65 * GB / 100,
+            memory: 6 * GB,
+        },
+        IndexRow {
+            text: 238 * GB,
+            index: 214 * GB / 100,
+            memory: 10 * GB,
+        },
+    ];
+
+    /// The row for a part with `text` bytes. More text than the last row has is not measured: that row is the least.
+    pub(crate) fn of(text: u64) -> IndexRow {
+        let row = Self::TABLE.into_iter().find(|row| text <= row.text);
+        row.unwrap_or(Self::TABLE[1])
+    }
+}
+
+/// What the text index of the search takes on the disk for `content` compressed bytes of text.
+pub(crate) fn index_bytes(content: u64) -> u64 {
+    mul_div(content, 104, 100)
+}
+
+/// The text of the record, by the header of the seed list (docs/spec/config.md#search-cost).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Text {
+    /// The compressed text of history, once, and of a month.
+    pub(crate) history: u64,
+    pub(crate) month: u64,
+    /// The text of a month, uncompressed: the largest part of a new archive.
+    pub(crate) largest: u64,
+}
+
+/// `Err`: the header has no bytes of text, or a listed relay is not on the seed list.
+pub(super) fn text(
+    config: &Config,
+    load: &Load,
+    today: Date,
+    seeds: &Seeds,
+) -> Result<Text, String> {
+    let [plain, compressed] = seeds.text.clone()?;
+    let shares = seeds.bytes.as_ref()?.share;
+    if !load.known {
+        return Err("unknown until 24 h of collection".into());
+    }
+    // The header is measured at the default levels: the content of every group but the encrypted one.
+    let (levels, _) = levels(&config.kinds);
+    let (mut with, mut full, mut cipher) = (0, 0, 0);
+    for ((group, level), share) in Group::ALL.into_iter().zip(levels).zip(shares) {
+        let is_full = if level == Level::Full { share } else { 0 };
+        if group == Group::Encrypted {
+            cipher = mul_div(CIPHERTEXT, is_full, PPM);
+        } else {
+            with += share;
+            full += is_full;
+        }
+    }
+    // Per received event.
+    let bytes =
+        |events: u64, each: u64| mul_div(events, mul_div(each, full, with.max(1)) + cipher, 1);
+    let month = mul_div(load.events_per_day, 304, 10);
+    let history = history_events(seeds, load, config.since.resolve(today), today);
+    Ok(Text {
+        history: bytes(history, compressed),
+        month: bytes(month, compressed),
+        largest: bytes(month, plain),
+    })
 }
 
 /// The estimate of a checked file.
@@ -355,13 +458,14 @@ pub(super) fn estimate(
     load: &Load,
     today: Date,
     seeds: &Seeds,
+    text: Option<&Text>,
 ) -> Result<Estimate, String> {
     let per_event = PerEvent::of(seeds.bytes.as_ref()?, seeds, config, load);
     Ok(Estimate {
         per_event,
         disk: load
             .known
-            .then(|| Disk::of(&per_event, seeds, load, config, today)),
+            .then(|| Disk::of(&per_event, seeds, load, config, today, text)),
     })
 }
 
@@ -400,18 +504,24 @@ mod tests {
             month: 44 * GB,
             history_events: 0,
             history: 673 * GB,
-            refuse: 31 * GB,
-            guard: 52 * GB,
+            index_month: 27 * GB,
+            index_history: 419 * GB,
+            refuse: 64 * GB,
+            guard: 107 * GB,
         };
-        assert_eq!(disk.keep(500 * GB), Some(390 * GB));
-        let three = (673 + 52 + 3 * 44) * GB;
+        assert_eq!(disk.keep(500 * GB), Some(280 * GB));
+        let three = (673 + 419 + 107 + 3 * (44 + 27)) * GB;
         assert_eq!(disk.keep(three), None);
-        assert_eq!(disk.keep(three - 1), Some(750 * GB));
-        assert_eq!(disk.keep(114 * GB), Some(10 * GB));
-        for full in [114 * GB - 1, 104 * GB, 0] {
+        assert_eq!(disk.keep(three - 1), Some(1_190 * GB));
+        assert_eq!(disk.keep(224 * GB), Some(10 * GB));
+        for full in [224 * GB - 1, 214 * GB, 0] {
             assert_eq!(disk.keep(full), None);
         }
-        let live_only = Disk { history: 0, ..disk };
+        let live_only = Disk {
+            history: 0,
+            index_history: 0,
+            ..disk
+        };
         assert_eq!(live_only.keep(500 * GB), None);
     }
 

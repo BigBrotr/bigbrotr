@@ -2,9 +2,9 @@
 //! statements that take no time, and the job `text_index` builds the index of the partitions that hold data.
 
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
-use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc};
+use bigbrotr_core::doc::{SearchSurface, TextIndex as Doc, TextIndexStop};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::text_index::TextIndex;
@@ -24,18 +24,24 @@ pub(super) enum Built {
     Held,
 }
 
-/// The last partition built and the share of the rows built, 0 to 100. A restart forgets it: the build then starts at
-/// the first partition and passes over a part that has the index in about a second (docs/spec/config.md#search).
 #[derive(Debug, Default)]
 struct Walk {
+    /// The last partition built and the share of the rows built, 0 to 100. A restart forgets them: the build then starts
+    /// at the first partition and passes over a part that has the index in about a second (docs/spec/config.md#search).
     done: Option<String>,
     progress: u8,
+    /// A write of the index failed on memory: the index is out until the key goes off and on
+    /// (docs/spec/config.md#search-guard). The status row keeps it over a restart.
+    stop: Option<TextIndexStop>,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Search {
     /// `[search] enabled`.
     enabled: bool,
+    /// The start of this maintain: a write that failed before it is no reason to stop, for the key can have gone off and
+    /// on since; one that fails for want of memory fails again.
+    since: SystemTime,
     walk: Arc<Mutex<Walk>>,
 }
 
@@ -43,8 +49,28 @@ impl Search {
     pub(super) fn new(enabled: bool) -> Search {
         Search {
             enabled,
+            since: SystemTime::now(),
             walk: Arc::default(),
         }
+    }
+
+    /// Takes the stop of the last status row. With the key off there is none any more.
+    pub(super) fn restore(&self, stop: Option<TextIndexStop>) {
+        self.walk().stop = stop.filter(|_| self.enabled);
+    }
+
+    /// The stop of an earlier tick, or the first write of the index that failed on memory.
+    async fn stopped(&self, index: &TextIndex<'_>) -> Result<Option<TextIndexStop>, Error> {
+        let known = self.walk().stop.clone();
+        if known.is_some() {
+            return Ok(known);
+        }
+        let stop = index.failed(self.since).await?;
+        if let Some(stop) = &stop {
+            tracing::warn!(step = ?stop.step, "a write of the text index failed on memory: the index goes");
+            self.walk().stop = Some(stop.clone());
+        }
+        Ok(stop)
     }
 
     fn walk(&self) -> MutexGuard<'_, Walk> {
@@ -54,19 +80,24 @@ impl Search {
     /// Takes the engine to the key, but for the build, and reads `maintain.text_index` of `bigbrotr.status/1`.
     pub(super) async fn follow(&self, store: &Store) -> Result<Option<Doc>, Error> {
         let index = TextIndex::of(store).await?;
-        let reading = if self.enabled {
-            index.on().await?
-        } else {
-            index.off().await?
-        };
+        if !self.enabled {
+            index.off().await?;
+            return Ok(None);
+        }
+        if let Some(stop) = self.stopped(&index).await? {
+            index.off().await?;
+            return Ok(Some(Doc {
+                state: SearchSurface::Disabled,
+                progress: 0,
+                stop: Some(stop),
+            }));
+        }
+        let reading = index.on().await?;
         let mut walk = self.walk();
         let progress = match reading.state() {
             SearchSurface::Building => walk.progress,
-            state => {
+            SearchSurface::Disabled | SearchSurface::Ready => {
                 *walk = Walk::default();
-                if state == SearchSurface::Disabled {
-                    return Ok(None);
-                }
                 100
             }
         };
@@ -82,7 +113,13 @@ impl Search {
         let index = TextIndex::of(store).await?;
         let began = Instant::now();
         loop {
-            let done = self.walk().done.clone();
+            let done = {
+                let walk = self.walk();
+                if walk.stop.is_some() {
+                    return Ok(Built::Part);
+                }
+                walk.done.clone()
+            };
             let (left, all) = index.left(done.as_deref()).await?;
             let Some((id, rows)) = left.first() else {
                 index.built().await?;

@@ -30,6 +30,7 @@ use super::mark::Mark;
 use super::screen::Screen;
 use crate::cli::Style;
 use crate::config::size;
+use crate::status::index_stopped;
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -375,10 +376,12 @@ fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     } else {
         jobs
     }];
-    if let Some(index) = &m.text_index
-        && index.state == SearchSurface::Building
-    {
-        facts.push(vec![format!("text index build ({} %)", index.progress)]);
+    if let Some(index) = &m.text_index {
+        if let Some(stop) = &index.stop {
+            facts.push(vec![index_stopped(stop)]);
+        } else if index.state == SearchSurface::Building {
+            facts.push(vec![format!("text index build ({} %)", index.progress)]);
+        }
     }
     facts
 }

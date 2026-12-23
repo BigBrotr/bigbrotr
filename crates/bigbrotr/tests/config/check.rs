@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::cli::{Cli, Command, ConfigCmd, Style};
 use crate::config::seeds::Seeds;
-use crate::doc::ConfigCheckDoc;
+use crate::doc::{ConfigCheckDoc, SearchSource};
 
 #[path = "../common/seed_list.rs"]
 pub(super) mod seed_list;
@@ -1553,6 +1553,75 @@ fn default_example() {
     assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
 }
 
+/// Property: `config check` says what the text index takes: the disk and the memory of the row that holds a month of
+/// text, by the seed list; a `memory` below that of the row is a warning that names it, and none stops the file; a relay
+/// that is not on the seed list has no numbers, and a file with search off no line. Source of truth: the table and the
+/// cases of docs/spec/config.md#search-cost, and the arithmetic of the fixture (549 and 288 B of text an event, 91.2 M
+/// events a month at 3 M a day, 1.4 G events of history).
+#[test]
+fn search_cost() {
+    let of = |name: &str, text: &str, strict: &[&str]| {
+        let path = named(name, text);
+        let (code, doc) = check(&path, strict);
+        let (on_terminal, _) = on_terminal(&path, &[]);
+        let warnings = doc["warnings"].as_array().unwrap().clone();
+        let mine = |w: &serde_json::Value| w["rule"] == "search-memory";
+        let warned = warnings.into_iter().find(mine);
+        (
+            code,
+            doc["estimate"]["search"].clone(),
+            warned,
+            self::text(&on_terminal, true),
+        )
+    };
+    let all = |memory: &str| {
+        format!("[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"{memory}\"\n")
+    };
+
+    let (code, search, warned, _) = of("search-cost", &all("11GB"), &["--strict"]);
+    assert_eq!((code, warned), (0, None));
+    let month = 91_200_000_u64;
+    assert_eq!(search["source"], "estimate");
+    assert_eq!(search["month_bytes"], month * 288 * 104 / 100);
+    assert_eq!(search["disk_bytes"], 1_400_000_000_u64 * 288 * 104 / 100);
+    assert_eq!(search["largest_text_bytes"], month * 549);
+    assert_eq!(search["index_memory_bytes"], 2_140_000_000_u64);
+    assert_eq!(search["memory_bytes"], 10_000_000_000_u64);
+    assert_eq!(search["at_least"], false);
+
+    let (code, _, warned, _) = of("search-below", &all("9GB"), &[]);
+    let message = warned.unwrap()["message"].as_str().unwrap().to_owned();
+    assert_eq!(code, 0, "{message}");
+    for part in [
+        "2.14 GB of memory",
+        "memory = \"10GB\"",
+        "enabled = false",
+        "collection goes on",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    assert_eq!(of("search-below-strict", &all("9GB"), &["--strict"]).0, 3);
+
+    let few = "[collect]\nrelays = [\"wss://seed1.example.net\"]\n[resources]\nmemory = \"6GB\"\n";
+    let (code, search, warned, _) = of("search-few", few, &["--strict"]);
+    assert_eq!((code, warned), (0, None));
+    assert_eq!(search["index_memory_bytes"], 650_000_000);
+    assert_eq!(search["memory_bytes"], 6_000_000_000_u64);
+
+    let unknown =
+        "[collect]\nrelays = [\"wss://relay.example.org\"]\n[resources]\nmemory = \"6GB\"\n";
+    let (code, search, warned, text) = of("search-unknown", unknown, &[]);
+    assert_eq!((code, warned), (0, None));
+    assert_eq!(search["memory_bytes"], serde_json::Value::Null);
+    let says = "search      the cost of the text index: unknown until 24 h of collection";
+    assert!(text.contains(says), "{text}");
+
+    let off = format!("{}[search]\nenabled = false\n", all("11GB"));
+    let (code, search, warned, text) = of("search-off", &off, &["--strict"]);
+    assert_eq!((code, search, warned), (0, serde_json::Value::Null, None));
+    assert!(!text.contains("text index"), "{text}");
+}
+
 /// Property: the `traffic` lines of `config check` give the download of history: the bytes, the days and what sets the
 /// end, on a terminal, in a pipe and in `estimate.history_download` of `--json`; a low `bandwidth` is named as the
 /// cause, no history has no line, and a seed list with no NIP-77 share says that it has none. Source of truth: the
@@ -1663,8 +1732,12 @@ fn estimate_line() {
     let (rate, total) = (header("# network_rate:"), header("# bytes: total"));
     let month = rate * 304 / 10 * total;
     let history = 1_400_000_000 * total;
-    // A month of `events` is 282 B an event; the guard is 5/3 of 1.2 × that month, in whole GB.
-    let guard = (rate * 304 / 10 * 282 * 12 / 10).div_ceil(1_000_000_000) * 1_000_000_000 * 5 / 3;
+    // A month of `events` is 282 B an event, and its text index 1.04 × the 288 B of its text; the guard is 5/3 of 1.2 ×
+    // that month, in whole GB.
+    let index = |events: u64| events * 288 * 104 / 100;
+    let index_month = index(rate * 304 / 10);
+    let partition = rate * 304 / 10 * 282 + index_month;
+    let guard = (partition * 12 / 10).div_ceil(1_000_000_000) * 1_000_000_000 * 5 / 3;
     let estimate = |doc: &ConfigCheckDoc| -> String {
         let text = text(doc, true);
         assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
@@ -1700,7 +1773,8 @@ fn estimate_line() {
     };
     let free = 3_600_000_000_000;
     folder(&mut doc, free);
-    let years = (free - history - guard) / month / 12;
+    let once = history + index(1_400_000_000);
+    let years = (free - once - guard) / (month + index_month) / 12;
     assert_eq!(
         estimate(&doc),
         format!("{sizes} · history guard in about {years} years {date}")
@@ -1965,6 +2039,115 @@ fn keep_values() {
     }
 }
 
+/// Twenty events in each of the 6 newest months.
+async fn six_months(db: &bigbrotr_store::testkit::TempDb) {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, url::canonical};
+    use bigbrotr_store::dedupe::Seen;
+    use bigbrotr_store::testkit::{epoch, seal};
+
+    let relay = canonical("wss://relay.example.com").unwrap();
+    let relay = db.store().relay_id(&relay, "operator").await.unwrap();
+    let mut writer = db.writer().await;
+    let mut epoch = epoch(1);
+    let w = crate::date::now_ms() - 60_000;
+    for back in 0..6 {
+        let month = crate::date::today().months_ago(back).month_start();
+        let start = u64::try_from(month.start_ms() / 1_000).unwrap();
+        for event in bigbrotr_replay::fixtures::synthetic_at(20, start) {
+            let raw = event.to_json();
+            let len = u64::try_from(raw.len()).unwrap();
+            let received = Received {
+                relay,
+                session: SessionId(1),
+                method: Method::Req,
+                raw: raw.into(),
+                recv_ms: w - 1_000,
+                permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+            };
+            let policy = KindPolicy::all(Level::Full);
+            let admitted = bigbrotr_core::verify::admit(&received, &policy, 1 << 20, |_| None);
+            epoch.push(admitted.unwrap(), Seen::New);
+        }
+    }
+    seal(&mut epoch, w + 50_000, w);
+    writer.commit(&epoch).await.unwrap();
+}
+
+/// The URLs of ClickHouse and PostgreSQL that `config check` reads `db` with.
+fn engines(db: &bigbrotr_store::testkit::TempDb) -> (String, String) {
+    let clickhouse = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let clickhouse = format!("{}/{}", clickhouse.trim_end_matches('/'), db.name());
+    (clickhouse, db.postgres_url())
+}
+
+/// Property: before the archive has text the cost of the text index is that of the seed list, and a `memory` below the
+/// row of a month is a warning; with text the archive gives its own numbers, whose first row fits the same `memory`, so
+/// the warning goes; engines that do not answer are a note, and the seed list stays. Source of truth: the sizes of the
+/// column as `system.columns` of ClickHouse counts them, and docs/spec/config.md#search-cost.
+#[test]
+fn search_cost_of_the_archive() {
+    use bigbrotr_store::testkit::TempDb;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(TempDb::new());
+    let urls = engines(&db);
+    let all = "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"9GB\"\n";
+    let path = file("search-archive", all);
+    let check = |postgres: &str| {
+        let env = |name: &str| match name {
+            "BIGBROTR_CLICKHOUSE_URL" => Some(urls.0.clone()),
+            "BIGBROTR_POSTGRES_URL" => Some(postgres.to_owned()),
+            _ => None,
+        };
+        let list = Some(Ok(fixture(3_000_000)));
+        let doc = crate::config_check(&path, list, env, &large_machine(), false, &[]);
+        let search = doc.estimate.as_ref().unwrap().search.clone().unwrap();
+        let warned = doc.warnings.iter().any(|w| w.rule == "search-memory");
+        (doc, search, warned)
+    };
+
+    let (_, search, warned) = check(&urls.1);
+    assert_eq!((search.source, warned), (SearchSource::Estimate, true));
+
+    let wide =
+        "ALTER TABLE events MODIFY SETTING min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0";
+    runtime.block_on(async {
+        db.clickhouse().query(wide).execute().await.unwrap();
+        six_months(&db).await;
+    });
+    let (compressed, plain): (u64, u64) = runtime.block_on(async {
+        db.clickhouse()
+            .query(
+                "SELECT data_compressed_bytes, data_uncompressed_bytes FROM system.columns \
+                 WHERE database = currentDatabase() AND table = 'events' AND name = 'content'",
+            )
+            .fetch_one()
+            .await
+            .unwrap()
+    });
+    let (doc, search, warned) = check(&urls.1);
+    assert_eq!((search.source, warned), (SearchSource::Archive, false));
+    assert_eq!(search.disk_bytes, Some(compressed * 104 / 100));
+    assert_eq!(search.month_bytes, None);
+    let largest = search.largest_text_bytes.unwrap();
+    assert!(largest >= plain / 6 && largest < plain, "{largest} {plain}");
+    assert_eq!(search.memory_bytes, Some(6_000_000_000));
+    let text = text(&doc, true);
+    assert!(text.contains("in the largest part"), "{text}");
+    assert!(text.contains("(archive)"), "{text}");
+
+    let (doc, search, warned) = check("postgres://nobody:secret@127.0.0.1:1/none");
+    assert_eq!((search.source, warned), (SearchSource::Estimate, true));
+    let notes = doc.notes.join("\n");
+    assert!(
+        notes.contains("the text of the record is not read"),
+        "{notes}"
+    );
+    assert!(!notes.contains("secret"), "{notes}");
+}
+
 /// Property: on a record of six months with `keep = "4 months"` `config check` prints the first month kept and the next
 /// one that goes with its day, as `keep::plan` gives them, and the limit of the entity tables, on a terminal, in a pipe
 /// and in `--json`; a size below the 3 newest months warns and removes none, one above the data warns only when the free
@@ -1973,10 +2156,7 @@ fn keep_values() {
 /// calendar (`Date`), `keep::plan` on the same record, and docs/spec/config.md#keep.
 #[test]
 fn keep_lines() {
-    use bigbrotr_core::permit::{Pool, PoolKind};
-    use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, url::canonical};
-    use bigbrotr_store::dedupe::Seen;
-    use bigbrotr_store::testkit::{TempDb, epoch, seal};
+    use bigbrotr_store::testkit::TempDb;
 
     use crate::date::{Date, now_ms};
 
@@ -1985,37 +2165,10 @@ fn keep_lines() {
     let name = |date: Date| date.to_string()[..7].to_owned();
     let db = runtime.block_on(async {
         let db = TempDb::new().await;
-        let relay = canonical("wss://relay.example.com").unwrap();
-        let relay = db.store().relay_id(&relay, "operator").await.unwrap();
-        let mut writer = db.writer().await;
-        let mut epoch = epoch(1);
-        let w = now_ms() - 60_000;
-        for back in 0..6 {
-            let start = u64::try_from(month(back).start_ms() / 1_000).unwrap();
-            for event in bigbrotr_replay::fixtures::synthetic_at(20, start) {
-                let raw = event.to_json();
-                let len = u64::try_from(raw.len()).unwrap();
-                let received = Received {
-                    relay,
-                    session: SessionId(1),
-                    method: Method::Req,
-                    raw: raw.into(),
-                    recv_ms: w - 1_000,
-                    permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
-                };
-                let policy = KindPolicy::all(Level::Full);
-                let admitted = bigbrotr_core::verify::admit(&received, &policy, 1 << 20, |_| None);
-                epoch.push(admitted.unwrap(), Seen::New);
-            }
-        }
-        seal(&mut epoch, w + 50_000, w);
-        writer.commit(&epoch).await.unwrap();
+        six_months(&db).await;
         db
     });
-    let clickhouse = std::env::var("BB_TEST_CLICKHOUSE")
-        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
-    let clickhouse = format!("{}/{}", clickhouse.trim_end_matches('/'), db.name());
-    let urls = (clickhouse, db.postgres_url());
+    let urls = engines(&db);
     let check = |keep: &str, (clickhouse, postgres): (&str, &str)| {
         let path = collecting(
             "keep-lines",

@@ -21,7 +21,7 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
-use crate::config::{SMALLEST_MEMORY, best_list};
+use crate::config::{SMALLEST_MEMORY, best_list, need, sockets_of_need};
 use crate::date::Date;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
@@ -129,6 +129,7 @@ struct AnswersDoc {
     /// The level of the encrypted kinds.
     encrypted: String,
     provenance: bool,
+    search: bool,
     /// As `since` of `bigbrotr.toml`.
     since: String,
     memory_bytes: u64,
@@ -295,6 +296,7 @@ fn document(
             kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
             encrypted: level_name(draft.config.kinds.encrypted.level).into(),
             provenance: answers.provenance,
+            search: answers.search,
             since: answers.since.to_string(),
             memory_bytes: derived.memory,
         },
@@ -339,6 +341,9 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
         keys.push("encrypted".into());
     }
     keys.extend(answers.rules().into_iter().map(|(left, _)| left.key()));
+    if !answers.search {
+        keys.push("search.enabled".into());
+    }
     keys.push("memory".into());
     keys
 }
@@ -391,20 +396,33 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     }
     // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
     let whole = available / crate::config::GB * crate::config::GB;
-    let narrower = best_list(host.seeds, draft.config.bandwidth, whole, false)
-        .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < draft.derived.load.relays))
-        .map(|(n, need)| {
-            let numbers = format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
-            ("--relays", format!("seeds:{n}"), numbers)
-        });
+    let numbers = |need: u64| format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
+    let load = &draft.derived.load;
+    let of_relays = need(
+        sockets_of_need(load.relays, draft.config.bandwidth),
+        load.events_per_day,
+        false,
+    );
+    // The text index alone asks for more than there is.
+    let no_search = (of_relays < draft.derived.need && whole_need(of_relays) <= whole)
+        .then(|| ("--search", "off".to_owned(), numbers(of_relays)));
+    let shorter = || {
+        best_list(host.seeds, draft.config.bandwidth, whole, false)
+            .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < load.relays))
+            .map(|(n, need)| ("--relays", format!("seeds:{n}"), numbers(need)))
+    };
     Some(Misfit {
         what: format!(
             "{} GB of memory does not fit in {} GB available",
             gb_short(memory),
             gb1(available)
         ),
-        then: "With less memory live comes first: the relays beyond the live sockets get one revisit a day.",
-        narrower,
+        then: if no_search.is_some() {
+            "With less memory the text index can stop by itself; collection goes on."
+        } else {
+            "With less memory live comes first: the relays beyond the live sockets get one revisit a day."
+        },
+        narrower: no_search.or_else(shorter),
     })
 }
 
@@ -423,18 +441,23 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
         };
         let shorter = shorter.draft(host.seeds, host.today).ok()?;
         let of = shorter.disk().ok()?;
-        (of.history < disk.history && of.months(free).is_some()).then(|| {
+        (of.once() < disk.once() && of.months(free).is_some()).then(|| {
             (
                 "--since",
                 format!("{days}d"),
-                format!("(about {})", size(of.history)),
+                format!("(about {})", size(of.once())),
             )
         })
     });
     Some(Misfit {
         what: format!(
-            "about {} of history does not fit: {} free, and history stops at {} free",
-            size(disk.history),
+            "about {} of history{} does not fit: {} free, and history stops at {} free",
+            size(disk.once()),
+            if disk.index_history > 0 {
+                " with its text index"
+            } else {
+                ""
+            },
             size(free),
             size(disk.guard)
         ),

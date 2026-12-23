@@ -404,7 +404,8 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs, the heavy migration that is not done and the text index. A
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the heavy migration that is not done, the text
+    /// index. A
     /// write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         let mut fields = serde_json::Map::new();

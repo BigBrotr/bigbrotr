@@ -43,10 +43,10 @@ use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap, need, sockets_of_need,
 };
 use estimate::Estimate;
-pub(crate) use estimate::{Cause, HistoryDownload};
+pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
 use filters::Filters;
 pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
@@ -225,8 +225,11 @@ pub(crate) struct Derived {
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
     pub(crate) collect: Collect,
-    /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares).
+    /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares), and the memory of the
+    /// text index (docs/spec/config.md#search-cost).
     pub(crate) need: u64,
+    /// The text that the index of the search reads; `None` with search off.
+    pub(crate) text: Option<Result<Text, String>>,
     pub(crate) bandwidth: Option<u64>,
     pub(crate) transfer_per_month: Option<u64>,
     pub(crate) new_connections_per_second: usize,
@@ -251,6 +254,14 @@ impl Derived {
             Relays::Discovered => Load::discovered(seeds),
             Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
         };
+        let text = config
+            .search
+            .then(|| estimate::text(config, &load, today, seeds));
+        let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
+        // The smallest supported memory holds the first row beside what the relays need.
+        let of_index = of_text
+            .map(|text| IndexRow::of(text.largest).memory)
+            .filter(|memory| *memory > SMALLEST_MEMORY);
         Derived {
             memory,
             split,
@@ -267,7 +278,8 @@ impl Derived {
                 derived::sockets_of_need(load.relays, config.bandwidth),
                 load.events_per_day,
                 config.tor(),
-            ),
+            )
+            .max(of_index.unwrap_or(0)),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
@@ -275,8 +287,9 @@ impl Derived {
             census_gap: derived::census_gap(config.new_connections_per_second),
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
-            estimate: estimate::estimate(config, &load, today, seeds),
+            estimate: estimate::estimate(config, &load, today, seeds, of_text),
             history_download: estimate::history_download(config, &load, today, seeds),
+            text,
             seeds_date: seeds.date.clone(),
         }
     }

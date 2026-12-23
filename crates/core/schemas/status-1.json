@@ -716,6 +716,23 @@
         "end"
       ]
     },
+    "IndexStep": {
+      "description": "A write of the text index.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "insert",
+            "merge"
+          ]
+        },
+        {
+          "description": "The build over a partition that has no index yet.",
+          "type": "string",
+          "const": "build"
+        }
+      ]
+    },
     "Ingest": {
       "description": "1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies\nsince its chain started: a pause starts a new chain.",
       "type": "object",
@@ -818,29 +835,6 @@
         "derived_s",
         "epoch_s",
         "live_p95_s"
-      ]
-    },
-    "LargestPart": {
-      "type": "object",
-      "properties": {
-        "partition": {
-          "type": "string"
-        },
-        "rows": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "text_bytes": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "partition",
-        "rows",
-        "text_bytes"
       ]
     },
     "MaintainStatus": {
@@ -1263,6 +1257,13 @@
         "bigbrotr.status/1"
       ]
     },
+    "StopReason": {
+      "description": "Why maintain stopped the text index.",
+      "type": "string",
+      "enum": [
+        "memory"
+      ]
+    },
     "TextIndex": {
       "description": "The build of the text index (docs/spec/config.md#search-guard).",
       "type": "object",
@@ -1295,30 +1296,26 @@
       ]
     },
     "TextIndexStop": {
-      "description": "The build stopped for memory.",
+      "description": "maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.",
       "type": "object",
       "properties": {
         "at_ms": {
+          "description": "The time of the failure.",
           "type": "integer",
           "format": "int64"
         },
-        "clickhouse_share_bytes": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "largest_part": {
-          "$ref": "#/$defs/LargestPart"
-        },
         "reason": {
-          "type": "string"
+          "$ref": "#/$defs/StopReason"
+        },
+        "step": {
+          "description": "The write that failed.",
+          "$ref": "#/$defs/IndexStep"
         }
       },
       "required": [
         "reason",
-        "at_ms",
-        "clickhouse_share_bytes",
-        "largest_part"
+        "step",
+        "at_ms"
       ]
     },
     "Traffic": {

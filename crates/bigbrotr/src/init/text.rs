@@ -8,7 +8,9 @@ use crate::config::HistoryDownload;
 use crate::config::size;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
-use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, runway, thousands};
+use crate::render::form::{
+    DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
+};
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
 use crate::render::screen::{Screen, WIDTH, width, words};
@@ -194,6 +196,15 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         _ => unknown(estimate),
     };
     let mut disk = vec![one(disk)];
+    if let Some(search) = &estimate.search
+        && let Some(once) = search.disk_bytes
+        && search.largest_text_bytes > Some(0)
+    {
+        disk.push(vec![
+            text_index(once, search.month_bytes),
+            "none with --search off".to_owned(),
+        ]);
+    }
     if let Some(size) = &doc.keep_proposed {
         disk.push(one(format!("proposed: keep = \"{size}\"")));
     }
@@ -225,8 +236,17 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         ],
     );
     let need = estimate.memory_need_bytes;
+    let of_index = estimate.search.as_ref().and_then(|s| s.memory_bytes);
     let memory = if answers.memory_bytes == super::whole_need(need) {
-        format!("{}, the computed need", size::text(answers.memory_bytes))
+        let what = if of_index == Some(need) {
+            ", that of the text index"
+        } else {
+            ""
+        };
+        format!(
+            "{}, the computed need{what}",
+            size::text(answers.memory_bytes)
+        )
     } else {
         format!(
             "{}; the computed need is {} GB",

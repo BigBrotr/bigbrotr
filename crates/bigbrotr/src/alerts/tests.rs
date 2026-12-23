@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::RoleState;
+use bigbrotr_core::doc::{IndexStep, RoleState, StopReason};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
@@ -194,10 +194,10 @@ pub(super) fn calm() -> Inputs {
     .unwrap()
 }
 
-/// The rules of v0.3 whose condition cell names no single start value that the parser reads: the start value of each,
+/// The rules of v0.3 and `TextIndexStopped`, whose condition cell names no single start value that the parser reads: the start value of each,
 /// written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 6] = [
+const BY_HAND: [(&str, Edit, Edit); 7] = [
     // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
     (
         "RefusedHigh",
@@ -258,6 +258,17 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| i.scrub_failed = Some(0),
         |i| i.scrub_failed = Some(1),
     ),
+    (
+        "TextIndexStopped",
+        |i| i.index_stop = None,
+        |i| {
+            i.index_stop = Some(TextIndexStop {
+                reason: StopReason::Memory,
+                step: IndexStep::Merge,
+                at_ms: NOW,
+            })
+        },
+    ),
 ];
 
 /// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", the others at once.
@@ -266,10 +277,10 @@ fn hold_by_hand(name: &str) -> u64 {
 }
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
-// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once
-// each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
-// condition: at the start value the condition does not hold, past it, it does. `DerivedLag`, `TextIndexStopped` and
-// `RelayMapCycle` are rows of later releases. Source of truth: the alerts table and the warnings table of
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`) and
+// `TextIndexStopped`, once each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
+// condition: at the start value the condition does not hold, past it, it does. `DerivedLag` and `RelayMapCycle` are
+// rows of later releases. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {

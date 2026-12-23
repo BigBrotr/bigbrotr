@@ -58,16 +58,23 @@ fn status_of_cli_md() {
     assert_eq!(status(&doc, &quiet), "verdict   ok\n");
 }
 
-// Property: the build of the text index is a fact of the line of maintain, and a ready index is none. Source of truth: the
-// line `maintain` of the table of docs/spec/cli.md#status.
+// Property: the build of the text index and its stop are facts of the line of maintain, and a ready index is none. Source
+// of truth: the line `maintain` of the table of docs/spec/cli.md#status.
 #[test]
-fn text_index_build_on_the_maintain_line() {
-    let of = |state: &str, progress: u8| {
+fn text_index_on_the_maintain_line() {
+    let with = |index: serde_json::Value| {
         let mut doc = cli_status();
-        doc["roles"]["maintain"]["text_index"] =
-            serde_json::json!({ "state": state, "progress": progress, "stop": null });
+        doc["roles"]["maintain"]["text_index"] = index;
         status(&serde_json::from_value(doc).unwrap(), &TTY)
     };
+    let of = |state: &str, progress: u8| {
+        with(serde_json::json!({ "state": state, "progress": progress, "stop": null }))
+    };
+    let stop =
+        serde_json::json!({ "reason": "memory", "step": "merge", "at_ms": 1_810_198_260_000_i64 });
+    let stopped = with(serde_json::json!({ "state": "disabled", "progress": 0, "stop": stop }));
+    let line = "text index stopped: not enough memory for a merge";
+    assert!(stopped.contains(line), "{stopped}");
     let building = of("building", 41);
     assert!(building.contains("text index build (41 %)"), "{building}");
     assert_eq!(

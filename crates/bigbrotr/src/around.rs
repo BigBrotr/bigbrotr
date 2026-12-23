@@ -10,13 +10,14 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::text_index;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::{Store, disk};
 
-use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
-use crate::doc::KeepPlan;
+use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, size};
+use crate::doc::{KeepPlan, SearchPlan, SearchSource};
 use crate::init::answers::shown;
-use crate::render::form::{disk_size, gb1};
+use crate::render::form::{disk_size, gb, gb1};
 
 /// What the engines say to a valid file.
 pub(crate) struct Around {
@@ -24,6 +25,8 @@ pub(crate) struct Around {
     pub(crate) relays: Option<u64>,
     /// `None`: `keep` is `"off"`, or the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// The cost of the text index by the text of the archive; `None`: search is off, or no text was read.
+    pub(crate) search: Option<SearchPlan>,
 }
 
 /// Compares the file with the engines that `env` names and with the machine whose `/proc` and `/sys` are under `root`.
@@ -35,9 +38,63 @@ pub(crate) fn compare(
 ) -> Around {
     let postgres = env("BIGBROTR_POSTGRES_URL");
     let relays = postgres.as_deref().and_then(|url| relays(checked, url));
-    let keep = keep(checked, env("BIGBROTR_CLICKHOUSE_URL").zip(postgres));
+    let engines = env("BIGBROTR_CLICKHOUSE_URL").zip(postgres);
+    let keep = keep(checked, engines.clone());
+    let search = search(checked, engines);
     memory(checked, root);
-    Around { relays, keep }
+    Around {
+        relays,
+        keep,
+        search,
+    }
+}
+
+/// The cost of the text index by the text of the archive in the engines at `urls`, ClickHouse then PostgreSQL, and a
+/// warning when `memory` is below the one that holds the index, by the archive or, before it has text, by the seed list.
+fn search(checked: &mut Checked, urls: Option<(String, String)>) -> Option<SearchPlan> {
+    let (_, derived) = checked.valid.as_ref()?;
+    let estimate = derived.text.as_ref()?.as_ref().ok().copied();
+    let memory = derived.memory;
+    let stored = urls.map(|(clickhouse, postgres)| {
+        read(async {
+            let store = Store::connect(&clickhouse, &postgres).await;
+            let stored = async { text_index::content(&store?).await };
+            stored.await.map_err(|e| crate::store_problem(&e).title)
+        })
+    });
+    let content = match stored {
+        Some(Ok(content)) => content,
+        Some(Err(why)) => {
+            checked.notes.push(format!(
+                "the text of the record is not read: {why}; the cost of the text index is that of the seed list"
+            ));
+            None
+        }
+        None => None,
+    };
+    let plan =
+        content.map(|c| SearchPlan::of(SearchSource::Archive, c.compressed, None, c.largest));
+    let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
+    if let Some(row) = largest.map(IndexRow::of)
+        && row.memory > memory
+    {
+        let message = format!(
+            "the text index of the search can take {} GB of memory for {} of text in one part of events ({}), and \
+             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write memory = \
+             \"{}\", or enabled = false in [search]",
+            gb(row.index),
+            disk_size(largest.unwrap_or_default()),
+            if content.is_some() {
+                "the archive"
+            } else {
+                "estimate"
+            },
+            size::text(memory),
+            size::text(row.memory),
+        );
+        warn(checked, "resources.memory", "search-memory", message);
+    }
+    plan
 }
 
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a

@@ -10,7 +10,9 @@ use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::Cause;
 use crate::config::size;
-use crate::render::form::{DASH, DOT, about, about_bytes, disk_size, gb1, runway, thousands};
+use crate::render::form::{
+    DASH, DOT, about, about_bytes, disk_size, gb1, runway, text_index, thousands,
+};
 use crate::render::screen::{WIDTH, pad, words};
 
 /// Prints a text; with a prompt also asks, and gives the answer, `None` at the end of the input.
@@ -433,6 +435,9 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         super::text::at_most(draft, disk.history),
         disk_size(disk.month)
     )];
+    if disk.index_month > 0 {
+        facts.push(text_index(disk.index_history, Some(disk.index_month)));
+    }
     if let Some(download) = &draft.derived.history_download {
         facts.push(format!("download: {}", download.total()));
         facts.push(match download.cause {

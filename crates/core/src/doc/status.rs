@@ -326,20 +326,33 @@ pub struct TextIndex {
     pub stop: Option<TextIndexStop>,
 }
 
-/// The build stopped for memory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TextIndexStop {
-    pub reason: String,
-    pub at_ms: i64,
-    pub clickhouse_share_bytes: u64,
-    pub largest_part: LargestPart,
+/// Why maintain stopped the text index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum StopReason {
+    #[serde(rename = "memory")]
+    Memory,
 }
 
+/// A write of the text index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum IndexStep {
+    #[serde(rename = "insert")]
+    Insert,
+    #[serde(rename = "merge")]
+    Merge,
+    /// The build over a partition that has no index yet.
+    #[serde(rename = "build")]
+    Build,
+}
+
+/// maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LargestPart {
-    pub partition: String,
-    pub rows: u64,
-    pub text_bytes: u64,
+pub struct TextIndexStop {
+    pub reason: StopReason,
+    /// The write that failed.
+    pub step: IndexStep,
+    /// The time of the failure.
+    pub at_ms: i64,
 }
 
 /// The last run of `rank_runs` (docs/spec/statistics.md#rank).

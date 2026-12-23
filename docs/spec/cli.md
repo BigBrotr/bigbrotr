@@ -373,9 +373,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 419 GB once, then about 27 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 2 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -384,7 +385,9 @@ summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
   history   all · about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 2 years (estimate)
+            text index about 419 GB once, then about 27 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
             elsewhere: --data <dir>
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
@@ -393,7 +396,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash c83d397e
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 1d0c9c39
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -445,18 +448,19 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 419 GB once, then about 27 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-  ! about 673 GB of history does not fit: 466 GB free, and history stops at
-    52 GB free. Narrower: 180d (about 260 GB).
+  ! about 1.09 TB of history with its text index does not fit: 466 GB free, and
+    history stops at 107 GB free. Narrower: 90d (about 211 GB).
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 these answers do not fit this machine
   ! 11 GB of memory does not fit in 6.9 GB available
-  ! about 673 GB of history does not fit: 466 GB free, and history stops at
-    52 GB free
+  ! about 1.09 TB of history with its text index does not fit: 466 GB free, and
+    history stops at 107 GB free
 ? Change the answers? [Y/n]
 ? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own relays      [1] 2
 ? How many of the seed list?                                           [20]
@@ -469,9 +473,10 @@ these answers do not fit this machine
 
 ? 3/4 How far back should history go?                                 [all] 180d
   → 350 M events: about 149 GB once, then 25 GB a month
+    text index about 105 GB once, then about 18 GB a month
     download: at most 1.5 to 3.0 TB once, about 8 to 13 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 11 months
+    this disk reaches the history guard in about 3 months
 
 ? 4/4 Memory for the whole installation (need: 5.9 GB)                [6GB]
   → live first: 20 live sockets, then 20 for history
@@ -481,7 +486,9 @@ summary
             64.8 % of events (seed list)
   store     full · provenance all · encrypted content not stored
   history   180 days · about 149 GB once, then about 25 GB a month
-  disk      history guard in about 11 months (estimate)
+  disk      history guard in about 3 months (estimate)
+            text index about 105 GB once, then about 18 GB a month
+            none with --search off
   data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
             elsewhere: --data <dir>
   traffic   live about 230 GB a month · history 1.5 to 3.0 TB once (estimate)
@@ -490,7 +497,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash c5cc65b8
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 5626dd5e
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -509,7 +516,7 @@ to type bigbrotr in any folder:
   sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr
 ```
 
-The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.6 GB, so `disk_free_min` is 20 GB and the history guard 33 GB; (466 − 149 − 33) ÷ 25.1 = 11.3 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
+The history guard of the second session follows the rule of [config.md#init-files](config.md#init-files) at the answers' rate: a month of `events` at 1.94 M a day is 16.7 GB and its text index 17.7 GB, so `disk_free_min` is 42 GB and the history guard 70 GB; (466 − 149 − 105 − 70) ÷ (25.1 + 17.7) = 3.3 months (estimate). A duration counts its days at the answers' rate: 180 days are 350 M events. In the second round each question is one line. With `--yes` the same warnings stand under the summary, each narrower answer as its flag.
 
 A machine below the smallest supported memory (4 GB of RAM):
 
@@ -598,7 +605,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | config | only when the file is not applied to a running role or the generated files are stale: `not applied: <roles>` on the first line and `generated files stale` on the line under it, each only when it holds and each with `!`, so that four roles fit 80 columns; under them, after `fix:`, the one way (`config_fix`; [config.md#reload](config.md#reload)) |
 | collect | the state mark and the state (`running`, `paused`, `stopped`, `stale`); the relays with an open live subscription and an EOSE received, of the collected ones; the relays in backoff; the relays whose host is paused after a refusal, and those that refuse this installation ([census.md#refusals](census.md#refusals)); with relays beyond the live budget, their count ([collect.md#relays](collect.md#relays)); new events per second, 1-minute average; the live lag, from receipt to acknowledged write (`lag.live_p95_s`, [api.md#res-status](api.md#res-status)), with `!` above its target of 5 s |
 | census | the state; the age of the last check (`no round has ended yet` before the first); the active relays by health, and those that refuse this installation (`refusing`) |
-| maintain | the state; the next jobs (`no job is planned` with none); from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)); from v0.9 `text index build (41 %)` while maintain builds the index of the search ([config.md#search](config.md#search)) |
+| maintain | the state; the next jobs (`no job is planned` with none); from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)); from v0.9 `text index build (41 %)` while maintain builds the index of the search ([config.md#search](config.md#search)), and `text index stopped: not enough memory for a merge` after a stop ([config.md#search-guard](config.md#search-guard)) |
 | seen | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `seen`, because `collected` has one meaning, a relay that collect reads now. The writer counts them at each acknowledged epoch and keeps them in the one row of the PostgreSQL table `seen`, so the line holds with ClickHouse down. Before the first acknowledged epoch (`seen` is `null`) the line reads `seen      nothing yet`. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
 | history | the relays whose history is done, of the collected ones, and about how many days are left, with no days while `days_left` is `null` (the first hour of collect, or no history left: `0 of 1,812 relays done`); `status history` names the host that sets the end, the bytes received and the rate; `stopped at the history guard` with `!` while the free space is below the history guard (`disk.free_bytes` below `disk.history_guard_bytes`, [flow.md#disk](flow.md#disk)) |
 | traffic | only with `transfer_per_month`: the bytes of this calendar month against the cap, both in the unit of the cap (`0.6 of 1.5TB this month`, and `less than 0.1` for bytes that round to nothing in it), and the day the cap is reached at the mean rate of this month so far ([flow.md#transfer](flow.md#transfer)) |

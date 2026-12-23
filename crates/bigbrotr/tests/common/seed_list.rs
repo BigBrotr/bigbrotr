@@ -31,7 +31,8 @@ pub(crate) fn text(rate: u64) -> String {
     let mut text = format!(
         "# date: 2027-01-20\n# staging: fixture\n# criteria: fixture\n# window: 2027-01-19T12:00Z/2027-01-19T18:30Z\n\
          # network_rate: {rate}\n# relays_per_event: 9.69\n# nip77_share: 0.41 0.72\n# bytes: encrypted 0.098 169\n# bytes: app 0.026 600\n\
-         # bytes: social 0.764 245\n# bytes: other 0.112 559\n# bytes: total 1 481\n"
+         # bytes: social 0.764 245\n# bytes: other 0.112 559\n# bytes: total 1 481\n\
+         # text: 549 288\n"
     );
     for n in 1..=RELAYS {
         let (share, mean) = numbers(n);

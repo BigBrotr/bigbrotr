@@ -148,6 +148,9 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     if !answers.provenance {
         said.push("provenance off".into());
     }
+    if !answers.search {
+        said.push("search off".into());
+    }
     said.push(format!("since {}", answers.since));
     said.push(format!(
         "memory {}",

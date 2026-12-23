@@ -10,8 +10,9 @@ pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::Health;
+use bigbrotr_core::doc::{Health, TextIndex, TextIndexStop};
 use bigbrotr_core::url::canonical;
+use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::relay_status::Listed;
@@ -201,6 +202,8 @@ pub(crate) struct Inputs {
     pub(crate) record_parts_broken: Option<u64>,
     /// The events of maintain's last daily scrub sample whose id or signature does not verify; `None` before one.
     pub(crate) scrub_failed: Option<u64>,
+    /// Why maintain stopped the text index; `None` while it runs, or with the key off.
+    pub(crate) index_stop: Option<TextIndexStop>,
 }
 
 impl Inputs {
@@ -253,7 +256,7 @@ fn with_target(i: &Inputs) -> bool {
     i.backup.is_some()
 }
 
-/// The rules of v0.2, `CommitSlow`, and the rules of v0.3. The conditions are start values.
+/// The rules of v0.2, `CommitSlow`, the rules of v0.3 and `TextIndexStopped`. The conditions are start values.
 pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "LiveLagHigh",
@@ -502,6 +505,18 @@ pub(crate) const RULES: &[Rule] = &[
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
                one can now hold the chain up to the limit",
         fix: "`bigbrotr status collect` (chain line); check the disk and the load of PostgreSQL",
+    },
+    Rule {
+        name: "TextIndexStopped",
+        severity: Severity::Warn,
+        condition: |i| i.index_stop.as_ref().map(status::index_stopped),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: in_rows,
+        says: "search answers as off; collection and merges go on without the index",
+        fix: "`bigbrotr config env && docker compose up -d`, after enabled = false in [search], ends the alert; after \
+              enabled = true, with more memory in [resources], the same command builds the index again",
     },
     Rule {
         name: "PartsHigh",
@@ -767,6 +782,11 @@ pub(crate) fn inputs(
         listed_down,
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
+        index_stop: rows
+            .roles
+            .iter()
+            .find(|r| r.role == Role::Maintain)
+            .and_then(|r| status::field::<TextIndex>(r, TEXT_INDEX)?.stop),
     })
 }
 

@@ -26,10 +26,10 @@ use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::Outward;
 use bigbrotr_core::doc::{
     Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
-    CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
-    Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId,
-    SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, IndexStep, Lag,
+    MaintainStatus, Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen,
+    SetupGap, SetupId, SetupState, Sought, StatusDoc, StatusFormat, TextIndexStop, Traffic,
+    Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::url::RelayUrl;
@@ -180,6 +180,16 @@ pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<Set
 /// The key `key` of the `fields` of a role; `None` when the role wrote none, or another shape (an older build).
 pub(crate) fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str) -> Option<T> {
     serde_json::from_value(row.fields.get(key)?.clone()).ok()
+}
+
+/// The words of a stop of the text index, for `status` and for the alert.
+pub(crate) fn index_stopped(stop: &TextIndexStop) -> String {
+    let step = match stop.step {
+        IndexStep::Insert => "an insert",
+        IndexStep::Merge => "a merge",
+        IndexStep::Build => "its build",
+    };
+    format!("text index stopped: not enough memory for {step}")
 }
 
 /// The state of a role that writes a `role_status` row, and the age of its heartbeat in seconds: `stale` after 3 ticks,

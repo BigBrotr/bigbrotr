@@ -5,9 +5,9 @@
 //! Two settings keep the data of the index out of the parts: the one of the table for a merge, and the one of the user
 //! `collect` for its inserts. The one of the user is also the mark of a build that is not done: it goes last.
 
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::SearchSurface;
+use bigbrotr_core::doc::{IndexStep, SearchSurface, StopReason, TextIndexStop};
 
 use crate::{Error, Store, ch_error};
 
@@ -20,6 +20,11 @@ const BUILDS: &str = "database = currentDatabase() AND table = 'events' AND NOT 
                       AND position(command, 'MATERIALIZE INDEX content_text') > 0";
 /// Between two reads of `system.mutations` while a build that an earlier maintain started goes on.
 const WAIT: Duration = Duration::from_secs(1);
+
+/// How far back `failed` reads the logs: more than the time from a tick of maintain to the next one.
+const LOOK_BACK: Duration = Duration::from_secs(600);
+/// `MEMORY_LIMIT_EXCEEDED` of ClickHouse.
+const OUT_OF_MEMORY: u32 = 241;
 
 /// What the engine says of the index.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
@@ -159,6 +164,43 @@ impl<'a> TextIndex<'a> {
         self.read().await
     }
 
+    /// The first insert into `events`, merge of it or build of the index that failed on memory since `since`, and in the
+    /// last 10 minutes: the engine writes the inserts into `query_log`, the others into `part_log`.
+    pub async fn failed(&self, since: SystemTime) -> Result<Option<TextIndexStop>, Error> {
+        // The logs are written some seconds late, and a new server has no table of a log before its first flush.
+        self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
+        let from = since.max(SystemTime::now() - LOOK_BACK);
+        let from = from.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        let window = format!("event_date >= toDate({from}) AND event_time >= toDateTime({from})");
+        let first: Option<(String, i64)> = self
+            .store
+            .clickhouse()
+            .query(&format!(
+                "SELECT step, at * 1000 FROM (\
+                 SELECT if(event_type = 'MergeParts', 'merge', 'build') AS step, \
+                 toInt64(toUnixTimestamp(event_time)) AS at FROM system.part_log \
+                 WHERE {window} AND database = currentDatabase() AND table = 'events' \
+                 AND event_type IN ('MergeParts', 'MutatePart') AND error = {OUT_OF_MEMORY} \
+                 UNION ALL \
+                 SELECT 'insert', toInt64(toUnixTimestamp(event_time)) FROM system.query_log \
+                 WHERE {window} AND type = 'ExceptionWhileProcessing' AND query_kind = 'Insert' \
+                 AND exception_code = {OUT_OF_MEMORY} AND has(tables, concat(currentDatabase(), '.events'))\
+                 ) ORDER BY at LIMIT 1"
+            ))
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read the failed writes of the text index"))?;
+        Ok(first.map(|(step, at_ms)| TextIndexStop {
+            reason: StopReason::Memory,
+            step: match step.as_str() {
+                "merge" => IndexStep::Merge,
+                "build" => IndexStep::Build,
+                _ => IndexStep::Insert,
+            },
+            at_ms,
+        }))
+    }
+
     /// The partitions of `events` after the partition `done`, in the order of the build, each with its rows, and the
     /// rows of all.
     pub async fn left(&self, done: Option<&str>) -> Result<(Vec<(String, u64)>, u64), Error> {
@@ -228,4 +270,28 @@ impl<'a> TextIndex<'a> {
             .await
             .map_err(ch_error(format!("switch the text index: {sql}")))
     }
+}
+
+/// The text that the index of an archive reads.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Deserialize, clickhouse::Row)]
+pub struct Content {
+    /// The bytes of the column `content`, compressed.
+    pub compressed: u64,
+    /// Those of the part of `events` with the most text, uncompressed.
+    pub largest: u64,
+}
+
+/// `None` while no part of `events` gives the size of its text: ClickHouse has none for a compact part, below 10 MB.
+pub async fn content(store: &Store) -> Result<Option<Content>, Error> {
+    let content: Content = store
+        .clickhouse()
+        .query(
+            "SELECT sum(column_data_compressed_bytes) AS compressed, max(column_data_uncompressed_bytes) AS largest \
+             FROM system.parts_columns \
+             WHERE database = currentDatabase() AND table = 'events' AND active AND column = 'content'",
+        )
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the text of the archive"))?;
+    Ok(Some(content).filter(|c| c.largest > 0))
 }

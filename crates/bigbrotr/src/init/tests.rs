@@ -116,6 +116,7 @@ const TABLES_AND_KINDS: &[(&str, &[&str])] = &[
     files::TABLES[2],
     files::TABLES[3],
     files::TABLES[4],
+    files::TABLES[5],
 ];
 
 const TERMINAL: Style = Style {
@@ -249,7 +250,8 @@ const RELAYS: [(&[&str], &str); 3] = [
     (&["--relay", "wss://relay.example.org"], "own.toml"),
 ];
 
-/// Property: each of the 72 combinations of the flags (relays 3 × store 3 × kinds 2 × encrypted 2 × provenance 2) writes
+/// Property: each of the 144 combinations of the flags (relays 3 × store 3 × kinds 2 × encrypted 2 × provenance 2 ×
+/// search 2) writes
 /// the same bytes as its golden copy, `config check --strict` finds nothing in it but the provenance of `--provenance
 /// off`, which exits 3, and the command of its header writes the same file again. Source of truth: the golden copies of
 /// `tests/init/`, read line by line against docs/spec/config.md#questions and #init-files when they change.
@@ -271,13 +273,18 @@ fn golden_files() {
         for store in ["full", "lean", "meta"] {
             for kinds in [&[][..], &["--kinds", "0,3,10002,30000-30099"]] {
                 for encrypted in [&[][..], &["--encrypted", "full"]] {
-                    for provenance in [&[][..], &["--provenance", "off"]] {
+                    for (provenance, search) in [
+                        (&[][..], &[][..]),
+                        (&["--provenance", "off"], &[]),
+                        (&[], &["--search", "off"]),
+                        (&["--provenance", "off"], &["--search", "off"]),
+                    ] {
                         let store: &[&str] = if store == "full" {
                             &[]
                         } else {
                             &["--store", store]
                         };
-                        let flags = [relays, store, kinds, encrypted, provenance].concat();
+                        let flags = [relays, store, kinds, encrypted, provenance, search].concat();
                         let name = if flags.is_empty() {
                             "none".into()
                         } else {
@@ -316,7 +323,7 @@ fn golden_files() {
             }
         }
     }
-    assert_eq!(made.matches("## ").count(), 72);
+    assert_eq!(made.matches("## ").count(), 144);
     let path = std::env::temp_dir().join("bigbrotr-init-combinations.txt");
     if !wrong.is_empty() {
         fs::write(&path, &made).unwrap();
@@ -1131,10 +1138,38 @@ fn data_folder_in_env() {
     assert!(files().is_empty());
 }
 
+/// Property: with search on the need of question 4 is that of the text index where the relays need less; with `--search
+/// off` it is the need of the relays alone, and `init` names that flag first on a machine that holds the relays but not
+/// the index. Source of truth: the table of docs/spec/config.md#search-cost: 3 M events a day are 50 GB of text a month,
+/// above its first row, whose last row takes `memory = "10GB"`.
+#[test]
+fn need_of_the_text_index() {
+    let seeds = fixture(3_000_000);
+    let of = |flags: &[&str], available: u64| {
+        empty("search-need");
+        let mut host = host(&seeds);
+        host.memory.available = available;
+        let shown = yes(&[&["--relays", "seeds:400"], flags].concat(), &host);
+        (shown.doc.unwrap().answers.memory_bytes, shown.text)
+    };
+    let (with, text) = of(&[], 58 * GB);
+    assert_eq!(with, 10 * GB);
+    let row = "memory    10GB, the computed need, that of the text index";
+    assert!(text.contains(row), "{text}");
+    let (without, text) = of(&["--search", "off"], 58 * GB);
+    assert!(without < 10 * GB, "{without}");
+    assert!(!text.contains("text index"), "{text}");
+    let (_, text) = of(&[], 9 * GB);
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let says =
+        "the text index can stop by itself; collection goes on. Narrower: --search off needs";
+    assert!(words.contains(says), "{text}");
+}
+
 /// Property: a disk that history fills in less than 3 months gets the commented `keep` line with the proposed size, and
 /// the summary names it; the line is a comment, so `keep` is not active, and with its `#` taken away the file passes. A
 /// larger disk gets the line of the default and nothing in the summary. Source of truth: the example of
-/// docs/spec/config.md#keep: 500 GB at 3 M events a day gives "390GB".
+/// docs/spec/config.md#keep: 500 GB at 3 M events a day with search on gives "280GB".
 #[test]
 fn keep_line() {
     let seeds = fixture(3_000_000);
@@ -1149,9 +1184,9 @@ fn keep_line() {
         (shown.text, toml.clone(), lines[0].to_owned())
     };
     let (summary, toml, line) = of(500 * GB);
-    assert!(line.starts_with("# keep = \"390GB\"  "), "{line}");
-    assert!(summary.contains("proposed: keep = \"390GB\""), "{summary}");
-    let used = toml.replace("# keep = \"390GB\"", "keep = \"390GB\"");
+    assert!(line.starts_with("# keep = \"280GB\"  "), "{line}");
+    assert!(summary.contains("proposed: keep = \"280GB\""), "{summary}");
+    let used = toml.replace("# keep = \"280GB\"", "keep = \"280GB\"");
     let checked = crate::config::check_text(used, host(&seeds).today, &seeds);
     assert!(checked.errors.is_empty(), "{:?}", checked.errors);
 

@@ -44,6 +44,9 @@ pub(crate) struct InitArgs {
     /// off: no record of which relay sent which event
     #[arg(long, value_enum, value_name = "off")]
     pub(crate) provenance: Option<Off>,
+    /// off: no text index, so no search in the content
+    #[arg(long, value_enum, value_name = "off")]
+    pub(crate) search: Option<Off>,
     /// The data folder; default: ./data
     #[arg(long, value_name = "DIR")]
     pub(crate) data: Option<String>,

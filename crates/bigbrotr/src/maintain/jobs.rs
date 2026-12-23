@@ -434,8 +434,10 @@ impl Jobs {
     }
 
     /// Takes `text_index` of the last row of maintain, which stands until ClickHouse answers: a search does not stop
-    /// for a restart of maintain.
+    /// for a restart of maintain, and a stopped index does not start by one.
     pub(crate) fn restore_text_index(&mut self, last: Option<TextIndex>) {
+        let stop = last.as_ref().and_then(|i| i.stop.clone());
+        self.with.search.restore(stop);
         self.index = Some(last);
     }
 
@@ -563,10 +565,13 @@ impl Jobs {
             tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
             false
         });
-        match self.with.search.follow(store).await {
-            Ok(index) => self.index = Some(index),
-            Err(e) => {
-                tracing::warn!(error = %e, "the text index was not switched or read; the next tick does it");
+        // Not before the last row is read, which can hold a stop.
+        if self.index.is_some() {
+            match self.with.search.follow(store).await {
+                Ok(index) => self.index = Some(index),
+                Err(e) => {
+                    tracing::warn!(error = %e, "the text index was not switched or read; the next tick does it");
+                }
             }
         }
         let mut bulk = None;

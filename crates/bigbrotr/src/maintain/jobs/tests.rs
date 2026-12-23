@@ -2110,3 +2110,78 @@ async fn text_index_follows_the_key() {
     })
     .await;
 }
+
+// maintain::search_memory_stop. Property: an insert of collect or a merge of `events` that fails on memory while the
+// index is on takes the index out, as the key does, and the status row says which write failed and when; collect writes
+// on; the stop stands over a restart with the key on, and goes with the key off, after which the old failure stops
+// nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The insert fails in the engine at a
+// limit of the test; the row of a merge is written into `system.part_log` as the engine writes one.
+#[tokio::test]
+async fn search_memory_stop() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let with_key = async |m: &mut Maintain<'_>, search: bool| {
+        let store = db.store_as(&name(&db)).await;
+        let keep = Keep::default();
+        let url = db.postgres_url();
+        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
+    };
+    let shown = async || status(&db).await.fields["text_index"].clone();
+    let reading = async || {
+        let index = bigbrotr_store::ops::text_index::TextIndex::of(db.store());
+        index.await.unwrap().read().await.unwrap()
+    };
+    let _lock = db.store().collect_lock().await.unwrap();
+    let mut m = working(&db, no_target()).await;
+    collect(&db, 0, Bulk::Pause, NOW).await;
+    let mut now = NOW;
+    for step in ["insert", "merge"] {
+        with_key(&mut m, true).await;
+        (_, now) = until_idle(&mut m, now).await;
+        assert_eq!(shown().await["state"], "ready", "an old failure is no stop");
+
+        if step == "insert" {
+            let failed = db
+                .clickhouse_as("collect")
+                .query_raw(
+                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                     SELECT 1, SHA256('a'), 1796000000, SHA256(toString(number)), toFixedString('', 64), [], \
+                     repeat(toString(cityHash64(number)), 50), 900, 'full', 20785 FROM numbers(200000)",
+                )
+                .with_setting("max_memory_usage", "30000000")
+                .execute()
+                .await;
+            let failed = failed.unwrap_err().to_string();
+            assert!(failed.contains("MEMORY_LIMIT_EXCEEDED"), "{failed}");
+        } else {
+            let sql = "INSERT INTO system.part_log (event_type, event_date, event_time, database, table, error) \
+                       SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241";
+            db.clickhouse().query(sql).execute().await.unwrap();
+        }
+        (_, now) = until_idle(&mut m, now).await;
+        let stopped = shown().await;
+        assert_eq!(stopped["state"], "disabled");
+        assert_eq!(stopped["stop"]["reason"], "memory");
+        assert_eq!(stopped["stop"]["step"], step);
+        assert!(stopped["stop"]["at_ms"].as_i64().unwrap() > NOW / 1_000);
+        assert!(reading().await.is_off());
+        events(&db, JANUARY, 20).await;
+        assert!(reading().await.is_off(), "an insert builds no index");
+
+        with_key(&mut m, true).await;
+        (_, now) = until_idle(&mut m, now).await;
+        assert_eq!(shown().await, stopped, "after a restart");
+        assert!(reading().await.is_off());
+        let alert = stored_row(&db, "TextIndexStopped").await;
+        assert_eq!(alert.state, alert_state::State::Firing);
+
+        with_key(&mut m, false).await;
+        (_, now) = until_idle(&mut m, now).await;
+        (_, now) = until_idle(&mut m, now).await;
+        assert_eq!(shown().await, Value::Null);
+        let alert = stored_row(&db, "TextIndexStopped").await;
+        assert_eq!(alert.state, alert_state::State::Resolved);
+        let empty = db.clickhouse().query("TRUNCATE TABLE events");
+        empty.execute().await.unwrap();
+    }
+}

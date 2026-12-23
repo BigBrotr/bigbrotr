@@ -36,6 +36,8 @@ pub(super) struct Answers {
     /// `--encrypted`, when it is another level than `store` and `kinds` give.
     pub(super) encrypted: Option<Level>,
     pub(super) provenance: bool,
+    /// `[search] enabled`.
+    pub(super) search: bool,
     pub(super) since: Since,
     /// `None`: the computed need.
     pub(super) memory: Option<u64>,
@@ -56,6 +58,7 @@ impl Default for Answers {
             kinds: Vec::new(),
             encrypted: None,
             provenance: true,
+            search: true,
             since: Since::All,
             memory: None,
         }
@@ -154,6 +157,7 @@ impl Answers {
         let mut answers = Answers {
             store: args.store.map_or(Level::Full, Into::into),
             provenance: args.provenance.is_none(),
+            search: args.search.is_none(),
             ..Answers::default()
         };
         if let Some(text) = &args.relays {
@@ -268,6 +272,9 @@ impl Answers {
         for (left, level) in self.rules() {
             let _ = writeln!(text, "{} = \"{}\"", left.key(), level_name(level));
         }
+        if !self.search {
+            text.push_str("[search]\nenabled = false\n");
+        }
         let _ = writeln!(text, "[resources]\nmemory = \"{}\"", size::text(memory));
         text
     }
@@ -320,6 +327,9 @@ impl Answers {
         }
         if !self.provenance {
             flag("--provenance", "off");
+        }
+        if !self.search {
+            flag("--search", "off");
         }
         if self.since != Since::All {
             flag("--since", &since_flag(self.since));
