@@ -13,6 +13,12 @@
     "first_created_at": 1672531201,
     "last_created_at": 1796724012
   },
+  "marked": {
+    "deletion_requested": 21,
+    "vanish_requested": 0,
+    "expired": 2,
+    "replaced": 37
+  },
   "kinds": [
     {
       "kind": 1,

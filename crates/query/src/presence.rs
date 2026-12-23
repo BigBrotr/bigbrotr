@@ -82,9 +82,7 @@ impl Query {
     ) -> Result<(), LookupError> {
         let periods = rest
             .within(async {
-                let levels = "SELECT DISTINCT levels FROM bigbrotr.config_log";
-                let levels = self.read(levels, "levels of the periods", rest).await?;
-                let periods = Periods::of(&levels);
+                let periods = self.periods(rest).await?;
                 self.mark(doc, by_key, &periods, rest).await?;
                 Ok(periods)
             })
@@ -242,6 +240,13 @@ impl Query {
         let found: Vec<(String, u64)> = self.read(&sql, "request of a mark", rest).await?;
         let of = |(id, created_at)| EventRequest { id, created_at };
         Ok(found.into_iter().next().map(of))
+    }
+
+    /// The levels of the kinds since the first start.
+    pub(crate) async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
+        let levels = "SELECT DISTINCT levels FROM bigbrotr.config_log";
+        let levels = self.read(levels, "levels of the periods", rest).await?;
+        Ok(Periods::of(&levels))
     }
 
     /// A mark by a request of the kind `kind`, from what the statistics job has: `None` before its first closed day. No

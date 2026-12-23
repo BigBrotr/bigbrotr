@@ -51,9 +51,9 @@ mod stats;
 mod status;
 
 pub use author::{
-    AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorRank, AuthorRankRun, DeclaredRelay,
-    DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
-    OutboxReason, Profile, RankState,
+    AuthorCounts, AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, AuthorRank, AuthorRankRun,
+    DeclaredRelay, DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents,
+    OutboxError, OutboxReason, Profile, RankState,
 };
 pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
 pub use coverage::{
