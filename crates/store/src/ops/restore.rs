@@ -618,7 +618,7 @@ BEGIN
 END $$";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
-/// restore and the state of the locators (`rebuild::restored`): a file that fails leaves no row of any. Returns the
+/// restore and the state of the locators (`rebuild::lost`): a file that fails leaves no row of any. Returns the
 /// tables, the rows and the state of each locator.
 async fn load_postgres(
     pg: &tokio_postgres::Client,
@@ -646,7 +646,7 @@ async fn load_postgres(
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
-        Ok::<_, Error>((loaded, rebuild::restored(pg).await?))
+        Ok::<_, Error>((loaded, rebuild::lost(pg, &LOCATORS).await?))
     }
     .await;
     let bad = match &loaded {
@@ -883,12 +883,10 @@ impl RestoreDoc {
             ),
         }
         s.push_str(
-            "derived    no backup holds the locators: a search that misses answers \"index\n           incomplete\", \
-             never \"not found\", until each is rebuilt whole, by\n",
+            "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first; \
+             until then a search that misses answers \"index\n           incomplete\", never \"not found\"\n           \
+             to rebuild one now: bigbrotr rebuild <locator>\n",
         );
-        for locator in LOCATORS {
-            let _ = writeln!(s, "             {}", rebuild::command(locator));
-        }
         let _ = writeln!(
             s,
             "{} restored {} · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor",

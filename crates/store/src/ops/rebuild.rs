@@ -8,12 +8,13 @@ use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
 use super::bulk::Ids;
-use super::{Hooks, open_postgres};
+use super::{Hooks, LOCATORS, open_postgres};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
+use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::job;
-use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::marked_day::{self, Locator};
 use crate::{Error, Store, ch_error, pg_error};
 
 /// How often a rebuild that waits for the go-ahead asks for it again. While collect runs an ask reads one PostgreSQL row,
@@ -119,7 +120,7 @@ pub async fn run_with(
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
     open_postgres(store).await?;
-    let name = format!("rebuild:{}", tbl.as_str());
+    let name = job_name(tbl);
     let Some(mut lock) = Lock::take(store, &name).await? else {
         return Ok(Rebuild::Busy);
     };
@@ -187,16 +188,54 @@ pub async fn run_with(
     Ok(Rebuild::Done(doc))
 }
 
-/// The command that rebuilds `tbl` whole.
-pub(super) fn command(tbl: Locator) -> String {
-    format!("bigbrotr rebuild {}", tbl.as_str())
+/// The job lock and the `job` rows of the rebuild of `tbl`.
+pub(super) fn job_name(tbl: Locator) -> String {
+    format!("rebuild:{}", tbl.as_str())
 }
 
-/// The locators whose last whole rebuild has not ended, or that a restore left empty: `state` is not `ok`, and a miss
-/// answers "index incomplete" until `run` of each has ended (docs/spec/data.md#locators).
+/// What the locators lack: the work of two jobs of maintain (docs/spec/code.md#maintain-jobs).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Lacking {
+    /// The locators that need a whole rebuild (`run`), in the order of `LOCATORS`.
+    pub whole: Vec<Locator>,
+    /// Whether an insert day of another locator is marked (`repair::rebuild_marked_with`).
+    pub days: bool,
+}
+
+/// What the locators lack now. A `running` row of a live rebuild counts too: `run` then answers `Busy`.
+pub async fn lacking(store: &Store) -> Result<Lacking, Error> {
+    store
+        .postgres_run(Again::Always, |pg| async move {
+            let whole = whole(pg).await?;
+            let marks = marked_day::list(pg).await?;
+            Ok(Lacking {
+                days: marks.iter().any(|m| !whole.contains(&m.tbl)),
+                whole,
+            })
+        })
+        .await
+}
+
+/// The locators that need a whole rebuild, in the order of `LOCATORS`: the state of each is not `ok`, or its rebuild is
+/// queued or was left `running`. The state alone is not enough: a rebuild that ran while the engine set a part of its
+/// table aside writes `ok` at its end, and only the row that the repair queued says that the table lacks rows.
+pub(super) async fn whole(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> {
+    let asked: Vec<String> = job::states(pg, &LOCATORS.map(job_name))
+        .await?
+        .into_iter()
+        .filter(|(_, state)| matches!(state, job::State::Queued | job::State::Running))
+        .map(|(name, _)| name)
+        .collect();
+    let open = due(pg).await?;
+    let needs = |tbl: &Locator| open.contains(tbl) || asked.contains(&job_name(*tbl));
+    Ok(LOCATORS.into_iter().filter(needs).collect())
+}
+
+/// The locators whose last whole rebuild has not ended, or that lost rows of any day (`lost`): `state` is not `ok`, and a
+/// miss answers "index incomplete" until `run` of each has ended (docs/spec/data.md#locators).
 pub(super) async fn due(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> {
     let mut due = Vec::new();
-    for tbl in super::LOCATORS {
+    for tbl in LOCATORS {
         let row = derived::get(pg, tbl.as_str()).await?;
         if row.is_some_and(|d| d.state != State::Ok) {
             due.push(tbl);
@@ -205,13 +244,15 @@ pub(super) async fn due(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> 
     Ok(due)
 }
 
-/// Marks each locator `rebuilding` in the transaction `pg` that loads the PostgreSQL files of a backup, which holds no
-/// locator: from the first row of the record on, only a whole rebuild gives its table the rows of every stored event.
-/// The rows go to `derived_state` with `copy_state` once the transaction is committed: one that rolls back leaves
-/// both engines empty, for the next restore.
-pub(super) async fn restored(pg: &impl GenericClient) -> Result<Vec<Derived>, Error> {
+/// Marks each of `locators` `rebuilding` in the transaction `pg` of the event that took rows of any insert day: the load
+/// of a backup, which holds no locator, or a part that the engine set aside. From then on only a whole rebuild gives the
+/// table the rows of every stored event. Returns the rows for `copy_state`.
+pub(super) async fn lost(
+    pg: &impl GenericClient,
+    locators: &[Locator],
+) -> Result<Vec<Derived>, Error> {
     let mut rows = Vec::new();
-    for tbl in super::LOCATORS {
+    for &tbl in locators {
         let row = with_state(pg, tbl, State::Rebuilding).await?;
         derived::put(pg, &row).await?;
         rows.push(row);
