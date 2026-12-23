@@ -106,10 +106,7 @@ async fn core(here: &Here) -> Query {
 async fn requests_read(here: &Here) {
     let sql = include_str!("../../sql/deletion.sql")
         .replace("INSERT INTO deletion_next", "INSERT INTO deletion")
-        .replace(
-            "FROM day_new",
-            "FROM (SELECT *, 0 AS readded FROM events FINAL)",
-        );
+        .replace("FROM day_new", "FROM (SELECT * FROM events FINAL)");
     for sql in [
         "TRUNCATE TABLE deletion",
         &sql,
@@ -365,10 +362,52 @@ async fn import_at_meta_pruned() {
         here.ch(left).await,
         [
             r#"1 {"import":5,"meta":[]}"#,
-            r#"2 {"import":2,"meta":[5]}"#,
-            r#"3 {"import":4,"meta":[]}"#,
+            r#"2 {"import":2,"meta":[5],"unread":[62]}"#,
+            r#"3 {"import":4,"meta":[],"unread":[5]}"#,
         ]
     );
+}
+
+// Property: a request at `meta` that a second import brought in full marks nothing in `deletion` until its next rebuild:
+// after the prune of the first import the marks stay `null`, and are true once the rebuild that the prune queued is done.
+// Source of truth: the bodies, by direct SQL, and docs/spec/data.md#import-meta-kinds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_raised_request_after_the_prune() {
+    let note = note(NOV);
+    let (request, vanish) = (deletion(1, &note), vanish(1, &note));
+    let at_meta = [&request, &vanish].map(|e| e.clone().at_meta(&[]));
+    let (here, (_dir, first)) = tokio::join!(at_full(), folder(at_meta.to_vec()));
+    let pg = async |sql: &str| here.db.postgres().batch_execute(sql).await.unwrap();
+    pg("INSERT INTO derived (tbl, done_ins, epoch, canon, state, updated) VALUES ('deletion', 20000, 1, 0, 'ok', now())")
+        .await;
+    let [own, richer] = ["own.jsonl", "richer.jsonl"].map(|f| here.file(f));
+    write_dump(&own, &[line(&note)]);
+    write_dump(&richer, &[line(&request), line(&vanish)]);
+    imported(&here, &own, Some("own")).await;
+    assert_eq!(imported(&here, &first, None).await, 2);
+    requests_read(&here).await;
+    imported(&here, &richer, Some("richer")).await;
+    let run = Action::Import(2.try_into().unwrap());
+    let doc = prune::apply(here.db.store(), run, Some("2"), false).await;
+    let rebuilds = doc.unwrap().rebuilds;
+    assert!(rebuilds.contains(&"rebuild:deletion".to_owned()));
+    rebuilt(&here).await;
+
+    let q = core(&here).await;
+    let known = counted(&here, &note).await;
+    assert_eq!(known.1, [Some(true); 2]);
+    let missing = MARKS.map(str::to_owned).to_vec();
+    for state in ["queued", "running", "failed"] {
+        pg(&format!(
+            "UPDATE job SET state = '{state}' WHERE name = 'rebuild:deletion'"
+        ))
+        .await;
+        let now = said(&doc_of(&q, &note).await);
+        assert_eq!(now, (known.0, [None; 2], missing.clone()), "{state}");
+    }
+    requests_read(&here).await;
+    pg("UPDATE job SET state = 'done' WHERE name = 'rebuild:deletion'").await;
+    assert_eq!(said(&doc_of(&q, &note).await), known);
 }
 
 // Property: `prune --kinds 7 --to meta` takes the tags of the stored reactions, so the references are `null` from

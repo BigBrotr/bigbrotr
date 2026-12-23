@@ -516,6 +516,8 @@ pub struct Raises {
     pub in_deletion: BTreeSet<u16>,
     /// The end of an import run; one that runs or has stopped is not here.
     pub ended: BTreeMap<u16, i64>,
+    /// No rebuild of `deletion` waits or runs, and the last one did not fail.
+    pub is_rebuilt: bool,
 }
 
 const REBUILD_OF_DELETION: &str = "rebuild:deletion";
@@ -555,7 +557,17 @@ async fn raises(c: &impl GenericClient, kinds: &[u16], imports: &[u16]) -> Resul
         )
         .await
         .map_err(pg_error(at))?;
-    let mut raises = Raises::default();
+    let last = c
+        .query_one(
+            "SELECT coalesce((SELECT state FROM job WHERE name = $1 ORDER BY id DESC LIMIT 1) = 'done', true)",
+            &[&REBUILD_OF_DELETION],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let mut raises = Raises {
+        is_rebuilt: get(&last, 0, at)?,
+        ..Raises::default()
+    };
     for row in rows {
         let name: String = get(&row, 0, at)?;
         let (started, ended): (SystemTime, SystemTime) = (get(&row, 1, at)?, get(&row, 2, at)?);

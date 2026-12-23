@@ -1790,7 +1790,7 @@ async fn steps(
     }
     let mut rebuilds = queue_rebuilds(store, lock, run.id, &months, run.form.locators()).await?;
     if let Form::Import(undo) = &mut run.form {
-        undo.meta = Some(import::meta_left(store, run.id, undo).await?);
+        import::name_left(store, run.id, undo).await?;
         let import = undo.import;
         // Before the `imports` row goes: an answer finds these kinds in one of the two rows at any moment.
         run.log(store, lock, "running").await?;
