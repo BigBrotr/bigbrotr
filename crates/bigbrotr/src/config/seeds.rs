@@ -69,6 +69,9 @@ pub(crate) struct Seeds {
     pub(crate) network_rate: u64,
     /// `# relays_per_event:` over the whole staging registry, in millionths.
     pub(crate) relays_per_event: u64,
+    /// `# nip77_share:`, the lowest and the highest share of the copies on relays that serve NIP-77, in millionths.
+    /// `Err` says why there is none; only the download of history needs it.
+    pub(crate) nip77_share: Result<[u64; 2], String>,
     /// `# bytes:`. `Err` names the line that is missing or wrong: the estimates of the disk are not known then, and
     /// no other number depends on it.
     pub(crate) bytes: Result<Bytes, String>,
@@ -138,6 +141,15 @@ pub(crate) fn mul_ppm(value: u64, ppm: u64) -> u64 {
     u64::try_from(u128::from(value) * u128::from(ppm) / u128::from(PPM)).unwrap_or(u64::MAX)
 }
 
+/// The two values of `# nip77_share:` on line `n`.
+fn range(n: usize, value: &str) -> Result<[u64; 2], String> {
+    let mut values = value.split_whitespace().map(decimal);
+    match (values.next(), values.next(), values.next()) {
+        (Some(Some(low)), Some(Some(high)), None) if low <= high && high <= PPM => Ok([low, high]),
+        _ => Err(format!("line {n} of the seed list is no NIP-77 share")),
+    }
+}
+
 /// The five `bytes` lines, each `<group> <share> <bytes>` with its line number.
 fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
     let read = |name: &str| -> Result<(usize, u64, u64), String> {
@@ -194,6 +206,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
     let mut date = None;
     let mut network_rate = None;
     let mut relays_per_event = None;
+    let mut nip77_share = Err("the seed list has no NIP-77 share".to_owned());
     let mut bytes_lines = Vec::new();
     let mut lines = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -220,6 +233,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
                             format!("line {n}: relays_per_event \"{value}\" is not a number")
                         })?);
                     }
+                    "nip77_share" => nip77_share = range(n, value),
                     "bytes" => bytes_lines.push((n, value)),
                     _ => {}
                 }
@@ -263,6 +277,7 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
         date: date.ok_or_else(|| missing("date"))?,
         network_rate: network_rate.ok_or_else(|| missing("network_rate"))?,
         relays_per_event: relays_per_event.ok_or_else(|| missing("relays_per_event"))?,
+        nip77_share,
         bytes: bytes(&bytes_lines),
         lines,
     })

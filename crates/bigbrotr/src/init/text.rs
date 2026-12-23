@@ -4,7 +4,9 @@
 use super::answers::Draft;
 use super::{Host, InitDoc, SecretsDoc, cores_text};
 use crate::cli::Style;
+use crate::config::HistoryDownload;
 use crate::config::size;
+use crate::doc::EstimateDoc;
 use crate::machine::Disk;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, thousands};
 use crate::render::inert::inert;
@@ -207,13 +209,24 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         &[data(host), one("elsewhere: --data <dir>".to_owned())],
     );
     let live = match estimate.live_month_bytes {
-        Some(bytes) => format!("live about {} a month (estimate)", about_bytes(bytes)),
-        None => "unknown until 24 h of collection".to_owned(),
+        Some(bytes) => vec![format!("live about {} a month", about_bytes(bytes))],
+        None => one("unknown until 24 h of collection".to_owned()),
     };
+    let once = estimate
+        .history_download
+        .as_ref()
+        .and_then(HistoryDownload::size);
+    let mut traffic: Vec<String> = live
+        .into_iter()
+        .chain(once.map(|size| format!("history {size} once")))
+        .collect();
+    if let (Some(last), true) = (traffic.last_mut(), estimate.live_month_bytes.is_some()) {
+        last.push_str(" (estimate)");
+    }
     row(
         "traffic",
         &[
-            one(live),
+            traffic,
             one("to cap it: transfer_per_month in [resources]".to_owned()),
         ],
     );
@@ -252,7 +265,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     s.end()
 }
 
-fn unknown(estimate: &super::EstimateDoc) -> String {
+fn unknown(estimate: &EstimateDoc) -> String {
     if estimate.bytes_per_event.is_some() {
         "size unknown until 24 h of collection".to_owned()
     } else {

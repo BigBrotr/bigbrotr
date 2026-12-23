@@ -5,12 +5,14 @@ use std::fmt::Write;
 
 use serde_json::Value;
 
-use super::form::{DOT, about, about_bytes, first_items, gb, gb_short, gb1, table, thousands};
+use super::form::{
+    DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, table, thousands,
+};
 use super::inert::wide;
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
-use crate::config::{Finding, GIB, NO_FILE, Setting, kinds};
+use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{ConfigCheckDoc, FilterPlan, Threshold};
 
@@ -355,8 +357,13 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
 
 /// The memory split, what the collect share holds, the disk thresholds and the traffic.
 fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
-    let (Some(m), Some(c), Some(d), Some(t)) = (&doc.memory, &doc.collect, &doc.disk, &doc.traffic)
-    else {
+    let (Some(m), Some(c), Some(d), Some(t), Some(e)) = (
+        &doc.memory,
+        &doc.collect,
+        &doc.disk,
+        &doc.traffic,
+        &doc.estimate,
+    ) else {
         return;
     };
     let written = |key: &str| {
@@ -442,6 +449,23 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         };
         disk.push(format!("{data} has {} {unit} free", gb1(free)));
     }
+    // Before the first partition `"auto"` is its floor; it grows with the largest one.
+    if let (Threshold::Bytes(now), Some(refuse), Some(guard)) = (
+        &d.history_stop,
+        e.disk_free_min_bytes,
+        e.history_guard_bytes,
+    ) && guard > *now
+    {
+        disk.push(format!(
+            "at {} events a day the guard grows to about {}:",
+            about(e.events_per_day),
+            disk_size(refuse)
+        ));
+        disk.push(format!(
+            "history stops at about {} free (estimate)",
+            disk_size(guard)
+        ));
+    }
     summary(s, style, "disk", &disk);
 
     let mut history = match t.bandwidth_bytes_per_s {
@@ -456,7 +480,16 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         "live about {} a month (estimate)",
         about_bytes(t.live_month_bytes)
     );
-    summary(s, style, "traffic", &[live, history]);
+    let mut traffic = vec![live, history];
+    if let Some(download) = &e.history_download {
+        let end = match download.cause {
+            Cause::LargestHosts => "set by the largest hosts",
+            Cause::Bandwidth => "bandwidth can set the end",
+        };
+        traffic.push(format!("{},", download.total()));
+        traffic.push(format!("{end} (estimate)"));
+    }
+    summary(s, style, "traffic", &traffic);
 }
 
 /// The computed numbers of a pipe: whole bytes and sockets, by the names of the document.
@@ -483,6 +516,20 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         ("traffic.live_month_bytes", t.live_month_bytes),
     ] {
         let _ = writeln!(s, "{k}\t{v}\tcomputed");
+    }
+    let download = doc
+        .estimate
+        .as_ref()
+        .and_then(|e| e.history_download.as_ref());
+    for (k, v) in [
+        ("bytes_low", download.and_then(|d| d.bytes_low)),
+        ("bytes_high", download.and_then(|d| d.bytes_high)),
+        ("days_low", download.map(|d| d.days_low)),
+        ("days_high", download.map(|d| d.days_high)),
+    ] {
+        if let Some(v) = v {
+            let _ = writeln!(s, "estimate.history_download.{k}\t{v}\tcomputed");
+        }
     }
     for (k, v) in [
         ("disk.refuse", &d.refuse),

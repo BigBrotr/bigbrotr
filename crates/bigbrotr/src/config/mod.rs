@@ -39,6 +39,7 @@ pub(crate) use derived::{
     SOCKET, Split, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
+pub(crate) use estimate::{Cause, HistoryDownload};
 use filters::Filters;
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
@@ -215,6 +216,8 @@ pub(crate) struct Derived {
     pub(crate) filters: Filters,
     /// What the record takes on the disk; `Err` names the line of the seed list that does not give it.
     pub(crate) estimate: Result<Estimate, String>,
+    /// `None`: no history, or a listed relay is not on the seed list.
+    pub(crate) history_download: Option<HistoryDownload>,
     /// The `# date:` of the seed list the estimates read.
     pub(crate) seeds_date: String,
 }
@@ -250,6 +253,7 @@ impl Derived {
             since: config.since.resolve(today),
             filters: Filters::of(&config.kinds),
             estimate: estimate::estimate(config, &load, today, seeds),
+            history_download: estimate::history_download(config, &load, today, seeds),
             seeds_date: seeds.date.clone(),
         }
     }

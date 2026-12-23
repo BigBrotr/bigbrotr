@@ -6,7 +6,9 @@ use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::config::{self, Checked, DiskFreeMin, Finding, Relays, Setting, kinds};
+use crate::config::{
+    self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
+};
 use crate::deploy::FilesPlan;
 
 /// Every document type of the binary, by the name that `schema json` takes.
@@ -136,6 +138,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) disk: Option<DiskPlan>,
     /// `null` when the file has an error.
     pub(crate) traffic: Option<TrafficPlan>,
+    /// `null` when the file has an error.
+    pub(crate) estimate: Option<EstimateDoc>,
     /// What the REQ and NEG-OPEN filters ask for; `null` when the file has an error.
     pub(crate) filters: Option<FilterPlan>,
     /// The level of each kind of `--kinds`, and the rule that decides it; empty without `--kinds`.
@@ -276,6 +280,92 @@ impl DiskPlan {
     }
 }
 
+/// The numbers of docs/spec/config.md#init-files, all from the header of the seed list.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct EstimateDoc {
+    pub(crate) relays: u64,
+    /// The computed need of the answers.
+    pub(crate) memory_need_bytes: u64,
+    /// An upper bound for relays that are not on the seed list.
+    pub(crate) events_per_day: u64,
+    /// The bytes of the stored events; `null` when the header of the seed list does not have them.
+    pub(crate) bytes_per_event: Option<Groups>,
+    /// The share of each kind group in the events of the network.
+    pub(crate) event_share: Option<Shares>,
+    /// Only some kinds of a group are stored, and the header knows no single kind: the bytes are an upper bound.
+    pub(crate) at_most: bool,
+    /// `null`: the seed list does not have every relay of the answer.
+    pub(crate) month_bytes: Option<u64>,
+    pub(crate) history_events: Option<u64>,
+    pub(crate) history_bytes: Option<u64>,
+    /// `disk_free_min` when the largest partition is a month of these events; `null` for a percent.
+    pub(crate) disk_free_min_bytes: Option<u64>,
+    /// The free space at which history stops when the largest partition is a month of these events; `null` also for a
+    /// `disk_free_min` in percent.
+    pub(crate) history_guard_bytes: Option<u64>,
+    /// `null` when history does not fit, or a number of it is not known.
+    pub(crate) months_to_history_guard: Option<u64>,
+    pub(crate) live_month_bytes: Option<u64>,
+    /// `null`: `since = "none"`, or the seed list does not have every relay.
+    pub(crate) history_download: Option<HistoryDownload>,
+}
+
+/// Bytes per stored event, by kind group (docs/spec/data.md#kind-group-ids); 0 for a group that is not stored.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct Groups {
+    pub(crate) encrypted: u64,
+    pub(crate) app: u64,
+    pub(crate) social: u64,
+    pub(crate) other: u64,
+    /// The whole record, over every stored event.
+    pub(crate) total: u64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct Shares {
+    pub(crate) encrypted: f64,
+    pub(crate) app: f64,
+    pub(crate) social: f64,
+    pub(crate) other: f64,
+}
+
+impl EstimateDoc {
+    /// `free`: the bytes that the data folder can still take.
+    pub(crate) fn of(config: &Config, derived: &Derived, free: Option<u64>) -> EstimateDoc {
+        let share = |ppm: u64| crate::render::form::float(ppm) / 1e6;
+        let per_event = derived.estimate.as_ref().ok().map(|e| &e.per_event);
+        let disk = derived.estimate.as_ref().ok().and_then(|e| e.disk.as_ref());
+        let guarded = disk.filter(|_| !matches!(config.disk_free_min, DiskFreeMin::Percent(_)));
+        EstimateDoc {
+            relays: derived.load.relays,
+            memory_need_bytes: derived.need,
+            events_per_day: derived.load.events_per_day,
+            bytes_per_event: per_event.map(|p| Groups {
+                encrypted: p.groups[0],
+                app: p.groups[1],
+                social: p.groups[2],
+                other: p.groups[3],
+                total: p.total(),
+            }),
+            event_share: per_event.map(|p| Shares {
+                encrypted: share(p.share[0]),
+                app: share(p.share[1]),
+                social: share(p.share[2]),
+                other: share(p.share[3]),
+            }),
+            at_most: per_event.is_some_and(|p| p.at_most),
+            month_bytes: disk.map(|d| d.month),
+            history_events: disk.map(|d| d.history_events),
+            history_bytes: disk.map(|d| d.history),
+            disk_free_min_bytes: guarded.map(|d| d.refuse),
+            history_guard_bytes: guarded.map(|d| d.guard),
+            months_to_history_guard: guarded.zip(free).and_then(|(d, free)| d.months(free)),
+            live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
+            history_download: derived.history_download.clone(),
+        }
+    }
+}
+
 /// The network limits and the expected live traffic (docs/spec/config.md#resources).
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct TrafficPlan {
@@ -369,6 +459,9 @@ impl ConfigCheckDoc {
                 },
             )
         });
+        let estimate = checked.valid.as_ref().map(|(config, derived)| {
+            EstimateDoc::of(config, derived, files.as_ref().and_then(|f| f.free_bytes))
+        });
         let (memory, collect, disk, traffic) = match plans {
             Some((m, c, d, t)) => (Some(m), Some(c), Some(d), Some(t)),
             None => (None, None, None, None),
@@ -383,6 +476,7 @@ impl ConfigCheckDoc {
             collect,
             disk,
             traffic,
+            estimate,
             filters,
             kinds,
             relays_see: config::relays_see(),

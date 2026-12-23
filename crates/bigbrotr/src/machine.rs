@@ -221,9 +221,9 @@ mod tests {
     #[test]
     fn disk_of_a_mount() {
         let mounts = "24 1 8:16 / / rw shared:1 - ext4 /dev/sda1 rw\n\
-                      1018 1009 8:17 /home/u/my\\040relays /work rw,noatime - xfs /dev/sdb1 rw,attr2\n";
+                      1018 1009 8:17 /srv/u/my\\040relays /work rw,noatime - xfs /dev/sdb1 rw,attr2\n";
         let mount = Mount::find(mounts, 1018).unwrap();
-        assert_eq!(mount.root, "/home/u/my relays");
+        assert_eq!(mount.root, "/srv/u/my relays");
         assert_eq!(
             (mount.point.as_str(), mount.number.as_str()),
             ("/work", "8:17")

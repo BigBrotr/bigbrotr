@@ -737,6 +737,49 @@ fn backup_flag_writes_env() {
     }
 }
 
+/// Property: `init --yes --json` holds the download of history that question 3 and the summary print, and with no history
+/// neither the document nor the text has one. Source of truth: the first session of docs/spec/cli.md#init, read from
+/// the spec text.
+#[test]
+fn history_download_lines() {
+    let cli = spec("cli.md");
+    let session = cli.split("? 3/4 How far back").nth(1).unwrap();
+    let session = session.split("\n```").next().unwrap();
+    let seeds = fixture(3_000_000);
+    empty("download");
+    let shown = yes(&[], &host(&seeds));
+    let doc = serde_json::to_value(shown.doc.unwrap()).unwrap();
+    let download = &doc["estimate"]["history_download"];
+    let tb = |key: &str| (download[key].as_u64().unwrap() + 500 * GB) / (1000 * GB);
+    let bytes = format!("{} to {} TB once", tb("bytes_low"), tb("bytes_high"));
+    let days = format!(
+        "about {} to {} days",
+        download["days_low"], download["days_high"]
+    );
+    for line in [
+        format!("    download: at most {bytes}, {days}\n"),
+        format!(" · history {bytes} (estimate)\n"),
+    ] {
+        assert!(session.contains(&line), "{line}");
+    }
+    assert_eq!(download["cause"], "largest-hosts");
+    assert!(
+        shown.text.contains(&format!("history {bytes} (estimate)")),
+        "{}",
+        shown.text
+    );
+
+    empty("download-none");
+    let none = yes(&["--since", "none"], &host(&seeds));
+    let doc = serde_json::to_value(none.doc.unwrap()).unwrap();
+    assert!(doc["estimate"]["history_download"].is_null());
+    assert!(
+        none.text.contains("live about 2.2 TB a month (estimate)"),
+        "{}",
+        none.text
+    );
+}
+
 /// Property: each session of the specification is what `init` prints, line by line, and no line of it but the command
 /// of the shell is longer than 80 columns. Source of truth: docs/spec/cli.md#init; the machines are its first lines.
 #[test]

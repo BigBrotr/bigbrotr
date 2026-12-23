@@ -371,6 +371,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    download: at most 37 to 74 TB once, about 20 to 33 days
+    (the largest hosts set the end)
     this disk reaches the history guard in about 5 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
@@ -383,7 +385,7 @@ summary
   disk      history guard in about 5 years (estimate)
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
             elsewhere: --data <dir>
-  traffic   live about 2.2 TB a month (estimate)
+  traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
   memory    11GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
@@ -441,6 +443,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    download: at most 37 to 74 TB once, about 20 to 33 days
+    (the largest hosts set the end)
   ! about 673 GB of history does not fit: 466 GB free, and history stops at
     52 GB free. Narrower: 180d (about 260 GB).
 
@@ -463,6 +467,8 @@ these answers do not fit this machine
 
 ? 3/4 How far back should history go?                                 [all] 180d
   → 350 M events: about 149 GB once, then 25 GB a month
+    download: at most 1.5 to 3.0 TB once, about 8 to 13 days
+    (the largest hosts set the end)
     this disk reaches the history guard in about 11 months
 
 ? 4/4 Memory for the whole installation (need: 5.9 GB)                [6GB]
@@ -476,7 +482,7 @@ summary
   disk      history guard in about 11 months (estimate)
   data      ./data on /dev/sda2 (ext4, SSD) · 466 GB free
             elsewhere: --data <dir>
-  traffic   live about 230 GB a month (estimate)
+  traffic   live about 230 GB a month · history 1.5 to 3.0 TB once (estimate)
             to cap it: transfer_per_month in [resources]
   memory    6GB, the computed need · 6.9 GB available
   setup     backup none · notify off · heartbeat off

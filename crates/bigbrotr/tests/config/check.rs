@@ -1358,7 +1358,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.len() >= 11, "{later:?}");
+    assert!(later.len() >= 7, "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -1423,6 +1423,94 @@ fn default_example() {
     let digest = Sha256::digest(text.as_bytes());
     let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
+}
+
+/// Property: the `traffic` lines of `config check` give the download of history: the bytes, the days and what sets the
+/// end, on a terminal, in a pipe and in `estimate.history_download` of `--json`; a low `bandwidth` is named as the
+/// cause, no history has no line, and a seed list with no NIP-77 share says that it has none. Source of truth: the
+/// example of docs/spec/config.md#config-check, read from the spec text; the numbers have their own test
+/// (`estimate::history_download`).
+#[test]
+fn history_download_line() {
+    let traffic = |text: &str| -> Vec<String> {
+        let lines = text.lines().skip_while(|l| !l.starts_with("traffic"));
+        let rest = |l: &&str| l.starts_with("traffic") || l.starts_with(' ');
+        lines.take_while(rest).map(str::to_owned).collect()
+    };
+    let default = named("download", &default_file());
+    let example = traffic(&block(&spec("config.md"), "config-check", "```"));
+    assert!(
+        example.len() == 4 && example[2].contains(" TB once, about "),
+        "{example:?}"
+    );
+    assert_eq!(traffic(&on_terminal(&default, &[]).1), example);
+    let (_, doc) = check(&default, &[]);
+    let download = &doc["estimate"]["history_download"];
+    assert_eq!(download["cause"], "largest-hosts");
+    assert_eq!([&download["days_low"], &download["days_high"]], [20, 33]);
+    assert_eq!(download["bytes_unknown"], Value::Null);
+    let (_, pipe) = shown(&default, &[]);
+    for key in ["bytes_low", "bytes_high", "days_low", "days_high"] {
+        let row = format!(
+            "\nestimate.history_download.{key}\t{}\tcomputed\n",
+            download[key]
+        );
+        assert!(pipe.contains(&row), "{row}: {pipe}");
+    }
+
+    let of = |name: &str, collect: &str, bandwidth: &str| {
+        named(
+            name,
+            &format!(
+                "[collect]\nrelays = \"discovered\"\n{collect}\n[resources]\nmemory = \"11GB\"\nbandwidth = \"{bandwidth}\"\n"
+            ),
+        )
+    };
+    let slow = of("download-slow", "", "2MB/s");
+    let lines = traffic(&on_terminal(&slow, &[]).1);
+    assert_eq!(lines[3].trim(), "bandwidth can set the end (estimate)");
+    assert_eq!(
+        check(&slow, &[]).1["estimate"]["history_download"]["cause"],
+        "bandwidth"
+    );
+    let none = of("download-none", "since = \"none\"", "5MB/s");
+    assert_eq!(traffic(&on_terminal(&none, &[]).1).len(), 2);
+    assert_eq!(
+        check(&none, &[]).1["estimate"]["history_download"],
+        Value::Null
+    );
+
+    let list = file("download-no-share", "").with_extension("txt");
+    let text = seed_list::text(3_000_000);
+    let without: String = text
+        .lines()
+        .filter(|l| !l.starts_with("# nip77_share"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&list, without).unwrap();
+    let host = Host {
+        list: Some(&list),
+        ..PLAIN
+    };
+    let seeds = Seeds::load_from(Some(list.clone().into()));
+    let doc = crate::config_check(&default, seeds, |_| None, false, &[]);
+    let lines = traffic(&self::text(&doc, true));
+    let says = "size not known (the seed list has no NIP-77 share), about 20 to 33 days, set by the largest hosts (estimate)";
+    assert_eq!(
+        lines[2..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+        says
+    );
+    assert!(lines.iter().all(|l| l.chars().count() <= 80), "{lines:?}");
+    let doc: Value = serde_json::from_str(&run(&default, &[], true, &host).1).unwrap();
+    let download = &doc["estimate"]["history_download"];
+    assert_eq!(
+        [&download["bytes_low"], &download["bytes_high"]],
+        [&Value::Null; 2]
+    );
 }
 
 /// Property: the default file, a file with 200 relays and each example file print at most 80 columns, a list as its

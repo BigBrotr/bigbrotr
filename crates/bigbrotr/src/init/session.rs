@@ -8,6 +8,7 @@ use super::answers::{Answers, Draft, Which, best, since, which};
 use super::{Host, disk_misfit, memory_misfit, misfits, share_text};
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
+use crate::config::Cause;
 use crate::config::size;
 use crate::render::form::{DASH, DOT, about, about_bytes, disk_size, gb1, thousands};
 use crate::render::screen::{WIDTH, pad, words};
@@ -429,6 +430,13 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         super::text::at_most(draft, disk.history),
         disk_size(disk.month)
     )];
+    if let Some(download) = &draft.derived.history_download {
+        facts.push(format!("download: {}", download.total()));
+        facts.push(match download.cause {
+            Cause::LargestHosts => "(the largest hosts set the end)".to_owned(),
+            Cause::Bandwidth => "(bandwidth can set the end)".to_owned(),
+        });
+    }
     if let Some(months) = host.disk.as_ref().and_then(|d| disk.months(d.free)) {
         facts.push(format!(
             "this disk reaches the history guard {}",

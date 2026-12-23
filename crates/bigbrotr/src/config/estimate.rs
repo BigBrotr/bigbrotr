@@ -5,12 +5,15 @@
 
 use bigbrotr_core::Level;
 use bigbrotr_store::disk::{PartitionSize, auto_value, thresholds};
+use schemars::JsonSchema;
+use serde::Serialize;
 
 use super::derived::mul_div;
 use super::kinds::{Kinds, rank};
 use super::seeds::{Bytes, Group, PPM, Seeds};
-use super::{Config, GB, Load, Window};
+use super::{Config, DiskFreeMin, GB, Load, Window};
 use crate::date::Date;
+use crate::render::form::about_bytes;
 
 /// The `events` row of an event without its content, and with none but its id, author, kind and time.
 const LEAN: u64 = 169;
@@ -21,8 +24,17 @@ const CIPHERTEXT: u64 = 1684;
 const SIGHTING_TENTHS: u64 = 69;
 /// What the locators take less for an event at `meta`.
 const META_LOCATORS: u64 = 37;
-/// The events of the whole network that history asks for.
+/// The events of the whole network that history asks for, and the relays that hold each of them.
 const HISTORY_EVENTS: u64 = 1_400_000_000;
+const HISTORY_COPIES: u64 = 35;
+/// A copy on the wire, and one of NIP-77: its id (docs/spec/collect.md#traffic).
+const COPY: u64 = 2_500;
+const ID: u64 = 64;
+/// The days that the history of the whole network takes, by the least `bandwidth` of each range: the simulation of
+/// docs/spec/deploy.md#history-days, the one estimate that the seed list does not hold.
+const DAYS: [(u64, [u64; 2]); 2] = [(20_000_000, [18, 30]), (0, [20, 33])];
+/// Below this `bandwidth` the bytes can take longer than the requests of the largest hosts.
+const REQUESTS_SET_THE_END: u64 = 5_000_000;
 /// The deletion and vanish requests: a file that keeps few kinds has them too, and they are few events.
 const REQUESTS: [u16; 2] = [5, 62];
 
@@ -155,26 +167,17 @@ pub(crate) struct Disk {
     /// The stored events of history and their bytes, once.
     pub(crate) history_events: u64,
     pub(crate) history: u64,
-    /// The free space at which history stops, when the largest partition is a month of these events.
+    /// The free space at which inserts are refused and the one at which history stops, when the largest partition is a
+    /// month of these events. A percent of the volume counts as `"auto"`: the volume is not known here.
+    pub(crate) refuse: u64,
     pub(crate) guard: u64,
 }
 
 impl Disk {
-    fn of(per: &PerEvent, seeds: &Seeds, load: &Load, since: Window, today: Date) -> Disk {
+    fn of(per: &PerEvent, seeds: &Seeds, load: &Load, config: &Config, today: Date) -> Disk {
+        let since = config.since.resolve(today);
         let month = mul_div(load.events_per_day, 304, 10);
-        let all = mul_div(
-            HISTORY_EVENTS,
-            load.events_per_day,
-            seeds.network_rate.max(1),
-        );
-        let events = match since {
-            Window::All => all,
-            Window::LiveOnly => 0,
-            Window::From(day) => {
-                let days = u64::try_from(today.days() - day.days()).unwrap_or(0);
-                load.events_per_day.saturating_mul(days).min(all)
-            }
-        };
+        let events = history_events(seeds, load, since, today);
         let partition = PartitionSize {
             table: "events".into(),
             partition: String::new(),
@@ -183,11 +186,16 @@ impl Disk {
             record: true,
         };
         // A whole GB: the sizes under it are estimates.
-        let refuse = auto_value(&[partition]).div_ceil(GB) * GB;
+        let auto = auto_value(&[partition]).div_ceil(GB) * GB;
+        let refuse = match config.disk_free_min {
+            DiskFreeMin::Bytes(written) => written,
+            DiskFreeMin::Auto | DiskFreeMin::Percent(_) => auto,
+        };
         Disk {
             month: per.bytes(month, per.total),
             history_events: mul_div(events, per.stored, PPM),
             history: per.bytes(events, per.total),
+            refuse,
             guard: thresholds(refuse).history,
         }
     }
@@ -208,6 +216,127 @@ pub(crate) struct Estimate {
     pub(crate) disk: Option<Disk>,
 }
 
+/// The history events of these relays, from the first month on.
+fn all_history(seeds: &Seeds, load: &Load) -> u64 {
+    let network = seeds.network_rate.max(1);
+    mul_div(HISTORY_EVENTS, load.events_per_day, network)
+}
+
+/// Those of them that `since` asks for.
+fn history_events(seeds: &Seeds, load: &Load, since: Window, today: Date) -> u64 {
+    let all = all_history(seeds, load);
+    match since {
+        Window::All => all,
+        Window::LiveOnly => 0,
+        Window::From(day) => {
+            let days = u64::try_from(today.days() - day.days()).unwrap_or(0);
+            load.events_per_day.saturating_mul(days).min(all)
+        }
+    }
+}
+
+/// The download of history (docs/spec/deploy.md#history-days).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub(crate) struct HistoryDownload {
+    /// The most bytes: each copy once, as an id from the relays that serve NIP-77. Two values, for the two NIP-77 shares
+    /// of the seed list.
+    pub(crate) bytes_low: Option<u64>,
+    pub(crate) bytes_high: Option<u64>,
+    /// Why the bytes are `null`.
+    pub(crate) bytes_unknown: Option<String>,
+    /// The days to the end of history, a part of a day as one.
+    pub(crate) days_low: u64,
+    pub(crate) days_high: u64,
+    /// What sets the end.
+    pub(crate) cause: Cause,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+pub(crate) enum Cause {
+    /// The request budget of the largest hosts.
+    LargestHosts,
+    /// `bandwidth` can: it is below the 5MB/s of the simulation.
+    Bandwidth,
+}
+
+impl HistoryDownload {
+    /// `37 to 74 TB`; `None`: the seed list does not say.
+    pub(crate) fn size(&self) -> Option<String> {
+        let (low, high) = (about_bytes(self.bytes_low?), about_bytes(self.bytes_high?));
+        Some(match low.split_once(' ').zip(high.split_once(' ')) {
+            _ if low == high => high,
+            Some(((number, unit), (_, same))) if unit == same => format!("{number} to {high}"),
+            _ => format!("{low} to {high}"),
+        })
+    }
+
+    /// `at most 37 to 74 TB once, about 20 to 33 days`.
+    pub(crate) fn total(&self) -> String {
+        let size = match (self.size(), &self.bytes_unknown) {
+            (Some(size), _) => format!("at most {size} once"),
+            (None, why) => {
+                let why = why.as_deref().unwrap_or_default();
+                format!("size not known ({why})")
+            }
+        };
+        match (self.days_low, self.days_high) {
+            (_, 1) => format!("{size}, at most 1 day"),
+            (low, high) if low == high => format!("{size}, about {high} days"),
+            (low, high) => format!("{size}, about {low} to {high} days"),
+        }
+    }
+}
+
+/// `None`: no history is asked for, or a listed relay is not on the seed list.
+pub(super) fn history_download(
+    config: &Config,
+    load: &Load,
+    today: Date,
+    seeds: &Seeds,
+) -> Option<HistoryDownload> {
+    let events = history_events(seeds, load, config.since.resolve(today), today);
+    // Relays are asked only for the kinds that are stored; with no shares in the header, for all.
+    let stored = seeds.bytes.as_ref().map_or(PPM, |bytes| {
+        let (levels, _) = levels(&config.kinds);
+        let stored = levels.iter().zip(bytes.share);
+        stored
+            .filter(|(level, _)| **level != Level::Skip)
+            .map(|(_, share)| share)
+            .sum()
+    });
+    let events = mul_div(events, stored.min(PPM), PPM);
+    if events == 0 || !load.known {
+        return None;
+    }
+    let all = all_history(seeds, load);
+    let fastest = config.bandwidth.unwrap_or(u64::MAX);
+    let range = DAYS.iter().find(|(least, _)| fastest >= *least);
+    let [days_low, days_high] = range.map_or(DAYS[1].1, |(_, days)| *days).map(|days| {
+        let part = u128::from(days) * u128::from(events);
+        u64::try_from(part.div_ceil(u128::from(all.max(1)))).unwrap_or(u64::MAX)
+    });
+    // History finds an event on more relays than live, by the same factor for each list, and never on more than it has.
+    let relays = mul_div(load.copies_per_day, PPM, load.events_per_day.max(1));
+    let relays = mul_div(HISTORY_COPIES * PPM, relays, seeds.relays_per_event.max(1));
+    let copies = mul_div(events, relays.min(load.relays.saturating_mul(PPM)), PPM);
+    let most = |nip77: u64| mul_div(copies, nip77 * ID + (PPM - nip77) * COPY, PPM);
+    let shares = seeds.nip77_share.as_ref().ok();
+    Some(HistoryDownload {
+        // The more relays serve ids, the fewer bytes.
+        bytes_low: shares.map(|[_, high]| most(*high)),
+        bytes_high: shares.map(|[low, _]| most(*low)),
+        bytes_unknown: seeds.nip77_share.as_ref().err().cloned(),
+        days_low,
+        days_high,
+        cause: if fastest < REQUESTS_SET_THE_END {
+            Cause::Bandwidth
+        } else {
+            Cause::LargestHosts
+        },
+    })
+}
+
 /// `Err` names the line of the header that is missing or wrong.
 pub(super) fn estimate(
     config: &Config,
@@ -216,11 +345,234 @@ pub(super) fn estimate(
     seeds: &Seeds,
 ) -> Result<Estimate, String> {
     let per_event = PerEvent::of(seeds.bytes.as_ref()?, seeds, config, load);
-    let since = config.since.resolve(today);
     Ok(Estimate {
         per_event,
         disk: load
             .known
-            .then(|| Disk::of(&per_event, seeds, load, since, today)),
+            .then(|| Disk::of(&per_event, seeds, load, config, today)),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+    use crate::config::check_tests::{fixture, spec};
+    use crate::config::seeds;
+
+    /// The estimates of a file with `relays` and `more` in `[collect]`, and `resources` with the memory.
+    fn derived(seeds: &Seeds, collect: &str, resources: &str) -> crate::config::Derived {
+        let text = format!("[collect]\n{collect}\n[resources]\nmemory = \"100GB\"\n{resources}\n");
+        let today = Date::parse_day("2027-05-12").unwrap();
+        let checked = crate::config::check_text(text, today, seeds);
+        checked
+            .valid
+            .unwrap_or_else(|| panic!("{:?}", checked.errors))
+            .1
+    }
+
+    /// `relays` as the first `n` lines of the seed list.
+    fn first(seeds: &Seeds, n: usize) -> String {
+        let urls: Vec<&str> = seeds.lines[..n].iter().map(|l| l.url.as_str()).collect();
+        format!("relays = {urls:?}")
+    }
+
+    /// Property: the bytes of an event, of a month and of history, the live traffic and the memory equal the rows of
+    /// the sizing table. Source of truth: the table of docs/spec/deploy.md#sizing, read from the spec text; its
+    /// numbers have two or three digits.
+    #[test]
+    fn rows_of_the_sizing_table() {
+        let spec = spec("deploy.md");
+        let table = spec.split("**Per answer.**").nth(1).unwrap();
+        let seeds = fixture(3_000_000);
+        let mut fast = seeds.clone();
+        fast.network_rate = 10_000_000;
+        let store = |keys: &str| format!("relays = \"discovered\"\n{keys}");
+        let half = "since = \"180 days\"";
+        let rows = [
+            (&seeds, store("")),
+            (&seeds, store("[collect.kinds]\nencrypted = \"full\"")),
+            (&seeds, store("default = \"lean\"")),
+            (
+                &seeds,
+                store("default = \"meta\"\n[collect.kinds]\nencrypted = \"meta\""),
+            ),
+            (&seeds, format!("{}\n{half}", first(&seeds, 100))),
+            (&seeds, format!("{}\n{half}", first(&seeds, 20))),
+            (&fast, store("")),
+        ];
+        let table: Vec<&str> = table
+            .lines()
+            .filter(|l| l.starts_with("| "))
+            .skip(1)
+            .take(rows.len())
+            .collect();
+        assert_eq!(table.len(), rows.len());
+        // The first number of a cell in bytes, and half of its last digit.
+        let cell = |line: &str, n: usize| {
+            let cell = line.split('|').nth(n).unwrap();
+            let cell = cell.split(" = ").last().unwrap();
+            let mut words = cell.split_whitespace();
+            let (number, unit) = (words.next().unwrap(), words.next().unwrap());
+            let unit = match unit {
+                "B" => 1.0,
+                "GB" => 1e9,
+                "TB" => 1e12,
+                other => panic!("{other} in {line}"),
+            };
+            let last = number
+                .split_once('.')
+                .map_or(1.0, |(_, d)| 0.1_f64.powi(i32::try_from(d.len()).unwrap()));
+            (number.parse::<f64>().unwrap() * unit, unit * last / 2.0)
+        };
+        for (line, (seeds, collect)) in table.into_iter().zip(rows) {
+            let derived = derived(seeds, &collect, "");
+            let estimate = derived.estimate.unwrap();
+            let disk = estimate.disk.unwrap();
+            for (n, ours) in [
+                (3, estimate.per_event.total()),
+                (4, disk.month),
+                (5, disk.history),
+                (6, derived.load.live_month()),
+                (7, derived.need.div_ceil(GB).max(6) * GB),
+            ] {
+                let ((wanted, half), ours) = (cell(line, n), crate::render::form::float(ours));
+                assert!(
+                    (ours - wanted).abs() <= half * 1.01,
+                    "cell {n}: {ours} is not {wanted}: {line}"
+                );
+            }
+        }
+    }
+
+    /// Property: the days are the range of the simulation for the bandwidth, the bytes are the mixed row, both follow
+    /// the window by its share of the history events, a bandwidth below that of the simulation can set the end, and
+    /// with no history there is no download. Source of truth: the sentence of docs/spec/deploy.md#history-days and the
+    /// mixed row above it, read from the spec text; the share of 180 days by hand, 540 M of 1.4 G events.
+    #[test]
+    fn history_download() {
+        let spec = spec("deploy.md");
+        let sentence = spec.split("<a id=\"history-days\"></a>").nth(1).unwrap();
+        let days = |from: &str, to: &str| -> [u64; 2] {
+            let text = sentence
+                .split(from)
+                .nth(1)
+                .unwrap()
+                .split(to)
+                .next()
+                .unwrap();
+            let days = text.split(" to ").map(|n| n.trim().parse().unwrap());
+            days.collect::<Vec<u64>>().try_into().unwrap()
+        };
+        let slow = days("gives about ", " days to finish");
+        let fast = days("at 5 MB/s, and ", " days at 20 MB/s");
+        let mixed = spec
+            .split("| Mixed: ")
+            .nth(1)
+            .unwrap()
+            .split('|')
+            .nth(1)
+            .unwrap();
+        let mixed: Vec<u64> = mixed
+            .trim_end_matches(" TB ")
+            .split(" to ")
+            .map(|n| n.trim().parse().unwrap())
+            .collect();
+
+        let seeds = fixture(3_000_000);
+        let all = "relays = \"discovered\"";
+        let of =
+            |collect: &str, resources: &str| derived(&seeds, collect, resources).history_download;
+        let tb = |bytes: Option<u64>| (bytes.unwrap() + 500 * GB) / (1000 * GB);
+        for (bandwidth, wanted, cause) in [
+            ("", slow, Cause::LargestHosts),
+            ("bandwidth = \"5MB/s\"", slow, Cause::LargestHosts),
+            ("bandwidth = \"4999KB/s\"", slow, Cause::Bandwidth),
+            ("bandwidth = \"2MB/s\"", slow, Cause::Bandwidth),
+            ("bandwidth = \"19MB/s\"", slow, Cause::LargestHosts),
+            ("bandwidth = \"20MB/s\"", fast, Cause::LargestHosts),
+            ("bandwidth = \"0\"", fast, Cause::LargestHosts),
+        ] {
+            let download = of(all, bandwidth).unwrap();
+            assert_eq!(
+                [download.days_low, download.days_high],
+                wanted,
+                "{bandwidth}"
+            );
+            assert_eq!(download.cause, cause, "{bandwidth}");
+            assert_eq!(
+                [tb(download.bytes_low), tb(download.bytes_high)],
+                mixed[..],
+                "{bandwidth}"
+            );
+        }
+
+        let whole = of(all, "").unwrap();
+        let half = of(&format!("{all}\nsince = \"180 days\""), "").unwrap();
+        // 20 × 0.386 = 7.7 days and 33 × 0.386 = 12.7 days, a part of a day as one.
+        assert_eq!([half.days_low, half.days_high], [8, 13]);
+        for (half, whole) in [
+            (half.bytes_low, whole.bytes_low),
+            (half.bytes_high, whole.bytes_high),
+        ] {
+            let (half, whole) = (half.unwrap(), whole.unwrap());
+            assert!(half.abs_diff(whole / 1400 * 540) < GB, "{half} of {whole}");
+        }
+        let week = of(&format!("{all}\nsince = \"7 days\""), "").unwrap();
+        assert_eq!([week.days_low, week.days_high], [1, 1]);
+        for none in ["\"none\"", "\"2027-05-12\""] {
+            assert_eq!(of(&format!("{all}\nsince = {none}"), ""), None, "{none}");
+        }
+        assert_eq!(of("relays = [\"wss://relay.example.org\"]", ""), None);
+
+        // One relay sends each of its events once: 17.8 % of 1.4 G events, 28 % of them by page and the rest by id.
+        let one = of(&first(&seeds, 1), "").unwrap();
+        let copies = 1_400_000_000 / 1000 * 178;
+        assert_eq!(
+            one.bytes_low.unwrap(),
+            copies / 100 * (28 * 2_500 + 72 * 64)
+        );
+        assert_eq!([one.days_low, one.days_high], slow);
+    }
+
+    /// Property: the bytes come from the two shares of the header: equal shares give one number, no line gives none and
+    /// says it, a wrong line names itself, and the days stay. Source of truth: the model of
+    /// docs/spec/collect.md#traffic, computed here for 1.4 G events at 35 copies.
+    #[test]
+    fn history_download_reads_f() {
+        let text = crate::config::check_tests::seed_list::text(3_000_000);
+        let line = "# nip77_share: 0.41 0.72\n";
+        assert!(text.contains(line));
+        let of = |line_of_f: &str| {
+            let seeds = seeds::parse(&text.replace(line, line_of_f)).unwrap();
+            let download = derived(&seeds, "relays = \"discovered\"", "")
+                .history_download
+                .unwrap();
+            assert_eq!([download.days_low, download.days_high], [20, 33]);
+            (
+                [download.bytes_low, download.bytes_high],
+                download.bytes_unknown,
+            )
+        };
+        let copies: u64 = 1_400_000_000 * 35;
+        let half = copies / 2 * 64 + copies / 2 * 2_500;
+        assert_eq!(of("# nip77_share: 0.5 0.5\n").0, [Some(half); 2]);
+        assert_eq!(
+            of("# nip77_share: 0 1\n").0,
+            [Some(copies * 64), Some(copies * 2_500)]
+        );
+        assert_eq!(
+            of(""),
+            ([None; 2], Some("the seed list has no NIP-77 share".into()))
+        );
+        for wrong in ["0.72 0.41", "0.5", "0.5 1.1", "0.4 0.5 0.6", "x 1"] {
+            let none = "line 7 of the seed list is no NIP-77 share".to_owned();
+            assert_eq!(
+                of(&format!("# nip77_share: {wrong}\n")),
+                ([None; 2], Some(none)),
+                "{wrong}"
+            );
+        }
+    }
 }

@@ -23,8 +23,9 @@ use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
 use crate::config::{SMALLEST_MEMORY, best_list};
 use crate::date::Date;
+use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
-use crate::render::form::{float, gb_short, gb1};
+use crate::render::form::{gb_short, gb1};
 use answers::{Answers, Draft, Which, kind_list, shown};
 use session::{Given, Session};
 
@@ -128,50 +129,6 @@ struct AnswersDoc {
     /// As `since` of `bigbrotr.toml`.
     since: String,
     memory_bytes: u64,
-}
-
-/// The numbers of docs/spec/config.md#init-files, all from the header of the seed list.
-#[derive(Debug, Serialize, JsonSchema)]
-struct EstimateDoc {
-    relays: u64,
-    /// The computed need of the answers.
-    memory_need_bytes: u64,
-    /// An upper bound for relays that are not on the seed list.
-    events_per_day: u64,
-    /// The bytes of the stored events; `null` when the header of the seed list does not have them.
-    bytes_per_event: Option<Groups>,
-    /// The share of each kind group in the events of the network.
-    event_share: Option<Shares>,
-    /// Only some kinds of a group are stored, and the header knows no single kind: the bytes are an upper bound.
-    at_most: bool,
-    /// `null`: the seed list does not have every relay of the answer.
-    month_bytes: Option<u64>,
-    history_events: Option<u64>,
-    history_bytes: Option<u64>,
-    /// The free space at which history stops.
-    history_guard_bytes: Option<u64>,
-    /// `null` when history does not fit, or a number of it is not known.
-    months_to_history_guard: Option<u64>,
-    live_month_bytes: Option<u64>,
-}
-
-/// Bytes per stored event, by kind group (docs/spec/data.md#kind-group-ids); 0 for a group that is not stored.
-#[derive(Debug, Serialize, JsonSchema)]
-struct Groups {
-    encrypted: u64,
-    app: u64,
-    social: u64,
-    other: u64,
-    /// The whole record, over every stored event.
-    total: u64,
-}
-
-#[derive(Debug, Serialize, JsonSchema)]
-struct Shares {
-    encrypted: f64,
-    app: f64,
-    social: f64,
-    other: f64,
 }
 
 /// `bigbrotr.init.secrets/1`: the secret files that `init --secrets` wrote.
@@ -295,9 +252,6 @@ fn document(
     installed: files::Installed,
 ) -> InitDoc {
     let derived = &draft.derived;
-    let disk = draft.disk().ok();
-    let per_event = derived.estimate.as_ref().ok().map(|e| e.per_event);
-    let share = |ppm: u64| float(ppm) / 1e6;
     let mut same = vec!["bigbrotr init --yes".to_owned()];
     same.extend(answers.flags(draft));
     for (flag, value) in [("--data", &args.data), ("--backup", &args.backup)] {
@@ -341,33 +295,7 @@ fn document(
             since: answers.since.to_string(),
             memory_bytes: derived.memory,
         },
-        estimate: EstimateDoc {
-            relays: derived.load.relays,
-            memory_need_bytes: derived.need,
-            events_per_day: derived.load.events_per_day,
-            bytes_per_event: per_event.map(|p| Groups {
-                encrypted: p.groups[0],
-                app: p.groups[1],
-                social: p.groups[2],
-                other: p.groups[3],
-                total: p.total(),
-            }),
-            event_share: per_event.map(|p| Shares {
-                encrypted: share(p.share[0]),
-                app: share(p.share[1]),
-                social: share(p.share[2]),
-                other: share(p.share[3]),
-            }),
-            at_most: per_event.is_some_and(|p| p.at_most),
-            month_bytes: disk.map(|d| d.month),
-            history_events: disk.map(|d| d.history_events),
-            history_bytes: disk.map(|d| d.history),
-            history_guard_bytes: disk.map(|d| d.guard),
-            months_to_history_guard: disk
-                .zip(host.disk.as_ref())
-                .and_then(|(d, host)| d.months(host.free)),
-            live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
-        },
+        estimate: EstimateDoc::of(&draft.config, derived, host.disk.as_ref().map(|d| d.free)),
         warnings: misfits(answers, draft, host)
             .iter()
             .map(|m| m.sentence(true))
