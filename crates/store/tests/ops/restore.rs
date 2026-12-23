@@ -1915,12 +1915,13 @@ async fn old_day_is_never_not_found() {
 }
 
 // Property: after a restore the state of each of the four locators is `rebuilding`, in PostgreSQL and in its copy, and
-// the closing text names the rebuild of each, in lines of at most 80 columns; `doctor` exits 0 with one warning that
-// names the locators left and their rebuilds. A second restore into the same engines is refused and changes no state.
-// The rebuild of the marked days ends no state. The whole rebuild of a locator ends its own state, closes its marked
-// days and no other, while the others wait; after the last one `doctor` finds nothing. Source of truth:
-// docs/spec/deploy.md#restore (step 8), docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and
-// the build from `events` by the SQL of `rebuild::expected`.
+// the closing text names the rebuild of each, after the line of the configuration file, in lines of at most 80 columns;
+// `doctor` exits 0 with one warning that names the locators left and their rebuilds. A second restore into the same
+// engines is refused and changes no state. The rebuild of the marked days ends no state. The whole rebuild of a locator
+// ends its own state, closes its marked days and no other, while the others wait; after the last one `doctor` finds
+// nothing. Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/cli.md#backup (the text),
+// docs/spec/statistics.md#rebuild ("Locators"), docs/spec/data.md#locators, and the build from `events` by the SQL of
+// `rebuild::expected`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn locators_state_ends_by_whole_rebuild() {
     let (a, _, _) = old_and_new().await;
@@ -1940,6 +1941,8 @@ async fn locators_state_ends_by_whole_rebuild() {
         derived.contains("\"index\n           incomplete\""),
         "{text}"
     );
+    let (_, after) = text.split_once("\nconfig ").unwrap();
+    assert!(after.contains("\nderived "), "{text}");
 
     let open = async || {
         let mut open = Vec::new();

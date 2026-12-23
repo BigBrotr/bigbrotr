@@ -870,13 +870,6 @@ impl RestoreDoc {
             thousands(self.orphans_removed),
             self.days_marked
         );
-        s.push_str(
-            "derived    no backup holds the locators: a search that misses answers \"index\n           incomplete\", \
-             never \"not found\", until each is rebuilt whole, by\n",
-        );
-        for locator in LOCATORS {
-            let _ = writeln!(s, "             {}", rebuild::command(locator));
-        }
         match &self.config {
             Some(path) => {
                 let _ = writeln!(
@@ -888,6 +881,13 @@ impl RestoreDoc {
                 "config     no bigbrotr.toml of this backup at the target: write bigbrotr.toml by hand before bigbrotr \
                  config env\n",
             ),
+        }
+        s.push_str(
+            "derived    no backup holds the locators: a search that misses answers \"index\n           incomplete\", \
+             never \"not found\", until each is rebuilt whole, by\n",
+        );
+        for locator in LOCATORS {
+            let _ = writeln!(s, "             {}", rebuild::command(locator));
         }
         let _ = writeln!(
             s,

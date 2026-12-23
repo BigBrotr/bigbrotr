@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::{Held, with_go_ahead};
+use super::repair::clear_marks;
 use super::{copy, relays};
 
 const DAY_MS: i64 = 86_400_000;
@@ -337,6 +338,8 @@ async fn whole_rebuild_closes_its_marks() {
     let db = TempDb::new().await;
     let collect = db.store().collect_lock().await.unwrap();
     record(&db).await;
+    // The writer marks a day of its own when a loaded engine takes more than the deadline of a locator insert.
+    clear_marks(&db).await;
     let mark = async |tbl: Locator, ins: i32| {
         marked_day::mark(db.postgres(), tbl, ins, std::time::SystemTime::now())
             .await
