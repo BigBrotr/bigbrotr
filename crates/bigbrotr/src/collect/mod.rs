@@ -1272,9 +1272,9 @@ impl Signals {
 #[cfg(test)]
 mod neg_tests;
 
-// Test code only: the tests of `alerts` read the rows that a tick of collect writes.
+// Test code only: the tests of `alerts` and `maintain` read the rows that a tick of collect writes.
 #[cfg(test)]
-pub(crate) use rows::tests::tick_after_live;
+pub(crate) use rows::tests::Collecting;
 
 #[cfg(test)]
 mod tests {

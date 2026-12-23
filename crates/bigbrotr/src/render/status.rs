@@ -9,8 +9,8 @@ use bigbrotr_core::doc::{
 };
 
 use super::form::{
-    DASH, DOT, between, count, gb, gb1, labelled, minute, on_addresses, or_dash, percent, span,
-    word,
+    DASH, DOT, between, count, gap, gb, gb1, labelled, minute, on_addresses, or_dash, percent,
+    span, word,
 };
 use super::inert::inert_line;
 use crate::cli::Style;
@@ -33,10 +33,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     match &doc.setup {
         Some(gaps) if gaps.is_empty() => {}
         Some(gaps) => {
-            let words: Vec<String> = gaps
-                .iter()
-                .map(|g| format!("{} {}", word(&g.id), word(&g.state)))
-                .collect();
+            let words: Vec<String> = gaps.iter().map(gap).collect();
             row(&mut s, "setup", &words);
         }
         None => row(&mut s, "setup", &[DASH.to_owned()]),
@@ -432,8 +429,9 @@ fn alerts(s: &mut String, style: &Style, label: &str, list: Option<&[Alert]>) {
     }
 }
 
-/// `on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off`: never a URL (docs/spec/deploy.md#monitoring).
-fn notify(style: &Style, doc: &StatusDoc) -> Vec<String> {
+/// `on · last alert sent 2027-05-11 09:52 UTC ✓ · heartbeat off`, and `on · last alert failed since 2027-05-11 09:52
+/// UTC ✗ HTTP 503` while the target takes no post: never a URL (docs/spec/deploy.md#monitoring).
+pub(crate) fn notify(style: &Style, doc: &StatusDoc) -> Vec<String> {
     let mut parts = Vec::new();
     let mut target = |name: &str, what: &str, d: Option<&Delivery>| {
         let state = match d {
@@ -446,7 +444,10 @@ fn notify(style: &Style, doc: &StatusDoc) -> Vec<String> {
             return;
         };
         parts.push(match (d.last_sent_ms, &d.last_error) {
-            (_, Some(e)) => format!("{what} failed {}: {}", style.fail(), inert_line(e)),
+            (t, Some(e)) => {
+                let since = t.map_or_else(String::new, |t| format!(" since {} UTC", minute(t)));
+                format!("{what} failed{since} {} {}", style.fail(), inert_line(e))
+            }
             (Some(t), None) => format!("{what} sent {} UTC {}", minute(t), style.ok()),
             (None, None) => "nothing sent yet".to_owned(),
         });
