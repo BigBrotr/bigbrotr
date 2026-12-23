@@ -25,7 +25,7 @@ mod reference;
 
 pub(crate) use args::{
     EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
-    RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
+    RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, TokenCmd, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
@@ -117,6 +117,9 @@ pub(crate) enum Command {
         #[arg(long, value_name = "NAME")]
         token: Option<String>,
     },
+    /// new | list | remove
+    #[command(subcommand)]
+    Token(TokenCmd),
     /// Print shell completions
     #[command(after_help = "Install:
   bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr

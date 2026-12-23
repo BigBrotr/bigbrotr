@@ -367,6 +367,32 @@ pub(crate) enum KeyCmd {
     },
 }
 
+/// `token new <name>` · `token list` · `token remove <name>` (docs/spec/cli.md#short-commands).
+#[derive(Subcommand, Debug)]
+pub(crate) enum TokenCmd {
+    /// Make a token and print its secret, once
+    New {
+        /// The name: 1 to 32 characters of a-z, 0-9, - and _
+        name: String,
+        /// It opens the status, the configuration and the paths of paid relays too
+        #[arg(long)]
+        ops: bool,
+        /// The rows that its requests may read in a minute, as 200M or 2G
+        #[arg(long, value_name = "N", default_value = bigbrotr_serve::tokens::UNLIMITED)]
+        rows_per_minute: String,
+    },
+    /// The name, the quota and the scope of each token, never a secret
+    List,
+    /// End a token and every session made with it
+    Remove {
+        /// The name of the token
+        name: String,
+        /// The name again, in a script: --confirm=reader
+        #[arg(long, value_name = "NAME")]
+        confirm: Option<String>,
+    },
+}
+
 /// The keys that `key new` makes: `nip85` is v0.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum NewKey {

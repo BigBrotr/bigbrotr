@@ -32,6 +32,7 @@ mod render;
 mod restore;
 mod serve;
 mod status;
+mod token;
 mod transfer;
 #[cfg(test)]
 mod turns;
@@ -205,6 +206,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Token(cmd) => ended(token::command(&cmd, out), out),
         Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.

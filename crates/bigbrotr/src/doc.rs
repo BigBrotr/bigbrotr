@@ -87,6 +87,16 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::open::OpenDoc),
         },
         Document {
+            name: "token.new",
+            major: 1,
+            schema: || schemars::schema_for!(crate::token::NewDoc),
+        },
+        Document {
+            name: "tokens",
+            major: 1,
+            schema: || schemars::schema_for!(crate::token::ListDoc),
+        },
+        Document {
             name: "maintain.rebuild",
             major: 1,
             schema: || schemars::schema_for!(crate::rebuild::RebuildDoc),

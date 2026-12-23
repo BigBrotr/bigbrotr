@@ -14,6 +14,8 @@ use common::role::{Collect as Role, clickhouse_url, get, listening, postgres_url
 use serde_json::Value;
 
 mod common;
+#[path = "serve/token.rs"]
+mod token;
 
 /// A folder of its own under the target folder, removed at the end of the test.
 struct Folder(PathBuf);
