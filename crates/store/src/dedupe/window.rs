@@ -7,24 +7,28 @@ use std::collections::HashMap;
 use bigbrotr_core::{EventId, Kind, RelayId};
 use serde::Deserialize;
 
+use super::removed::{RelayIds, readers};
 use crate::{Error, Store, ch_error};
 
-/// The ids of one window, sorted by `created_at` then id, and the local sets: 4 B per sighting, an index into the ids.
+/// The ids of one window, sorted by `created_at` then id, and those of each relay: 4 B per sighting, an index into the
+/// ids.
 pub struct Window {
     from: u64,
     to: u64,
     ids: Vec<(u64, EventId, Kind)>,
     /// `None` with provenance `off`: no sighting gives a relay's set, so a session compares every id of the window.
-    local: Option<HashMap<RelayId, Vec<u32>>>,
+    local: Option<HashMap<RelayId, RelayIds<u32>>>,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
-struct Sighting {
-    created_at: u64,
-    id: [u8; 32],
-    relay: u32,
-    src: u16,
-    kind: u16,
+pub(super) struct Sighting {
+    pub(super) created_at: u64,
+    pub(super) id: [u8; 32],
+    pub(super) relay: u32,
+    pub(super) src: u16,
+    pub(super) kind: u16,
+    pub(super) method: i8,
+    pub(super) first_seen: i64,
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -92,42 +96,54 @@ pub(super) async fn each_id(
     Ok(())
 }
 
-/// The ids that `relay` served to this installation (`src = 0`) with a `created_at` in `[from, to)`, each once, sorted
-/// by `created_at` then id: the local set that `Window::read` gives it, from the rows of this relay alone. ClickHouse
-/// drops the rows of the other relays, so they cost no transfer and no memory here.
+/// The ids that `relay` gave this installation (`src = 0`) with a `created_at` in `[from, to)`, each once, sorted by
+/// `created_at` then id: the lists that `Window::read` gives it, from the rows of this relay alone. ClickHouse drops
+/// the rows of the other relays, so they cost no transfer and no memory here. Each spot check of a walk makes this
+/// read, and most relays lost nothing in its range: then it takes the ids alone, 40 B a row in place of 57 B.
 pub async fn relay_ids(
     store: &Store,
     from: u64,
     to: u64,
     relay: RelayId,
-) -> Result<Vec<(u64, EventId)>, Error> {
+) -> Result<RelayIds, Error> {
     let at = "read the ids of a relay";
+    let mut readers = readers(store, (from, to), &[relay]).await?;
+    let mut ids = readers.remove(&relay).unwrap_or_default();
     // No `DISTINCT` (`Window::read`): the rows of one id, one for each method, are adjacent.
-    let mut rows = store
-        .clickhouse()
-        .query(
-            "SELECT created_at, id FROM sightings \
-             WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 ORDER BY created_at, id",
-        )
-        .bind(from)
-        .bind(to)
-        .bind(relay.0)
-        .fetch::<Key>()
-        .map_err(ch_error(at))?;
-    let mut ids = Vec::new();
-    while let Some(Key { created_at, id }) = rows.next().await.map_err(ch_error(at))? {
-        let next = (created_at, EventId(id));
-        if ids.last() != Some(&next) {
-            ids.push(next);
+    let read = |columns: &str| {
+        store
+            .clickhouse()
+            .query(&format!(
+                "SELECT {columns} FROM sightings \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 ORDER BY created_at, id"
+            ))
+            .bind(from)
+            .bind(to)
+            .bind(relay.0)
+    };
+    if ids.lost_none() {
+        let mut rows = read("created_at, id")
+            .fetch::<Key>()
+            .map_err(ch_error(at))?;
+        while let Some(k) = rows.next().await.map_err(ch_error(at))? {
+            ids.held((k.created_at, EventId(k.id)));
+        }
+    } else {
+        let mut rows = read("created_at, id, relay, src, kind, method, first_seen")
+            .fetch::<Sighting>()
+            .map_err(ch_error(at))?;
+        while let Some(s) = rows.next().await.map_err(ch_error(at))? {
+            ids.row((s.created_at, EventId(s.id)), &s);
         }
     }
-    Ok(ids)
+    Ok(ids.end())
 }
 
 impl Window {
     /// One read for `created_at` in `[from, to)`. With provenance `all` it reads `sightings`: every id of the window,
-    /// and for each relay of `relays` (those with a history session in the window) the ids it served to this
-    /// installation (`src = 0`; an import is not a relay's answer to us). With provenance `off` it reads `events`.
+    /// and for each relay of `relays` (those with a history session in the window) the ids it gave this installation
+    /// (`src = 0`; an import is not a relay's answer to us), without those recorded as removed there before this read.
+    /// With provenance `off` it reads `events`.
     pub async fn read(
         store: &Store,
         from: u64,
@@ -149,14 +165,13 @@ impl Window {
             return Ok(w);
         }
         let ch = store.clickhouse();
-        let mut local: HashMap<RelayId, Vec<u32>> =
-            relays.iter().map(|&r| (r, Vec::new())).collect();
+        let mut local = readers(store, (from, to), relays).await?;
         // The order names the whole id, so the rows of one id are adjacent and its index is the last one. No
         // `DISTINCT`: ClickHouse runs it in that order at 50 to 60 us per id. So a relay can have more than one row of
         // an id (another method, a part not merged), with other relays between them, and its set takes the index once.
         let mut rows = ch
             .query(
-                "SELECT created_at, id, relay, src, kind FROM sightings \
+                "SELECT created_at, id, relay, src, kind, method, first_seen FROM sightings \
                  WHERE created_at >= ? AND created_at < ? ORDER BY created_at, id",
             )
             .bind(from)
@@ -170,13 +185,12 @@ impl Window {
         {
             let at = w.index(s.created_at, s.id, s.kind);
             if s.src == 0
-                && let Some(set) = local.get_mut(&RelayId(s.relay))
-                && set.last() != Some(&at)
+                && let Some(r) = local.get_mut(&RelayId(s.relay))
             {
-                set.push(at);
+                r.row(at, &s);
             }
         }
-        w.local = Some(local);
+        w.local = Some(local.into_iter().map(|(r, ids)| (r, ids.end())).collect());
         Ok(w)
     }
 
@@ -203,16 +217,24 @@ impl Window {
     }
 
     pub(super) fn local_set(&self, relay: RelayId) -> Option<Vec<(u64, EventId)>> {
-        let all = |&(c, id, _): &(u64, EventId, Kind)| (c, id);
         match &self.local {
-            None => Some(self.ids.iter().map(all).collect()),
-            Some(local) => Some(
-                local
-                    .get(&relay)?
-                    .iter()
-                    .filter_map(|&i| self.ids.get(usize::try_from(i).ok()?).map(all))
-                    .collect(),
-            ),
+            None => Some(self.ids().map(|(c, id, _)| (c, id)).collect()),
+            Some(local) => Some(self.listed(&local.get(&relay)?.held)),
         }
+    }
+
+    pub(super) fn removed(&self, relay: RelayId) -> Option<Vec<(u64, EventId)>> {
+        match &self.local {
+            None => Some(Vec::new()),
+            Some(local) => Some(self.listed(&local.get(&relay)?.removed)),
+        }
+    }
+
+    /// The ids at the indexes `at`.
+    fn listed(&self, at: &[u32]) -> Vec<(u64, EventId)> {
+        at.iter()
+            .filter_map(|&i| self.ids.get(usize::try_from(i).ok()?))
+            .map(|&(c, id, _)| (c, id))
+            .collect()
     }
 }

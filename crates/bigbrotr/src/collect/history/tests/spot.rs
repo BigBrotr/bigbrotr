@@ -1155,6 +1155,7 @@ async fn depth_limit_outlives_a_later_failure() {
             unserved: Vec::new(),
             tls: false,
             status,
+            compared: 0,
         });
     }
     let mut writer = db.writer().await;

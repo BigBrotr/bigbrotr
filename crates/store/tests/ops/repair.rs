@@ -81,7 +81,7 @@ async fn start_back(db: &TempDb, s: i64) {
         .unwrap();
 }
 
-async fn clear_marks(db: &TempDb) {
+pub(crate) async fn clear_marks(db: &TempDb) {
     db.postgres()
         .execute("DELETE FROM marked_day", &[])
         .await
