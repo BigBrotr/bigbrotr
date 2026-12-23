@@ -11,6 +11,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use bigbrotr_store::Store;
 use bigbrotr_store::ops::doctor::{self, Day};
 use bigbrotr_store::pg::rows::derived::{self, State};
+use bigbrotr_store::pg::rows::job;
+use serde_json::json;
 
 use crate::Error;
 use crate::stats::level_raise;
@@ -213,7 +215,9 @@ impl Tables {
             };
             let rebuild = step.place == Place::Once && row.state == State::Failed;
             if rebuild {
-                session.queue(&format!("rebuild:{}", step.table)).await?;
+                let name = format!("rebuild:{}", step.table);
+                let cause = json!({ "cause": "a step of the day job stopped" });
+                job::queue(&session.pg, &[name], &cause).await?;
             }
             let at = At {
                 done: row.done_ins,

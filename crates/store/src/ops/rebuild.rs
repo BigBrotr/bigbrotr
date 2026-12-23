@@ -492,19 +492,44 @@ impl Lock {
         tx.commit().await.map_err(at())
     }
 
-    /// Frees the lock before the session ends, so the next run of this process takes it at once.
+    /// Frees the lock before the session ends, so the next run of this process takes it at once. An error when this
+    /// session did not hold it: then another rebuild can have run beside this one.
     async fn release(self, name: &str) -> Result<(), Error> {
         self.0
-            .query_one("SELECT pg_advisory_unlock(hashtext($1))", &[&name])
+            .batch_execute(&format!(
+                "DO $$ BEGIN IF NOT pg_advisory_unlock(hashtext('{name}')) THEN \
+                 RAISE EXCEPTION 'this session did not hold {name}'; END IF; END $$"
+            ))
             .await
-            .map_err(pg_error(format!("free the job lock {name}")))?;
-        Ok(())
+            .map_err(pg_error(format!("free the job lock {name}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shown;
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Lock, shown};
+    use crate::testkit::TempDb;
+
+    // Property: the lock of a rebuild is freed once: the next take gets it, and a session that lost it gives an error at
+    // its release and not a clean end. Source of truth: the answer of `pg_advisory_unlock` on another session.
+    #[tokio::test]
+    async fn a_release_of_a_lost_lock_is_an_error() {
+        const NAME: &str = "rebuild:by_time";
+        let db = TempDb::new().await;
+        let lock = Lock::take(db.store(), NAME).await.unwrap().unwrap();
+        assert!(Lock::take(db.store(), NAME).await.unwrap().is_none());
+        lock.release(NAME).await.unwrap();
+        let lost = Lock::take(db.store(), NAME).await.unwrap().unwrap();
+        lost.0
+            .execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .unwrap();
+        let error = lost.release(NAME).await.unwrap_err();
+        assert!(error.to_string().contains(NAME), "{error}");
+        Lock::take(db.store(), NAME).await.unwrap().unwrap();
+    }
 
     // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
     // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).
