@@ -27,7 +27,7 @@ use crate::ops::prune::Poorer;
 use crate::pg::lock::{self, JobLock};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{batch, level_raise, repeats};
-use crate::{Error, Store, count, pg_error};
+use crate::{Error, Store, ch_error, count, pg_error};
 
 /// The longest wait for the job lock of a run. `maintain` holds it for milliseconds at a tick
 /// (`Store::free_stopped_writers`); a process that writes the run holds it to its end.
@@ -127,6 +127,9 @@ pub struct ImportWriter {
     /// The relays and hosts with a copy in ClickHouse. A block holds it while it writes copies, so a block beside it
     /// cites a relay only once its copy is there.
     copied: Mutex<Copied>,
+    /// The kinds that this process knows to be in `imports.meta_kinds` (`name_meta_kinds`). A block holds it while it
+    /// adds some, so a block beside it writes a body at `meta` only once its kind is there.
+    meta_kinds: Mutex<HashSet<u16>>,
 }
 
 /// The turn of one block of an import (`ImportWriter::turn`).
@@ -148,7 +151,8 @@ impl Store {
     /// again, and one that a `prune --import` of another run set `failed`. The statement that sets the row `running` writes
     /// it, so a stop at any moment leaves a row that names its source. An error while
     /// another process holds the lock: nothing is written. An error too when an earlier insert outlasts the wait:
-    /// nothing is written to the record, and the job row is `running` by then.
+    /// nothing is written to the record, and the job row is `running` by then. The caller writes the `imports` row
+    /// before the first block: a block with a body at `meta` puts its kind there.
     pub async fn import(&self, run: NonZeroU16, first: &Checkpoint) -> Result<ImportWriter, Error> {
         let ended = |reason| Error::Import { run, reason };
         let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
@@ -178,6 +182,7 @@ impl Store {
             job,
             checkpoint,
             copied: Mutex::new(Copied { relays, hosts }),
+            meta_kinds: Mutex::new(HashSet::new()),
             ch,
             clock: Arc::new(Wall),
             ids,
@@ -405,6 +410,7 @@ impl ImportWriter {
         self.copy_registry(&epoch).await?;
         let keys: Vec<Key> = epoch.bodies.iter().map(|b| b.row.key()).collect();
         let (new, richer) = epoch.keep_richer(fallback::stored(&self.ch, &keys).await?);
+        self.name_meta_kinds(&epoch).await?;
 
         let start = Instant::now();
         let writer = BodyWriter::Import(self.run);
@@ -537,6 +543,52 @@ impl ImportWriter {
         Ok(())
     }
 
+    /// Puts the kinds of the bodies at `meta` that `keep_richer` left into the `imports` row of the run, before the
+    /// first of these bodies is written: they have no tags, so from there no answer counts the tags of these kinds as
+    /// whole (docs/spec/data.md#import-meta-kinds).
+    async fn name_meta_kinds(&self, epoch: &Epoch) -> Result<(), Error> {
+        let meta = level_value(Level::Meta);
+        let kinds = epoch.bodies.iter().filter(|b| Some(b.row.level) == meta);
+        let kinds: BTreeSet<u16> = kinds.map(|b| b.row.kind).collect();
+        let mut named = self.meta_kinds.lock().await;
+        if kinds.iter().all(|kind| named.contains(kind)) {
+            return Ok(());
+        }
+        let row: Option<Vec<Option<u16>>> = self
+            .ch
+            .query("SELECT meta_kinds FROM imports FINAL WHERE id = ?")
+            .bind(self.run.get())
+            .fetch_optional()
+            .await
+            .map_err(ch_error("read the imports row"))?;
+        let row = row.ok_or_else(|| self.error("it has no row in imports"))?;
+        named.extend(row.into_iter().flatten());
+        let new: Vec<u16> = kinds
+            .into_iter()
+            .filter(|kind| !named.contains(kind))
+            .collect();
+        if !new.is_empty() {
+            self.prove().await?;
+            // The row keeps its version, `ended`: of two rows with one version the later insert wins.
+            self.ch
+                .query(
+                    "INSERT INTO imports SELECT * REPLACE (arrayConcat(meta_kinds, ?) AS meta_kinds) \
+                     FROM imports FINAL WHERE id = ?",
+                )
+                .with_setting("query_id", self.ids.next())
+                .bind(&new)
+                .bind(self.run.get())
+                .execute()
+                .await
+                .map_err(|e| {
+                    self.ids
+                        .error(&format!("name the meta kinds of import {}", self.run), e)
+                })?;
+            named.extend(new);
+        }
+        Ok(())
+    }
+
     async fn insert<T: clickhouse::RowOwned + clickhouse::RowWrite>(
         &self,
         table: &'static str,
@@ -557,16 +609,21 @@ impl ImportWriter {
         if rows.is_empty() {
             return Ok(());
         }
-        self.on_lock("prove the job lock", async |lock| {
-            lock.prove("prove the job lock of the import").await
-        })
-        .await?;
+        self.prove().await?;
         send(&self.ch, table, rows, Some(self.ids.next()))
             .await
             .map_err(|e| {
                 self.ids
                     .error(&format!("insert {table} of import {}", self.run), e)
             })
+    }
+
+    /// An answer on the session of the job lock.
+    async fn prove(&self) -> Result<(), Error> {
+        self.on_lock("prove the job lock", async |lock| {
+            lock.prove("prove the job lock of the import").await
+        })
+        .await
     }
 
     /// `on_lock` with the client of the session.
