@@ -1,21 +1,22 @@
-//! `stats relay`: the statistics of one relay in one object, and the count of the relay list.
+//! `stats relay`: the statistics of one relay in one object.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
-    DayEvents, Denominator, KindMonth, Missing, MissingWord, NoParams, Question, RelayMeaning,
-    RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat, YesNoUnknown, share,
+    DayEvents, Denominator, KindMonth, Missing, MissingWord, MonthCoverage, NoParams, Question,
+    RelayMeaning, RelayOverlap, SeenOnNoOther, StatsRelayDoc, StatsRelayFormat, YesNoUnknown,
+    share,
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
 
 use super::ask::{Filter, Range};
 use super::deletions::within_budget;
-use super::frame::{Frame, Reads, Start, Tables, canonical, kept_months, newest, of_months, runs};
+use super::frame::{Frame, Reads, Start, Tables, canonical, kept_months, of_months, runs};
 use super::overlap::{End, of_not_stored, pairs};
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
-use crate::{Budget, Query, ReadError, Rest};
+use crate::{Budget, Query, ReadError};
 
 const TABLES: Tables = Tables {
     needed: &["relay_day", "relay_kind_month"],
@@ -95,7 +96,10 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         missing.0.push(("seen_on_no_other".to_owned(), word));
         None
     } else {
-        let rows = no_other(r, *id, &frame).await?;
+        let mut runs = runs(r, "seen_only_here", frame.months).await?;
+        runs.retain(|month, _| !frame.not_recorded.contains(month));
+        let mut rows = no_other(r, Some(*id), &runs).await?;
+        rows.retain(|row| row.events() > 0);
         let of = rows.iter().map(|row| (row.month, row.as_of)).collect();
         kept.extend(frame.kept("seen_only_here", &of));
         let (items, slot) = with_coverage(r, rows, frame.day).await?;
@@ -168,36 +172,74 @@ async fn since(r: Reads<'_>, relay: u32) -> Result<Option<String>, ReadError> {
     Ok(first.first().map(|day| month_name(month_of(*day))))
 }
 
-/// The events of one month seen on the relay and on no other.
-struct NoOther {
+/// The events of one month on one relay.
+pub(super) struct NoOther {
+    pub(super) relay: u32,
     month: u32,
-    /// `yes`, `no`, `unknown`.
+    /// Those seen on no other relay: `yes`, `no`, `unknown`.
     declared: [u64; 3],
-    /// The events of the month seen on the relay, up to the insert day of the run.
+    /// All of them, up to the insert day of the run.
     seen: u64,
     as_of: u16,
 }
 
-async fn no_other(r: Reads<'_>, relay: u32, frame: &Frame<0>) -> Result<Vec<NoOther>, ReadError> {
-    let (from, to) = frame.months;
+impl NoOther {
+    fn events(&self) -> u64 {
+        self.declared.iter().sum()
+    }
+
+    /// The object of the documents, with the denominators `of` of its month. `None`: the relay has no event of the month,
+    /// so there is no share.
+    pub(super) fn object(&self, of: Option<&MonthCoverage>) -> Option<SeenOnNoOther> {
+        let [yes, no, unknown] = self.declared;
+        let events = self.events();
+        Some(SeenOnNoOther {
+            month: month_name(self.month),
+            as_of: date(self.as_of.into()),
+            events,
+            // an import that was removed since the run leaves fewer events than the run counted
+            share: share(events, self.seen.max(events))?,
+            declared: YesNoUnknown { yes, no, unknown },
+            relays_covered: of.map(|c| c.relays_covered),
+            relays_collected: of.map(|c| c.relays_collected),
+            weighted_share: of.and_then(|c| c.weighted_share),
+            low_coverage: of.map(|c| c.low_coverage),
+        })
+    }
+}
+
+/// The events of the months `runs`, each with the insert day of its run, on the relay `relay` or on each relay that has
+/// some.
+pub(super) async fn no_other(
+    r: Reads<'_>,
+    relay: Option<u32>,
+    runs: &BTreeMap<u32, u16>,
+) -> Result<Vec<NoOther>, ReadError> {
+    if runs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let list = |of: Vec<String>| of.join(", ");
+    let months = list(runs.keys().map(u32::to_string).collect());
+    let days = list(runs.values().map(u16::to_string).collect());
+    let one = and_relay(relay);
     let sql = format!(
-        "WITH alone AS (SELECT month, sumIf(n, declared = 'yes') AS yes, sumIf(n, declared = 'no') AS no, \
-                               sumIf(n, declared = 'unknown') AS unknown, max(as_of) AS as_of \
-                        FROM bigbrotr.seen_only_here WHERE relay = {relay} AND month BETWEEN {from} AND {to}{} \
-                        GROUP BY month) \
-         SELECT a.month, a.yes, a.no, a.unknown, sumIf(k.n, k.ins <= a.as_of), a.as_of FROM alone AS a \
-         LEFT JOIN (SELECT month, ins, n FROM bigbrotr.relay_kind_month FINAL WHERE relay = {relay}) AS k \
-                ON k.month = a.month \
-         GROUP BY a.month, a.yes, a.no, a.unknown, a.as_of ORDER BY a.month",
-        frame.recorded("month")
+        "SELECT relay, month, sum(yes), sum(no), sum(unknown), sum(seen) FROM (\
+           SELECT relay, month, if(declared = 'yes', n, 0) AS yes, if(declared = 'no', n, 0) AS no, \
+                  if(declared = 'unknown', n, 0) AS unknown, 0 AS seen \
+           FROM bigbrotr.seen_only_here WHERE month IN ({months}){one} \
+           UNION ALL \
+           SELECT relay, month, 0, 0, 0, n FROM bigbrotr.relay_kind_month FINAL \
+           WHERE month IN ({months}) AND ins <= transform(month, [{months}], [{days}], 0){one}) \
+         GROUP BY relay, month ORDER BY relay, month"
     );
-    let rows: Vec<(u32, u64, u64, u64, u64, u16)> =
+    let rows: Vec<(u32, u32, u64, u64, u64, u64)> =
         r.rows("events on no other relay", &sql, &[]).await?;
-    let row = |(month, yes, no, unknown, seen, as_of)| NoOther {
+    let row = |(relay, month, yes, no, unknown, seen)| NoOther {
+        relay,
         month,
         declared: [yes, no, unknown],
         seen,
-        as_of,
+        as_of: runs.get(&month).copied().unwrap_or_default(),
     };
     Ok(rows.into_iter().map(row).collect())
 }
@@ -211,88 +253,25 @@ async fn with_coverage(
     let last = rows.last().map(|row| row.month);
     let months = rows.iter().map(|row| row.month).collect();
     let (coverage, slot) = of_months(r, months, last, day).await?;
-    let items = rows.into_iter().filter_map(|row| {
+    let items = rows.iter().filter_map(|row| {
         let month = month_name(row.month);
-        let of = coverage.iter().find(|c| c.month == month);
-        let [yes, no, unknown] = row.declared;
-        let events = yes + no + unknown;
-        Some(SeenOnNoOther {
-            month,
-            as_of: date(row.as_of.into()),
-            events,
-            // an import that was removed since the run leaves fewer events than the run counted
-            share: share(events, row.seen.max(events))?,
-            declared: YesNoUnknown { yes, no, unknown },
-            relays_covered: of.map(|c| c.relays_covered),
-            relays_collected: of.map(|c| c.relays_collected),
-            weighted_share: of.and_then(|c| c.weighted_share),
-            low_coverage: of.map(|c| c.low_coverage),
-        })
+        row.object(coverage.iter().find(|c| c.month == month))
     });
     Ok((items.collect(), slot))
 }
 
-/// The canonical relays of the registry, each with whether collect reads it now.
-async fn known_relays(r: Reads<'_>, relay: Option<u32>) -> Result<Vec<(u32, bool)>, ReadError> {
-    let one = relay.map_or(String::new(), |id| format!(" AND relay_id = {id}"));
-    let sql = format!(
-        "SELECT relay_id, url, toBool(ifNull(state = 'active', false)) FROM bb.relay \
-         WHERE url = relay AND network != 'import'{one}"
-    );
-    let known: Vec<(u32, String, bool)> = r.rows("relays of the registry", &sql, &[]).await?;
-    let relay = |(id, url, is_active): (u32, String, bool)| {
-        let is_collected = r.q.collect.collects(&url, is_active);
-        (id, is_collected)
-    };
-    Ok(known.into_iter().map(relay).collect())
+/// The condition for the rows of one relay, none for every relay.
+pub(super) fn and_relay(relay: Option<u32>) -> String {
+    relay.map_or_else(String::new, |id| format!(" AND relay = {id}"))
 }
 
 /// Whether collect reads the relay now.
 pub(super) async fn is_collected(r: Reads<'_>, relay: u32) -> Result<bool, ReadError> {
-    let known = known_relays(r, Some(relay)).await?;
-    Ok(known.iter().any(|(_, is_collected)| *is_collected))
-}
-
-/// The events of the last 30 days, by `created_at`, on each relay of the relay list.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Events30d {
-    /// By the registry number of the canonical relay, or why there is no count: `not_collected` when collect does not
-    /// read the relay, `not_recorded` when one of the months of the 30 days is not recorded.
-    pub of: BTreeMap<u32, Result<u64, MissingWord>>,
-    /// The last insert day of the counts, days since 1970-01-01, and the last of the 30 days.
-    pub as_of: u16,
-}
-
-impl Events30d {
-    /// What the numbers are: a relay can hold more than this installation could read there.
-    pub const LABEL: &str = "seen by this installation";
-}
-
-/// The events of the last 30 days that this installation saw on each known relay.
-pub async fn events_30d(q: &Query, rest: Rest) -> Result<Events30d, ReadError> {
-    const DAYS: u16 = 30;
-    const TABLE: &str = "relay_day";
-    let r = Reads { q, rest };
-    let (as_of, is_recorded) = newest(r, TABLE, DAYS).await?;
     let sql = format!(
-        "SELECT relay, sum(n) FROM bigbrotr.{TABLE} FINAL WHERE ins <= {as_of} \
-         AND day BETWEEN toDate({}) AND toDate({as_of}) GROUP BY relay",
-        as_of.saturating_sub(DAYS - 1)
+        "SELECT url, toBool(ifNull(state = 'active', false)) FROM bb.relay \
+         WHERE relay_id = {relay} AND url = relay AND network != 'import'"
     );
-    let counts: Vec<(u32, u64)> = r.rows("events of 30 days per relay", &sql, &[]).await?;
-    let counts: BTreeMap<u32, u64> = counts.into_iter().collect();
-    let known = known_relays(r, None).await?;
-    let count = |(id, is_collected): (u32, bool)| {
-        let events = counts.get(&id).copied().unwrap_or_default();
-        let events = match (is_collected, is_recorded) {
-            (false, _) => Err(MissingWord::NotCollected),
-            (true, false) => Err(MissingWord::NotRecorded),
-            (true, true) => Ok(events),
-        };
-        (id, events)
-    };
-    Ok(Events30d {
-        of: known.into_iter().map(count).collect(),
-        as_of,
-    })
+    let known: Vec<(String, bool)> = r.rows("relay of the registry", &sql, &[]).await?;
+    let is_collected = |(url, is_active): &(String, bool)| r.q.collect.collects(url, *is_active);
+    Ok(known.iter().any(is_collected))
 }

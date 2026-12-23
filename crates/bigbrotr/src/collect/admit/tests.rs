@@ -15,7 +15,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic, synthetic_at};
 use bigbrotr_replay::{Config, Hostile, Rate, Server};
 use bigbrotr_store::chain;
-use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
 use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
@@ -1444,15 +1444,15 @@ async fn fallback_full_live_never_waits() {
 // stages::tally_by_path. Property: each copy that the stage sends to the chain counts once in the tally of the stage
 // summary, by how its verdict came: by the map with no read, by a fallback read that found the body, as a new body
 // after a read, or unchecked, a live copy written at once while the fallback queue is full; while copies wait, the
-// summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The bodies that no
-// read checked bound the repeated bodies from above. Source of truth: docs/spec/collect.md#dedupe-map ("When the
-// queue is full, history waits. A live copy never waits"; the only source of repeated bodies),
-// docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter of the stage, the copies this test sends, and
-// `events` read by SQL with its merges stopped. Hostile: a live copy of a stored id while the queue is full. Race: that
-// live copy and the history copy of the same id that waits for its answer. Restricted: the fallback read is held. The
-// stage runs on a clock that the test holds at one instant, and the test reads the summary at that instant: the shares
-// of the last minute hold every copy, whatever time the engines take (#2069: on the wall clock, a wait of over 60 s
-// between the two live copies and the end left them out of `new_share`).
+// summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The share of repeated
+// bodies is exact: over the bodies written it is the rows of `events` above its ids. Source of truth:
+// docs/spec/collect.md#dedupe-map ("When the queue is full, history waits. A live copy never waits"; the only source of
+// repeated bodies), docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter of the stage, the copies this
+// test sends, and `events` read by SQL with its merges stopped. Hostile: a live copy of a stored id while the queue is
+// full. Race: that live copy and the history copy of the same id that waits for its answer. Restricted: the fallback
+// read is held. The stage runs on a clock that the test holds at one instant, and the test reads the summary at that
+// instant: the shares of the last minute hold every copy, whatever time the engines take (#2069: on the wall clock, a
+// wait of over 60 s between the two live copies and the end left them out of `new_share`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tally_by_path() {
     let db = TempDb::new().await;
@@ -1542,11 +1542,12 @@ async fn tally_by_path() {
         BTreeMap::new(),
     ))
     .await;
-    let tally = run.tally.clone();
+    let (tally, acks) = (run.tally.clone(), run.acks.clone());
     let (stage, chain, metrics) = run.stop();
     stage.await.unwrap();
     chain.await.unwrap().unwrap();
 
+    tally.ack(now, &acks.borrow().unwrap());
     let c = tally.collect(now, &stages::Reading::default());
     let (known, new) = (verdicts(&metrics, "known"), verdicts(&metrics, "new"));
     assert_eq!((known, new), (2, 4));
@@ -1559,10 +1560,9 @@ async fn tally_by_path() {
         (0, 0)
     );
     // Two of the four bodies went unchecked; one of them repeats a stored body.
-    assert_eq!(c.ingest.repeated_bodies_share, 0.5);
     let repeated = count(&db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await;
     assert_eq!(repeated, 1);
-    assert!(c.ingest.repeated_bodies_share * 4.0 >= f64::from(u32::try_from(repeated).unwrap()));
+    assert_eq!(c.ingest.repeated_bodies_share * 4.0, 1.0);
 }
 
 // Property: W never passes the receive time of a live copy that waits for its fallback answer, so no epoch
@@ -2698,10 +2698,130 @@ async fn need_split() {
             (fresh.id, fresh.created_at, fresh.kind, a, now + 1)
         ]
     );
+    // No read checked the body of the live copy: the chain does.
     assert!(
         sent.iter()
-            .any(|i| matches!(i, Item::Copy(c, Seen::New, _) if c.event().id == fresh.id))
+            .any(|i| matches!(i, Item::Copy(c, Seen::Unsure, _) if c.event().id == fresh.id))
     );
+}
+
+// Property: a live copy that no read checked (`Unsure`) and the body that a refetch brings of the same id, whose stored
+// row is `lean`, are one row of their epoch, in either order: `full`, with the first insert day, so no new event. The
+// chain still counts it as a body that repeats a stored one, and it counts as one late richer row of its kind. An
+// `Unsure` copy that comes alone raises the level too (its insert day: #2632). Race: the live copy of the first event
+// comes between the fallback read of the refetch and its answer, that of the second after it. Source of truth:
+// docs/spec/collect.md#dedupe-map ("A live copy treated as new"), docs/spec/collect.md#refetch, docs/spec/data.md
+// ("`ins` of a stored id"), and the rows by SQL.
+#[tokio::test]
+async fn an_unsure_copy_beside_a_raise() {
+    let db = TempDb::new().await;
+    let a = relay(&db, "wss://a.example").await;
+    let (now, events) = (now_ms(), synthetic(3));
+    let first = now - 5 * 86_400_000;
+    let mut writer = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    for e in &events {
+        let r = Received {
+            relay: a,
+            session: SessionId(1),
+            method: Method::Req,
+            raw: e.to_json().into(),
+            recv_ms: first,
+            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        };
+        let lean = KindPolicy::all(Level::Lean);
+        epoch.push(
+            admit(&r, &lean, MAX_EVENT_SIZE, |_| None).unwrap(),
+            Seen::New,
+        );
+    }
+    testkit::seal(&mut epoch, first, first);
+    writer.commit(&epoch).await.unwrap();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) \
+             SELECT 'facet_month', k, now(), 'done', now() FROM generate_series(0, 65535) AS k",
+        )
+        .await
+        .unwrap();
+
+    let (items, mut rows) = mpsc::channel(64);
+    let (hub, _toward, _) = Hub::new();
+    let store = Arc::new(db.store_as("collect").await);
+    let (want, announcers) = wanted_of(db.store_as("collect").await);
+    let mut s = Stage::new(
+        items,
+        Admission {
+            read: read_of(store),
+            want,
+            announcers,
+            bounds: Bounds::default(),
+            metrics: AdmitMetrics::default(),
+            queue_max: 2,
+            map: Arc::default(),
+            hub: Some(hub.clone()),
+            refused: None,
+            board: Board::default(),
+            shares: Shares::default(),
+            tally: stages::Tally::default(),
+            evidence: None,
+            provenance: true,
+            clock: Arc::new(chain::Wall),
+            cold: watch::channel(ColdBytes::default()).1,
+        },
+    );
+    hub.refetch(SessionId(3));
+    for r in [
+        open(2, a, Method::Live, "{}", now),
+        open(3, a, Method::Req, "{}", now),
+        copy(&events[0], a, 3, Method::Req, now),
+        copy(&events[1], a, 3, Method::Req, now),
+    ] {
+        assert!(s.report(r).await.is_ok());
+    }
+    let answer = s.next_read().unwrap().await;
+    // No room in the queue: a live copy is treated as new.
+    s.queue_max = 0;
+    let live = |e| copy(e, a, 2, Method::Live, now);
+    assert!(s.report(live(&events[0])).await.is_ok());
+    assert!(s.answered(answer).await.is_ok());
+    assert!(s.report(live(&events[1])).await.is_ok());
+    assert!(s.report(live(&events[2])).await.is_ok());
+    drop(s);
+
+    let mut epoch = testkit::epoch(2);
+    let mut sent = Vec::new();
+    while let Some(item) = rows.recv().await {
+        match item {
+            Item::Copy(c, seen, _) => {
+                sent.push((c.event().id, seen == Seen::Unsure));
+                epoch.push(c, seen);
+            }
+            Item::Raised(c, ins, _) => {
+                sent.push((c.event().id, false));
+                epoch.push_stored(c, ins);
+            }
+            _ => {}
+        }
+    }
+    let [x, y, z] = [events[0].id, events[1].id, events[2].id];
+    assert_eq!(
+        sent,
+        [(x, true), (x, false), (y, false), (y, true), (z, true)]
+    );
+    testkit::seal(&mut epoch, now, now);
+    assert_eq!(writer.commit(&epoch).await.unwrap().repeated, 3);
+    let full = "SELECT count() FROM events FINAL WHERE level = 'full' AND content != ''";
+    assert_eq!(count(&db, full).await, 3);
+    assert_eq!(count(&db, "SELECT count() FROM events FINAL").await, 3);
+    let [x, y] = [x, y].map(|id| hex::encode(id.0));
+    let day = first / 86_400_000;
+    let kept = format!("{full} AND ins = {day} AND id IN (unhex('{x}'), unhex('{y}'))");
+    assert_eq!(count(&db, &kept).await, 2);
+    let late = "SELECT sum(late)::bigint FROM level_raise";
+    let late: i64 = db.postgres().query_one(late, &[]).await.unwrap().get(0);
+    assert_eq!(late, 2);
 }
 
 // Property: a stop that comes while the `wanted` write of a need list waits for PostgreSQL loses no announcement:

@@ -32,6 +32,8 @@ tokio-postgres.workspace = true
 zstd.workspace = true
 
 [dev-dependencies]
+# The documents that the tables of the jobs fill, against the record that the jobs read.
+bigbrotr-query.workspace = true
 # Signed events for the epochs of the closure test.
 bigbrotr-replay.workspace = true
 # TempDb (docs/spec/code.md#integration).

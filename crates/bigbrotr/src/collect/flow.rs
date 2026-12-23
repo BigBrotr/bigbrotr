@@ -30,6 +30,7 @@ use bigbrotr_core::{EventId, Method, RelayId};
 use bigbrotr_net::actor::status::{Socket, Status};
 use bigbrotr_net::actor::{Handle, LiveSub};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::verify::Verify;
 use bigbrotr_store::governor::{self, Clock, Governor, Live, Neg};
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
@@ -517,6 +518,8 @@ pub(super) struct Summary {
     /// The memory of history, which the stage and the runner fill.
     pub(super) account: Account,
     pub(super) gauges: BigbrotrMetrics,
+    /// The pool that checks the copies of the actors.
+    pub(super) verify: Verify,
 }
 
 /// The bytes that the sockets of the actors received, into the monthly transfer of the governor
@@ -895,7 +898,7 @@ impl Flow {
                         if let Some(a) = ack {
                             // A full channel drops the time: the chain never waits for the governor.
                             let _ = self.chain_times.try_send(Duration::from_millis(u64::from(a.chain_ms)));
-                            self.summary.tally.ack(now_ms(), a.w_ms, a.locators_ms);
+                            self.summary.tally.ack(now_ms(), &a);
                         }
                     }
                     Err(_) => acks_open = false,
@@ -976,7 +979,7 @@ impl Flow {
     }
 
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
-    /// the chain, the sockets, the memory and the ids of the dedupe map now.
+    /// the chain, the sockets, the memory, the ids of the dedupe map and the verify pool now.
     fn reading(&mut self, seen: Seen) -> Reading {
         // The read never waits for the map, as the actors' fingerprint lookup: a blocking read would hold the tick for
         // as long as a window load holds the write lock. A tick that finds the map being written keeps the count of
@@ -999,6 +1002,7 @@ impl Flow {
             read_pause_s: net.read_pause_seconds.get(),
             memory: stages::memory(self.summary.tally.share()),
             map_entries: self.map_entries,
+            verify: Some(stages::Worked::of(&self.summary.verify)),
         }
     }
 }

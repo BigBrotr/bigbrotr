@@ -930,7 +930,6 @@ impl By {
         match (seen, self) {
             (Seen::Known { .. }, By::Read) => Decided::Read,
             (Seen::Known { .. }, _) => Decided::Map,
-            (_, By::Unchecked) => Decided::Unchecked,
             _ => Decided::New,
         }
     }
@@ -1724,7 +1723,8 @@ impl Stage {
             self.gauge();
             Ok(())
         } else if p.copy.method() == Method::Live {
-            // A live copy never waits: verified and written; the engine merges a repeated body.
+            // A live copy never waits: verified and written. The chain counts a body that repeats a stored one, and the
+            // engine merges it.
             self.done(p.copy.session());
             self.write(p, By::Unchecked).await
         } else {
@@ -1879,9 +1879,11 @@ impl Stage {
         self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
         let session = p.copy.session();
         let body = body_of(&p);
-        let item = match raised {
-            Some(ins) => Item::Raised(p.copy, ins, p.permit),
-            None => Item::Copy(p.copy, seen, p.permit),
+        let item = match (raised, seen, by) {
+            (Some(ins), ..) => Item::Raised(p.copy, ins, p.permit),
+            // No read checked it: the chain reads whether `events` holds its body (docs/spec/collect.md#dedupe-map).
+            (None, Seen::New, By::Unchecked) => Item::Copy(p.copy, Seen::Unsure, p.permit),
+            (None, ..) => Item::Copy(p.copy, seen, p.permit),
         };
         self.send(item).await?;
         match (&self.hub, p.fetched) {

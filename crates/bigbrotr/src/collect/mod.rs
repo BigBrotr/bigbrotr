@@ -407,6 +407,7 @@ impl Inputs<'_> {
             (bandwidth, gap, provenance, lists),
             (Arc::new(TokioClock::default()), &handles.net),
         );
+        let verify = shared.verify.clone();
 
         let (reports, reports_rx) = mpsc::channel(QUEUE);
         let (items, items_rx) = mpsc::channel(QUEUE);
@@ -502,6 +503,7 @@ impl Inputs<'_> {
             map: map_of_flow,
             account,
             gauges: handles.bigbrotr.clone(),
+            verify,
         };
         let flow = tokio::spawn(
             governed_flow(

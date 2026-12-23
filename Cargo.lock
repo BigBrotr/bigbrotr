@@ -298,6 +298,7 @@ name = "bigbrotr-jobs"
 version = "0.1.0"
 dependencies = [
  "bigbrotr-core",
+ "bigbrotr-query",
  "bigbrotr-replay",
  "bigbrotr-store",
  "clap",
