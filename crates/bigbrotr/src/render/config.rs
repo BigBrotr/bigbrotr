@@ -327,8 +327,9 @@ fn changes(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         row(s, &change.key, CHANGE, &values, &change.origin, &[]);
         for effect in &change.effects {
             paragraph(s, style, &format!("{:6}", ""), 6, &effect.text);
+            // Whole on one line, for a copy: a list of kinds has no place to break.
             if let Some(run) = &effect.run {
-                paragraph(s, style, &format!("{:8}", ""), 8, run);
+                let _ = writeln!(s, "{:8}{run}", "");
             }
         }
     }
@@ -355,14 +356,21 @@ fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         return;
     }
     let mut lines = vec![doc.apply.join(" && ")];
-    if let Some((last, others)) = doc.not_applied.split_last() {
+    let mut roles: Vec<&str> = doc.not_applied.iter().map(String::as_str).collect();
+    let collect = roles.contains(&"collect");
+    let stops = collect && doc.estimate.as_ref().is_some_and(|e| !e.collects);
+    if stops {
+        roles.retain(|role| *role != "collect");
+        lines.push("it stops collect: no kind is stored, so no relay is read".to_owned());
+    }
+    if let Some((last, others)) = roles.split_last() {
         let roles = if others.is_empty() {
-            last.clone()
+            (*last).to_owned()
         } else {
             format!("{} and {last}", others.join(", "))
         };
         // Only collect holds live sockets.
-        let gap = if doc.not_applied.iter().any(|r| r == "collect") {
+        let gap = if collect && !stops {
             ": live sockets close for a few seconds, and the gap is fetched again as req"
         } else {
             ""

@@ -201,7 +201,7 @@ fn changes_of_levels() {
             "bigbrotr.toml:5",
             &[
                 "new events of kinds 30, 32 are stored without content, signature and tags",
-                "rows already stored stay full; the file never deletes. To free their space:",
+                "rows already stored stay full; the file never deletes. Once it is applied, this frees their space:",
                 "bigbrotr prune --kinds 30,32 --to meta",
             ]
         )]
@@ -214,7 +214,7 @@ fn changes_of_levels() {
             &[
                 "kind 7 is counted and dropped; sessions name it in their filter",
                 "past absence of kind 7 stays unknown, never zero",
-                "rows already stored stay; the file never deletes. To free their space:",
+                "rows already stored stay; the file never deletes. Once it is applied, this frees their space:",
                 "bigbrotr prune --kinds 7",
             ]
         )]
@@ -378,6 +378,108 @@ fn changes_of_other_keys() {
     }
 }
 
+/// Property: each command of a change is printed whole on one line, also a list of kinds of over 80 columns, so that a
+/// person can paste it. A file that stores no kind stops collect and restarts the others: no word of a restart of
+/// collect or of a gap that is fetched again. Source of truth: the commands of the document; `scale: 0` of
+/// docs/spec/config.md#reload.
+#[test]
+fn commands_whole_and_collect_stops() {
+    let applied = Applied {
+        collect: Some(false),
+        census: Some(false),
+        maintain: Some(true),
+        collect_since_ms: None,
+    };
+    let shown = |collect: &str, kinds: &str| {
+        let new = file(collect, kinds);
+        let changes = changes(&new, &file("", ""), unread);
+        let runs: Vec<String> = changes
+            .iter()
+            .flat_map(|c| &c.effects)
+            .filter_map(|e| e.run.clone())
+            .collect();
+        let doc = document(new, install(applied, changes));
+        (runs, crate::render::config_check(&doc, &TERMINAL))
+    };
+    let (runs, text) = shown("default = \"meta\"", "");
+    assert!(runs.iter().any(|run| run.len() > 80), "{runs:?}");
+    for run in &runs {
+        let line = format!("        {run}");
+        assert!(text.lines().any(|l| l == line), "{run}: {text}");
+    }
+    assert!(text.contains("it restarts collect and census: live sockets"));
+
+    let (_, text) = shown("default = \"skip\"", "encrypted = \"skip\"");
+    let apply = "docker compose up -d\n        it stops collect: no kind is stored, so no relay is read\n        it restarts census\n";
+    assert!(text.contains(apply), "{text}");
+    assert!(!text.contains("fetched again"), "{text}");
+}
+
+/// Property: a change that moves a limit of an engine names the engine that Compose makes again, once for each key that
+/// moves it; the same value written in another way, and a change of a list that turns neither Tor nor the ranking on or
+/// off, name none. Source of truth: the rows `memory`, `cores`, `networks` and `[rank] seeds` of
+/// docs/spec/config.md#reload.
+#[test]
+fn engines_made_again_are_named() {
+    const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let of = |collect: &str, resources: &str, rank: &str| {
+        checked(&format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n{collect}\n[resources]\n{resources}\n[rank]\n{rank}\n"
+        ))
+    };
+    let tor = "networks = [\"clearnet\", \"tor\"]";
+    let seeds = format!("seeds = [\"{SEED}\"]");
+    let base = || of("", "memory = \"11GB\"\ncores = 2", "");
+    let both = "ClickHouse and PostgreSQL";
+    for (new, key, engines) in [
+        (
+            of("", "memory = \"12GB\"\ncores = 2", ""),
+            "resources.memory",
+            Some(both),
+        ),
+        (
+            of("", "memory = \"11GB\"\ncores = 1", ""),
+            "resources.cores",
+            Some("ClickHouse"),
+        ),
+        (
+            of(tor, "memory = \"11GB\"\ncores = 2", ""),
+            "collect.networks",
+            Some(both),
+        ),
+        (
+            of("", "memory = \"11GB\"\ncores = 2", &seeds),
+            "rank.seeds",
+            Some(both),
+        ),
+        (
+            of("since = \"3 days\"", "memory = \"11000MB\"\ncores = 2", ""),
+            "collect.since",
+            None,
+        ),
+    ] {
+        let changes = changes(&new, &base(), unread);
+        let [change] = &changes[..] else {
+            panic!("{key}: {changes:?}")
+        };
+        assert_eq!(change.key, key);
+        let named: Vec<&str> = change
+            .effects
+            .iter()
+            .map(|e| e.text.as_str())
+            .filter(|text| text.starts_with("Compose makes"))
+            .collect();
+        let want = engines.map(|e| {
+            format!("Compose makes {e} again, with other limits; every role waits for that")
+        });
+        assert_eq!(
+            named,
+            want.iter().map(String::as_str).collect::<Vec<_>>(),
+            "{key}"
+        );
+    }
+}
+
 /// Property: a file that makes the installation public says who reads from then on, and gives the two checks of the
 /// example, each on a line of its own; with one surface only its own words and check; with no public name, on the way
 /// back to private, and for another change of a public file none. Source of truth: the second example of
@@ -424,7 +526,9 @@ fn change_to_public() {
         back.contains("      every request needs a token\n"),
         "{back}"
     );
-    let none = [back, of(private, public, None), of(public, &api, name)];
+    let less = of(public, &api, name);
+    assert!(less.contains("reads /v1 with no token"), "{less}");
+    let none = [back, of(private, public, None), less];
     assert!(none.iter().all(|text| then(text).is_none()), "{none:?}");
 }
 

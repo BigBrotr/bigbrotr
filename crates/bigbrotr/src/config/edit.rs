@@ -34,8 +34,9 @@ pub(crate) struct Change {
     pub(crate) kinds: Option<String>,
     /// What a `prune` of them would take now; `null` when it was not counted, and when nothing goes down.
     pub(crate) stored: Option<Stored>,
-    /// What a level does to new events and to the rows already stored, in order, what a list gains and loses, and who
-    /// reads with another `access`; empty for every other key.
+    /// What a level does to new events and to the rows already stored, in order, what a list gains and loses, who reads
+    /// after a change of `access` or of the surfaces of a public file, and the engines that get other limits; empty for
+    /// every other key.
     pub(crate) effects: Vec<Effect>,
 }
 
@@ -77,7 +78,7 @@ pub(crate) fn changes(
     old: &Checked,
     count: impl FnMut(&Lowered<'_>) -> Option<Stored>,
 ) -> Vec<Change> {
-    let (Some((now, _)), Some((was, _))) = (&new.valid, &old.valid) else {
+    let (Some((now, derived)), Some((was, before))) = (&new.valid, &old.valid) else {
         return Vec::new();
     };
     // A key that the new file does not set has no line.
@@ -91,6 +92,7 @@ pub(crate) fn changes(
         Some(origin) => (*origin).to_owned(),
         None => "line removed: default".to_owned(),
     };
+    let machine = crate::machine::cores();
     let mut changes = levels(&now.kinds, &was.kinds, origin, count);
     for key in KEYS.iter().filter(|key| !of_levels(key)) {
         let [old, new] = [was, now].map(|config| value(key, config));
@@ -98,18 +100,38 @@ pub(crate) fn changes(
             continue;
         }
         let path = key.path();
+        let engines = match path.as_str() {
+            "resources.cores" if now.cores.of(machine) != was.cores.of(machine) => {
+                Some("ClickHouse")
+            }
+            "resources.memory" if derived.memory != before.memory => Some(ENGINES),
+            "collect.networks" if now.helpers().tor != was.helpers().tor => Some(ENGINES),
+            "rank.seeds" if now.helpers().rank != was.helpers().rank => Some(ENGINES),
+            _ => None,
+        };
         let [before, after] = [(&old, was), (&new, now)].map(|(v, config)| items(v, config));
         let shown = |value, items: &Option<Items>| match items {
             Some(items) => items.iter().map(|(_, shown)| shown.as_str()).collect(),
             None => value,
         };
+        let mut effects = match (&before, &after) {
+            (Some(before), Some(after)) => moved(before, after),
+            _ if path == ACCESS => vec![reads(&now.serve)],
+            _ => Vec::new(),
+        };
+        // A change of `access` says it on its own line.
+        if path == SURFACES && [was, now].iter().all(|c| c.serve.access == Access::Public) {
+            effects.push(reads(&now.serve));
+        }
+        effects.extend(engines.map(|names| {
+            let text = format!(
+                "Compose makes {names} again, with other limits; every role waits for that"
+            );
+            effect(text, None)
+        }));
         changes.push(Change {
             origin: origin(&path),
-            effects: match (&before, &after) {
-                (Some(before), Some(after)) => moved(before, after),
-                _ if path == ACCESS => vec![reads(&now.serve)],
-                _ => Vec::new(),
-            },
+            effects,
             key: path,
             old: shown(old, &before),
             new: shown(new, &after),
@@ -122,8 +144,11 @@ pub(crate) fn changes(
 }
 
 const ACCESS: &str = "serve.access";
+const SURFACES: &str = "serve.surfaces";
+/// The engines whose limits are shares of `memory` (docs/spec/config.md#shares).
+const ENGINES: &str = "ClickHouse and PostgreSQL";
 
-/// Who reads with the new `access` (docs/spec/config.md#serve).
+/// Who reads with the new `access` and the new `surfaces` (docs/spec/config.md#serve).
 fn reads(serve: &Settings) -> Effect {
     if serve.access == Access::Private {
         return effect("every request needs a token".to_owned(), None);
@@ -410,7 +435,7 @@ impl Group {
         stay: impl Fn(Option<String>) -> String,
     ) -> Vec<Effect> {
         let prune = |kinds: &str| Some(format!("bigbrotr prune --kinds {kinds}{to}"));
-        let deletes = "; the file never deletes. To free";
+        let frees = "; the file never deletes. Once it is applied, this frees";
         vec![match stored {
             Some(stored) if stored.events == 0 => {
                 let above = match self.to {
@@ -421,13 +446,13 @@ impl Group {
             }
             Some(stored) => effect(
                 format!(
-                    "{}{deletes} {} (estimate):",
+                    "{}{frees} {} (estimate):",
                     stay(Some(thousands(stored.events))),
                     about_bytes(stored.bytes)
                 ),
                 prune(&stored.kinds),
             ),
-            None => effect(format!("{}{deletes} their space:", stay(None)), prune(list)),
+            None => effect(format!("{}{frees} their space:", stay(None)), prune(list)),
         }]
     }
 }
