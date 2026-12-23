@@ -29,6 +29,7 @@ use super::eval::{Change, at};
 use super::metrics::AlertMetrics;
 use super::{PAGE, Severity, anchor};
 use crate::date::unix_ms;
+use crate::render::inert::inert_cut;
 use crate::status::HEARTBEAT;
 
 /// The variables that name the two secret files.
@@ -40,6 +41,10 @@ const RETRIES_MS: [i64; 3] = [60_000, 300_000, 900_000];
 const HEARTBEAT_MS: i64 = 300_000;
 /// A request with no answer in this time failed: a target that hangs never holds a task for long.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
+
+/// The most characters of the line for a chat: a Discord webhook refuses a post with a longer `content`, and the list of
+/// relays of `ListedRelayDown` has no bound.
+const LINE_MAX: usize = 2_000;
 
 /// The name of the target of `notify_url`, in the logs (docs/spec/security.md#logs); that of `heartbeat_url` is
 /// `HEARTBEAT`.
@@ -215,21 +220,18 @@ impl NotifyDoc {
     }
 
     /// The document with its line for a person in `text` and `content`. A post that wakes nobody says so in place of the
-    /// severity.
+    /// severity. A value that does not fit is cut, so the fix and the page always stand.
     fn with_line(self) -> NotifyDoc {
         let word = match self.kind {
             Kind::Firing => &self.severity,
             Kind::Resolved => "resolved",
             Kind::Test => "test",
         };
-        let mut line = format!(
-            "[{}] {word} · {}: {}",
-            self.instance, self.alert, self.value
-        );
-        if let Some(fix) = self.fix.first() {
-            line = format!("{line} · fix: {fix}");
-        }
-        let line = format!("{line} · {}", self.doc);
+        let head = format!("[{}] {word} · {}: ", self.instance, self.alert);
+        let fix = self.fix.first().map(|fix| format!(" · fix: {fix}"));
+        let tail = format!("{} · {}", fix.unwrap_or_default(), self.doc);
+        let room = LINE_MAX.saturating_sub(head.chars().count() + tail.chars().count());
+        let line = format!("{head}{}{tail}", inert_cut(&self.value, room));
         NotifyDoc {
             text: line.clone(),
             content: line,

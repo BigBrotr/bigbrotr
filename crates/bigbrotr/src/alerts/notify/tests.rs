@@ -9,7 +9,7 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::alerts::tests::{asked, calm};
-use crate::alerts::{Backup, Beside, Inputs, Previous, evaluate, inputs};
+use crate::alerts::{Backup, Beside, Inputs, Previous, RelayDown, evaluate, inputs};
 use crate::status::read;
 use crate::status::tests::{NOW, derived, governor, hostile_relay, part};
 
@@ -561,6 +561,44 @@ async fn notify_text_for_chat() {
             assert!(!line.contains(marker), "{marker:?} in {line}");
         }
     }
+}
+
+// Property: with 300 relays of the list down, the line for a chat has 2,000 characters, the most that a Discord webhook
+// takes in `content`: the value is cut, with `…` at its end, and the first fix and the page stand; `value` has every
+// relay. With one relay down nothing is cut. Source of truth: docs/spec/deploy.md#monitoring, the limit of `content` in
+// the webhook reference of Discord, the lines written here.
+#[test]
+fn a_long_value_fits_a_chat() {
+    let post = |relays: u32| {
+        let i = Inputs {
+            listed_down: (0..relays)
+                .map(|n| RelayDown {
+                    relay: 10_000 + n,
+                    health: "down",
+                })
+                .collect(),
+            ..calm()
+        };
+        let held = evaluate(&i, &Previous::default(), NOW).next;
+        let e = evaluate(&i, &held, NOW + 300_000);
+        let change = e.changes.iter().find(|c| c.rule.name == "ListedRelayDown");
+        NotifyDoc::of(change.unwrap(), &e.verdict, "attic")
+    };
+    let head = "[attic] warn · ListedRelayDown: relay 10000 down";
+    let tail = format!(
+        " · fix: bigbrotr relay show <url> · {}",
+        anchor("ListedRelayDown")
+    );
+    assert_eq!(post(1).text, format!("{head}{tail}"));
+    let long = post(300);
+    assert_eq!(long.text.chars().count(), 2_000);
+    assert_eq!(long.text, long.content);
+    assert!(
+        long.text
+            .starts_with(&format!("{head}, relay 10001 down, "))
+    );
+    assert!(long.text.ends_with(&format!("…{tail}")), "{}", long.text);
+    assert!(long.value.ends_with(", relay 10299 down"));
 }
 
 // notify_has_no_relay_bytes. Property: with markers in a relay URL (host, path and query), in its last error (a NOTICE

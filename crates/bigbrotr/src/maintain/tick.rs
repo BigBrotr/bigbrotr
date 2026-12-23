@@ -276,6 +276,8 @@ impl Maintain<'_> {
             let stored = self.coordination.alerts().await?;
             self.courier.restore(&stored);
             self.previous = Previous::restore(stored);
+            // The first evaluation can wait: until then the series say what `status` reads.
+            self.courier.metrics.firing.set(&self.previous.firing());
             self.undelivered = self.previous.undelivered();
             self.loaded = true;
         }

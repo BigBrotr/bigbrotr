@@ -133,9 +133,10 @@ fn doc(got: &Got) -> NotifyDoc {
 
 // maintain::alert_metrics. Property: a backup that is late sets the series of `BackupLate` to 1 at the tick that finds
 // it, and to 0 at the tick after a backup ended, while every other rule has its series at 0, also before the first
-// tick; each post that the webhook refuses, and each heartbeat that is sent, adds 1 to its counter, and a post that is
-// accepted adds none. Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the
-// rule list, the requests that the two receivers read.
+// tick; the next maintain, whose first evaluation waits for collect, shows the alert that still fires. Each post that
+// the webhook refuses, and each heartbeat that is sent, adds 1 to its counter, and a post that is accepted adds none.
+// Source of truth: docs/spec/flow.md#metrics (the alert rows) and #alerts (`BackupLate`: 26 h), the rule list, the
+// requests that the two receivers read.
 #[tokio::test]
 async fn alert_metrics() {
     let db = TempDb::new().await;
@@ -203,6 +204,17 @@ async fn alert_metrics() {
         assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
         assert_eq!(counted(), sent);
     }
+
+    // The next maintain, on the handles of a new process: collect is silent, so it evaluates no rule yet.
+    let mut c = courier(None, None);
+    c.metrics = m.courier.metrics.clone();
+    c.metrics.firing.set(&[]);
+    let mut next = maintain(&db, &db.postgres_url(), c).await;
+    next.target = true;
+    next.tick(at(late + 11 * 60_000)).await;
+    assert!(next.loaded);
+    assert_eq!(rules(), [("BackupLate".to_owned(), "1".to_owned())]);
+    next.stop(at(late + 11 * 60_000)).await;
 
     pg.execute(
         "INSERT INTO job (name, args, state, started, ended) \
