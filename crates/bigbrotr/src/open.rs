@@ -19,7 +19,7 @@ const VARIABLE: &str = "BIGBROTR_TOKENS_FILE";
 /// The name of the file in the folder of the secrets.
 pub(crate) const FILE: &str = "serve_tokens";
 /// Where the release `compose.yaml` publishes serve on the host.
-const PUBLISHED: &str = "127.0.0.1:7070";
+pub(crate) const PUBLISHED: &str = "127.0.0.1:7070";
 
 /// `bigbrotr.open/1`: the login link of one token. It holds the secret of the token.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -84,14 +84,14 @@ fn text(doc: &OpenDoc) -> String {
 
 /// The tokens file: the one of its variable, else the file of `init` in the folder of the secrets.
 pub(crate) fn file(env: impl Fn(&str) -> Option<String>) -> PathBuf {
-    let set = |name: &str| env(name).filter(|value| !value.trim().is_empty());
-    set(VARIABLE).map_or_else(
-        || {
-            let folder = set("BIGBROTR_SECRETS_DIR").unwrap_or_else(|| "/run/secrets".to_owned());
-            Path::new(&folder).join(FILE)
-        },
-        PathBuf::from,
-    )
+    let set = env(VARIABLE).filter(|value| !value.trim().is_empty());
+    set.map_or_else(|| secret(env, FILE), PathBuf::from)
+}
+
+/// The file `name` of the folder of the secrets.
+pub(crate) fn secret(env: impl Fn(&str) -> Option<String>, name: &str) -> PathBuf {
+    let folder = env("BIGBROTR_SECRETS_DIR").filter(|value| !value.trim().is_empty());
+    Path::new(folder.as_deref().unwrap_or("/run/secrets")).join(name)
 }
 
 /// The tokens of the file at `path`, at least one. A refusal holds no byte of the file.
@@ -107,28 +107,36 @@ pub(crate) fn read(path: &Path) -> Result<Vec<Token>, Failure> {
             )],
         )
     };
-    let unusable = |why: String, fix: String| {
-        Failure::config(
-            format!("the tokens file {shown} cannot be used"),
-            why,
-            vec![fix],
-        )
-    };
+    let what = "the tokens file";
     let secret = read_secret(path).map_err(|why| match why {
         Refused::Missing => none(),
-        Refused::Mode(_) => unusable(why.to_string(), format!("chmod 600 {}", shell_word(&shown))),
-        _ => unusable(
-            why.to_string(),
-            "see the file rules: docs/spec/security.md#secrets".into(),
-        ),
+        _ => refused(what, path, &why),
     })?;
-    let form = "one token a line: name, secret, rows per minute, scope (docs/spec/api.md#access)";
-    let text = std::str::from_utf8(secret.bytes())
-        .map_err(|_| unusable("not UTF-8 text".into(), form.into()))?;
-    let tokens = tokens::parse(text)
-        .map_err(|bad| unusable(format!("line {}: {}", bad.line, bad.why), form.into()))?;
+    let form = |why: String| {
+        let form =
+            "one token a line: name, secret, rows per minute, scope (docs/spec/api.md#access)";
+        unusable(what, path, why, vec![form.to_owned()])
+    };
+    let text = std::str::from_utf8(secret.bytes()).map_err(|_| form("not UTF-8 text".into()))?;
+    let tokens =
+        tokens::parse(text).map_err(|bad| form(format!("line {}: {}", bad.line, bad.why)))?;
     if tokens.is_empty() {
         return Err(none());
     }
     Ok(tokens)
+}
+
+/// The secret file `what` at `path` breaks a file rule (docs/spec/security.md#secrets).
+pub(crate) fn refused(what: &str, path: &Path, why: &Refused) -> Failure {
+    let fix = match why {
+        Refused::Mode(_) => format!("chmod 600 {}", shell_word(&crate::key::shown(path))),
+        _ => "see the file rules: docs/spec/security.md#secrets".into(),
+    };
+    unusable(what, path, why.to_string(), vec![fix])
+}
+
+/// The secret file `what` at `path` is of no use: `why` holds no byte of it.
+pub(crate) fn unusable(what: &str, path: &Path, why: String, fix: Vec<String>) -> Failure {
+    let title = format!("{what} {} cannot be used", crate::key::shown(path));
+    Failure::config(title, why, fix)
 }

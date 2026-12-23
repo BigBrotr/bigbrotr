@@ -391,10 +391,13 @@ async fn text_renders_from_document() {
         );
     }
 
-    let listed = crate::config::Relays::Listed(vec![
-        bigbrotr_core::url::canonical("wss://a.example").unwrap(),
-        bigbrotr_core::url::canonical("wss://b.example").unwrap(),
-    ]);
+    let listed = super::collect(&crate::config::Config {
+        relays: crate::config::Relays::Listed(vec![
+            bigbrotr_core::url::canonical("wss://a.example").unwrap(),
+            bigbrotr_core::url::canonical("wss://b.example").unwrap(),
+        ]),
+        ..crate::config::Config::default()
+    });
     let list_args = RelayListArgs {
         scope: None,
         state: Vec::new(),
@@ -409,16 +412,10 @@ async fn text_renders_from_document() {
         candidates: false,
         aliases: false,
     };
-    let list = bigbrotr_store::lookup::relays(
-        &store,
-        &super::collect(&listed),
-        &super::filter(&list_args),
-        100,
-        None,
-        now,
-    )
-    .await
-    .unwrap();
+    let list =
+        bigbrotr_store::lookup::relays(&store, &listed, &super::filter(&list_args), 100, None, now)
+            .await
+            .unwrap();
     assert_eq!(list.items.len(), 2, "{list:?}");
     let list_s = saved(&list);
     for style in [PIPE, TTY] {
@@ -438,7 +435,7 @@ async fn text_renders_from_document() {
             until: None,
             page: Page::default(),
         };
-        let shown = super::shown(&store, &url, &show, Some(&listed), now, None)
+        let shown = super::shown(&store, &url, &show, &listed, now, None)
             .await
             .unwrap();
         for style in [PIPE, TTY] {

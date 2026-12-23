@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::StoreCmd;
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgAction, Parser, Subcommand, ValueEnum};
@@ -92,6 +93,8 @@ pub(crate) enum Command {
     Collect,
     /// Run the role of compaction, backups, verify, alerts and repairs, until SIGTERM
     Maintain,
+    #[command(flatten)]
+    Serve(ServeCmd),
     /// Make this empty folder an installation: four questions, then its files (docs/spec/cli.md#init)
     Init(InitArgs),
     /// Rebuild one derived table from the record now
@@ -159,6 +162,7 @@ impl Command {
             Command::Collect => Some("collect"),
             Command::Census(CensusCmd::Census) => Some("census"),
             Command::Maintain => Some("maintain"),
+            Command::Serve(ServeCmd::Serve) => Some("serve"),
             _ => None,
         }
     }
@@ -177,6 +181,7 @@ pub(crate) enum Role {
     Collect,
     Census,
     Maintain,
+    Serve,
 }
 
 impl Role {
@@ -185,6 +190,7 @@ impl Role {
             Role::Collect => "collect",
             Role::Census => "census",
             Role::Maintain => "maintain",
+            Role::Serve => "serve",
         }
     }
 }

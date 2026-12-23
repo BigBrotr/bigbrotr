@@ -65,7 +65,6 @@ impl Budget {
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Store,
-    reader: clickhouse::Client,
     target: Target,
     /// What `[collect]` says of the relays.
     collect: Collect,
@@ -78,22 +77,19 @@ pub struct Query {
 }
 
 impl Query {
-    /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
-    /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
+    /// `store` runs the key reads of `store::lookup`, and its client the other paths: one user, in one database.
     /// `coordination` says which locators are complete and where the walk by arrival ends; `collect` says which relays
     /// the installation collects, `kinds` which kinds it never stores; `source` names it.
     pub async fn new(
         store: Store,
-        reader: clickhouse::Client,
         coordination: Coordination,
         collect: Collect,
         kinds: KindPolicy,
         source: Source,
     ) -> Result<Query, ReadError> {
-        let target = Target::of(&reader).await?;
+        let target = Target::of(store.clickhouse()).await?;
         Ok(Query {
             store,
-            reader,
             target,
             collect,
             kinds,
@@ -215,7 +211,8 @@ impl Query {
         // whole seconds, at least 1: 0 is no limit, and the profile of reader refuses it
         let seconds = left.as_secs_f64().ceil().max(1.0);
         let query = self
-            .reader
+            .store
+            .clickhouse()
             .query(&self.target.statement(sql))
             .with_setting("max_execution_time", format!("{seconds}"))
             .with_setting("timeout_overflow_mode", "throw")

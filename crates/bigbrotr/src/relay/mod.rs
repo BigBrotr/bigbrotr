@@ -32,12 +32,11 @@ use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
 
-/// What `[collect] relays` of the file of `-c` says of the relays: collect runs in every v0.3 installation (a
-/// monitor-only installation comes with v0.5, docs/spec/census.md#scope).
-fn collect(relays: &Relays) -> lookup::Collect {
+/// What the file of `-c` says of collect: whether it runs, and on which relays.
+pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
     lookup::Collect {
-        runs: true,
-        relays: match relays {
+        runs: config.collects(),
+        relays: match &config.relays {
             Relays::Discovered => lookup::Relays::Discovered,
             Relays::Listed(list) => lookup::Relays::List(list.clone()),
         },
@@ -75,7 +74,7 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     };
     let filter = filter(args);
     crate::with_store(out, async |store| {
-        let (collect, now_ms) = (collect(&config.relays), crate::date::now_ms());
+        let (collect, now_ms) = (collect(&config), crate::date::now_ms());
         out.pages(
             &args.page,
             async |cursor| {
@@ -166,11 +165,11 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     // The file says which relays collect reads: only the relay document has that field.
-    let relays = if args.sessions || args.checks {
-        None
+    let collect = if args.sessions || args.checks {
+        collect(&config::Config::default())
     } else {
         match file(global, out, "relay show") {
-            Ok((config, _)) => Some(config.relays),
+            Ok((config, _)) => collect(&config),
             Err(code) => return code,
         }
     };
@@ -179,7 +178,7 @@ pub(crate) fn show(args: &RelayShowArgs, global: &Global, out: &Out) -> u8 {
         // The relay document is a list of one page: clap takes the page flags with `--sessions` and `--checks` only.
         out.pages(
             &args.page,
-            async |cursor| shown(&store, &url, args, relays.as_ref(), now_ms, cursor).await,
+            async |cursor| shown(&store, &url, args, &collect, now_ms, cursor).await,
             Shown::next,
             Shown::text,
         )
@@ -206,13 +205,13 @@ impl Shown {
     }
 }
 
-/// The document of `relay show` with `args`, at `now_ms`; `relays` is `[collect] relays` for the relay document,
-/// `cursor` the place of the page.
+/// The document of `relay show` with `args`, at `now_ms`; `collect` is what the file says of collect, for the relay
+/// document, `cursor` the place of the page.
 pub(crate) async fn shown(
     store: &Store,
     url: &RelayUrl,
     args: &RelayShowArgs,
-    relays: Option<&Relays>,
+    collect: &lookup::Collect,
     now_ms: i64,
     cursor: Option<&str>,
 ) -> Result<Shown, Failure> {
@@ -236,8 +235,7 @@ pub(crate) async fn shown(
             .await
             .map(|p| Shown::Checks(Box::new(p)))
     } else {
-        let relays = relays.unwrap_or(&Relays::Discovered);
-        lookup::relay(store, url, &collect(relays), now_ms)
+        lookup::relay(store, url, collect, now_ms)
             .await
             .map(|r| Shown::Relay(Box::new(r)))
     };
@@ -419,7 +417,7 @@ const UNKNOWN: &str = "unknown";
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
     crate::with_store(out, async |store| {
         // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
-        let collect = collect(&Relays::Discovered);
+        let collect = collect(&config::Config::default());
         let read = lookup::relay(&store, url, &collect, crate::date::now_ms()).await;
         let relay = match read {
             Ok(relay) => Some(relay),

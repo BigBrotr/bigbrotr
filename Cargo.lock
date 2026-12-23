@@ -231,6 +231,7 @@ dependencies = [
  "bigbrotr-core",
  "bigbrotr-jobs",
  "bigbrotr-net",
+ "bigbrotr-query",
  "bigbrotr-replay",
  "bigbrotr-serve",
  "bigbrotr-store",

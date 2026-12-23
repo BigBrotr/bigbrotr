@@ -125,7 +125,6 @@ async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
         db.store_as(&reader).await,
-        db.clickhouse_as(&reader),
         coordination,
         collect,
         kinds,

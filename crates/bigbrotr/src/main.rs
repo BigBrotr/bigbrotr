@@ -27,6 +27,7 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod serve;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -37,6 +38,7 @@ use std::process::ExitCode;
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_serve::ServeCmd;
 use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
@@ -185,6 +187,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
         Command::Maintain => maintain::role(global, out),
+        Command::Serve(ServeCmd::Serve) => serve::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
 }

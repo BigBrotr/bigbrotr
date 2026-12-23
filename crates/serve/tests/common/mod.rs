@@ -19,15 +19,15 @@ use tokio::net::{TcpListener, TcpStream};
 /// The query core as the reader of `db`, as serve opens it.
 pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     let reader = db.reader().await;
-    query(db, db.store_as(&reader).await, db.clickhouse_as(&reader)).await
+    query(db, db.store_as(&reader).await).await
 }
 
 /// The query core of an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
-    query(db, db.store_as("bigbrotr").await, db.clickhouse().clone()).await
+    query(db, db.store_as("bigbrotr").await).await
 }
 
-async fn query(db: &TempDb, store: Store, reader: clickhouse::Client) -> Arc<App> {
+async fn query(db: &TempDb, store: Store) -> Arc<App> {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
@@ -38,7 +38,7 @@ async fn query(db: &TempDb, store: Store, reader: clickhouse::Client) -> Arc<App
         name: None,
         npub: None,
     };
-    let query = Query::new(store, reader, coordination, collect, kinds, source)
+    let query = Query::new(store, coordination, collect, kinds, source)
         .await
         .unwrap();
     Arc::new(App { query })
@@ -48,7 +48,7 @@ async fn query(db: &TempDb, store: Store, reader: clickhouse::Client) -> Arc<App
 pub(crate) async fn start(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = http::router(app, api, web);
+    let router = http::router(app, Some(api), web);
     tokio::spawn(http::serve(listener, router, std::future::pending()));
     addr
 }

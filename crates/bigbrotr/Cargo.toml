@@ -12,6 +12,7 @@ bigbrotr-census.workspace = true
 bigbrotr-core.workspace = true
 bigbrotr-jobs.workspace = true
 bigbrotr-net.workspace = true
+bigbrotr-query.workspace = true
 bigbrotr-serve.workspace = true
 bigbrotr-store.workspace = true
 # The requests to notify_url and heartbeat_url (docs/spec/flow.md#alerts): the HTTP client of DECISIONS.md.
