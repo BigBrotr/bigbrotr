@@ -32,6 +32,7 @@ pub use bigbrotr_store::lookup::{
     CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort, Word,
 };
 pub use cursor::Cursor;
+pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{Filter, Order};
 pub use plan::Plan;

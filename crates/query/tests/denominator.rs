@@ -8,8 +8,8 @@ mod common;
 use std::time::Duration;
 
 use bigbrotr_core::doc::{MonthCoverage, MonthKindCoverage};
-use bigbrotr_query::Budget;
-use bigbrotr_query::denominator::{month, month_kindless};
+use bigbrotr_query::denominator::{Denominator, Denominators, month, month_kindless};
+use bigbrotr_query::{Budget, Query, Rest};
 use bigbrotr_store::testkit::TempDb;
 
 use common::{ANSWER, database, done, query, run, too_broad};
@@ -96,6 +96,18 @@ async fn record() -> TempDb {
     db
 }
 
+/// The denominators of `of`, counts with no kind, at the cut `cut`.
+async fn kindless(q: &Query, of: &[u32], cut: u16) -> Denominators<MonthCoverage> {
+    month_kindless(q, of, cut, Rest::of(ANSWER)).await.unwrap()
+}
+
+fn at<T>(as_of: u16, of: impl Into<Vec<Denominator<T>>>) -> Denominators<T> {
+    Denominators {
+        as_of,
+        of: of.into(),
+    }
+}
+
 async fn built(db: &TempDb) {
     for relay in 1..=10 {
         covered(db, relay, 202_509, 30, relay != 10, D).await;
@@ -136,38 +148,39 @@ async fn low_coverage_month_wide() {
     let q = query(&db).await;
 
     let low = of_month((9, 10), 0.7, true);
-    assert_eq!(
-        month_kindless(&q, 202_509, D, ANSWER).await.unwrap(),
-        Some(low.clone())
-    );
-    for kind in [0, 1, 7, 9735, 30_023, u16::MAX] {
-        let got = month(&q, 202_509, kind, D, ANSWER).await.unwrap().unwrap();
-        let same = MonthKindCoverage {
-            month: low.month.clone(),
-            kind,
-            relays_covered: 9,
-            relays_collected: 10,
-            weighted_share: Some(0.7),
-            low_coverage: true,
-        };
-        assert_eq!(got, same);
-    }
     let whole = MonthCoverage {
         month: "2025-10".to_owned(),
         ..of_month((10, 10), 1.0, false)
     };
+    // in the order of the request, a month asked twice too
     assert_eq!(
-        month_kindless(&q, 202_510, D, ANSWER).await.unwrap(),
-        Some(whole)
+        kindless(&q, &[202_510, 202_509, 202_510], D).await,
+        at(
+            D,
+            [&whole, &low, &whole].map(|m| Denominator::Of(m.clone()))
+        )
     );
-    let ephemeral = month(&q, 202_510, 20_001, D, ANSWER)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        (ephemeral.relays_covered, ephemeral.low_coverage),
-        (0, true)
-    );
+    let of_kind = |kind, of: &MonthCoverage| {
+        Denominator::Of(MonthKindCoverage {
+            month: of.month.clone(),
+            kind,
+            relays_covered: of.relays_covered,
+            relays_collected: of.relays_collected,
+            weighted_share: of.weighted_share,
+            low_coverage: of.low_coverage,
+        })
+    };
+    let kinds = [0, 1, 7, 9735, 30_023, u16::MAX];
+    let mut counts = kinds.map(|kind| (202_509, kind)).to_vec();
+    let mut want = kinds.map(|kind| of_kind(kind, &low)).to_vec();
+    counts.extend([(202_510, 20_001), (202_510, 1)]);
+    let none = MonthCoverage {
+        month: "2025-10".to_owned(),
+        ..of_month((0, 10), 0.0, true)
+    };
+    want.extend([of_kind(20_001, &none), of_kind(1, &whole)]);
+    let got = month(&q, &counts, D, Rest::of(ANSWER)).await.unwrap();
+    assert_eq!(got, at(D, want));
 
     let counts: Vec<(String, u16, u64, u64, u64, f64, bool)> = db
         .clickhouse_as(&db.reader().await)
@@ -193,10 +206,10 @@ async fn low_coverage_month_wide() {
 }
 
 // Property: while the job of `coverage_month` is a day behind the cut of an answer, because it did not run or failed, the
-// denominators are those of its last day, never the relays of the one day over the coverage of the other; once it has
-// the day, they are those of the cut. Before its first day they are computed from the sessions, and count what those of
-// the cut covered: no month reads as covered by no relay because a table is empty. Source of truth: the sessions as
-// written here, counted by hand.
+// denominators are those of its last day, and the answer names that day: never the relays of the one day over the
+// coverage of the other. Once it has the day, they are those of the cut. Before its first day they are computed from the
+// sessions, and count what those of the cut covered: no month reads as covered by no relay because a table is empty.
+// Source of truth: the sessions as written here, counted by hand.
 #[tokio::test]
 async fn job_behind_the_cut() {
     let db = record().await;
@@ -212,68 +225,58 @@ async fn job_behind_the_cut() {
     )
     .await;
     let q = query(&db).await;
-    let at = async |cut: u16| {
-        month_kindless(&q, 202_509, cut, ANSWER)
-            .await
-            .unwrap()
-            .unwrap()
-    };
-    let (first, second) = (of_month((9, 10), 0.7, true), of_month((10, 11), 0.7, true));
+    let of = async |cut: u16| kindless(&q, &[202_509], cut).await;
+    let first = at(D, [Denominator::Of(of_month((9, 10), 0.7, true))]);
+    let second = at(D + 1, [Denominator::Of(of_month((10, 11), 0.7, true))]);
     assert_eq!(
-        (at(D).await, at(D + 1).await),
+        (of(D).await, of(D + 1).await),
         (first.clone(), second.clone())
     );
 
     built(&db).await;
     assert_eq!(
-        (at(D).await, at(D + 1).await),
+        (of(D).await, of(D + 1).await),
         (first.clone(), first.clone())
     );
     done(&db, "coverage_month", D, "failed").await;
-    assert_eq!(at(D + 1).await, first);
+    assert_eq!(of(D + 1).await, first);
     covered(&db, 11, 202_509, 30, true, D + 1).await;
     done(&db, "coverage_month", D + 1, "ok").await;
-    assert_eq!((at(D).await, at(D + 1).await), (first, second));
+    assert_eq!((of(D).await, of(D + 1).await), (first, second));
 }
 
-// Property: a month that history does not ask for at the cut has no denominator, in place of 0 of 10 relays: one after
-// the cut, and a number that names no month or one before 1970, also where its digits would read as a month of
-// another year. The oldest month there is has one while history asks for every time. With no time in the budget the
-// answer is `422 query-too-broad`. Source of truth: docs/spec/statistics.md#coverage.
+// Property: a month that history does not ask for at the cut has no denominator, in place of 0 of 10 relays, and neither
+// has a number that names no month or one before 1970, also where its digits would read as a month of another year. A
+// month after the cut is not known yet. The oldest month there is has one while history asks for every time. An answer
+// with no count gets no denominator. With no time in the budget the answer is `422 query-too-broad`. Source of truth:
+// docs/spec/statistics.md#coverage.
 #[tokio::test]
 async fn month_outside_the_window() {
     let db = record().await;
     built(&db).await;
     let q = query(&db).await;
-    for none in [
-        0,
-        9,
-        196_912,
-        202_500,
-        202_513,
-        202_701,
-        215_001,
-        19_999_912,
-        u32::MAX,
-    ] {
-        assert_eq!(
-            month_kindless(&q, none, D, ANSWER).await.unwrap(),
-            None,
-            "{none}"
-        );
-        assert_eq!(month(&q, none, 1, D, ANSWER).await.unwrap(), None, "{none}");
-    }
-    let oldest = month_kindless(&q, 197_001, D, ANSWER)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!((oldest.relays_covered, oldest.relays_collected), (0, 10));
+    let no_month = [0, 9, 196_912, 202_500, 202_513, u32::MAX];
+    let later = [202_701, 215_001, 19_999_912];
+    let asked = [&no_month[..], &later, &[197_001]].concat();
+    let got = kindless(&q, &asked, D).await;
+    let (of, oldest) = got.of.split_at(asked.len() - 1);
+    assert_eq!(
+        of[..no_month.len()],
+        no_month.map(|_| Denominator::NotAsked)
+    );
+    assert_eq!(of[no_month.len()..], later.map(|_| Denominator::NotYet));
+    assert!(
+        matches!(&oldest[0], Denominator::Of(m) if (m.relays_covered, m.relays_collected) == (0, 10)),
+        "{oldest:?}"
+    );
+    assert_eq!(kindless(&q, &[], D).await, at(D, []));
 
     let no_time = Budget {
         max_time: Duration::ZERO,
         ..ANSWER
     };
-    too_broad(&month_kindless(&q, 202_509, D, no_time).await.unwrap_err());
+    let late = month_kindless(&q, &[202_509], D, Rest::of(no_time)).await;
+    too_broad(&late.unwrap_err());
 
     run(
         &db,
@@ -285,11 +288,67 @@ async fn month_outside_the_window() {
         ),
     )
     .await;
-    assert_eq!(month_kindless(&q, 202_509, D, ANSWER).await.unwrap(), None);
+    let got = kindless(&q, &[202_509, 202_510], D).await;
+    assert_eq!(got.of[0], Denominator::NotAsked);
+    assert!(matches!(&got.of[1], Denominator::Of(m) if m.month == "2025-10"));
+}
+
+// Property: at the turn of a month, with the job of `coverage_month` still at the last day of November, December is "not
+// yet" and never "not asked": the job has no day of it. The answer has the day of its numbers, and at that day it is the
+// same answer again. Once the job has the first of December, the month has its denominators. Source of truth: the sessions
+// of `record`, all of 2026-12-09, are not there yet at these cuts, so the relays are counted by hand from the two here.
+#[tokio::test]
+async fn turn_of_a_month() {
+    /// 2026-11-30.
+    const LAST: u16 = 20_787;
+    let db = database().await;
+    run(
+        &db,
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES (1, 'all', '{\"default\":\"full\"}', 0)",
+    )
+    .await;
+    session(&db, 1, LAST, SEPTEMBER, "ok").await;
+    done(&db, "coverage_month", LAST, "ok").await;
+    let q = query(&db).await;
+    let asked = [202_611, 202_612, 202_701];
+
+    let behind = kindless(&q, &asked, LAST).await;
+    assert_eq!(behind.as_of, LAST);
+    assert!(matches!(&behind.of[0], Denominator::Of(m) if m.relays_collected == 1));
+    assert_eq!(behind.of[1..], [Denominator::NotYet, Denominator::NotYet]);
+    for cut in [LAST + 1, LAST + 2] {
+        assert_eq!(kindless(&q, &asked, cut).await, behind, "{cut}");
+    }
+
+    session(&db, 2, LAST + 1, SEPTEMBER, "ok").await;
+    done(&db, "coverage_month", LAST + 1, "ok").await;
+    let first = kindless(&q, &asked, LAST + 2).await;
+    assert_eq!(first.as_of, LAST + 1);
     assert!(
-        month_kindless(&q, 202_510, D, ANSWER)
-            .await
-            .unwrap()
-            .is_some()
+        matches!(&first.of[1], Denominator::Of(m) if m.relays_collected == 1),
+        "{first:?}"
     );
+    assert_eq!(first.of[2], Denominator::NotYet);
+    assert_eq!(kindless(&q, &asked, LAST).await, behind);
+}
+
+// Property: the largest page, 1,000 counts of as many months and kinds, gets its denominators in one answer, each the one
+// of its month. Source of truth: the counts of `low_coverage_month_wide`.
+#[tokio::test]
+async fn largest_page() {
+    let db = record().await;
+    built(&db).await;
+    let q = query(&db).await;
+    let counts: Vec<(u32, u16)> = (0..500)
+        .flat_map(|kind| [(202_509, kind), (202_510, kind)])
+        .collect();
+    let got = month(&q, &counts, D, Rest::of(ANSWER)).await.unwrap();
+    assert_eq!(got.of.len(), counts.len());
+    for ((month, kind), of) in counts.iter().zip(&got.of) {
+        let covered = if *month == 202_509 { 9 } else { 10 };
+        assert!(
+            matches!(of, Denominator::Of(m) if (m.kind, m.relays_covered) == (*kind, covered)),
+            "{month} {kind}: {of:?}"
+        );
+    }
 }

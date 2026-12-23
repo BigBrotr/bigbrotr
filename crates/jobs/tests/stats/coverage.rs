@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_store::coverage::{Denominators, denominators};
+use bigbrotr_store::coverage::{Count, Denominators, denominators};
 
 use crate::rig::{D, DAY, Ev, Rig, Seen, T, hex32};
 
@@ -266,7 +266,11 @@ async fn coverage_tables_equal_sessions() {
 
     let reader = rig.db.store_as(&rig.db.reader().await).await;
     let cut = u16::try_from(D + 1).unwrap();
-    let of = async |kind| denominators(&reader, 202_509, kind, cut).await.unwrap();
+    let of = async |kind| {
+        let count = (202_509, kind);
+        let found = denominators(&reader, &[count], cut).await.unwrap();
+        found.get(&count).copied()
+    };
     // Collected: 1, 2, 5, 6, 10 to 14 and the 40 small ones. Covered: 1 and the small ones, 100 but for its kinds. The
     // plain ratio is 0.8 or more with 40 of 49. The weights: 100 of the relay 10, and 1 of each of 43 others.
     let want = |covered: u32, weight: f64| {
@@ -660,7 +664,8 @@ async fn spans_to_the_second() {
 // ephemeral kind that the file keeps, which no history session asks for; a kind that the configuration stores by then
 // does. A month outside the asked window, a month after the cut and a cut before the first start of collect have no
 // denominator. Restricted: the user `collect`, which reads no statistics table, gets its refusal and never "no
-// denominator". Source of truth: the same call while the cut was the last day, and the counts by hand.
+// denominator". The counts of several months and kinds asked together get what each gets alone. Source of truth: the
+// same call while the cut was the last day, and the counts by hand.
 #[tokio::test]
 async fn denominators_at_cut() {
     let rig = Rig::new().await;
@@ -698,14 +703,25 @@ async fn denominators_at_cut() {
     let reader = &rig.db.store_as(&rig.db.reader().await).await;
     let at = |month: u32, kind: Option<u16>, cut: i32| async move {
         let cut = u16::try_from(cut).unwrap();
-        denominators(reader, month, kind, cut).await.unwrap()
+        let found = denominators(reader, &[(month, kind)], cut).await.unwrap();
+        found.get(&(month, kind)).copied()
     };
     let all = |cut: i32| async move {
+        let counts: Vec<Count> = [202_412, 202_503, 202_612, 202_701]
+            .into_iter()
+            .flat_map(|month| [None, Some(1), Some(7)].map(|kind| (month, kind)))
+            .collect();
+        let cut_day = u16::try_from(cut).unwrap();
+        let found = denominators(reader, &counts, cut_day).await.unwrap();
         let mut got = Vec::new();
-        for month in [202_412, 202_503, 202_612, 202_701] {
-            for kind in [None, Some(1), Some(7)] {
-                got.push(at(month, kind, cut).await);
-            }
+        for (month, kind) in counts {
+            let alone = at(month, kind, cut).await;
+            assert_eq!(
+                found.get(&(month, kind)).copied(),
+                alone,
+                "{month} {kind:?}"
+            );
+            got.push(alone);
         }
         got
     };
@@ -804,7 +820,7 @@ async fn denominators_at_cut() {
 
     let collect = rig.db.store_as("collect").await;
     let cut = u16::try_from(D).unwrap();
-    let refused = denominators(&collect, 202_503, None, cut).await;
+    let refused = denominators(&collect, &[(202_503, None)], cut).await;
     let text = refused.unwrap_err().to_string();
     assert!(text.contains("ACCESS_DENIED"), "{text}");
 }

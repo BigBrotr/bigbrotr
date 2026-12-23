@@ -33,9 +33,14 @@ impl Query {
 
     /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).
     pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
-        lookup::relay(self.door(budget), url, &self.collect, Wall.now_ms())
-            .await
-            .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+        lookup::relay(
+            self.door(Rest::of(budget)),
+            url,
+            &self.collect,
+            Wall.now_ms(),
+        )
+        .await
+        .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
     }
 
     /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
@@ -48,7 +53,7 @@ impl Query {
         budget: Budget,
     ) -> Result<RelaysDoc, ReadError> {
         let limit = rows(limit)?;
-        let door = self.door(budget);
+        let door = self.door(Rest::of(budget));
         lookup::relays(door, &self.collect, filter, limit, after, Wall.now_ms())
             .await
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
@@ -64,7 +69,7 @@ impl Query {
         budget: Budget,
     ) -> Result<ChecksDoc, ReadError> {
         let limit = rows(limit)?;
-        lookup::checks(self.door(budget), url, filter, limit, after)
+        lookup::checks(self.door(Rest::of(budget)), url, filter, limit, after)
             .await
             .map_err(|e| {
                 let add = filter.kind.is_none().then_some("add type");
@@ -83,7 +88,7 @@ impl Query {
         budget: Budget,
     ) -> Result<SessionsDoc, ReadError> {
         let limit = rows(limit)?;
-        lookup::sessions(self.door(budget), url, filter, limit, after)
+        lookup::sessions(self.door(Rest::of(budget)), url, filter, limit, after)
             .await
             .map_err(|e| {
                 // `started` is no column of the key of `sessions`
@@ -105,37 +110,37 @@ impl Query {
             return Err(late(what));
         }
         let log = format!("query {what}");
-        self.statement(sql, left, Some(rest.max_rows_to_read), log)
+        self.statement(sql, left, Some(rest.budget.max_rows_to_read), log)
             .fetch_all()
             .await
             .map_err(|source| unread(what, source))
     }
 
-    /// The store of a lookup under `budget`, whose time runs from now.
-    pub(crate) fn door(&self, budget: Budget) -> Door<'_> {
+    /// The store of a lookup inside `rest`.
+    pub(crate) fn door(&self, rest: Rest) -> Door<'_> {
         Door::limited(
             &self.store,
             Limits {
-                max_rows_to_read: budget.max_rows_to_read,
-                max_time: budget.max_time,
+                max_rows_to_read: rest.budget.max_rows_to_read,
+                max_time: rest.ends.saturating_duration_since(Instant::now()),
             },
         )
     }
 }
 
-/// What is left of a request beside its lookup of the store: each of its statements may read the rows of the budget,
-/// all of them together take its time.
-#[derive(Clone, Copy)]
-pub(crate) struct Rest {
-    max_rows_to_read: u64,
+/// What is left of one request: each of its statements may read the rows of the budget, all of them together take its
+/// time.
+#[derive(Clone, Copy, Debug)]
+pub struct Rest {
+    pub(crate) budget: Budget,
     ends: Instant,
 }
 
 impl Rest {
     /// The time of `budget` runs from now.
-    pub(crate) fn of(budget: Budget) -> Rest {
+    pub fn of(budget: Budget) -> Rest {
         Rest {
-            max_rows_to_read: budget.max_rows_to_read,
+            budget,
             ends: Instant::now() + budget.max_time,
         }
     }

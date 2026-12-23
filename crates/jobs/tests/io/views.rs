@@ -634,8 +634,9 @@ async fn stats_views_exact_after_replay() {
             let month: u32 = cells[0][..7].replace('-', "").parse().unwrap();
             // the row of every month before 2020
             let many = view != "replication" && month == 197_001;
-            let store = coverage::denominators(&reader, month, cells[1].parse().ok(), cut).await;
-            let want = match store.unwrap() {
+            let count = (month, cells[1].parse().ok());
+            let store = coverage::denominators(&reader, &[count], cut).await;
+            let want = match store.unwrap().get(&count) {
                 Some(d) if !many => format!(
                     "{} {} {} {}",
                     d.relays_collected,

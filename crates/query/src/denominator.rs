@@ -4,65 +4,87 @@
 //! which many relays gave no history for a month with fewer events.
 
 use bigbrotr_core::doc::{MonthCoverage, MonthKindCoverage, Sought};
-use bigbrotr_store::coverage::{self, Denominators};
+use bigbrotr_store::coverage::{self, Count};
 
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
-use crate::{Budget, Query, ReadError};
+use crate::{Query, ReadError};
 
-/// The denominators of the counts of the kind `kind` in the month `month` of `created_at` (YYYYMM) at the end of the
-/// insert day `cut` (days since 1970-01-01), the `as_of` of the answer. While the job of `coverage_month` is behind
-/// that day, they are those of its last day, as in `bb.replication`. `None`: history did not ask for the month at the
-/// cut, so a count of it has no denominator.
+/// The denominators of the counts of one answer.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Denominators<T> {
+    /// The insert day (days since 1970-01-01) that the numbers are of: the cut of the answer, or, while the job of
+    /// `coverage_month` is behind it, the last day of that job. An answer that says another day beside them gives other
+    /// numbers when it is asked again.
+    pub as_of: u16,
+    /// One for each count, in the order of the request.
+    pub of: Vec<Denominator<T>>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Denominator<T> {
+    Of(T),
+    /// History did not ask for the month at `as_of`, so a count of it has no denominator.
+    NotAsked,
+    /// The month begins after `as_of`: its denominator is not known yet.
+    NotYet,
+}
+
+/// The denominators of counts with a kind, each of a month of `created_at` (YYYYMM) and a kind, at the end of the
+/// insert day `cut`: at most a page of 1,000 counts. They take what is left of the request, whatever their number.
 pub async fn month(
     q: &Query,
-    month: u32,
-    kind: u16,
+    counts: &[(u32, u16)],
     cut: u16,
-    budget: Budget,
-) -> Result<Option<MonthKindCoverage>, ReadError> {
-    let found = read(q, month, Some(kind), cut, budget).await?;
-    Ok(found.map(|(month, d)| MonthKindCoverage {
+    rest: Rest,
+) -> Result<Denominators<MonthKindCoverage>, ReadError> {
+    let counts: Vec<Count> = counts.iter().map(|&(m, kind)| (m, Some(kind))).collect();
+    read(q, &counts, cut, rest, |month, kind, d| MonthKindCoverage {
         month,
-        kind,
+        kind: kind.unwrap_or_default(),
         relays_covered: d.relays_covered,
         relays_collected: d.relays_collected,
         weighted_share: d.weighted_share,
         low_coverage: d.low_coverage,
-    }))
+    })
+    .await
 }
 
-/// `month` for the counts with no kind (events per day, active authors, "on no other relay"): a relay covered the month
+/// `month` for the counts with no kind (events per day, active authors, "on no other relay"): a relay covered a month
 /// when it did for every kind that history asks for.
 pub async fn month_kindless(
     q: &Query,
-    month: u32,
+    months: &[u32],
     cut: u16,
-    budget: Budget,
-) -> Result<Option<MonthCoverage>, ReadError> {
-    let found = read(q, month, None, cut, budget).await?;
-    Ok(found.map(|(month, d)| MonthCoverage {
+    rest: Rest,
+) -> Result<Denominators<MonthCoverage>, ReadError> {
+    let counts: Vec<Count> = months.iter().map(|&m| (m, None)).collect();
+    read(q, &counts, cut, rest, |month, _, d| MonthCoverage {
         month,
         relays_covered: d.relays_covered,
         relays_collected: d.relays_collected,
         weighted_share: d.weighted_share,
         low_coverage: d.low_coverage,
-    }))
+    })
+    .await
 }
 
-/// The name of the month, `YYYY-MM`, and its denominators.
-async fn read(
+/// Each of `counts` with what `print` makes of the name of its month, `YYYY-MM`, its kind and its denominators.
+async fn read<T>(
     q: &Query,
-    month: u32,
-    kind: Option<u16>,
+    counts: &[Count],
     cut: u16,
-    budget: Budget,
-) -> Result<Option<(String, Denominators)>, ReadError> {
-    let Some(name) = name(month, cut) else {
-        return Ok(None);
+    rest: Rest,
+    print: impl Fn(String, Option<u16>, &coverage::Denominators) -> T,
+) -> Result<Denominators<T>, ReadError> {
+    let refused = |e| {
+        refused(
+            e,
+            Sought::Event,
+            Some(rest.budget),
+            vec![USE_SQL.to_owned()],
+        )
     };
-    let (door, rest) = (q.door(budget), Rest::of(budget));
-    let refused = |e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]);
     let done =
         "SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'coverage_month'";
     let done: Vec<u16> = rest
@@ -70,21 +92,30 @@ async fn read(
         .await
         .map_err(refused)?;
     // With no closed day the table is empty, and the store reads the sessions up to any cut.
-    let cut = match done.first() {
+    let as_of = match done.first() {
         Some(&done) if done > 0 => cut.min(done),
         _ => cut,
     };
-    let found = coverage::denominators(door, month, kind, cut)
+    let found = coverage::denominators(q.door(rest), counts, as_of)
         .await
         .map_err(refused)?;
-    Ok(found.map(|d| (name, d)))
+    let last = month_of(as_of);
+    let of = counts
+        .iter()
+        .map(|&(month, kind)| match found.get(&(month, kind)) {
+            Some(d) => {
+                let name = format!("{:04}-{:02}", month / 100, month % 100);
+                Denominator::Of(print(name, kind, d))
+            }
+            None if (1..=12).contains(&(month % 100)) && month > last => Denominator::NotYet,
+            None => Denominator::NotAsked,
+        })
+        .collect();
+    Ok(Denominators { as_of, of })
 }
 
-/// `YYYY-MM` of the month YYYYMM; `None` for a number that names no month from 1970 on, and for a month after the
-/// insert day `cut`.
-fn name(month: u32, cut: u16) -> Option<String> {
-    let last: String = date(cut.into()).split('-').take(2).collect();
-    let is_month = (1..=12).contains(&(month % 100)) && month >= 197_001;
-    (is_month && month <= last.parse().ok()?)
-        .then(|| format!("{:04}-{:02}", month / 100, month % 100))
+/// The month (YYYYMM) of the insert day `day`.
+fn month_of(day: u16) -> u32 {
+    let digits: String = date(day.into()).split('-').take(2).collect();
+    digits.parse().unwrap_or(0)
 }
