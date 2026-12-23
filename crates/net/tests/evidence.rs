@@ -47,6 +47,7 @@ async fn next_evidence(run: &mut Run) -> Report {
             | Report::Copy { .. }
             | Report::Need { .. }
             | Report::Have { .. }
+            | Report::Asked { .. }
             | Report::Piece { .. } => {}
             other => return other,
         }

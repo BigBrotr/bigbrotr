@@ -488,6 +488,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         Report::Need { session, .. }
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
+        | Report::Asked { session }
         | Report::Checkpoint { session, .. }
         | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
@@ -515,6 +516,11 @@ struct Role {
     spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
+    /// While true, nobody reads the channel of the stage to the chain: it fills, and the stage waits in the middle of
+    /// a report.
+    hold_items: watch::Sender<bool>,
+    /// That channel.
+    items: mpsc::WeakSender<Item>,
     /// The `wanted` keys to delete that the stage sent toward the chain, those that `hold_chain` holds too.
     deletes: Arc<std::sync::atomic::AtomicUsize>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -589,6 +595,8 @@ impl Role {
         let (items, mut items_rx) = mpsc::channel::<Item>(512);
         let (to_chain, chain_rx) = mpsc::channel::<Item>(512);
         let (hold_chain, mut held) = watch::channel(false);
+        let (hold_items, mut unread) = watch::channel(false);
+        let to_stage = items.downgrade();
         // The items wait here while the test holds the chain: the stage never waits on them.
         let deletes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let sent = Arc::clone(&deletes);
@@ -607,7 +615,7 @@ impl Role {
                     return;
                 }
                 tokio::select! {
-                    i = items_rx.recv(), if open => match i {
+                    i = items_rx.recv(), if open && !*unread.borrow() => match i {
                         Some(i) => {
                             if let Item::Cursor(c) = &i {
                                 sent.fetch_add(c.wanted.len(), Ordering::SeqCst);
@@ -617,6 +625,7 @@ impl Role {
                         None => open = false,
                     },
                     _ = held.changed() => {}
+                    _ = unread.changed() => {}
                 }
             }
         });
@@ -1063,6 +1072,8 @@ impl Role {
             board: stage_board,
             spot_checks,
             hold_chain,
+            hold_items,
+            items: to_stage,
             deletes,
             hold_neg_end,
             hold_finals,
@@ -1181,7 +1192,7 @@ impl Role {
     }
 
     /// Waits over acknowledged epochs and plan steps until `probe` holds.
-    async fn until<F, Fut>(&mut self, what: &str, mut probe: F)
+    async fn until<F, Fut>(&mut self, what: impl std::fmt::Display, mut probe: F)
     where
         F: FnMut() -> Fut,
         Fut: std::future::Future<Output = bool>,
@@ -2728,6 +2739,7 @@ mod neg;
 mod probe;
 mod refetch;
 mod relays;
+mod requests;
 mod retry;
 mod revisit;
 mod room;
