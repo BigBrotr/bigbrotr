@@ -1547,8 +1547,8 @@ COMMENT 'Freshness of each derived table and the relay map version it was built 
 
 -- The views of the statistics tables, one each (docs/spec/statistics.md#reads). A table with ins in its key merges with
 -- FINAL and sums the insert days up to as_of, the checkpoint of its job: the rows of a step that has not ended yet are in
--- no answer, and a table with no checkpoint gives none. A month table gives the rows of the newest run of each month,
--- its slices summed. A filter on a hex column, a month or a relay reads every row that the view covers.
+-- no answer, and such a table with no checkpoint gives none. A month table gives the rows of the newest run of each
+-- month, its slices summed. A filter on a hex column, a month or a relay reads every row that the view covers.
 
 -- v0.8: what relays give and keep.
 

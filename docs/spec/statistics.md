@@ -2850,7 +2850,7 @@ Release: v0.10
 <a id="reads"></a>
 ## Reads
 
-One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins` up to `as_of`, and adds `as_of` from `derived_state`: a step writes its rows before its checkpoint, so without the bound a view would count a day that its `as_of` does not name. A table with no checkpoint gives no row. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
+One `bb.*` view per statistics table ([data.md#views](data.md#views)). Each view reads with `FINAL` (or `GROUP BY` the key), sums over `ins` up to `as_of`, and adds `as_of` from `derived_state`: a step writes its rows before its checkpoint, so without the bound a view would count a day that its `as_of` does not name. So such a table with no checkpoint gives no row. A table that its step swaps in whole ([#in-place](#in-place)) has no bound: its view gives every row, with `as_of` NULL until the first checkpoint. The monthly tables are plain `MergeTree` ([#month-replace](#month-replace)): their views `GROUP BY` the key, sum the slice rows, and take `as_of` from the rows:
 
 ```sql
 CREATE VIEW bb.relay_day AS

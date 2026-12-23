@@ -95,7 +95,7 @@ fn hex(b: u8) -> String {
 
 // Property: a view of an empty table has no row, never a row of zeros, with no checkpoint and with one; and rows of a
 // step that wrote no checkpoint yet are in no view that sums insert days. Source of truth: docs/spec/statistics.md#reads
-// ("A table with no checkpoint gives no row") and the empty tables of a new database.
+// ("such a table with no checkpoint gives no row") and the empty tables of a new database.
 #[tokio::test]
 async fn views_of_empty_tables() {
     let db = database().await;
