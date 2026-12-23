@@ -56,13 +56,24 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         let core = open(&ch, &pg, &config).await;
         let core = core.map_err(|e| Failure::read(&e))?;
         if args.count {
-            let doc = core.count(&filter, Budget::OPERATOR).await;
+            let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
+            let doc = doc.await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
         }
         out.pages(
             &args.page,
-            async |cursor| events(&core, &filter, cursor).await,
+            async |cursor| {
+                let page = events(&core, &filter, cursor).await?;
+                // A pipe has the rows alone, so there a short page would look like the last one.
+                let style = out.style();
+                if !(out.json() || style.tty || style.quiet || args.page.all)
+                    && let Some(short) = render::query::short(&page)
+                {
+                    out.line(&short);
+                }
+                Ok(page)
+            },
             |page| page.page.next.as_ref(),
             render::query::events,
         )

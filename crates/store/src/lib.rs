@@ -34,7 +34,7 @@ use std::fmt;
 use std::future::Future;
 use std::num::NonZeroU16;
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 use url::ClickHouseUrl;
 
 pub use migrations::MigrateDoc;
@@ -657,7 +657,7 @@ impl StoreCmd {
         let migrate = Document {
             name: "migrate",
             major: 1,
-            schema: || schemars::schema_for!(MigrateDoc),
+            schema: schema_of::<MigrateDoc>,
         };
         std::iter::once(migrate)
             .chain(ops::OpsCmd::DOCUMENTS.iter().copied())

@@ -379,5 +379,10 @@ pub(crate) fn refused(
         Some(Limit::Memory) => TooBroad::Memory(None),
         None => return from_lookup(e, what),
     };
-    ReadError::QueryTooBroad { budget, cause, fix }
+    ReadError::QueryTooBroad {
+        budget,
+        cause,
+        fix,
+        fits: None,
+    }
 }

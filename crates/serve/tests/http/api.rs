@@ -145,7 +145,7 @@ async fn data_routes_equal_query() {
         "\"next\":\"",
     )
     .await;
-    let doc = q.count(&filter, ANSWER).await;
+    let doc = q.count(&filter, None, ANSWER).await;
     same(
         addr,
         "/v1/events/count?%23t=a,b&kinds=1",

@@ -57,7 +57,7 @@ pub use author::{
     DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
     OutboxReason, Profile, RankState,
 };
-pub use count::{CountBasis, CountDoc, CountFormat};
+pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
     Window,
@@ -92,8 +92,8 @@ pub use presence::{
 };
 use presence::{add_up, sum};
 pub use problem::{
-    AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Quota, Sought,
+    AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
+    ProblemType, Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
@@ -357,7 +357,8 @@ pub fn words<T: JsonSchema>() -> Vec<Value> {
     plain.chain(told).collect()
 }
 
-/// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
+/// The JSON Schema of every document (`Document::schema`), as the binary writes it: `$id` is the name of its format, and
+/// every key that is always
 /// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
 pub fn schema_of<T: JsonSchema>() -> Schema {
     let mut schema = SchemaSettings::draft2020_12()

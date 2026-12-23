@@ -4,8 +4,8 @@
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{
-    CheckType, CountBy, Health, Network, Period, PresenceWord, RelayScope, RelayState, RelaysBy,
-    words,
+    CheckType, CountBy, GroupBy, Health, Network, Period, PresenceWord, RelayScope, RelayState,
+    RelaysBy, words,
 };
 use bigbrotr_core::session::Status;
 use bigbrotr_query::filter::{DEFAULT_LIMIT, EventSort, MAX_LIMIT};
@@ -138,6 +138,8 @@ sets! {
     /// The page of a list of events; a limit of 0 asks only for the state of the list.
     EventPage = [limit(0), cursor()];
     Cursor = [cursor()];
+    CountGroups = [query("by", "Per", "The groups that get a number of their own: the UTC days or months of \
+        `created_at`, or the kinds. Without it: only the one number.", one_of(words::<GroupBy>()))];
     /// The limit of a list in a count, so the filter of a list can be asked as it is.
     NoPage = [ParameterBuilder::from(limit(0)).description(Some("A count has no page: this changes nothing.")).build()];
 }

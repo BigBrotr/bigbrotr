@@ -23,7 +23,7 @@ pub mod refusal;
 pub mod status;
 pub mod validate;
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 
 /// `bigbrotr census`, the role (docs/spec/cli.md#short-commands): no argument besides the global options.
 #[derive(clap::Subcommand, Debug)]
@@ -38,7 +38,7 @@ impl CensusCmd {
         vec![Document {
             name: "status.census",
             major: 1,
-            schema: || schemars::schema_for!(status::CensusStatusDoc),
+            schema: schema_of::<status::CensusStatusDoc>,
         }]
     }
 }

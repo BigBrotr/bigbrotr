@@ -21,7 +21,7 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{Document, SetupGap};
+use bigbrotr_core::doc::{Document, SetupGap, schema_of};
 use serde::Serialize;
 
 use self::backup::target::Target;
@@ -242,52 +242,52 @@ impl OpsCmd {
         Document {
             name: "backup",
             major: 1,
-            schema: || schemars::schema_for!(backup::manifest::Manifest),
+            schema: schema_of::<backup::manifest::Manifest>,
         },
         Document {
             name: "backup.run",
             major: 1,
-            schema: || schemars::schema_for!(backup::RunDoc),
+            schema: schema_of::<backup::RunDoc>,
         },
         Document {
             name: "backup.verify",
             major: 1,
-            schema: || schemars::schema_for!(backup::verify::VerifyDoc),
+            schema: schema_of::<backup::verify::VerifyDoc>,
         },
         Document {
             name: "backups",
             major: 1,
-            schema: || schemars::schema_for!(backup::list::ListDoc),
+            schema: schema_of::<backup::list::ListDoc>,
         },
         Document {
             name: "doctor",
             major: 1,
-            schema: || schemars::schema_for!(doctor::DoctorDoc),
+            schema: schema_of::<doctor::DoctorDoc>,
         },
         Document {
             name: "reconcile",
             major: 1,
-            schema: || schemars::schema_for!(reconcile::ReconcileDoc),
+            schema: schema_of::<reconcile::ReconcileDoc>,
         },
         Document {
             name: "scrub",
             major: 1,
-            schema: || schemars::schema_for!(scrub::ScrubDoc),
+            schema: schema_of::<scrub::ScrubDoc>,
         },
         Document {
             name: "prune",
             major: 1,
-            schema: || schemars::schema_for!(prune::PruneDoc),
+            schema: schema_of::<prune::PruneDoc>,
         },
         Document {
             name: "restore",
             major: 1,
-            schema: || schemars::schema_for!(restore::RestoreDoc),
+            schema: schema_of::<restore::RestoreDoc>,
         },
         Document {
             name: "restore.plan",
             major: 1,
-            schema: || schemars::schema_for!(restore::PlanDoc),
+            schema: schema_of::<restore::PlanDoc>,
         },
     ];
 

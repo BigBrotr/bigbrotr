@@ -7,7 +7,8 @@ use bigbrotr_core::time::Axis;
 use bigbrotr_query::EventRelayFilter;
 
 use super::given::{
-    At, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders, NoPage, Paged,
+    At, CountGroups, Cursor, EventFilter, EventId, EventOrder, EventPage, FilterBody, Holders,
+    NoPage, Paged,
 };
 use super::{Answer, instant, now_ms};
 use crate::http::params::{self, Asked, Counted, Params};
@@ -74,10 +75,15 @@ async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
     events(caller, asked).await
 }
 
-/// The exact number of the events of a filter
-#[utoipa::path(get, path = "/v1/events/count", params(EventFilter, NoPage))]
-async fn count(caller: Caller, Counted(filter): Counted) -> Answer<CountDoc> {
-    let doc = caller.query().count(&filter, caller.budget()).await?;
+/// The exact number of the events of a filter, and of each day, month or kind
+#[utoipa::path(
+    get,
+    path = "/v1/events/count",
+    params(EventFilter, CountGroups, NoPage)
+)]
+async fn count(caller: Caller, asked: Counted) -> Answer<CountDoc> {
+    let Counted { filter, by } = asked;
+    let doc = caller.query().count(&filter, by, caller.budget()).await?;
     Ok(Document(doc))
 }
 

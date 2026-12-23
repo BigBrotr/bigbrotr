@@ -4,8 +4,10 @@
 
 /// The length of the first slice; a slice over it takes at most a quarter of the budget.
 const HOUR: u64 = 3_600;
-/// Each slice is this many times as long as the one before it.
+/// Each slice of a page is this many times as long as the one before it.
 const GROWTH: u64 = 16;
+/// The same for a count, whose slices are as long as its memory lets them be.
+const GROWTH_OF_COUNT: u64 = 2;
 /// The numbers of an hour of epochs: a number is a millisecond (docs/spec/flow.md#epoch-number).
 const HOUR_OF_EPOCHS: u64 = HOUR * 1_000;
 
@@ -42,7 +44,7 @@ impl Share {
 pub(crate) struct Slice {
     pub(crate) from: u64,
     /// `None`: no end, also after the request.
-    to: Option<u64>,
+    pub(crate) to: Option<u64>,
     /// Its seconds up to the second of the request, at least 1: the time after the request does not count.
     len: u64,
 }
@@ -55,6 +57,7 @@ pub(crate) struct Slicer {
     share: Share,
     /// The length of the next slice; `None` before the first one.
     len: Option<u64>,
+    growth: u64,
 }
 
 impl Slicer {
@@ -64,6 +67,16 @@ impl Slicer {
             now,
             share: Share::new(budget),
             len: None,
+            growth: GROWTH,
+        }
+    }
+
+    /// The slices of a count, the first one the whole range.
+    pub(crate) fn of_count(since: Option<u64>, now: u64, budget: u64) -> Slicer {
+        Slicer {
+            len: Some(u64::MAX),
+            growth: GROWTH_OF_COUNT,
+            ..Slicer::new(since, now, budget)
         }
     }
 
@@ -107,10 +120,10 @@ impl Slicer {
         self.share.holds(s.len > HOUR, rows)
     }
 
-    /// Whether the rest of a range, estimated at `rest` rows, is read in place of its first slice of `rows`: a sorted
-    /// read never takes a range whole only because it fits the budget, for every row of it can match.
-    pub(crate) fn takes_rest(&self, s: &Slice, rest: u64, rows: u64) -> bool {
-        rest <= rows.saturating_mul(2) && self.share.is_quarter(rest) && self.fits(s, rest)
+    /// Whether the rest of a range, estimated at `rows`, fits in place of a slice that costs half of it at least. It can
+    /// take more than a quarter: each shorter slice costs half as much, so a walk of them ends far from its end.
+    pub(crate) fn takes_rest(&self, rows: u64) -> bool {
+        self.share.holds(false, rows)
     }
 
     /// Counts `s`, which the walk reads now. A read that goes on inside it asks for a slice of the same length.
@@ -121,7 +134,7 @@ impl Slicer {
 
     /// The newest second below `s`, which was read to its end; `None` when the range of the filter ends with `s`.
     pub(crate) fn below(&mut self, s: &Slice) -> Option<u64> {
-        self.len = Some(s.len.saturating_mul(GROWTH));
+        self.len = Some(s.len.saturating_mul(self.growth));
         s.from.checked_sub(1).filter(|top| *top >= self.since)
     }
 }
@@ -321,7 +334,7 @@ mod tests {
     }
 
     // Property: the slices of a request take at most three quarters of its budget together, one longer than an hour at
-    // most a quarter, at the limit and one row over; the rest of a sorted read also at most twice its slice. Source of
+    // most a quarter, at the limit and one row over; the rest of a range at most the three quarters. Source of
     // truth: docs/spec/api.md#read-paths ("The size", "The rest of the range of a sorted read").
     #[test]
     fn shares_of_the_budget() {
@@ -331,12 +344,11 @@ mod tests {
         let whole = s.whole(None);
         assert!(s.fits(&hour, 750) && !s.fits(&hour, 751));
         assert!(s.fits(&whole, 250) && !s.fits(&whole, 251));
-        assert!(s.takes_rest(&whole, 250, 125) && !s.takes_rest(&whole, 250, 124));
-        assert!(!s.takes_rest(&whole, 251, 200));
+        assert!(s.takes_rest(750) && !s.takes_rest(751));
         s.take(&hour, 600);
         assert!(!s.is_new() && s.fits(&hour, 150) && !s.fits(&hour, 151));
         assert!(s.fits(&whole, 150) && !s.fits(&whole, 151));
-        assert!(!s.takes_rest(&whole, 151, 150));
+        assert!(s.takes_rest(150) && !s.takes_rest(151));
         // a budget that no four divides, and none
         let odd = Slicer::new(None, NOW, 7);
         assert!(odd.fits(&hour, 5) && !odd.fits(&hour, 6));

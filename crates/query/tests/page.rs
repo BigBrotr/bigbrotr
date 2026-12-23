@@ -15,7 +15,7 @@ use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::{Filter, Query};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, direct, done, filter,
-    ids_of, merge, next_of, now, query, query_storing, rebuild, rows, run, too_broad,
+    ids_of, merge, next_of, now, query, query_storing, rebuild, rows, run,
 };
 use serde_json::Value;
 
@@ -113,6 +113,7 @@ async fn envelope_schema() {
                 "items",
                 "skipped_kinds",
                 "missing",
+                "read_to",
                 "next",
                 "plan",
                 "as_of_ms",
@@ -136,11 +137,18 @@ async fn envelope_schema() {
             }
             after = next_of(&page);
             assert!(after.is_some() || !is_arrival, "{fields}");
+            let last = page.items.iter().flatten().last();
+            let read_to = last.filter(|_| after.is_some() && !is_arrival);
+            assert_eq!(
+                page.read_to,
+                read_to.map(|i| i.event.created_at),
+                "{fields}"
+            );
             if after.is_none() {
                 break;
             }
         }
-        let doc = valid("count", &q.count(&f, ANSWER).await.unwrap());
+        let doc = valid("count", &q.count(&f, None, ANSWER).await.unwrap());
         let of_count = [
             "format",
             "count",
@@ -152,10 +160,16 @@ async fn envelope_schema() {
         ];
         assert_eq!(keys(&doc), set(of_count), "{fields}");
         assert_eq!(doc["format"], "bigbrotr.count/1");
-        assert_eq!(doc["basis"], "distinct_ids");
         // a count has no order: the path is that of the other fields
         let plan = if is_arrival { "by_time" } else { plan };
         assert_eq!(doc["plan"], plan, "{fields}");
+        let is_locator = ["by_author", "tags", "by_time"].contains(&plan);
+        let basis = if is_locator {
+            "locator"
+        } else {
+            "distinct_ids"
+        };
+        assert_eq!(doc["basis"], basis, "{fields}");
     }
 }
 
@@ -179,7 +193,7 @@ async fn skipped_kinds() {
         let page = q.events(&f, None, ANSWER).await.unwrap();
         assert_eq!(page.skipped_kinds, [4, 20001]);
         assert_eq!((ids_of(&page).len(), page.missing.0.len()), (5, 0));
-        let count = q.count(&f, ANSWER).await.unwrap();
+        let count = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(
             (count.count, count.skipped_kinds),
             (Some(5), vec![4, 20001])
@@ -188,7 +202,7 @@ async fn skipped_kinds() {
         let f = filter(&format!(r#"{{"kinds": [4, 20001], "sort": "{sort}"}}"#));
         let reads = Reads::from_now(&db).await;
         let page = q.events(&f, None, ANSWER).await.unwrap();
-        let count = q.count(&f, ANSWER).await.unwrap();
+        let count = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(reads.statements(&db).await, 0);
         let missing = |field: &str| vec![(field.to_owned(), MissingWord::NotCollected)];
         assert_eq!((&page.items, &page.page.next), (&None, &None));
@@ -573,9 +587,9 @@ async fn marks_not_known() {
     check(&q, [(None, no), (Some(true), no)], &[(deletion, word)]).await;
 }
 
-// Property: the marks of a page are read inside its budget. Where those of its items do not fit, a page by arrival ends
-// after the first items whose marks do, and the walk gives every item once with its marks; a page by `created_at`, which
-// is full or the last one, is refused with "lower limit", and a lower one passes. Source of truth: the deletion requests
+// Property: the marks of a page are read inside its budget. Where those of its items do not fit, a page ends after
+// the first items whose marks do, by arrival and by `created_at`, and the walk gives every item once with its marks.
+// Source of truth: the deletion requests
 // written here, one for every second event, and `system.query_log`, as admin.
 #[tokio::test]
 async fn marks_inside_the_budget() {
@@ -632,9 +646,21 @@ async fn marks_inside_the_budget() {
         .unwrap();
     assert_eq!(got, expected);
 
-    let f = |limit: u16| filter(&format!(r#"{{"kinds": [1], "limit": {limit}}}"#));
-    let (_, fix) = too_broad(&q.events(&f(100), None, budget(max)).await.unwrap_err());
-    assert_eq!(fix[0], "lower limit");
-    let page = q.events(&f(5), None, budget(max)).await.unwrap();
-    assert!(ids_of(&page).len() == 5 && is_marked(&page));
+    let f = filter(r#"{"kinds": [1], "limit": 100}"#);
+    let (mut got, mut after) = (Vec::new(), None);
+    loop {
+        let reads = Reads::from_now(&db).await;
+        let page = q.events(&f, after.as_ref(), budget(max)).await.unwrap();
+        let of_page = ids_of(&page);
+        assert!((1..100).contains(&of_page.len()), "{}", of_page.len());
+        assert!(is_marked(&page));
+        let reads = reads.so_far(&db).await;
+        assert!(rows(&reads) <= max, "{reads:?}");
+        got.extend(of_page);
+        after = next_of(&page);
+        if after.is_none() {
+            break;
+        }
+    }
+    assert_eq!(got, direct(&db, "1").await);
 }

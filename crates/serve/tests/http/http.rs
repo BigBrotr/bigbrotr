@@ -284,7 +284,9 @@ async fn problem_types() {
             max_rows_to_read: 1,
             ..ANSWER
         };
-        Ok(Document(caller.query().count(&asked.filter, budget).await?))
+        Ok(Document(
+            caller.query().count(&asked.filter, None, budget).await?,
+        ))
     }
 
     #[utoipa::path(get, path = "/v1/probe/ops")]
