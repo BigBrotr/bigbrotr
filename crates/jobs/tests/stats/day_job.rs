@@ -159,6 +159,7 @@ async fn steps_in_order() {
         ("write_relay_span", "current.attach"),
         ("relay_declared", "relay_list.exchange"),
         ("relay_declared", "author_relay.attach"),
+        ("relay_lag", "write_relay_span.exchange"),
     ] {
         assert!(last(before) < first(table), "{table}: {sent:?}");
     }
@@ -174,8 +175,12 @@ async fn steps_in_order() {
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
                 (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span), \
                 (SELECT count() FROM write_relay_span), (SELECT sum(declared) FROM relay_declared), \
-                (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month)";
-    assert_eq!(one(rows).await, ["2 3 2 2 2 10 6 10 10 10 1 4 10 1 1"]);
+                (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month), \
+                (SELECT sum(n) FROM delay_first), (SELECT sum(n) FROM relay_lag)";
+    assert_eq!(
+        one(rows).await,
+        ["2 3 2 2 2 10 6 10 10 10 1 4 10 1 1 10 10"]
+    );
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
     let rows = rig.db.postgres().query(kept, &[]).await.unwrap();
@@ -464,6 +469,7 @@ async fn sum_table_fails_before_and_after_its_mark() {
             ("relay_list_stats", D - 1, "ok"),
             ("write_relay_span", D - 1, "ok"),
             ("relay_declared", D - 1, "ok"),
+            ("relay_lag", D - 1, "ok"),
         ]
     };
     rig.ch("ALTER TABLE current ADD CONSTRAINT held CHECK kind > 60000")
