@@ -502,9 +502,10 @@ fn epoch_never_below_the_chain_floor() {
 const SLOW_CHAIN_MS: u64 = 800;
 
 // Property: on a disk where each chain takes a fixed 0.8 s, the epoch follows the chain and bulk work gets its
-// go-ahead: the governor gets the chain time of each epoch of a real chain, as collect sends it; from the 20th it
+// go-ahead: the governor gets the chain time of each epoch of a real chain, as collect sends it, after five of the same
+// time, so that the first tick has its median and is no calm one; from the 20th it
 // raises the epoch to 5 x the p95 chain time, 4 s, the chain opens its next epoch at that length, L falls to 0.2, under
-// the calm 0.25, and a calm tick gives `may_start` (at the 21st tick on an engine that no other test loads). Before the
+// the calm 0.25, and a calm tick gives `may_start` (at the 16th tick on an engine that no other test loads). Before the
 // chain floor, L stayed at 0.4 of the 2 s epoch: a dead band at every tick of 50, and bulk work never started. The
 // chain times are given, not measured: the verdict does not hang on the speed of the engine. Source of truth: the
 // deadlines that the chain asks of its clock, the `governor` row read by SQL, and docs/spec/flow.md#governor ("The
@@ -548,6 +549,11 @@ async fn slow_chain_lets_bulk_start() {
     let mut lengths = Vec::new();
     let mut last_due = START_MS;
     let mut started = None;
+    for _ in 0..5 {
+        ended_tx
+            .try_send(Duration::from_millis(SLOW_CHAIN_MS))
+            .unwrap();
+    }
     for n in 1..=50_u64 {
         // One epoch with a final row.
         let row = bigbrotr_store::writer::SessionRow {
@@ -969,7 +975,10 @@ async fn signals_from_engine() {
     .execute()
     .await
     .unwrap();
-    w.ended.try_send(CALM_CHAIN).unwrap();
+    // The median of L needs six.
+    for _ in 0..6 {
+        w.ended.try_send(CALM_CHAIN).unwrap();
+    }
     // Two days of `tags` and one of `id_index`; a second mark of a day adds no row.
     for (tbl, ins) in [
         (Locator::Tags, 20_796),
@@ -1351,61 +1360,82 @@ async fn wanted_counts_are_the_committed_rows() {
     assert_eq!(check(&mut g, 520).await, rows);
 }
 
-// Property: a chain that runs on past a tick is not calm. L is the age of the chain in flight / the epoch length: the
-// credit halves, bulk does not start, and L grows while the chain stays stuck; once it is acknowledged, L is its chain
-// time again and the tick is calm.
+// Property: one slow chain among quick ones holds nothing: the credit does not fall and bulk work goes on, also when it
+// took 15 epochs; six slow chains halve the credit, and so does one chain in flight that is older than its epoch, by
+// more at each tick while it stays stuck; a chain in flight at a third of its epoch holds nothing. The first chain of a
+// start, slow or not, is no signal.
 // Source of truth: docs/spec/flow.md#governor (L, the hot threshold 0.5, the credit law) and the disk stall of
-// docs/spec/flow.md#epoch, in which no part is written and no insert is delayed; the failing sequence of PR #1103's
-// first review (1.5 s, then a chain still running at the next tick: credit 50 MB and `may_start` before the fix).
+// docs/spec/flow.md#epoch, in which no part is written and no insert is delayed; the `governor` row read by SQL.
 #[tokio::test]
-async fn stalled_chain_is_not_calm() {
+async fn one_slow_chain_holds_nothing() {
+    async fn l_and_reason(db: &TempDb) -> (f32, String) {
+        let r = row::read(db.postgres()).await.unwrap().unwrap();
+        (r.l.unwrap(), r.reason)
+    }
+    let slow = Duration::from_secs(30);
     let db = TempDb::new().await;
     let pool = Pool::new(MB, MAX, MB);
     let (mut g, w) = new_governor(&pool, metrics::StoreMetrics::default());
 
-    // 1.5 s of a 2 s epoch, then a chain taken 1 s after the tick that still runs at the next one.
-    w.ended.try_send(Duration::from_millis(1_500)).unwrap();
-    let first = g.tick(db.store(), time(4_000)).await.unwrap();
-    assert_eq!((first.credit, first.bulk), (0, Bulk::Pause));
-    w.running.send_replace(Some(time(4_001)));
-    let second = g.tick(db.store(), time(4_010)).await.unwrap();
-    assert_eq!((second.credit, second.bulk), (0, Bulk::Pause));
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(4.5), "9 s in flight / the 2 s epoch");
+    w.ended.try_send(slow).unwrap();
+    run(&mut g, &db, &[4_000]).await;
+    assert_eq!(l_and_reason(&db).await.0, 0.0, "one chain is no median");
+    let mut t = raise_credit(&mut g, &pool, &db, 4_010).await;
 
-    // From a credit above 0: a stuck tick halves it and names the chain; the next one reads a longer stall.
-    w.running.send_replace(None);
-    let t = raise_credit(&mut g, &pool, &db, 5_000).await;
-    let before = pool.credit().get();
-    w.running.send_replace(Some(time(t - 3)));
+    // One slow chain, then two more with quick ones around them: L stays that of a quick chain.
+    for chains in [
+        vec![CALM_CHAIN, CALM_CHAIN, CALM_CHAIN, CALM_CHAIN, slow],
+        vec![CALM_CHAIN, slow, CALM_CHAIN, CALM_CHAIN, slow],
+    ] {
+        let before = pool.credit().get();
+        for c in chains {
+            w.ended.try_send(c).unwrap();
+        }
+        run(&mut g, &db, &[t]).await;
+        t += 10;
+        let (l, reason) = l_and_reason(&db).await;
+        assert_eq!(l, 0.1, "{reason}");
+        assert!(!reason.contains("halve"), "{reason}");
+        assert!(pool.credit().get() >= before, "{reason}");
+    }
+
+    // A chain in flight at a third of its epoch.
+    w.running
+        .send_replace(Some(time(t) - Duration::from_millis(600)));
     run(&mut g, &db, &[t]).await;
-    assert_eq!(pool.credit().get(), before / 2);
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(1.5));
-    assert!(r.reason.contains("chain 1.50 > 0.5"), "{}", r.reason);
-    run(&mut g, &db, &[t + 10]).await;
-    assert_eq!(pool.credit().get(), before / 4);
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(6.5), "13 s in flight");
-
-    // The chain is acknowledged after 13.5 s; the next one is quick.
-    w.ended.try_send(Duration::from_millis(13_500)).unwrap();
+    assert_eq!(l_and_reason(&db).await.0, 0.15);
+    // The same one, stuck: 11 s, then 21 s of a 2 s epoch, half of each.
+    for (at, l) in [(t + 10, 2.65), (t + 20, 5.15)] {
+        let before = pool.credit().get();
+        run(&mut g, &db, &[at]).await;
+        let (got, reason) = l_and_reason(&db).await;
+        assert_eq!(got, l, "{reason}");
+        assert_eq!(pool.credit().get(), before / 2, "{reason}");
+        assert!(reason.contains(&format!("chain {l:.2} > 0.5")), "{reason}");
+    }
     w.running.send_replace(None);
-    run(&mut g, &db, &[t + 20]).await;
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(6.75));
-    w.ended.try_send(CALM_CHAIN).unwrap();
-    run(&mut g, &db, &[t + 30]).await;
-    let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(0.1));
+
+    // Quick chains again, then six slow ones.
+    for _ in 0..6 {
+        w.ended.try_send(CALM_CHAIN).unwrap();
+    }
+    t = raise_credit(&mut g, &pool, &db, t + 30).await;
+    let before = pool.credit().get();
+    for _ in 0..6 {
+        w.ended.try_send(slow).unwrap();
+    }
+    run(&mut g, &db, &[t]).await;
+    let (l, reason) = l_and_reason(&db).await;
+    assert_eq!(l, 15.0, "{reason}");
+    assert_eq!(pool.credit().get(), before / 2, "{reason}");
 }
 
 // Property: in a disk stall the chain of a real writer feeds the governor its age: while a second session holds
-// `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 1.5 s
-// past it a tick reads L = 0.75 of the 2 s epoch and halves the credit; after the hold ends the value is `None` at
-// the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor` row read
+// `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 3 s
+// past it a tick reads L = 0.75, half that age over the 2 s epoch, and halves the credit; after the hold ends the value
+// goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor` row read
 // by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first tick at which the
-// chain is older than half an epoch"; the hot threshold 0.5 and the credit law).
+// chain is older than an epoch"; the hot threshold 0.5 and the credit law).
 #[tokio::test]
 async fn held_epoch_halves_credit() {
     /// 2026-12-10 00:00:00 UTC.
@@ -1478,19 +1508,21 @@ async fn held_epoch_halves_credit() {
     .unwrap_or_else(|_| panic!("no epoch transaction waits for batch in 600 s"));
     assert_eq!(*running.borrow(), Some(ms_time(due)));
 
-    let stalled = due + 1_500;
+    let stalled = due + 3_000;
     clock.set(stalled);
     g.tick(db.store(), ms_time(stalled)).await.unwrap();
     assert_eq!(pool.credit().get(), before / 2);
     let r = row::read(db.postgres()).await.unwrap().unwrap();
-    assert_eq!(r.l, Some(0.75), "1.5 s in flight / the 2 s epoch");
+    assert_eq!(r.l, Some(0.75), "half of 3 s in flight / the 2 s epoch");
     assert_eq!(r.credit, i64::try_from(before / 2).unwrap());
     assert!(r.reason.contains("chain 0.75 > 0.5"), "{}", r.reason);
     assert_eq!(*running.borrow(), Some(ms_time(due)));
 
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let ack = acks.wait_for(Option::is_some).await.unwrap().unwrap();
-    assert_eq!(*running.borrow(), None, "at the ack of epoch {}", ack.epoch);
+    // The chain was longer than its epoch, so the next epoch is due at the acknowledgement.
+    let next = *running.borrow();
+    assert_ne!(next, Some(ms_time(due)), "at the ack of {}", ack.epoch);
     drop(tx);
     chain.await.unwrap().unwrap();
 }

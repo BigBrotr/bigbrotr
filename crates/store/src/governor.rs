@@ -48,6 +48,9 @@ const CHAIN_WINDOW: usize = 30;
 /// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a
 /// cold cache) would hold a long epoch until 20 more came.
 const CHAIN_MIN: usize = 20;
+/// L reads the median of the chain times of this many epochs, the last ones: 12 s at the 2 s epoch, 1 min at the 10 s
+/// one. Fewer have no median: a slow chain alone, or two or three of them, is no signal.
+const CHAIN_RECENT: usize = 6;
 /// The epoch is at least this many times the p95 chain time: a chain at 1/5 of its epoch has L 0.2, under the calm 0.25.
 const CHAIN_FLOOR_FACTOR: u32 = 5;
 
@@ -58,8 +61,8 @@ pub struct Signals {
     pub parts: u64,
     /// M: the use of the merge pool, 0 to 1.
     pub merge_pool: f64,
-    /// L: the longer of the median chain time of the epochs acknowledged in the last tick and the age of the chain in
-    /// flight at the tick, as a part of the epoch length; 0 when neither is there.
+    /// L: the longer of the median chain time of the last 6 epochs and half the age of the chain in flight at the tick,
+    /// as a part of the epoch length; 0 when no epoch ended since the last tick and no chain is in flight.
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
@@ -686,11 +689,9 @@ impl Governor {
         self.month = Some(month);
         let spent = month.spent(cap);
         let max = self.limits.max;
-        let mut ended = Vec::new();
+        let mut ended = false;
         while let Ok(t) = self.chain_times.try_recv() {
-            ended.push(t);
-        }
-        for &t in &ended {
+            ended = true;
             if self.chains.len() == CHAIN_WINDOW {
                 self.chains.pop_front();
             }
@@ -698,7 +699,7 @@ impl Governor {
         }
         let floor = chain_floor(&self.chains);
         let running = *self.chain_running.borrow();
-        let chain = chain_ratio(ended, running, at, self.state.epoch);
+        let chain = chain_ratio(&self.chains, ended, running, at, self.state.epoch);
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
         // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them
@@ -889,22 +890,32 @@ impl Governor {
     }
 }
 
-/// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median of the chain times `ended` since the last
-/// tick and the age of the chain that took its epoch at `running`, / the epoch length. A chain stuck in a disk stall
-/// writes no part and delays no insert, so only its age shows it; with no chain in flight and none ended nothing waits
-/// on the disk, and L is 0. A wall clock set back gives an age of 0.
+/// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median (the nearest rank) of the last
+/// `CHAIN_RECENT` of `chains` and half the age of the chain that took its epoch at `running`, / the epoch length. So L is
+/// above 0.5 with 4 slow chains of 6, or with one that is older than its epoch, never with one slow chain that ended. A
+/// chain stuck in a disk stall writes no part and delays no insert, so only its age shows it. With no chain in flight and
+/// none `ended` since the last tick nothing waits on the disk (a paused or closed writer keeps its old times), and L is
+/// 0. A wall clock set back gives an age of 0.
 fn chain_ratio(
-    mut ended: Vec<Duration>,
+    chains: &VecDeque<Duration>,
+    ended: bool,
     running: Option<SystemTime>,
     at: SystemTime,
     epoch: Duration,
 ) -> f64 {
-    ended.sort_unstable();
-    let median = ended.get(ended.len() / 2).copied().unwrap_or_default();
+    if !ended && running.is_none() {
+        return 0.0;
+    }
+    let recent: VecDeque<Duration> = chains.iter().rev().take(CHAIN_RECENT).copied().collect();
+    let median = if recent.len() == CHAIN_RECENT {
+        nearest_rank(&recent, 50)
+    } else {
+        Duration::ZERO
+    };
     let age = running
         .and_then(|taken| at.duration_since(taken).ok())
         .unwrap_or_default();
-    median.max(age).as_secs_f64() / epoch.as_secs_f64()
+    median.max(age / 2).as_secs_f64() / epoch.as_secs_f64()
 }
 
 /// The chain floor of the chain times `chains` (docs/spec/flow.md#chain-floor): 5 × their p95 (the nearest rank),
@@ -918,7 +929,7 @@ fn chain_floor(chains: &VecDeque<Duration>) -> Duration {
 }
 
 /// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
-/// below it; 0 with no time. The chain floor and the limit of the epoch transaction (`writer::commit_limit`) use it.
+/// below it; 0 with no time. The chain floor, L and the limit of the epoch transaction (`writer::commit_limit`) use it.
 pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
     let mut sorted: Vec<Duration> = times.iter().copied().collect();
     sorted.sort_unstable();
@@ -1074,9 +1085,8 @@ impl Counters {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
-
     use std::collections::VecDeque;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{Counters, DiskFreeMin, PartitionSize, Sizes, Volume, chain_floor, chain_ratio};
 
@@ -1187,39 +1197,46 @@ mod tests {
         }
     }
 
-    // Property: L is the longer of the median chain time of the tick and the age of the chain in flight, over the
-    // epoch length; 0 with no chain in flight and none ended (an idle writer, or no writer at all); a healthy chain
-    // at a long epoch is never hot because no epoch ended in the tick; a chain stuck past the tick is hot.
-    // Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor; the
-    // cases of PR #1103's review (a 10 s epoch whose 1.5 s chain ends 1 s after the tick; a governor with no writer).
+    // Property: L is the longer of the median of the last 6 chain times and half the age of the chain in flight, over the
+    // epoch length: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is older than its epoch,
+    // and still calm at a third of it; fewer than 6 times have no median; older times than the last 6 do not count; 0
+    // with no chain in flight and none ended (a paused writer, or no writer at all), whatever the old times are.
+    // Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor, by hand per
+    // case.
     #[test]
     fn chain_ratio_cases() {
         let at = UNIX_EPOCH + Duration::from_secs(1_000);
         let ago = |ms| Some(at - Duration::from_millis(ms));
-        let ms = |v: &[u64]| {
-            v.iter()
-                .map(|m| Duration::from_millis(*m))
-                .collect::<Vec<_>>()
-        };
-        // (ended chain times, the chain in flight taken this long ago, epoch s, L)
-        let cases = [
-            (ms(&[]), None, 2, 0.0),
-            (ms(&[]), None, 10, 0.0),
-            (ms(&[200]), None, 2, 0.1),
-            (ms(&[900, 100, 200, 300, 250]), None, 2, 0.125),
-            (ms(&[100, 300]), None, 2, 0.15),
-            (ms(&[]), ago(500), 10, 0.05),
-            (ms(&[200]), ago(500), 2, 0.25),
-            (ms(&[1_500]), ago(100), 2, 0.75),
-            (ms(&[]), ago(9_000), 2, 4.5),
-            (ms(&[200]), ago(30_000), 10, 3.0),
-            (ms(&[]), Some(at + Duration::from_secs(1)), 2, 0.0),
+        // (the chain times in ms, one ended in the tick, the chain in flight taken this long ago, epoch s, L)
+        let cases: [(&[u64], bool, Option<SystemTime>, u64, f64); 15] = [
+            (&[], false, None, 2, 0.0),
+            (&[], false, None, 10, 0.0),
+            (&[9_000; 6], false, None, 2, 0.0),
+            (&[9_000], true, None, 2, 0.0),
+            (&[9_000; 5], true, None, 2, 0.0),
+            (&[200; 6], true, None, 2, 0.1),
+            (&[200, 200, 200, 200, 200, 9_000], true, None, 2, 0.1),
+            (&[200, 9_000, 200, 9_000, 200, 9_000], true, None, 2, 0.1),
+            (&[200, 9_000, 9_000, 9_000, 200, 9_000], true, None, 2, 4.5),
+            (
+                &[9_000, 9_000, 9_000, 100, 200, 300, 400, 500, 600],
+                true,
+                None,
+                2,
+                0.15,
+            ),
+            (&[1_500; 6], false, ago(100), 10, 0.15),
+            (&[], false, ago(3_300), 10, 0.165),
+            (&[200; 6], true, ago(10_000), 10, 0.5),
+            (&[200; 6], false, ago(10_200), 10, 0.51),
+            (&[200; 6], true, Some(at + Duration::from_secs(1)), 2, 0.1),
         ];
-        for (ended, running, epoch, want) in cases {
-            let got = chain_ratio(ended.clone(), running, at, Duration::from_secs(epoch));
+        for (chains, ended, running, epoch, want) in cases {
+            let times = chains.iter().map(|m| Duration::from_millis(*m)).collect();
+            let got = chain_ratio(&times, ended, running, at, Duration::from_secs(epoch));
             assert!(
                 (got - want).abs() < 1e-9,
-                "{ended:?} {running:?} {epoch} s: {got}, want {want}"
+                "{chains:?} {ended} {running:?} {epoch} s: {got}, want {want}"
             );
         }
     }
