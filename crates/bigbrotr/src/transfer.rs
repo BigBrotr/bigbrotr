@@ -81,7 +81,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             IoCmd::Refetch(cmd) => {
                 let run = refetch::Run {
                     job,
-                    policy: &config.kinds.policy(),
+                    policy: config.kinds.policy(),
                     now: SystemTime::now(),
                 };
                 let work = Box::pin(cmd.run(run));
