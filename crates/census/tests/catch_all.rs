@@ -30,7 +30,7 @@ use bigbrotr_store::migrations::{
     self, CLICKHOUSE, Files, Migration, Options, POSTGRES, SchemaLock,
 };
 use bigbrotr_store::testkit::{Manual, TempDb};
-use clock::Virtual;
+use clock::{STILL, Virtual};
 use tokio::sync::{mpsc, oneshot};
 use tokio_tungstenite::tungstenite::accept_hdr;
 use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
@@ -621,7 +621,7 @@ async fn in_the_run() {
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts).await;
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, &clock).await.unwrap();
+        let held = cycle::start(&store, &clock, STILL).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();
         let run = {
             let clock = clock.clone();
@@ -750,7 +750,7 @@ async fn two_connections_per_host_at_most() {
     let clock = Manual::new(T0);
     let dialer = dialer(&db, &clock, hosts).await;
     let store = db.store_as("census").await;
-    let held = cycle::start(&store, &clock).await.unwrap();
+    let held = cycle::start(&store, &clock, STILL).await.unwrap();
     let candidates = ["/c", "/e"].map(|p| canonical(&format!("ws://held.test:{port}{p}")).unwrap());
     assert_eq!(held.seed(&candidates, "test", T0).await.unwrap(), 2);
     let (stop, stopped) = oneshot::channel::<()>();
@@ -845,7 +845,7 @@ async fn no_result_waits_over_a_pause() {
     let clock = Manual::new(T0);
     let dialer = dialer(&db, &clock, hosts).await;
     let store = db.store_as("census").await;
-    let held = cycle::start(&store, &clock).await.unwrap();
+    let held = cycle::start(&store, &clock, STILL).await.unwrap();
     let (ticks, ticked) = mpsc::channel::<SystemTime>(1);
     let (stop, stopped) = oneshot::channel::<()>();
     let run = {

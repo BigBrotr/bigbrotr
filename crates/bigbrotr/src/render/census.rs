@@ -57,7 +57,8 @@ pub(crate) fn status(doc: &CensusStatusDoc, style: &Style) -> String {
         "active",
         &[format!(
             "{} relays {}",
-            first(relays(RelayState::Active, None)),
+            // A relay that refuses this installation is not in the counts by health.
+            first(relays(RelayState::Active, None) + a.refusing),
             on_addresses(style, a.addresses, a.addresses_cdn)
         )],
     );
@@ -232,7 +233,6 @@ mod tests {
                 pair(RelayState::Active, Health::Down, 345),
                 pair(RelayState::Active, Health::Flaky, 96),
                 pair(RelayState::Active, Health::Up, 1_733),
-                pair(RelayState::Active, Health::Unknown, 9),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
                 pair(RelayState::Blocked, Health::Unknown, 3),
                 pair(RelayState::Dormant, Health::Down, 16_904),
@@ -269,9 +269,8 @@ mod tests {
     }
 
     // Property: the text of a document is the v0.3 lines of `census status`, line for line, with the counts of the
-    // document; the `unknown` health count is the one of the document (the example has 9 there, where the spec's
-    // refusing relays are; health counts are what the registry holds). Source of truth: the example of
-    // docs/spec/census.md#reading, the v0.3 lines, typed here by hand.
+    // document; the relays that refuse this installation add to the `active` relays, beside the counts by health.
+    // Source of truth: the example of docs/spec/census.md#reading, the v0.3 lines, typed here by hand.
     #[test]
     fn v03_lines() {
         let text = status(&example(), &tty());
@@ -279,7 +278,7 @@ mod tests {
 census · running since 2026-12-02 09:14 UTC · round 1748 (5 min) · open + read every 30 min · last 1 min 52 s
   registry   19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
   active      2,183 relays on 1,186 addresses and 64 CDN addresses
-              up 1,733 · flaky 96 · down 345 · unknown 9 · refuses this installation 9
+              up 1,733 · flaky 96 · down 345 · unknown 0 · refuses this installation 9
               paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
   dormant    16,904 relays on 9,870 addresses and 412 CDN addresses · re-checked daily
               down 16,880 · refused 24

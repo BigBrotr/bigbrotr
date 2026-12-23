@@ -16,6 +16,8 @@ pub struct Table {
     pub name: &'static str,
     /// The tables of the day job that its chunks read.
     pub reads: &'static [&'static str],
+    /// The rows count canonical relays, so another relay map gives other rows.
+    pub(in crate::stats) relays: bool,
     chunks: Chunks,
 }
 
@@ -32,11 +34,13 @@ pub const TABLES: [Table; 2] = [
     Table {
         name: "author_cohort",
         reads: &["author_day"],
+        relays: false,
         chunks: Chunks::Hash("author_cohort"),
     },
     Table {
         name: "author_dist",
         reads: &["author_kind", "author_relay"],
+        relays: true,
         chunks: Chunks::Byte(&["author_dist", "author_dist_relays"]),
     },
 ];
@@ -48,7 +52,8 @@ pub async fn due(session: &Session, table: Table) -> Result<bool, Error> {
     if row.is_none_or(|row| row.state == State::Rebuilding) {
         return Ok(false);
     }
-    let Some(day) = as_of(session, table).await? else {
+    let read = reads(session, table).await?;
+    let Some(day) = read.as_deref().and_then(lowest) else {
         return Ok(false);
     };
     let served = session.position(&position_of(table)).await?;
@@ -59,13 +64,15 @@ pub async fn due(session: &Session, table: Table) -> Result<bool, Error> {
     Ok(served < Some(last_ended(day)?))
 }
 
-/// Computes `table` whole, as of the last insert day that the tables it reads hold, and puts it in place. `k`: the rows
-/// that the memory of a job holds (docs/spec/statistics.md#slices). `None`: a rebuild, another run or the day job holds
-/// one of the tables, or one that it reads is not whole, and nothing changed.
+/// Computes `table` whole, as of the last insert day that the tables it reads hold, and puts it in place. `without`: the
+/// months of `created_at`, as partition values, that a rebuild leaves out of a table with months. `k`: the rows that the
+/// memory of a job holds (docs/spec/statistics.md#slices). `None`: a rebuild, another run or the day job holds one of the
+/// tables, or one that it reads is not whole or was rebuilt during the run, and nothing changed.
 pub async fn run(
     job: Job<'_>,
     session: &Session,
     table: Table,
+    without: &[u32],
     k: u64,
 ) -> Result<Option<Day>, Error> {
     // The day job leaves out a table whose lock is held: no day goes in between two chunks.
@@ -79,7 +86,7 @@ pub async fn run(
         held.push(lock);
     }
     let ran = if held.len() == locks.len() {
-        locked(job, session, table, k).await
+        locked(job, session, table, without, k).await
     } else {
         Ok(None)
     };
@@ -99,9 +106,11 @@ async fn locked(
     job: Job<'_>,
     session: &Session,
     table: Table,
+    without: &[u32],
     k: u64,
 ) -> Result<Option<Day>, Error> {
-    let Some(day) = as_of(session, table).await? else {
+    let read = reads(session, table).await?;
+    let Some(day) = read.as_deref().and_then(lowest) else {
         return Ok(None);
     };
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
@@ -112,7 +121,12 @@ async fn locked(
             let rows: Vec<u64> = run::rows(job, sql::load(ROWS)?, &[], ROWS).await?;
             let chunks = chunks(rows.iter().sum(), k);
             for c in 0..chunks {
-                let params = [("chunks", chunks.into()), ("c", c.into()), ("d", d.into())];
+                let params = [
+                    ("chunks", chunks.into()),
+                    ("c", c.into()),
+                    ("d", d.into()),
+                    ("without", without.into()),
+                ];
                 run::statement(job, session, sql::load(file)?, &params, file).await?;
             }
         }
@@ -126,6 +140,10 @@ async fn locked(
                 }
             }
         }
+    }
+    // A rebuild does not take the lock of the day job, so it can put another table in place between two chunks.
+    if reads(session, table).await? != read {
+        return Ok(None);
     }
     // The table goes in place only while the locks are held: another run could fill the same `<table>_next`.
     session.prove().await?;
@@ -151,17 +169,22 @@ fn chunks(rows: u64, k: u64) -> u64 {
     rows.div_ceil(k.saturating_mul(4)).max(1)
 }
 
-/// The last insert day that every table which `table` reads holds. `None`: one is not built yet, is rebuilt now, or is
-/// `failed`: it can hold a part of its next day (docs/spec/statistics.md#sum-once).
-async fn as_of(session: &Session, table: Table) -> Result<Option<Day>, Error> {
-    let mut days = Vec::new();
+/// The last insert day and the epoch of each table that `table` reads. `None`: one is not built yet, is rebuilt now, or
+/// is `failed`: it can hold a part of its next day (docs/spec/statistics.md#sum-once).
+async fn reads(session: &Session, table: Table) -> Result<Option<Vec<(Day, i32)>>, Error> {
+    let mut reads = Vec::new();
     for read in table.reads {
         match derived::get(&session.pg, read).await? {
-            Some(row) if row.state == State::Ok => days.push(row.done_ins),
+            Some(row) if row.state == State::Ok => reads.push((row.done_ins, row.epoch)),
             _ => return Ok(None),
         }
     }
-    Ok(days.into_iter().min())
+    Ok(Some(reads))
+}
+
+/// The last insert day that every one of `reads` holds.
+fn lowest(reads: &[(Day, i32)]) -> Option<Day> {
+    reads.iter().map(|read| read.0).min()
 }
 
 /// The job row whose checkpoint is the last month that had ended at the last run of `table`, as `YYYYMM`.

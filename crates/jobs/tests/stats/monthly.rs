@@ -2,7 +2,7 @@
 //! `relay_month.sql` beside this one: when a month runs, how a run replaces it, and what a removal keeps. Its clock is
 //! the last insert day that `relay_day` holds, which each test writes.
 
-use bigbrotr_jobs::stats::monthly::{self, Input, Run, Table, whole};
+use bigbrotr_jobs::stats::monthly::{self, Run, Table, whole};
 use bigbrotr_jobs::stats::run::{Session, Slice};
 use bigbrotr_store::ops::prune::{self, History, Month};
 
@@ -12,7 +12,7 @@ use crate::run::{apart, at_go_ahead, limited, memory, sent, slice};
 pub(crate) const TABLE: Table = Table {
     name: "relay_month",
     sql: include_str!("relay_month.sql"),
-    input: Input::Pairs,
+    reads: None,
 };
 
 /// The first day of 2026-11, 2026-12 and 2027-01.
@@ -407,7 +407,8 @@ async fn a_failed_month_stays_due() {
 // Property: a new installation computes both whole tables on its first closed day; then each runs on the first closed day
 // after a month ends, and not on a day of the month nor on the day after, and only once every table that it reads holds
 // that day. Before the first run a reader finds no row, and during a run, which the test holds at its first go-ahead, the
-// rows of the run before. The checkpoint is the month that the run served. Source of truth:
+// rows of the run before. A run during which a rebuild of a table that it reads began and ended puts nothing in place, and
+// the table stays due. The checkpoint is the month that the run served. Source of truth:
 // docs/spec/statistics.md#monthly-whole, the insert days counted by hand, and the author written for each run.
 #[tokio::test]
 async fn whole_tables_at_month_end() {
@@ -453,7 +454,7 @@ async fn whole_tables_at_month_end() {
         clock(D).await;
         assert_eq!(total(table).await, ["0"]);
         assert!(whole::due(&mine, table).await.unwrap());
-        let run = whole::run(rig.job(), &mine, table, ONE).await;
+        let run = whole::run(rig.job(), &mine, table, &[], ONE).await;
         assert_eq!(run.unwrap(), Some(D));
         assert_eq!(total(table).await, ["1"]);
         assert_eq!(served(table).await, "202611");
@@ -471,7 +472,19 @@ async fn whole_tables_at_month_end() {
         assert!(!whole::due(&mine, table).await.unwrap());
         clock(JANUARY).await;
         assert!(whole::due(&mine, table).await.unwrap());
-        let mut run = std::pin::pin!(whole::run(rig.job(), &mine, table, ONE));
+        let mut run = std::pin::pin!(whole::run(rig.job(), &mine, table, &[], ONE));
+        let held = at_go_ahead(&rig, run.as_mut()).await;
+        // A rebuild raises the epoch when it begins, and leaves the state as it was when it ends.
+        let read = table.reads[table.reads.len() - 1];
+        held.batch_execute(&format!(
+            "UPDATE derived SET epoch = epoch + 1 WHERE tbl = '{read}'; COMMIT"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(run.await.unwrap(), None);
+        assert_eq!(total(table).await, ["1"]);
+        assert!(whole::due(&mine, table).await.unwrap());
+        let mut run = std::pin::pin!(whole::run(rig.job(), &mine, table, &[], ONE));
         let held = at_go_ahead(&rig, run.as_mut()).await;
         assert_eq!(total(table).await, ["1"], "the rows of the run before");
         held.batch_execute("COMMIT").await.unwrap();

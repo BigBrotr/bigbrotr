@@ -14,7 +14,7 @@ use bigbrotr_core::retry;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
-use super::evidence::{self, DAY_MS, Facts, Judged, Rows, WEEK_MS};
+use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
@@ -196,7 +196,7 @@ impl Measured {
             now_ms,
         );
         let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
-        let pace = pace(r, collect, &judged, words, &lines, host_active)?;
+        let pace = pace(r, collect, words, &lines, host_active)?;
         Ok(Measured {
             refused: Refused {
                 last: "7d".to_owned(),
@@ -370,7 +370,6 @@ fn holds_from(r: &Registered, f: &Facts, host_active: u64, now_ms: i64) -> i64 {
 fn pace(
     r: &Registered,
     collect: &Collect,
-    judged: &Judged,
     words: Option<Words>,
     lines: &[evidence::Line],
     host_active: u64,
@@ -378,8 +377,7 @@ fn pace(
     if matches!(r.state, RelayState::Alias | RelayState::Blocked) || !collect.holds(&r.url) {
         return Ok(None);
     }
-    let refuses_403 = judged.relay.refused_403_only
-        && matches!(words, Some(Words::Refuses | Words::BotProtection));
+    let refuses_403 = words.is_some_and(Words::daily);
     let base = match (r.state, r.health) {
         (RelayState::Dormant, _) => DAILY_S,
         (_, Health::Down) => {
@@ -538,6 +536,6 @@ impl Sessions {
     }
 }
 
-fn system_time(ms: i64) -> SystemTime {
+pub(super) fn system_time(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }

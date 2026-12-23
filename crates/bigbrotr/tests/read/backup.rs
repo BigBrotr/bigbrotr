@@ -131,3 +131,38 @@ async fn list_all_pages() {
     target.delete("ready").await.unwrap();
     std::fs::remove_file(&key).unwrap();
 }
+
+// Property: with no backup target, `BIGBROTR_BACKUP_URL` unset or empty, `backup list` and `restore <id>` exit 2 with
+// the problem `no-backup-target`, the text of the specification and the two steps that set a target. Source of truth:
+// docs/spec/cli.md#backup, docs/spec/api.md#errors.
+#[tokio::test]
+async fn list_without_target() {
+    let (_db, mut env) = pages::installed(1, record::now_ms()).await;
+    for empty in [false, true] {
+        if empty {
+            env.push(("BIGBROTR_BACKUP_URL", String::new()));
+        }
+        for args in [
+            &["backup", "list", "--json"][..],
+            &["restore", "2027-01-01T0000Z", "--json"],
+        ] {
+            let out = bigbrotr(args, &env, "");
+            assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+            assert_eq!(problem(&out), "/docs/problems#no-backup-target");
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(
+                doc["detail"],
+                "no backup target is set: BIGBROTR_BACKUP_URL in .env is empty"
+            );
+            let fix = doc["fix"].as_array().unwrap();
+            assert_eq!(fix.len(), 2, "{doc}");
+            assert!(
+                fix[0]
+                    .as_str()
+                    .unwrap()
+                    .contains("BIGBROTR_BACKUP_URL in .env")
+            );
+            assert_eq!(fix[1], "bigbrotr config env");
+        }
+    }
+}

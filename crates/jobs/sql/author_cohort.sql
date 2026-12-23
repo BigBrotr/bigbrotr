@@ -1,11 +1,12 @@
 -- What the authors of each month did before and after it (docs/spec/statistics.md#author-cohort), for the authors of the
 -- chunk {c} of {chunks}, from author_day: the active days from 2020 to the end of the last month that ended before the
--- insert day {d}. The view sums the chunks.
+-- insert day {d}, without the months {without}. The view sums the chunks.
 INSERT INTO author_cohort_next
 WITH toStartOfMonth(toDate({d:UInt16})) AS run_month,
 months AS (
   SELECT pk8, toStartOfMonth(day) AS m, uniqExact(day) AS days FROM author_day
   WHERE cityHash64(pk8) % {chunks:UInt64} = {c:UInt64} AND day >= '2020-01-01' AND day < run_month
+    AND NOT has({without:Array(UInt32)}, toYYYYMM(day))
   GROUP BY pk8, m),
 authors AS (SELECT arraySort(groupArray((m, days))) AS ms FROM months GROUP BY pk8)
 SELECT cell.1 AS class, cell.2 AS month, cell.3 AS key, count(), {d:UInt16}

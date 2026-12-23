@@ -38,10 +38,15 @@ GROUP BY c, month, key ORDER BY c, month, key";
 /// A rig where the two tables have a checkpoint and no row.
 pub(crate) async fn rig() -> Rig {
     let rig = Rig::new().await;
+    whole_rows(&rig).await;
+    rig
+}
+
+/// The `derived` rows of the whole tables, as a rebuild makes them.
+pub(crate) async fn whole_rows(rig: &Rig) {
     for table in TABLES {
         rig.checkpoint(table.name, D - 1, "ok").await;
     }
-    rig
 }
 
 pub(crate) async fn session(rig: &Rig) -> Session {
@@ -50,7 +55,7 @@ pub(crate) async fn session(rig: &Rig) -> Session {
 
 /// Computes the table at `at` in `TABLES`.
 pub(crate) async fn run_k(rig: &Rig, at: usize, k: u64) -> Option<i32> {
-    whole::run(rig.job(), &session(rig).await, TABLES[at], k)
+    whole::run(rig.job(), &session(rig).await, TABLES[at], &[], k)
         .await
         .unwrap()
 }
@@ -206,7 +211,7 @@ async fn a_stopped_run_begins_again() {
     let mine = session(&rig).await;
     let other = session(&rig).await;
     let due = async || whole::due(&mine, TABLES[0]).await.unwrap();
-    let run = async || whole::run(rig.job(), &mine, TABLES[0], 1).await;
+    let run = async || whole::run(rig.job(), &mine, TABLES[0], &[], 1).await;
     assert!(due().await);
 
     for name in ["rebuild:author_cohort", "day:author_day"] {
@@ -221,7 +226,7 @@ async fn a_stopped_run_begins_again() {
     }
     rig.checkpoint("author_day", D + 1, "ok").await;
     let collect = rig.db.store_as("collect").await;
-    let refused = whole::run(rig.job_on(&collect), &mine, TABLES[0], 1).await;
+    let refused = whole::run(rig.job_on(&collect), &mine, TABLES[0], &[], 1).await;
     assert!(refused.unwrap_err().to_string().contains("privileges"));
 
     // The chunk of the author 8 is the first one that has a row of 2025-12.

@@ -34,7 +34,7 @@ ARRAY JOIN [0, length(trimLeft(bin(n), '0'))] AS b
 GROUP BY month, scope, kind, label, b ORDER BY month, scope, kind, label, b";
 
 fn volume() -> Table {
-    monthly::tables().unwrap()[0]
+    crate::overlap::table("author_volume_month")
 }
 
 async fn rig() -> Rig {

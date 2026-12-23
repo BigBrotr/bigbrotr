@@ -41,7 +41,7 @@ use serde_json::{Map, Value, json};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use clock::Virtual;
+use clock::{STILL, Virtual, each_check};
 use common::Canaries;
 
 /// 2026-12-09 22:15:00 UTC, a slice boundary.
@@ -105,9 +105,9 @@ impl Chain {
 }
 
 /// A loop of rounds on `clock` of the database of `db`, as the user `census` with its lock, into a census chain. Only
-/// the loop waits on `clock`, so the deadline of `clock` is the end of its open round, set once the checks of that
-/// round have ended, then the time of its judgement: the test knows that a round closed, and that the loop started,
-/// from it.
+/// the loop waits on `clock`, so the deadline of `clock` is the next check of its open round, then the end of that
+/// round once its checks have ended, then the time of its judgement: the test knows that a round closed, and that the
+/// loop started, from it.
 struct Loop {
     first: u32,
     metrics: CensusMetrics,
@@ -132,7 +132,7 @@ impl Loop {
         listed: Option<Vec<RelayUrl>>,
     ) -> Loop {
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, clock).await.unwrap();
+        let held = cycle::start(&store, clock, STILL).await.unwrap();
         let first = held.first();
         let net = dialer(db, clock, hosts).await;
         let metrics = CensusMetrics::default();
@@ -141,7 +141,7 @@ impl Loop {
         let mut epochs = Epochs::new(rows.clone(), acked.clone(), first);
         let mut canary = Canaries::spawn().await.canary(Fixed);
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, listed.as_deref());
+            let mut checks = Checks::new(&net, STILL, listed.as_deref());
             cycle::rounds(
                 &store,
                 &held,
@@ -173,7 +173,7 @@ impl Loop {
 
 /// A census run of `cycle::start` and `cycle::run` on the database of `db` as the user `census`, with the rounds on
 /// `clock` and the census chain on the wall clock (10 s epochs). Only the loop waits on `clock`, so the deadline of
-/// `clock` is the end of the open round, set once the checks of that round have ended; in a pause for a migration it
+/// `clock` is the next check of the open round, then its end once its checks have ended; in a pause for a migration it
 /// is the next read of the announcement. The governor ticks of the run are the ones that the test sends (`Run::tick`).
 /// The runs of this file have a list in `[collect] relays`: they validate none, so no validation pass shares the
 /// connection of the store with the reads of their rounds.
@@ -221,7 +221,7 @@ impl Run {
         listed: Vec<RelayUrl>,
     ) -> Run {
         let store = db.store_as("census").await;
-        let held = cycle::start(&store, clock).await.unwrap();
+        let held = cycle::start(&store, clock, STILL).await.unwrap();
         let (first, fields) = (held.first(), held.fields());
         let (stop, stopped) = oneshot::channel();
         let (ticks, ticked) = mpsc::channel(1);
@@ -398,14 +398,12 @@ async fn registry_counts(db: &TempDb) -> Vec<(String, String, u64)> {
     counts
 }
 
-/// Waits until the loop on `clock` waits for the end `end` of its open round; a round that never opens fails the test
-/// at `DEADLINE`.
+/// Waits until the round that ends at `end` is open and its checks have ended (`each_check`). A round that never opens
+/// fails the test at `DEADLINE`.
 async fn open_until(clock: &Manual, end: i64) {
-    let mut asked = clock.deadline();
-    tokio::time::timeout(DEADLINE, asked.wait_for(|d| *d == Some(end)))
+    tokio::time::timeout(DEADLINE, each_check(clock, end))
         .await
-        .unwrap_or_else(|_| panic!("no round that ends at {end} opened in {DEADLINE:?}"))
-        .unwrap();
+        .unwrap_or_else(|_| panic!("no round that ends at {end} opened in {DEADLINE:?}"));
 }
 
 /// Moves `clock` past `at_ms`, where a round closes, to its judgement, and waits until the loop has sent it and opened
@@ -1082,17 +1080,16 @@ async fn a_round_that_cannot_read_is_a_gap() {
         .unwrap();
     let clock = Manual::new(T0);
     let mut run = Run::begin(&db, &clock, CensusMetrics::default(), Fixed::default()).await;
-    // Two registry reads wait on the lock, one after the other on the connection of the run: that of the first round and
-    // that of the counts at the start of the run, either one first. Each is cancelled, until the round, whose read
-    // failed, waits for its end. `pg_locks` is read live in the transaction of the lock, where `pg_stat_activity` would
-    // keep its first snapshot.
+    // Two registry reads wait on the lock, at once or one after the other: that of the first round and that of the
+    // counts at the start of the run. Each is cancelled, until the round, whose read failed, waits for its end.
+    // `pg_locks` is read live in the transaction of the lock, where `pg_stat_activity` would keep its first snapshot.
     let waiting = "SELECT pid FROM pg_locks WHERE relation = 'relay_status'::regclass AND NOT granted \
         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
     let first = Instant::now();
     let asked = clock.deadline();
     let mut cancelled = 0;
     while *asked.borrow() != Some(T0 + SLICE_MS) {
-        if let Some(row) = pg.query_opt(waiting, &[]).await.unwrap() {
+        for row in pg.query(waiting, &[]).await.unwrap() {
             let pid: i32 = row.get(0);
             pg.execute("SELECT pg_cancel_backend($1)", &[&pid])
                 .await
@@ -1382,7 +1379,7 @@ async fn paused_for_a_migration() {
     );
     key_free(&db).await;
     let store = db.store_as("census").await;
-    match cycle::start(&store, &clock).await {
+    match cycle::start(&store, &clock, STILL).await {
         Err(e) => assert_eq!(e.exit_code(), 2, "{e}"),
         Ok(_) => panic!("a census started on a newer schema"),
     }
@@ -1407,7 +1404,11 @@ async fn start_waits_for_migrate() {
     let store = db.store_as("census").await;
     let start = {
         let clock = clock.clone();
-        tokio::spawn(async move { cycle::start(&store, &clock).await.map(|held| (held, store)) })
+        tokio::spawn(async move {
+            cycle::start(&store, &clock, STILL)
+                .await
+                .map(|held| (held, store))
+        })
     };
     open_until(&clock, T0 + TICK_MS).await;
     // The census lock is held and the census waits for its next read: the start cannot end before it.
@@ -1531,6 +1532,9 @@ async fn a_run_enters_its_list() {
     let clock = Manual::new(T0);
     let run = Run::listed(&db, &clock, CensusMetrics::default(), names(&all), listed).await;
     open_until(&clock, T0 + SLICE_MS).await;
+    let upgrades = || -> Vec<usize> { (0..4).map(|i| relays.counters(i).upgrades.len()).collect() };
+    // The checks of the first round have ended.
+    assert_eq!(upgrades(), [1, 1, 0, 0]);
     let row = |i: usize, state: &str, health: &str, source: &str| {
         (
             urls[i].as_str().to_owned(),
@@ -1582,8 +1586,8 @@ async fn a_run_enters_its_list() {
             ok(ids[1], "read")
         ]
     );
-    let upgrades: Vec<usize> = (0..4).map(|i| relays.counters(i).upgrades.len()).collect();
-    assert_eq!(upgrades, [1, 1, 0, 0]);
+    // The next round can check the two again, at their points.
+    assert_eq!(upgrades()[2..], [0, 0]);
 }
 
 // Property: a run whose list cannot be entered ends with `Err(Store)` before its first round: PostgreSQL refuses the
@@ -1872,9 +1876,9 @@ async fn round_subjects_unknown() {
         .unwrap();
     let clock = Manual::new(T0);
     let store = db.store_as("census").await;
-    let held = cycle::start(&store, &clock).await.unwrap();
+    let held = cycle::start(&store, &clock, STILL).await.unwrap();
     let net = dialer(&db, &clock, names(&["r0", "r1", "r2"])).await;
-    let mut rows = Checks::new(&net, None)
+    let mut rows = Checks::new(&net, STILL, None)
         .round(&store, &clock, T0, T0 + SLICE_MS)
         .await
         .unwrap()
