@@ -1,5 +1,5 @@
-//! The collect role (docs/spec/collect.md#role): the start path, one actor per listed relay, the admission stage, the
-//! chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
+//! The collect role (docs/spec/collect.md#role): the start path, one actor per collected relay, the admission stage,
+//! the chain and the clean stop. The only point where net and store meet (docs/spec/code.md#interfaces).
 //!
 //! v0.1: the relays of the `[collect] relays` list, live only (docs/spec/collect.md#relays). v0.2: the dedupe map,
 //! loaded at the start, and the admission metrics in the stage; the kind policy of v0.2 and the fingerprints of the
@@ -11,14 +11,17 @@
 //! from start step 2, the pause for a migration announcement and the resume as after a start
 //! (docs/spec/collect.md#start-stop-crash, "An upgrade"), the same pause for a prune that removes bodies, whose resume
 //! takes the collect lock again and loads a new dedupe map (docs/spec/collect.md#prune-pause), and the kind policy of
-//! `default` and `[collect.kinds]`.
+//! `default` and `[collect.kinds]`; every `active` relay of the registry under the live budget (`relays`), and the
+//! connection budget that the roles and the CLI share (`budget`).
 
 mod admit;
+mod budget;
 mod evidence;
 mod flow;
 mod health;
 mod history;
 pub(crate) mod metrics;
+mod relays;
 mod rows;
 mod scheduler;
 mod spot;
@@ -50,7 +53,7 @@ use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::ops::{LOCATORS, prune, reconcile};
-use bigbrotr_store::pg::{CollectLock, SessionIds};
+use bigbrotr_store::pg::{CollectLock, SessionIds, State};
 use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Hot, Writer};
 use bigbrotr_store::{Error, Store, chain, engine_hosts};
@@ -123,47 +126,50 @@ impl From<Error> for Ended {
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
-    let Start { config, derived } = match config::start(path, Service::Collect, Seeds::load(), out)
+    let seeds = Seeds::load();
+    let Start { config, derived } = match config::start(path, Service::Collect, seeds.clone(), out)
     {
         Ok(start) => start,
         Err(code) => return code,
     };
-    // The start refuses a "discovered" file (`config::build::refusal`) and every rule set that core's resolver refuses,
-    // and collect reads `relays` and `memory`, so the `else` never runs.
-    let (Relays::Listed(list), Ok(policy), Some(derived)) =
-        (&config.relays, policy(&config.kinds), derived)
-    else {
+    // The start refuses every rule set that core's resolver refuses, and collect reads `relays` and `memory`, so the
+    // `else` never runs.
+    let (Ok(policy), Some(derived)) = (policy(&config.kinds), derived) else {
         return Failure::internal(
-            "a valid file gives no relay list, kind policy or shares".into(),
+            "a valid file gives no kind policy or shares".into(),
             String::new(),
         )
         .print(out);
     };
-    let urls: Vec<RelayUrl> = list
-        .iter()
-        .filter(|u| config.networks.contains(&u.network()))
-        .cloned()
-        .collect();
+    let urls: Vec<RelayUrl> = match &config.relays {
+        Relays::Discovered => Vec::new(),
+        Relays::Listed(list) => list
+            .iter()
+            .filter(|u| config.networks.contains(&u.network()))
+            .cloned()
+            .collect(),
+    };
     // `config check` keeps it at 512 KiB at most.
     let limits = Limits::start(u32::try_from(config.max_event_size).unwrap_or(u32::MAX));
-    let pool = flow::pools(&derived, &handles.core);
-    let limits_of_governor = flow::limits(&derived, config.disk_free_min);
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };
     let history_kinds = bigbrotr_core::policy::Kinds::history(&policy).asked();
     let admitting = (limits, policy);
-    let pools = (
-        pool,
-        limits_of_governor,
-        derived.bandwidth,
-        derived.collect.cold_total,
-    );
     let since = oldest_asked(derived.since);
     let setup = history::Setup {
-        listed: Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
+        listed: match config.relays {
+            Relays::Discovered => None,
+            Relays::Listed(_) => Some(urls.iter().map(|u| u.as_str().to_owned()).collect()),
+        },
         networks: config.networks.clone(),
+        // `config check` read the list, so it can be read; with none the order is that of the relay ids.
+        seeds: Arc::new(match seeds {
+            Some(Ok(seeds)) => seeds.order(),
+            Some(Err(_)) | None => HashMap::new(),
+        }),
+        sockets: relays::Sockets::of(&derived.collect),
         since,
         provenance: config.provenance,
         kinds: history_kinds,
@@ -182,8 +188,8 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         &pg,
         urls,
         admitting,
-        pools,
-        (setup, tally, logged(&config, list, since)),
+        (&derived, config.disk_free_min),
+        (setup, tally, logged(&config, since)),
         &handles,
     )) {
         Ok(Stopped::Term) => 0,
@@ -206,22 +212,24 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
 }
 
 /// What the start path leaves for the run: the store that holds the lock, the writer, the schema lock in shared mode,
-/// the relays with their ids, what each relay's actor starts from (the start of the live gap that it asks first, its
-/// live `pos`, and the broad-filters flag of its last probe), and the dedupe map of the start load.
+/// the live gaps of the relays, and the dedupe map of the start load. The history runner starts the actors, at its
+/// first read of the registry.
 struct Started {
     store: Store,
     writer: Writer,
     schema: SchemaLock,
-    /// Each listed relay with its id and the id of its host (0: its row has none).
-    relays: Vec<(bigbrotr_core::RelayId, RelayUrl, u32)>,
-    /// What each relay's actor starts from: its live `pos` and the broad-filters flag of its last probe.
-    stored: HashMap<bigbrotr_core::RelayId, actor::Stored>,
+    /// The live `pos` of each `active` relay that collect reads, when it has one: the start of the gap that its first
+    /// live subscription asks.
+    gaps: Vec<(RelayId, Option<i64>)>,
     map: Map,
 }
 
+/// The byte pools of the actors, the limits of the governor that sets their credit, `bandwidth` with the gap between
+/// two opens of the role, and the cold quota of the chain with the part of it that one relay may hold.
+type Pools = (Pool, governor::Limits, (Option<u64>, Duration), (u64, u64));
+
 /// What every start of one process uses again: the engine URLs and the listed relays; `admitting`, what each actor
-/// admits its copies with beside the map, the limits and the kind policy; `pools`, the byte pools of the actors, the
-/// limits of the governor that sets their credit, `bandwidth`, and the total cold quota of the chain. The pools count
+/// admits its copies with beside the map, the limits and the kind policy; and the `Pools`, which count
 /// on the handles of `/metrics`, so one set lives as long as the process; so does `tally`, which every part tells what
 /// it sees for the stage summary, and each start takes it as its next run. The runner reads `setup`; each start writes
 /// `logged` (`start`).
@@ -230,7 +238,7 @@ struct Inputs<'a> {
     pg: &'a str,
     urls: Vec<RelayUrl>,
     admitting: (Limits, Arc<KindPolicy>),
-    pools: (Pool, governor::Limits, Option<u64>, u64),
+    pools: Pools,
     setup: history::Setup,
     tally: stages::Tally,
     logged: ConfigStart,
@@ -243,13 +251,20 @@ async fn run(
     pg: &str,
     urls: Vec<RelayUrl>,
     (limits, policy): (Limits, KindPolicy),
-    pools: (Pool, governor::Limits, Option<u64>, u64),
+    (derived, disk_free_min): (&config::Derived, config::DiskFreeMin),
     (setup, tally, logged): (history::Setup, stages::Tally, ConfigStart),
     handles: &Handles,
 ) -> Result<Stopped, Ended> {
     // Before any step: a SIGTERM during the start ends the role with nothing written.
     let mut signals = Signals::new().map_err(|e| Ended::Host("a signal handler", e))?;
     let resolver = Resolver::new().map_err(|e| Ended::Host("the DNS resolver", e))?;
+    // After the handlers: a scrape that lists the pools shows a role that a SIGTERM stops cleanly.
+    let pools = (
+        flow::pools(derived, &handles.core),
+        flow::limits(derived, disk_free_min),
+        (derived.bandwidth, derived.collect_gap),
+        (derived.collect.cold_total, derived.collect.cold_per_relay),
+    );
     let inputs = Inputs {
         ch,
         pg,
@@ -284,21 +299,32 @@ impl Inputs<'_> {
     /// One start of the role and its run, to a signal or to the pause of an announcement or a prune.
     async fn once(&self, signals: &mut Signals) -> Result<Outcome, Ended> {
         let (ch, pg, handles) = (self.ch, self.pg, self.handles);
-        let (pool, governed, bandwidth, cold_quota) = self.pools.clone();
+        let (pool, governed, (bandwidth, gap), (cold_quota, cold_per_relay)) = self.pools.clone();
         let provenance = self.setup.provenance;
         // One tally for the process, with none of the state that the run before a pause told of itself.
         let tally = self.tally.next_run();
         let begun = async {
-            let started = start(ch, pg, self.urls.clone(), &self.logged, &handles.store).await?;
-            // The governor and the relay status rows have connections of their own, so a row never waits behind an
-            // epoch transaction.
-            let of_governor = (connect(ch, pg).await?, Coordination::connect(pg).await?);
+            let started = start(
+                ch,
+                pg,
+                (self.urls.clone(), &self.setup),
+                &self.logged,
+                &handles.store,
+            )
+            .await?;
+            // The governor, the relay status rows and the connection budget have connections of their own, so a row
+            // never waits behind an epoch transaction, nor a count behind a tick.
+            let of_governor = (
+                connect(ch, pg).await?,
+                Coordination::connect(pg).await?,
+                Coordination::connect(pg).await?,
+            );
             let of_stage = connect(ch, pg).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
             let engines = engines(ch, pg, &self.resolver).await?;
             Ok::<_, Ended>((started, of_governor, of_stage, engines))
         };
-        let (started, (of_governor, of_rows), of_stage, engines) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), of_stage, engines) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => return Ok(Outcome::Stopped(how)),
         };
@@ -306,23 +332,23 @@ impl Inputs<'_> {
             store,
             writer,
             schema,
-            relays,
-            stored,
+            gaps,
             map,
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
         let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
+        let guard = Guard::default().with_engines(engines);
         let shared = shared(
             Arc::clone(&self.resolver),
-            Guard::default().with_engines(engines),
+            guard.clone(),
             Arc::new(StoreIds {
                 block: Mutex::new(writer.session_ids()),
             }),
             self.admitting.clone(),
             admit::fingerprints(&map),
-            (bandwidth, provenance),
-            &handles.net,
+            (bandwidth, gap, provenance),
+            (Arc::new(TokioClock::default()), &handles.net),
         );
 
         let (reports, reports_rx) = mpsc::channel(QUEUE);
@@ -347,6 +373,7 @@ impl Inputs<'_> {
             cold: writer.cold(),
             acks: acks_rx.clone(),
             running: writer.chain_running(),
+            cold_per_relay,
         };
         let keys = writer.wanted_keys();
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
@@ -355,7 +382,7 @@ impl Inputs<'_> {
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let (hub, toward, checks) = admit::Hub::new();
-        let board = rows::Board::default();
+        let board = rows::Board::counting(handles.bigbrotr.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
         let (want, announcers) = admit::wanted_of(of_stage);
@@ -381,10 +408,9 @@ impl Inputs<'_> {
             cold: chain_out.cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
-        let tls: HashMap<_, _> = relays.iter().map(|(id, url, _)| (*id, url.tls())).collect();
-        tracing::info!(relays = relays.len(), "collect starts");
-        for (id, url, host) in &relays {
-            board.add(*id, url.clone(), *host);
+        tracing::info!(relays = gaps.len(), "collect starts");
+        for (relay, from) in gaps {
+            board.gap(relay, from);
         }
         let actors: flow::Actors = Arc::default();
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
@@ -397,20 +423,17 @@ impl Inputs<'_> {
             chain_out.cold.clone(),
         )
         .await;
-        *actors.write().unwrap_or_else(PoisonError::into_inner) = relays
-            .into_iter()
-            .map(|(id, url, _)| {
-                let a = actor::spawn(
-                    id,
-                    url,
-                    stored.get(&id).copied().unwrap_or_default(),
-                    shared.clone(),
-                    pool.clone(),
-                    reports.clone(),
-                );
-                (id, a)
-            })
-            .collect();
+        // Before any actor dials too.
+        let budget = budget::Budget::start(
+            of_budget,
+            shared.table.clone(),
+            Arc::clone(&shared.clock),
+            board.clone(),
+        )
+        .await;
+        let told = budget.told();
+        let (budget_stop, budget_stopped) = oneshot::channel();
+        let budget = tokio::spawn(budget.run(budget_stopped));
         let (flow_stop, flow_stopped) = oneshot::channel();
         let (ask, mut asked) = oneshot::channel();
         let summary = flow::Summary {
@@ -424,7 +447,7 @@ impl Inputs<'_> {
             governed_flow(
                 (governed, self.setup.wanted.total),
                 Arc::clone(&actors),
-                shares,
+                shares.clone(),
                 (chain_out, epoch, neg),
                 (rows, refused_rx, flow::Schema::new(schema, ask)),
                 &handles.store,
@@ -443,16 +466,20 @@ impl Inputs<'_> {
                 spawn: {
                     let (shared, pool, reports) = (shared.clone(), pool.clone(), reports.clone());
                     Box::new(move |id, url, stored| {
-                        actor::spawn(
-                            id,
-                            url,
-                            stored,
-                            shared.clone(),
-                            pool.clone(),
-                            reports.clone(),
-                        )
+                        told.tell([&url]);
+                        let (shared, pool, sink) = (shared.clone(), pool.clone(), reports.clone());
+                        match stored {
+                            Some(stored) => flow::Acting::with_live(actor::spawn(
+                                id, url, stored, shared, pool, sink,
+                            )),
+                            None => flow::Acting::without_live(actor::spawn_probe(
+                                id, url, shared, pool, sink,
+                            )),
+                        }
                     })
                 },
+                lookup: lookup(guard, Arc::clone(&self.resolver)),
+                shares,
                 ids: Arc::clone(&shared.ids),
                 map: map_of_runner,
                 credit: pool.credit(),
@@ -471,7 +498,6 @@ impl Inputs<'_> {
         let stage = tokio::spawn(admit::stage(
             reports_rx,
             reports,
-            tls,
             items,
             acks_rx,
             admission,
@@ -520,6 +546,9 @@ impl Inputs<'_> {
             for (relay, a) in actors {
                 last.push((relay, a.join().await));
             }
+            // No actor dials any more: the budget counts the last connections.
+            let _ = budget_stop.send(());
+            joined(budget).await;
             joined(stage).await;
             last
         };
@@ -691,24 +720,27 @@ fn test_build() -> bool {
         .is_ok()
 }
 
-/// What the actors of the role share (`net::actor::Shared`). History: the bandwidth budget of `bandwidth`, bytes a
-/// second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the start,
-/// on the clock of the table; and with `samples` each NIP-77 session asks the samples of its spot checks, which
-/// provenance `off` has not (docs/spec/collect.md#nip77). The role and the tests build it here.
+/// What the actors of the role share (`net::actor::Shared`), on `clock`. History: the bandwidth budget of `bandwidth`,
+/// bytes a second, `None` for no limit (docs/spec/flow.md#governor, "Bandwidth"): one budget per process, empty at the
+/// start, on the clock of the table. Every open over all addresses waits for its turn, one each `gap`, never zero in
+/// the role (`config::Derived::collect_gap`; docs/spec/collect.md#limits, "New connections of the host"). With
+/// `samples` each NIP-77 session asks the samples of its spot checks, which provenance `off` has not
+/// (docs/spec/collect.md#nip77). The role and the tests build it here.
 pub(super) fn shared<R>(
     resolver: Arc<R>,
     guard: Guard,
     ids: Arc<dyn Ids>,
     (limits, policy): (Limits, Arc<KindPolicy>),
     fingerprints: Fingerprints,
-    (bandwidth, samples): (Option<u64>, bool),
-    net: &NetMetrics,
+    (bandwidth, gap, samples): (Option<u64>, Duration, bool),
+    (clock, net): (Arc<dyn Clock>, &NetMetrics),
 ) -> Shared<R> {
-    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    let table = Table::new(Arc::clone(&clock), net);
+    table.pace(gap);
     Shared {
         guard,
         resolver,
-        table: Table::new(Arc::clone(&clock), net),
+        table,
         bandwidth: bandwidth.and_then(|b| Bandwidth::new(b, Arc::clone(&clock))),
         clock,
         ids,
@@ -762,7 +794,14 @@ fn governed_flow(
     .with_wanted_max(wanted_max);
     flow::Flow {
         governor,
-        steer: flow::Steer::new(summary.pool.credit(), wanted, neg, actors, shares),
+        steer: flow::Steer::new(
+            summary.pool.credit(),
+            wanted,
+            neg,
+            actors,
+            shares,
+            chain.cold_per_relay,
+        ),
         cold: chain.cold,
         acks: chain.acks,
         running: chain.running,
@@ -801,7 +840,7 @@ impl governor::Clock for Until {
 async fn start(
     ch: &str,
     pg: &str,
-    urls: Vec<RelayUrl>,
+    (urls, setup): (Vec<RelayUrl>, &history::Setup),
     logged: &ConfigStart,
     metrics: &StoreMetrics,
 ) -> Result<Started, Error> {
@@ -822,45 +861,45 @@ async fn start(
         })
         .await?;
     let map = load_map(&store, now_ms, logged.provenance == Provenance::All).await?;
-    let mut relays = Vec::with_capacity(urls.len());
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
-        let (id, host) = store.relay_host(&url, "operator").await?;
-        relays.push((id, url, host));
+        store.relay_host(&url, "operator").await?;
     }
     // After the repair, which closes the open sessions at this W, and before the first epoch. No `batch` row of
     // collect, or a W of 0, is a first start: an epoch sealed before the admission stage sent a W has `w` 0
     // (`chain::run`), so no live row was ever confirmed, and a gap from 0 would ask every relay for its whole history.
-    let ids: Vec<_> = relays.iter().map(|(id, ..)| *id).collect();
-    let stored = stored(&store, &mut writer, &ids).await?;
+    let active: Vec<RelayId> = store
+        .relays()
+        .await?
+        .into_iter()
+        .filter(|r| r.state == State::Active && setup.reads(&r.url).is_some())
+        .map(|r| r.id)
+        .collect();
+    let from: HashMap<RelayId, i64> = writer.live_gaps(&active).await?.into_iter().collect();
+    let gaps = active
+        .into_iter()
+        .map(|relay| (relay, from.get(&relay).copied()))
+        .collect();
     Ok(Started {
         store,
         writer,
         schema,
-        relays,
-        stored,
+        gaps,
         map,
     })
 }
 
-/// What the actor of each of `relays` starts from, after the repair and before the first epoch: the live `pos` from
-/// which it asks its gap (`Writer::live_gaps`), and the broad-filters flag of its last probe, so that a flagged relay
-/// gets no live subscription after a restart either, until a probe clears the flag (docs/spec/collect.md#class).
-async fn stored(
-    store: &Store,
-    writer: &mut Writer,
-    relays: &[bigbrotr_core::RelayId],
-) -> Result<HashMap<bigbrotr_core::RelayId, actor::Stored>, Error> {
-    let mut stored: HashMap<_, actor::Stored> = HashMap::new();
-    for (id, at) in writer.live_gaps(relays).await? {
-        stored.entry(id).or_default().gap_from_ms = Some(at);
-    }
-    for p in store.probes(relays).await? {
-        if p.probe.broad_filters_refused == Some(true) {
-            stored.entry(p.relay).or_default().broad_filters_refused = true;
-        }
-    }
-    Ok(stored)
+/// The addresses that a dial of a relay would try, by the checks of the dial (docs/spec/collect.md#dial-guard).
+fn lookup(guard: Guard, resolver: Arc<Resolver>) -> history::Lookup {
+    Arc::new(move |url| {
+        let (guard, resolver) = (guard.clone(), Arc::clone(&resolver));
+        Box::pin(async move {
+            match guard.resolve(&url, &*resolver).await {
+                Ok(addresses) => addresses.iter().map(SocketAddr::ip).collect(),
+                Err(_) => Vec::new(),
+            }
+        })
+    })
 }
 
 /// Start step 2 beside a prune (docs/spec/collect.md#prune-pause, step 4): the collect lock, then one read of
@@ -1089,9 +1128,9 @@ fn oldest_asked(since: config::Window) -> Option<u64> {
 /// (docs/spec/data.md#small-record). `levels` maps each kind rule, its left side as the file writes it without quotes
 /// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
 /// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
-/// files that say the same give the same hash, whatever their order, comments or spelling. `listed`: the relays of the
-/// file, canonical (`role` takes no `"discovered"` file yet). `since`: what [`oldest_asked`] gives.
-fn logged(config: &Config, listed: &[RelayUrl], since: Option<u64>) -> ConfigStart {
+/// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
+/// canonical. `since`: what [`oldest_asked`] gives.
+fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
             r.left.key().trim_matches('"').to_owned(),
@@ -1111,7 +1150,12 @@ fn logged(config: &Config, listed: &[RelayUrl], since: Option<u64>) -> ConfigSta
     } else {
         Provenance::Off
     };
-    let relays: Vec<&str> = listed.iter().map(RelayUrl::as_str).collect();
+    let relays = match &config.relays {
+        Relays::Discovered => serde_json::json!("discovered"),
+        Relays::Listed(list) => {
+            serde_json::json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>())
+        }
+    };
     let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
     let collect: BTreeMap<&str, serde_json::Value> = [
         (
@@ -1122,7 +1166,7 @@ fn logged(config: &Config, listed: &[RelayUrl], since: Option<u64>) -> ConfigSta
         ("max_event_size", config.max_event_size.into()),
         ("networks", networks.into()),
         ("provenance", serde_json::json!(provenance)),
-        ("relays", relays.into()),
+        ("relays", relays),
         ("since", config.since.to_string().into()),
     ]
     .into();
@@ -1562,13 +1606,10 @@ mod tests {
         }
     }
 
-    /// The `config_log` row of the file `text`, with the relays of its list.
+    /// The `config_log` row of the file `text`.
     fn logged_of(name: &str, text: &str) -> ConfigStart {
         let (config, derived) = checked_of(name, text);
-        let Relays::Listed(list) = &config.relays else {
-            panic!("no list");
-        };
-        logged(&config, list, oldest_asked(derived.since))
+        logged(&config, oldest_asked(derived.since))
     }
 
     /// The file `text`, checked as valid on the day of the seeds.
@@ -1626,12 +1667,14 @@ mod tests {
             pools: (
                 flow::pools(&derived, &handles.core),
                 flow::limits(&derived, config.disk_free_min),
-                None,
-                derived.collect.cold_total,
+                (None, derived.collect_gap),
+                (derived.collect.cold_total, derived.collect.cold_per_relay),
             ),
             setup: history::Setup {
                 listed: Some(BTreeSet::new()),
                 networks: config.networks.clone(),
+                seeds: Arc::default(),
+                sockets: relays::Sockets::of(&derived.collect),
                 since: None,
                 provenance: true,
                 kinds: bigbrotr_core::policy::Kinds::history(&kinds).asked(),

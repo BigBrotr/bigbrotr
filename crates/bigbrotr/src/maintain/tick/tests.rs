@@ -1276,6 +1276,72 @@ async fn two_relays_above() {
     unlock(m).await;
 }
 
+// alerts::no_actor_ends_the_alert. Property: `SeenOnNoOtherHigh` ends, with one post, at the first tick after collect
+// dropped the actor of its relay for the 403 rule: the relay has no share for as long as the rule holds its host, which
+// can be weeks. The rule alone does not end it: the relay whose socket is open keeps its actor and its share. Nor does a
+// NULL share beside a pause of 24 h that the relay asked for: collect asks it again after the pause. Source of truth:
+// docs/spec/flow.md#seen-on-no-other (when the alert ends), docs/spec/collect.md#backoff (rule 7), the pauses as the
+// census and collect write them, the rows that the tick of collect writes, the bodies that the receiver reads.
+#[tokio::test]
+async fn no_actor_ends_the_alert() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), None)).await;
+    let mut ids = Vec::new();
+    for url in ["wss://flood.example.net", "wss://other.example.org"] {
+        let url = canonical(url).unwrap();
+        ids.push(db.store().relay_id(&url, "operator").await.unwrap());
+    }
+    let all: Vec<i32> = ids.iter().map(|r| i32::try_from(r.0).unwrap()).collect();
+    let (flood, others) = (all[0], &all[1..]);
+    let sql = "SELECT host FROM relay WHERE id = $1";
+    let host: i32 = pg.query_one(sql, &[&flood]).await.unwrap().get(0);
+    let host = u32::try_from(host).unwrap();
+    let census = db.store().census_lock().await.unwrap();
+    let c = Collecting::start(&db).await;
+    c.live(&[flood], 100_000, at(NOW));
+    // A tick of collect with an actor for each of `relays`, then one of maintain.
+    let both = async |m: &mut Maintain<'_>, relays: &[i32], now: i64| {
+        let sample = c.tick(relays, at(now)).await;
+        let mut g = collect(now, now);
+        g.stages["collect"]["no_other"] = serde_json::to_value(sample).unwrap();
+        row::upsert(pg, &g).await.unwrap();
+        m.tick(at(now)).await;
+        let r = stored_row(&db, "SeenOnNoOtherHigh").await;
+        (r.state, r.since.map(unix_ms))
+    };
+    let (firing, resolved) = (alert_state::State::Firing, alert_state::State::Resolved);
+    assert_eq!(both(&mut m, &all, NOW).await, (firing, Some(NOW)));
+    assert_eq!(doc(&got.recv().await.unwrap()).kind, Kind::Firing);
+    answered(&mut m).await;
+
+    let own = (at(NOW), at(NOW + 24 * HOUR));
+    let collect = Coordination::connect(&db.postgres_url()).await.unwrap();
+    collect
+        .pause_host(ids[0], own.0, own.1, 86_400)
+        .await
+        .unwrap();
+    c.stopped(flood);
+    let r = both(&mut m, others, NOW + 10_000).await;
+    assert_eq!(r, (firing, Some(NOW)), "its own pause");
+
+    census.pause_403(host, at(NOW + 20_000)).await.unwrap();
+    let r = both(&mut m, &all, NOW + 20_000).await;
+    assert_eq!(r, (firing, Some(NOW)), "its socket is open");
+    assert!(idle(&m.courier), "a post while the alert goes on");
+
+    c.stopped(flood);
+    let r = both(&mut m, others, NOW + 30_000).await;
+    assert_eq!(r, (resolved, Some(NOW)));
+    assert_eq!(doc(&got.recv().await.unwrap()).kind, Kind::Resolved);
+    answered(&mut m).await;
+    let r = both(&mut m, others, NOW + 40_000).await;
+    assert_eq!(r, (resolved, Some(NOW)));
+    assert!(idle(&m.courier), "a second post");
+    unlock(m).await;
+}
+
 /// The lines of the log that this thread wrote since the last call, at `info` and above; the first call sets the
 /// subscriber of the process. A test here runs on one thread, so they are the lines of its ticks.
 fn log_lines() -> Vec<String> {

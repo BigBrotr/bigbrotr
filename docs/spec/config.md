@@ -621,10 +621,12 @@ history floor   = 20 sockets
 socket room     = (collect share − message pool − dedupe map − working memory − pool floor) ÷ R
 live sockets    = min(active relays in networks with at most 32 per non-CDN address,
                       socket room − history floor)
-history pool    = min(relays, 80 per MB/s of bandwidth, socket room − live sockets)   # 400 at 5MB/s
+history pool    = min(relays, max(80 per MB/s of bandwidth, history floor),
+                      socket room − live sockets)                                   # 400 at 5MB/s
 sockets         = live sockets + history pool                                       # connections = "auto"
 rule            socket room ≥ history floor, else an error (below)
-computed need   = ((active relays + min(relays, 80 per MB/s)) × R + message pool + dedupe map
+computed need   = ((active relays + min(relays, max(80 per MB/s, history floor))) × R
+                   + message pool + dedupe map
                    + working memory + pool floor) ÷ 0.28 + fixed
 ```
 
@@ -801,7 +803,7 @@ Each value is in the code, the same for everyone. A constant becomes a key only 
 | Write chain epoch | 2 s, or 128 MB of events, or 1 M rows; up to 10 s only with credit 0 and more than 300 parts | durability: at most one epoch in RAM is lost in a crash and fetched again |
 | Sockets per relay | 1 live, 1 history (one subscription, one page in flight) | respect for relays; at network scale bandwidth is the limit, and parallel requests only load one relay more |
 | Per resolved address | at most 4 opens per second, 32 live sockets and 16 other sockets (history, audit, body fetch, census checks: collect 12, census 4) per non-CDN address; CDN addresses (the ranges in `config/cdn-ranges.txt`) are exempt from the socket caps; one table for collect and census ([collect.md#limits](collect.md#limits)) | many relays share one machine: 52 hosts (1,522 URLs) sit on one address (measured on the test corpus) |
-| New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |
+| New connections | at most 12 an hour per relay and 60 an hour per host, from all roles together; census lengthens its interval for a crowded host; of these, history leaves live 6 to a relay and 30 to a host; a `refused` pause wins over the budget ([collect.md#limits](collect.md#limits)) | a polite crawler on hosts that carry many relays |
 | Requests per host | at most 20 a minute, halved on a refusal, raised slowly | the khatru default is 20 filters a minute per address (from its code) |
 | Refusal pause | `Retry-After` when present, else 60 s, doubling to 6 h, shared by collect and census per host; a `refused` answer never changes health | a rate limit is "slow down", not "broken" |
 | Relay life cycle | `flaky` after 1 failed round, `down` after 3 in a row, `dormant` after 7 days `down` (reason `down-7d`); "paused (rate limit)" for a run of refused rounds shorter than 7 days, "refuses this installation" from 7 days, `dormant` after 30 days (reason `refused-30d`); an HTTP 503 without `Retry-After` is `limited` for at most 7 days after the last answered round ([census.md#life-cycle](census.md#life-cycle)) | one rule on every surface; the 7-day run of v1.0 sets the values |
