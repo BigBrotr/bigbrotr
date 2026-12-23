@@ -6,8 +6,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::Body;
-use axum::body::to_bytes;
+use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State};
 use axum::http::request::Parts;
 use axum::http::uri::PathAndQuery;
@@ -24,7 +23,7 @@ use super::origins::{Crossing, Operator, is_preflight};
 use super::params;
 use super::problem::Problem;
 use super::relay_path;
-use super::share::Standing;
+use super::share::{Open, Standing};
 use crate::web::{self, Reader};
 
 /// The largest request target and the largest header block (docs/spec/security.md#input-limits).
@@ -172,9 +171,9 @@ pub(super) async fn front(
     } else {
         response
     };
-    let standing = caller.and_then(|c| c.leave());
+    let (standing, open) = caller.map_or((None, None), |c| c.leave());
     let response = head
-        .finish(response, &id, standing)
+        .finish(response, &id, standing, open)
         .instrument(span.clone())
         .await;
 
@@ -211,8 +210,14 @@ struct Head {
 
 impl Head {
     /// The body of a problem, `304`, the headers of every answer (docs/spec/api.md#conventions) and its compression.
-    /// `standing`: the quota of the token of the request.
-    async fn finish(&self, response: Response, id: &str, standing: Option<Standing>) -> Response {
+    /// `standing`: the quota of the token of the request. `open`: its place among the requests of its address.
+    async fn finish(
+        &self,
+        response: Response,
+        id: &str,
+        standing: Option<Standing>,
+        open: Option<Open>,
+    ) -> Response {
         let is_ops = is_operators(&response);
         let status = response.status();
         let failed = status.is_client_error() || status.is_server_error();
@@ -269,12 +274,12 @@ impl Head {
         if self.api && !of_a_cut {
             headers.entry(AS_OF).or_insert_with(|| now_ms().into());
         }
-        self.pack(response).await
+        self.pack(response, open).await
     }
 
     /// The body in the encoding that the client takes, and no body for a `HEAD`, whose headers are the ones of the
     /// `GET`.
-    async fn pack(&self, response: Response) -> Response {
+    async fn pack(&self, response: Response, open: Option<Open>) -> Response {
         let status = response.status();
         if status == StatusCode::NOT_MODIFIED || status == StatusCode::NO_CONTENT {
             return response;
@@ -297,7 +302,7 @@ impl Head {
         let body = if self.method == Method::HEAD {
             Body::empty()
         } else {
-            Body::from(body)
+            Body::from(Bytes::from_owner(Held { body, _open: open }))
         };
         Response::from_parts(parts, body)
     }
@@ -321,6 +326,19 @@ impl Head {
         // The length is the one of the body that this replaces.
         parts.headers.remove(header::CONTENT_LENGTH);
         Response::from_parts(parts, Body::from(body))
+    }
+}
+
+/// The bytes of an answer. The connection drops them when it has written the last one, and with them the place of the
+/// request.
+struct Held {
+    body: Bytes,
+    _open: Option<Open>,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
     }
 }
 

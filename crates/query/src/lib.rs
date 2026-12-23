@@ -79,6 +79,9 @@ impl Budget {
     };
 }
 
+/// The bytes that one statement of `reader_public` may take, by the same profile. The core sends no such limit.
+pub const ANONYMOUS_MEMORY: u64 = 1_000_000_000;
+
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Arc<Store>,

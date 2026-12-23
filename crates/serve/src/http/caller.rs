@@ -18,7 +18,7 @@ use bigbrotr_query::{Budget, Installation, Query, RowCount, meta};
 use super::client::{Client, Trust};
 use super::origins::Operator;
 use super::problem::Problem;
-use super::share::{Limits, Pass, Shares, Standing};
+use super::share::{Limits, Open, Pass, Shares, Standing};
 use crate::access::{Access, Holder};
 use crate::settings::Origin;
 use crate::tokens::Scope;
@@ -133,13 +133,14 @@ impl App {
         now_s: u64,
     ) -> Result<Option<Caller>, Problem> {
         let public = self.is_public();
+        let holder = self.access.holder(headers, now_s)?;
         let visit = Arc::new(Visit {
             shares: Arc::clone(&self.shares),
             address,
-            rows: RowCount::default(),
+            rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
             pass: Mutex::default(),
         });
-        let caller = match (self.access.holder(headers, now_s)?, &self.anonymous) {
+        let caller = match (holder, &self.anonymous) {
             (Some(holder), _) => {
                 let ops = holder.scope == Scope::Ops;
                 Caller {
@@ -204,11 +205,7 @@ impl Caller {
 
     /// The budget of one request of this caller (docs/spec/api.md#budget).
     pub fn budget(&self) -> Budget {
-        if self.has_token() {
-            Budget::OPERATOR
-        } else {
-            Budget::ANONYMOUS
-        }
+        budget(self.has_token())
     }
 
     /// The limits that the documents of this caller name; a token has no limit of requests at once.
@@ -228,7 +225,7 @@ impl Caller {
         self.reader
     }
 
-    /// Enters the queue of its class, once for a request. The slot is free again when the request ends.
+    /// Enters the queue of its class, once for a request. The slot is free again when its reads end (`leave`).
     async fn enter(&self) -> Result<(), Problem> {
         if self.visit.pass().is_some() {
             return Ok(());
@@ -247,10 +244,12 @@ impl Caller {
         &self.visit.rows
     }
 
-    /// Ends the reads of this request. The quota of its token after them, if it has one.
-    pub(super) fn leave(&self) -> Option<Standing> {
-        drop(self.visit.pass().take());
-        self.visit.shares.of_token(self.holder.as_ref()?)
+    /// Ends the reads of this request. The quota of its token after them, if it has one, and its place among the
+    /// requests of its address, which the answer keeps.
+    pub(super) fn leave(&self) -> (Option<Standing>, Option<Open>) {
+        let open = self.visit.pass().take().and_then(Pass::end);
+        let holder = self.holder.as_ref();
+        (holder.and_then(|h| self.visit.shares.of_token(h)), open)
     }
 
     fn has_token(&self) -> bool {
@@ -265,6 +264,14 @@ impl Caller {
     /// The name of the token, for the log.
     pub(super) fn name(&self) -> Option<&str> {
         self.holder.as_ref().map(|h| h.name.as_str())
+    }
+}
+
+fn budget(has_token: bool) -> Budget {
+    if has_token {
+        Budget::OPERATOR
+    } else {
+        Budget::ANONYMOUS
     }
 }
 

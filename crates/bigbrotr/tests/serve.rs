@@ -16,6 +16,8 @@ use serde_json::Value;
 mod common;
 #[path = "common/record.rs"]
 mod record;
+#[path = "serve/token.rs"]
+mod token;
 
 /// A folder of its own under the target folder, removed at the end of the test.
 struct Folder(PathBuf);

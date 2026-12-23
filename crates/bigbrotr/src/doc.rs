@@ -8,6 +8,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::around::Around;
+use crate::config::exposed::ExposedDoc;
 use crate::config::{
     self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Setting, kinds,
 };
@@ -85,6 +86,16 @@ pub(crate) fn documents() -> Vec<Document> {
             name: "open",
             major: 1,
             schema: || schemars::schema_for!(crate::open::OpenDoc),
+        },
+        Document {
+            name: "token.new",
+            major: 1,
+            schema: || schemars::schema_for!(crate::token::NewDoc),
+        },
+        Document {
+            name: "tokens",
+            major: 1,
+            schema: || schemars::schema_for!(crate::token::ListDoc),
         },
         Document {
             name: "maintain.rebuild",
@@ -179,6 +190,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) kinds: Vec<KindLine>,
     /// The `User-Agent` that relays see, and whether it names an operator contact.
     pub(crate) relays_see: String,
+    /// What the installation serves and sends with these values; `null` when the file has an error.
+    pub(crate) exposed: Option<ExposedDoc>,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
     pub(crate) setup: Vec<String>,
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
@@ -335,7 +348,7 @@ impl EstimateDoc {
 
 impl ConfigCheckDoc {
     /// `around`: `around::compare`; `asked`: the kinds of `--kinds`; `setup`: the open gaps (`config::setup_gaps`);
-    /// `files`: `deploy::check`.
+    /// `files`: `deploy::check`. The caller adds `exposed`.
     pub(crate) fn new(
         file: String,
         checked: Checked,
@@ -402,6 +415,7 @@ impl ConfigCheckDoc {
             filters,
             kinds,
             relays_see,
+            exposed: None,
             setup,
             files,
             errors: checked.errors,

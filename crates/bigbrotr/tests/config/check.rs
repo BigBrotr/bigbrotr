@@ -1477,7 +1477,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.contains(&"exposed"), "{later:?}");
+    assert!(later.contains(&"[rank]"), "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -3079,4 +3079,213 @@ fn kind_lines_at_the_edges() {
         assert_eq!(code, 0, "{rules}: {doc}");
         assert_eq!(doc["kinds"][0]["level"], level, "{rules}: {doc}");
     }
+}
+
+/// The block `exposed` of a text on a terminal.
+fn exposed(text: &str) -> String {
+    let block = text.lines().skip_while(|l| *l != "exposed");
+    let rest = |(i, l): &(usize, &str)| *i == 0 || l.starts_with(' ');
+    block
+        .enumerate()
+        .take_while(rest)
+        .map(|(_, l)| format!("{l}\n"))
+        .collect()
+}
+
+/// The file `name` with the table `[serve]` of these lines.
+fn serving(name: &str, serve: &str) -> PathBuf {
+    let text = format!(
+        "[collect]\nrelays = \"discovered\"\n\n[serve]\n{serve}\n\n[resources]\nmemory = \"11GB\"\n"
+    );
+    named(&format!("exposed-{name}"), &text)
+}
+
+const PUBLIC: &str = "access = \"public\"";
+
+/// Property: in `private` mode the block says that nobody reads without a token, names no limit of an anonymous reader,
+/// and has a line of what goes out only when something does. Source of truth: docs/spec/config.md#config-check.
+#[test]
+fn exposed_block_private() {
+    let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
+    let only = "exposed\n  pages, api    with a token only\n";
+    assert_eq!(exposed(&text), only);
+    let json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(json["exposed"]["access"], "private");
+    assert_eq!(json["exposed"]["anonymous"], Value::Null);
+    assert_eq!(json["exposed"]["proxy"], Value::Null);
+
+    let (mut doc, _) = on_terminal(&serving("api", "surfaces = [\"api\"]"), &[]);
+    let api = "exposed\n  api           with a token only\n";
+    assert_eq!(exposed(&self::text(&doc, true)), api);
+    doc.exposed.as_mut().unwrap().publishes_nip66 = true;
+    assert_eq!(
+        exposed(&self::text(&doc, true)),
+        format!("{api}  published     NIP-66 on\n")
+    );
+    let pipe = self::text(&doc, false);
+    assert!(
+        pipe.contains("\nexposed\tapi\twith a token only\n"),
+        "{pipe}"
+    );
+}
+
+/// Property: the file of the example prints its block, line by line, with no warning, also under `--strict`; what
+/// stands in front is named as it is, with `!` when nothing gives HTTPS; one surface is named alone. Source of truth: the
+/// second example of docs/spec/config.md#config-check, read from the spec text.
+#[test]
+fn exposed_block_public() {
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let example = part.split("```").nth(1).unwrap();
+    let path = serving("public", PUBLIC);
+    let (code, doc) = check(&path, &["--strict"]);
+    assert_eq!(
+        (code, &doc["warnings"]),
+        (0, &serde_json::json!([])),
+        "{doc}"
+    );
+
+    let (mut doc, _) = on_terminal(&path, &[]);
+    let mut with = |profile, domain, trusted_proxies| {
+        let proxy = crate::config::exposed::ProxyPlan {
+            profile,
+            domain,
+            trusted_proxies,
+        };
+        doc.exposed.as_mut().unwrap().proxy = Some(proxy);
+        let text = text(&doc, true);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        exposed(&text)
+    };
+    assert_eq!(with(true, true, 0), exposed(example));
+    let last = |block: String| block.lines().last().unwrap().to_owned();
+    for (block, says) in [
+        (with(false, false, 0), "  proxy         ! none, so no HTTPS"),
+        (
+            with(true, false, 0),
+            "  proxy         ! COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (with(false, false, 2), "  proxy         ✓ your own"),
+    ] {
+        assert!(last(block.clone()).starts_with(says), "{block}");
+    }
+
+    let api = serving("public-api", &format!("{PUBLIC}\nsurfaces = [\"api\"]"));
+    let block = exposed(&on_terminal(&api, &[]).1);
+    assert!(
+        block.starts_with("exposed\n  api           to anyone, read-only"),
+        "{block}"
+    );
+    assert!(!block.contains("pages"), "{block}");
+}
+
+/// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once
+/// are those that ClickHouse holds for `reader_public`, the others those of the quotas of serve, whose window is a
+/// minute; the paths behind a token are the ones that the router marks, all of them of the two resources that the text
+/// names. Source of truth: the settings of `reader_public` on the engine, `Limits::START` and the marks of the router.
+#[tokio::test]
+async fn exposed_limits_are_those_of_serve() {
+    use bigbrotr_core::doc::RouteAccess;
+    use bigbrotr_serve::http::Limits;
+    let (doc, _) = on_terminal(&serving("limits", PUBLIC), &[]);
+    let block = doc.exposed.unwrap();
+    let plan = block.anonymous.unwrap();
+
+    let db = bigbrotr_store::testkit::TempDb::new().await;
+    let sql = "SELECT toUInt64(getSetting('max_rows_to_read')), toUInt64(getSetting('max_execution_time')), \
+               toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_concurrent_queries_for_user'))";
+    let public = db.clickhouse_as(&db.reader_public().await);
+    let held: (u64, u64, u64, u64) = public.query(sql).fetch_one().await.unwrap();
+    let said = (
+        plan.request_rows,
+        plan.request_s,
+        plan.request_memory_bytes,
+        u64::try_from(plan.requests).unwrap(),
+    );
+    assert_eq!(said, held);
+
+    let serve = Limits::START;
+    assert_eq!(serve.window, std::time::Duration::from_secs(60));
+    assert_eq!(
+        (
+            plan.address_rows_per_minute,
+            plan.address_requests,
+            plan.rows_per_minute,
+            plan.waiting
+        ),
+        (
+            serve.address_rows,
+            serve.address_open,
+            serve.anonymous_rows,
+            serve.waiting
+        )
+    );
+
+    let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);
+    let ops = |mark: RouteAccess| mark == RouteAccess::Ops;
+    let marked: Vec<String> = marks
+        .into_iter()
+        .filter(|m| ops(m.1))
+        .map(|m| m.0)
+        .collect();
+    assert_eq!(block.needs_ops, marked);
+    let named = ["/status", "/config", "/v1/status", "/v1/config"];
+    assert!(
+        marked.iter().all(|path| named.contains(&path.as_str())),
+        "{marked:?}"
+    );
+}
+
+/// Property: with `access = "public"` the line `events` says that a marked event is served as it is stored and which
+/// command takes its content out, in the text and in `--json`, as its schema has it. Source of truth: the
+/// second example of docs/spec/config.md#config-check.
+#[test]
+fn public_says_marked() {
+    let line = |block: &str| -> String {
+        let lines = block.lines().skip_while(|l| !l.starts_with("  events "));
+        let own = |(i, l): &(usize, &str)| *i == 0 || l.starts_with("   ");
+        let words = lines
+            .enumerate()
+            .take_while(own)
+            .flat_map(|(_, l)| l.split_whitespace());
+        words.skip(1).collect::<Vec<_>>().join(" ")
+    };
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let path = serving("marked", PUBLIC);
+    let says = line(&exposed(&on_terminal(&path, &[]).1));
+    assert_eq!(says, line(&exposed(part.split("```").nth(1).unwrap())));
+    let (_, json) = check(&path, &[]);
+    assert_eq!(json["exposed"]["events"], Value::String(says));
+    // The block has the keys of its schema and no other, and the field is a text or `null`.
+    let schema = serde_json::to_value(schemars::schema_for!(ConfigCheckDoc)).unwrap();
+    let schema = &schema["$defs"]["ExposedDoc"]["properties"];
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&json["exposed"]), keys(schema));
+    assert_eq!(
+        schema["events"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+}
+
+/// Property: in `private` mode the text has no line `events`, and its field is `null`. Source of truth: the box of the
+/// line in docs/spec/config.md#config-check ("in `public` mode only").
+#[test]
+fn private_says_nothing() {
+    let path = serving("private", "access = \"private\"");
+    assert!(!on_terminal(&path, &[]).1.contains("deleted, vanished"));
+    assert_eq!(check(&path, &[]).1["exposed"]["events"], Value::Null);
 }

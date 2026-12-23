@@ -78,7 +78,7 @@ struct Window {
     ends: Instant,
     rows: u64,
     logins: u64,
-    /// The requests of now, which no window ends.
+    /// The requests of now (`Open`), which no window ends.
     open: usize,
 }
 
@@ -242,11 +242,16 @@ impl Shares {
     ) -> Result<Pass, Problem> {
         let payers = self.pay(holder, address, Instant::now())?;
         // From here the pass counts, also while it waits: a client that goes away gives its place back.
+        let open = holder.is_none().then(|| Open {
+            shares: Arc::clone(self),
+            payers: payers.clone(),
+        });
         let mut pass = Pass {
             shares: Arc::clone(self),
             payers,
             rows,
             slot: None,
+            open,
         };
         let queue = match holder {
             Some(_) => &self.operator,
@@ -357,10 +362,31 @@ impl Shares {
         for payer in payers {
             let window = windows.at(payer, now);
             window.rows = window.rows.saturating_add(rows);
+        }
+    }
+
+    /// One request of the address among `payers` is no longer open at `now`.
+    fn close(&self, payers: &[Payer], now: Instant) {
+        let mut windows = self.windows();
+        for payer in payers {
             if matches!(payer, Payer::Address(_) | Payer::OtherAddresses) {
+                let window = windows.at(payer, now);
                 window.open = window.open.saturating_sub(1);
             }
         }
+    }
+}
+
+/// One of the requests at once of an address, until its client has the whole answer or is gone: serve holds an answer
+/// that nobody reads in its memory.
+pub(super) struct Open {
+    shares: Arc<Shares>,
+    payers: Vec<Payer>,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.shares.close(&self.payers, Instant::now());
     }
 }
 
@@ -370,6 +396,15 @@ pub(super) struct Pass {
     payers: Vec<Payer>,
     rows: RowCount,
     slot: Option<Slot>,
+    /// `None` for a token.
+    open: Option<Open>,
+}
+
+impl Pass {
+    /// Ends the reads. What is left is the answer.
+    pub(super) fn end(mut self) -> Option<Open> {
+        self.open.take()
+    }
 }
 
 impl Drop for Pass {
@@ -400,6 +435,12 @@ mod tests {
         refused.as_ref().err().and_then(|p| p.doc("").quota)
     }
 
+    /// The request of `paid` read `rows`, and its client has the answer at `now`.
+    fn end(shares: &Shares, paid: &[Payer], rows: u64, now: Instant) {
+        shares.settle(paid, rows, now);
+        shares.close(paid, now);
+    }
+
     // Property: rows count for one minute from the first request of their payer, and no longer; what is open stays open
     // over the end of a minute; the rows of one address do not touch another before both together pass the share of all.
     // Source of truth: docs/spec/api.md#access and #budget (rows a minute, 4 requests at once), with the limits above.
@@ -411,13 +452,13 @@ mod tests {
         let (a, b, c) = (address(1), address(2), address(3));
 
         let paid = shares.pay(None, a, at(0)).unwrap();
-        shares.settle(&paid, 99, at(1));
+        end(&shares, &paid, 99, at(1));
         let paid = shares.pay(None, a, at(2)).unwrap();
-        shares.settle(&paid, 1, at(3));
+        end(&shares, &paid, 1, at(3));
         assert_eq!(quota(&shares.pay(None, a, at(59))), Some(Quota::Address));
 
         let paid = shares.pay(None, b, at(10)).unwrap();
-        shares.settle(&paid, 200, at(11));
+        end(&shares, &paid, 200, at(11));
         assert_eq!(quota(&shares.pay(None, c, at(59))), Some(Quota::Global));
         // The minute of the first address and of all ends; that of the second began 10 s later.
         let held: Vec<_> = (0..4)
@@ -428,7 +469,7 @@ mod tests {
 
         assert_eq!(quota(&shares.pay(None, a, at(61))), Some(Quota::Address));
         assert_eq!(quota(&shares.pay(None, a, at(200))), Some(Quota::Address));
-        shares.settle(&held[0], 0, at(201));
+        end(&shares, &held[0], 0, at(201));
         assert!(shares.pay(None, a, at(202)).is_ok());
     }
 
@@ -444,7 +485,7 @@ mod tests {
         let many = u32::try_from(MAX_ADDRESSES).unwrap() + 1_000;
         for n in 0..many {
             if let Ok(paid) = shares.pay(None, address(n), start) {
-                shares.settle(&paid, 1, start);
+                end(&shares, &paid, 1, start);
             }
         }
         assert!(shares.windows().of.len() <= MAX_ADDRESSES + 2);

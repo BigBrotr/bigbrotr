@@ -660,8 +660,9 @@ fn install(
 fn secret(name: &str) -> Result<Vec<u8>, Failure> {
     let made = match name {
         IDENTITY => crate::key::new_file(),
-        TOKENS => crate::key::random::<24>()
-            .map(|bytes| tokens::line(tokens::OPS, &bytes, Scope::Ops).into_bytes()),
+        TOKENS => crate::key::random::<24>().map(|bytes| {
+            tokens::line(tokens::OPS, &bytes, tokens::UNLIMITED, Scope::Ops).into_bytes()
+        }),
         _ => crate::key::random::<32>().map(|bytes| {
             let mut line: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             line.push('\n');

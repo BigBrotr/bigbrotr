@@ -25,7 +25,7 @@ use bigbrotr_serve::http::{
 use bigbrotr_serve::{tokens, web};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{
@@ -1241,6 +1241,93 @@ async fn global_cap() {
     assert_eq!(asked(addr, "/v1/probe/relays", OPS).await.status, 200);
 }
 
+/// A client that asks for `target` and reads nothing.
+async fn silent(addr: SocketAddr, target: &str) -> TcpStream {
+    let mut stream = TcpStream::connect(addr).await.unwrap();
+    let head = format!("GET {target} HTTP/1.1\r\nhost: serve\r\n\r\n");
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream
+}
+
+/// The reads of `begun` that began.
+static BEGUN: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(0);
+
+// Property: a client that goes away in the middle of each of its reads, before any of them has an answer, uses its quota
+// all the same. Source of truth: docs/spec/api.md#access (a statement with no answer counts by its time), here with a
+// quota of one row.
+#[tokio::test]
+async fn unanswered_reads_count() {
+    #[utoipa::path(get, path = "/v1/probe/begun")]
+    async fn begun(caller: Caller) -> Result<Document<RelaysDoc>, Problem> {
+        BEGUN.add_permits(1);
+        relays(caller).await
+    }
+    let db = database().await;
+    checked(&db, 1_000_000).await;
+    let limits = Limits {
+        address_rows: 1,
+        // serve sees some time later that a client is gone.
+        address_open: 64,
+        ..HOUR
+    };
+    let reader = db.reader().await;
+    let (operator, anonymous) = (query(&db, &reader).await, query(&db, &reader).await);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access(), operator, anonymous, about).limited(limits);
+    let api = Routes::default()
+        .public(__path_probe, probe)
+        .public(__path_begun, begun);
+    let addr = start(Arc::new(app), api, Pages::default()).await;
+    let mut left = 0;
+    let refused = loop {
+        let answer = get(addr, "/v1/probe").await;
+        if answer.status != 200 {
+            break answer;
+        }
+        assert!(
+            left < 50,
+            "50 reads that nobody waited for, and none counted"
+        );
+        let client = silent(addr, "/v1/probe/begun").await;
+        BEGUN.acquire().await.unwrap().forget();
+        drop(client);
+        left += 1;
+    };
+    assert_eq!(refused.status, 429, "{}", refused.text());
+    assert_eq!(refused.json()["quota"], "address");
+    assert!(refused.text().contains("its rows"), "{}", refused.text());
+}
+
+// Property: a request is one of those at once of its address until its client has the whole answer: with one request
+// allowed, a client that does not read its answer holds the place, and gives it back when it goes. Source of truth:
+// docs/spec/api.md#access (at most 4 requests at once).
+#[tokio::test]
+async fn an_unread_answer_is_open() {
+    #[utoipa::path(get, path = "/v1/probe/large")]
+    async fn large(_: Caller) -> Document<Value> {
+        // More than the buffers of the two sockets hold.
+        Document(json!({"x": "x".repeat(32 << 20)}))
+    }
+    let db = TempDb::unmigrated().await;
+    let limits = Limits {
+        address_open: 1,
+        ..HOUR
+    };
+    let app = limited(&db, limits, Trust::default()).await;
+    let api = Routes::default()
+        .public(__path_probe, probe)
+        .public(__path_large, large);
+    let addr = start(app, api, Pages::default()).await;
+    let mut client = silent(addr, "/v1/probe/large").await;
+    // The answer has begun, so its reads have ended.
+    client.read_exact(&mut [0; 12]).await.unwrap();
+    let refused = get(addr, "/v1/probe").await;
+    assert_eq!(refused.status, 429, "{}", refused.text());
+    assert!(refused.text().contains("at once"), "{}", refused.text());
+    drop(client);
+    while get(addr, "/v1/probe").await.status != 200 {}
+}
+
 /// A listed origin and one that is not.
 const FRIEND: &str = "https://app.example.org";
 const STRANGER: &str = "https://evil.example.net";
@@ -1345,8 +1432,12 @@ async fn public_cors_is_anonymous_only() {
             }
         }
     }
-    // A shared cache keeps one answer for every anonymous reader, so it does not hang on the header.
+    // A shared cache keeps one answer for every anonymous reader, so it does not hang on the header, nor on one that a
+    // preflight alone has.
     assert_eq!(cross(&get(public, "/v1/events?kinds=1").await), OPEN);
+    let odd = "access-control-request-headers: authorization";
+    let answer = send(public, "GET", "/v1/events?kinds=1", &[odd], "").await;
+    assert_eq!(cross(&answer), OPEN);
 }
 
 // Property: a preflight in `public` mode allows the request of an anonymous reader and never a token; a listed origin

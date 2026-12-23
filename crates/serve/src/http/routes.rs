@@ -22,6 +22,7 @@ use super::problem::Problem;
 /// The pages of the web interface. A page is `ops` exactly when the route of its document is.
 #[derive(Default)]
 pub struct Pages {
+    marks: Vec<(String, RouteAccess)>,
     public: Router<Arc<App>>,
     ops: Router<Arc<App>>,
 }
@@ -30,6 +31,7 @@ impl Pages {
     /// A page that every caller reads; in `private` mode a caller has a token.
     #[must_use]
     pub fn public(mut self, path: &str, page: MethodRouter<Arc<App>>) -> Pages {
+        self.marks.push((path.to_owned(), RouteAccess::Public));
         self.public = self.public.route(path, page);
         self
     }
@@ -37,8 +39,14 @@ impl Pages {
     /// A page of the operator view: only for a token with the scope `ops`.
     #[must_use]
     pub fn ops(mut self, path: &str, page: MethodRouter<Arc<App>>) -> Pages {
+        self.marks.push((path.to_owned(), RouteAccess::Ops));
         self.ops = self.ops.route(path, page);
         self
+    }
+
+    /// Each path that is mounted, with its mark, in the order of the mounts.
+    pub fn marks(&self) -> &[(String, RouteAccess)] {
+        &self.marks
     }
 
     /// The routes, each behind its mark, also for a method that it does not take.
@@ -90,6 +98,11 @@ impl Routes {
         T: 'static,
     {
         self.mount(path, handler, RouteAccess::Ops)
+    }
+
+    /// `Pages::marks`, of the API.
+    pub fn marks(&self) -> &[(String, RouteAccess)] {
+        self.mounted.marks()
     }
 
     fn mount<P, H, T>(mut self, _: P, handler: H, access: RouteAccess) -> Routes

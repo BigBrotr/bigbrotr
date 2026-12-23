@@ -33,6 +33,7 @@ mod render;
 mod restore;
 mod serve;
 mod status;
+mod token;
 mod transfer;
 #[cfg(test)]
 mod turns;
@@ -59,6 +60,7 @@ use cli::{
     Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
 };
 use config::Service;
+use config::exposed::ExposedDoc;
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
@@ -206,6 +208,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Token(cmd) => ended(token::command(&cmd, out), out),
         Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
@@ -243,8 +246,15 @@ fn config_check(
         checked.errors.extend(secret_files);
     }
     let files = deploy::check(&mut checked);
+    let exposed = checked.valid.as_ref().map(|(config, _)| {
+        let (proxied, name) = (deploy::env::proxied(), deploy::env::public_name());
+        ExposedDoc::of(config, proxied, name.is_some())
+    });
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
+    ConfigCheckDoc {
+        exposed,
+        ..ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
+    }
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
