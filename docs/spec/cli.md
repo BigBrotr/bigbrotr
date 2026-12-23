@@ -877,8 +877,9 @@ this command runs in a container that sees only the install folder
 put the folder there, or open its disk: in compose.override.yaml
   services: {cli: {volumes: ["/mnt/big:/mnt/big"]}}
 then:
-  bigbrotr config env
-  bigbrotr import /mnt/big/archive
+ways forward:
+    bigbrotr config env
+    bigbrotr import /mnt/big/archive
 $ echo $?
 2
 ```

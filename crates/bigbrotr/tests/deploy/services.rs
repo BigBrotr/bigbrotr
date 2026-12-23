@@ -179,10 +179,7 @@ fn services_follow_the_configuration() {
 /// slot; collect is healthy and `config check` finds the files current. Sources of truth: `docker inspect`, the settings
 /// that the server says it has, docs/spec/config.md#cores.
 fn cores(release: &Release) {
-    let toml = fs::read_to_string(release.dir.join("bigbrotr.toml")).unwrap();
-    let toml = toml.replace("[resources]\n", "[resources]\ncores = 2\n");
-    fs::write(release.dir.join("bigbrotr.toml"), toml).unwrap();
-    release.bigbrotr(&["config", "env"]);
+    edit(release, &[("# cores = \"auto\"", "cores = 2")]);
     release.up();
     for (service, nanos) in [
         ("clickhouse", 1_500_000_000_u64),

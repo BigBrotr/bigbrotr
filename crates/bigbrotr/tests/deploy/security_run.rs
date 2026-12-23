@@ -227,7 +227,8 @@ async fn no_other_outbound() {
         let out = release.compose(&["logs", "--no-log-prefix", "--no-color", service]);
         text(&out, "logs")
     };
-    // The census has asked each relay once: then its status row gets old, which is the alert RoleDown.
+    // The census has asked each relay once: then its process ends with no clean stop, which is the alert RoleDown 30 s
+    // later. A process that only stands still keeps its session in PostgreSQL and is late (docs/spec/flow.md#late-role).
     until("the census asked each relay", || {
         let capture = log("capture-census");
         urls.iter()
@@ -237,7 +238,7 @@ async fn no_other_outbound() {
     until("the census read the answers", || {
         log("census").contains(ended)
     });
-    text(&release.compose(&["pause", "census"]), "pause");
+    text(&release.compose(&["kill", "census"]), "kill");
     let count = |sql: &str| release.admin(sql).trim().parse::<usize>().unwrap();
     until("collect has the events of the relays", || {
         for relay in 0..2 {
