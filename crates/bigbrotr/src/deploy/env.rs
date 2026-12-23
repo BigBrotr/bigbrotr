@@ -11,6 +11,7 @@ use std::path::{Component, Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
+use bigbrotr_store::applied;
 use bigbrotr_store::migrations::secret::read_secret;
 use bigbrotr_store::ops::backup::target::{Address, FILE_MOUNT};
 use bigbrotr_store::ops::backup::{COPIED, COPIES, COPIES_MOUNTED};
@@ -22,7 +23,8 @@ use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::alerts::rules_file::rules_file;
 use crate::cli::{Class, Failure};
 use crate::config::{
-    CENSUS, Checked, Config, GB, Given, MAINTAIN, Service, Split, role_file, role_hash,
+    BACKUP_URL, CENSUS, Checked, Config, GB, Given, INSTANCE, MAINTAIN, Service, Split, role_file,
+    role_hash,
 };
 
 const ENV: &str = ".env";
@@ -34,8 +36,6 @@ const ROLES: &str = "deploy/roles";
 const ROLE_FILE: &str = "/etc/bigbrotr/bigbrotr.toml";
 /// Where the container of a role has files of its own.
 const PLACES: [&str; 4] = ["/etc/bigbrotr", "/run/secrets", "/tmp", "/usr/local/bin"];
-const BACKUP_URL: &str = "BIGBROTR_BACKUP_URL";
-const INSTANCE: &str = "BIGBROTR_INSTANCE";
 /// The operator's own Compose file (docs/spec/deploy.md#compose-override).
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
@@ -159,6 +159,8 @@ struct Plan {
     folders: Vec<Folder>,
     /// The whole `.env`, written last.
     env: String,
+    /// The hash of each service.
+    roles: [(Service, String); 4],
 }
 
 struct Planned {
@@ -199,12 +201,28 @@ pub(crate) struct Installed {
     gid: u32,
     /// The bytes that this uid can still write in the data folder; `None`: they cannot be read from here.
     pub(crate) free: Option<u64>,
+    /// The hash of each service.
+    roles: [(Service, String); 4],
 }
 
 impl Installed {
     /// The refusal of one entry of `foreign`.
     pub(crate) fn owned_by(&self, (folder, owner): &(String, u32)) -> Refusal {
         foreign(folder, *owner, self.uid, self.gid)
+    }
+
+    /// What the running roles are compared with.
+    pub(crate) fn now(&self) -> applied::Installed {
+        let of = |service: Service| {
+            let hash = self.roles.iter().find(|(s, _)| *s == service);
+            hash.map(|(_, hash)| hash.clone()).unwrap_or_default()
+        };
+        applied::Installed {
+            collect: of(Service::Collect),
+            census: of(Service::Census),
+            maintain: of(Service::Maintain),
+            current: self.stale.is_empty(),
+        }
     }
 }
 
@@ -277,6 +295,7 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
         data: machine.data.clone(),
         uid: machine.uid,
         gid: machine.gid,
+        roles: plan.roles.clone(),
     })
 }
 
@@ -589,7 +608,10 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
     let mut files: Vec<Planned> = added
         .roles
         .iter()
-        .map(|(service, path)| private(path.clone(), role_file(&input.toml.config, *service)))
+        .map(|(service, hash)| {
+            let text = role_file(&input.toml.config, *service);
+            private(path(*service, hash), text)
+        })
         .collect();
     let copies = COPIED.map(|name| format!("{COPIES}/{name}"));
     let copies = copies.into_iter().zip([input.toml.text.clone(), own_lines]);
@@ -645,12 +667,19 @@ fn plan(input: Input) -> Result<Plan, Refusal> {
         machine,
         files,
         env,
+        roles: added.roles,
     })
 }
 
 /// The first 8 hex digits of the SHA-256 of `text`, the form of the hash of `bigbrotr.toml`.
 fn hash(text: &str) -> String {
     crate::config::hash(text.as_bytes())
+}
+
+/// The file of `service` in `deploy/roles/`.
+fn path(service: Service, hash: &str) -> String {
+    let name = hash.get(..16).unwrap_or(hash);
+    format!("{ROLES}/{}.{name}.toml", service.name())
 }
 
 /// The lines of the block of `.env`.
@@ -798,7 +827,7 @@ fn databases(config: &Config, machine: &Machine) -> Result<Vec<(String, bool)>, 
 /// What `deploy/compose.yaml` adds to the release `compose.yaml`: all that depends on the installation and is no memory
 /// limit (docs/spec/deploy.md#compose-yaml).
 struct Added {
-    /// The path of the file of each service; the name holds the hash of the service.
+    /// The hash of each service, which the name of its file holds.
     roles: [(Service, String); 4],
     /// In the order of the file.
     services: [(&'static str, Keys); 6],
@@ -844,12 +873,9 @@ impl Added {
             instance: Some(&machine.instance),
             secrets: &maintain.secrets,
         };
-        let roles = Service::ALL.map(|service| {
-            let hash = role_hash(&input.toml.config, service, &given);
-            let name = hash.get(..16).unwrap_or(&hash);
-            (service, format!("{ROLES}/{}.{name}.toml", service.name()))
-        });
-        for (service, path) in &roles {
+        let config = &input.toml.config;
+        let roles = Service::ALL.map(|service| (service, role_hash(config, service, &given)));
+        for (service, hash) in &roles {
             let keys = match service {
                 Service::Migrate => &mut migrate,
                 Service::Collect => &mut collect,
@@ -857,7 +883,7 @@ impl Added {
                 Service::Maintain => &mut maintain,
             };
             keys.volumes
-                .push(format!("{{<<: *file, source: ./{path}}}"));
+                .push(format!("{{<<: *file, source: ./{}}}", path(*service, hash)));
         }
         maintain.volumes.push(format!(
             "{{<<: *file, source: ./{COPIES}, target: {COPIES_MOUNTED}}}"

@@ -2,6 +2,8 @@
 //! type that `bigbrotr schema json` prints: core's, each `*Cmd`'s, and these.
 
 use bigbrotr_core::doc::{self as core_doc, Document};
+use bigbrotr_store::applied::Applied;
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::{StoreCmd, disk};
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -172,6 +174,12 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) kinds: Vec<KindLine>,
     /// The `User-Agent` that relays see, and whether it names an operator contact.
     pub(crate) relays_see: String,
+    /// Every role that runs has loaded what the install folder gives it now; `null` with no role to compare.
+    pub(crate) config_applied: Option<bool>,
+    /// The roles that run something else, which the command of `apply` starts again.
+    pub(crate) not_applied: Vec<String>,
+    /// The one way to apply the file; empty when every role runs it and the generated files are current.
+    pub(crate) apply: Vec<String>,
     /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
     pub(crate) setup: Vec<String>,
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
@@ -445,8 +453,12 @@ impl ConfigCheckDoc {
         strict: bool,
         asked: &[u16],
         setup: Vec<String>,
-        files: Option<FilesPlan>,
+        install: Option<(FilesPlan, Applied)>,
     ) -> ConfigCheckDoc {
+        let (files, roles) = install.unzip();
+        let roles = roles.unwrap_or_default();
+        let not_applied = roles.not_applied();
+        let stale = files.as_ref().is_some_and(|f| !f.generated_current);
         let name = std::path::Path::new(&file)
             .file_name()
             .map_or_else(|| file.clone(), |n| n.to_string_lossy().into_owned());
@@ -547,6 +559,12 @@ impl ConfigCheckDoc {
             filters,
             kinds,
             relays_see,
+            config_applied: roles.all(),
+            apply: (stale || !not_applied.is_empty())
+                .then(|| APPLY.to_owned())
+                .into_iter()
+                .collect(),
+            not_applied: not_applied.into_iter().map(str::to_owned).collect(),
             setup,
             files,
             errors: checked.errors,

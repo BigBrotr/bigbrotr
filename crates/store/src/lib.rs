@@ -3,6 +3,7 @@
 //! The sub-lanes have their own entry points, so they never edit this file: `migrations` and `pg::rows` (lane
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
+pub mod applied;
 mod calendar;
 pub mod canon;
 pub mod census;

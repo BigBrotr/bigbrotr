@@ -51,7 +51,9 @@ use filters::Filters;
 pub(crate) use identity::{Identity, identity};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
-pub(crate) use role::{Given, Start, for_role, refused, role_file, role_hash, start};
+pub(crate) use role::{
+    BACKUP_URL, Given, INSTANCE, Start, for_role, refused, role_file, role_hash, start,
+};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
 use size::{KIB, SizeError};
@@ -413,7 +415,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>
         }
     };
     let gaps = crate::status::setup_gaps(
-        set("BIGBROTR_BACKUP_URL").is_some(),
+        set(BACKUP_URL).is_some(),
         on(crate::alerts::notify::NOTIFY_FILE),
         on(crate::alerts::notify::HEARTBEAT_FILE),
     );

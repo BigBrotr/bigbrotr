@@ -20,6 +20,9 @@ pub(crate) struct Collect {
     pub(crate) at_ms: i64,
     /// The start of this collect, Unix ms.
     pub(crate) since_ms: i64,
+    /// The hash of what it runs (`bigbrotr_store::applied`, which reads it).
+    #[serde(default)]
+    pub(crate) config_loaded: String,
     #[serde(default)]
     pub(crate) maintain: MaintainSeen,
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.

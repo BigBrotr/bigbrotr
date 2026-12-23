@@ -152,11 +152,11 @@ fn nightly_copies_the_install_files(release: &Release) {
 
 fn up_recreates_only_changed_roles(release: &Release) {
     let first = file_of(release, "collect");
-    set(release, "since", "\"3d\"");
+    set(release, "since", "\"3 days\"");
     let made = made_by(release, || one_way(release));
     assert_eq!(made, BTreeSet::from(["collect"]));
     assert_ne!(file_of(release, "collect"), first);
-    set(release, "since", "\"7d\"");
+    set(release, "since", "\"7 days\"");
     let made = made_by(release, || one_way(release));
     assert_eq!(made, BTreeSet::from(["collect"]));
     assert_eq!(file_of(release, "collect"), first);
@@ -172,7 +172,7 @@ fn restart_keeps_the_applied_file(release: &Release) {
         assert_eq!(files(), applied, "{case}");
         assert_eq!(reader_limit(release), limit, "{case}");
     };
-    for (key, value) in [("since", "7 potatoes"), ("memory", "\"9GB\"")] {
+    for (key, value) in [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")] {
         fs::write(release.dir.join("bigbrotr.toml"), &toml).unwrap();
         set(release, key, value);
         nothing_changes(key);
@@ -194,7 +194,7 @@ fn restart_keeps_the_applied_file(release: &Release) {
 
 fn role_files_stay(release: &Release) {
     let before = role_files(release);
-    for since in ["\"4d\"", "\"5d\"", "\"6d\""] {
+    for since in ["\"4 days\"", "\"5 days\"", "\"6 days\""] {
         set(release, "since", since);
         release.bigbrotr(&["config", "env"]);
     }
@@ -250,11 +250,11 @@ fn env_value_as_written(release: &Release) {
 /// edit after the start of the container, and not those of an edit that `config env` has not seen.
 fn run_copies_the_install_files(release: &Release) {
     let maintain = release.container("maintain");
-    set(release, "since", "\"20d\"");
+    set(release, "since", "\"20 days\"");
     release.write_env(&["BIGBROTR_INSTANCE"], "BIGBROTR_INSTANCE=attic\n");
     release.bigbrotr(&["config", "env"]);
     let copied = own_files(release);
-    set(release, "since", "\"30d\"");
+    set(release, "since", "\"30 days\"");
     release.write_env(&["BIGBROTR_INSTANCE"], "BIGBROTR_INSTANCE=cellar\n");
 
     let run = ["maintain", "bigbrotr", "backup", "run", "--json"];

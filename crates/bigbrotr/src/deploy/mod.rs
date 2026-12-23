@@ -7,6 +7,7 @@ pub(crate) mod env;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use bigbrotr_store::applied;
 use clap::CommandFactory;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -137,8 +138,9 @@ pub(crate) struct FilesPlan {
 pub(crate) const RULES: [&str; 3] = ["install-folder", "bind-folder", "generated-files"];
 
 /// Compares the working folder with what `config env` makes of the checked file, and adds what differs to its findings
-/// (docs/spec/config.md#errors). `None`: the file has an error, or the working folder is not its install folder.
-pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
+/// (docs/spec/config.md#errors). `None`: the file has an error, or the working folder is not its install folder. The
+/// second value is for the comparison with the running roles.
+pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Installed)> {
     let installed = env::installed(env::Toml::of(checked)?)?;
     let finding = |rule: &str, message: String| Finding {
         key: String::new(),
@@ -170,12 +172,27 @@ pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
         );
         checked.warnings.push(finding(generated, message));
     }
-    Some(FilesPlan {
-        generated_current: found.stale.is_empty(),
+    let now = found.now();
+    let files = FilesPlan {
+        generated_current: now.current,
         data: found.data,
         uid: found.uid,
         free_bytes: found.free,
         not_mounted: found.unseen,
+    };
+    Some((files, now))
+}
+
+/// The file of `-c` and its install folder, for `status` and `doctor`. `None`: no file is there.
+pub(crate) fn file(path: &Path) -> Option<applied::File> {
+    let checked = checked(path);
+    let toml = env::Toml::of(&checked);
+    let installed = toml.and_then(env::installed).and_then(Result::ok);
+    Some(applied::File {
+        path: path.display().to_string(),
+        valid: checked.valid.is_some() && checked.errors.is_empty(),
+        hash: checked.hash?,
+        installed: installed.map(|found| found.now()),
     })
 }
 

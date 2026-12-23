@@ -787,8 +787,8 @@ lag       admission 0.03 s (p95) · locators 0.9 s (p95) · live 1.9 s behind
 dedupe    answered by the dedupe map 99.6 %
           repeated bodies 0.02 %
 memory    collect 2.1 of 2.48 GB
-          clickhouse — of 5.49 GB
-          postgres — of 0.27 GB
+          clickhouse at most 5.49 GB
+          postgres at most 0.27 GB
 bottleneck now: history bandwidth (60MB/s).
 ```
 

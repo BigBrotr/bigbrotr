@@ -44,10 +44,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Census);
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
-    let config = match config::start(&global.config, Service::Census, seeds, out) {
-        Ok(start) => start.config,
-        Err(code) => return code,
-    };
+    let config::Start { config, loaded, .. } =
+        match config::start(&global.config, Service::Census, seeds, out) {
+            Ok(start) => start,
+            Err(code) => return code,
+        };
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
     let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Census, out) {
@@ -63,7 +64,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat = Heartbeat::connect(&pg, since, held.fields(), WRITE_WAIT).await?;
+        let heartbeat = Heartbeat::connect(&pg, since, loaded, held.fields(), WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {

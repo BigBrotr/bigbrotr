@@ -9,11 +9,13 @@ use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::{Store, disk};
 
 use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
+use crate::date::now_ms;
 use crate::doc::KeepPlan;
 use crate::init::answers::shown;
 use crate::login::{self, User};
@@ -45,6 +47,22 @@ pub(crate) fn compare(
     let keep = keep(checked, urls);
     memory(checked, root);
     Around { relays, keep }
+}
+
+/// Whether each role runs what the install folder gives it `now`, from the status rows of the PostgreSQL that `env`
+/// names. No role is compared when it does not answer: the note on the registry says that.
+pub(crate) fn applied(now: &Installed, env: impl Fn(&str) -> Option<String>) -> Applied {
+    let Ok(Some(url)) = login::postgres(&env) else {
+        return Applied::default();
+    };
+    let rows = read(async {
+        let rows = async { Coordination::connect(&url).await?.snapshot(1).await };
+        rows.await.map_err(|e| e.to_string())
+    });
+    rows.map_or_else(
+        |_| Applied::default(),
+        |rows| Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
+    )
 }
 
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a

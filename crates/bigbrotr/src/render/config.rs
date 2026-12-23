@@ -38,6 +38,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         } else {
             kind_table(&mut s, doc, style);
         }
+        apply(&mut s, doc, style);
     }
     for f in &doc.errors {
         finding(&mut s, style, &style.error(), "error:", doc, f);
@@ -94,21 +95,16 @@ fn paragraph(s: &mut String, style: &Style, head: &str, indent: usize, text: &st
 fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let set = doc.values.iter().filter(|v| v.set).count();
     let hash = doc.hash.as_deref().unwrap_or_default();
+    let roles = (!doc.not_applied.is_empty())
+        .then(|| format!("not applied: {}", doc.not_applied.join(", ")));
     if style.tty {
-        let text = format!(
-            "{}{DOT}hash {hash}{DOT}{} set, every other one a default",
-            file(doc, style),
-            plural(set, "key"),
-        );
+        let what = roles
+            .unwrap_or_else(|| format!("{} set, every other one a default", plural(set, "key")));
+        let text = format!("{}{DOT}hash {hash}{DOT}{what}", file(doc, style));
         paragraph(s, style, &format!("{} ", style.ok()), 2, &text);
     } else {
-        let _ = writeln!(
-            s,
-            "{}\t{}\thash {hash}\t{} set",
-            style.ok(),
-            doc.file,
-            plural(set, "key")
-        );
+        let what = roles.unwrap_or_else(|| format!("{} set", plural(set, "key")));
+        let _ = writeln!(s, "{}\t{}\thash {hash}\t{what}", style.ok(), doc.file);
     }
 }
 
@@ -287,6 +283,36 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         } else {
             summary(s, style, "files", &[lines.join(DOT)]);
         }
+    }
+}
+
+/// The one way to apply the file, and what it starts again; no line with nothing to apply.
+fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let Some(way) = doc.apply.first() else {
+        return;
+    };
+    let mut lines = vec![way.clone()];
+    if let Some((last, others)) = doc.not_applied.split_last() {
+        let roles = if others.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", others.join(", "))
+        };
+        // Only collect holds live sockets.
+        let gap = if doc.not_applied.iter().any(|r| r == "collect") {
+            ": live sockets close for a few seconds, and the gap is fetched again as req"
+        } else {
+            ""
+        };
+        lines.push(format!("it restarts {roles}{gap}"));
+    }
+    if style.tty {
+        for (i, line) in lines.iter().enumerate() {
+            let head = if i == 0 { "apply   " } else { "        " };
+            paragraph(s, style, head, head.len(), line);
+        }
+    } else {
+        summary(s, style, "apply", &[lines.join(DOT)]);
     }
 }
 

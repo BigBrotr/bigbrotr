@@ -414,6 +414,7 @@ mod tests {
             format: DoctorFormat::V1,
             ok: findings.is_empty(),
             stop: None,
+            config: None,
             engines: Engines {
                 clickhouse: engine("26.8.59.11"),
                 postgres: engine("18.1"),

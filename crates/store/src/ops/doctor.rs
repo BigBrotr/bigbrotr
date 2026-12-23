@@ -8,9 +8,10 @@ mod day;
 mod parts;
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::SetupGap;
+use bigbrotr_core::doc::{SetupGap, every_key_required};
+use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,13 +22,16 @@ pub use parts::{Parts, broken_parts};
 use super::progress::{self, Bar};
 use super::prune::{Run, kept};
 use super::stop::Stop;
-use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
+use super::{APPLY, Facts, PER_PARTITION, rebuild, reconcile, restore};
+use crate::applied::{self, Applied, File};
 use crate::calendar;
 use crate::migrations::{self, Mode, Step};
+use crate::pg::Again;
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::{governor, role_status};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
@@ -41,6 +45,9 @@ pub struct DoctorDoc {
     /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
+    /// Absent when there is no file at the path of `-c` (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigState>,
     pub engines: Engines,
     pub schema: Schemas,
     /// `null` while a migration is pending: the record tables may not exist yet.
@@ -85,6 +92,22 @@ pub struct DoctorDoc {
 pub enum DoctorFormat {
     #[serde(rename = "bigbrotr.doctor/1")]
     V1,
+}
+
+/// The file of `-c` and whether the roles run it (docs/spec/config.md#reload).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct ConfigState {
+    pub path: String,
+    /// The first 8 hex digits of the SHA-256 of its bytes.
+    pub hash: String,
+    /// `config check` finds no error in it.
+    pub valid: bool,
+    /// Every role that runs has loaded what the install folder gives it now; null with no role to compare, or outside
+    /// an install folder. The finding `config` names the roles that have not.
+    pub config_applied: Option<bool>,
+    /// No input of `config env` changed after its last run; null outside an install folder.
+    pub generated_current: Option<bool>,
 }
 
 /// A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.
@@ -297,7 +320,24 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
     )
     .await?;
     doc.setup.clone_from(&facts.setup);
+    if let Some(file) = &facts.file {
+        doc.compare(file, applied(store, file).await?);
+    }
     Ok(doc)
+}
+
+/// Whether each role runs `file`, from the status rows of now.
+async fn applied(store: &Store, file: &File) -> Result<Applied, Error> {
+    let Some(installed) = &file.installed else {
+        return Ok(Applied::default());
+    };
+    let (governor, roles) = store
+        .postgres_run(Again::Always, |pg| async move {
+            Ok((governor::read(pg).await?, role_status::list(pg).await?))
+        })
+        .await?;
+    let now_ms = unix_ms(SystemTime::now());
+    Ok(Applied::of(installed, governor.as_ref(), &roles, now_ms))
 }
 
 /// `doctor` with the `Args` of a test.
@@ -400,6 +440,38 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 }
 
 impl DoctorDoc {
+    /// Adds the `config` part: `file` against what the roles loaded. What is left to do is one warning, never a
+    /// problem: the record is whole, and the rest is a step of the operator.
+    fn compare(&mut self, file: &File, roles: Applied) {
+        let current = file.installed.as_ref().map(|i| i.current);
+        self.config = Some(ConfigState {
+            path: file.path.clone(),
+            hash: file.hash.clone(),
+            valid: file.valid,
+            config_applied: roles.all(),
+            generated_current: current,
+        });
+        let left = applied::left(&roles.not_applied(), current);
+        let (detail, fix) = if !file.valid {
+            (
+                format!("{} is not valid", file.path),
+                "bigbrotr config check",
+            )
+        } else if left.is_empty() {
+            self.summary.ok += 1;
+            return;
+        } else {
+            (left.join(" · "), APPLY)
+        };
+        self.summary.warn += 1;
+        self.findings.push(Finding {
+            key: "config".to_owned(),
+            severity: Severity::Warning,
+            detail,
+            fix: vec![fix.to_owned()],
+        });
+    }
+
     fn new(
         engines: Engines,
         schema: Schemas,
@@ -547,6 +619,7 @@ impl DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
             stop: None,
+            config: None,
             engines,
             schema,
             data,

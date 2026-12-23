@@ -139,6 +139,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let Start {
         mut config,
         derived,
+        loaded,
     } = match config::start(path, Service::Collect, seeds.clone(), out) {
         Ok(start) => start,
         Err(code) => return code,
@@ -197,6 +198,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         crate::date::now_ms(),
         &config.since.to_string(),
         derived.split.collect,
+        loaded,
     );
     let ended = runtime.block_on(run(
         &ch,
@@ -1480,7 +1482,12 @@ mod tests {
         let db = TempDb::new().await;
         let (config, derived) = checked_of("next-run", LIVE_ONLY);
         let (_, handles) = crate::metrics::registry();
-        let tally = stages::Tally::new(crate::date::now_ms(), "none", derived.split.collect);
+        let tally = stages::Tally::new(
+            crate::date::now_ms(),
+            "none",
+            derived.split.collect,
+            String::new(),
+        );
         // What the runner of a run before the pause told: one open window, of November 2026.
         tally.windows(vec![bigbrotr_core::Window {
             t_from: 1_793_491_200,

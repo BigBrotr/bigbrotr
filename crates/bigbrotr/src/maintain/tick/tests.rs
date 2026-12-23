@@ -53,6 +53,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
+        config: String::new(),
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -1682,7 +1683,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     m.tick(at(NOW)).await;
     unlock(m).await;
-    let v = crate::status::view(&url, &derived(), NOW)
+    let v = crate::status::view(&url, &derived(), crate::status::tests::no_file(), NOW)
         .await
         .ok()
         .unwrap();

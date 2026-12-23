@@ -30,7 +30,7 @@ use crate::disk::DiskFreeMin;
 use crate::migrations::{self, Mode};
 use crate::pg::Again;
 use crate::pg::rows::marked_day::Locator;
-use crate::{Error, Store, interrupt, pg_error};
+use crate::{Error, Store, applied, interrupt, pg_error};
 
 pub use crate::pg::rows::marked_day::LOCATORS;
 
@@ -69,6 +69,8 @@ pub struct Facts {
     /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
     /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
+    /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
+    pub file: Option<applied::File>,
     /// The open setup gaps as the app reads them (docs/spec/deploy.md#setup-gaps), for the `setup` line of `doctor`;
     /// `None`: the app did not read them.
     pub setup: Option<Vec<SetupGap>>,
@@ -96,6 +98,7 @@ impl Default for Facts {
     fn default() -> Facts {
         Facts {
             config: None,
+            file: None,
             setup: None,
             backup_url: std::env::var("BIGBROTR_BACKUP_URL").ok(),
             credentials: backup::credentials_file(),

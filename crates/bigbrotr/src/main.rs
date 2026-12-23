@@ -230,14 +230,16 @@ fn config_check(
     let mut checked = config::check(path, date::today(), seeds);
     checked.key_files(|file| key::exists(file, &env));
     let around = around::compare(&mut checked, &env, root);
-    let (setup, secret_files) = config::setup_gaps(env);
+    let (setup, secret_files) = config::setup_gaps(&env);
     let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
-    let files = deploy::check(&mut checked);
+    let install = deploy::check(&mut checked);
+    let roles = install.as_ref().map(|(_, now)| around::applied(now, &env));
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
+    let install = install.map(|(files, _)| files).zip(roles);
+    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, install)
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
@@ -314,6 +316,7 @@ fn with_file(
     use bigbrotr_store::ops::backup::BackupCmd;
     if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
         facts.setup = Some(config::setup_gaps(deploy::env::variable).0);
+        facts.file = deploy::file(&global.config);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))

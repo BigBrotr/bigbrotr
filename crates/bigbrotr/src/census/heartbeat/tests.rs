@@ -47,9 +47,13 @@ struct Beat {
     task: JoinHandle<()>,
 }
 
+/// The hash of what the census of these tests runs.
+const LOADED_HASH: &str = "5e1d07c2";
+
 impl Beat {
     async fn start(url: &str, fields: watch::Receiver<Map<String, Value>>, wait: Duration) -> Beat {
-        let heartbeat = Heartbeat::connect(url, at(0), fields, wait).await.unwrap();
+        let heartbeat = Heartbeat::connect(url, at(0), LOADED_HASH.into(), fields, wait);
+        let heartbeat = heartbeat.await.unwrap();
         let (ticks, ticked) = mpsc::channel(1);
         let (clean, stop) = oneshot::channel();
         Beat {

@@ -54,11 +54,14 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         }
     };
     let seeds = config::seeds::Seeds::load();
-    let config::Start { config, derived } =
-        match config::start(&global.config, config::Service::Maintain, seeds, out) {
-            Ok(start) => start,
-            Err(code) => return code,
-        };
+    let config::Start {
+        config,
+        derived,
+        loaded,
+    } = match config::start(&global.config, config::Service::Maintain, seeds, out) {
+        Ok(start) => start,
+        Err(code) => return code,
+    };
     // maintain reads `relays` and `memory`, so the `else` never runs.
     let Some(derived) = derived else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);
@@ -68,7 +71,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Served::Maintain, out, |handles| {
-        let instance = instance(&config, crate::env("BIGBROTR_INSTANCE"));
+        let instance = instance(&config, crate::env(config::INSTANCE));
         let courier = match Courier::new(targets, instance, notify::ANSWER_WITHIN, handles.alerts) {
             Ok(c) => c,
             Err(why) => {
@@ -79,7 +82,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        match runtime.block_on(run(&config, derived, (&ch, &pg), courier, since)) {
+        match runtime.block_on(run(&config, derived, (&ch, &pg), courier, (since, loaded))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(Ended::Store(e)) => Failure::store(&e).print(out),
@@ -103,13 +106,13 @@ impl From<Error> for Ended {
     }
 }
 
-/// The run that started at `since`, on the engines at the URLs `ch` and `pg`, to its clean stop.
+/// The run that started at `since` with the hash `loaded` (`config::Start`), on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
     courier: Courier,
-    since: SystemTime,
+    (since, loaded): (SystemTime, String),
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
     let listed = match &config.relays {
@@ -142,6 +145,7 @@ async fn run(
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
         since,
+        config: loaded,
         previous: Previous::default(),
         courier,
         loaded: false,

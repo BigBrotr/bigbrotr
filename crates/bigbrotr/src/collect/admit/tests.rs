@@ -193,7 +193,7 @@ impl Run {
         let cold = writer.cold();
         let chain = tokio::spawn(chain::run(items_rx, writer, acks_tx));
         let metrics = AdmitMetrics::default();
-        let tally = stages::Tally::new(clock.now_ms(), "all", 0);
+        let tally = stages::Tally::new(clock.now_ms(), "all", 0, String::new());
         let board = Board::default();
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(stage(

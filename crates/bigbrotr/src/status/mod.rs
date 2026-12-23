@@ -20,6 +20,7 @@ pub(crate) mod relays;
 pub(crate) mod stages;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
@@ -27,18 +28,21 @@ use bigbrotr_census::status::Outward;
 use bigbrotr_core::doc::{
     Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
     CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
-    Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId,
-    SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    Memory, MemoryLimit, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap,
+    SetupId, SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_net::addr::{CONNECTIONS_PER_RELAY, Part as Budget};
 use bigbrotr_store::Error;
+pub(crate) use bigbrotr_store::applied::STALE_MS;
+use bigbrotr_store::applied::{Applied, File};
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::disk::{self, Guards, Volume};
 use bigbrotr_store::governor::WANTED_MAX;
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
@@ -60,8 +64,6 @@ use crate::render::status as text;
 use parts::{MonthsRow, PartitionBytes, PartitionName};
 use stages::{Collect, Inputs};
 
-/// A collect whose tick is older than 3 ticks is `stale` (docs/spec/flow.md#status).
-pub(crate) const STALE_MS: i64 = 30_000;
 /// The epochs whose chain times give `lag.chain_s`.
 const CHAIN_EPOCHS: u32 = 30;
 /// `alerts_ended` holds the alerts that ended in this time.
@@ -199,6 +201,7 @@ fn census(row: &RoleStatus, now_ms: i64) -> CensusStatus {
     let (state, heartbeat_age_s) = role_state(row, now_ms);
     CensusStatus {
         state,
+        config_applied: None,
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         last_check_ms: field(row, "last_check_ms"),
@@ -210,6 +213,7 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
     let (state, heartbeat_age_s) = role_state(row, now_ms);
     MaintainStatus {
         state,
+        config_applied: None,
         since_ms: unix_ms(row.since),
         heartbeat_age_s,
         next: field(row, "next").unwrap_or_default(),
@@ -353,6 +357,34 @@ pub(crate) struct View {
     pub(crate) transfer: Option<MonthCount>,
     pub(crate) growth_per_day: Option<u64>,
     pub(crate) backup: BackupStatus,
+}
+
+impl View {
+    /// Adds whether each role of `rows` runs `file` (docs/spec/config.md#reload). `None`: the file is not there.
+    pub(crate) fn compare(mut self, file: Option<File>, rows: &Rows) -> View {
+        let doc = &mut self.doc;
+        let Some(file) = file else { return self };
+        doc.config_hash = Some(file.hash);
+        let Some(now) = file.installed else {
+            return self;
+        };
+        let applied = Applied::of(&now, rows.governor.as_ref(), &rows.roles, doc.as_of_ms);
+        if let Some(role) = &mut doc.roles.collect {
+            role.config_applied = applied.collect;
+        }
+        if let Some(role) = &mut doc.roles.census {
+            role.config_applied = applied.census;
+        }
+        if let Some(role) = &mut doc.roles.maintain {
+            role.config_applied = applied.maintain;
+        }
+        doc.config_applied = applied.all();
+        doc.generated_current = Some(now.current);
+        if doc.config_applied == Some(false) || !now.current {
+            doc.config_fix = vec![APPLY.to_owned()];
+        }
+        self
+    }
 }
 
 /// The columns of the `governor` row that the parts and the alert rules read.
@@ -515,6 +547,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         let bottleneck = inputs(c, state, &governor, &limits, left).bottleneck();
         CollectStatus {
             state,
+            config_applied: None,
             since_ms: c.since_ms,
             heartbeat_age_s: unsigned(age_ms / 1000),
             relays: c.relays,
@@ -574,12 +607,12 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         as_of_ms: now_ms,
         verdict,
         setup,
-        // No PostgreSQL row carries these yet (docs/spec/api.md#res-status).
+        // `View::compare` fills them.
         config_hash: None,
         config_applied: None,
         generated_current: None,
+        config_fix: Vec::new(),
         schema: SchemaVersions {
-            clickhouse: None,
             postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
         },
         roles,
@@ -613,13 +646,10 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
                     limit_bytes: c.memory.limit_bytes,
                 },
             ),
-            // No role reads the cgroup of an engine yet.
-            clickhouse: MemoryUse {
-                used_bytes: None,
+            clickhouse: MemoryLimit {
                 limit_bytes: derived.split.clickhouse,
             },
-            postgres: MemoryUse {
-                used_bytes: None,
+            postgres: MemoryLimit {
                 limit_bytes: derived.split.postgres,
             },
         },
@@ -884,17 +914,19 @@ pub(crate) enum Failed {
     NoRelayRow(String),
 }
 
-/// The view of the database of `postgres_url` at `now_ms`.
+/// The view of the database of `postgres_url` at `now_ms`, with the comparison of the file at `path` with the roles.
 pub(crate) async fn view(
     postgres_url: &str,
     derived: &Derived,
+    path: &Path,
     now_ms: i64,
 ) -> Result<View, Failed> {
     let mut c = Coordination::connect(postgres_url)
         .await
         .map_err(Failed::Store)?;
     let rows = read(&mut c, instant(now_ms)).await.map_err(Failed::Store)?;
-    build(&rows, derived, now_ms).map_err(Failed::Unread)
+    let view = build(&rows, derived, now_ms).map_err(Failed::Unread)?;
+    Ok(view.compare(crate::deploy::file(path), &rows))
 }
 
 /// The row of the relay of `url`. Only a URL of no relay is "not found": a relay with no row yet cannot answer.
@@ -950,6 +982,8 @@ enum Source {
     Rows {
         part: Part,
         limits: Box<(Config, Derived)>,
+        /// The path of `-c`.
+        file: PathBuf,
     },
     Relay {
         url: RelayUrl,
@@ -994,6 +1028,7 @@ impl Source {
             Ok(Source::Rows {
                 part,
                 limits: Box::new(limits),
+                file: global.config.clone(),
             })
         };
         match part {
@@ -1031,9 +1066,9 @@ impl Source {
 
     async fn read(&mut self, postgres_url: &str) -> Result<Reading, Failed> {
         match self {
-            Source::Rows { part, limits } => {
+            Source::Rows { part, limits, file } => {
                 let (config, derived) = &**limits;
-                let v = view(postgres_url, derived, crate::date::now_ms()).await?;
+                let v = view(postgres_url, derived, file, crate::date::now_ms()).await?;
                 Ok(match part {
                     Part::First => Reading::First(Box::new(v.doc)),
                     Part::Collect => Reading::Collect(Box::new(v.collect_part())),

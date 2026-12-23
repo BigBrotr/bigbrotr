@@ -10,8 +10,13 @@ use sha2::{Digest, Sha256};
 use super::keys::{KEYS, Service};
 use super::seeds::Seeds;
 use super::{Config, Derived, File, Finding, NO_FILE};
+use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::cli::{Failure, Out};
 use crate::date::Date;
+
+/// The two lines of `.env` that a service can have as a variable.
+pub(crate) const BACKUP_URL: &str = "BIGBROTR_BACKUP_URL";
+pub(crate) const INSTANCE: &str = "BIGBROTR_INSTANCE";
 
 /// What a service starts from.
 #[derive(Debug)]
@@ -20,6 +25,9 @@ pub(crate) struct Start {
     pub(crate) config: Config,
     /// `None` for a service that does not read both `relays` and `memory`: the census and `migrate`.
     pub(crate) derived: Option<Derived>,
+    /// `role_hash` of what this process has: `config`, the lines of its environment and the alert targets that it was
+    /// given. A role writes it into its status row at each tick (`bigbrotr_store::applied::LOADED`).
+    pub(crate) loaded: String,
 }
 
 /// Reads for `service` the file at `path`, its own file or a whole `bigbrotr.toml`: both give the same start. The
@@ -34,11 +42,33 @@ pub(crate) fn for_role(
     let mut file = File::read(path, today, Some(service));
     let start = file.config().map(|config| {
         let derived = file.derived(&config, seeds);
-        Start { config, derived }
+        let loaded = loaded(&config, service);
+        Start {
+            config,
+            derived,
+            loaded,
+        }
     });
     start
         .filter(|_| file.errors.is_empty())
         .ok_or_else(|| File::sorted(file.errors))
+}
+
+fn loaded(config: &Config, service: Service) -> String {
+    let [backup_url, instance] = [BACKUP_URL, INSTANCE].map(crate::env);
+    let secrets = [
+        ("notify_url", NOTIFY_FILE),
+        ("heartbeat_url", HEARTBEAT_FILE),
+    ];
+    let secrets = secrets
+        .into_iter()
+        .filter(|(_, file)| crate::env(file).is_some());
+    let given = Given {
+        backup_url: backup_url.as_deref(),
+        instance: instance.as_deref(),
+        secrets: &secrets.map(|(name, _)| name).collect::<Vec<_>>(),
+    };
+    role_hash(config, service, &given)
 }
 
 /// `for_role` at the start of a role. `Err` is the exit code of a role that does not start, 2, after its log lines
@@ -108,7 +138,8 @@ pub(crate) struct Given<'a> {
     pub(crate) backup_url: Option<&'a str>,
     /// The line `BIGBROTR_INSTANCE`; a blank one is none.
     pub(crate) instance: Option<&'a str>,
-    /// The names of the secret files that exist.
+    /// The names of the alert targets that maintain is given. The credentials of the backup are no input: an `s3://`
+    /// target has them, and no other.
     pub(crate) secrets: &'a [&'a str],
 }
 
@@ -119,11 +150,7 @@ pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) ->
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
         Service::Collect | Service::Census => (false, false, &[]),
         Service::Migrate => (true, false, &[]),
-        Service::Maintain => (
-            true,
-            true,
-            &["backup_credentials", "notify_url", "heartbeat_url"],
-        ),
+        Service::Maintain => (true, true, &["notify_url", "heartbeat_url"]),
     };
     let line = |read: bool, line: Option<&str>| {
         line.filter(|l| read && !l.trim().is_empty())

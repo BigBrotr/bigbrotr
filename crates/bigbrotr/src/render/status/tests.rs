@@ -435,14 +435,8 @@ fn largest_first_screen() -> StatusDoc {
     traffic.cap_reached_ms = Some(doc.as_of_ms + 1);
     let disk = &mut doc.disk;
     (disk.used_bytes, disk.volume_bytes) = (999_000_000_000_000, 999_000_000_000_000);
-    let memory = &mut doc.memory;
-    for m in [
-        &mut memory.collect,
-        &mut memory.clickhouse,
-        &mut memory.postgres,
-    ] {
-        m.used_bytes = Some(m.limit_bytes);
-    }
+    let memory = &mut doc.memory.collect;
+    memory.used_bytes = Some(memory.limit_bytes);
     let backup = doc.backup.as_mut().unwrap();
     backup.verify.last_failure_ms = Some(1);
     (backup.verify.cycle_done, backup.verify.cycle_total) = (u32s, u32s);
