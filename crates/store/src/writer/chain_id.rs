@@ -44,6 +44,7 @@ impl Form {
             Form::Census => &[
                 "hosts",
                 "relays",
+                "docs",
                 "checks",
                 "relay_state_log",
                 "rounds",

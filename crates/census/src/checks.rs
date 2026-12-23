@@ -1,27 +1,32 @@
-//! The `open` + `read` checks of a round (docs/spec/census.md#checks, #cadence, #pace): which relays are due, the
-//! budget that the census shares with collect (docs/spec/collect.md#limits), the pause of a refused answer, and the
-//! check itself on a fresh connection. A round holds its rows until it ends; `cycle` stores them with the round.
+//! The `open` + `read` checks of a round and their `nip11` checks (docs/spec/census.md#checks, #cadence, #pace): which
+//! relays are due, the budget that the census shares with collect (docs/spec/collect.md#limits), the pause of a refused
+//! answer, and the check itself on a fresh connection. A round holds its rows until it ends; `cycle` stores them with
+//! the round.
 //!
 //! Budget, before each dial, in the turn of the host (`Net::turn`), so the facts are those of the dial, not those of a
 //! wait before it: the counts and the pause of the host from `Coordination::host`, read anew, so the connections of
-//! collect count; the count of the relay from the `relay_status` rows of the round start; then
-//! `Coordination::count_connection`, the instant of the check (`at`). A host or relay at its hourly ceiling waits: the
-//! check is late, the relay is due again in the next round, and no row is written. So is a check whose dial the table
-//! of the process would hold to the next hour (`Turn::open`). A paused host gets `skip` `monitor` rows. A refused
-//! answer pauses the host in the table of the process and in PostgreSQL, for both roles.
+//! collect count; the count of the relay from its `relay_status` row; then `Coordination::count_connection`, the
+//! instant of the check (`at`). A host or relay at its hourly ceiling waits: the check is late, the relay is due again
+//! in the next round, and no row is written. So is a check whose dial the table of the process would hold to the next
+//! hour (`Turn::open`). A paused host gets `skip` `monitor` rows. A refused answer pauses the host in the table of the
+//! process and in PostgreSQL, for both roles.
+//!
+//! The `nip11` check of a relay is a connection of its own, in a turn `GET_GAP` after the open of the relay's check,
+//! with the same budget at its own time. A `GET` with no budget left waits for the next check of the relay.
 //!
 //! A check starts at its own point of the round (`Checks::round`), so the census opens no crowd of connections, and two
 //! installations do not check one relay in the same second (`installation`).
 //!
 //! A check runs in the round of its `at`: one that would start at or after the end of its round does not start in it.
-//! It is late, as at the ceiling, so the rows of a round never hold a time of the next one.
+//! It is late, as at the ceiling, so the evidence of a round never holds a time of the next one. A `GET` goes with the
+//! check that it follows, also past that end: it is no evidence.
 //!
 //! The day counters of the relay (docs/spec/collect.md#limits, the refusal measure): each `REQ` that a check sends
 //! counts as a request, each refused answer as a refusal by its answer; a refused upgrade within 24 h after a success of
 //! the relay counts as refused after a success.
 //!
-//! Hostile relays: an open and a read each end at their timeout (10 s), a message is read up to `MESSAGE_MAX`, and a
-//! relay text never enters a log.
+//! Hostile relays: an open, a read and a `GET` each end at their timeout (10 s), a message is read up to `MESSAGE_MAX`
+//! and a document up to `DOCUMENT_MAX`, and a relay text never enters a log.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
@@ -32,6 +37,7 @@ use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::pace::host_interval_s;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::Writer;
 use bigbrotr_core::retry;
@@ -39,10 +45,11 @@ use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, Part, Table};
 use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
+use bigbrotr_net::fetch::{self, HttpUrl, fetch};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::Store;
-use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck};
+use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck, DocVersion};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::pg::rows::relay_status::{
@@ -56,12 +63,11 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::Error;
+use crate::documents::{Documents, Found, Settled};
 use crate::installation::Installation;
-use crate::monitor::{self, Check, Open, Read, ReadEnd, Reader, Subject};
+use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
+use crate::nip11::{self, Bad};
 
-/// The interval of the `open` + `read` check of an `active` relay that answers (start value,
-/// docs/spec/census.md#cadence).
-pub const OPEN_READ_MS: i64 = 1_800_000;
 /// A `dormant` relay with no `recheck_at`: once a day (docs/spec/census.md#cadence).
 pub const DORMANT_MS: i64 = 86_400_000;
 /// Parallel checks on clearnet (start value, docs/spec/census.md#pace, rule 5).
@@ -71,6 +77,9 @@ pub const PARALLEL: usize = 200;
 /// in one pass or in two. Each takes the turn of its host (`Net::turn`), which counts the gap from the end of the open
 /// before: the start of a connection is inside its open, after the waits of the table.
 pub const HOST_GAP: Duration = Duration::from_secs(1);
+/// From the end of the open before on a host to the `GET` of a NIP-11 document (start value,
+/// docs/spec/census.md#pace, rule 2).
+pub const GET_GAP: Duration = Duration::from_secs(20);
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the check.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
@@ -172,7 +181,7 @@ impl<R> Net<R> {
     pub(crate) async fn turn(&self, url: &RelayUrl) -> Turn {
         loop {
             self.table.request_room(url).await;
-            let turn = self.host_turn(url).await;
+            let turn = self.host_turn(url, HOST_GAP).await;
             if self.table.request_room(url).now_or_never().is_some() {
                 return turn;
             }
@@ -180,10 +189,11 @@ impl<R> Net<R> {
     }
 
     /// Waits for the turn of the host of `url` (docs/spec/census.md#pace, rule 2): until no open of the census to the
-    /// host is held, and `HOST_GAP` has passed since the end of the last one; the opens that wait go in the order they
+    /// host is held, and `gap` has passed since the end of the last one; the opens that wait go in the order they
     /// came. The turn holds from before the waits of the table to the end of the open, so the gap between two real
-    /// starts is at least `HOST_GAP` whatever those waits were. Host names are those of the URL rules.
-    async fn host_turn(&self, url: &RelayUrl) -> Turn {
+    /// starts is at least `gap` whatever those waits were. Host names are those of the URL rules. It asks for no
+    /// request room: a `GET` is no request (docs/spec/collect.md#limits).
+    async fn host_turn(&self, url: &RelayUrl, gap: Duration) -> Turn {
         let host = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
             // A host that nobody holds or waits for, and whose gap has passed, has nothing left to keep.
@@ -191,12 +201,12 @@ impl<R> Net<R> {
             turns.retain(|_, t| {
                 Arc::strong_count(t) > 1
                     || t.try_lock()
-                        .is_ok_and(|last| last.is_some_and(|l| now < l + HOST_GAP))
+                        .is_ok_and(|last| last.is_some_and(|l| now < l + GET_GAP))
             });
             Arc::clone(turns.entry(url.host().to_owned()).or_default())
         };
         let last = host.lock_owned().await;
-        if let Some(free) = last.map(|l| l + HOST_GAP) {
+        if let Some(free) = last.map(|l| l + gap) {
             let now = self.clock.now();
             if free > now {
                 self.clock.sleep(free - now).await;
@@ -216,6 +226,8 @@ impl<R> Net<R> {
 #[derive(Debug, Default)]
 pub struct Checked {
     pub rows: Vec<CheckRow>,
+    /// The `nip11` checks that got a document: `Checks::settle` makes their rows.
+    pub documents: Vec<Found>,
     pub seen: Seen,
 }
 
@@ -229,20 +241,26 @@ pub struct Seen {
     pub first: Vec<RelayId>,
     /// Each relay whose failure a failed probe took back (docs/spec/census.md#canary, "Checks taken back").
     pub again: HashSet<RelayId>,
+    /// Each relay checked, with whether its `nip11` check was made too.
+    pub nip11: Vec<(RelayId, bool)>,
+    /// The version of each document (`Checks::settle`).
+    pub versions: Vec<(RelayId, DocVersion)>,
 }
 
 impl Seen {
-    /// Keeps only the `dormant` and the new relays of `counts`: the others are still due.
+    /// Keeps only the `dormant` and the new relays of `counts`: the others are still due. So is their `nip11` check.
     pub fn keep(&mut self, counts: impl Fn(RelayId) -> bool) {
         self.dormant.retain(|(relay, _)| counts(*relay));
         self.first.retain(|relay| counts(*relay));
+        self.nip11.retain(|(relay, _)| counts(*relay));
     }
 }
 
 /// The checks of a census run on the dialer of the run: the relays that the run measures, the relays that waited in
 /// the last round, those that the last probe checked, those that a failed probe leaves due, the last check of each
-/// `dormant` relay and the `active` `unknown` relays checked in a stored round of this run, and the last check of each
-/// relay that answered the census, in this run or in the stored checks of the last 24 h before it.
+/// `dormant` relay and the `active` `unknown` relays checked in a stored round of this run, the last check of each
+/// relay that answered the census and the relays whose last check made its `nip11` check, in this run or in the stored
+/// checks of the last 24 h before it, and the version of each NIP-11 document.
 pub struct Checks<'n, R> {
     net: &'n Net<R>,
     of: Installation,
@@ -257,17 +275,47 @@ pub struct Checks<'n, R> {
     dormant_checked: HashMap<RelayId, i64>,
     first_done: HashSet<RelayId>,
     answered: Mutex<HashMap<RelayId, i64>>,
-    /// The stored answered checks of the runs before were read into `answered` (at the first round).
-    answered_read: bool,
+    nip11_made: HashSet<RelayId>,
+    /// The stored checks of the runs before were read into `answered` and `nip11_made` (at the first round).
+    before_read: bool,
+    documents: Documents,
 }
 
 /// How the check of one relay ended.
 enum Done {
-    Rows(Box<[CheckRow; 2]>),
+    /// The `open` and the `read` row, and the `nip11` check that went with them.
+    Rows(Box<([CheckRow; 2], Option<Got>)>),
     /// The host or the relay is at its hourly ceiling, in the budget rows or in the table of the process, the count
     /// failed, or the round ended before the check started: no connection, no row.
     Late,
     /// The relay became an alias or was blocked after the round began: no connection, no row.
+    Left,
+}
+
+/// What a `nip11` check gave.
+enum Got {
+    /// No document: a failure, or a check that did not run.
+    Row(CheckRow),
+    Document(Found),
+}
+
+impl Got {
+    /// A check that a pause skipped was not made.
+    fn made(&self) -> bool {
+        !matches!(self, Got::Row(row) if row.status == CheckStatus::Skip)
+    }
+}
+
+/// What the shared budget says of one connection to a relay.
+enum Budget {
+    /// It is counted, with the row of the relay before it and the sockets to its host.
+    Counted {
+        status: Option<Box<RelayStatus>>,
+        host_sockets: u16,
+    },
+    /// The host is paused after a refused answer.
+    Paused,
+    Late,
     Left,
 }
 
@@ -287,7 +335,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             dormant_checked: HashMap::new(),
             first_done: HashSet::new(),
             answered: Mutex::default(),
-            answered_read: false,
+            nip11_made: HashSet::new(),
+            before_read: false,
+            documents: Documents::default(),
         }
     }
 
@@ -304,7 +354,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// The checks of the round `[started, finished)`: each due relay of `Store::census_relays` that the run measures
     /// (`Checks::new`), on a fresh connection, the relays of one host one after the other, at most `PARALLEL` checks at
     /// once. The time of each check is the time of `clock` at its start; a check whose time would be `finished` or
-    /// later is late, so each row is inside the round. A relay that the probe at its start checked is not checked again
+    /// later is late, so each `open` and `read` row is inside the round. A relay that the probe at its start checked is not checked again
     /// (`Checks::probed`). Due (docs/spec/census.md#cadence): an `active` relay at its
     /// offset in the interval of its host; an `active` `unknown` relay at once, until a stored round of this run
     /// checked it; an `active` `down` relay that collect does not read at its offset in the step of the retry ladder
@@ -321,8 +371,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         started: i64,
         finished: i64,
     ) -> Result<Checked, Error> {
-        if !self.answered_read {
-            self.read_answered(store, started).await?;
+        if !self.before_read {
+            self.read_before(store, started).await?;
         }
         let registry = store.census_relays().await.map_err(Error::Store)?;
         let statuses: HashMap<String, RelayStatus> = self
@@ -367,7 +417,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         };
         // Every `active` relay of the host, listed or not, as `relay show` counts them (docs/spec/api.md#res-relay,
         // `host_active_relays`).
-        let mut active_on: HashMap<u32, usize> = HashMap::new();
+        let mut active_on: HashMap<u32, u64> = HashMap::new();
         for r in &registry.relays {
             if r.state == RelayState::Active {
                 *active_on.entry(r.host).or_default() += 1;
@@ -402,10 +452,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 (RelayState::Active, Health::Unknown) if !self.first_done.contains(&r.id) => {
                     Some(begins)
                 }
-                (RelayState::Active, _) => at_offset(
-                    r.id,
-                    host_interval_ms(active_on.get(&r.host).copied().unwrap_or(1)),
-                ),
+                (RelayState::Active, _) => {
+                    let active = active_on.get(&r.host).copied().unwrap_or(1);
+                    at_offset(r.id, i64::from(host_interval_s(active)) * 1_000)
+                }
                 (RelayState::Dormant, _) => match r.recheck_at.map(unix_ms) {
                     Some(at) => {
                         let done = self.dormant_checked.get(&r.id).is_some_and(|c| *c >= at);
@@ -428,7 +478,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 Done::Late => {
                     self.late.insert(r.id);
                 }
-                Done::Rows(rows) => {
+                Done::Rows(done) => {
+                    let (rows, nip11) = *done;
                     let at_ms = rows[0].at_ms;
                     // A check that a pause skipped is no check of the relay.
                     if rows[0].status != CheckStatus::Skip {
@@ -437,23 +488,37 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                             (RelayState::Active, Health::Unknown) => out.seen.first.push(r.id),
                             _ => {}
                         }
+                        let made = nip11.as_ref().is_some_and(Got::made);
+                        out.seen.nip11.push((r.id, made));
                     }
-                    out.rows.extend(*rows);
+                    out.rows.extend(rows);
+                    match nip11 {
+                        Some(Got::Row(row)) => out.rows.push(row),
+                        Some(Got::Document(found)) => out.documents.push(found),
+                        None => {}
+                    }
                 }
             }
         }
         Ok(out)
     }
 
-    /// Reads into `answered` the newest census `read` row of each relay in the 24 h before `started` that says that the
-    /// relay answered (`monitor::answered`): the success time of a relay survives a restart of the census
-    /// (docs/spec/collect.md#limits, the refusal measure). collect's answered connections are in its status row.
-    async fn read_answered(&mut self, store: &Store, started: i64) -> Result<(), Error> {
+    /// The rows of the documents that the checks of a round found (`Checked::documents`), and the `docs` rows that they
+    /// need, once every round before is stored (`documents`).
+    pub async fn settle(&self, store: &Store, found: Vec<Found>) -> Result<Settled, Error> {
+        self.documents.settle(store, found).await
+    }
+
+    /// Reads what the checks of the runs before say of this one, from the 24 h before `started`. Into `answered` the
+    /// newest census `read` row of each relay that says that the relay answered (`monitor::answered`): the success time
+    /// of a relay survives a restart of the census (docs/spec/collect.md#limits, the refusal measure). collect's
+    /// answered connections are in its status row. Into `nip11_made` the relays whose last check made its `nip11` check.
+    async fn read_before(&mut self, store: &Store, started: i64) -> Result<(), Error> {
+        let from = system_time(started.saturating_sub(SUCCESS_MS));
+        self.nip11_made
+            .extend(store.nip11_checked(from).await.map_err(Error::Store)?);
         let rows = store
-            .census_rows(
-                system_time(started.saturating_sub(SUCCESS_MS)),
-                system_time(started),
-            )
+            .census_rows(from, system_time(started))
             .await
             .map_err(Error::Store)?;
         // In `at` order, so the last one of a relay is its newest.
@@ -464,14 +529,23 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 self.successes().insert(row.relay, row.at_ms);
             }
         }
-        self.answered_read = true;
+        self.before_read = true;
         Ok(())
     }
 
     /// Keeps the checks of a stored round (`Checked::seen`): a `dormant` relay with a `recheck_at` is due again only
-    /// once its `recheck_at` is after its last check, an `active` `unknown` relay checked has had its first round, and
-    /// the relays that a failed probe left due wait for `retry`.
+    /// once its `recheck_at` is after its last check, an `active` `unknown` relay checked has had its first round, the
+    /// relays that a failed probe left due wait for `retry`, and a relay whose check made its `nip11` check makes the
+    /// next one without it.
     pub fn stored(&mut self, seen: Seen) {
+        for (relay, made) in seen.nip11 {
+            if made {
+                self.nip11_made.insert(relay);
+            } else {
+                self.nip11_made.remove(&relay);
+            }
+        }
+        self.documents.stored(seen.versions);
         self.dormant_checked.extend(seen.dormant);
         self.first_done.extend(seen.first);
         self.retried.clear();
@@ -524,8 +598,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                     for (at, r) in relays {
                         // The round holds the sender, and never closes the places.
                         let _ = time.wait_for(|t| *t >= at).await;
-                        let _place = places.acquire().await;
-                        let d = self.relay(&r, clock, finished).await;
+                        let d = self.relay(&r, clock, finished, places).await;
                         done.push((r, d));
                     }
                     done
@@ -551,70 +624,170 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
     }
 
-    /// The check of one relay in the round that ends at `finished`, from the turn of its host on: the budget, then the
-    /// `open` and the `read`, then the pause of a refused answer. Its rows of PostgreSQL are those of this time: the
-    /// round began up to a slice before.
-    async fn relay(&self, r: &CensusRelay, clock: &dyn chain::Clock, finished: i64) -> Done {
-        // A round that has ended waits for no turn: another pass can hold it for a whole attempt.
-        if clock.now_ms() >= finished {
-            return Done::Late;
+    /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, then the `nip11` check
+    /// when it is due with them. It holds one of `places` while it can have a connection.
+    async fn relay(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        finished: i64,
+        places: &Semaphore,
+    ) -> Done {
+        let rows = {
+            // The round never closes the places.
+            let _place = places.acquire().await;
+            match self.open_read(r, clock, finished).await {
+                Ok(rows) => rows,
+                Err(done) => return done,
+            }
+        };
+        let got = match self.nip11_due(r, &rows) {
+            // The pause that skipped the check skips its `GET`.
+            true if rows[0].status == CheckStatus::Skip => {
+                let s = Subject {
+                    relay: r.id,
+                    host: r.host,
+                    at_ms: rows[0].at_ms,
+                };
+                Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s)))
+            }
+            true => self.nip11(r, clock, places).await,
+            false => None,
+        };
+        Done::Rows(Box::new((rows, got)))
+    }
+
+    /// Whether the check of `r` that gave `rows` has a `nip11` check (docs/spec/census.md#cadence): each one after a
+    /// check that had none, also when the `open` failed; for a `down` or a `dormant` relay only one that it answered.
+    fn nip11_due(&self, r: &CensusRelay, [_, read]: &[CheckRow; 2]) -> bool {
+        match (r.state, r.health) {
+            (RelayState::Active, Health::Down) | (RelayState::Dormant, _) => {
+                monitor::answered(read.status, read.reason, read.auth_challenge)
+            }
+            _ => !self.nip11_made.contains(&r.id),
         }
-        let turn = self.net.turn(&r.url).await;
-        let at_ms = clock.now_ms();
-        if at_ms >= finished {
-            return Done::Late;
-        }
+    }
+
+    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count. Its rows of
+    /// PostgreSQL are those of this time: the round began up to a slice before.
+    async fn budget(&self, r: &CensusRelay, at_ms: i64) -> Budget {
         let at = system_time(at_ms);
-        let s = Subject {
-            relay: r.id,
-            host: r.host,
-            at_ms,
-        };
-        let paused = |s| {
-            Done::Rows(Box::new([
-                Check::Paused(CheckKind::Open).row(s),
-                Check::Paused(CheckKind::Read).row(s),
-            ]))
-        };
         let coordination = &self.net.coordination;
         let read = async {
             let relay = coordination.measured(r.id).await?;
             Ok::<_, bigbrotr_store::Error>((relay, coordination.host(r.host, at).await?))
         };
         let (status, host) = match read.await {
-            Ok((RelayLookup::NoRelay, _)) => return Done::Left,
+            Ok((RelayLookup::NoRelay, _)) => return Budget::Left,
             Ok((RelayLookup::NoRow, host)) => (None, host),
             Ok((RelayLookup::Row(row), host)) => (Some(row), host),
             Err(e) => {
                 tracing::warn!(relay = r.id.0, error = %e, "the budget of a host is not read: the check waits");
-                return Done::Late;
+                return Budget::Late;
             }
         };
         if host.refused_until.is_some_and(|u| u > at) || self.net.table.paused(&r.url).is_some() {
-            return paused(s);
+            return Budget::Paused;
         }
-        let status = status.as_deref();
         let host_hour = usize::try_from(host.conns_hour).unwrap_or(usize::MAX);
-        if host_hour >= CONNECTIONS_PER_HOST || full(status, at_ms) {
-            return Done::Late;
+        if host_hour >= CONNECTIONS_PER_HOST || full(status.as_deref(), at_ms) {
+            return Budget::Late;
         }
         if let Err(e) = coordination.count_connection(r.id, at).await {
             tracing::warn!(relay = r.id.0, error = %e, "a connection is not counted: the check waits");
-            return Done::Late;
+            return Budget::Late;
         }
         let host_sockets = u16::try_from(host.sockets)
             .unwrap_or(u16::MAX)
             .saturating_add(u16::try_from(self.net.table.host_sockets(&r.url)).unwrap_or(u16::MAX));
+        Budget::Counted {
+            status,
+            host_sockets,
+        }
+    }
+
+    /// The `open` and the `read` of `r` in the round that ends at `finished`, from the turn of its host on: the budget,
+    /// the connection, then the pause of a refused answer. `Err`: no row.
+    async fn open_read(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        finished: i64,
+    ) -> Result<[CheckRow; 2], Done> {
+        // A round that has ended waits for no turn: another pass can hold it for a whole attempt.
+        if clock.now_ms() >= finished {
+            return Err(Done::Late);
+        }
+        let turn = self.net.turn(&r.url).await;
+        let at_ms = clock.now_ms();
+        if at_ms >= finished {
+            return Err(Done::Late);
+        }
+        let s = Subject {
+            relay: r.id,
+            host: r.host,
+            at_ms,
+        };
+        let (status, host_sockets) = match self.budget(r, at_ms).await {
+            Budget::Counted {
+                status,
+                host_sockets,
+            } => (status, host_sockets),
+            Budget::Paused => {
+                return Ok([CheckKind::Open, CheckKind::Read].map(|k| Check::Paused(k).row(s)));
+            }
+            Budget::Late => return Err(Done::Late),
+            Budget::Left => return Err(Done::Left),
+        };
         let Some((open, read, requested)) = self.net.open_read(turn, &r.url, host_sockets).await
         else {
-            return Done::Late;
+            return Err(Done::Late);
         };
-        self.ended(s, &r.url, status, (&open, read.as_ref(), requested))
-            .await;
-        Done::Rows(Box::new([
-            Check::Open(open).row(s),
-            Check::Read(read).row(s),
-        ]))
+        self.ended(
+            s,
+            &r.url,
+            status.as_deref(),
+            (&open, read.as_ref(), requested),
+        )
+        .await;
+        Ok([Check::Open(open).row(s), Check::Read(read).row(s)])
+    }
+
+    /// The `GET` of the NIP-11 document of `r`, in a turn of its host `GET_GAP` after the open before
+    /// (docs/spec/census.md#pace, rule 2). An answer to it pauses no host: the `refused` class is of an upgrade and of
+    /// a request (docs/spec/census.md#refused). `None`: the budget holds it to the next check of the relay, or the
+    /// relay left.
+    async fn nip11(
+        &self,
+        r: &CensusRelay,
+        clock: &dyn chain::Clock,
+        places: &Semaphore,
+    ) -> Option<Got> {
+        let turn = self.net.host_turn(&r.url, GET_GAP).await;
+        // The opens that wait for this turn hold no place of the round, so one comes free.
+        let _place = places.acquire().await;
+        let s = Subject {
+            relay: r.id,
+            host: r.host,
+            at_ms: clock.now_ms(),
+        };
+        match self.budget(r, s.at_ms).await {
+            Budget::Counted { .. } => {}
+            Budget::Paused => return Some(Got::Row(Check::Paused(CheckKind::Nip11).row(s))),
+            Budget::Late | Budget::Left => return None,
+        }
+        let (check, got) = match self.net.document(turn, &r.url).await? {
+            Ok((document, body)) => {
+                let norm = document.doc_norm;
+                (Ok(document), Some((norm, body)))
+            }
+            Err(why) => (Err(why), None),
+        };
+        let row = Check::Nip11(check).row(s);
+        Some(match got {
+            Some((norm, body)) => Got::Document(self.documents.found(row, norm, body)),
+            None => Got::Row(row),
+        })
     }
 
     /// What a check of `url`, the relay of `s`, leaves once it has ended (`Net::open_read`), of a round or of a probe of
@@ -690,6 +863,43 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 }
 
 impl<R: Resolve + Sync> Net<R> {
+    /// The NIP-11 document of `url`, by one `GET` in the `turn` of its host (docs/spec/census.md#checks, row `nip11`),
+    /// with its body. `None` as for `open_read`.
+    async fn document(
+        &self,
+        turn: Turn,
+        url: &RelayUrl,
+    ) -> Option<Result<(Document, String), NoDocument>> {
+        let get = HttpUrl::nip11(url);
+        let fetched = turn.open(fetch(
+            &get,
+            fetch::NIP11,
+            fetch::DOCUMENT_MAX,
+            &self.guard,
+            &self.resolver,
+            &self.table,
+        ));
+        let answer = match fetched.await? {
+            Ok(answer) => answer,
+            Err(e) => return Some(Err(NoDocument::Fetch(e))),
+        };
+        let cors = answer.headers.contains_key("access-control-allow-origin");
+        let read = String::from_utf8(answer.body)
+            .map_err(|_| Bad::Json)
+            .and_then(|body| Ok((nip11::parse(&body)?, body)));
+        Some(match read {
+            Ok((doc, body)) => Ok((
+                Document {
+                    ms: answer.ms,
+                    doc_norm: nip11::doc_norm(&doc),
+                    conformance: nip11::conformance(&doc, cors),
+                },
+                body,
+            )),
+            Err(e) => Err(NoDocument::Body(e)),
+        })
+    }
+
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its
     /// socket: the check of a relay, and the random path of step 1 of the alias test (`catch_all`); and whether the
     /// `REQ` of the read went out. The turn ends with the open: the read holds no other open back. `host_sockets` goes
@@ -842,18 +1052,6 @@ pub fn down_ms(age_ms: i64) -> i64 {
     i64::try_from(step.as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The interval of the checks of an `active` relay on a host with `relays` active relays: the smallest multiple of
-/// `OPEN_READ_MS` that keeps the census connections of the host under its hourly ceiling
-/// (docs/spec/census.md#pace, rule 2). A host with 40 relays gets 60 min.
-pub fn host_interval_ms(relays: usize) -> i64 {
-    let per_hour_each = usize::try_from(HOUR_MS / OPEN_READ_MS).unwrap_or(1);
-    let k = relays
-        .saturating_mul(per_hour_each)
-        .div_ceil(CONNECTIONS_PER_HOST)
-        .max(1);
-    OPEN_READ_MS.saturating_mul(i64::try_from(k).unwrap_or(i64::MAX / OPEN_READ_MS))
-}
-
 pub(crate) fn system_time(ms: i64) -> SystemTime {
     let d = Duration::from_millis(ms.unsigned_abs());
     if ms >= 0 {
@@ -865,26 +1063,9 @@ pub(crate) fn system_time(ms: i64) -> SystemTime {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use bigbrotr_core::pace::OPEN_READ_MS;
 
-    // Property: the interval of a host is the smallest multiple of 30 min that keeps 2 census connections an hour per
-    // relay at 30 min under 60 an hour for the host: 30 min up to 30 relays, 60 min for 40, 90 min for 61.
-    // Source of truth: docs/spec/census.md#pace, rule 2 (the example: 40 active relays get 60 min).
-    #[test]
-    fn host_intervals() {
-        let min = 60_000;
-        for (relays, interval) in [
-            (0, 30),
-            (1, 30),
-            (30, 30),
-            (31, 60),
-            (40, 60),
-            (60, 60),
-            (61, 90),
-        ] {
-            assert_eq!(host_interval_ms(relays), interval * min, "{relays}");
-        }
-    }
+    use super::*;
 
     // Property: the step of a `down` relay is the largest wait of the stage of the failure ladder at its age: 15 min in
     // the first hour (also for an age below 0, a clock set back), 1 h from 1 h to 24 h, 6 h from 24 h on. Source of

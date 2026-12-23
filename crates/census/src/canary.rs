@@ -21,6 +21,7 @@ use std::net::IpAddr;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, RelayState};
+use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -34,7 +35,7 @@ use bigbrotr_store::writer::{CheckKind, CheckRow, Families, Tcp};
 use futures_util::future::join_all;
 
 use crate::Error;
-use crate::checks::{Checks, Net, OPEN_READ_MS, Turn, full, system_time};
+use crate::checks::{Checks, Net, Turn, full, system_time};
 use crate::cycle::SLICE_MS;
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Open, Read, Subject};

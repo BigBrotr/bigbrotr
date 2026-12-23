@@ -1,5 +1,6 @@
-//! A NIP-11 document (docs/spec/census.md#checks, row `nip11`): its fields as the relay states them, the codes of the
-//! conformance rules (docs/spec/census.md#nip11-rules) and the hash that change detection uses. Pure.
+//! A NIP-11 document (docs/spec/census.md#checks, row `nip11`): the fields that `docs.facts` holds, as the relay states
+//! them, the codes of the conformance rules (docs/spec/census.md#nip11-rules) and the hash that change detection uses.
+//! Pure.
 //!
 //! The document is text that a stranger writes. `parse` keeps the fields that it names and nothing of any other key,
 //! and refuses a document that reaches serde's recursion limit, 128 levels. An error holds no byte of the document.
@@ -10,6 +11,7 @@ use std::fmt;
 
 use bigbrotr_core::doc::{KindRange, Limitation, RetentionEntry};
 use bigbrotr_core::{Digest, Sha256};
+use serde::Serialize;
 use serde::de::{
     Deserialize, DeserializeSeed, Deserializer, Error, IgnoredAny, MapAccess, SeqAccess, Visitor,
 };
@@ -23,7 +25,7 @@ const VOLATILE: [&str; 2] = ["created_at_lower_limit", "created_at_upper_limit"]
 /// Why a body is no NIP-11 document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Bad {
-    /// No JSON text (an HTML page, a cut body), or one that nests too deep.
+    /// No JSON text (an HTML page, a cut body, bytes that are not UTF-8), or one that nests too deep.
     Json,
     /// JSON, and not an object.
     NotObject,
@@ -49,23 +51,22 @@ pub struct Doc {
     norm: [u8; 32],
 }
 
-/// The fields of a document that the product uses, each as the relay states it. `None`: the document does not state the
-/// field, or states it against a rule other than `url` (docs/spec/census.md#nip11-rules).
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The fields of a document that the product uses, each as the relay states it: the keys of `latest.nip11` from
+/// `software` to `retention` (`core::doc::Nip11Check`). `None`: the document does not state the field, or states it
+/// against a rule other than `url` (docs/spec/census.md#nip11-rules); its key is not in the JSON.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Facts {
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub software: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
     /// `supported_nips` (docs/spec/census.md#checks, "Declared and tested NIPs").
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub declared_nips: Option<Vec<u16>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub limitation: Option<Limitation>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub retention: Option<Vec<RetentionEntry>>,
-    pub pubkey: Option<String>,
-    /// The field `self`: the key of the relay itself.
-    pub self_key: Option<String>,
-    pub attributes: Option<Vec<String>>,
-    pub tags: Option<Vec<String>>,
-    pub language_tags: Option<Vec<String>>,
-    pub payments_url: Option<String>,
 }
 
 /// The kind of a conformance error, the first word of its code.
@@ -89,29 +90,34 @@ impl Rule {
 }
 
 /// The texts that no part of the product reads: only their type is judged, and nothing of them is kept. So it is with
-/// `fees` and `relay_countries`.
-const TEXTS: [(&str, Rule); 8] = [
+/// `KEYS`, `LISTS` and `fees`.
+const TEXTS: [(&str, Rule); 9] = [
     ("name", Rule::Type),
     ("description", Rule::Type),
     ("banner", Rule::Type),
     ("icon", Rule::Type),
     ("contact", Rule::Type),
     ("terms_of_service", Rule::Type),
+    ("payments_url", Rule::Type),
     ("privacy_policy", Rule::Legacy),
     ("posting_policy", Rule::Legacy),
 ];
+/// The public keys of a document: the operator's and the relay's own.
+const KEYS: [&str; 2] = ["pubkey", "self"];
+/// The lists of texts of an earlier NIP-11.
+const LISTS: [&str; 4] = ["relay_countries", "language_tags", "tags", "attributes"];
 
 /// Reads the body of an answer.
-pub fn parse(body: &[u8]) -> Result<Doc, Bad> {
+pub fn parse(body: &str) -> Result<Doc, Bad> {
     // The first pass visits every value, so it finds what is no JSON and what nests too deep.
-    let Norm(norm) = serde_json::from_slice(body).map_err(|e| {
+    let Norm(norm) = serde_json::from_str(body).map_err(|e| {
         if e.is_data() {
             Bad::NotObject
         } else {
             Bad::Json
         }
     })?;
-    let mut doc: Doc = serde_json::from_slice(body).map_err(|_| Bad::Json)?;
+    let mut doc: Doc = serde_json::from_str(body).map_err(|_| Bad::Json)?;
     doc.norm = norm;
     Ok(doc)
 }
@@ -125,6 +131,14 @@ pub fn doc_norm(doc: &Doc) -> [u8; 32] {
 /// The fields of `doc`.
 pub fn extract(doc: Doc) -> Facts {
     doc.facts
+}
+
+impl Facts {
+    /// The JSON object of `docs.facts`.
+    pub fn json(&self) -> String {
+        // Texts, numbers and lists of them: no value here fails to serialize.
+        serde_json::to_string(self).unwrap_or_default()
+    }
 }
 
 /// The codes of the rules that an answer breaks, sorted: those of its document, and `cors` when the answer has no
@@ -156,14 +170,10 @@ impl Doc {
     }
 
     /// A public key: 64 lower-case hex characters.
-    fn key(&mut self, field: &'static str, value: Stated<String>) -> Option<String> {
-        let text = self.typed(field, Rule::Type, value)?;
-        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
-        if text.len() == 64 && text.bytes().all(hex) {
-            return Some(text);
+    fn key(&mut self, field: &'static str, value: Stated<Hex>) {
+        if let Some(Hex(false)) = self.typed(field, Rule::Type, value) {
+            self.judge(field.into(), Some(Rule::Hex));
         }
-        self.judge(field.into(), Some(Rule::Hex));
-        None
     }
 
     fn limitation(&mut self, value: Stated<Limits>) -> Option<Limitation> {
@@ -198,13 +208,17 @@ impl<'de> Deserialize<'de> for Doc {
                         doc.typed::<Text>(field, *rule, map.next_value()?);
                         continue;
                     }
+                    if let Some(field) = KEYS.iter().find(|f| **f == key) {
+                        doc.key(field, map.next_value()?);
+                        continue;
+                    }
+                    if let Some(field) = LISTS.iter().find(|f| **f == key) {
+                        doc.typed::<Vec<Text>>(field, Legacy, map.next_value()?);
+                        continue;
+                    }
                     match &*key {
                         "fees" => {
                             doc.typed::<Object>("fees", Type, map.next_value()?);
-                        }
-                        "relay_countries" => {
-                            let list = map.next_value()?;
-                            doc.typed::<Vec<Text>>("relay_countries", Legacy, list);
                         }
                         "software" => {
                             doc.facts.software = doc.typed("software", Type, map.next_value()?);
@@ -225,21 +239,6 @@ impl<'de> Deserialize<'de> for Doc {
                         }
                         "retention" => {
                             doc.facts.retention = doc.typed("retention", Legacy, map.next_value()?);
-                        }
-                        "pubkey" => doc.facts.pubkey = doc.key("pubkey", map.next_value()?),
-                        "self" => doc.facts.self_key = doc.key("self", map.next_value()?),
-                        "attributes" => {
-                            doc.facts.attributes =
-                                doc.typed("attributes", Legacy, map.next_value()?);
-                        }
-                        "tags" => doc.facts.tags = doc.typed("tags", Legacy, map.next_value()?),
-                        "language_tags" => {
-                            doc.facts.language_tags =
-                                doc.typed("language_tags", Legacy, map.next_value()?);
-                        }
-                        "payments_url" => {
-                            doc.facts.payments_url =
-                                doc.typed("payments_url", Type, map.next_value()?);
                         }
                         _ => {
                             map.next_value::<IgnoredAny>()?;
@@ -376,6 +375,16 @@ struct Text;
 impl Form for Text {
     fn text(_: &str) -> Option<Text> {
         Some(Text)
+    }
+}
+
+/// A string of which only the form counts: whether it is 64 lower-case hex characters.
+struct Hex(bool);
+
+impl Form for Hex {
+    fn text(s: &str) -> Option<Hex> {
+        let hex = |b: u8| matches!(b, b'0'..=b'9' | b'a'..=b'f');
+        Some(Hex(s.len() == 64 && s.bytes().all(hex)))
     }
 }
 
@@ -652,7 +661,7 @@ mod tests {
     use super::*;
 
     fn doc(body: &str) -> Doc {
-        parse(body.as_bytes()).unwrap_or_else(|e| panic!("{e}: {body}"))
+        parse(body).unwrap_or_else(|e| panic!("{e}: {body}"))
     }
 
     fn codes(body: &str) -> Vec<String> {
@@ -663,9 +672,9 @@ mod tests {
         doc_norm(&doc(body))
     }
 
-    // Property: a document that states every field gives each of them as stated, and breaks no rule; a key that the
-    // rules do not name changes nothing. Source of truth: the field list of docs/spec/census.md#checks ("NIP-11 fields
-    // used elsewhere"); the document and the values are written here by hand.
+    // Property: a document that states every field gives each of those that `docs.facts` holds as stated, and breaks no
+    // rule; a key that the rules do not name changes nothing. Source of truth: docs/spec/census.md#checks ("NIP-11
+    // fields used elsewhere") and the keys of `latest.nip11`; the document and the values are written here by hand.
     #[test]
     fn every_field_as_stated() {
         let key = "ab".repeat(32);
@@ -685,7 +694,6 @@ mod tests {
         );
         let doc = doc(&body);
         assert_eq!(conformance(&doc, true), Vec::<String>::new());
-        let list = |items: &[&str]| Some(items.iter().map(|i| (*i).to_owned()).collect::<Vec<_>>());
         assert_eq!(
             extract(doc),
             Facts {
@@ -721,12 +729,6 @@ mod tests {
                     },
                     RetentionEntry::default(),
                 ]),
-                pubkey: Some(key.clone()),
-                self_key: Some(key),
-                attributes: list(&["Search"]),
-                tags: list(&["bitcoin"]),
-                language_tags: list(&["en", "en-419"]),
-                payments_url: Some("https://p/".to_owned()),
             }
         );
         assert_eq!(extract(super::tests::doc("{}")), Facts::default());
@@ -891,12 +893,15 @@ mod tests {
             }
         );
         let twice = doc(
-            r#"{"version":1,"version":"2","tags":["a"],"tags":3,"limitation":{"max_limit":"1"},
+            r#"{"version":1,"version":"2","retention":[],"retention":3,"self":1,"self":"x","limitation":{"max_limit":"1"},
               "limitation":{"max_limit":"1","max_limit":7}}"#,
         );
-        assert_eq!(conformance(&twice, true), ["legacy:tags"]);
+        assert_eq!(conformance(&twice, true), ["hex:self", "legacy:retention"]);
         let facts = extract(twice);
-        assert_eq!((facts.version.as_deref(), facts.tags), (Some("2"), None));
+        assert_eq!(
+            (facts.version.as_deref(), facts.retention),
+            (Some("2"), None)
+        );
         assert_eq!(facts.limitation.and_then(|l| l.max_limit), Some(7));
     }
 
@@ -942,8 +947,8 @@ mod tests {
     }
 
     // Property: a body that is no JSON object is refused, with an error that holds no byte of it: an HTML page, an empty
-    // or cut body, JSON of another type, bytes that are not UTF-8, two documents, and a document of 128 levels, itself
-    // the first, in a named field or in an unknown one. A document of 127 levels passes, and so do those of the largest
+    // or cut body, JSON of another type, two documents, and a document of 128 levels, itself the first, in a named field
+    // or in an unknown one. A document of 127 levels passes, and so do those of the largest
     // size. Source of truth: docs/spec/census.md#checks (row `nip11`: "a JSON object", at most 1 MiB) and the recursion
     // limit of serde_json (128).
     #[test]
@@ -965,14 +970,12 @@ mod tests {
             &nested("x", 127),
             &nested("x", 500_000),
         ] {
-            assert_eq!(parse(body.as_bytes()), Err(Bad::Json), "{body:.80}");
+            assert_eq!(parse(body), Err(Bad::Json), "{body:.80}");
         }
-        assert_eq!(parse(b"{\"name\":\"\xff\"}"), Err(Bad::Json));
-        assert_eq!(parse(b"{\"\xff\":1}"), Err(Bad::Json));
         for body in ["[]", r#"["marker"]"#, r#""marker""#, "1", "true", "null"] {
-            assert_eq!(parse(body.as_bytes()), Err(Bad::NotObject), "{body}");
+            assert_eq!(parse(body), Err(Bad::NotObject), "{body}");
         }
-        assert!(parse(nested("x", 126).as_bytes()).is_ok());
+        assert!(parse(&nested("x", 126)).is_ok());
         assert_eq!(codes(&nested("name", 126)), ["type:name"]);
         // The value of a volatile field is read past, not into: its depth costs nothing.
         let volatile = format!(

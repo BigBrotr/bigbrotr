@@ -16,11 +16,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::catch_all::Tester;
-use bigbrotr_census::checks::{Checked, Checks, Net, OPEN_READ_MS};
+use bigbrotr_census::checks::{Checked, Checks, Net};
 use bigbrotr_census::cycle::Held;
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health};
+use bigbrotr_core::pace::OPEN_READ_MS;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::addr::{CdnRanges, Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};

@@ -385,7 +385,9 @@ CREATE TABLE IF NOT EXISTS checks (
   ip_edition  LowCardinality(Nullable(String)) CODEC(LZ4), -- net, geo: edition of the address database -> ip_info
   probe_event Nullable(FixedString(32)) CODEC(LZ4), -- write, stored, retained: id of the probe event
   probe_slot  Enum8('' = 0, 'h' = 1, 'd' = 2) CODEC(LZ4),
-  probe_age_s Nullable(UInt32) CODEC(LZ4)        -- retained: age of the previous probe event
+  probe_age_s Nullable(UInt32) CODEC(LZ4),       -- retained: age of the previous probe event
+  conformance Array(LowCardinality(String)) DEFAULT [] CODEC(LZ4), -- nip11: codes of the conformance rules, sorted
+  rule_version UInt8 DEFAULT 0 CODEC(LZ4)        -- nip11: the version of those rules; 0 on other rows
 ) ENGINE = MergeTree
 PARTITION BY toYYYYMM(at)
 ORDER BY (type, host, relay, at)

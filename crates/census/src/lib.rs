@@ -12,6 +12,7 @@ pub mod canary;
 pub mod catch_all;
 pub mod checks;
 pub mod cycle;
+pub mod documents;
 pub mod epochs;
 pub mod installation;
 pub mod judge;

@@ -1,0 +1,927 @@
+//! The `nip11` check of a round and the stored documents (docs/spec/census.md#checks, #check-result, #cadence,
+//! #nip11-rules) against replay relays, a server of raw HTTP answers and the engines of compose.yaml. The rows are read
+//! with SQL. No answer comes from outside the machine.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+#[path = "common/clock.rs"]
+mod clock;
+mod common;
+
+mod nip11 {
+    use std::cell::Cell;
+    use std::collections::HashMap;
+    use std::fmt::{Debug, Write as _};
+    use std::future::Future;
+    use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::pin::Pin;
+    use std::sync::atomic::{AtomicI64, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::time::{Duration, UNIX_EPOCH};
+
+    use bigbrotr_census::checks::{Checks, Net};
+    use bigbrotr_census::cycle::{self, Held};
+    use bigbrotr_census::epochs::Epochs;
+    use bigbrotr_census::metrics::CensusMetrics;
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::doc::{
+        CheckStatus, Health, KindRange, Limitation, Nip11Check, RetentionEntry,
+    };
+    use bigbrotr_core::relay_state::CheckReason;
+    use bigbrotr_core::url::canonical;
+    use bigbrotr_net::addr::{Clock, Table};
+    use bigbrotr_net::dial::{Dns, Guard, Resolve};
+    use bigbrotr_net::fetch::DOCUMENT_MAX;
+    use bigbrotr_net::metrics::NetMetrics;
+    use bigbrotr_replay::{Config, Handle, Hostile, Rate, Refusal, Server};
+    use bigbrotr_store::coordination::Coordination;
+    use bigbrotr_store::testkit::{Manual, TempDb};
+    use bigbrotr_store::writer::{CheckKind, CheckRow, RoundRow};
+    use bigbrotr_store::{Store, chain, governor};
+    use serde_json::{Value, json};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    use tokio::sync::{mpsc, watch};
+
+    use crate::clock::{Going, STILL, Virtual};
+    use crate::common::Canaries;
+
+    /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
+    const T0: i64 = 1_796_853_600_000;
+    const HOUR: i64 = 3_600_000;
+    /// One interval of the `open` + `read` check: an `up` relay is due once in it.
+    const HALF: i64 = HOUR / 2;
+    /// A wait on an event that never comes fails the test here: a hang guard, never a measure.
+    const DEADLINE: Duration = Duration::from_secs(120);
+
+    /// The resolver of a test: each host name to its loopback addresses.
+    #[derive(Clone, Default)]
+    struct Hosts(Arc<Mutex<HashMap<String, Vec<IpAddr>>>>);
+
+    impl Resolve for Hosts {
+        async fn lookup(&self, host: &str) -> Result<Vec<IpAddr>, Dns> {
+            self.0.lock().unwrap().get(host).cloned().ok_or(Dns::NoName)
+        }
+    }
+
+    /// The database and the time of a census whose rounds a test makes one by one.
+    struct World {
+        db: TempDb,
+        clock: Manual,
+        hosts: Hosts,
+        store: Store,
+        held: Held,
+        net: Net<Hosts>,
+        round: Cell<u32>,
+    }
+
+    impl World {
+        async fn new() -> World {
+            let db = TempDb::new().await;
+            let clock = Manual::new(T0);
+            let store = db.store_as("census").await;
+            let held = cycle::start(&store, &clock, STILL).await.unwrap();
+            let hosts = Hosts::default();
+            let net = dialer(&db, &clock, hosts.clone()).await;
+            World {
+                db,
+                clock,
+                hosts,
+                store,
+                held,
+                net,
+                round: Cell::new(0),
+            }
+        }
+
+        /// The checks of a census that starts now: what it knows of the checks before is in the store.
+        fn checks(&self) -> Checks<'_, Hosts> {
+            Checks::new(&self.net, STILL, None)
+        }
+
+        /// Registers `name`, a relay on `addr`, with this state and health.
+        async fn relay(&self, name: &str, addr: SocketAddr, state: &str, health: &str) -> RelayId {
+            register(&self.db, &self.hosts, name, addr, state, health).await
+        }
+
+        /// The round of the 30 min from `from`, stored as the loop of rounds stores it. Returns its `nip11` rows by
+        /// relay, and the number of `docs` rows that it wrote.
+        async fn round(
+            &self,
+            checks: &mut Checks<'_, Hosts>,
+            from: i64,
+        ) -> (HashMap<u32, CheckRow>, usize) {
+            self.clock.set(from);
+            let to = from + HALF;
+            let checked = checks
+                .round(&self.store, &Going(&self.clock), from, to)
+                .await
+                .unwrap();
+            self.round.set(self.round.get() + 1);
+            let settled = checks.settle(&self.store, checked.documents).await.unwrap();
+            let docs = settled.docs.len();
+            let mut rows = checked.rows;
+            rows.extend(settled.rows);
+            let (sender, mut sent) = mpsc::channel(1);
+            let mut epochs = Epochs::new(sender, watch::channel(None).1, self.round.get());
+            let mut round = epochs.open().await.unwrap();
+            round.docs(settled.docs);
+            round.checks(self.held.lock(), rows.clone()).await.unwrap();
+            let row = RoundRow {
+                started_ms: from,
+                finished_ms: to,
+                canary_ok: true,
+                unknown: false,
+                subjects: round.subjects(),
+                families: None,
+                vantage: String::new(),
+                vantage_asn: None,
+            };
+            round.send(row, |_| Health::Unknown).await.unwrap();
+            let mut writer = self.db.census_writer().await;
+            let mut epoch = sent.try_recv().unwrap();
+            writer.commit_census(&mut epoch).await.unwrap();
+            let mut seen = checked.seen;
+            seen.versions = settled.versions;
+            checks.stored(seen);
+            let nip11 = rows
+                .into_iter()
+                .filter(|r| r.kind == CheckKind::Nip11)
+                .map(|r| (r.relay, r))
+                .collect();
+            (nip11, docs)
+        }
+
+        async fn count(&self, sql: &str) -> u64 {
+            count(&self.db, sql).await
+        }
+
+        /// The stored document that `row` names.
+        async fn doc(&self, row: &CheckRow) -> Stored {
+            let sql = "SELECT body, toUnixTimestamp64Milli(first_at), facts, rule_version FROM docs FINAL \
+                 WHERE sha256 = unhex(?)";
+            let mut hex = String::new();
+            for b in row.doc.unwrap() {
+                write!(hex, "{b:02x}").unwrap();
+            }
+            let query = self.db.clickhouse().query(sql).bind(hex);
+            let (body, first_at_ms, facts, rule_version) = query.fetch_one().await.unwrap();
+            Stored {
+                body,
+                first_at_ms,
+                facts,
+                rule_version,
+            }
+        }
+
+        async fn sql(&self, sql: &str) {
+            self.db.clickhouse().query(sql).execute().await.unwrap();
+        }
+    }
+
+    struct Stored {
+        body: String,
+        first_at_ms: i64,
+        facts: String,
+        rule_version: u8,
+    }
+
+    impl Stored {
+        /// The facts in the relay document: the type that its readers read them into.
+        fn check(&self) -> Nip11Check {
+            let mut doc =
+                json!({"at_ms": 0, "status": "ok", "conformance_errors": [], "rule_version": 1});
+            let facts: Value = serde_json::from_str(&self.facts).unwrap();
+            doc.as_object_mut()
+                .unwrap()
+                .extend(facts.as_object().unwrap().clone());
+            serde_json::from_value(doc).unwrap()
+        }
+
+        fn keys(&self) -> Vec<String> {
+            let facts: Value = serde_json::from_str(&self.facts).unwrap();
+            facts.as_object().unwrap().keys().cloned().collect()
+        }
+    }
+
+    async fn count(db: &TempDb, sql: &str) -> u64 {
+        db.clickhouse().query(sql).fetch_one().await.unwrap()
+    }
+
+    async fn dialer(db: &TempDb, clock: &Manual, hosts: Hosts) -> Net<Hosts> {
+        let clock: Arc<dyn Clock> = Arc::new(Virtual::new(clock));
+        Net::new(
+            Guard::default(),
+            hosts,
+            Table::new(Arc::clone(&clock), &NetMetrics::default()),
+            clock,
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Duration::from_millis(200),
+        )
+    }
+
+    async fn register(
+        db: &TempDb,
+        hosts: &Hosts,
+        name: &str,
+        addr: SocketAddr,
+        state: &str,
+        health: &str,
+    ) -> RelayId {
+        let host = format!("{name}.test");
+        let names = &hosts.0;
+        names.lock().unwrap().insert(host.clone(), vec![addr.ip()]);
+        let url = canonical(&format!("ws://{host}:{}", addr.port())).unwrap();
+        let sql = "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
+             INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) \
+             SELECT $2, 1, h.id, 'clearnet', $3, $4, now(), now(), 'seed' FROM h RETURNING id";
+        let row = db
+            .postgres()
+            .query_one(sql, &[&host, &url.as_str(), &state, &health])
+            .await
+            .unwrap();
+        RelayId(row.get::<_, i32>(0).cast_unsigned())
+    }
+
+    async fn replay(relays: usize, hostile: Vec<Hostile>) -> Handle {
+        let config = Config {
+            corpus: Vec::new(),
+            relays,
+            rate: Rate::off(),
+            hostile,
+            classes: Vec::new(),
+            served_log: None,
+        };
+        Server::spawn(config).await.unwrap()
+    }
+
+    /// The GETs of the replay relay `i`: its HTTP requests that are no upgrade.
+    fn gets(net: &Handle, i: usize) -> usize {
+        let c = net.counters(i);
+        c.http.len() - c.upgrades.len()
+    }
+
+    /// The raw answer to a `GET`: what `head` and `body` say, and nothing that a client asked for.
+    fn answer(head: &str, body: impl AsRef<[u8]>) -> Vec<u8> {
+        let body = body.as_ref();
+        let mut out =
+            format!("HTTP/1.1 {head}\r\ncontent-length: {}\r\n\r\n", body.len()).into_bytes();
+        out.extend_from_slice(body);
+        out
+    }
+
+    /// The head of an answer with a document.
+    const OK: &str =
+        "200 OK\r\ncontent-type: application/nostr+json\r\naccess-control-allow-origin: *";
+
+    /// A relay behind a proxy that answers each upgrade with 502 and each `GET` with `bytes`; with `again` it sends them
+    /// again until the client goes.
+    async fn raw(bytes: Vec<u8>, again: bool) -> SocketAddr {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    match stream.read_u8().await {
+                        Ok(b) => head.push(b),
+                        Err(_) => break,
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).to_lowercase();
+                if head.contains("upgrade: websocket") {
+                    let _ = stream.write_all(&answer("502 Bad Gateway", "")).await;
+                    continue;
+                }
+                // The client closes at its limit: the write after it fails.
+                while stream.write_all(&bytes).await.is_ok() && again {}
+            }
+        });
+        addr
+    }
+
+    /// A raw server that sends `bytes` once.
+    async fn fixed(bytes: Vec<u8>) -> SocketAddr {
+        raw(bytes, false).await
+    }
+
+    // Property: three hourly checks of a relay whose document changes its `created_at_lower_limit` at every GET give 3
+    // `nip11` rows with one `doc_norm`, and one `docs` row that each of them names; a changed `software` (the document
+    // changes between two checks) gives a second `docs` row, which the row of that check names. The key of a `docs` row
+    // is the sha256 of its body. Source of truth: docs/spec/census.md#check-result (`docs`) and #cadence (every second
+    // check); the replay mode `CatchAll`, which raises the field at each GET; SQL.
+    #[tokio::test]
+    async fn volatile_document() {
+        let volatile = Hostile::CatchAll {
+            nip11_root_only: false,
+            volatile_limit: true,
+        };
+        let net = replay(0, vec![volatile]).await;
+        let doc = |software| json!({"software": software, "supported_nips": [1]});
+        net.set_nip11(0, Some(doc("https://a.test/one")));
+        let w = World::new().await;
+        w.relay("volatile", net.addr(0), "active", "up").await;
+        let mut checks = w.checks();
+        for half in 0..5 {
+            w.round(&mut checks, T0 + half * HALF).await;
+        }
+        assert_eq!(gets(&net, 0), 3);
+        let rows = "SELECT count() FROM checks WHERE type = 'nip11' AND status = 'ok'";
+        assert_eq!(w.count(rows).await, 3);
+        let versions = "SELECT uniqExact(doc, doc_norm) FROM checks WHERE type = 'nip11'";
+        assert_eq!(w.count(versions).await, 1);
+        assert_eq!(w.count("SELECT count() FROM docs").await, 1);
+
+        net.set_nip11(0, Some(doc("https://a.test/two")));
+        let (rows, docs) = w.round(&mut checks, T0 + 5 * HALF).await;
+        assert_eq!((rows.len(), docs), (0, 0));
+        let (rows, docs) = w.round(&mut checks, T0 + 6 * HALF).await;
+        assert_eq!(docs, 1);
+        let row = rows.values().next().unwrap();
+        let stored = w.doc(row).await;
+        assert_eq!(
+            stored.check().software.as_deref(),
+            Some("https://a.test/two")
+        );
+        assert_eq!(stored.first_at_ms, row.at_ms);
+        assert_eq!(w.count(versions).await, 2);
+        assert_eq!(w.count("SELECT count() FROM docs").await, 2);
+        for (what, sql) in [
+            (
+                "a doc that is not stored",
+                "SELECT count() FROM checks WHERE type = 'nip11' AND doc NOT IN (SELECT sha256 FROM docs)",
+            ),
+            (
+                "a key that is not the sha256 of its body",
+                "SELECT count() FROM docs WHERE sha256 != SHA256(body)",
+            ),
+        ] {
+            assert_eq!(w.count(sql).await, 0, "{what}");
+        }
+    }
+
+    // Property: a document of 1 MiB is stored and one byte more is a `fail` with no `docs` row; a relay with no document
+    // gives `fail` `http` 404; a row with no document has no `doc`, no codes and version 0. The `open` of the two raw
+    // relays failed: their `nip11` check runs. Source of truth: docs/spec/census.md#checks (row `nip11`,
+    // "Dependencies") and #check-result; docs/spec/security.md#input-limits; SQL.
+    #[tokio::test]
+    async fn limit_and_absence() {
+        let sized = |bytes: usize| {
+            let doc = format!(r#"{{"software":"{}"}}"#, "s".repeat(bytes - 15));
+            assert_eq!(doc.len(), bytes);
+            answer(OK, doc)
+        };
+        let net = replay(1, Vec::new()).await;
+        let w = World::new().await;
+        let largest = fixed(sized(DOCUMENT_MAX)).await;
+        let over = fixed(sized(DOCUMENT_MAX + 1)).await;
+        let largest = w.relay("largest", largest, "active", "up").await;
+        let over = w.relay("over", over, "active", "up").await;
+        let none = w.relay("none", net.addr(0), "active", "up").await;
+        let (rows, docs) = w.round(&mut w.checks(), T0).await;
+        assert_eq!((rows.len(), docs), (3, 1));
+        assert_eq!(w.doc(&rows[&largest.0]).await.body.len(), DOCUMENT_MAX);
+        let failed = "SELECT count() FROM checks WHERE type = 'open' AND status = 'fail' AND http_status = 502";
+        assert_eq!(w.count(failed).await, 2);
+        for (relay, reason, status) in [
+            (over, CheckReason::Protocol, None),
+            (none, CheckReason::Http, Some(404)),
+        ] {
+            let row = &rows[&relay.0];
+            assert_eq!(
+                (row.status, row.reason, row.http_status),
+                (CheckStatus::Fail, Some(reason), status)
+            );
+            let empty = format!(
+                "SELECT count() FROM checks WHERE type = 'nip11' AND relay = {} AND doc IS NULL AND doc_norm IS NULL \
+                 AND ms IS NULL AND conformance = [] AND rule_version = 0",
+                relay.0
+            );
+            assert_eq!(w.count(&empty).await, 1, "{reason:?}");
+        }
+    }
+
+    // Property: a relay that is up has its `nip11` check with every second check, the first of a run included; a `down`
+    // relay with the check that it answers, and none while it does not; a `dormant` relay with a re-check that it
+    // answers, and none with another. A restart keeps the place: the check before is in the store. Source of truth: the
+    // `nip11` row of the table of docs/spec/census.md#cadence; the GETs that the replay relays counted.
+    #[tokio::test]
+    async fn cadence() {
+        let net = replay(5, Vec::new()).await;
+        for i in 0..5 {
+            net.set_nip11(i, Some(json!({"version": "1"})));
+        }
+        let w = World::new().await;
+        for (i, (name, state, health)) in [
+            ("up", "active", "up"),
+            ("back", "active", "down"),
+            ("awake", "dormant", "down"),
+            ("gone", "active", "down"),
+            ("asleep", "dormant", "down"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            w.relay(name, net.addr(i), state, health).await;
+        }
+        net.kill(3).await;
+        net.kill(4).await;
+        let recheck =
+            "UPDATE relay SET recheck_at = to_timestamp(1796853600) WHERE state = 'dormant'";
+        w.db.postgres().batch_execute(recheck).await.unwrap();
+        let got = || [0, 1, 2, 3, 4].map(|i| gets(&net, i));
+
+        let mut checks = w.checks();
+        w.round(&mut checks, T0).await;
+        assert_eq!(got(), [1, 1, 1, 0, 0]);
+        let checked = "SELECT uniqExact(relay) FROM checks WHERE type = 'open'";
+        assert_eq!(w.count(checked).await, 5);
+        // What the judgement of an answered round makes of the two.
+        let up = "UPDATE relay SET state = 'active', health = 'up' WHERE url LIKE '%back%' OR url LIKE '%awake%'";
+        w.db.postgres().batch_execute(up).await.unwrap();
+        w.round(&mut checks, T0 + HALF).await;
+        assert_eq!(got(), [1, 1, 1, 0, 0]);
+        w.round(&mut checks, T0 + 2 * HALF).await;
+        assert_eq!(got(), [2, 2, 2, 0, 0]);
+
+        let mut checks = w.checks();
+        w.round(&mut checks, T0 + 3 * HALF).await;
+        assert_eq!(got(), [2, 2, 2, 0, 0]);
+        w.round(&mut checks, T0 + 4 * HALF).await;
+        assert_eq!(got(), [3, 3, 3, 0, 0]);
+    }
+
+    // Property: a `GET` that the budget has no room for makes no request and no row, and goes with the next check of the
+    // relay: here the `open` takes the 12th connection of the relay in its hour. A host that refuses the `open` with
+    // 429 is paused: no `GET` goes out until the pause ends, each `nip11` check in it is `skip` `monitor`, and the first
+    // check after it has its `GET`. Restricted: both. Source of truth: docs/spec/collect.md#limits (12 an hour),
+    // docs/spec/census.md#cadence ("gets `skip` with reason `monitor` until the pause ends"); the GETs that the replay
+    // relays counted.
+    #[tokio::test]
+    async fn budget_and_pause_hold_the_get() {
+        let refuse = Hostile::Refuse(Refusal::Upgrade {
+            status: 429,
+            retry_after_s: Some(3_600),
+            headers: Vec::new(),
+        });
+        let net = replay(1, vec![refuse]).await;
+        let w = World::new().await;
+        let full = w.relay("full", net.addr(0), "active", "up").await;
+        let paused = w.relay("paused", net.addr(1), "active", "up").await;
+        let others = Coordination::connect(&w.db.postgres_url()).await.unwrap();
+        let at = UNIX_EPOCH + Duration::from_millis(T0.unsigned_abs());
+        for _ in 0..11 {
+            others.count_connection(full, at).await.unwrap();
+        }
+        let got = || (gets(&net, 0), gets(&net, 1));
+        let skipped = |rows: &HashMap<u32, CheckRow>| {
+            let row = &rows[&paused.0];
+            (row.status, row.reason) == (CheckStatus::Skip, Some(CheckReason::Monitor))
+        };
+
+        let mut checks = w.checks();
+        let (rows, _) = w.round(&mut checks, T0).await;
+        assert!(rows.len() == 1 && skipped(&rows), "{rows:?}");
+        let (rows, _) = w.round(&mut checks, T0 + HALF).await;
+        assert!(rows.len() == 1 && skipped(&rows), "{rows:?}");
+        assert_eq!(got(), (0, 0));
+        net.set_hostile(1, None).unwrap();
+        // The pause is an hour and its spread, up to a fifth.
+        let (rows, _) = w.round(&mut checks, T0 + 3 * HALF).await;
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert_eq!(got(), (1, 1));
+    }
+
+    // Property: `docs.facts` holds the fields that the document states and no other key, and reads into the type of
+    // `latest.nip11`: every field as stated; a string `max_limit` absent and the limit beside it kept; a retention `time`
+    // that is `null` kept as `null`. A second check of one body writes no `docs` row. Two relays that give one new body in
+    // one round give one row (race), and a relay that gives it an hour later names it: `first_at` stays the time of the
+    // first check. Source of truth: `core::doc::Nip11Check`, docs/spec/census.md#check-result (`docs`); the documents
+    // and the values are written here by hand.
+    #[tokio::test]
+    async fn facts_with_document() {
+        let net = replay(5, Vec::new()).await;
+        let every = json!({
+            "name": "n", "pubkey": "ab".repeat(32), "supported_nips": [1, 11], "software": "https://a.test/r",
+            "version": "2", "limitation": {"max_limit": 500, "auth_required": false, "created_at_upper_limit": 900},
+            "retention": [{"kinds": [0, [5, 7]], "time": 3600, "count": 10}], "x-own": 1
+        });
+        let text = json!({"limitation": {"max_limit": "500", "max_subscriptions": 20}});
+        let forever = json!({"retention": [{"time": null}], "tags": []});
+        for (i, doc) in [&every, &every, &every, &text, &forever]
+            .into_iter()
+            .enumerate()
+        {
+            net.set_nip11(i, Some(doc.clone()));
+        }
+        let w = World::new().await;
+        let mut ids = Vec::new();
+        for (i, name) in ["one", "two", "later", "text", "forever"]
+            .into_iter()
+            .enumerate()
+        {
+            let state = if name == "later" { "blocked" } else { "active" };
+            ids.push(w.relay(name, net.addr(i), state, "up").await.0);
+        }
+        let mut checks = w.checks();
+        let (rows, docs) = w.round(&mut checks, T0).await;
+        assert_eq!((rows.len(), docs), (4, 3));
+        assert_eq!(rows[&ids[0]].doc, rows[&ids[1]].doc);
+        let first = rows[&ids[0]].at_ms.min(rows[&ids[1]].at_ms);
+
+        let stored = w.doc(&rows[&ids[0]]).await;
+        assert_eq!((stored.first_at_ms, stored.rule_version), (first, 1));
+        assert_eq!(serde_json::from_str::<Value>(&stored.body).unwrap(), every);
+        assert_eq!(
+            stored.keys(),
+            [
+                "declared_nips",
+                "limitation",
+                "retention",
+                "software",
+                "version"
+            ]
+        );
+        let c = stored.check();
+        assert_eq!(c.software.as_deref(), Some("https://a.test/r"));
+        assert_eq!(c.version.as_deref(), Some("2"));
+        assert_eq!(c.declared_nips, Some(vec![1, 11]));
+        assert_eq!(
+            c.limitation,
+            Some(Limitation {
+                max_limit: Some(500),
+                auth_required: Some(false),
+                created_at_upper_limit: Some(900),
+                ..Limitation::default()
+            })
+        );
+        assert_eq!(
+            c.retention,
+            Some(vec![RetentionEntry {
+                kinds: Some(vec![KindRange::One(0), KindRange::Range([5, 7])]),
+                time: Some(Some(3600)),
+                count: Some(Some(10)),
+            }])
+        );
+
+        let stored = w.doc(&rows[&ids[3]]).await;
+        assert_eq!(stored.facts, r#"{"limitation":{"max_subscriptions":20}}"#);
+        assert_eq!(stored.check().limitation.unwrap().max_limit, None);
+        assert_eq!(rows[&ids[3]].conformance, ["type:limitation.max_limit"]);
+        let stored = w.doc(&rows[&ids[4]]).await;
+        assert_eq!(stored.facts, r#"{"retention":[{"time":null}]}"#);
+        assert_eq!(stored.check().retention.unwrap()[0].time, Some(None));
+
+        let unblock = "UPDATE relay SET state = 'active' WHERE state = 'blocked'";
+        w.db.postgres().batch_execute(unblock).await.unwrap();
+        w.round(&mut checks, T0 + HALF).await;
+        let (rows, docs) = w.round(&mut checks, T0 + 2 * HALF).await;
+        assert_eq!((rows.len(), docs), (4, 0));
+        let (rows, docs) = w.round(&mut checks, T0 + 3 * HALF).await;
+        assert_eq!((rows.len(), docs), (1, 0));
+        let stored = w.doc(&rows[&ids[2]]).await;
+        assert_eq!(stored.first_at_ms, first);
+        assert_eq!(w.count("SELECT count() FROM docs").await, 3);
+    }
+
+    // Property: one body answered with and without the header `Access-Control-Allow-Origin` gives two `nip11` rows whose
+    // codes differ by `cors` alone, sorted, with the version of the rules, and one document. Source of truth:
+    // docs/spec/census.md#nip11-rules and #check-result (`conformance`); SQL.
+    #[tokio::test]
+    async fn conformance_in_row() {
+        let body = r#"{"software":"r","version":2,"tags":1}"#;
+        let w = World::new().await;
+        let with = fixed(answer(OK, body)).await;
+        let without = fixed(answer("200 OK", body)).await;
+        let with = w.relay("with", with, "active", "up").await;
+        let without = w.relay("without", without, "active", "up").await;
+        let (rows, docs) = w.round(&mut w.checks(), T0).await;
+        assert_eq!((rows.len(), docs), (2, 1));
+        for (relay, codes) in [
+            (with, "['legacy:tags','type:version','url:software']"),
+            (
+                without,
+                "['cors','legacy:tags','type:version','url:software']",
+            ),
+        ] {
+            let sql = format!(
+                "SELECT count() FROM checks WHERE type = 'nip11' AND relay = {} AND conformance = {codes} \
+                 AND rule_version = 1",
+                relay.0
+            );
+            assert_eq!(w.count(&sql).await, 1, "{codes}");
+        }
+    }
+
+    // Property: a relay whose rows older rules wrote (`rule_version` 0, no facts) gets at its next document the same
+    // `docs` row with the facts and version 1: the sha256, the body and `first_at` stay, also when the document of the
+    // relay is volatile, so its body today is another one. The check after it writes nothing. Source of truth:
+    // docs/spec/census.md#check-result (`docs`: "The census writes the row of a body again under newer rules"); the rows
+    // of version 0 are made here with SQL.
+    #[tokio::test]
+    async fn facts_follow_the_rules() {
+        let volatile = Hostile::CatchAll {
+            nip11_root_only: false,
+            volatile_limit: true,
+        };
+        let net = replay(1, vec![volatile]).await;
+        for i in 0..2 {
+            net.set_nip11(i, Some(json!({"version": i.to_string()})));
+        }
+        let w = World::new().await;
+        let ids = [
+            w.relay("same", net.addr(0), "active", "up").await.0,
+            w.relay("volatile", net.addr(1), "active", "up").await.0,
+        ];
+        let (rows, docs) = w.round(&mut w.checks(), T0).await;
+        assert_eq!((rows.len(), docs), (2, 2));
+        let mut before = Vec::new();
+        for id in ids {
+            before.push(w.doc(&rows[&id]).await);
+        }
+        w.sql("CREATE TABLE old AS docs ENGINE = Memory").await;
+        w.sql("INSERT INTO old SELECT sha256, body, first_at, '', 0 FROM docs")
+            .await;
+        w.sql("TRUNCATE TABLE docs").await;
+        w.sql("INSERT INTO docs SELECT * FROM old").await;
+        w.sql(
+            "ALTER TABLE checks UPDATE rule_version = 0, conformance = [] WHERE type = 'nip11' \
+             SETTINGS mutations_sync = 1",
+        )
+        .await;
+
+        let mut checks = w.checks();
+        w.round(&mut checks, T0 + HALF).await;
+        let (after, docs) = w.round(&mut checks, T0 + 2 * HALF).await;
+        assert_eq!((after.len(), docs), (2, 2));
+        for (id, old) in ids.iter().zip(&before) {
+            assert_eq!(after[id].doc, rows[id].doc);
+            assert_eq!(after[id].rule_version, 1);
+            let new = w.doc(&after[id]).await;
+            assert_eq!(new.rule_version, 1);
+            assert_eq!(
+                (&new.body, new.first_at_ms, &new.facts),
+                (&old.body, old.first_at_ms, &old.facts)
+            );
+        }
+        assert_eq!(w.count("SELECT count() FROM docs FINAL").await, 2);
+        w.round(&mut checks, T0 + 3 * HALF).await;
+        let (rows, docs) = w.round(&mut checks, T0 + 4 * HALF).await;
+        assert_eq!((rows.len(), docs), (2, 0));
+    }
+
+    // Property: each answer that a hostile, a broken or a restricted relay gives ends the check in one row with its
+    // status, its reason and words of our own: a body that never ends, HTML, a cut document, bytes that are no UTF-8, a
+    // raw control character, arrays 200 levels deep, a JSON array, 401, 403, 429, 500, a redirect to a private address
+    // and one without end. None of them pauses the host, and none gives a `docs` row. A document is one whatever its
+    // content type, behind a redirect too, and an escaped control character in it is stored as the escape. Source of
+    // truth: docs/spec/census.md#checks (row `nip11`: "200 and the body is a JSON object"), #check-result (the reasons),
+    // #refused (the class is of an upgrade and of a request) and #dial-guard (the redirects); the answers written here.
+    #[tokio::test]
+    async fn hostile_answers() {
+        use CheckReason::{BlockedAddress, Http, Protocol};
+        let w = World::new().await;
+        let to = |status: &str, url: &str| answer(&format!("{status}\r\nlocation: {url}"), "");
+        let deep = format!(r#"{{"x":{}{}}}"#, "[".repeat(200), "]".repeat(200));
+        let mut want = Vec::new();
+        for (name, bytes, reason, status) in [
+            ("html", answer(OK, "<html>mark</html>"), Protocol, None),
+            ("cut", answer(OK, r#"{"name":"mark"#), Protocol, None),
+            ("utf8", answer(OK, b"{\"name\":\"\xff\"}"), Protocol, None),
+            (
+                "raw",
+                answer(OK, b"{\"name\":\"\x1b[31m\"}"),
+                Protocol,
+                None,
+            ),
+            ("deep", answer(OK, deep), Protocol, None),
+            ("array", answer(OK, r#"["mark"]"#), Protocol, None),
+            ("auth", answer("401 mark", "mark"), Http, Some(401)),
+            ("forbidden", answer("403 mark", "mark"), Http, Some(403)),
+            (
+                "limited",
+                answer("429 mark\r\nretry-after: 600", ""),
+                Http,
+                Some(429),
+            ),
+            ("broken", answer("500 mark", "{}"), Http, Some(500)),
+            (
+                "inside",
+                to("302 mark", "http://10.0.0.1/mark"),
+                BlockedAddress,
+                None,
+            ),
+            ("circle", to("301 mark", "/mark"), Http, Some(301)),
+        ] {
+            let relay = w.relay(name, fixed(bytes).await, "active", "up").await;
+            want.push((name, relay.0, reason, status));
+        }
+        // No `content-length`: the body goes on for as long as the client reads.
+        let mut endless = format!("HTTP/1.1 {OK}\r\n\r\n").into_bytes();
+        endless.extend([b'['; 1 << 16]);
+        let endless = raw(endless, true).await;
+        let relay = w.relay("endless", endless, "active", "up").await;
+        want.push(("endless", relay.0, Protocol, None));
+
+        let escaped = r#"{"software":"https://a.test/\u001b[31m"}"#;
+        let html = answer("200 OK\r\ncontent-type: text/html", escaped);
+        let html = fixed(html).await;
+        let plain = w.relay("plain", html, "active", "up").await;
+        let there = to("307 mark", &format!("http://plain.test:{}/", html.port()));
+        let moved = w.relay("moved", fixed(there).await, "active", "up").await;
+
+        let (rows, docs) = w.round(&mut w.checks(), T0).await;
+        assert_eq!((rows.len(), docs), (want.len() + 2, 1));
+        for (name, relay, reason, status) in want {
+            let row = &rows[&relay];
+            assert_eq!(
+                (row.status, row.reason, row.http_status),
+                (CheckStatus::Fail, Some(reason), status),
+                "{name}"
+            );
+            assert!(row.doc.is_none() && row.conformance.is_empty(), "{name}");
+            assert!(
+                !row.reason_text.is_empty() && !row.reason_text.contains("mark"),
+                "{name}: {}",
+                row.reason_text
+            );
+        }
+        for relay in [plain, moved] {
+            let row = &rows[&relay.0];
+            assert_eq!((row.status, row.reason), (CheckStatus::Ok, None));
+            assert_eq!(row.conformance, ["cors", "url:software"]);
+            assert_eq!(w.doc(row).await.facts, escaped);
+        }
+        let paused = "SELECT count(*) FROM relay_status WHERE refused_until IS NOT NULL";
+        let paused = w.db.postgres().query_one(paused, &[]).await.unwrap();
+        assert_eq!(paused.get::<_, i64>(0), 0);
+    }
+
+    /// Every event and span of every level, one a line, with the values of its fields.
+    #[derive(Clone, Default)]
+    struct Everything(Arc<Mutex<String>>);
+
+    impl tracing::field::Visit for Everything {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn Debug) {
+            write!(self.0.lock().unwrap(), "{}={value:?} ", field.name()).unwrap();
+        }
+    }
+
+    impl tracing::Subscriber for Everything {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            span.record(&mut self.clone());
+            tracing::span::Id::from_u64(1)
+        }
+
+        fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+            values.record(&mut self.clone());
+        }
+
+        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut self.clone());
+            self.0.lock().unwrap().push('\n');
+        }
+
+        fn enter(&self, _: &tracing::span::Id) {}
+
+        fn exit(&self, _: &tracing::span::Id) {}
+    }
+
+    /// The clock of a census run that is at each time it is asked to wait for.
+    struct Jump(AtomicI64);
+
+    impl chain::Clock for Jump {
+        fn now_ms(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+
+        fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+            self.0.fetch_max(at_ms, Ordering::SeqCst);
+            Box::pin(std::future::ready(()))
+        }
+    }
+
+    // Property: a census run reads documents with a marker in every NIP-11 field, a page that is no document, and a
+    // redirect, and no line or span of any level holds a marker; the run stored the document, so it read the markers. A
+    // relay with no document stays `active`, and its answered round makes it `up`. Source of truth:
+    // docs/spec/code.md#logs and docs/spec/security.md#logs; the markers made here; SQL.
+    #[tokio::test]
+    async fn logs_hold_no_relay_bytes() {
+        let log = Everything::default();
+        let _on = tracing::subscriber::set_default(log.clone());
+        let mut fields = serde_json::Map::new();
+        for field in [
+            "name",
+            "description",
+            "banner",
+            "icon",
+            "pubkey",
+            "self",
+            "contact",
+            "software",
+            "version",
+            "terms_of_service",
+            "payments_url",
+            "privacy_policy",
+            "posting_policy",
+            "supported_nips",
+            "limitation",
+            "fees",
+            "relay_countries",
+            "language_tags",
+            "tags",
+            "attributes",
+            "retention",
+            "mark-key",
+        ] {
+            fields.insert(field.to_owned(), json!(format!("mark-{field}")));
+        }
+        let mut limits = serde_json::Map::new();
+        for field in [
+            "max_message_length",
+            "max_subscriptions",
+            "max_limit",
+            "max_event_tags",
+            "max_content_length",
+            "min_pow_difficulty",
+            "auth_required",
+            "payment_required",
+            "restricted_writes",
+            "created_at_lower_limit",
+            "created_at_upper_limit",
+        ] {
+            limits.insert(field.to_owned(), json!(format!("mark-{field}")));
+        }
+        let nested =
+            json!({"limitation": limits, "retention": [{"kinds": "mark", "time": "mark"}]});
+        let net = replay(3, Vec::new()).await;
+        net.set_nip11(0, Some(Value::Object(fields)));
+        net.set_nip11(1, Some(nested));
+
+        let db = TempDb::new().await;
+        let clock = Manual::new(T0);
+        let hosts = Hosts::default();
+        for (name, addr) in [
+            ("texts", net.addr(0)),
+            ("nested", net.addr(1)),
+            ("none", net.addr(2)),
+            (
+                "page",
+                fixed(answer("200 mark\r\nserver: mark", "<html>mark</html>")).await,
+            ),
+            (
+                "moved",
+                fixed(answer("302 mark\r\nlocation: ftp://mark.test/mark", "")).await,
+            ),
+        ] {
+            register(&db, &hosts, name, addr, "active", "unknown").await;
+        }
+        let dialer = dialer(&db, &clock, hosts).await;
+        let store = db.store_as("census").await;
+        let held = cycle::start(&store, &clock, STILL).await.unwrap();
+        let canary = Canaries::spawn()
+            .await
+            .canary(|names| Hosts(Arc::new(Mutex::new(names))));
+        let metrics = CensusMetrics::default();
+        let last = cycle::slice_end(T0) / 1_000;
+        let stop = async {
+            while metrics.last_round_timestamp_seconds.get() < last {
+                tokio::task::yield_now().await;
+            }
+        };
+        let jump = Jump(AtomicI64::new(T0));
+        let run = cycle::run(
+            &store,
+            held,
+            &dialer,
+            None,
+            canary,
+            &jump,
+            &metrics,
+            governor::Every::new(),
+            stop,
+        );
+        tokio::time::timeout(DEADLINE, run).await.unwrap().unwrap();
+
+        assert_eq!(count(&db, "SELECT count() FROM docs").await, 2);
+        let read =
+            "SELECT count() FROM docs WHERE JSONExtractString(facts, 'software') = 'mark-software'";
+        assert_eq!(count(&db, read).await, 1);
+        let rows = "SELECT uniqExact(relay) FROM checks WHERE type = 'nip11' AND relay IN (SELECT id FROM relays \
+             WHERE url NOT LIKE '%canary%')";
+        assert_eq!(count(&db, rows).await, 5);
+        let none = "SELECT state, health FROM relay WHERE url LIKE '%none%'";
+        let none = db.postgres().query_one(none, &[]).await.unwrap();
+        assert_eq!((none.get(0), none.get(1)), ("active", "up"));
+        let text = log.0.lock().unwrap().clone();
+        assert!(text.contains("census epoch acknowledged"), "{text}");
+        assert!(!text.contains("mark"), "{text}");
+    }
+}
