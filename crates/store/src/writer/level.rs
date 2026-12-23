@@ -39,11 +39,18 @@ impl Rewrite {
     }
 
     /// The columns that the poorer copy writes in place of the stored ones, as `Epoch::body` strips a new row
-    /// (docs/spec/data.md#levels): `lean` has no content, `meta` no content and no tags, and a signature of zeros.
+    /// (docs/spec/data.md#levels): `lean` has no content; `meta` has no content, a signature of zeros, and the tags of
+    /// `Level::tags`.
     fn poorer_columns(self) -> &'static str {
         match self.to {
             Poorer::Lean => "sig, tags, ''",
-            Poorer::Meta => "toFixedString('', 64), CAST([] AS Array(Array(String))), ''",
+            Poorer::Meta => {
+                "toFixedString('', 64), \
+                 arrayMap(n -> arraySlice(arrayFirst(t -> t[1] = n, tags), 1, 2), \
+                          arrayFilter(n -> has(arrayMap(t -> t[1], tags), n), \
+                                      if(kind BETWEEN 30000 AND 39999, ['d', 'expiration'], ['expiration']))), \
+                 ''"
+            }
         }
     }
 

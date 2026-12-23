@@ -30,12 +30,15 @@ use super::{random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 5] = [
+const RANDOM: [&str; 8] = [
     "checks",
     "rounds",
     "relay_state_log",
     "relay_canon",
     "hosts",
+    "retention",
+    "imports",
+    "headline_log",
 ];
 
 /// A folder of the test under the target folder of cargo, removed when the test ends.
@@ -116,8 +119,8 @@ fn rand_hex() -> String {
 }
 
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
-/// `prune_log` row `done`, two `samples` rows and 3 random rows in each table of `RANDOM`: every record table of v0.3
-/// holds rows.
+/// `prune_log` row `done`, two `samples` rows and 3 random rows in each table of `RANDOM`: every record table holds
+/// rows.
 async fn seeded() -> TempDb {
     let a = TempDb::new().await;
     let mut events = synthetic_at(20, NOV + 1_000);
@@ -376,7 +379,7 @@ async fn backup_of_other_schema_files_is_refused() {
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
-// table of v0.3, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
+// table, restored into an empty B whose SQL user takes a new password from its secret file: each partition of
 // each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
 // every invariant 0, `migrate` needs no backup before the next migration, the user logs in with the new password only,
 // and neither the document, its text nor the query log of the server holds the password. The log is read once it holds
@@ -409,6 +412,9 @@ async fn backup_verify_restores_counts() {
         "relay_canon",
         "config_log",
         "prune_log",
+        "retention",
+        "imports",
+        "headline_log",
         "schema_migrations",
     ] {
         assert!(
@@ -551,7 +557,7 @@ async fn refuses_non_empty() {
         .clickhouse()
         .query(
             "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
-             WHERE database = currentDatabase() AND name != 'schema_migrations'",
+             WHERE database = currentDatabase() AND name NOT IN ('schema_migrations', 'kinds')",
         )
         .fetch_one()
         .await
@@ -615,9 +621,15 @@ async fn refuses_non_empty() {
         .await
         .unwrap();
 
-    // B holds the tables of every migration and the rows that migrate itself writes, as after a restore killed after
-    // its migrations: it runs again and passes.
+    // B holds the tables of every migration and the rows that migrate itself writes, those of a write of `kinds` that
+    // stopped among them, as after a restore killed after its migrations: it runs again and passes.
     t.case("the engines hold what migrate wrote");
+    for sql in [
+        "CREATE TABLE kinds_next AS kinds",
+        "INSERT INTO kinds_next SELECT * FROM kinds",
+    ] {
+        b.clickhouse().query(sql).execute().await.unwrap();
+    }
     let doc = restore::run(b.store(), &target, &r).await.unwrap();
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &kept).await, want(&kept));

@@ -92,15 +92,18 @@ impl Args {
 /// The rows of `events` whose id and signature a restore computes again (start value, docs/spec/cli.md#backup).
 pub const SAMPLE: u64 = 100_000;
 
-/// The PostgreSQL tables that `migrate` itself fills, each with its one row, and the mark of a restore; with the ledger
-/// they are no sign of a running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled
-/// restores) fails when a migration seeds another table.
-const SEEDED: [&str; 5] = [
+/// The tables that `migrate` itself fills: the ledger of each engine, `kinds` of ClickHouse and the table that a stopped
+/// write of it leaves, and three of PostgreSQL with one row each; and the mark of a restore. They are no sign of a
+/// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it
+/// fills another table.
+const SEEDED: [&str; 7] = [
     "schema_migrations",
     "chain_token",
     "collect_fence",
     "collect_stop",
     "restore_mark",
+    "kinds",
+    "kinds_next",
 ];
 
 /// What a restore needs besides the store and the target.
@@ -493,17 +496,18 @@ async fn not_empty(store: &Store, runs: bool, what: String) -> Error {
     }
 }
 
-/// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database holds a row, no table of the
-/// PostgreSQL schema holds one but the rows that `migrate` and a restore write themselves, and no ledger is past the
-/// backup's schema. Else exit 2, and nothing was changed (`not_empty`).
+/// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database and none of the PostgreSQL schema holds
+/// a row but those that `migrate` and a restore write themselves, and no ledger is past the backup's schema. Else exit
+/// 2, and nothing was changed (`not_empty`).
 async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
     let refuse = |what: String| not_empty(store, runs, what);
     let ch = store.clickhouse();
     let (database, table, rows): (String, String, u64) = ch
         .query(
             "SELECT currentDatabase(), name, coalesce(total_rows, 0) AS n FROM system.tables \
-             WHERE database = currentDatabase() AND name != 'schema_migrations' ORDER BY n DESC, name LIMIT 1",
+             WHERE database = currentDatabase() AND name NOT IN ? ORDER BY n DESC, name LIMIT 1",
         )
+        .bind(SEEDED.as_slice())
         .fetch_optional()
         .await
         .map_err(ch_error("read the tables of the database"))?

@@ -65,7 +65,7 @@ pub enum History {
 pub enum Poorer {
     /// No content; id, author, time, tags and signature stay
     Lean,
-    /// No content, tags or signature; id, author and time stay
+    /// No content, signature or tags but d and expiration; id, author, kind and time stay
     Meta,
 }
 
@@ -1455,7 +1455,7 @@ impl Form {
     }
 
     /// The locators whose rows the action changes, which maintain rebuilds (docs/spec/data.md#prune): every one after
-    /// a removal of events; `tags` after `--to meta`, whose rows keep no tags; none when only sightings or content go.
+    /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when only sightings or content go.
     fn locators(&self) -> &'static [Locator] {
         match self {
             Form::Months(_) | Form::Keep(_) | Form::Keys(_) => &LOCATORS,
@@ -2031,14 +2031,15 @@ impl PruneDoc {
                 partitions(self.months.len())
             ));
         }
-        lines.push(
-            match self.to.as_deref() {
-                Some("meta") => "content, tags and signature go; id, author and time stay",
-                Some(_) => "content goes; id, author, time, tags and signature stay",
-                None => "the events go, with their sightings",
-            }
-            .to_owned(),
-        );
+        let what: &[&str] = match self.to.as_deref() {
+            Some("meta") => &[
+                "content, signature and the tags but d and expiration go;",
+                "id, author, kind and time stay",
+            ],
+            Some(_) => &["content goes; id, author, time, tags and signature stay"],
+            None => &["the events go, with their sightings"],
+        };
+        lines.extend(what.iter().map(|&line| line.to_owned()));
         if self.kinds.is_empty() {
             lines.push(format!("bigbrotr.toml has no {} filter:", self.what));
             lines.push(

@@ -529,7 +529,8 @@ fn table_columns() {
 }
 
 /// Property: `prune --kinds 4,1059 --to lean` prints its example of docs/spec/cli.md#prune: the plan with one line and
-/// one `check` line per kind, the question, and one result line per kind, each in at most 80 columns.
+/// one `check` line per kind, the question, and one result line per kind, each in at most 80 columns. With `--to meta`
+/// the plan names the two tags that stay (docs/spec/data.md#levels), in the same width.
 #[test]
 fn prune_kinds_of_cli_md() {
     use bigbrotr_store::ops::prune::{KindDoc, PruneDoc, PruneFormat};
@@ -550,7 +551,7 @@ fn prune_kinds_of_cli_md() {
         bytes,
         id: Some(id),
     };
-    let doc = OpsReport::Prune(PruneDoc {
+    let lean = PruneDoc {
         format: PruneFormat::V1,
         ok: true,
         what: "level".to_owned(),
@@ -572,13 +573,22 @@ fn prune_kinds_of_cli_md() {
         rebuilds: Vec::new(),
         free_bytes: Some(400_000_000_000),
         months,
+    };
+    let meta = OpsReport::Prune(PruneDoc {
+        to: Some("meta".to_owned()),
+        ..lean.clone()
     });
+    let meta = prune_plan(&meta, &TTY);
+    let stays = "\n         content, signature and the tags but d and expiration go;\
+                 \n         id, author, kind and time stay\n";
+    assert!(meta.contains(stays), "{meta}");
+    let doc = OpsReport::Prune(lean);
     let shown = format!(
         "{}Type the kinds to confirm: 4,1059\n{}",
         prune_plan(&doc, &TTY),
         prune_result(&doc, &TTY)
     );
-    for line in shown.lines() {
+    for line in shown.lines().chain(meta.lines()) {
         assert!(line.chars().count() <= 80, "{line}");
     }
     let command = "$ ./bigbrotr prune --kinds 4,1059 --to lean";
