@@ -5,8 +5,11 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "common/record.rs"]
+mod record;
 
 use std::collections::BTreeSet;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
@@ -20,6 +23,10 @@ use common::role::DEADLINE;
 
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
+
+/// What `rebuild id_index` prints in a pipe before the first month (docs/spec/cli.md#rebuild and #output).
+const FIRST_LINES: &str = "id_index · from events, one created_at month at a time\n\
+     stop\tsafe\tthe same command starts the table again; until it ends, a read can miss a stored event\n";
 
 /// The file of `-c` for the runs on `db`, with `disk_free_min` as written (`None`: no key, so `"auto"`). It passes its
 /// check with the seed list of `command`, but for a malformed value.
@@ -337,16 +344,13 @@ async fn alone_ticks_with_the_file_value() {
     };
     assert_eq!((row.guard, row.bulk), (Guard::Collection, Bulk::Stop));
     assert!(row.stages.get("collect").is_none(), "{}", row.stages);
-    assert_eq!(
-        String::from_utf8(out.stdout).unwrap(),
-        "id_index · from events, one created_at month at a time\n"
-    );
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), FIRST_LINES);
     assert_eq!(id_index(&db).await, BTreeSet::new());
     assert_eq!(state(&db).await.2, ["id_index/rebuilding"]);
 }
 
 // Property: `rebuild id_index` on a record of three months and both overflow partitions, with a stray row in
-// `id_index` and none for the record, prints its first line, one line per month oldest first, then the last line with
+// `id_index` and none for the record, prints its first lines, one line per month oldest first, then the last line with
 // the count of months; exits 0; and `id_index` then equals the build from `events` by this test's SQL. `--json` prints
 // one `bigbrotr.maintain.rebuild/1` with the same months. Source of truth: docs/spec/cli.md#rebuild,
 // docs/spec/statistics.md#rebuild ("Locators"), the rows of docs/spec/data.md#locators built here with SQL.
@@ -365,17 +369,14 @@ async fn command_at_the_top_level() {
     assert_eq!(id_index(&db).await, want);
     let text = String::from_utf8(out.stdout).unwrap();
     let lines: Vec<&str> = text.lines().collect();
-    assert_eq!(lines.len(), months.len() + 2, "{text}");
-    assert_eq!(
-        lines[0],
-        "id_index · from events, one created_at month at a time"
-    );
-    for (line, month) in lines[1..=months.len()].iter().zip(&months) {
+    assert_eq!(lines.len(), months.len() + 3, "{text}");
+    assert_eq!(format!("{}\n{}\n", lines[0], lines[1]), FIRST_LINES);
+    for (line, month) in lines[2..].iter().zip(&months) {
         let cells: Vec<&str> = line.split('\t').collect();
         assert_eq!(cells[..2], [*month, "ok"], "{line}");
         assert!(cells[2].parse::<f64>().is_ok(), "{line}");
     }
-    let last: Vec<&str> = lines[months.len() + 1].split('\t').collect();
+    let last: Vec<&str> = lines[months.len() + 2].split('\t').collect();
     assert_eq!(last[..3], ["id_index", "rebuilt", "5"], "{text}");
 
     let out = with_go_ahead(
@@ -407,6 +408,81 @@ async fn command_at_the_top_level() {
         .output()
         .unwrap();
     assert_eq!(schema.status.code(), Some(0));
+}
+
+// Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote.
+// While it runs and after the stop, a read finds the event of that month, and the state of the table is `rebuilding`:
+// the sign that a miss proves nothing. The same command then rebuilds the whole table. The governor holds the second
+// month: the test plays its row with a view that gives the go-ahead to the first ask alone. Source of truth:
+// docs/spec/cli.md#output (`stop`), #exit-codes and #rebuild, the rows of the locator built here with SQL.
+#[tokio::test]
+async fn interrupted_then_again() {
+    let db = record::database().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let months = record(&db).await;
+    row::upsert(db.postgres(), &go_ahead()).await.unwrap();
+    db.postgres()
+        .batch_execute(
+            "ALTER TABLE governor RENAME TO governor_row; CREATE SEQUENCE asks; \
+             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, epoch_ms, live, \
+               CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, p, m, l, delayed, \
+               rejected, disk_free, wanted, reason, stages FROM governor_row",
+        )
+        .await
+        .unwrap();
+    let file = config(&db, None);
+    let mut child = command("bigbrotr", db.name(), &file, &["rebuild", "id_index"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut shown = BufReader::new(child.stdout.take().unwrap());
+    let mut lines = String::new();
+    for _ in 0..3 {
+        shown.read_line(&mut lines).unwrap();
+    }
+    let first = lines.strip_prefix(FIRST_LINES).unwrap();
+    assert!(
+        first.starts_with(&format!("{}\tok\t", months[0])),
+        "{lines}"
+    );
+    // The event of 2017, in the first partition.
+    let reads = async |when: &str| {
+        let id = "d1".repeat(32);
+        let out = bigbrotr(db.name(), &config(&db, None), &["event", &id, "--json"]);
+        assert_eq!(out.status.code(), Some(0), "{when}: {}", stderr(&out));
+        assert_eq!(state(&db).await.2, ["id_index/rebuilding"], "{when}");
+    };
+    reads("while it runs").await;
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let code = child.wait().unwrap().code();
+    let mut said = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut said)
+        .unwrap();
+    assert_eq!(code, Some(130), "{said}");
+    assert!(
+        said.contains("rebuild id_index stopped: 1 month is in the table"),
+        "{said}"
+    );
+    assert!(said.contains("bigbrotr rebuild id_index"), "{said}");
+    reads("after the stop").await;
+
+    db.postgres()
+        .batch_execute("DROP VIEW governor; ALTER TABLE governor_row RENAME TO governor")
+        .await
+        .unwrap();
+    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(doc["stop"]["state"], "safe", "{doc}");
+    assert_eq!(id_index(&db).await, expected(&db).await);
+    assert_eq!(state(&db).await.2, ["id_index/ok"]);
 }
 
 // Property (race): while another session holds the job lock `rebuild:id_index`, `rebuild id_index` exits 1,

@@ -144,7 +144,7 @@ async fn next_refusal(
         Form::Level(rewrite) => level::next(store, *rewrite, step)
             .await?
             .map(|p| ("events", p)),
-        Form::Months(_) | Form::Provenance(_) => None,
+        Form::Months(_) | Form::Keep(_) | Form::Provenance(_) => None,
     };
     match next {
         Some((table, p)) => refusal(store, table, p).await,
@@ -152,19 +152,16 @@ async fn next_refusal(
     }
 }
 
-/// Before step 0 of a new rewrite: `Err(PruneNoRoom)`, with no row written, unless its first partition may start now.
-pub(super) async fn admit(store: &Store, form: &Form) -> Result<(), Error> {
-    // Step 0 reads no key: a new run has none.
-    match next_refusal(store, form, 0, 0).await? {
-        None => Ok(()),
-        Some(why) => Err(Error::PruneNoRoom {
-            detail: format!(
-                "{why}; a prune by kind, author or id, or --to, needs room for one partition until maintain \
-                 compacts it; nothing was changed"
-            ),
-            fix: FIX.to_owned(),
-        }),
-    }
+/// Before step 0 of a new rewrite, which has no row and no key yet: why its first partition may not start now.
+pub(super) async fn refuses(store: &Store, form: &Form) -> Result<Option<String>, Error> {
+    next_refusal(store, form, 0, 0).await
+}
+
+/// The detail of a rewrite refused for `why` before its step 0.
+pub(super) fn refused(why: &str) -> String {
+    format!(
+        "{why}; a prune by kind, author or id, or --to, needs room for one partition until maintain compacts it"
+    )
 }
 
 /// Before a start finishes a row that stopped: why it waits, by the room of its next partition. The start then leaves
@@ -173,25 +170,24 @@ pub(super) async fn waits(store: &Store, run: &Run) -> Result<Option<String>, Er
     next_refusal(store, &run.form, run.id, run.step).await
 }
 
-/// A run that stopped between two partitions for `why`: its row stays `running` at its last step.
-pub(super) fn stopped(run: &Run, why: &str) -> Error {
-    Error::PruneNoRoom {
-        detail: format!(
-            "prune {} stopped for room: {why}; the partitions before it are done, and its prune_log row {} stays \
-             running at step {} of 3",
-            run.form.describe(),
-            run.id,
-            run.step
-        ),
-        fix: format!(
-            "{FIX}: it goes on from step {}, as does the next start of maintain",
-            run.step
-        ),
-    }
+/// The detail of a run that stopped between two partitions for `why`: its row stays `running` at its last step.
+pub(super) fn stopped(run: &Run, why: &str) -> String {
+    format!(
+        "prune {} stopped for room: {why}; the partitions before it are done, and its prune_log row {} stays running \
+         at step {} of 3",
+        run.form.describe(),
+        run.id,
+        run.step
+    )
 }
 
-const FIX: &str = "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr \
-                   status --why disk lists them), then run this prune again";
+/// The way out of a rewrite with no room: a drop, then the same prune, `flags`, which goes on where it stopped.
+pub(super) fn fix(flags: &str) -> String {
+    format!(
+        "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr status --why \
+         disk lists them), then run the same prune again, which goes on where it stopped: bigbrotr prune {flags}"
+    )
+}
 
 #[cfg(test)]
 mod tests {

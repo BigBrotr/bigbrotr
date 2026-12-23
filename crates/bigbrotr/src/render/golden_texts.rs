@@ -8,6 +8,7 @@
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
 };
+use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::page::Page;
 use serde_json::{Value, json};
@@ -20,6 +21,7 @@ use super::examples::{
 use super::form::Listing;
 use super::relay::relay;
 use super::status::status;
+use super::{plan, prune_plan, prune_result};
 use crate::cli::Style;
 use crate::rebuild::{
     Month, RebuildDoc, RebuildFormat, Statistics, first_line, month_line, rebuilt_text,
@@ -424,6 +426,7 @@ fn rebuilt(
     RebuildDoc {
         format: RebuildFormat::V1,
         ok: true,
+        stop: crate::rebuild::stop(statistics.as_ref()),
         table: table.to_owned(),
         statistics,
         months: months
@@ -474,6 +477,7 @@ fn rebuild_of_cli_md() {
             &doc.table,
             doc.statistics.as_ref().map(|s| (s, doc.months.len())),
         ))
+        .chain([plan::stop(&doc.stop, &TTY)])
         .chain(doc.months.iter().map(|m| {
             let ms = std::time::Duration::from_secs_f64(m.took_s).as_millis();
             month_line(&m.month, u64::try_from(ms).unwrap(), &TTY)
@@ -521,5 +525,156 @@ fn table_columns() {
                 }
             }
         }
+    }
+}
+
+/// Property: `prune --kinds 4,1059 --to lean` prints its example of docs/spec/cli.md#prune: the plan with one line and
+/// one `check` line per kind, the question, and one result line per kind, each in at most 80 columns. With `--to meta`
+/// the plan names the two tags that stay (docs/spec/data.md#levels), in the same width.
+#[test]
+fn prune_kinds_of_cli_md() {
+    use bigbrotr_store::ops::prune::{KindDoc, PruneDoc, PruneFormat};
+
+    // The months of 61 partitions from 2021-11 to 2027-05, and the 24 newest of them.
+    let months: Vec<u32> = (2021..=2027)
+        .flat_map(|y| (1..=12).map(move |m| y * 100 + m))
+        .filter(|m| (202_111..=202_705).contains(m) && !(202_201..=202_206).contains(m))
+        .collect();
+    assert_eq!(months.len(), 61);
+    let of = |kind: u16, events: u64, bytes: u64, months: &[u32], id: u64| KindDoc {
+        kind,
+        stores: "lean".to_owned(),
+        from: vec!["full".to_owned()],
+        months: months.to_vec(),
+        events,
+        rows: events,
+        bytes,
+        id: Some(id),
+    };
+    let lean = PruneDoc {
+        format: PruneFormat::V1,
+        ok: true,
+        what: "level".to_owned(),
+        before: None,
+        kinds: vec![
+            of(4, 12_804_117, 9_800_000_000, &months, 7),
+            of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
+        ],
+        to: Some("lean".to_owned()),
+        author: None,
+        event: None,
+        dry_run: false,
+        samples_months: Vec::new(),
+        events: Some(15_925_021),
+        rows: 15_925_021,
+        bytes: 12_300_000_000,
+        id: None,
+        finished: Vec::new(),
+        rebuilds: Vec::new(),
+        free_bytes: Some(400_000_000_000),
+        months,
+    };
+    let meta = OpsReport::Prune(PruneDoc {
+        to: Some("meta".to_owned()),
+        ..lean.clone()
+    });
+    let meta = prune_plan(&meta, &TTY);
+    let stays = "\n         content, signature and the tags but d and expiration go;\
+                 \n         id, author, kind and time stay\n";
+    assert!(meta.contains(stays), "{meta}");
+    let doc = OpsReport::Prune(lean);
+    let shown = format!(
+        "{}Type the kinds to confirm: 4,1059\n{}",
+        prune_plan(&doc, &TTY),
+        prune_result(&doc, &TTY)
+    );
+    for line in shown.lines().chain(meta.lines()) {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
+    let command = "$ ./bigbrotr prune --kinds 4,1059 --to lean";
+    assert_eq!(shown, output("cli.md", "prune", command));
+}
+
+/// Property: the plan of each command that runs long ends with its `stop` line, with the sentence that its document has
+/// in `stop.detail`: `restore --dry-run` as its example of docs/spec/cli.md#backup, `backup verify --all`, `scrub`,
+/// `rebuild id_index` and `doctor --full`. No line is longer than 80 columns; a pipe has the state of the document and
+/// the sentence in one row. Source of truth: docs/spec/cli.md#output, the sentences written here.
+#[test]
+fn stop_line_of_each_long_command() {
+    use bigbrotr_store::ops::Plan;
+    use bigbrotr_store::ops::backup::verify;
+    use bigbrotr_store::ops::doctor::{EngineState, Engines};
+    use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
+    use bigbrotr_store::ops::stop::Stop;
+
+    let engine = |version: &str| EngineState {
+        reachable: true,
+        version: version.to_owned(),
+    };
+    let restore = PlanDoc {
+        format: PlanFormat::V1,
+        ok: true,
+        stop: bigbrotr_store::ops::restore::stop(),
+        id: "2027-05-16T0911Z".to_owned(),
+        tag: Some("pre-0.5.0".to_owned()),
+        schema_clickhouse: 12,
+        schema_postgres: 8,
+        partitions: 112,
+        bytes: 2_100_000_000_000,
+        postgres_tables: 14,
+        engines: Engines {
+            clickhouse: engine("26.8.59.11"),
+            postgres: engine("18.1"),
+        },
+    };
+    assert_eq!(
+        plan::restore(&restore, &TTY),
+        output(
+            "cli.md",
+            "backup",
+            "$ ./bigbrotr restore pre-0.5.0 --dry-run"
+        )
+    );
+    let writes_nothing = "it writes nothing";
+    for (plan, state, word, sentence) in [
+        (
+            Plan::Restore(Box::new(restore)),
+            "not_safe",
+            "do not stop",
+            "a restore starts again at zero: run it in tmux",
+        ),
+        (
+            Plan::Stop(verify::stop()),
+            "safe",
+            "safe",
+            "the proofs of the partitions done stay; run again, it proves the others first",
+        ),
+        (
+            Plan::Stop(Stop::read_only()),
+            "safe",
+            "safe",
+            writes_nothing,
+        ),
+        (
+            Plan::Stop(crate::rebuild::stop(None)),
+            "safe",
+            "safe",
+            "the same command starts the table again; until it ends, a read can miss a stored event",
+        ),
+    ] {
+        let text = plan::begin(&plan, &TTY);
+        let (_, stop) = text.rsplit_once("stop     ").unwrap();
+        assert_eq!(
+            content(&stop.replace('\n', " ")),
+            [format!("{word}: {sentence}")]
+        );
+        for line in text.lines() {
+            assert!(line.chars().count() <= 80, "{line}");
+        }
+        let pipe = plan::begin(&plan, &Style { tty: false, ..TTY });
+        assert_eq!(
+            pipe.lines().last().unwrap(),
+            format!("stop\t{state}\t{sentence}")
+        );
     }
 }

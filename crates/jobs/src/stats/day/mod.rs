@@ -2,8 +2,8 @@
 //! the oldest first, it fills the working tables once and runs the step of each table, each followed by its
 //! checkpoint.
 
-mod pass;
-mod step;
+pub(super) mod pass;
+pub(super) mod step;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -20,7 +20,7 @@ use step::{Place, STEPS, Step};
 pub use pass::pass;
 
 /// The job lock of the working tables, which a rebuild takes too.
-const LOCK: &str = "day_pass";
+pub(super) const LOCK: &str = "day_pass";
 
 /// What one run of the job did.
 #[derive(Debug, Default)]
@@ -61,7 +61,7 @@ pub async fn closed_days(store: &Store, now: SystemTime) -> Result<Vec<Day>, Err
 
 /// The last closed insert day at `now`. A day with a stored check was closed, and closed days have no gap, so with no
 /// day left to check it is the newest checked one.
-async fn last_closed(
+pub(super) async fn last_closed(
     store: &Store,
     session: &Session,
     now: SystemTime,

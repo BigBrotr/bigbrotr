@@ -36,7 +36,7 @@ use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport};
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan, restore};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -122,8 +122,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
-        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { page, facts }))) => {
-            backup_list(&page, &facts, out)
+        Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
+            backup_list(from.as_deref(), &page, &facts, out)
         }
         Command::Store(cmd) => store(
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
@@ -330,7 +330,17 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     // Every error of the command is a `UserError::Engine`; only the user step gives a `UserError::Secret`.
     let report = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
-        let report = cmd.run(&store).await.map_err(UserError::Engine)?;
+        if users {
+            restore::whole(&store).await.map_err(UserError::Engine)?;
+        }
+        let report = match cmd {
+            StoreCmd::Ops(cmd) => {
+                let begin = &mut |plan: &Plan| out.step(|style| render::plan::begin(plan, style));
+                cmd.run_with(&store, begin).await.map(Report::Ops)
+            }
+            cmd => cmd.run(&store).await,
+        }
+        .map_err(UserError::Engine)?;
         if users {
             set_users(&store, &Facts::default().secrets, &USERS, machine).await?;
         }
@@ -368,7 +378,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
 }
 
 /// `backup list`: the command of the store once a page (docs/spec/cli.md#backup).
-fn backup_list(page: &Page, facts: &Facts, out: &Out) -> u8 {
+fn backup_list(from: Option<&str>, page: &Page, facts: &Facts, out: &Out) -> u8 {
     fn listed(report: &OpsReport) -> Option<&ListDoc> {
         match report {
             OpsReport::Backup(backup::Report::List(doc)) => Some(doc),
@@ -383,8 +393,8 @@ fn backup_list(page: &Page, facts: &Facts, out: &Out) -> u8 {
                     cursor: cursor.map(str::to_owned),
                     ..page.clone()
                 };
-                let facts = facts.clone();
-                OpsCmd::Backup(BackupCmd::List { page, facts })
+                let (from, facts) = (from.map(str::to_owned), facts.clone());
+                OpsCmd::Backup(BackupCmd::List { from, page, facts })
                     .run(&store)
                     .await
                     .map_err(|e| Failure::store(&e))
@@ -616,6 +626,18 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::BackupRefused { reason, .. } if reason == NOT_ITS_CURSOR => {
             return *Failure::cursor().problem;
         }
+        Error::NoBackupTarget => {
+            return ProblemDoc::new(
+                ProblemType::NoBackupTarget,
+                "no backup target is set".into(),
+                e.to_string(),
+                vec![
+                    "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket (s3://…)"
+                        .into(),
+                    "bigbrotr config env".into(),
+                ],
+            );
+        }
         Error::BackupRefused { fix, .. } => (
             ProblemType::BackupRefused,
             "the backup was refused".into(),
@@ -677,10 +699,10 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the rows could not be written to the file of --out".into(),
             fix.as_str(),
         ),
-        Error::Interrupted { .. } => (
+        Error::Interrupted { fix, .. } => (
             ProblemType::Interrupted,
             "the command was interrupted".into(),
-            "run it again",
+            fix.as_str(),
         ),
     };
     ProblemDoc::new(kind, title, e.to_string(), vec![fix.into()])
