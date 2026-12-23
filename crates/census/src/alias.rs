@@ -15,8 +15,8 @@ use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_store::alias::Verdict;
-use bigbrotr_store::pg::rows::endpoint::Step1;
+use bigbrotr_store::alias::{Step, Verdict};
+use bigbrotr_store::pg::rows::endpoint::{Random, Step1};
 
 use crate::validate::Outcome;
 
@@ -84,10 +84,35 @@ pub trait Asks: Sync {
     fn changed(&self) -> HashSet<u32>;
 }
 
+/// What the document rule reads beside the two answers of a comparison (docs/spec/census.md#document-rule).
+#[derive(Clone, Copy, Debug)]
+pub struct Rule<'a> {
+    /// The answers of the random path of step 1; `None` when the tested URL is that path itself.
+    pub random: Option<&'a Random>,
+    /// The `doc_norm` of the tested URL, then of the reference.
+    pub doc_norms: [Option<[u8; 32]>; 2],
+}
+
+impl Rule<'_> {
+    /// Whether `url` gives an anonymous reader nothing that a path that cannot exist does not give. `reference` has the
+    /// same access answer.
+    fn says_alias(&self, url: &Answer, reference: &Answer) -> bool {
+        let [doc, of_reference] = self.doc_norms;
+        url.ids == reference.ids
+            && doc.is_some()
+            && doc == of_reference
+            && self.random.is_none_or(|r| {
+                r.access == url.access && r.event != url.ids.is_empty() && r.doc_norm == doc
+            })
+    }
+}
+
 /// One comparison of two answers, the tested URL first.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Comparison {
     pub verdict: Verdict,
+    /// `Document` for a verdict by the document rule, else `Content`.
+    pub step: Step,
     pub events: [u16; 2],
     /// The Jaccard overlap of the two sets of ids; 0 for two empty ones.
     pub overlap: f32,
@@ -95,14 +120,20 @@ pub struct Comparison {
 }
 
 /// Compares the answers of a URL and of its reference: other access answers are separate; with fewer than `EVENTS`
-/// events on a side it is inconclusive; else an overlap of 0.9 or more is an alias, one below 0.5 separate, and one
-/// between them inconclusive.
-pub fn compare(url: &Answer, reference: &Answer) -> Comparison {
+/// events on a side it is an alias by the document rule, in a test that has one, else inconclusive; else an overlap of
+/// 0.9 or more is an alias, one below 0.5 separate, and one between them inconclusive.
+pub fn compare(url: &Answer, reference: &Answer, rule: Option<&Rule<'_>>) -> Comparison {
     let both = url.ids.intersection(&reference.ids).count();
     let all = url.ids.union(&reference.ids).count();
-    let verdict = if url.access != reference.access {
+    let few = url.ids.len().min(reference.ids.len()) < EVENTS;
+    let by_document = url.access == reference.access
+        && few
+        && rule.is_some_and(|rule| rule.says_alias(url, reference));
+    let verdict = if by_document {
+        Verdict::Alias
+    } else if url.access != reference.access {
         Verdict::Separate
-    } else if url.ids.len().min(reference.ids.len()) < EVENTS {
+    } else if few {
         Verdict::Inconclusive
     } else if both * 10 >= all * 9 {
         Verdict::Alias
@@ -114,6 +145,11 @@ pub fn compare(url: &Answer, reference: &Answer) -> Comparison {
     let n = |n: usize| u16::try_from(n).unwrap_or(u16::MAX);
     Comparison {
         verdict,
+        step: if by_document {
+            Step::Document
+        } else {
+            Step::Content
+        },
         events: [n(url.ids.len()), n(reference.ids.len())],
         overlap: match n(all) {
             0 => 0.0,
@@ -141,8 +177,14 @@ pub struct Measured {
 }
 
 /// Step 3 of a test at `at_ms`: one comparison of `sides`, and a second one when the first asks for it. One comparison
-/// decides only an alias, as a relay does not always give one answer twice.
-pub async fn measure(asks: &impl Asks, sides: [Side<'_>; 2], at_ms: i64) -> Result<Measured, Held> {
+/// decides only an alias, as a relay does not always give one answer twice. `rule` is of a path test alone: a pair test
+/// has no random path.
+pub async fn measure(
+    asks: &impl Asks,
+    sides: [Side<'_>; 2],
+    rule: Option<&Rule<'_>>,
+    at_ms: i64,
+) -> Result<Measured, Held> {
     let until = at_ms.div_euclid(1_000) - UNTIL_S;
     let Some([url, reference]) = asks.content(sides, until).await? else {
         return Ok(Measured {
@@ -150,7 +192,7 @@ pub async fn measure(asks: &impl Asks, sides: [Side<'_>; 2], at_ms: i64) -> Resu
             comparison: None,
         });
     };
-    let first = compare(&url, &reference);
+    let first = compare(&url, &reference, rule);
     if !first.again() {
         return Ok(Measured {
             verdict: first.verdict,
@@ -159,7 +201,7 @@ pub async fn measure(asks: &impl Asks, sides: [Side<'_>; 2], at_ms: i64) -> Resu
     }
     Ok(match asks.content(sides, until).await? {
         Some([url, reference]) => {
-            let second = compare(&url, &reference);
+            let second = compare(&url, &reference, rule);
             Measured {
                 verdict: match (first.verdict, second.verdict) {
                     (_, Verdict::Alias) => Verdict::Alias,

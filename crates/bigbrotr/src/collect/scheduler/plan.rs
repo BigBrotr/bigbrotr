@@ -281,13 +281,14 @@ pub(crate) fn left(relay: &Relay, inputs: &Inputs) -> Option<Window> {
 }
 
 /// The `active` path relays of `registry` whose history the reference of their endpoint walks
-/// (docs/spec/collect.md#one-walk): step 1 of the alias test found the host catch-all below their parent path. The
-/// reference is that of the alias test (`alias::Registry`).
+/// (docs/spec/collect.md#one-walk): step 1 of the alias test found the host catch-all below their parent path, and they
+/// had no test of their own yet. One that a test left `active` is no copy, and walks. The reference is that of the alias
+/// test (`alias::Registry`).
 pub(crate) fn walked_by_reference(registry: &[RelayEndpoint]) -> HashSet<RelayId> {
     let references = Registry::new(registry);
     registry
         .iter()
-        .filter(|r| r.relay.state == State::Active)
+        .filter(|r| r.relay.state == State::Active && r.alias.at_ms.is_none())
         .filter(|r| {
             let catch_all = r
                 .row
@@ -1830,7 +1831,7 @@ mod tests {
 
     // Property: of 28 URLs of a catch-all endpoint the plan gives windows to the reference only, and nothing is left on
     // the other 27, so they count as done; with no row, with a row that has no result and with a host that routes by
-    // path, all 28 walk. The result of a parent path is of its relays alone, each scheme, host and port has a reference
+    // path, all 28 walk. A path that its alias test left `active` walks too. The result of a parent path is of its relays alone, each scheme, host and port has a reference
     // of its own, and a relay with no key walks. Source of truth: docs/spec/collect.md#one-walk and
     // docs/spec/census.md#alias-test ("The reference of an endpoint"), by hand.
     #[test]
@@ -1887,6 +1888,11 @@ mod tests {
             walked_by_reference(&registry),
             HashSet::from([RelayId(2), RelayId(5)])
         );
+
+        // The alias test of a path left it a relay of its own, as it does a real path of a haven: it walks.
+        let mut tested = registry;
+        tested[1].alias.at_ms = Some(1);
+        assert_eq!(walked_by_reference(&tested), HashSet::from([RelayId(5)]));
     }
 
     // Property: the reference moves at the next step. While the root of a catch-all endpoint is `active` it alone walks.

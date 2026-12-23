@@ -22,7 +22,7 @@ use bigbrotr_store::pg::{EndpointKey, RelayEndpoint, State};
 use futures_util::StreamExt;
 
 use super::plan::{self, Ladder, Memory, Task, View};
-use super::{Asks, Held, Side, measure};
+use super::{Asks, Held, Rule, Side, measure};
 use crate::Error;
 use crate::catch_all::{NO_RESULT_MS, RETEST_MS, is_due, random_path};
 use crate::checks::{PARALLEL, system_time};
@@ -42,9 +42,37 @@ pub struct Tester<'a, A> {
 
 /// The URL that a test is about.
 struct Who {
-    relay: Option<RelayId>,
+    is: Is,
     url: RelayUrl,
     key: EndpointKey,
+}
+
+/// What the URL of a test is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Is {
+    Candidate,
+    /// The random path of an endpoint test.
+    Random,
+    Active(RelayId),
+    Alias(RelayId),
+}
+
+impl Who {
+    fn relay(&self) -> Option<RelayId> {
+        match self.is {
+            Is::Active(id) | Is::Alias(id) => Some(id),
+            Is::Candidate | Is::Random => None,
+        }
+    }
+
+    /// The relay whose stored document is that of the URL now: an alias has no checks, so a document stored for it is
+    /// of the time when it was a relay.
+    fn checked(&self) -> Option<RelayId> {
+        match self.is {
+            Is::Active(id) => Some(id),
+            Is::Candidate | Is::Random | Is::Alias(_) => None,
+        }
+    }
 }
 
 /// A test that a URL gets.
@@ -227,7 +255,7 @@ impl<'a, A: Asks> Tester<'a, A> {
         };
         let view = View::new(&relays, &rows);
         let who = Who {
-            relay: None,
+            is: Is::Candidate,
             url: url.clone(),
             key: EndpointKey::of_url(host, url),
         };
@@ -272,13 +300,13 @@ impl<'a, A: Asks> Tester<'a, A> {
                     // Only a pair alias has a result here: it is no copy of a twin that is not `active`.
                     Some(twin)
                         if twin.relay.state == State::Dormant
-                            && view.target(who.relay) == Some(twin.relay.id) =>
+                            && view.target(who.relay()) == Some(twin.relay.id) =>
                     {
                         Ok(no_connection(who, twin.relay.id, at_ms))
                     }
                     _ => continue,
                 },
-                Test::Path | Test::OwnPath => match view.path_reference(who.relay, &who.key) {
+                Test::Path | Test::OwnPath => match view.path_reference(who.relay(), &who.key) {
                     Some(reference) => self.path(store, view, who, reference, test, at_ms).await,
                     None => continue,
                 },
@@ -309,12 +337,12 @@ impl<'a, A: Asks> Tester<'a, A> {
         test: Test,
         at_ms: i64,
     ) -> Result<Ended, Stop> {
-        let cached = view.rows.get(&who.key);
+        let cached = view.rows.get(&who.key).filter(|e| !is_due(Some(e), at_ms));
         if test == Test::OwnPath {
             let step1 = cached.map(|e| &e.step1);
             return self.compared(store, who, reference, step1, at_ms).await;
         }
-        let (step1, from_ms) = match cached.filter(|e| !is_due(Some(e), at_ms)) {
+        let (step1, from_ms) = match cached {
             Some(row) => (row.step1.clone(), row.catch_all_at.map_or(at_ms, unix_ms)),
             None => {
                 self.room(reference).await?;
@@ -363,7 +391,10 @@ impl<'a, A: Asks> Tester<'a, A> {
         at_ms: i64,
     ) -> Result<Ended, Stop> {
         self.room(reference).await?;
-        let doc_norm = match self.stored(store, who.relay, reference.relay.host).await? {
+        let doc_norm = match self
+            .stored(store, who.checked(), reference.relay.host)
+            .await?
+        {
             Some(found) => Some(found),
             None => self.asks.document(&who.url).await?,
         };
@@ -371,9 +402,9 @@ impl<'a, A: Asks> Tester<'a, A> {
             .await
     }
 
-    /// Step 3 between `who`, whose document has `doc_norm`, and `reference`. A relay has its stored document; a
-    /// reference with none stored is asked for it only when the tested URL has one, as there is nothing to set beside
-    /// it else.
+    /// Step 3 between `who`, whose document has `doc_norm`, and `reference`, with the document rule where `step1` says
+    /// catch-all. A relay has its stored document; a reference with none stored is asked for it only when the tested URL
+    /// has one, as there is nothing to set beside it else.
     async fn content(
         &self,
         store: &Store,
@@ -392,24 +423,33 @@ impl<'a, A: Asks> Tester<'a, A> {
         let sides = [
             Side {
                 url: &who.url,
-                relay: who.relay,
+                relay: who.relay(),
             },
             Side {
                 url: &url,
                 relay: Some(id),
             },
         ];
-        let measured = measure(self.asks, sides, at_ms).await?;
+        let doc_norms = [doc_norm, doc_norm_ref];
+        let rule = match step1 {
+            Some(Step1::CatchAll(random)) => Some(Rule {
+                random: (who.is != Is::Random).then_some(random),
+                doc_norms,
+            }),
+            _ => None,
+        };
+        let measured = measure(self.asks, sides, rule.as_ref(), at_ms).await?;
         let mut row = AliasTest {
             step: Step::Content,
             catch_all: step1.and_then(catch_all),
-            doc_norms: [doc_norm, doc_norm_ref],
+            doc_norms,
             verdict: measured.verdict,
             ..empty(who, id, at_ms)
         };
         let answered = measured.comparison.is_some();
         if let Some(c) = measured.comparison {
-            (row.events, row.overlap, row.access) = (c.events, c.overlap, c.access);
+            (row.step, row.events) = (c.step, c.events);
+            (row.overlap, row.access) = (c.overlap, c.access);
         }
         let wait = if answered { RETEST_MS } else { NO_RESULT_MS };
         Ok(Ended {
@@ -444,12 +484,16 @@ impl<'a, A: Asks> Tester<'a, A> {
         let (Some(key), Ok(url)) = (r.key.clone(), canonical(&r.relay.url)) else {
             return Ok(Ran::Nothing);
         };
+        let is_alias = r.relay.state == State::Alias;
         let who = Who {
-            relay: Some(r.relay.id),
+            is: if is_alias {
+                Is::Alias(r.relay.id)
+            } else {
+                Is::Active(r.relay.id)
+            },
             url,
             key,
         };
-        let is_alias = r.relay.state == State::Alias;
         let order = if is_alias && !view.pair_alias(r) {
             [Test::OwnPath, Test::Pair]
         } else {
@@ -537,7 +581,7 @@ impl<'a, A: Asks> Tester<'a, A> {
             return Ok(Ran::Nothing);
         };
         let who = Who {
-            relay: None,
+            is: Is::Random,
             url,
             key: key.clone(),
         };
@@ -679,7 +723,7 @@ fn no_connection(who: &Who, twin: RelayId, at_ms: i64) -> Ended {
 /// The row of a test of `who` that measured nothing.
 fn empty(who: &Who, reference: RelayId, at_ms: i64) -> AliasTest {
     AliasTest {
-        relay: who.relay,
+        relay: who.relay(),
         url: who.url.clone(),
         reference,
         at_ms,

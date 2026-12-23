@@ -39,11 +39,11 @@ async fn catch_all_host(
     (net, relays)
 }
 
-/// Step 1 of the alias test as the census runs it, on the replay relays of `db`. Their own tests are not due, as those
-/// of paths that a test left `active`: these paths give one answer, and a verdict would make them aliases.
+/// Step 1 of the alias test as the census runs it, on the replay relays of `db`. Their own tests are not due yet: these
+/// paths give one answer, and a verdict would make them aliases.
 async fn step_1(db: &TempDb) {
-    let decided = "UPDATE relay SET alias_method = 'live-v1', alias_at = now(), recheck_at = now() + interval '30 days'";
-    db.postgres().execute(decided, &[]).await.unwrap();
+    let later = "UPDATE relay SET recheck_at = now() + interval '30 days'";
+    db.postgres().execute(later, &[]).await.unwrap();
     let clock: Arc<dyn NetClock> = Arc::new(TokioClock::default());
     let net = bigbrotr_census::checks::Net::new(
         Guard::default(),

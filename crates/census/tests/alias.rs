@@ -24,7 +24,9 @@ use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::validate::Failure;
-use bigbrotr_replay::{Config, Handle, Hostile, Pair, Rate, Redirect, Server, fixtures};
+use bigbrotr_replay::{
+    At, Config, Handle, Hostile, Pair, Rate, Redirect, Refusal, Server, fixtures,
+};
 use bigbrotr_store::alias::Verdict;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::census::CensusLock;
@@ -41,6 +43,7 @@ use tokio_tungstenite::tungstenite::{Message, WebSocket, accept_hdr};
 /// 2026-12-09 22:00:00 UTC: an hour boundary.
 const T0: i64 = 1_796_853_600_000;
 const MIN: i64 = 60_000;
+const HOUR: i64 = 60 * MIN;
 const DAY: i64 = 86_400_000;
 const MONTH: i64 = 30 * DAY;
 
@@ -95,6 +98,15 @@ type Decided = (
     Option<String>,
     Option<i64>,
     Option<i64>,
+);
+
+/// The columns of an `endpoint` row that step 1 writes (`Census::step1`).
+type Step1Row = (
+    Option<bool>,
+    Option<i64>,
+    Option<String>,
+    Option<bool>,
+    Option<String>,
 );
 
 /// One `alias_tests` row, as SQL reads it.
@@ -197,6 +209,48 @@ impl Census {
             .await
             .unwrap()
             .map(|r| (r.get(0), r.get(1)))
+    }
+
+    /// What step 1 wrote for the endpoint of `of` and the parent path `parent`: `catch_all`, its time, then the answer of
+    /// the random path (its access answer, whether it returned an event, the `doc_norm` of its document).
+    async fn step1(&self, of: &str, parent: &str) -> Option<Step1Row> {
+        self.db
+            .postgres()
+            .query_opt(
+                "SELECT e.catch_all, (extract(epoch FROM e.catch_all_at) * 1000)::bigint, e.random_access, \
+                   e.random_event, encode(e.random_doc_norm, 'hex') \
+                 FROM endpoint e JOIN host h ON h.id = e.host WHERE h.name = $1 AND e.port = $2 AND e.parent = $3",
+                &[&url(of).host(), &i32::from(url(of).port()), &parent],
+            )
+            .await
+            .unwrap()
+            .map(|r| (r.get(0), r.get(1), r.get(2), r.get(3), r.get(4)))
+    }
+
+    /// Stores a `nip11` check of `relay` with a document of `doc_norm`.
+    async fn stored_document(&self, relay: RelayId, doc_norm: [u8; 32]) {
+        let host: i32 = self
+            .db
+            .postgres()
+            .query_one(
+                "SELECT host FROM relay WHERE id = $1",
+                &[&i32::try_from(relay.0).unwrap()],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        let hex: String = doc_norm.iter().map(|b| format!("{b:02x}")).collect();
+        self.db
+            .clickhouse()
+            .query(&format!(
+                "INSERT INTO checks (type, host, relay, at, method, status, doc, doc_norm) SELECT 'nip11', {host}, {}, \
+                 fromUnixTimestamp64Milli({}), 1, 'ok', unhex('{hex}'), unhex('{hex}')",
+                relay.0,
+                T0 - 35 * DAY,
+            ))
+            .execute()
+            .await
+            .unwrap();
     }
 
     async fn relay(&self, url: &str) -> Option<(RelayId, Decided)> {
@@ -402,6 +456,7 @@ struct Recorded<'a> {
     attempts: Answers<Outcome>,
     /// By the host of the random path.
     random: Answers<Result<Step1, Held>>,
+    documents: Answers<Option<[u8; 32]>>,
     /// By the tested URL, by its host for a random path.
     content: Answers<Reply>,
     /// A statement that runs while the named URL is compared.
@@ -428,6 +483,7 @@ impl<'a> Recorded<'a> {
             db,
             attempts: Answers(Mutex::default()),
             random: Answers(Mutex::default()),
+            documents: Answers(Mutex::default()),
             content: Answers(Mutex::default()),
             meanwhile: Mutex::default(),
             asked: Mutex::default(),
@@ -481,7 +537,7 @@ impl Asks for Recorded<'_> {
 
     async fn document(&self, url: &RelayUrl) -> Result<Option<[u8; 32]>, Held> {
         self.note("document", &[url]);
-        Ok(None)
+        Ok(self.documents.next(url.as_str()).flatten())
     }
 
     async fn content(&self, sides: [Side<'_>; 2], until: i64) -> Reply {
@@ -567,7 +623,7 @@ async fn second_comparison() {
         let what = format!("{replies:?}");
         asks.content.put(tested.as_str(), replies);
         let sides = [&tested, &reference].map(|url| Side { url, relay: None });
-        let got = alias::measure(&asks, sides, T0).await.unwrap();
+        let got = alias::measure(&asks, sides, None, T0).await.unwrap();
         assert_eq!(got.verdict, verdict, "{what}");
         assert_eq!(asks.asked("h.example").len() * 2, reqs, "{what}");
     }
@@ -576,7 +632,7 @@ async fn second_comparison() {
     asks.content
         .put(tested.as_str(), vec![overlap(4), Err(held)]);
     let sides = [&tested, &reference].map(|url| Side { url, relay: None });
-    assert_eq!(alias::measure(&asks, sides, T0).await, Err(held));
+    assert_eq!(alias::measure(&asks, sides, None, T0).await, Err(held));
 }
 
 fn config(hostile: Vec<Hostile>) -> Config {
@@ -1666,4 +1722,417 @@ async fn comparisons_share_an_address() {
     }
     let most = sockets.most.load(Ordering::SeqCst);
     assert!((2..=4).contains(&most), "{most}");
+}
+
+/// `n` events of the generated corpus on each relay of `ports`, which share one listener.
+async fn on_paths(n: usize, ports: Vec<(At, usize)>) -> Handle {
+    let config = Config {
+        corpus: fixtures::synthetic(n),
+        relays: ports.len(),
+        ..config(Vec::new())
+    };
+    Server::spawn_with_paths(config, vec![ports]).await.unwrap()
+}
+
+/// The requests that relay `i` of `net` received on a random path, upgrades and `GET`s.
+fn random_requests(net: &Handle, i: usize) -> usize {
+    let http = net.counters(i).http;
+    http.iter().filter(|r| r.path.contains("/bb-")).count()
+}
+
+// Property: with fewer than 10 events on a side and equal access answers, a URL is an alias with `step = 'document'`
+// when both sides returned the same ids, the random path answered as the URL did, and the three documents have one
+// `doc_norm`; each condition alone, when it does not hold, gives inconclusive and an `active` relay, no document
+// anywhere included. A second comparison can say so too. With 10 events or more on both sides, and in a pair test, the
+// events alone decide, whatever the documents. Source of truth: the three conditions of
+// docs/spec/census.md#document-rule and the table of #alias-no-event (`CLOSED` or no event on the three URLs, the same
+// 9 ids); the answers built here by hand and the rows read with SQL.
+#[tokio::test]
+async fn document_rule() {
+    const CLOSED: &str = "auth-required";
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let (one, other) = (Some([1; 32]), Some([2; 32]));
+    let random = |access: &str, event, doc_norm| Random {
+        access: access.to_owned(),
+        event,
+        doc_norm,
+    };
+    let both = |access: &str, ids: Range<u16>| {
+        vec![Ok(Some([answer(access, ids.clone()), answer(access, ids)]))]
+    };
+    let sides = |url: Range<u16>, reference: Range<u16>| {
+        vec![Ok(Some([answer("", url), answer("", reference)]))]
+    };
+    let (alias, open) = (("document", "alias"), ("content", "inconclusive"));
+    let none = || random("", false, one);
+    let some = || random("", true, one);
+    // The answers of the random path, the documents of the URL and of the reference, the answers of step 3.
+    let cases = [
+        (
+            random(CLOSED, false, one),
+            [one, one],
+            both(CLOSED, 0..0),
+            alias,
+        ),
+        (none(), [one, one], both("", 0..0), alias),
+        (some(), [one, one], both("", 0..9), alias),
+        (
+            random(CLOSED, false, one),
+            [other, one],
+            both(CLOSED, 0..0),
+            open,
+        ),
+        (
+            random(CLOSED, false, None),
+            [one, one],
+            both(CLOSED, 0..0),
+            open,
+        ),
+        (
+            random(CLOSED, false, one),
+            [None, one],
+            both(CLOSED, 0..0),
+            open,
+        ),
+        (
+            random(CLOSED, false, one),
+            [one, None],
+            both(CLOSED, 0..0),
+            open,
+        ),
+        (
+            random(CLOSED, false, None),
+            [None, None],
+            both(CLOSED, 0..0),
+            open,
+        ),
+        (
+            random("auth", false, one),
+            [one, one],
+            both(CLOSED, 0..0),
+            open,
+        ),
+        (some(), [one, one], both("", 0..0), open),
+        (none(), [one, one], both("", 0..9), open),
+        (some(), [one, one], sides(0..3, 5..8), open),
+        (some(), [one, one], sides(0..50, 0..6), open),
+        (
+            random(CLOSED, false, one),
+            [one, one],
+            vec![
+                Ok(Some([answer(CLOSED, 0..0), answer("", 0..0)])),
+                Ok(Some([answer(CLOSED, 0..0), answer(CLOSED, 0..0)])),
+            ],
+            alias,
+        ),
+        (some(), [one, one], both("", 0..10), ("content", "alias")),
+        (some(), [one, one], vec![overlap(7)], open),
+        (
+            some(),
+            [one, one],
+            vec![overlap(4)],
+            ("content", "separate"),
+        ),
+    ];
+    let mut candidates = Vec::new();
+    for (i, (random, [doc, of_reference], replies, _)) in cases.iter().enumerate() {
+        let root = format!("wss://c{i}.test");
+        let path = format!("{root}/x");
+        c.put(active(&root)).await;
+        let step1 = Step1::CatchAll(random.clone());
+        asks.random.put(&format!("c{i}.test"), vec![Ok(step1)]);
+        asks.documents.put(&path, vec![*doc]);
+        asks.documents.put(&root, vec![*of_reference]);
+        asks.content.put(&path, replies.clone());
+        candidates.push(path);
+    }
+    let twin = c.put(active("wss://pair.test")).await;
+    for u in ["ws://pair.test", "wss://pair.test"] {
+        asks.documents.put(u, vec![one]);
+    }
+    asks.content.put("ws://pair.test", both(CLOSED, 0..0));
+    candidates.push("ws://pair.test".to_owned());
+    c.candidates(&candidates.iter().map(String::as_str).collect::<Vec<_>>())
+        .await;
+
+    c.validate(&tester, T0).await;
+
+    for (i, (.., (step, verdict))) in cases.iter().enumerate() {
+        let rows = c.tests(&candidates[i]).await;
+        let [row] = &rows[..] else {
+            panic!("case {i}: {rows:?}")
+        };
+        assert_eq!(
+            (row.step.as_str(), row.verdict.as_str(), row.catch_all),
+            (*step, *verdict, Some(1)),
+            "case {i}"
+        );
+        let state = if *verdict == "alias" {
+            "alias"
+        } else {
+            "active"
+        };
+        assert_eq!(c.decided(&candidates[i]).await.0, state, "case {i}");
+    }
+    let rows = c.tests("ws://pair.test").await;
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!((row.reference, row.catch_all), (twin.0, None));
+    assert_eq!((row.step.as_str(), row.verdict.as_str()), open);
+    assert!(row.doc_relay.is_some() && row.doc_relay == row.doc_ref);
+}
+
+// Property: the endpoint test uses the rule too, where the tested URL is the random path, so its answer in step 1, an
+// event newer than the window of step 3, does not count against it; then its aliases stay with no test of their own.
+// An alias that gets its own test is asked for its document: the one stored from the time when it was a relay says
+// nothing of it now. Source of truth: docs/spec/census.md#document-rule ("In an endpoint test the tested URL is the
+// random path of that test") and #alias-row (an alias has no checks); the rows read with SQL.
+#[tokio::test]
+async fn document_rule_of_a_retest() {
+    let c = Census::new().await;
+    let asks = Recorded::new(&c.db);
+    let tester = Tester::new(&asks);
+    let (now, before) = ([1; 32], [2; 32]);
+    let step1 = |event| {
+        vec![Ok(Step1::CatchAll(Random {
+            access: String::new(),
+            event,
+            doc_norm: Some(now),
+        }))]
+    };
+    let nothing = || Ok(Some([answer("", 0..0), answer("", 0..0)]));
+
+    let still = c.put(active("wss://still.test")).await;
+    c.stored_document(still, now).await;
+    c.put(alias_of("wss://still.test/x", still)).await;
+    asks.random.put("still.test", step1(true));
+    asks.content.put("still.test", vec![nothing()]);
+
+    let own = c.put(active("wss://own.test")).await;
+    c.stored_document(own, now).await;
+    let x = c.put(alias_of("wss://own.test/x", own)).await;
+    c.stored_document(x, before).await;
+    asks.random.put("own.test", step1(false));
+    asks.content.put(
+        "own.test",
+        vec![Ok(Some([answer("", 0..3), answer("", 5..8)]))],
+    );
+    asks.documents.put("wss://own.test/x", vec![Some(now)]);
+    asks.content.put("wss://own.test/x", vec![nothing()]);
+
+    c.retest(&tester, T0).await;
+
+    let moved = |of| {
+        (
+            "alias".into(),
+            Some(of),
+            Some("live-v1".into()),
+            Some(T0),
+            Some(T0 + MONTH),
+        )
+    };
+    let step = |rows: Vec<Test>| {
+        let [row] = &rows[..] else { panic!("{rows:?}") };
+        (row.step.clone(), row.verdict.clone())
+    };
+    let by_document = ("document".to_owned(), "alias".to_owned());
+    assert_eq!(c.decided("wss://still.test/x").await, moved(still));
+    assert_eq!(step(c.tests("wss://still.test/bb-").await), by_document);
+    assert_eq!(c.tests("wss://still.test/x").await, []);
+    assert_eq!(
+        step(c.tests("wss://own.test/bb-").await),
+        ("content".to_owned(), "inconclusive".to_owned())
+    );
+    assert_eq!(step(c.tests("wss://own.test/x").await), by_document);
+    assert_eq!(c.decided("wss://own.test/x").await, moved(own));
+}
+
+// Property: on a host of the haven form with fewer than 10 events, `/x` and `/inbox/x`, which reach the relay of the
+// root, are aliases of the root by the document rule, each with one version of the relay map; `/inbox`, which gives
+// another document and the same events, is an `active` relay with an inconclusive test. Source of truth:
+// docs/spec/census.md#document-rule ("Why": haven gives another document on each real path) and
+// docs/spec/code.md#replay-paths; the rows read with SQL.
+#[tokio::test]
+async fn document_rule_replay() {
+    let c = Census::new().await;
+    let net = on_paths(6, vec![(At::Default, 0), (At::Exact("/inbox".into()), 1)]).await;
+    net.set_nip11(0, Some(serde_json::json!({"name": "outbox"})));
+    net.set_nip11(1, Some(serde_json::json!({"name": "inbox"})));
+    let root = format!("ws://haven.test:{}", net.addr(0).port());
+    let dialer = c.net(&["haven.test"]).await;
+    let tester = Tester::new(&dialer);
+    let of = c.put(active(&root)).await;
+    assert!(matches!(
+        canon::daily(c.db.store(), at(T0 - DAY)).await.unwrap(),
+        Daily::Reloaded { version: 1, .. } | Daily::Equal
+    ));
+    let paths = ["/x", "/inbox", "/inbox/x"].map(|p| format!("{root}{p}"));
+    c.candidates(&paths.each_ref().map(String::as_str)).await;
+    // One test an hour has its room on the host (docs/spec/census.md#alias-retest).
+    for hour in 0..4 {
+        c.validate(&tester, T0 + hour * HOUR).await;
+    }
+
+    let [x, inbox, below] = &paths;
+    for (path, state, step, verdict) in [
+        (x, "alias", "document", "alias"),
+        (inbox, "active", "content", "inconclusive"),
+        (below, "alias", "document", "alias"),
+    ] {
+        let target = (state == "alias").then_some(of);
+        assert_eq!(c.state(path).await, Some((state.into(), target)), "{path}");
+        let rows = c.tests(path).await;
+        let [row] = &rows[..] else {
+            panic!("{path}: {rows:?}")
+        };
+        assert_eq!(
+            (row.step.as_str(), row.verdict.as_str(), row.n),
+            (step, verdict, (6, 6)),
+            "{path}"
+        );
+        assert_eq!(row.doc_relay == row.doc_ref, state == "alias", "{path}");
+    }
+
+    let later = at(T0 + 8 * DAY);
+    assert!(matches!(
+        canon::daily(c.db.store(), later).await.unwrap(),
+        Daily::Reloaded { changes: 2, .. }
+    ));
+    assert_eq!(
+        canon::daily(c.db.store(), later).await.unwrap(),
+        Daily::Equal
+    );
+    for path in [x, below] {
+        let id = c.relay(path).await.unwrap().0;
+        let versions: Vec<u32> =
+            c.db.clickhouse()
+                .query("SELECT canonical FROM relay_canon WHERE relay = ? ORDER BY version")
+                .bind(id.0)
+                .fetch_all()
+                .await
+                .unwrap();
+        assert_eq!(versions, [of.0], "{path}");
+    }
+}
+
+// Property: on a host that answers 404 at the root and one relay on every path below `/relay`, step 1 of `/relay/x` runs
+// below `/relay` and makes it an alias of `/relay`; the row of `/relay` has what the random path answered, and the
+// endpoint test at the root adds the row of the root, which routes by path. A second candidate there makes no
+// connection and no `GET` of a random path. Source of truth: docs/spec/census.md#alias-test ("Why step 1 runs in the
+// parent path") and #alias-row ("A cached step 1 is step 1"); the rows read with SQL and the requests that the replay
+// relay counted.
+#[tokio::test]
+async fn parent_path() {
+    let c = Census::new().await;
+    let net = on_paths(60, vec![(At::Below("/relay".into()), 0)]).await;
+    net.set_nip11(0, Some(serde_json::json!({"name": "below"})));
+    let host = format!("ws://below.test:{}", net.addr(0).port());
+    let relay = format!("{host}/relay");
+    let dialer = c.net(&["below.test"]).await;
+    let tester = Tester::new(&dialer);
+    let of = c.put(active(&relay)).await;
+    let [x, y] = ["x", "y"].map(|p| format!("{relay}/{p}"));
+
+    c.candidates(&[&x]).await;
+    c.validate(&tester, T0).await;
+    let alias = Some(("alias".to_owned(), Some(of)));
+    assert_eq!(c.state(&x).await, alias);
+    let doc = c.tests(&x).await[0].doc_ref.clone();
+    assert!(doc.is_some());
+    let step1 = Some((Some(true), Some(T0), Some(String::new()), Some(true), doc));
+    assert_eq!(c.step1(&host, "/relay").await, step1);
+    assert_eq!(c.step1(&host, "").await, None);
+    assert_eq!(random_requests(&net, 0), 2, "the upgrade and the GET");
+
+    c.retest(&tester, T0 + HOUR).await;
+    let by_path = Some((Some(false), Some(T0 + HOUR), None, None, None));
+    assert_eq!(c.step1(&host, "").await, by_path);
+    assert_eq!(c.step1(&host, "/relay").await, step1);
+
+    c.candidates(&[&y]).await;
+    c.validate(&tester, T0 + 2 * HOUR).await;
+    assert_eq!(c.state(&y).await, alias);
+    assert_eq!(random_requests(&net, 0), 2, "a cached step 1");
+}
+
+// Property: the endpoint test below `/relay` keeps its aliases with one test and moves their times; when the host then
+// answers 404 to a path below `/relay` that it does not know, each alias there gets its own test: `/relay/x`, now a real
+// path with a document of its own, is validated again and becomes `active` with its id, and `/relay/y`, which gets the 404
+// itself, gave no answer to compare, so it stays an alias. Source of truth: docs/spec/census.md#alias-retest; the rows
+// read with SQL.
+#[tokio::test]
+async fn retest_parent_path() {
+    let c = Census::new().await;
+    let net = on_paths(
+        6,
+        vec![
+            (At::Exact("/relay".into()), 0),
+            (At::Below("/relay".into()), 1),
+            (At::Exact("/relay/x".into()), 2),
+        ],
+    )
+    .await;
+    for i in 0..3 {
+        net.set_nip11(i, Some(serde_json::json!({"name": "below"})));
+    }
+    let relay = format!("ws://below.test:{}/relay", net.addr(0).port());
+    let [x, y] = ["x", "y"].map(|p| format!("{relay}/{p}"));
+    let dialer = c.net(&["below.test"]).await;
+    let tester = Tester::new(&dialer);
+    let of = c.put(active(&relay)).await;
+    let id = c.put(alias_of(&x, of)).await;
+    c.put(alias_of(&y, of)).await;
+
+    c.retest(&tester, T0).await;
+    let random = format!("{relay}/bb-");
+    let kept = |time| {
+        (
+            "alias".to_owned(),
+            Some(of),
+            Some("live-v1".to_owned()),
+            Some(time),
+            Some(time + MONTH),
+        )
+    };
+    for path in [&x, &y] {
+        assert_eq!(c.decided(path).await, kept(T0), "{path}");
+        assert_eq!(c.tests(path).await, [], "{path}");
+    }
+    let rows = c.tests(&random).await;
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!(
+        (row.step.as_str(), row.verdict.as_str()),
+        ("document", "alias")
+    );
+
+    let not_found = Hostile::Refuse(Refusal::Upgrade {
+        status: 404,
+        retry_after_s: None,
+        headers: Vec::new(),
+    });
+    net.set_hostile(1, Some(not_found)).unwrap();
+    net.set_nip11(2, Some(serde_json::json!({"name": "a relay of its own"})));
+    // The own tests of the two aliases need an hour of room each.
+    for hour in 0..3 {
+        c.retest(&tester, T0 + MONTH + hour * HOUR).await;
+    }
+
+    assert_eq!(
+        c.step1(&relay, "/relay").await.unwrap().0,
+        Some(false),
+        "it routes by path now"
+    );
+    let (now, decided) = c.relay(&x).await.unwrap();
+    assert_eq!((now, decided.0.as_str(), decided.1), (id, "active", None));
+    let rows = c.tests(&x).await;
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!(
+        (row.reference, row.step.as_str(), row.verdict.as_str()),
+        (of.0, "content", "inconclusive")
+    );
+    assert_eq!(c.state(&y).await, Some(("alias".into(), Some(of))));
+    let rows = c.tests(&y).await;
+    let [row] = &rows[..] else { panic!("{rows:?}") };
+    assert_eq!((row.n, row.verdict.as_str()), ((0, 0), "inconclusive"));
 }
