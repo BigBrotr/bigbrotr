@@ -32,7 +32,7 @@ fn row<'a>(prev: &'a Previous, name: &str) -> &'a Alert {
 /// One tick of the evaluation over the rows in PostgreSQL at `now_ms`, with `beside`. At each change its rows go
 /// through `alert_state`, where they are as evaluated.
 async fn tick(c: &mut Coordination, beside: &Beside, prev: &Previous, now_ms: i64) -> Evaluation {
-    let rows = read(c).await.unwrap();
+    let rows = read(c, at(now_ms)).await.unwrap();
     let relays = c.relay_statuses().await.unwrap();
     let e = evaluate(
         &inputs(&rows, &relays, &derived(), beside, now_ms).unwrap(),
@@ -184,7 +184,14 @@ async fn state_rows_follow_rules() {
     row::upsert(db.postgres(), &ticking(late - 31_000, 0, 15_000))
         .await
         .unwrap();
-    let i = inputs(&read(&mut c).await.unwrap(), &[], &derived(), &none, late).unwrap();
+    let i = inputs(
+        &read(&mut c, at(late)).await.unwrap(),
+        &[],
+        &derived(),
+        &none,
+        late,
+    )
+    .unwrap();
     assert_eq!(
         (i.credit, i.commit_limit_ms, i.disk_free, i.parts),
         (None, None, None, None)
@@ -352,7 +359,14 @@ async fn disk_low_follows_the_governor() {
         (open, (Some(0), Some(0))),
     ] {
         row::upsert(db.postgres(), &g).await.unwrap();
-        let i = inputs(&read(&mut c).await.unwrap(), &[], &derived(), &none, NOW).unwrap();
+        let i = inputs(
+            &read(&mut c, at(NOW)).await.unwrap(),
+            &[],
+            &derived(),
+            &none,
+            NOW,
+        )
+        .unwrap();
         assert_eq!((i.disk_alert, i.history_guard), thresholds);
         assert_eq!((rule("DiskLow").unwrap().condition)(&i), None);
     }

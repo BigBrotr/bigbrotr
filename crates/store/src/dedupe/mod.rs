@@ -51,8 +51,10 @@ pub enum Seen {
     /// signature that passed the full check; `None` for an id that a window loaded from the record, whose first copy
     /// gets the full check and sets it.
     Known { sig8: Option<[u8; 8]> },
-    /// The map cannot tell; the fallback read on the `events` key decides. The writer writes the body: a body row
-    /// of a stored id is harmless, because the version rule keeps the row with the earliest `ins` (docs/spec/data.md#events).
+    /// The map cannot tell; the fallback read on the `events` key decides. A live copy that finds the queue of that
+    /// read full goes to the writer as `Unsure`, which writes its body: the version rule keeps the earliest `ins` at an
+    /// equal level only, so the chain reads the key first and gives the rows of a stored id its first insert day
+    /// (docs/spec/data.md#events, "`ins` of a stored id").
     Unsure,
 }
 

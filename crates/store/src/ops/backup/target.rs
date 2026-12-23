@@ -57,6 +57,14 @@ pub enum Address {
 }
 
 impl Address {
+    /// The kind of the target in `status` and `doctor`.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Address::File { .. } => "file",
+            Address::S3 { .. } => "s3",
+        }
+    }
+
     /// `url`: the value of `BIGBROTR_BACKUP_URL`. Every error is a refusal that names the rule, never the value.
     pub fn parse(url: &str) -> Result<Address, Error> {
         if let Some(folder) = url.strip_prefix("file://") {

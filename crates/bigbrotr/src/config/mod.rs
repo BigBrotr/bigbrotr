@@ -22,6 +22,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bigbrotr_core::Level;
+use bigbrotr_core::doc::SetupGap;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
@@ -381,13 +382,12 @@ fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
     file.finish(valid)
 }
 
-/// Every setup gap of docs/spec/deploy.md#monitoring that is open, in the words of the `setup` line: no backup target,
-/// no `notify_url`, no `heartbeat_url`. `env` reads a variable; an alert target counts when its variable names a file
+/// Every setup gap of docs/spec/deploy.md#monitoring that is open: no backup target, no `notify_url`, no `heartbeat_url`. `env` reads a variable; an alert target counts when its variable names a file
 /// that holds a line, and a missing file is a target that is off (maintain reads each "only when its file exists",
 /// docs/spec/deploy.md#secrets). A file that is there and breaks a file rule of docs/spec/security.md#secrets is an
 /// error (rule `secret-file`), as it stops the role that reads it with exit 2. The error names the file and the rule,
 /// never a byte of it.
-pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, Vec<Finding>) {
+pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>, Vec<Finding>) {
     let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
     let mut errors = Vec::new();
     // The one read of maintain (`alerts::notify::read_url`): a file that maintain refuses is an error here too.
@@ -414,10 +414,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
         set("BIGBROTR_BACKUP_URL").is_some(),
         on(crate::alerts::notify::NOTIFY_FILE),
         on(crate::alerts::notify::HEARTBEAT_FILE),
-    )
-    .iter()
-    .map(crate::render::form::gap)
-    .collect();
+    );
     (gaps, errors)
 }
 
