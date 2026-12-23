@@ -68,7 +68,8 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
         "[['r', 'wss://r1.example'], ['r', 'wss://r2.example', 'write'], ['r', 'wss://r5.example/'], \
                 ['r', 'wss://r9.example'], ['r', 'wss://not.collected.example'], ['r', 'wss://nwc.example/{SECRET}'], ['r', 'wss://r3.example', 'read']]"
     );
-    let profile = serde_json::json!({ "name": name, "nip05": "mara@example.org" }).to_string();
+    let profile =
+        serde_json::json!({ "name": name, "nip05": format!("{name}@example.org") }).to_string();
     let quoted = content.replace('\\', "\\\\").replace('\'', "\\'");
     let tags = format!("[['t', 'nostr'], ['t', 'relays'], ['x', '{quoted}']]");
     let both = format!("[['e', '{}'], ['e', '{}']]", id(DELETED), id(LOWERED));

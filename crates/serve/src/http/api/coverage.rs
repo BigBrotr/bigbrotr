@@ -16,8 +16,18 @@ pub(super) fn routes(routes: Routes) -> Routes {
 #[utoipa::path(get, path = "/v1/coverage")]
 async fn coverage(caller: Caller, mut p: Params) -> Answer<CoverageDoc> {
     let by = p.one("by", params::word).unwrap_or_default();
+    let filter = filter(&mut p);
+    let page = p.page();
+    p.done()?;
+    let core = caller.query();
+    let doc = core.coverage(by, &filter, page.limit, page.after(), caller.budget());
+    Ok(Document(doc.await?))
+}
+
+/// The filter of the parameters.
+pub(crate) fn filter(p: &mut Params) -> CoverageFilter {
     let (since, until) = p.range(second);
-    let filter = CoverageFilter {
+    CoverageFilter {
         relay: p.one("relay", params::relay),
         network: p.list("network", params::word),
         state: p.list("state", params::word),
@@ -25,12 +35,7 @@ async fn coverage(caller: Caller, mut p: Params) -> Answer<CoverageDoc> {
         status: p.one("status", params::word),
         since,
         until,
-    };
-    let page = p.page();
-    p.done()?;
-    let core = caller.query();
-    let doc = core.coverage(by, &filter, page.limit, page.after(), caller.budget());
-    Ok(Document(doc.await?))
+    }
 }
 
 /// The first or the last second of a day or a month: this resource has no finer time.

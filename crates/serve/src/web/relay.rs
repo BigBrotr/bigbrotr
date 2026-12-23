@@ -10,6 +10,19 @@ use super::html::Html;
 /// `wss://relay.example.org/inbox` as the link to the page of the relay. A URL whose secret path a document hides
 /// (`wss://relay.example.org/…`) is text: no page has that address.
 pub(super) fn link(url: &str) -> Html {
+    let relay = canonical(url).ok().filter(|relay| relay.as_str() == url);
+    written(
+        url,
+        relay.map(|relay| crate::http::link("/relays", &relay, None)),
+    )
+}
+
+/// The same words with no link: a relay that this installation has no page of.
+pub(super) fn name(url: &str) -> Html {
+    written(url, None)
+}
+
+fn written(url: &str, href: Option<String>) -> Html {
     #[derive(Template)]
     #[template(
         source = r#"{% if let Some(href) = href %}<a class="url" href="{{ href }}">{% else %}<span class="url">{% endif %}<span>{{ scheme }}</span><span class="h">{{ rest }}</span>{% if href.is_some() %}</a>{% else %}</span>{% endif %}"#,
@@ -22,9 +35,8 @@ pub(super) fn link(url: &str) -> Html {
     }
     let at = url.find("://").map_or(0, |at| at + 3);
     let (scheme, rest) = url.split_at(at);
-    let relay = canonical(url).ok().filter(|relay| relay.as_str() == url);
     Html::of(&Url {
-        href: relay.map(|relay| crate::http::link("/relays", &relay, None)),
+        href,
         scheme,
         rest: fmt::visible(rest),
     })

@@ -1,0 +1,443 @@
+//! The coverage of the history (docs/spec/web.md#coverage): what part of the past each collected relay was asked for, and
+//! with which result. The parameters are those of `/v1/coverage`: without `by` the page has its two lists, and with it
+//! the one that it names.
+
+use askama::Template;
+use axum::extract::RawQuery;
+use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
+use bigbrotr_core::session::Status;
+use bigbrotr_core::shell_word;
+use bigbrotr_core::time::{self, Axis, End, Time};
+use bigbrotr_query::{By, CoverageFilter};
+
+use super::address::Address;
+use super::blocks::{Source, Title};
+use super::chart::{self, Band, Frame, Part, Share as Of, Tables};
+use super::fmt;
+use super::head::{Share, Visit};
+use super::html::Html;
+use super::page::{Page, Place};
+use super::relay;
+use super::state::{self, Lens};
+use crate::http::Problem;
+use crate::http::api::coverage::filter;
+use crate::http::params::{self, Params};
+
+pub(super) const PATH: &str = "/coverage";
+const JSON: &str = "/v1/coverage";
+
+/// The months beside the relays; `by=month` has pages of them.
+const MONTHS: u16 = 12;
+/// The stopped windows in the row of a relay; the document has them all.
+const STOPPED: usize = 3;
+/// The oldest start of the axis that no filter asks for, 2020-01-01: no event was signed before that year, but an author
+/// can write any date.
+const OLDEST: u64 = 1_577_836_800;
+const DAY: u64 = 86_400;
+
+/// The filters of the relays: each value is a link. The first list of names takes several values.
+const SEVERAL: [(&str, &[&str]); 2] = [
+    ("network", &["clearnet", "tor", "i2p", "loki"]),
+    ("state", &["active", "dormant", "blocked"]),
+];
+const METHODS: [&str; 2] = ["req", "neg"];
+
+pub(super) async fn coverage(
+    visit: Visit,
+    RawQuery(query): RawQuery,
+    mut p: Params,
+) -> Result<Html, Problem> {
+    let by = p.one("by", params::word::<By>);
+    let filter = filter(&mut p);
+    let asked = p.page();
+    p.done()?;
+    let address = Address(params::pairs(query.as_deref().unwrap_or_default())?);
+    // The cursor of a page with two lists is that of the relays, as the document has it.
+    let by = by.or_else(|| asked.after().map(|_| By::Relay));
+    let (q, budget) = (visit.query(), visit.budget());
+    // One after the other: a request has one slot of its ClickHouse user.
+    let months = match by {
+        Some(By::Relay) => None,
+        Some(By::Month) => {
+            let list = q.coverage(By::Month, &filter, asked.limit, asked.after(), budget);
+            Some(list.await?)
+        }
+        None => {
+            let times = CoverageFilter {
+                since: filter.since,
+                until: filter.until,
+                ..CoverageFilter::default()
+            };
+            let list = q.coverage(By::Month, &times, MONTHS, None, budget).await?;
+            Some(list)
+        }
+    };
+    let relays = match by {
+        Some(By::Month) => None,
+        _ => {
+            let list = q.coverage(By::Relay, &filter, asked.limit, asked.after(), budget);
+            Some(list.await?)
+        }
+    };
+    let base = visit.page("Coverage");
+    let lists = Lists { months, relays };
+    Ok(Html::of(&CoveragePage::new(
+        base, &address, &filter, &lists,
+    )))
+}
+
+/// The two lists of the page, each `None` on a page of the other one.
+struct Lists {
+    months: Option<CoverageDoc>,
+    relays: Option<CoverageDoc>,
+}
+
+/// One month: the meter of its five parts, and the numbers beside it.
+struct Month {
+    month: String,
+    /// The coverage of the relays in this month.
+    href: String,
+    is_low: bool,
+    meter: Html,
+    collected: u64,
+    parts: Vec<Part>,
+    weighted: Option<Html>,
+    events: Html,
+}
+
+fn month(m: &MonthRelays, address: &Address) -> Month {
+    let part = |share, name, count| Part { share, name, count };
+    let parts = vec![
+        part(Of::Yes, "covered", m.relays_covered),
+        part(Of::Partly, "partly", m.partial),
+        part(Of::Unknown, "refused", m.refused),
+        part(Of::Unknown, "paused", m.paused),
+        part(Of::Unknown, "not asked", m.not_asked),
+    ];
+    let names: Vec<&str> = parts.iter().map(|part| part.name).collect();
+    let what = format!("Coverage of {}: {}", m.month, names.join(", "));
+    Month {
+        href: address.to(
+            PATH,
+            &["by", "cursor", "limit", "since", "until"],
+            &[("month", &m.month)],
+        ),
+        is_low: m.low_coverage,
+        meter: chart::meter_bar(&what, &parts),
+        collected: m.relays_collected,
+        parts,
+        weighted: m.weighted_share.map(fmt::share),
+        events: fmt::rounded(m.events),
+        month: m.month.clone(),
+    }
+}
+
+/// One relay by one method.
+struct Relay {
+    relay: Html,
+    method: &'static str,
+    band: Html,
+    covered: Option<Html>,
+    stopped: Vec<Stopped>,
+    /// The stopped windows that the row leaves out.
+    more: usize,
+    refused: u64,
+}
+
+/// A window that no `ok` session covers: its status and the months it is of.
+struct Stopped {
+    status: Html,
+    months: String,
+}
+
+fn stopped(window: &Window) -> Stopped {
+    let status = match window.status {
+        Status::Open => Lens::Open,
+        status if status.covers_nothing() => Lens::Down,
+        _ => Lens::Part,
+    };
+    let month = |second: u64| {
+        let day = fmt::created_day(second);
+        day.get(..7).unwrap_or(&day).to_owned()
+    };
+    let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
+    Stopped {
+        status: state::lens(status, window.status.as_str()),
+        months: if from == to {
+            from
+        } else {
+            format!("{from} to {to}")
+        },
+    }
+}
+
+/// The rows of the relays with the bands of one axis, their key and the years over them.
+fn relays(items: &[RelayCoverage], axis: (u64, u64)) -> (Vec<Relay>, Html, Html) {
+    let bands: Vec<Band<'_>> = items
+        .iter()
+        .map(|item| Band {
+            relay: Some(&item.relay),
+            method: item.method,
+            windows: &item.windows,
+            covered: item.covered_share.unwrap_or_default(),
+        })
+        .collect();
+    let frame = Frame {
+        id: "bands",
+        what: "History asked for",
+        source: Source::default(),
+        tables: Tables::Closed,
+    };
+    let drawn = chart::band_lines(&frame, axis, &bands);
+    let rows = items.iter().zip(drawn.lines).map(|(item, band)| {
+        let windows = item.windows.iter().filter(|w| w.status != Status::Ok);
+        let all: Vec<Stopped> = windows.map(stopped).collect();
+        Relay {
+            relay: relay::link(&item.relay),
+            method: item.method.as_str(),
+            band,
+            covered: item.covered_share.map(fmt::share),
+            more: all.len().saturating_sub(STOPPED),
+            stopped: all.into_iter().take(STOPPED).collect(),
+            refused: item.refused,
+        }
+    });
+    (rows.collect(), drawn.key, drawn.years)
+}
+
+/// The seconds of `created_at` that the bands stand on: those of the filter, else from the year of the oldest window to
+/// the end of the day that the tables are complete to.
+fn axis(items: &[RelayCoverage], filter: &CoverageFilter, complete_to: &str) -> (u64, u64) {
+    let last = match time::parse(complete_to, Axis::CreatedAt, End::Last) {
+        Ok(Time::At(second)) => second,
+        _ => 0,
+    };
+    let to = filter.until.map_or(last, |until| until.min(last));
+    let windows = items.iter().flat_map(|item| &item.windows);
+    let oldest = windows.map(|window| window.t_from).min().unwrap_or(to);
+    let year = i64::try_from(oldest / DAY).map_or(0, |days| {
+        let (year, ..) = fmt::civil(days);
+        u64::try_from(fmt::first_day(year, 1)).unwrap_or_default() * DAY
+    });
+    let from = filter.since.unwrap_or(year.max(OLDEST));
+    // an axis has a length
+    (from, to.saturating_add(1).max(from.saturating_add(DAY)))
+}
+
+/// One filter of the relays with its values as links.
+struct Choice {
+    name: &'static str,
+    values: Vec<Value>,
+}
+
+struct Value {
+    text: String,
+    href: String,
+    is_on: bool,
+    /// A word of the API, and not "all".
+    is_word: bool,
+}
+
+fn choices(address: &Address, filter: &CoverageFilter) -> Vec<Choice> {
+    let to = |name: &str, value: &str| address.to(PATH, &["by", "cursor"], &[(name, value)]);
+    let all = |name: &str, is_on: bool| Value {
+        text: "all".to_owned(),
+        href: to(name, ""),
+        is_on,
+        is_word: false,
+    };
+    let word = |name: &str, text: &str, value: &str, is_on: bool| Value {
+        text: text.to_owned(),
+        href: to(name, value),
+        is_on,
+        is_word: true,
+    };
+    let given = |name: &'static str| -> Vec<&str> {
+        let values = address.values(name).flat_map(|value| value.split(','));
+        values.collect()
+    };
+    let mut choices = Vec::new();
+    // What the page has no list of, only while the filter has it.
+    if let Some(relay) = &filter.relay {
+        let shown = relay.shown();
+        choices.push(Choice {
+            name: "relay",
+            values: vec![
+                all("relay", false),
+                word("relay", &shown, relay.as_str(), true),
+            ],
+        });
+    }
+    for (name, words) in SEVERAL {
+        let on = given(name);
+        let mut values = vec![all(name, on.is_empty())];
+        for text in words {
+            // a link adds its value, or takes it away
+            let is_on = on.contains(text);
+            let mut with: Vec<&str> = on.iter().copied().filter(|v| v != text).collect();
+            with.extend((!is_on).then_some(*text));
+            values.push(word(name, text, &with.join(","), is_on));
+        }
+        choices.push(Choice { name, values });
+    }
+    let statuses = Status::ALL.into_iter().filter(|s| *s != Status::Open);
+    let one = [
+        ("method", METHODS.to_vec()),
+        ("status", statuses.map(Status::as_str).collect()),
+    ];
+    for (name, words) in one {
+        let on = given(name);
+        let mut values = vec![all(name, on.is_empty())];
+        values.extend(words.iter().map(|w| word(name, w, w, on.contains(w))));
+        choices.push(Choice { name, values });
+    }
+    choices
+}
+
+#[derive(Template)]
+#[template(path = "coverage.html")]
+struct CoveragePage {
+    page: Page,
+    title: Html,
+    /// Some list has a complete day.
+    is_ready: bool,
+    range: Option<(Option<Html>, Option<Html>)>,
+    /// The page with every time.
+    all_times: String,
+    months: Option<Vec<Month>>,
+    earlier: Option<String>,
+    months_source: Html,
+    relays: Option<Vec<Relay>>,
+    choices: Vec<Choice>,
+    key: Html,
+    years: Html,
+    from: String,
+    is_first: bool,
+    first: String,
+    next: Option<String>,
+    relays_source: Html,
+}
+
+impl CoveragePage {
+    /// The page over `base`, the frame of its reader.
+    fn new(base: Page, address: &Address, filter: &CoverageFilter, lists: &Lists) -> CoveragePage {
+        let doc = lists.months.as_ref().or(lists.relays.as_ref());
+        let as_of_ms = doc.map_or(0, |doc| doc.page.as_of_ms);
+        let complete_to = doc.and_then(|doc| doc.complete_to.clone());
+        let of_months = &[
+            "network", "state", "method", "status", "relay", "limit", "cursor",
+        ];
+        // On a page of its own each list has the parameters of the reader.
+        let months_json = match lists.relays {
+            None => address.to(JSON, &[], &[]),
+            Some(_) => {
+                let limit = MONTHS.to_string();
+                address.to(JSON, of_months, &[("by", "month"), ("limit", &limit)])
+            }
+        };
+        let relays_json = address.to(JSON, &["by"], &[]);
+        let json = [
+            lists.months.is_some().then(|| months_json.clone()),
+            lists.relays.is_some().then(|| relays_json.clone()),
+        ];
+        let months = lists.months.as_ref().map(|doc| match &doc.items {
+            CoverageItems::Months(items) => items.iter().map(|m| month(m, address)).collect(),
+            CoverageItems::Relays(_) => Vec::new(),
+        });
+        let earlier = lists
+            .months
+            .as_ref()
+            .and_then(|doc| doc.page.next.as_deref());
+        let of_relays = lists.relays.as_ref();
+        let items: &[RelayCoverage] = match of_relays.map(|doc| &doc.items) {
+            Some(CoverageItems::Relays(items)) => items,
+            _ => &[],
+        };
+        let axis = axis(items, filter, complete_to.as_deref().unwrap_or_default());
+        let (rows, key, years) = relays(items, axis);
+        let next = of_relays.and_then(|doc| doc.page.next.as_deref());
+        CoveragePage {
+            title: title(json.iter().flatten().next(), complete_to.as_deref()),
+            page: Page {
+                as_of_ms: Some(as_of_ms),
+                place: Some(Place::Coverage),
+                json: json.into_iter().flatten().collect(),
+                cli: Some(cli(address)),
+                share: Some(Share {
+                    path: address.to(PATH, &["cursor", "limit"], &[]),
+                    description: "How much of the history of each collected relay was asked for, \
+                                  and with which result."
+                        .to_owned(),
+                }),
+                ..base
+            },
+            is_ready: complete_to.is_some(),
+            range: (filter.since.is_some() || filter.until.is_some()).then(|| {
+                let day = |second: Option<u64>| second.map(|s| Html::text(&fmt::created_day(s)));
+                (day(filter.since), day(filter.until))
+            }),
+            all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
+            months,
+            earlier: earlier
+                .map(|next| address.to(PATH, of_months, &[("by", "month"), ("cursor", next)])),
+            months_source: Source {
+                json: Some(months_json),
+                ..Source::new(&["bb.coverage_month"], as_of_ms)
+            }
+            .into(),
+            relays: of_relays.map(|_| rows),
+            choices: choices(address, filter),
+            key,
+            years,
+            from: fmt::created_day(axis.0),
+            is_first: !address.has("cursor"),
+            first: address.to(PATH, &["by", "cursor"], &[]),
+            next: next.map(|next| address.to(PATH, &["by"], &[("cursor", next)])),
+            relays_source: Source {
+                json: Some(relays_json),
+                sql: items.first().and_then(sql),
+                ..Source::new(&["bb.coverage"], as_of_ms)
+            }
+            .into(),
+        }
+    }
+
+    fn unknown(&self, words: &str) -> Html {
+        state::unknown(words)
+    }
+}
+
+/// The windows of the first relay of the list: the view takes one relay at a time.
+fn sql(item: &RelayCoverage) -> Option<String> {
+    let is_text = item.relay.contains(['\'', '\\', '…']);
+    (!is_text).then(|| {
+        format!(
+            "SELECT t_from, t_to, sessions\nFROM bb.coverage(relay = '{}', method = '{}', access = 'anon')\nORDER BY t_from",
+            item.relay,
+            item.method.as_str()
+        )
+    })
+}
+
+/// The command that prints the lists has a flag for each parameter.
+fn cli(address: &Address) -> String {
+    let by = (!address.has("by") && address.0.is_empty()).then(|| " --by month".to_owned());
+    let flags = address
+        .0
+        .iter()
+        .map(|(name, value)| format!(" --{name} {}", shell_word(value)));
+    let flags: String = by.into_iter().chain(flags).collect();
+    format!("bigbrotr coverage{flags}")
+}
+
+fn title(json: Option<&String>, complete_to: Option<&str>) -> Html {
+    let what = "what part of the past each collected relay was asked for, and with which result";
+    let day = complete_to.map(|day| fmt::said(&format!("complete to {day}")));
+    Title {
+        kind: "Coverage".to_owned(),
+        json: json.cloned(),
+        facts: [Html::text(what)].into_iter().chain(day).collect(),
+        ..Title::default()
+    }
+    .into()
+}

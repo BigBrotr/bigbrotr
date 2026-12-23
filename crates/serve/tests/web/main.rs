@@ -7,7 +7,9 @@ mod chart;
 #[allow(dead_code)] // each test binary uses its part
 #[path = "../common/mod.rs"]
 mod common;
+mod coverage;
 mod event;
+mod events;
 mod frame;
 mod markup;
 #[allow(dead_code)]

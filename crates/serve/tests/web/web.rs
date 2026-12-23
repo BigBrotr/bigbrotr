@@ -2,14 +2,15 @@ use askama::Template;
 use axum::routing::get as on_get;
 use bigbrotr_core::PubKey;
 use bigbrotr_query::missing::{self, Reason};
-use bigbrotr_serve::http::{Asked, Problem, Routes};
-use bigbrotr_serve::web::blocks::{Notice, Source, Title, Tone};
+use bigbrotr_serve::http::{self, Asked, Problem, Routes};
+use bigbrotr_serve::web::blocks::{Add, Notice, Source, Title, Tone};
 use bigbrotr_serve::web::chart::{self, Axis, Frame, Plot, Series, Tables, Value};
 use bigbrotr_serve::web::{self, Context, Html, Page, Place, Reader, avatar, fmt, state};
 use bigbrotr_store::testkit::TempDb;
 
-use crate::common::{Answer, bare, get, send, start};
+use crate::common::{Answer, OPS, app, asked, bare, get, send, start};
 use crate::markup::{Tag, tags};
+use crate::story::{WRITTEN, id, story};
 
 /// What a stranger wrote: the texts of an event, of its author and of a relay.
 #[derive(Clone)]
@@ -20,11 +21,18 @@ struct Written {
 }
 
 impl Written {
+    /// The hostile texts with a letter in place of each character that could end or begin something, so every page has
+    /// the same parts with both.
     fn harmless() -> Written {
+        let calm = |text: String| {
+            let dangerous = |c: char| "<>\"'`&{}!".contains(c) || !c.is_ascii() || c == '\u{7f}';
+            text.replace(dangerous, "x")
+        };
+        let hostile = Written::hostile();
         Written {
-            name: "a name of a stranger".to_owned(),
-            url: "wss://relay.example".to_owned(),
-            content: "a text".to_owned(),
+            name: calm(hostile.name),
+            url: calm(hostile.url),
+            content: calm(hostile.content),
         }
     }
 
@@ -121,6 +129,11 @@ fn blocks(written: &Written, reader: Reader) -> Html {
             tone: Tone::Warning,
             lead: name.clone(),
             lines: vec![Html::text(&url)],
+            adds: vec![Add {
+                href: Some(format!("/events?{name}")),
+                text: name.clone(),
+                why: url.clone(),
+            }],
             ways: vec![format!("bigbrotr event {name}")],
         }
         .into(),
@@ -143,8 +156,34 @@ fn blocks(written: &Written, reader: Reader) -> Html {
     Html::of(&page)
 }
 
-/// Every page there is, with its texts of strangers: the answers of a serve to each address. #812, #810 and #815 add
-/// the event, author and relay pages.
+/// The pages of the record whose events hold the texts of strangers, and the ones whose address does.
+async fn recorded(written: &Written) -> Vec<(String, Answer)> {
+    let db = story(&written.name, &written.content).await;
+    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let encoded: String = written.name.bytes().map(|b| format!("%{b:02X}")).collect();
+    let event = format!("/events/{}", id(WRITTEN));
+    let mut out = Vec::new();
+    for (target, status) in [
+        (event.clone(), 200),
+        (format!("{event}?content=all"), 200),
+        (format!("{event}?presence=unknown"), 200),
+        ("/events?kinds=1".to_owned(), 200),
+        (
+            format!("/events?kinds=1&%23x={encoded}&%23t={encoded}"),
+            200,
+        ),
+        (format!("/events?search={encoded}"), 422),
+        (format!("/events?relay={encoded}"), 400),
+        (format!("/events/{encoded}"), 400),
+    ] {
+        let answer = asked(addr, &target, OPS).await;
+        assert_eq!(answer.status, status, "{target:.60}: {}", answer.text());
+        out.push((target.chars().take(90).collect(), answer));
+    }
+    out
+}
+
+/// Every other page, with its texts of strangers: the answers of a serve to each address.
 async fn pages(written: &Written) -> Vec<(String, Answer)> {
     let mut pages = web::pages();
     for (path, reader) in [
@@ -243,8 +282,11 @@ fn addresses(tag: &Tag) -> impl Iterator<Item = &str> {
 // docs/spec/security.md#output, read back by a tokenizer that knows no template.
 #[tokio::test]
 async fn hostile_content_is_inert() {
-    let harmless = pages(&Written::harmless()).await;
-    let hostile = pages(&Written::hostile()).await;
+    let every = async |written: Written| {
+        let pages = Box::pin(pages(&written)).await;
+        [pages, Box::pin(recorded(&written)).await].concat()
+    };
+    let (harmless, hostile) = tokio::join!(every(Written::harmless()), every(Written::hostile()));
     for ((target, harmless), (_, hostile)) in harmless.iter().zip(&hostile) {
         let (safe, found) = (tags(harmless.text()), tags(hostile.text()));
         assert_eq!(harmless.status, hostile.status, "{target}");
@@ -260,6 +302,8 @@ async fn hostile_content_is_inert() {
         );
         for tag in &found {
             for address in addresses(tag) {
+                // the address of the page itself, which another site shows, has the host of the request
+                let address = address.strip_prefix("http://serve").unwrap_or(address);
                 assert!(
                     address.starts_with(['/', '#']) && !address.starts_with("//"),
                     "{target}: {address:.80}"

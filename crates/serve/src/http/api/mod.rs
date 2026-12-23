@@ -2,7 +2,7 @@
 //! question and gives its document: no fact and no field comes from here.
 
 mod authors;
-mod coverage;
+pub(crate) mod coverage;
 pub(crate) mod events;
 mod index;
 mod installation;

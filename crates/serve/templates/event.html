@@ -68,7 +68,7 @@
 <section class="block c-5" id="facts" aria-labelledby="h-facts">
   <div class="head"><h2 id="h-facts">Event</h2><span class="aside">as stored</span></div>
   <dl class="facts"><dt>id</dt><dd>{{ fmt::whole_id(doc.event.id.as_str()) }}</dd>
-  <dt>author</dt><dd class="w"><a href="{{ person.path() }}"><span class="d">{{ person.npub }}</span></a></dd>
+  <dt>author</dt><dd class="w"><a href="{{ person.path() }}">{{ fmt::whole_id(person.npub) }}</a></dd>
   <dt>kind</dt><dd><a href="/kinds/{{ kind.0 }}"><span class="d">{{ kind.0 }}</span></a>{% if !kind.name().is_empty() %} <span class="unit">{{ kind.name() }}</span>{% endif %}</dd>
   <dt><code>created_at</code></dt><dd>{{ self.created() }}<span class="note"><span class="d">{{ doc.event.created_at }}</span> in the event</span></dd>
   <dt>level</dt><dd><span class="d">{{ self.level() }}</span><span class="note">{% if self.is_valid() %}every field is kept{% else %}not every field is kept{% endif %}</span></dd>

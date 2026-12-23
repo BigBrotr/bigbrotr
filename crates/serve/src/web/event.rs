@@ -104,11 +104,10 @@ async fn one(visit: &Visit, doc: EventDoc, view: &View) -> Result<Html, Problem>
     let id = event_id(&doc.event.id).ok_or_else(Problem::internal)?;
     let author = event_id(&doc.event.pubkey).ok_or_else(Problem::internal)?;
     let author = PubKey(author.0);
-    let (seen, list, profile) = tokio::try_join!(
-        relays(q, &id, &doc, budget),
-        relay_list(q, &doc, budget),
-        q.profile(&author, budget),
-    )?;
+    // One after the other: a request has one slot of its ClickHouse user.
+    let seen = relays(q, &id, &doc, budget).await?;
+    let list = relay_list(q, &doc, budget).await?;
+    let profile = q.profile(&author, budget).await?;
     let declared = declared(q, &id, &doc, &seen, list, budget).await?;
     let person = Person::of(&doc.event.pubkey, profile.as_ref()).ok_or_else(Problem::internal)?;
     let (as_of_ms, unrecorded) = match &doc.presence {
@@ -495,7 +494,11 @@ fn write(named: &Named) -> Write {
         _ => (state::words(Lens::Unknown, why), Known::Not(why)),
     };
     Write {
-        relay: relay::link(&named.relay),
+        relay: match named.item {
+            Some(_) => relay::link(&named.relay),
+            // no page has this relay
+            None => relay::name(&named.relay),
+        },
         word: word(presence),
         said,
         proof: Html::of(&Proved { proof }),
@@ -527,8 +530,8 @@ struct Request {
     id: Html,
     path: String,
     at: Html,
-    /// The relays that had the event: not returned when asked after the request, still served, not known since. `None`
-    /// with no presence.
+    /// The relays that had the event: not returned when asked after the request, still served, not known since. `None`: no
+    /// relay had it, or nothing says it.
     since: Option<[u64; 3]>,
 }
 
@@ -546,7 +549,7 @@ fn requests(doc: &EventDoc, seen: &[EventRelay]) -> Vec<Request> {
             id: fmt::short_id(&request.id),
             path: format!("/events/{}", request.id),
             at: fmt::created_at(request.created_at),
-            since: doc.presence.is_some().then(|| since(seen, ms)),
+            since: Some(since(seen, ms)).filter(|counts| *counts != [0; 3]),
         })
     });
     requests.collect()
@@ -600,7 +603,7 @@ fn tag_value(value: &str) -> Html {
 }
 
 /// The first `bytes` bytes of `text`, down to a whole character; `None` for a text that is not longer.
-fn cut(text: &str, bytes: usize) -> Option<&str> {
+pub(super) fn cut(text: &str, bytes: usize) -> Option<&str> {
     (text.len() > bytes)
         .then(|| text.get(..text.floor_char_boundary(bytes)))
         .flatten()

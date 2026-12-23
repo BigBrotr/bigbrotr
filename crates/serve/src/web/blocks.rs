@@ -44,7 +44,17 @@ impl Tone {
     }
 }
 
-/// What happened, in one bold line, then why, then the commands that lead on.
+/// One change of a request that a notice offers.
+#[derive(Clone, Debug, Default)]
+pub struct Add {
+    /// The request with the change, or the place of the page to make it. `None`: words alone.
+    pub href: Option<String>,
+    pub text: String,
+    /// What the change is good for; empty: the text says it.
+    pub why: String,
+}
+
+/// What happened, in one bold line, then why, then what to change, then the commands that lead on.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
     source = r##"<div class="notice{% if let Some((class, _)) = tone.mark() %} {{ class }}{% endif %}">
@@ -52,6 +62,7 @@ impl Tone {
   <svg class="mark sign {{ class }}" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-mark-{{ class }}"/></svg><span class="sr">{{ word }}: </span>
   {%- endif -%}
   <div><p><b>{{ lead }}</b></p>{% for line in lines %}<p>{{ line }}</p>{% endfor %}
+  {%- if !adds.is_empty() %}<ul class="adds">{% for add in adds %}<li>{% if let Some(href) = add.href %}<a href="{{ href }}">{{ add.text }}</a>{% else %}{{ add.text }}{% endif %}{% if !add.why.is_empty() %}<span class="muted">&nbsp;· {{ add.why }}</span>{% endif %}</li>{% endfor %}</ul>{% endif %}
   {%- if !ways.is_empty() %}<p class="ways">Ways forward:{% for way in ways %}<code>{{ way }}</code>{% endfor %}</p>{% endif -%}
   </div></div>"##,
     ext = "html"
@@ -60,6 +71,7 @@ pub struct Notice {
     pub tone: Tone,
     pub lead: String,
     pub lines: Vec<Html>,
+    pub adds: Vec<Add>,
     pub ways: Vec<String>,
 }
 
