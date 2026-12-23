@@ -76,7 +76,7 @@ $ ./bigbrotr status
 
 - A folder or a file that the command did not make keeps its owner. The install folder itself is one, and `./bigbrotr` runs as uid 65532 and writes a new `.env` in it, so the `next:` block of `init` starts with `chown 65532:65532 .`.
 - A new file has its mode (0600 for a secret) from its first byte, so no other user can read a secret before it has its owner.
-- As root a command writes through no symbolic link of the install folder: the user of the installation can make one, and it could name any file of the host. It says which one and writes nothing.
+- As root a command goes through no symbolic link to a place where it makes or gives something: a file of the install folder, `secrets/`, the data folder, `local/observe`, the folder of a `file://` backup target, and each folder on the way to them. The user of the installation can make one, and it could name any folder or file of the host. The command says which link it is and writes nothing; and it opens each folder of the way from the one before, so a link that is put there while it runs ends it too. A folder that is there and belongs to the right user is not checked, because nothing is made in it.
 - A file system that refuses the change of owner ends the command with an error, and no file or folder of root stays.
 - A caller with a uid that is neither 0 nor `BIGBROTR_UID` is refused as before.
 - Every other command speaks to the engines and runs in the `cli` service, as the uid of `.env`.

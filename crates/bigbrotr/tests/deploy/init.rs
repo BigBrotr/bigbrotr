@@ -294,8 +294,7 @@ impl Drop for Machine {
 /// uid 65532, the secrets with mode 0600, a file that was there and the folder itself keep their owner, every service
 /// runs as that uid, and the screen says it. As root `config env`, `key new` and `init --secrets` then write files of that
 /// uid too, the old key among them; that uid reads all of it, and writes there after the printed `chown`. Any other uid is
-/// refused as before, and so is a symbolic link of the folder, through which nothing is written. Where the owner cannot be
-/// changed `init` ends with an error and leaves the folder empty. Source of truth: `USER` of the Dockerfile, `find` in the
+/// refused as before. Where the owner cannot be changed `init` ends with an error and leaves the folder empty. Source of truth: `USER` of the Dockerfile, `find` in the
 /// container, and `docker compose config`.
 #[test]
 fn as_root() {
@@ -424,16 +423,6 @@ fn as_root() {
     machine.done("0:0", &["chown", IMAGE, "."]);
     assert!(machine.done(IMAGE, &env).contains("wrote\t.env\n"));
 
-    let link = "mv deploy /tmp/elsewhere && ln -s /tmp/elsewhere deploy && echo '# mine again' >> .env && touch /tmp/before";
-    machine.done(IMAGE, &["sh", "-c", link]);
-    let (code, said) = machine.run("0:0", &env);
-    assert!(
-        code == 2 && said.contains("deploy is a symbolic link"),
-        "{code}: {said}"
-    );
-    let newer = ["find", "/tmp/elsewhere", "/work", "-newer", "/tmp/before"];
-    assert_eq!(machine.done("0:0", &newer), "");
-
     let name = format!("{name}-kept");
     let machine = Machine::new(&name, &at, &["--cap-drop", "CHOWN"]);
     let (code, said) = machine.run("0:0", &init);
@@ -442,4 +431,81 @@ fn as_root() {
         "{code}: {said}"
     );
     assert_eq!(machine.paths().len(), 1, "{:?}", machine.paths());
+}
+
+/// Property: whatever the user of the installation puts in place of a folder or a file of it, a command of root goes
+/// through no symbolic link: it names the link, ends with an error, and makes, changes and gives away nothing, in the
+/// install folder and in the folder of root that the link names. One case for each kind of path that root writes: the
+/// data folder and one of its folders, the folder of your own rules, the backup folder, `deploy` and one of its folders,
+/// `.env`, and `secrets` for each command that writes it. Source of truth: `find` in the container, before and after.
+#[test]
+fn root_follows_no_link() {
+    const USER: &str = "65532:65532";
+    let name = fresh_name();
+    let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&name);
+    let _removed = Removed(at.clone());
+    fs::create_dir_all(&at).unwrap();
+    let machine = Machine::new(&name, &at, &[]);
+    let root = |line: &str| machine.done("0:0", &["sh", "-c", line]);
+    let user = |line: &str| machine.done(USER, &["sh", "-c", line]);
+    let init = [
+        BIN,
+        "init",
+        "--yes",
+        "--force",
+        "--relay",
+        "wss://a.example.com",
+    ];
+    let env = [BIN, "-c", "bigbrotr.toml", "config", "env"];
+    let toml = [BIN, "-c", "bigbrotr.toml", "key"];
+    let new = [&toml[..], &["new", "identity", "--confirm", "identity"]].concat();
+    // Without this file the program is on the host, where each folder has its own name.
+    root("mv /.dockerenv /dockerenv && mkdir -m 755 /srv/root");
+
+    root(&format!("chown {USER} ."));
+    user("ln -s /srv/root data");
+    let (code, said) = machine.run("0:0", &init);
+    assert!(
+        code != 0 && said.contains("data is a symbolic link"),
+        "{said}"
+    );
+    assert_eq!(machine.paths().len(), 2, "{:?}", machine.paths());
+    assert_eq!(root("find /srv/root"), "/srv/root\n");
+    user("rm data");
+
+    machine.done("0:0", &init);
+    user(
+        "printf 'COMPOSE_PROFILES=observe\\nBIGBROTR_BACKUP_URL=file:///work/backups/own\\n' >> .env && mkdir backups",
+    );
+    machine.done("0:0", &env);
+    let all = || root("find /work /srv/root -printf '%p %U %m %i %C@\\n' | sort");
+    const ROOT: &str = "/srv/root";
+    let secrets = [BIN, "init", "--secrets"];
+    let cases: &[(&str, &str, &str, &[&str])] = &[
+        ("data", ROOT, "true", &env),
+        ("data/clickhouse", ROOT, "true", &env),
+        ("local", ROOT, "true", &env),
+        ("local/observe", "/srv/root/none", "true", &env),
+        ("backups", ROOT, "true", &env),
+        ("deploy", ROOT, "true", &env),
+        ("deploy/clickhouse/users.d", ROOT, "true", &env),
+        (".env", "/srv/root/env", "cp -p old /srv/root/env", &env),
+        ("secrets", ROOT, "true", &secrets),
+        ("secrets", ROOT, "cp -p old/* /srv/root/", &new),
+    ];
+    for (path, target, first, command) in cases {
+        user(&format!("mv {path} old && ln -s {target} {path}"));
+        root(first);
+        let before = all();
+        let (code, said) = machine.run("0:0", command);
+        assert!(
+            code != 0 && said.contains(&format!("{path} is a symbolic link")),
+            "{path}: {code}: {said}"
+        );
+        assert_eq!(all(), before, "{path}: {said}");
+        user(&format!("rm {path} && mv old {path}"));
+        root("find /srv/root -mindepth 1 -delete");
+    }
+    machine.done("0:0", &env);
+    machine.done("0:0", &new);
 }

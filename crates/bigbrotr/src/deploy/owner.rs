@@ -1,15 +1,22 @@
 //! The owner of what a command makes in an install folder (docs/spec/deploy.md#root). No service runs as root, so what
 //! root makes there goes to the user of the services.
 
-use std::fs::{self, DirBuilder, File};
+use std::ffi::OsStr;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::{DirBuilderExt, fchown, lchown};
-use std::path::Path;
+use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::unix::fs::fchown;
+use std::path::{Path, PathBuf};
 
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret, read_secret_of};
+use rustix::fs::{AtFlags, CWD, Gid, Mode, OFlags, Uid, chownat, mkdirat, openat, unlinkat};
+use rustix::io::Errno;
 
 /// The user and the group of the image (`USER` of the `Dockerfile`).
 const IMAGE: (u32, u32) = (65_532, 65_532);
+
+/// How a folder on the way is opened: to go through it, not to read it.
+const FOLDER: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
 
 pub(crate) fn is_root() -> bool {
     rustix::process::geteuid().is_root()
@@ -46,9 +53,15 @@ impl Owner {
         self.0.is_some()
     }
 
-    /// Whether `path` is a symbolic link on which this process must not write: the user that root works for can make one.
-    pub(crate) fn refuses(self, path: &Path) -> bool {
-        self.is_another() && fs::symlink_metadata(path).is_ok_and(|m| m.is_symlink())
+    /// The first symbolic link on the way to `path`, itself included, where root works for another user: that user can
+    /// make one, and it could name any place of the host. So root follows none.
+    pub(crate) fn link(self, path: &Path) -> Option<PathBuf> {
+        let is_link = |p: &&Path| fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+        let links = path.ancestors().filter(is_link);
+        links
+            .last()
+            .filter(|_| self.is_another())
+            .map(Path::to_owned)
     }
 
     /// Gives a file that this process made and holds open.
@@ -61,31 +74,77 @@ impl Owner {
 
     /// Makes the folder `path` and the missing ones above it, and gives those that it made, or leaves none of them.
     pub(crate) fn make(self, path: &Path, mode: u32) -> io::Result<()> {
-        let mut missing: Vec<&Path> = path
-            .ancestors()
-            .take_while(|p| !p.as_os_str().is_empty() && !p.is_dir())
-            .collect();
         let mut made = Vec::new();
-        let done = (|| {
-            while let Some(folder) = missing.pop() {
-                match DirBuilder::new().mode(mode).create(folder) {
-                    Ok(()) => made.push(folder),
-                    // Of another process, since the look above.
-                    Err(e) if e.kind() == ErrorKind::AlreadyExists && folder.is_dir() => continue,
-                    Err(e) => return Err(e),
-                }
-                if let Some((uid, gid)) = self.0 {
-                    lchown(folder, Some(uid), Some(gid))?;
-                }
+        let done = self.open(path, |at, name| {
+            match mkdirat(at, name, Mode::from_raw_mode(mode)) {
+                Ok(()) => made.push((at.try_clone()?, name.to_owned())),
+                // Of another process, since the look for it.
+                Err(Errno::EXIST) => return Ok(()),
+                Err(e) => return Err(e.into()),
             }
-            Ok(())
-        })();
+            let Some((uid, gid)) = self.0 else {
+                return Ok(());
+            };
+            let (uid, gid) = (Uid::from_raw(uid), Gid::from_raw(gid));
+            let new = openat(at, name, FOLDER | OFlags::NOFOLLOW, Mode::empty())?;
+            Ok(chownat(new, "", Some(uid), Some(gid), AtFlags::EMPTY_PATH)?)
+        });
         if done.is_err() {
-            for folder in made.into_iter().rev() {
-                let _ = fs::remove_dir(folder);
+            for (at, name) in made.iter().rev() {
+                let _ = unlinkat(at, name.as_os_str(), AtFlags::REMOVEDIR);
             }
         }
-        done
+        done.map(|_| ())
+    }
+
+    /// The place of the file `path`, there or not, whose folder is there.
+    pub(crate) fn place(self, path: &Path) -> io::Result<Place> {
+        let (Some(name), true) = (path.file_name(), self.is_another()) else {
+            return Ok(Place {
+                path: path.to_owned(),
+                _folder: None,
+            });
+        };
+        let folder = self.open(path.parent().unwrap_or(Path::new("")), |_, _| {
+            Err(ErrorKind::NotFound.into())
+        })?;
+        let held = format!("/proc/self/fd/{}", folder.as_raw_fd());
+        Ok(Place {
+            path: Path::new(&held).join(name),
+            _folder: Some(folder),
+        })
+    }
+
+    /// Opens the folder `path` from one folder on its way to the next; `missing` makes one that is not there.
+    fn open(
+        self,
+        path: &Path,
+        mut missing: impl FnMut(&OwnedFd, &OsStr) -> io::Result<()>,
+    ) -> io::Result<OwnedFd> {
+        let mut how = FOLDER;
+        if self.is_another() {
+            how |= OFlags::NOFOLLOW;
+        }
+        let mut walk = || {
+            let mut at = openat(CWD, ".", how, Mode::empty())?;
+            for part in path.components() {
+                let name = part.as_os_str();
+                let mut next = openat(&at, name, how, Mode::empty());
+                if matches!(next, Err(Errno::NOENT)) {
+                    missing(&at, name)?;
+                    next = openat(&at, name, how, Mode::empty());
+                }
+                at = next?;
+            }
+            Ok(at)
+        };
+        walk().map_err(|e: io::Error| match self.link(path) {
+            Some(link) => io::Error::other(format!(
+                "{} is a symbolic link, which root does not follow here",
+                link.display()
+            )),
+            None => e,
+        })
     }
 
     /// A secret file of the installation: it belongs to the user that reads it, or that root works for.
@@ -94,6 +153,20 @@ impl Owner {
             Some((uid, _)) => read_secret_of(path, uid),
             None => read_secret(path),
         }
+    }
+}
+
+/// Where a file of the installation is made. Its folder is held open where root works for another user, so a link that
+/// takes its name later leads nothing out of it.
+pub(crate) struct Place {
+    path: PathBuf,
+    _folder: Option<OwnedFd>,
+}
+
+impl Place {
+    /// The file, as this process reaches it now.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
     }
 }
 
@@ -113,6 +186,40 @@ mod tests {
         Owner::default().make(&dir.join("a/b/c"), 0o700).unwrap();
         assert!(dir.join("a/b/c").is_dir());
         Owner::root().make(&dir.join("a/b"), 0o700).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Property: where root works for another user, nothing is made below a link of the installation, also not below one
+    /// that takes the place of a folder that is open already; the user itself follows its own links. Source of truth: the
+    /// folder that the link names, which stays empty.
+    #[test]
+    fn root_follows_no_link() {
+        let dir = std::env::temp_dir().join(format!("owner-link-{}", std::process::id()));
+        let (own, other) = (dir.join("own"), dir.join("other"));
+        fs::create_dir_all(own.join("deploy")).unwrap();
+        fs::create_dir_all(&other).unwrap();
+        std::os::unix::fs::symlink(&other, own.join("data")).unwrap();
+        let held = Owner::root().place(&own.join("deploy/file")).unwrap();
+        fs::rename(own.join("deploy"), own.join("before")).unwrap();
+        std::os::unix::fs::symlink(&other, own.join("deploy")).unwrap();
+        fs::write(held.path(), "").unwrap();
+        assert!(own.join("before/file").is_file());
+        for e in [
+            Owner::root()
+                .make(&own.join("data/clickhouse"), 0o700)
+                .unwrap_err(),
+            Owner::root()
+                .make(&own.join("deploy/roles/a"), 0o700)
+                .unwrap_err(),
+            Owner::root().place(&own.join("data/file")).err().unwrap(),
+        ] {
+            assert!(e.to_string().contains(" is a symbolic link"), "{e}");
+        }
+        assert_eq!(fs::read_dir(&other).unwrap().count(), 0);
+        Owner::default()
+            .make(&own.join("data/clickhouse"), 0o700)
+            .unwrap();
+        assert!(other.join("clickhouse").is_dir());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

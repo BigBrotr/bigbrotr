@@ -13,6 +13,7 @@ use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
 use bigbrotr_core::sign::SecretKey;
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use rustix::fs::OFlags;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -193,6 +194,11 @@ pub(crate) fn install(
     today: Date,
     owner: Owner,
 ) -> Result<Option<PathBuf>, NotWritten> {
+    let place = owner
+        .place(path)
+        .map_err(|e| NotWritten::Io("open the folder of the key file", e))?;
+    let named = path;
+    let path = place.path();
     let dir = match path.parent() {
         Some(d) if !d.as_os_str().is_empty() => d,
         _ => Path::new("."),
@@ -203,10 +209,6 @@ pub(crate) fn install(
     );
     if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
         return Err(NotWritten::Link);
-    }
-    if owner.refuses(dir) {
-        let e = ErrorKind::PermissionDenied.into();
-        return Err(NotWritten::Io("follow the link of its folder as root", e));
     }
     // Random, not the pid: in the `cli` container bigbrotr is always pid 1, so the file of a killed run would block
     // every later one. A file of that name is never deleted first: it may be the new file of a run going on now.
@@ -228,12 +230,13 @@ pub(crate) fn install(
             .and_then(|()| owner.give(&file))
             .and_then(|()| file.sync_all())
             .map_err(|e| NotWritten::Io("write the new key file", e))?;
-        let old = dir.join(format!("{name}.old-{today}"));
+        let old_name = format!("{name}.old-{today}");
+        let old = dir.join(&old_name);
         let kept = match std::fs::hard_link(path, &old) {
             Ok(()) => Some(old),
             Err(e) if e.kind() == ErrorKind::NotFound => None,
             Err(e) if e.kind() == ErrorKind::AlreadyExists => {
-                return Err(NotWritten::OldExists(old));
+                return Err(NotWritten::OldExists(named.with_file_name(old_name)));
             }
             Err(e) => return Err(NotWritten::Io("keep the old key file", e)),
         };
@@ -248,13 +251,15 @@ pub(crate) fn install(
         let tidy = kept
             .as_ref()
             .map_or(Ok(()), |old| {
-                std::fs::set_permissions(old, Permissions::from_mode(KEY_MODE))
+                let how = i32::try_from(OFlags::NOFOLLOW.bits()).unwrap_or_default();
+                let old = OpenOptions::new().read(true).custom_flags(how).open(old)?;
+                old.set_permissions(Permissions::from_mode(KEY_MODE))
             })
             .and_then(|()| File::open(dir).and_then(|d| d.sync_all()));
         if let Err(e) = tidy {
             tracing::warn!(error = %e, "the old key file or the folder was not finished");
         }
-        Ok(kept)
+        Ok(kept.map(|_| named.with_file_name(old_name)))
     })();
     if result.is_err() {
         // The new file never took the name, so nothing changed; it holds a key, so it goes.

@@ -1006,21 +1006,29 @@ impl Plan {
             )
             .into());
         }
-        let files = self.files.iter().map(|f| f.path).chain([ENV]);
-        let mut ways = files.flat_map(|path| Path::new(path).ancestors());
-        if let Some(link) = ways.find(|path| owner.refuses(path)) {
-            return Err(Refusal::new(
-                format!(
-                    "{} is a symbolic link, which config env does not follow as root",
-                    link.display()
-                ),
-                format!("sudo -u '#{}' bigbrotr config env", machine.uid),
-            )
-            .into());
+        let no_link = |path: &str, fix: String| match owner.link(Path::new(path)) {
+            None => Ok(()),
+            Some(link) => {
+                let link = link.display();
+                Err(Refusal::new(
+                    format!("{link} is a symbolic link, which config env does not follow as root"),
+                    fix,
+                ))
+            }
+        };
+        for path in self.files.iter().map(|f| f.path).chain([ENV]) {
+            let fix = format!("sudo -u '#{}' bigbrotr config env", machine.uid);
+            no_link(path, fix)?;
         }
         let mut written = Written::default();
         for folder in &self.folders {
-            match folder.state(machine.uid)? {
+            let state = folder.state(machine.uid)?;
+            // Nothing is made in a folder that is ready; for each other one, root would, or runs the printed command.
+            if !matches!(state, State::Ready) {
+                let fix = "put a folder in place of the link, or name in .env the folder itself";
+                no_link(&folder.path, fix.into())?;
+            }
+            match state {
                 State::Ready => {}
                 State::Missing => written.folders.push(folder.path.clone()),
                 State::Unseen => written.unseen.push(folder.path.clone()),
@@ -1052,6 +1060,8 @@ impl Plan {
 /// Puts `bytes` at `path`: a new file beside it, on disk, then a rename, so a reader has the old file or the new one,
 /// whole. The name begins with a dot, which ClickHouse and Prometheus do not read; under the lock no other run uses it.
 fn replace(path: &Path, bytes: &[u8], mode: u32, owner: Owner) -> io::Result<()> {
+    let place = owner.place(path)?;
+    let path = place.path();
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

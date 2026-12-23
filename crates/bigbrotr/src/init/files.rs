@@ -667,10 +667,6 @@ pub(super) fn missing_secrets() -> Result<Vec<String>, Failure> {
 
 fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
     let folder = Path::new("secrets");
-    if made.owner.refuses(folder) {
-        let e = io::Error::other("it is a symbolic link, which init does not follow as root");
-        return Err(not_written(folder, &e));
-    }
     if !folder.is_dir() {
         made.folder(folder, 0o700)?;
     }
@@ -729,7 +725,7 @@ impl Made {
             .write(true)
             .create_new(true)
             .mode(mode)
-            .open(path)?;
+            .open(self.owner.place(path)?.path())?;
         self.paths.push(path.to_owned());
         file.write_all(bytes)
             .and_then(|()| self.owner.give(&file))
@@ -748,6 +744,10 @@ impl Made {
             let _ = fs::remove_dir_all(tree);
         }
         for path in self.paths.into_iter().rev() {
+            let Ok(place) = self.owner.place(&path) else {
+                continue;
+            };
+            let path = place.path();
             if path.is_dir() {
                 let _ = fs::remove_dir(path);
             } else {
