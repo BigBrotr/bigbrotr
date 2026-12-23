@@ -2903,7 +2903,7 @@ mod doc {
         assert_eq!(
             listed["items"],
             json!([{
-                "id": "2027-02-02T0300Z", "tag": "daily", "bytes_written": 612_004_118, "pieces": 1,
+                "id": "2027-02-02T0300Z", "tag": null, "bytes_written": 612_004_118, "pieces": 1,
                 "pieces_shared": 0, "verified_partitions": 0, "partitions": 1
             }])
         );

@@ -1,17 +1,22 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs::Permissions;
+use std::num::NonZeroU16;
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::{Event, Kind, KindPolicy, Level, verify};
+use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::backup::target::Target;
+use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::writer::{Block, Checkpoint};
 
 use super::*;
 use crate::alerts::notify::tests::courier;
@@ -115,14 +120,31 @@ async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
     }
 }
 
-/// `n` rows in the partition of the month that begins at `month`, of the insert day `TODAY`, each with 1 KB that no
-/// codec makes smaller, and with no signature, so a scrub finds them all wrong.
-async fn events(db: &TempDb, month: i64, n: u32) {
-    let sql = format!(
-        "INSERT INTO events (created_at, ins, content, level) \
-         SELECT {month} + number, {TODAY}, randomString(1000), 'full' FROM numbers({n})"
-    );
-    db.clickhouse().query(&sql).execute().await.unwrap();
+/// Writes `blocks` through the import writer, a door to `events` that needs no relay, on the insert day `TODAY`: each
+/// block is one part.
+async fn import(db: &TempDb, blocks: impl IntoIterator<Item = Block>) {
+    let writer = db.store().import(NonZeroU16::MIN).await.unwrap();
+    let writer = writer.with_clock(Arc::new(Manual::new(NOW)));
+    for block in blocks {
+        writer.block(block, &Checkpoint::new()).await.unwrap();
+    }
+    writer.finish().await.unwrap();
+}
+
+/// A block of `events`, each admitted at level `full`.
+fn block(events: &[Event]) -> Block {
+    let mut block = Block::default();
+    for e in events {
+        let copy = received(e.to_json()).unwrap();
+        let policy = KindPolicy::all(Level::Full);
+        block.push_body(&verify::admit(&copy, &policy, 512 << 10, |_| None).unwrap());
+    }
+    block
+}
+
+/// `n` events in the partition of the month that begins at `month`.
+async fn events(db: &TempDb, month: u64, n: usize) {
+    Box::pin(import(db, [block(&synthetic_at(n, month))])).await;
 }
 
 /// The record of a slow backup: 2.5 MB in 50 parts, so in files that each take 2.5 s. The engine ends a `BACKUP` that
@@ -130,14 +152,32 @@ async fn events(db: &TempDb, month: i64, n: u32) {
 async fn slow_record(db: &TempDb) {
     let stop = format!("SYSTEM STOP MERGES {}.events", db.name());
     db.clickhouse().query_raw(&stop).execute().await.unwrap();
-    for _ in 0..50 {
-        events(db, JANUARY, 50).await;
-    }
+    let mut x = 1_u64;
+    // 6 random bits in each byte: a codec makes the 70 kB no smaller than 52 kB.
+    let mut noise = || {
+        x = x
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        char::from(b'0' + u8::try_from(x >> 58).unwrap())
+    };
+    let large: Vec<Block> = (0..50)
+        .map(|i| {
+            let content = (0..70_000).map(|_| noise()).collect();
+            block(&[signed(
+                &keys()[0],
+                JANUARY + i,
+                Kind(1),
+                Vec::new(),
+                content,
+            )])
+        })
+        .collect();
+    Box::pin(import(db, large)).await;
 }
 
 /// 2025-01-01 and 2025-02-01, 00:00 UTC.
-const JANUARY: i64 = 1_735_689_600;
-const FEBRUARY: i64 = 1_738_368_000;
+const JANUARY: u64 = 1_735_689_600;
+const FEBRUARY: u64 = 1_738_368_000;
 
 /// The known repeats that make January of `events` due for compaction (docs/spec/data.md#compaction, rule 2).
 /// The engine removes the parts that a rewrite replaced after 1 s, in place of 480 s: a compaction waits for that.
@@ -616,7 +656,13 @@ async fn a_failing_job_stops_no_other() {
 async fn a_wrong_row_raises_scrub_failed() {
     let db = TempDb::new().await;
     admin(&db, 0).await;
-    events(&db, JANUARY, 3).await;
+    // A source can state a `lean` event: with no content its id cannot be checked. These three have no signature.
+    let mut unsigned = Block::default();
+    for mut e in synthetic_at(3, JANUARY) {
+        e.sig = [0; 64];
+        unsigned.push_stated(&e, Poorer::Lean, 0);
+    }
+    Box::pin(import(&db, [unsigned])).await;
     let mut m = working(&db, no_target()).await;
     let (_, after) = until_idle(&mut m, NOW).await;
     let fires = async || {
