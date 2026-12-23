@@ -74,8 +74,10 @@ pub(crate) struct RelayListArgs {
     pub(crate) sort: Option<Sort>,
     #[command(flatten)]
     pub(crate) page: Page,
-    /// List the candidates instead
-    #[arg(long, conflicts_with = "aliases")]
+    /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
+    #[arg(long, conflicts_with_all = [
+        "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "sort",
+    ])]
     pub(crate) candidates: bool,
     /// List the aliases instead
     #[arg(long)]

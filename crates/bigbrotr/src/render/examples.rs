@@ -3,6 +3,7 @@
 //! api.md).
 
 use bigbrotr_core::doc::{ChecksDoc, RelaysDoc, SessionsDoc, SightingsDoc};
+use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -14,6 +15,14 @@ use crate::cli::Style;
 // Each list as a command prints one page of it: a new table, with no `--all`.
 pub(super) fn relays(doc: &RelaysDoc, style: &Style) -> String {
     relay::relays(doc, style, &mut Listing::default())
+}
+
+pub(super) fn sockets(doc: &RelaysDoc, style: &Style) -> String {
+    super::relay::sockets(doc, style, &mut Listing::default())
+}
+
+pub(super) fn candidates(doc: &Candidates, style: &Style) -> String {
+    super::relay::candidates(doc, style, &mut Listing::default())
 }
 
 pub(super) fn sessions(doc: &SessionsDoc, style: &Style) -> String {

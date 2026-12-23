@@ -14,6 +14,8 @@ use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::lookup::{self, CheckFilter, LookupError, RelayFilter, SessionFilter};
+use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::registry::{Unblocked, Was};
 use bigbrotr_store::{Error, Store};
 use schemars::JsonSchema;
@@ -22,7 +24,7 @@ use serde::Serialize;
 pub(crate) use add::{AddDoc, command as add};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
-use crate::cli::args::{CheckType, Health, Network, Scope, Sort, State};
+use crate::cli::args::{CheckType, Health, Network, Requires, Scope, Socket, Sort, State};
 use crate::cli::{
     Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Style, relay_reference,
@@ -53,23 +55,23 @@ fn file(
     crate::checked_file(global, out, &format!("{command} does not run"))
 }
 
-/// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant. The flags that
-/// this command does not map to the lookup yet (`--socket`, `--requires`, `--candidates`) refuse, so no list says less
-/// than it was asked.
+/// `relay list`: the pages of `bigbrotr.relays/1` (docs/spec/api.md#res-relays), all at one instant, or those of
+/// `bigbrotr.candidates/1`.
 pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
-    let unread = [
-        (!args.socket.is_empty(), "relay list --socket"),
-        (args.requires.is_some(), "relay list --requires"),
-        (args.candidates, "relay list --candidates"),
-    ];
-    if let Some((_, what)) = unread.iter().find(|(asked, _)| *asked) {
-        return Failure::unbuilt(what).print(out);
+    if args.candidates {
+        return candidates(&args.page, out);
     }
     let (config, _) = match file(global, out, "relay list") {
         Ok(file) => file,
         Err(code) => return code,
     };
     let filter = filter(args);
+    // The two questions about the socket: what the filter of the socket gives, and why a relay is down.
+    let text = if !args.socket.is_empty() || args.health == [Health::Down] {
+        render::relay::sockets
+    } else {
+        render::relay::relays
+    };
     crate::with_store(out, async |store| {
         let (collect, now_ms) = (collect(&config.relays), crate::date::now_ms());
         out.pages(
@@ -80,7 +82,25 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
                     .map_err(|e| refused(&e, None))
             },
             |page| page.next.as_ref(),
-            render::relay::relays,
+            text,
+        )
+        .await
+    })
+    .unwrap_or_else(|code| code)
+}
+
+/// `relay list --candidates`: the queue of the URLs that wait for validation.
+fn candidates(page: &Page, out: &Out) -> u8 {
+    crate::with_store(out, async |store| {
+        out.pages(
+            page,
+            async |cursor| {
+                lookup::candidates(&store, page.rows(), cursor)
+                    .await
+                    .map_err(|e| refused(&e, None))
+            },
+            |page| page.next.as_ref(),
+            render::relay::candidates,
         )
         .await
     })
@@ -102,11 +122,14 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         scope,
         state,
         health: args.health.iter().map(|h| health(*h)).collect(),
-        socket: Vec::new(),
+        socket: args.socket.iter().map(|s| socket(*s)).collect(),
         network: args.network.iter().map(|n| network(*n)).collect(),
         nip: args.nip,
         software: args.software.clone(),
-        requires: None,
+        requires: args.requires.map(|r| match r {
+            Requires::Auth => lookup::Requires::Auth,
+            Requires::Payment => lookup::Requires::Payment,
+        }),
         q: None,
         sort: match args.sort {
             Some(Sort::Events30d) | None => lookup::Sort::Events30d,
@@ -132,6 +155,16 @@ fn health(h: Health) -> d::Health {
         Health::Flaky => d::Health::Flaky,
         Health::Down => d::Health::Down,
         Health::Unknown => d::Health::Unknown,
+    }
+}
+
+fn socket(s: Socket) -> relay_status::Socket {
+    match s {
+        Socket::Probe => relay_status::Socket::Probe,
+        Socket::Connected => relay_status::Socket::Connected,
+        Socket::Backoff => relay_status::Socket::Backoff,
+        Socket::Refused => relay_status::Socket::Refused,
+        Socket::Revisit => relay_status::Socket::Revisit,
     }
 }
 

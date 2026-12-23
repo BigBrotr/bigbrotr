@@ -64,8 +64,12 @@ pub struct RelayItem {
     /// The reason of the latest state change (`validated`, `down-7d`, `refused-30d`, …).
     pub state_reason: String,
     pub health: Health,
+    /// Since when `health` is `down`; null for any other health.
+    pub down_since_ms: Option<i64>,
     /// Collect reads the relay now.
     pub collected: bool,
+    /// Null for a relay that is not collected and that collect has no status of.
+    pub live: Option<LiveSocket>,
     /// Null before the probe.
     pub class: Option<Class>,
     /// From NIP-11: null before v0.5.
@@ -94,6 +98,22 @@ pub struct RelayItem {
     pub reach: Option<Reach>,
     pub missing: Missing,
     pub links: SelfLink,
+}
+
+/// The socket of collect at a relay, from the status that collect writes every 10 s (docs/spec/collect.md#backoff).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LiveSocket {
+    /// `probe` (also before collect wrote a status), `connected`, `backoff` (it waits after a failure), `refused` (its
+    /// host is paused) or `revisit` (no live socket: a visit a day).
+    pub socket: String,
+    /// Failed attempts in a row.
+    pub attempts: u32,
+    /// The end of the wait: of the backoff, or of the pause of a refused host. Null when no attempt waits.
+    pub next_attempt_ms: Option<i64>,
+    /// The reason word of the last failure or refusal (`dns`, `tls`, `http`, `rate-limited`, …).
+    pub last_error: Option<String>,
+    /// The first refused round of the current run of refusals; null outside a run.
+    pub refused_since_ms: Option<i64>,
 }
 
 /// The events of the last complete month seen on this relay and on no other collected relay, with the coverage of

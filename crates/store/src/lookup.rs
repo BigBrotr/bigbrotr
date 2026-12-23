@@ -35,6 +35,7 @@ use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
+pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
 pub use door::{Door, Limit, Limits};
 pub use event::{Found, Plan};

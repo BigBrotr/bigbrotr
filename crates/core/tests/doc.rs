@@ -1571,9 +1571,10 @@ fn relay_lines_are_fields() {
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
     let head = spec_line("cli.md", "relay", "wss://relay.example.com/inbox · ");
-    let target = between(&head, "state alias of ", "\n");
-    let under = spec_line("cli.md", "relay", "no measurements: ");
-    assert_eq!(between(&under, "count under ", "\n"), target, "one target");
+    let state = spec_line("cli.md", "relay", "state       ○ alias ");
+    let target = between(&state, " of ", "\n");
+    let under = spec_line("cli.md", "relay", "under ");
+    assert_eq!(between(&under, "under ", "\n"), target, "one target");
     let doc = relay_with(|d| {
         d["url"] = json!(head.split(" · ").next().unwrap());
         d["state"] = json!("alias");
@@ -1837,8 +1838,8 @@ fn hostile_limited_answers() {
 // truth: the line of cli.md#event, parsed here, and data.md#current-state.
 #[test]
 fn event_holds_its_versions() {
-    let line = spec_line("cli.md", "event", "address ");
-    let versions = numbers(between(&line, "current version of ", " "))[0];
+    let line = spec_line("cli.md", "event", "         current version of ");
+    let versions = numbers(&line)[0];
     let event: Value = serde_json::from_str(&golden("event")).unwrap();
     assert_eq!(event["versions"], Value::Null, "kind 1 has no coordinate");
     let with = |kind: u16, level: &str, versions: Value| {

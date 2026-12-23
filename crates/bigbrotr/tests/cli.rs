@@ -864,7 +864,7 @@ async fn exit_codes() {
 
 /// One run of a command with no engine URL and no file of `-c`: it read its arguments, so it prints one JSON
 /// document, never a usage error of its arguments (exit 2 with no document): its result (exit 0, or 3 for a refused
-/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 1) for work
+/// URL), a problem of what its environment lacks (`engine-url` or `config`, exit 2), or `unbuilt` (exit 2) for work
 /// that another issue builds.
 fn reads_its_arguments(args: &[&str]) {
     let out = bigbrotr(&[args, &["--json"]].concat(), &[]);
@@ -875,7 +875,7 @@ fn reads_its_arguments(args: &[&str]) {
         Some(kind) => assert!(
             matches!(
                 (kind, out.status.code()),
-                ("/docs/problems#unbuilt", Some(1))
+                ("/docs/problems#unbuilt", Some(2))
                     | (
                         "/docs/problems#engine-url" | "/docs/problems#config",
                         Some(2)
@@ -932,8 +932,8 @@ fn v03_tree() {
             "500",
             "--cursor",
             "abc",
-            "--candidates",
         ],
+        &["relay", "list", "--candidates", "--limit", "500", "--all"],
         &["relay", "list", "--aliases", "--sort", "events_30d"],
         &[
             "relay",
@@ -1366,7 +1366,7 @@ fn problem_on_stdout() {
             ][..],
             2,
         ),
-        (&["relay", "list", "--socket", "refused"], 1),
+        (&["relay", "list", "--socket", "refused"], 2),
         (&["relay", "block", "wss://relay.example.com"], 2),
         (&["relay", "show", "https://relay.example.com"], 2),
         (&["event", nsec], 2),
@@ -1661,8 +1661,8 @@ fn v02_commands_print_their_flags() {
         "--since 2026-01-05 --until 2026-02",
     ] {
         let out = sync(window);
-        // The arguments are read; the work comes with the scheduler, so the command says so and exits 1.
-        assert_eq!(out.status.code(), Some(1), "{window}");
+        // The arguments are read; the work comes with the scheduler, so the command says so and exits 2.
+        assert_eq!(out.status.code(), Some(2), "{window}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["type"], "/docs/problems#unbuilt", "{window}");
     }

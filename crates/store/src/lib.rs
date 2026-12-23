@@ -620,7 +620,7 @@ impl StoreCmd {
         };
         std::iter::once(migrate)
             .chain(ops::OpsCmd::DOCUMENTS.iter().copied())
-            .chain([sql::DOCUMENT])
+            .chain([sql::DOCUMENT, lookup::CANDIDATES])
             .collect()
     }
 }

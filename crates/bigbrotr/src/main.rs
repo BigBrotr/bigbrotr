@@ -785,7 +785,7 @@ mod tests {
         assert_eq!(exit_code(missing.class), 4);
         assert_eq!(missing.problem.kind, "/docs/problems#not-found");
         assert_eq!(missing.problem.status, 404);
-        assert_eq!(exit_code(Failure::unbuilt("x").class), 1);
+        assert_eq!(exit_code(Failure::unbuilt("x").class), 2);
         assert_eq!(
             exit_code(Failure::usage(String::new(), String::new(), Vec::new()).class),
             2

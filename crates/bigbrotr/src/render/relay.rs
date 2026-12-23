@@ -9,6 +9,7 @@ use bigbrotr_core::doc::{
     CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
+use bigbrotr_store::lookup::Candidates;
 
 use super::form::{
     Columns, DOT, Listing, between, clock, count, day, first_items, hour_minute, minute,
@@ -114,8 +115,37 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
         cut: Some(0),
     };
     listing.rows(&mut s, style, &columns, &rows);
-    if !style.tty || listing.more {
+    if !footer(&mut s, doc, style, listing) {
         return s;
+    }
+    let mut meaning = Vec::new();
+    if columns.shows(SEEN, style) && doc.items.iter().any(|r| r.events_30d.is_some()) {
+        meaning.push(
+            "seen 30d: events of the last 30 days seen by this installation on the relay."
+                .to_owned(),
+        );
+    }
+    if let Some(m) = month.filter(|_| columns.shows(NO_OTHER, style)) {
+        meaning.push(format!(
+            "on no other: events of {} seen on this relay and on no other collected relay, restricted kinds left \
+             out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected relays \
+             that covered the month and could have held its events: {}",
+            inert_line(&m.month),
+            thousands(m.relays_covered),
+            docs(env!("CARGO_PKG_VERSION"), "coverage"),
+        ));
+    }
+    for line in meaning.iter().flat_map(|text| words(text, WIDTH)) {
+        let _ = writeln!(s, "{line}");
+    }
+    s
+}
+
+/// The end of a list of relays on a terminal: `… N more`, then `matching` and `counts`. False when nothing follows the
+/// rows: in a pipe, and before the last page.
+fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> bool {
+    if !style.tty || listing.more {
+        return false;
     }
     let shown = u64::try_from(doc.items.len()).unwrap_or(u64::MAX);
     if !listing.all && doc.matching > shown {
@@ -142,25 +172,131 @@ pub(crate) fn relays(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> S
             let _ = writeln!(s, "{line}");
         }
     }
-    let mut meaning = Vec::new();
-    if columns.shows(SEEN, style) && doc.items.iter().any(|r| r.events_30d.is_some()) {
-        meaning.push(
-            "seen 30d: events of the last 30 days seen by this installation on the relay."
-                .to_owned(),
-        );
+    true
+}
+
+/// `relay list --socket` and `--health down`: the socket of collect at each relay, and under its row since when it is
+/// down or refused, and why. No time counts to `as_of_ms`: it is the end of the record, not the time of the read.
+pub(crate) fn sockets(doc: &RelaysDoc, style: &Style, listing: &mut Listing) -> String {
+    if style.quiet {
+        return relays(doc, style, listing);
     }
-    if let Some(m) = month.filter(|_| columns.shows(NO_OTHER, style)) {
-        meaning.push(format!(
-            "on no other: events of {} seen on this relay and on no other collected relay, restricted kinds left \
-             out, as a share of its events that month; \"of {} covering\" is relays_covered, the collected relays \
-             that covered the month and could have held its events: {}",
-            inert_line(&m.month),
-            thousands(m.relays_covered),
-            docs(env!("CARGO_PKG_VERSION"), "coverage"),
-        ));
+    let instant = |ms: Option<i64>| or_dash(ms, |ms| format!("{}Z", second(ms).replace(' ', "T")));
+    let rows: Vec<Vec<String>> = doc
+        .items
+        .iter()
+        .map(|r| {
+            let (state, health) = (word(&r.state), word(&r.health));
+            let socket = r.live.as_ref();
+            let refused = socket.and_then(|s| s.refused_since_ms);
+            let error = socket.and_then(|s| s.last_error.as_deref());
+            let name = or_dash(socket, |s| inert_line(&s.socket));
+            let attempts = or_dash(socket, |s| s.attempts.to_string());
+            let next = socket.and_then(|s| s.next_attempt_ms);
+            if !style.tty {
+                return vec![
+                    url(style, &r.url),
+                    state,
+                    health,
+                    name,
+                    attempts,
+                    instant(next),
+                    instant(r.down_since_ms),
+                    instant(refused),
+                    or_dash(error, inert_line),
+                ];
+            }
+            let since = |word: &str, at: Option<i64>| {
+                at.map(|ms| format!("{word} since {} UTC", minute(ms)))
+            };
+            // A socket that is connected again keeps its last error, which says nothing about now.
+            let why = error.filter(|_| r.health == Health::Down || name != "connected");
+            let facts: Vec<String> = [
+                since("down", r.down_since_ms),
+                since("refused", refused),
+                why.map(inert_line),
+            ]
+            .into_iter()
+            .flatten()
+            .collect();
+            let mut row = vec![
+                url(style, &r.url),
+                format!("{} {state}", mark(r.state, r.health, false).show(style)),
+                health,
+                name,
+                attempts,
+                // A wait is a day at most, or a little more: the year says nothing.
+                or_dash(next, |ms| minute(ms).split_off(5)),
+            ];
+            if !facts.is_empty() {
+                row.push(facts.join(DOT));
+            }
+            row
+        })
+        .collect();
+    let mut s = String::new();
+    let columns = Columns {
+        header: &["URL", "STATE", "HEALTH", "SOCKET", "ATTEMPTS", "NEXT UTC"],
+        right: &[4],
+        from: &[],
+        cut: Some(0),
+    };
+    listing.rows(&mut s, style, &columns, &rows);
+    footer(&mut s, doc, style, listing);
+    s
+}
+
+/// `relay list --candidates`: one row per URL, and under it the reason of its last attempt.
+pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing) -> String {
+    let mut s = String::new();
+    if style.quiet {
+        for c in &doc.items {
+            let _ = writeln!(s, "{}", inert(&c.url));
+        }
+        return s;
     }
-    for line in meaning.iter().flat_map(|text| words(text, WIDTH)) {
-        let _ = writeln!(s, "{line}");
+    if style.tty && listing.first() && doc.items.is_empty() {
+        return "no candidates\n".to_owned();
+    }
+    let rows: Vec<Vec<String>> = doc
+        .items
+        .iter()
+        .map(|c| {
+            let mut row = vec![
+                url(style, &c.url),
+                word(&c.network),
+                inert_line(&c.source),
+                word(&c.status),
+                c.attempts.to_string(),
+                or_dash(c.next_attempt_ms, minute),
+            ];
+            match &c.last_reason {
+                Some(reason) if style.tty => {
+                    row.push(format!("last attempt: {}", inert_line(reason)))
+                }
+                reason if !style.tty => row.push(or_dash(reason.as_deref(), inert_line)),
+                _ => {}
+            }
+            row
+        })
+        .collect();
+    let columns = Columns {
+        header: &[
+            "URL",
+            "NETWORK",
+            "SOURCE",
+            "STATUS",
+            "ATTEMPTS",
+            "NEXT ATTEMPT UTC",
+        ],
+        right: &[4],
+        from: &[],
+        cut: Some(0),
+    };
+    listing.rows(&mut s, style, &columns, &rows);
+    if style.tty && !listing.more {
+        let _ = writeln!(s, "{} candidates", thousands(doc.matching));
+        listing.next(&mut s, style, doc.next.as_ref());
     }
     s
 }

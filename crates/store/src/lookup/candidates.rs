@@ -4,8 +4,10 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::Network;
+use bigbrotr_core::doc::{Document, Network};
 use bigbrotr_core::unix_ms;
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
 
 use super::{LookupError, cursor};
 use crate::census_reads::{Word, get};
@@ -13,8 +15,14 @@ use crate::pg::Again;
 use crate::pg::rows::candidate::Status;
 use crate::{Store, count, pg_error};
 
-/// One row of the queue.
-#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) const DOCUMENT: Document = Document {
+    name: "candidates",
+    major: 1,
+    schema: || schemars::schema_for!(Candidates),
+};
+
+/// One URL of the queue.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Candidate {
     /// The canonical URL, as the URL rules gave it; text from a relay or an event, so a surface prints it inert.
     pub url: String,
@@ -32,13 +40,22 @@ pub struct Candidate {
     pub last_reason: Option<String>,
 }
 
-/// One page of the queue: at most `limit` rows, `matching` the rows of the whole queue, `next` the cursor of the
-/// next page.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// `bigbrotr.candidates/1`: a page of the queue, in byte order of the URL.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Candidates {
-    pub items: Vec<Candidate>,
+    pub format: CandidatesFormat,
+    pub ok: bool,
+    /// The candidates of the whole queue.
     pub matching: u64,
+    pub items: Vec<Candidate>,
+    /// The `--cursor` of the next page; `null` on the last one.
     pub next: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum CandidatesFormat {
+    #[serde(rename = "bigbrotr.candidates/1")]
+    V1,
 }
 
 /// The page after the cursor `after`, a `next` of an earlier page of this queue; a cursor of another page is
@@ -101,8 +118,10 @@ pub(super) async fn candidates(
         .flatten();
     items.truncate(limit);
     Ok(Candidates {
-        items,
+        format: CandidatesFormat::V1,
+        ok: true,
         matching: count(usize::try_from(total).unwrap_or(0)),
+        items,
         next,
     })
 }

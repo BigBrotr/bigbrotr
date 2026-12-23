@@ -80,7 +80,7 @@ impl Failure {
     /// A command whose arguments this build reads but whose work is not in it yet: nothing done.
     pub(crate) fn unbuilt(command: &str) -> Failure {
         Failure::new(
-            Class::Runtime,
+            Class::Usage,
             ProblemType::Unbuilt,
             format!("bigbrotr {command} is not in this build"),
             format!(

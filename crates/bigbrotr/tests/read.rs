@@ -15,6 +15,8 @@ mod pages;
 mod record;
 #[path = "read/relay.rs"]
 mod relay;
+#[path = "read/relay_list.rs"]
+mod relay_list;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};

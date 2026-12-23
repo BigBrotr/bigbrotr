@@ -7,8 +7,8 @@ use std::collections::HashMap;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    AddressCounts, Health, Missing, MissingWord, Network, RegistryCounts, RelayItem, RelayState,
-    RelaysDoc, RelaysFormat, SelfLink,
+    AddressCounts, Health, LiveSocket, Missing, MissingWord, Network, RegistryCounts, RelayItem,
+    RelayState, RelaysDoc, RelaysFormat, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
 use serde::Serialize;
@@ -355,13 +355,24 @@ fn item(r: &Registered, health: Health, facts: Option<&Facts>, collect: &Collect
             .map(|k| (k.to_owned(), MissingWord::NotCollected))
             .collect()
     };
+    let socket = r.socket.or(collected.then_some(Socket::Probe));
     RelayItem {
         url: r.url.clone(),
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
         health,
+        down_since_ms: r.down_since_ms.filter(|_| health == Health::Down),
         collected,
+        live: socket.map(|socket| LiveSocket {
+            socket: socket.as_str().to_owned(),
+            attempts: u32::try_from(r.attempts).unwrap_or(0),
+            next_attempt_ms: r
+                .next_attempt_ms
+                .or(r.refused_until_ms.filter(|_| socket == Socket::Refused)),
+            last_error: r.last_error.clone(),
+            refused_since_ms: r.refused_since_ms,
+        }),
         class: r.class,
         software: None,
         version: None,
