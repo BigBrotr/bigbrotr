@@ -1,9 +1,10 @@
 -- The outbox check of the author {P} at the end of the insert day {T} (docs/spec/api.md#res-author): one row for each
 -- relay of the current relay_list, with the events of the last 90 days that pass each test and the ones before it. An
 -- event that is expected and not seen is one that bb.presence calls absent: the prunes and the sessions are read by its
--- rules. The events, the lists, the sessions and the checks are those up to {T}; the prunes, the horizons and the
--- sightings are read as they are now, as each can only take away a miss. So is {OFF_TO}, the last insert day without
--- provenance: 0 when it was never off, 65535 while it is.
+-- rules. Before the first test, the events that the relay no longer has to hold go (#outbox-counted). The events, the
+-- lists, the sessions and the checks are those up to {T}; the prunes, the horizons, the sightings, the current versions
+-- and the requests to delete are read as they are now, as each can only take away a miss. So is {OFF_TO}, the last
+-- insert day without provenance: 0 when it was never off, 65535 while it is.
 WITH
   (toUInt64({T}) + 1) * 86400 AS w_to,
   w_to - 7776000 AS w_from,               -- 90 days (start value)
@@ -49,9 +50,13 @@ WITH
   (SELECT groupArray((JSONExtract(arg, 'kinds', 'Array(UInt16)'),
                       if(JSONHas(arg, 'before'), JSONExtractUInt(arg, 'before'), 0), at))
    FROM prunes WHERE what = 'kind') AS kinds_removed,
-  -- the events by the full key, so none of a key with the same first 8 bytes
+  -- the events by the full key, so none of a key with the same first 8 bytes. A relay may drop a request to vanish.
   ev AS (
-    SELECT created_at, id, kind, ins > {OFF_TO} AS is_recorded,
+    SELECT created_at, id, kind, d, ins > {OFF_TO} AS is_recorded,
+           kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS is_version,
+           -- as bb.event: a number of more than 19 digits is never in the past, and 0 is no expiration
+           match(expiration, '^0*[1-9][0-9]{0,18}$') AND toUInt64OrZero(expiration) <= toUnixTimestamp(now())
+             AS is_expired,
            toYYYYMM(toDateTime(created_at, 'UTC')) AS month,
            month NOT IN (SELECT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM prunes
                          WHERE what IN ('months', 'provenance', 'keep'))
@@ -61,15 +66,48 @@ WITH
            AND NOT arrayExists(p -> has(p.1, kind) AND if(p.2 > 0, month < p.2, created_at <= p.3), kinds_removed)
              AS is_kept
     FROM (
-      SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, min(e.ins) AS ins FROM bigbrotr.events AS e
+      SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, min(e.ins) AS ins,
+             any(if(e.kind >= 30000, arrayFirst(t -> t[1] = 'd', e.tags)[2], '')) AS d,
+             any(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]) AS expiration
+      FROM bigbrotr.events AS e
       WHERE e.kind IN (SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {P}) AND e.kind NOT IN {RESTRICTED}
-        AND e.pubkey = {P} AND e.created_at >= w_from AND e.created_at < w_to AND e.ins <= {T}
+        AND e.kind != 62 AND e.pubkey = {P} AND e.created_at >= w_from AND e.created_at < w_to AND e.ins <= {T}
       GROUP BY created_at, id)),
-  -- each event with each relay that the version of its time names
+  -- the current version of each coordinate of the window
+  winners AS (
+    SELECT w.1 AS created_at, bitNot(w.2) AS id FROM (
+      SELECT max(w) AS w FROM bigbrotr.current
+      WHERE pubkey = {P} AND (kind, d) IN (SELECT kind, d FROM ev WHERE is_version) GROUP BY kind, d)),
+  -- the events that the author asked to delete, by id or by coordinate; no request deletes another one
+  targets AS (
+    SELECT id, created_at,
+           arrayJoin([('e', if(kind = 5, '', substring(id, 1, 32))),
+                      ('a', if(is_version, concat(toString(kind), ':', lower(hex({P})), ':', d), ''))]) AS target
+    FROM ev),
+  deleted AS (
+    SELECT e.id AS id
+    FROM targets AS e INNER JOIN (
+      SELECT toString(tk) AS tk, target, del_ca FROM bigbrotr.deletion
+      WHERE tk IN ('e', 'a') AND target != '' AND target IN (SELECT target.2 FROM targets) AND author = {P}) AS q
+      ON q.tk = e.target.1 AND q.target = e.target.2
+    WHERE q.tk = 'e' OR q.del_ca >= e.created_at),
+  -- the last request to vanish of each relay that one names, by any address of it; the name '' is every relay
+  vanished AS (
+    SELECT if(v.url = '', '', if(k.relay = 0, v.url, toString(k.relay))) AS name, max(v.del_ca) AS until
+    FROM (SELECT arrayJoin(splitByChar(' ', scope)) AS url, del_ca FROM bigbrotr.deletion
+          WHERE tk = 'v' AND target = {P} AND author = {P} AND scope != 'none') AS v
+    LEFT JOIN known AS k ON k.url = v.url GROUP BY name),
+  -- each event with each relay that the version of its time names and that still has to hold it. `current` can lack the
+  -- coordinate of a removed event, which the test of the prunes takes out.
   declared AS (
     SELECT ev.*, s.name AS name
-    FROM ev CROSS JOIN (SELECT * FROM spans WHERE name IN (SELECT name FROM lst)) AS s
-    WHERE s.t_from <= ev.created_at AND ev.created_at < s.t_to),
+    FROM ev CROSS JOIN (
+      SELECT s.*, v.until AS until FROM spans AS s LEFT JOIN vanished AS v ON v.name = s.name
+      WHERE s.name IN (SELECT name FROM lst)) AS s
+    WHERE s.t_from <= ev.created_at AND ev.created_at < s.t_to AND ev.created_at > s.until
+      AND ev.created_at > assumeNotNull((SELECT max(until) FROM vanished WHERE name = ''))
+      AND NOT ev.is_expired AND ev.id NOT IN (SELECT id FROM deleted)
+      AND (NOT ev.is_version OR NOT ev.is_kept OR (ev.created_at, ev.id) IN (SELECT created_at, id FROM winners))),
   -- the closed sessions that covered a part of the 90 days, any access: the kinds that the filter lists, as those kept or
   -- as those skipped, and what the session proves nothing of: its saturated seconds and the ids that the relay announced
   -- and did not serve, of which the row has the first 100
