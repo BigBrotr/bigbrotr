@@ -742,33 +742,54 @@ CREATE TABLE IF NOT EXISTS deletion (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- follows, relay_list, write_relay_span and relay_declared are built whole after their input changes and swapped in.
+-- The lists of an author over time (docs/spec/statistics.md#lists). A day writes the rows of the authors with a new version.
 
-CREATE TABLE IF NOT EXISTS follows (
-  dst FixedString(32) COMMENT 'The followed key: a valid p tag of the current kind 3 of src.',
-  src FixedString(32) COMMENT 'The author of the kind 3.'
-) ENGINE = MergeTree ORDER BY (dst, src)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+-- The versions of the lists that a step reads, made new for each step: no fsync, as for day_pairs
+CREATE TABLE IF NOT EXISTS list_versions (
+  kind       UInt16          COMMENT 'Kind of the list: 3, 10000 or 10002.',
+  author     FixedString(32) COMMENT 'The author.',
+  now        UInt8           COMMENT '1: the state with every version. 0: the state before the insert days of the step.',
+  created_at UInt64          COMMENT 'created_at of the version.',
+  id         FixedString(32) COMMENT 'Id of the version.',
+  ins        UInt16          COMMENT 'Insert day of the version.',
+  tags_known UInt8           COMMENT '0: the version is stored at meta, so what it names is not known.',
+  n          UInt32          COMMENT 'Place among the versions of the author that hold; from 2147483650, two apart: one that holds for no time.',
+  t_to       UInt64          COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.'
+) ENGINE = MergeTree ORDER BY (kind, author, now, n) SETTINGS storage_policy = 'derived';
 
-CREATE TABLE IF NOT EXISTS relay_list (
-  pubkey FixedString(32)        COMMENT 'The author of the current kind 10002.',
-  url    String                 COMMENT 'The listed relay, canonical by the URL rules, as relays.url.',
-  marker LowCardinality(String) COMMENT 'read, write, or empty for both.'
-) ENGINE = MergeTree ORDER BY (pubkey, url)
+-- Which key an author named in a list, from when to when: one row per unbroken span of versions that name the key, and one
+-- per version with the zero key. The key order reads the lists that name a key
+CREATE TABLE IF NOT EXISTS list_span (
+  kind       UInt16          COMMENT 'Kind of the list: 3 follows, 10000 mutes.',
+  target     FixedString(32) COMMENT 'A named key; 32 zero bytes: the row of a version itself.',
+  author     FixedString(32) COMMENT 'The author of the list.',
+  t_from     UInt64          COMMENT 'created_at of the first version of the span.',
+  list       FixedString(32) COMMENT 'Id of that version.',
+  t_to       UInt64          COMMENT 'created_at of the first version after the span; 2^64 - 1: none, so the span is open. t_from: the version held for no time.',
+  ins        UInt16          COMMENT 'Insert day of the first version of the span.',
+  tags_known UInt8           COMMENT '0: the version is stored at meta, so the keys that it names are not known.',
+  written    UInt16          COMMENT 'The last insert day of the step that wrote the row: of two rows of one span the newer one counts.',
+  gone       UInt8           COMMENT '1: no such span any more, because a late version moved its start.'
+) ENGINE = ReplacingMergeTree(written, gone) ORDER BY (kind, target, author, t_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS write_relay_span (
-  pubkey     FixedString(32) COMMENT 'The author of the kind 10002 version.',
-  url        String          COMMENT 'A write relay of the version, canonical by the URL rules; empty on the row of the version itself.',
-  t_from     UInt64          COMMENT 'created_at of the version.',
-  t_to       UInt64          COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
-  list       FixedString(32) COMMENT 'Id of the version.',
-  tags_known UInt8           COMMENT '0: the version is stored at meta, so its relays are not known.'
-) ENGINE = MergeTree ORDER BY (pubkey, url, t_from)
+  pubkey     FixedString(32)        COMMENT 'The author of the kind 10002 version.',
+  url        String                 COMMENT 'A relay of the version, canonical by the URL rules; empty on the row of the version itself.',
+  marker     LowCardinality(String) COMMENT 'read, write, or empty for both, and on the row of the version.',
+  t_from     UInt64                 COMMENT 'created_at of the version.',
+  list       FixedString(32)        COMMENT 'Id of the version.',
+  t_to       UInt64                 COMMENT 'created_at of the next competing version of the author; 2^64 - 1: none.',
+  tags_known UInt8                  COMMENT '0: the version is stored at meta, so its relays are not known.'
+) ENGINE = ReplacingMergeTree ORDER BY (pubkey, url, marker, t_from, list)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
+
+-- Not a view of bb: the relays of the current kind 10002 of each author
+CREATE OR REPLACE VIEW relay_list AS
+SELECT pubkey, url, marker FROM bigbrotr.write_relay_span FINAL
+WHERE t_to = 18446744073709551615 AND url != '';
 
 CREATE TABLE IF NOT EXISTS author_relay (
   pk8   FixedString(8) COMMENT 'First 8 bytes of the author.',
@@ -1187,29 +1208,8 @@ FROM bigbrotr.absence_pairs
 WHERE class != 'out'
   AND (served OR declared AND (author, relay) IN (SELECT author, relay FROM lists WHERE others > 0 AND there * 5 >= others * 4));
 
--- The graph tables of v0.10 (docs/spec/statistics.md#v010): the follow history, the mutes, the counts per key and the
--- ranking. follow_span and mutes are built again whole after each step of current and swapped in.
-
--- One row per (kind 3 version, followed key), and one for the version itself. The key order reads the followers of a key
-CREATE TABLE IF NOT EXISTS follow_span (
-  author     FixedString(32) COMMENT 'The author of the list.',
-  target     FixedString(32) COMMENT 'A followed key; 32 zero bytes: the row of the version itself.',
-  t_from     UInt64 COMMENT 'created_at of the version.',
-  t_to       UInt64 COMMENT 'created_at of the next competing version of the author; 18446744073709551615: none.',
-  list       FixedString(32) COMMENT 'Id of the version.',
-  ins        UInt16 COMMENT 'Insert day of the version.',
-  tags_known UInt8  COMMENT '0: the version is stored at meta, so its follows are not known.'
-) ENGINE = MergeTree ORDER BY (target, author, t_from)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
-
--- The public p tags of each current kind 10000 list
-CREATE TABLE IF NOT EXISTS mutes (
-  dst FixedString(32) COMMENT 'The muted key.',
-  src FixedString(32) COMMENT 'The author of the mute list.'
-) ENGINE = MergeTree ORDER BY (dst, src)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+-- The graph tables of v0.10 (docs/spec/statistics.md#v010): the counts per key and the ranking. The follows and the mutes
+-- are in list_span.
 
 -- What the author document and the NIP-85 assertions count per key: one row per key and insert day
 CREATE TABLE IF NOT EXISTS author_counts (
@@ -2210,10 +2210,11 @@ CREATE OR REPLACE VIEW bb.follows (
   follower String         COMMENT 'The author of the current kind 3 that names it, lower-case hex.',
   as_of    Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
 ) AS
-SELECT lower(hex(dst)) AS followed, lower(hex(src)) AS follower,
-       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'follows') AS as_of
-FROM bigbrotr.follows
-COMMENT 'The current follows: one row per valid key in the current kind 3 of each author, no self-follow.';
+SELECT lower(hex(target)) AS followed, lower(hex(author)) AS follower,
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'list_span') AS as_of
+FROM bigbrotr.list_span FINAL
+WHERE kind = 3 AND t_to = 18446744073709551615 AND target != toFixedString('', 32)
+COMMENT 'The current follows: one row per valid key in the newest kind 3 of each author, no self-follow.';
 
 CREATE OR REPLACE VIEW bb.relay_list (
   pubkey String           COMMENT 'The author of the current kind 10002, lower-case hex.',
@@ -2224,7 +2225,7 @@ CREATE OR REPLACE VIEW bb.relay_list (
 ) AS
 SELECT lower(hex(l.pubkey)) AS pubkey, l.url AS url, if(r.relay = '', l.url, r.relay) AS relay,
        nullIf(toString(l.marker), '') AS marker,
-       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_list') AS as_of
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span') AS as_of
 FROM bigbrotr.relay_list AS l
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relays AS a
@@ -2249,7 +2250,7 @@ SELECT lower(hex(w.pubkey)) AS pubkey, nullIf(w.url, '') AS url, nullIf(if(r.rel
        toBool(w.tags_known) AS tags_known,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'write_relay_span')
          AS as_of
-FROM bigbrotr.write_relay_span AS w
+FROM (SELECT * FROM bigbrotr.write_relay_span FINAL WHERE marker != 'read') AS w
 LEFT JOIN (SELECT a.url AS url, any(c.url) AS relay
            FROM bigbrotr.relays AS a
            INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS c
@@ -2876,30 +2877,32 @@ COMMENT 'The same per author, for the authors with 20 expected events or more on
 -- v0.10: the graph.
 
 CREATE OR REPLACE VIEW bb.follow_span (
-  followed   Nullable(String) COMMENT 'The followed key, lower-case hex; NULL: the row of the list itself, one per list, also of an empty one.',
-  follower   String           COMMENT 'The author of the list, lower-case hex.',
-  t_from     UInt64           COMMENT 'created_at of the list, Unix seconds.',
-  t_to       Nullable(UInt64) COMMENT 'created_at of the next list of the follower; NULL: this is the newest.',
-  list_id    String           COMMENT 'Id of the list, a kind 3 event, lower-case hex.',
-  insert_day Date             COMMENT 'The UTC day the list entered.',
+  followed   Nullable(String) COMMENT 'The followed key, lower-case hex; NULL: the row of a list itself, one per list, also of an empty one.',
+  follower   String           COMMENT 'The author of the lists, lower-case hex.',
+  t_from     UInt64           COMMENT 'created_at of the first list of the span, Unix seconds.',
+  t_to       Nullable(UInt64) COMMENT 'created_at of the first list after it that does not name the key; NULL: the newest list names it.',
+  list_id    String           COMMENT 'Id of the first list of the span, a kind 3 event, lower-case hex.',
+  insert_day Date             COMMENT 'The UTC day that list entered.',
   tags_known Bool             COMMENT 'false: the list is stored at meta, so its follows are not known.',
   as_of      Nullable(Date)   COMMENT 'The last insert day in the table, UTC.'
 ) AS
 SELECT nullIf(lower(hex(t.target)), repeat('0', 64)) AS followed, lower(hex(t.author)) AS follower,
        t.t_from AS t_from, nullIf(t.t_to, 18446744073709551615) AS t_to, lower(hex(t.list)) AS list_id,
        toDate(t.ins) AS insert_day, toBool(t.tags_known) AS tags_known,
-       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'follow_span') AS as_of
-FROM bigbrotr.follow_span AS t
-COMMENT 'Which list of an author named which key, and from when to when. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.';
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'list_span') AS as_of
+FROM bigbrotr.list_span AS t FINAL
+WHERE t.kind = 3
+COMMENT 'Which author followed which key, from when to when: one row per unbroken run of lists that name the key. Only the lists that this installation holds: the follows before a list that it missed or removed hold longer here. A row with t_to = t_from never held.';
 
 CREATE OR REPLACE VIEW bb.mutes (
   muted String         COMMENT 'The muted key, lower-case hex.',
   muter String         COMMENT 'The author of the mute list, lower-case hex.',
   as_of Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
 ) AS
-SELECT lower(hex(t.dst)) AS muted, lower(hex(t.src)) AS muter,
-       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'mutes') AS as_of
-FROM bigbrotr.mutes AS t
+SELECT lower(hex(t.target)) AS muted, lower(hex(t.author)) AS muter,
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'list_span') AS as_of
+FROM bigbrotr.list_span AS t FINAL
+WHERE t.kind = 10000 AND t.t_to = 18446744073709551615 AND t.target != toFixedString('', 32)
 COMMENT 'The keys that the current public mute list of an author names (kind 10000). The encrypted part of a list is never read.';
 
 CREATE OR REPLACE VIEW bb.author_counts (

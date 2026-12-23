@@ -12,11 +12,13 @@ use super::sql;
 use crate::Error;
 
 /// The tables that a raise can mark.
-const TABLES: [Table; 4] = [
+const TABLES: [Table; 6] = [
     Table::AuthorCounts,
     Table::Deletion,
     Table::FacetDay,
     Table::FacetMonth,
+    Table::ListSpan,
+    Table::WriteRelaySpan,
 ];
 
 /// Whether a raise of `kind` from the level `from` to `to` changes rows of `table`. None changes `current`: `meta` keeps
@@ -36,6 +38,11 @@ fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
         Table::AuthorCounts => {
             matches!(kind, Kind(1 | 7 | 1984)) && from == Level::Meta && to != Level::Meta
         }
+        // They read the tags of the lists.
+        Table::ListSpan => {
+            matches!(kind, Kind(3 | 10_000)) && from == Level::Meta && to != Level::Meta
+        }
+        Table::WriteRelaySpan => kind == Kind(10_002) && from == Level::Meta && to != Level::Meta,
         Table::ZapInvoice | Table::ZapMonth | Table::ZapSignerMonth => {
             kind == Kind(9735) && from == Level::Meta && to != Level::Meta
         }

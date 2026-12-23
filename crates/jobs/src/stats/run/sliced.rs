@@ -23,7 +23,7 @@ const BLOCKS: [(&str, &str); 3] = [
 /// One fill of `target`, sent slice by slice.
 #[derive(Clone, Copy, Debug)]
 pub struct Sliced<'a> {
-    pub target: Target<'a>,
+    pub target: Target,
     /// The `INSERT INTO <table>_slice … SELECT` of one slice: each read of the record in it names
     /// `created_at BETWEEN {a} AND {b} AND id BETWEEN unhex({i}) AND unhex({j})`.
     pub sql: &'a str,
@@ -72,7 +72,7 @@ pub async fn sliced(
 /// The statement of one part of a fill: an `INSERT INTO <table>_slice … SELECT`, with the parameters that every part has.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::stats) struct Statement<'a> {
-    pub(in crate::stats) target: Target<'a>,
+    pub(in crate::stats) target: Target,
     pub(in crate::stats) sql: &'a str,
     pub(in crate::stats) params: Params<'a>,
 }
@@ -107,7 +107,7 @@ pub(in crate::stats) async fn in_parts<'a, P: Copy>(
             |query, (name, value)| query.with_setting(*name, *value),
         );
         if let Err(error) = send(job, session, query, kind).await {
-            let smaller = if over_memory(&error) {
+            let smaller = if is_over_memory(&error) {
                 cut(part).await?
             } else {
                 Vec::new()
@@ -154,7 +154,9 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
     }
     let least = found.iter().map(|ends| ends.least).min();
     let most = found.iter().map(|ends| ends.most).max();
-    let halves = least.zip(most).and_then(|(least, most)| between(least, most));
+    let halves = least
+        .zip(most)
+        .and_then(|(least, most)| between(least, most));
     Ok(halves.map_or_else(Vec::new, |(j, i)| {
         vec![Slice { j, ..slice }, Slice { i, ..slice }]
     }))
@@ -190,7 +192,7 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
 /// with which the same refusal answers when another thread of the statement was writing at that moment
 /// (docs/spec/statistics.md#slice-cut). The text of the engine can quote the bytes of an id, and of a text that is not
 /// UTF-8 the client keeps the code alone, with no full stop after it.
-fn over_memory(error: &Error) -> bool {
+pub(in crate::stats) fn is_over_memory(error: &Error) -> bool {
     matches!(
         error,
         Error::Store(bigbrotr_store::Error::ClickHouse {
@@ -204,7 +206,7 @@ fn over_memory(error: &Error) -> bool {
 mod tests {
     use clickhouse::error::Error as Engine;
 
-    use super::{between, over_memory};
+    use super::{between, is_over_memory};
     use crate::Error;
 
     // Property: a refusal of memory is known by its two codes, with the text of the engine and without it, and no other
@@ -213,7 +215,7 @@ mod tests {
     #[test]
     fn over_memory_by_its_code() {
         let refused = |text: &str| {
-            over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
+            is_over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
                 at: "a test".to_owned(),
                 source: Engine::BadResponse(text.to_owned()),
             }))

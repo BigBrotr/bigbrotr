@@ -15,6 +15,8 @@ text_enum! {
         Deletion = "deletion",
         FacetDay = "facet_day",
         FacetMonth = "facet_month",
+        ListSpan = "list_span",
+        WriteRelaySpan = "write_relay_span",
         ZapInvoice = "zap_invoice",
         ZapMonth = "zap_month",
         ZapSignerMonth = "zap_signer_month",

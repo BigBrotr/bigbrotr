@@ -481,8 +481,8 @@ pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
 
 /// Rebuilds in one run every table that needs it at `now` (docs/spec/statistics.md#rebuild, "When a table is rebuilt"):
 /// one with no `derived` row, one whose rebuild stopped, a `sum` table whose step stopped, one whose rows count canonical
-/// relays by another relay map than the loaded one, one with a level raise after its wait, `deletion` once a refetch of
-/// requests has ended, and one with a queued job row `rebuild:<table>`. `None`: no table needs it, no insert day is
+/// relays by another relay map than the loaded one, one with a level raise after its wait, a table of lists after a prune
+/// of its kinds, `deletion` once a refetch of requests has ended, and one with a queued job row `rebuild:<table>`. `None`: no table needs it, no insert day is
 /// closed (for `relay_reach`: no day has ended for the census), or another process rebuilds one of them.
 pub async fn trigger(
     job: Job<'_>,
@@ -561,12 +561,37 @@ async fn needed(
         });
         let marks = level_raise::due(session, name, now).await?;
         let is_asked = asked.contains(&lock_of(name)) || (name == "deletion" && lacks_refetched);
-        if !stands || is_asked || !marks.is_empty() {
+        let is_pruned = match table {
+            Table::Day(step) => match step.lists() {
+                Some(kinds) => last_prune(job, kinds).await? > pruned(session, name).await?,
+                None => false,
+            },
+            _ => false,
+        };
+        if !stands || is_asked || is_pruned || !marks.is_empty() {
             needed.tables.push(name);
         }
         needed.raises.push((name, marks));
     }
     Ok(needed)
+}
+
+/// The last prune action that took events of `kinds`: a day writes only the authors with a new version, so the versions
+/// that a prune took stay in a table of lists until its rebuild (docs/spec/statistics.md#lists).
+async fn last_prune(job: Job<'_>, kinds: &[u16]) -> Result<u64, Error> {
+    const FILE: &str = "last_prune";
+    let last: Vec<u64> = run::read(job, sql::load(FILE)?, &[("kinds", kinds.into())], FILE).await?;
+    Ok(last.first().copied().unwrap_or(0))
+}
+
+/// The `last_prune` at the last rebuild of `table`; 0: before every one.
+async fn pruned(session: &Session, table: &str) -> Result<u64, Error> {
+    let position = session.position(&pruned_of(table)).await?;
+    Ok(position.and_then(|p| p.as_u64()).unwrap_or(0))
+}
+
+fn pruned_of(table: &str) -> String {
+    format!("pruned:{table}")
 }
 
 /// The version of the relay map that the dictionary holds: the reload writes it in the job row `canon` after it
@@ -1002,6 +1027,10 @@ impl Rebuild<'_> {
         self.begins(old, read.done, None);
         let lost = uncounted(self.job, step.table).await?;
         let without = self.without().await?;
+        let last_prune = match step.lists() {
+            Some(kinds) => Some(last_prune(self.job, kinds).await?),
+            None => None,
+        };
         let rows = Rows {
             days: (0, insert_day(read.done)?),
             seconds: (0, u64::MAX),
@@ -1016,6 +1045,10 @@ impl Rebuild<'_> {
         self.session.prove().await?;
         place::exchange(self.job.store, next).await?;
         (self.tell)(Said::InPlace);
+        if let Some(prune) = last_prune {
+            let name = pruned_of(step.table);
+            self.session.set_position(&name, &prune.into()).await?;
+        }
         self.end(Table::Day(step), read, None, lost).await
     }
 

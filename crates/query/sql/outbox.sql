@@ -23,13 +23,13 @@ WITH
   -- each time that a version held, and each write relay that it names
   spans AS (
     SELECT DISTINCT if(k.relay = 0, w.url, toString(k.relay)) AS name, w.t_from AS t_from, w.t_to AS t_to
-    FROM bigbrotr.write_relay_span AS w LEFT JOIN known AS k ON k.url = w.url
-    WHERE w.pubkey = {P} AND w.t_from < w.t_to AND w.url != ''),
+    FROM bigbrotr.write_relay_span AS w FINAL LEFT JOIN known AS k ON k.url = w.url
+    WHERE w.pubkey = {P} AND w.t_from < w.t_to AND w.url != '' AND w.marker != 'read'),
   -- the first version of the run up to the newest one in which each names the relay
   since AS (
     SELECT name, arraySort(groupUniqArray(t_from)) AS named,
            arrayFilter(t -> NOT has(named, t),
-                       (SELECT groupUniqArray(t_from) FROM bigbrotr.write_relay_span
+                       (SELECT groupUniqArray(t_from) FROM bigbrotr.write_relay_span FINAL
                         WHERE pubkey = {P} AND t_from < t_to)) AS without,
            arrayFirstOrNull(t -> empty(without) OR t > arrayMax(without), named) AS declared_since
     FROM spans GROUP BY name),

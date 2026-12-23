@@ -29,13 +29,12 @@ const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 const GIFT_WRAP: u16 = 1059;
 /// The statistics tables of the document, all of the day job.
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 6] = [
     "author_kind",
     "author_relay",
     "current",
     "deletion",
     "relay_declared",
-    "relay_list",
     "write_relay_span",
 ];
 

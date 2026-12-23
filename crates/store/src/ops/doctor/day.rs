@@ -338,7 +338,9 @@ pub async fn removing(store: &Store) -> Result<bool, Error> {
 pub async fn off_days(store: &Store) -> Result<Vec<u16>, Error> {
     store
         .clickhouse()
-        .query(&format!("SELECT DISTINCT off FROM ({OFF_DAYS}) ORDER BY off"))
+        .query(&format!(
+            "SELECT DISTINCT off FROM ({OFF_DAYS}) ORDER BY off"
+        ))
         .fetch_all()
         .await
         .map_err(ch_error("read the days without provenance"))

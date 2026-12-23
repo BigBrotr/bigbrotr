@@ -403,8 +403,8 @@ async fn locked(
             absence::fill(job, session, table, &params, (month, d), k).await?;
         }
         _ => {
-            for next in &nexts {
-                let target = Target::Next(next);
+            for name in table.step() {
+                let target = Target::Next(name);
                 in_slices(job, session, table, target, &params, (month, d), k).await?;
             }
         }
@@ -443,7 +443,7 @@ async fn in_slices(
     job: Job<'_>,
     session: &Session,
     table: Table,
-    target: Target<'_>,
+    target: Target,
     params: Params<'_>,
     (month, d): (u32, u16),
     k: u64,

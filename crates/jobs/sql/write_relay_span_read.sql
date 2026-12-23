@@ -3,7 +3,7 @@
 -- for the relay that the relay map gives it.
 SELECT multiIf(countIf(url = '') = 0, 'no_list', max(tags_known) = 0, 'list_not_kept', '') AS reason,
        multiIf(reason != '', 'unknown', countIf(url != '') > 0, 'yes', 'no') AS declared
-FROM write_relay_span
-WHERE pubkey = unhex({author:String}) AND t_from <= {at:UInt64} AND {at:UInt64} < t_to
+FROM write_relay_span FINAL
+WHERE marker != 'read' AND pubkey = unhex({author:String}) AND t_from <= {at:UInt64} AND {at:UInt64} < t_to
   AND (url = '' OR url IN (
     SELECT url FROM relays WHERE dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = {relay:UInt32}))
