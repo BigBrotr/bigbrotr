@@ -1897,7 +1897,7 @@ async fn alone_tick_keeps_collect_part() {
     let s = stages_by_sql(&db).await.unwrap();
     assert_eq!(s["collect"], part);
     assert!(
-        s["store"].get("record_bytes").is_some() && s["store"].get("commit_limit_ms").is_none(),
+        s["store"].get("tables_bytes").is_some() && s["store"].get("commit_limit_ms").is_none(),
         "{s}"
     );
 }
@@ -2106,9 +2106,17 @@ async fn month_of_row(db: &TempDb) -> MonthCount {
     serde_json::from_value(r.stages["transfer"].clone()).unwrap()
 }
 
+/// `credit_zero_since_ms` of the `store` part of the governor row, in seconds; `None` with no key.
+async fn zero_since_of_row(db: &TempDb) -> Option<u64> {
+    let r = row::read(db.postgres()).await.unwrap().unwrap();
+    let ms = r.stages["store"].get("credit_zero_since_ms")?;
+    Some(ms.as_u64().unwrap() / 1000)
+}
+
 // Property: the governor counts the bytes the sockets received into the month of its row; when history used the day's
 // quota the credit is 0 on the pool; a new governor on the same database (a restart) keeps the bytes used and the
-// spent day; the next UTC day gives a new quota and the credit rises again.
+// spent day; the next UTC day gives a new quota and the credit rises again. While the credit is 0 the row says since
+// which tick of this governor, and it says nothing once the credit is above 0.
 // Source of truth: the formula of docs/spec/flow.md#transfer worked by hand (cap 1.9 GB, 19 days left, no live
 // yesterday: 100 MB a day); "The month's received bytes survive a restart" of issue #623.
 #[tokio::test]
@@ -2130,10 +2138,12 @@ async fn transfer_survives_a_restart() {
         (m.day, m.quota(cap), m.used, m.live_today),
         (20_800, 100 * MB, 7 * MB, 7 * MB)
     );
+    assert_eq!(zero_since_of_row(&db).await, None);
 
     received.history(100 * MB);
     run(&mut g, &db, &[t]).await;
     assert_eq!(pool.credit().get(), 0);
+    assert_eq!(zero_since_of_row(&db).await, Some(t));
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(r.reason.contains("transfer_per_month"), "{}", r.reason);
     assert_eq!(month_of_row(&db).await.used, 107 * MB);
@@ -2154,6 +2164,7 @@ async fn transfer_survives_a_restart() {
             0,
             "the spent day holds after the restart"
         );
+        assert_eq!(zero_since_of_row(&db).await, Some(t + 10));
     }
     let m = month_of_row(&db).await;
     assert_eq!(
@@ -2175,6 +2186,7 @@ async fn transfer_survives_a_restart() {
         ),
         (20_801, 110 * MB, 0, 10 * MB, 1_790 * MB / 18 - 10 * MB)
     );
+    assert_eq!(zero_since_of_row(&db).await, None);
 }
 
 /// The `stages` column of the governor row as JSON text by SQL, parsed here, or `None` when the column is NULL.
@@ -2228,21 +2240,25 @@ async fn row_carries_collect_part() {
         .await
         .unwrap();
     }
-    // `config_log` is a record table with no partition key, as `sessions` and `relays`; `tags` is derived.
+    ch.query("INSERT INTO events (kind, pubkey, created_at, id, level, ins) VALUES (1, repeat('a', 32), 1, repeat('b', 32), 'full', 1)")
+        .execute()
+        .await
+        .unwrap();
+    // `config_log` is a record table with no partition key, as `sessions` and `relays`; `tags` is derived; the
+    // `created_at` of the event is in the partition of every month before 2020, whole and in the past.
     ch.query("INSERT INTO config_log (at, config_hash, provenance, levels) VALUES (1, repeat('a', 32), 'all', '{}')")
         .execute()
         .await
         .unwrap();
-    let (record, all): (u64, u64) = ch
+    let (events, tables): (u64, u64) = ch
         .query(
-            "SELECT sumIf(bytes_on_disk, table IN (SELECT name FROM system.tables \
-               WHERE database = currentDatabase() AND storage_policy = 'record')), sum(bytes_on_disk) \
+            "SELECT sumIf(bytes_on_disk, table = 'events'), sum(bytes_on_disk) \
              FROM system.parts WHERE database = currentDatabase() AND active",
         )
         .fetch_one()
         .await
         .unwrap();
-    assert!(record > 0 && all > record, "{record} {all}");
+    assert!(events > 0 && tables > events, "{events} {tables}");
     let volume: u64 = ch
         .query(
             "SELECT argMin(total_space, free_space) FROM system.disks WHERE name IN \
@@ -2263,9 +2279,10 @@ async fn row_carries_collect_part() {
     assert!(s.get("collect").is_none(), "{s}");
     assert_eq!(
         s["store"],
-        serde_json::json!({
-            "record_bytes": record, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": WANTED_MAX
-        })
+        serde_json::json!({"tables_bytes": tables, "volume_bytes": volume, "disk_free_min_bytes": 0, "wanted_max": WANTED_MAX,
+            "most_parts": {"table": "tags", "partition": "tuple()"},
+            "months": {"count": 1, "events_bytes": events, "sightings_bytes": 0,
+                       "oldest": [{"month": "before 2020", "events_bytes": events, "sightings_bytes": 0}]}})
     );
     assert_eq!(month_of_row(&db).await.used, 7 * MB);
 
@@ -2299,7 +2316,7 @@ async fn row_carries_collect_part() {
     g.tick(db.store(), time(DEC_13_NOON + 50)).await.unwrap();
     let s = stages_by_sql(&db).await.unwrap();
     assert_eq!(s["collect"], v3);
-    assert_eq!(s["store"]["record_bytes"], record);
+    assert_eq!(s["store"]["tables_bytes"], tables);
     assert_eq!(month_of_row(&db).await.used, 10 * MB);
 
     // A first row again: the row deleted, the value `null`.
@@ -2472,7 +2489,7 @@ async fn store_part_has_delayed_inserts() {
     g.tick(db.store(), time(t + 10)).await.unwrap();
     let store = stages_by_sql(&db).await.unwrap()["store"].clone();
     assert!(store.get("delayed_inserts").is_none(), "unread: {store}");
-    assert!(store.get("record_bytes").is_some(), "{store}");
+    assert!(store.get("tables_bytes").is_some(), "{store}");
 }
 
 /// `n` inserts into `table`, each refused by the engine with `TOO_MANY_PARTS` (code 252): an insert that passes fails.
@@ -2634,7 +2651,7 @@ async fn store_part_has_rejected_inserts() {
     g.tick(db.store(), time(t + 10)).await.unwrap();
     let store = stages_by_sql(&db).await.unwrap()["store"].clone();
     assert_eq!(rejected_key(&store), None, "unread: {store}");
-    assert!(store.get("record_bytes").is_some(), "{store}");
+    assert!(store.get("tables_bytes").is_some(), "{store}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert!(column(&r) > after, "the column keeps the counter: {r:?}");
 }

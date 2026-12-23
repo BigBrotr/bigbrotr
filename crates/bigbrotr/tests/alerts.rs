@@ -69,8 +69,8 @@ async fn collect_ticks(db: &TempDb) {
         "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
         "relays": { "live": 1, "beyond_live_budget": 0, "connecting": 0, "backoff": 0, "paused": 0, "refusing": 0,
                     "history": 1, "history_done": 0 },
-        "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997,
-                    "repeated_bodies_ratio": 0.0125 },
+        "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
+                    "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-01" },
@@ -79,8 +79,8 @@ async fn collect_ticks(db: &TempDb) {
                          "history_requests": 1, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
             "hosts": { "paused": 0, "refusing_24h": 0, "hosts": 1, "holding": 0 },
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
-            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "copies_per_s": 43.1, "new_ratio": 0.15,
-                           "verify_busy_ratio": 0.01 },
+            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
+                           "verify_busy_share": null },
             "dedupe": { "fallback": 0, "oldest_ms": 0 },
             "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
@@ -104,7 +104,7 @@ async fn collect_ticks(db: &TempDb) {
         wanted: 0,
         reason: "calm: credit up".to_owned(),
         stages: json!({ "transfer": {}, "collect": collect,
-                        "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                        "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                    "disk_free_min_bytes": 10_000_000_000u64 } }),
     };
     row::upsert(db.postgres(), &g).await.unwrap();
@@ -270,8 +270,8 @@ async fn alert_urls_never_printed() {
     let status = of("status");
     let line = status.lines().find(|l| l.starts_with("notify\t")).unwrap();
     assert!(
-        line.starts_with("notify\ton · last alert failed since ")
-            && line.contains(" UTC error: HTTP 503 · heartbeat on · last heartbeat sent "),
+        line.starts_with("notify\ton\theartbeat on\terror: last alert failed since ")
+            && line.ends_with(" UTC: HTTP 503"),
         "{line}"
     );
 

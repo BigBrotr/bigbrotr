@@ -14,6 +14,16 @@
         "$ref": "#/$defs/Alert"
       }
     },
+    "alerts_ended": {
+      "description": "The alerts that ended in the last 24 hours. `[]`: read, and none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "$ref": "#/$defs/EndedAlert"
+      }
+    },
     "as_of_ms": {
       "type": "integer",
       "format": "int64"
@@ -90,6 +100,17 @@
     "schema": {
       "$ref": "#/$defs/SchemaVersions"
     },
+    "seen": {
+      "description": "What collect has written since the first start; null before the first acknowledged epoch.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Seen"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "setup": {
       "description": "The parts of the installation that are not set up; they never set the verdict. `[]`: read, and none.",
       "type": [
@@ -99,6 +120,17 @@
       "items": {
         "$ref": "#/$defs/SetupGap"
       }
+    },
+    "traffic": {
+      "description": "The transfer of this calendar month; null with no `transfer_per_month`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Traffic"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
     "verdict": {
       "$ref": "#/$defs/Verdict"
@@ -125,13 +157,16 @@
     "disk",
     "memory",
     "alerts",
+    "alerts_ended",
     "backup",
     "config_applied",
     "config_hash",
     "generated_current",
     "heartbeat",
     "notify",
+    "seen",
     "setup",
+    "traffic",
     "warnings"
   ],
   "$defs": {
@@ -160,6 +195,9 @@
         "name": {
           "type": "string"
         },
+        "severity": {
+          "$ref": "#/$defs/AlertSeverity"
+        },
         "since_ms": {
           "type": "integer",
           "format": "int64"
@@ -170,10 +208,19 @@
       },
       "required": [
         "name",
+        "severity",
         "since_ms",
         "value",
         "fix",
         "doc"
+      ]
+    },
+    "AlertSeverity": {
+      "description": "The severity of a rule of docs/spec/flow.md#alerts: a firing `critical` alert makes the verdict `fail`.",
+      "type": "string",
+      "enum": [
+        "critical",
+        "warn"
       ]
     },
     "BackupStatus": {
@@ -353,7 +400,7 @@
       "type": "object",
       "properties": {
         "bottleneck": {
-          "description": "The stage that limits now: a name of the `STAGE` column of `status --stages`, `bandwidth` for the history\nbandwidth, or `none` (docs/spec/flow.md#status).",
+          "description": "The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history\nbandwidth, or `none` (docs/spec/flow.md#status).",
           "type": "string"
         },
         "governor": {
@@ -363,6 +410,9 @@
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "history": {
+          "$ref": "#/$defs/HistoryLeft"
         },
         "ingest": {
           "$ref": "#/$defs/Ingest"
@@ -385,6 +435,7 @@
         "relays",
         "ingest",
         "governor",
+        "history",
         "bottleneck"
       ]
     },
@@ -417,12 +468,13 @@
       "description": "The data folder's file system and the thresholds of `disk_free_min` (docs/spec/flow.md#disk).",
       "type": "object",
       "properties": {
-        "collection_stop_bytes": {
+        "collection_guard_bytes": {
+          "description": "Below it every live subscription closes: × 4/3.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
-        "days_to_history_stop": {
+        "days_to_history_guard": {
           "description": "At the growth of the last 7 days; null while the growth is not known.",
           "type": [
             "integer",
@@ -436,7 +488,8 @@
           "format": "uint64",
           "minimum": 0
         },
-        "history_stop_bytes": {
+        "history_guard_bytes": {
+          "description": "Below it history stops: × 5/3.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -448,6 +501,13 @@
           "minimum": 0
         },
         "used_bytes": {
+          "description": "The ClickHouse tables, record and derived.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "volume_bytes": {
+          "description": "The size of the file system.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -456,16 +516,44 @@
       "required": [
         "used_bytes",
         "free_bytes",
+        "volume_bytes",
         "refuse_bytes",
-        "collection_stop_bytes",
-        "history_stop_bytes"
+        "collection_guard_bytes",
+        "history_guard_bytes",
+        "days_to_history_guard"
+      ]
+    },
+    "EndedAlert": {
+      "description": "One alert that ended in the last 24 hours.",
+      "type": "object",
+      "properties": {
+        "ended_ms": {
+          "type": "integer",
+          "format": "int64"
+        },
+        "name": {
+          "type": "string"
+        },
+        "severity": {
+          "$ref": "#/$defs/AlertSeverity"
+        },
+        "since_ms": {
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "name",
+        "severity",
+        "since_ms",
+        "ended_ms"
       ]
     },
     "Governor": {
       "description": "The inputs and the output of the governor tick (docs/spec/flow.md#governor).",
       "type": "object",
       "properties": {
-        "credit_ratio": {
+        "credit_share": {
           "description": "Null when the history cap is 0.",
           "type": [
             "number",
@@ -482,7 +570,7 @@
           "format": "uint64",
           "minimum": 0
         },
-        "merge_pool_ratio": {
+        "merge_pool_share": {
           "type": [
             "number",
             "null"
@@ -490,7 +578,7 @@
           "format": "double"
         },
         "parts_max": {
-          "description": "Null when the last governor tick could not read the engine, as `merge_pool_ratio`.",
+          "description": "Null when the last governor tick could not read the engine, as `merge_pool_share`.",
           "type": [
             "integer",
             "null"
@@ -507,30 +595,58 @@
       },
       "required": [
         "wanted",
-        "credit_ratio",
+        "credit_share",
         "delayed_inserts",
-        "merge_pool_ratio",
+        "merge_pool_share",
         "parts_max"
+      ]
+    },
+    "HistoryLeft": {
+      "description": "When history ends (docs/spec/deploy.md#history-days).",
+      "type": "object",
+      "properties": {
+        "days_left": {
+          "description": "Null while collect has run for less than an hour, or no history is left.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "end": {
+          "description": "The host that sets the end, or `bandwidth`; null with `days_left`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "days_left",
+        "end"
       ]
     },
     "Ingest": {
       "description": "1-minute averages and the dedupe shares since collect started.",
       "type": "object",
       "properties": {
-        "copies_per_s": {
-          "type": "number",
-          "format": "double"
-        },
-        "dedupe_hit_ratio": {
-          "description": "The share of copies of known ids resolved by the dedupe map in RAM.",
+        "dedupe_hit_share": {
+          "description": "The share of the received events of known ids that the dedupe map answered.",
           "type": "number",
           "format": "double"
         },
         "events_per_s": {
+          "description": "The new events.",
           "type": "number",
           "format": "double"
         },
-        "repeated_bodies_ratio": {
+        "received_per_s": {
+          "description": "The events received: one event counts once per relay that sent it.",
+          "type": "number",
+          "format": "double"
+        },
+        "repeated_bodies_share": {
           "description": "Bodies already written that the dedupe map did not recognize.",
           "type": "number",
           "format": "double"
@@ -538,9 +654,9 @@
       },
       "required": [
         "events_per_s",
-        "copies_per_s",
-        "dedupe_hit_ratio",
-        "repeated_bodies_ratio"
+        "received_per_s",
+        "dedupe_hit_share",
+        "repeated_bodies_share"
       ]
     },
     "KeepNext": {
@@ -827,11 +943,12 @@
       ]
     },
     "RoleState": {
-      "description": "`stale`: the heartbeat is older than 3 ticks.",
+      "description": "`stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription\nclosed (docs/spec/flow.md#disk).",
       "type": "string",
       "enum": [
         "running",
         "idle",
+        "paused",
         "stopped",
         "stale"
       ]
@@ -880,11 +997,58 @@
         "postgres"
       ]
     },
+    "Seen": {
+      "description": "The counts that the writer keeps at each acknowledged epoch; an import is not in them.",
+      "type": "object",
+      "properties": {
+        "events": {
+          "description": "The new events: a repeated body counts until a merge removes it.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events_today": {
+          "description": "The new events of the current and of the previous UTC day.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events_yesterday": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "relays": {
+          "description": "The relays that gave a sighting.",
+          "type": "integer",
+          "format": "uint32",
+          "minimum": 0
+        },
+        "sightings": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "since_ms": {
+          "description": "The first acknowledged epoch.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "events",
+        "sightings",
+        "relays",
+        "since_ms",
+        "events_today",
+        "events_yesterday"
+      ]
+    },
     "ServeStatus": {
       "description": "The status row of serve.",
       "type": "object",
       "properties": {
-        "access": {
+        "access_mode": {
           "$ref": "#/$defs/AccessMode"
         },
         "heartbeat_age_s": {
@@ -913,7 +1077,7 @@
         "since_ms",
         "heartbeat_age_s",
         "listen",
-        "access",
+        "access_mode",
         "requests"
       ]
     },
@@ -1034,6 +1198,38 @@
         "at_ms",
         "clickhouse_share_bytes",
         "largest_part"
+      ]
+    },
+    "Traffic": {
+      "description": "The bytes received in this calendar month (UTC), live included, against `transfer_per_month`\n(docs/spec/flow.md#transfer).",
+      "type": "object",
+      "properties": {
+        "cap_bytes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "cap_reached_ms": {
+          "description": "When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "month_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "cap_bytes",
+        "cap_reached_ms",
+        "month_bytes"
       ]
     },
     "Verdict": {

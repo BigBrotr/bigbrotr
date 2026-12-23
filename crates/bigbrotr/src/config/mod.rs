@@ -11,7 +11,7 @@ pub(crate) mod kinds;
 mod phase_two;
 mod role;
 pub(crate) mod seeds;
-mod size;
+pub(crate) mod size;
 
 use std::collections::HashMap;
 use std::fmt;

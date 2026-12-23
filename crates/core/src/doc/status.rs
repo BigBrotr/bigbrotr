@@ -1,7 +1,7 @@
 //! `bigbrotr.status/1` as `bigbrotr status --json` prints it (docs/spec/api.md#res-status, docs/spec/cli.md#status):
-//! the keys of v0.2, and the keys of v0.3 added to them (`verdict`, `setup`, the other roles, `backup`, `notify`,
-//! `heartbeat`), and `maintain.keep` of v0.4. `maintain.text_index` (v0.9) and `maintain.rank` (v0.10) are `null` until
-//! their source exists.
+//! the keys of v0.2, and the keys of v0.3 added to them (`verdict`, `setup`, the other roles, `seen`, `traffic`,
+//! `backup`, `notify`, `heartbeat`, `alerts_ended`), and `maintain.keep` of v0.4. `maintain.text_index` (v0.9) and
+//! `maintain.rank` (v0.10) are `null` until their source exists.
 //!
 //! A value that `status` did not read is `null` and its key stays, never 0, `false`, `""` or `[]`: each `Option`
 //! below that has no other comment is that "not read" (docs/spec/api.md#res-status).
@@ -14,7 +14,7 @@ use super::RankSurface;
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
 /// `null` (the `DECISIONS.md` row of "not read").
-fn every_key_required(schema: &mut Schema) {
+pub fn every_key_required(schema: &mut Schema) {
     let keys: Vec<serde_json::Value> = schema
         .get("properties")
         .and_then(serde_json::Value::as_object)
@@ -54,6 +54,10 @@ pub struct StatusDoc {
     pub generated_current: Option<bool>,
     pub schema: SchemaVersions,
     pub roles: Roles,
+    /// What collect has written since the first start; null before the first acknowledged epoch.
+    pub seen: Option<Seen>,
+    /// The transfer of this calendar month; null with no `transfer_per_month`.
+    pub traffic: Option<Traffic>,
     pub lag: Lag,
     pub disk: Disk,
     pub memory: Memory,
@@ -62,6 +66,8 @@ pub struct StatusDoc {
     pub heartbeat: Option<Delivery>,
     /// The firing alerts, evaluated by maintain (v0.3, docs/spec/flow.md#alerts). `[]`: read, and none.
     pub alerts: Option<Vec<Alert>>,
+    /// The alerts that ended in the last 24 hours. `[]`: read, and none.
+    pub alerts_ended: Option<Vec<EndedAlert>>,
     /// The firing warnings, with the fields of an alert; they wake nobody.
     pub warnings: Option<Vec<Alert>>,
 }
@@ -140,12 +146,14 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-/// `stale`: the heartbeat is older than 3 ticks.
+/// `stale`: the heartbeat is older than 3 ticks. `paused`: collect at the collection guard, with every live subscription
+/// closed (docs/spec/flow.md#disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleState {
     Running,
     Idle,
+    Paused,
     Stopped,
     Stale,
 }
@@ -159,9 +167,46 @@ pub struct CollectStatus {
     pub relays: CollectRelays,
     pub ingest: Ingest,
     pub governor: Governor,
-    /// The stage that limits now: a name of the `STAGE` column of `status --stages`, `bandwidth` for the history
+    pub history: HistoryLeft,
+    /// The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history
     /// bandwidth, or `none` (docs/spec/flow.md#status).
     pub bottleneck: String,
+}
+
+/// When history ends (docs/spec/deploy.md#history-days).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct HistoryLeft {
+    /// Null while collect has run for less than an hour, or no history is left.
+    pub days_left: Option<u32>,
+    /// The host that sets the end, or `bandwidth`; null with `days_left`.
+    pub end: Option<String>,
+}
+
+/// The counts that the writer keeps at each acknowledged epoch; an import is not in them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Seen {
+    /// The new events: a repeated body counts until a merge removes it.
+    pub events: u64,
+    pub sightings: u64,
+    /// The relays that gave a sighting.
+    pub relays: u32,
+    /// The first acknowledged epoch.
+    pub since_ms: i64,
+    /// The new events of the current and of the previous UTC day.
+    pub events_today: u64,
+    pub events_yesterday: u64,
+}
+
+/// The bytes received in this calendar month (UTC), live included, against `transfer_per_month`
+/// (docs/spec/flow.md#transfer).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct Traffic {
+    pub month_bytes: Option<u64>,
+    pub cap_bytes: u64,
+    /// When the bytes reach the cap at the mean rate of this month so far; null when the month ends first.
+    pub cap_reached_ms: Option<i64>,
 }
 
 /// The status row of the census: its last check and the health of the active relays.
@@ -195,7 +240,7 @@ pub struct ServeStatus {
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
     pub listen: String,
-    pub access: AccessMode,
+    pub access_mode: AccessMode,
     pub requests: u64,
 }
 
@@ -299,12 +344,14 @@ pub struct CollectRelays {
 /// 1-minute averages and the dedupe shares since collect started.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Ingest {
+    /// The new events.
     pub events_per_s: f64,
-    pub copies_per_s: f64,
-    /// The share of copies of known ids resolved by the dedupe map in RAM.
-    pub dedupe_hit_ratio: f64,
+    /// The events received: one event counts once per relay that sent it.
+    pub received_per_s: f64,
+    /// The share of the received events of known ids that the dedupe map answered.
+    pub dedupe_hit_share: f64,
     /// Bodies already written that the dedupe map did not recognize.
-    pub repeated_bodies_ratio: f64,
+    pub repeated_bodies_share: f64,
 }
 
 /// The inputs and the output of the governor tick (docs/spec/flow.md#governor).
@@ -312,10 +359,10 @@ pub struct Ingest {
 #[schemars(transform = every_key_required)]
 pub struct Governor {
     /// Null when the history cap is 0.
-    pub credit_ratio: Option<f64>,
-    /// Null when the last governor tick could not read the engine, as `merge_pool_ratio`.
+    pub credit_share: Option<f64>,
+    /// Null when the last governor tick could not read the engine, as `merge_pool_share`.
     pub parts_max: Option<u32>,
-    pub merge_pool_ratio: Option<f64>,
+    pub merge_pool_share: Option<f64>,
     /// Ids announced by NIP-77 whose body is still missing.
     pub wanted: u64,
     /// The inserts that the engine delayed in the last governor tick. Null when that tick did not measure them: the
@@ -337,15 +384,21 @@ pub struct Lag {
 
 /// The data folder's file system and the thresholds of `disk_free_min` (docs/spec/flow.md#disk).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct Disk {
+    /// The ClickHouse tables, record and derived.
     pub used_bytes: u64,
     pub free_bytes: u64,
+    /// The size of the file system.
+    pub volume_bytes: u64,
     /// The engine refusal: `disk_free_min` × 1.
     pub refuse_bytes: u64,
-    pub collection_stop_bytes: u64,
-    pub history_stop_bytes: u64,
+    /// Below it every live subscription closes: × 4/3.
+    pub collection_guard_bytes: u64,
+    /// Below it history stops: × 5/3.
+    pub history_guard_bytes: u64,
     /// At the growth of the last 7 days; null while the growth is not known.
-    pub days_to_history_stop: Option<u32>,
+    pub days_to_history_guard: Option<u32>,
 }
 
 /// The cgroup reading and the limit per service: the three services are always present, each with its limit.
@@ -394,9 +447,27 @@ pub struct Delivery {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Alert {
     pub name: String,
+    pub severity: AlertSeverity,
     pub since_ms: i64,
     pub value: String,
     pub fix: Vec<String>,
     /// `https://bigbrotr.com/docs/<version>/alerts#<kebab-name>`.
     pub doc: String,
+}
+
+/// The severity of a rule of docs/spec/flow.md#alerts: a firing `critical` alert makes the verdict `fail`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum AlertSeverity {
+    Critical,
+    Warn,
+}
+
+/// One alert that ended in the last 24 hours.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct EndedAlert {
+    pub name: String,
+    pub severity: AlertSeverity,
+    pub since_ms: i64,
+    pub ended_ms: i64,
 }

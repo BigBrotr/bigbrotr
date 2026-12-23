@@ -27,6 +27,7 @@ mod status;
 
 use std::process::ExitCode;
 
+use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
 use bigbrotr_jobs::io::{self, IoCmd, export};
@@ -50,8 +51,11 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => return ExitCode::from(usage(e)),
     };
-    logs::init(&cli.global, cli.command.is_role());
+    logs::init(&cli.global, cli.command.role().is_some());
     let out = Out::new(&cli.global);
+    if let Some(role) = cli.command.role() {
+        out.role(role);
+    }
     ExitCode::from(run(cli.command, &cli.global, &out))
 }
 
@@ -143,10 +147,10 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        Command::Census(cmd) => census::command(&cmd, global, out),
+        Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
-        Command::Status(args) => status::command(&args, global, out),
+        Command::Status(args) => status::command(args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
