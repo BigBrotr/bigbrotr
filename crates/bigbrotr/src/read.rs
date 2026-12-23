@@ -112,14 +112,6 @@ fn asked(args: &QueryArgs, now_ms: i64) -> Result<Filter, Failure> {
 pub(crate) fn stats(cmd: &StatsCmd) -> Result<u8, Failure> {
     let (question, asked) = cmd.asked();
     let command = format!("stats {}", question.word());
-    if question == Question::Delay {
-        return Err(Failure::not_found(
-            Sought::Question,
-            format!("bigbrotr {command} comes with v0.5"),
-            "the table that it reads is not in this release; nothing was read".into(),
-            vec!["bigbrotr stats --help".into()],
-        ));
-    }
     range_in_order(&asked.range)?;
     kept_per_insert_day(question, asked, &command)?;
     let relays = match cmd {

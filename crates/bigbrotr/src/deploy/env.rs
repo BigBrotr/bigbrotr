@@ -29,8 +29,12 @@ const COMPOSE: &str = "deploy/compose.yaml";
 const OVERRIDE: &str = "compose.override.yaml";
 /// The keys of the block of `.env`; the limits are `<LIMIT><SERVICE>`.
 const FILES: &str = "COMPOSE_FILE";
+/// The public part of the identity key, the name that the read commands give to this installation.
+const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 const LIMIT: &str = "BIGBROTR_MEM_";
 const GENERATED: &str = "BIGBROTR_GENERATED";
+/// The identity key of the installation, from the install folder.
+pub(crate) const IDENTITY: &str = "secrets/identity_key";
 
 /// The place of the install folder in the `cli` service.
 const WORK: &str = "/work";
@@ -73,14 +77,20 @@ impl From<Refusal> for Failure {
     }
 }
 
+/// `memory` of `bigbrotr.toml` and its parts.
+pub(crate) type Shares = (u64, Split);
+
 /// What a run reads, each file once.
 struct Input {
     env: DotEnv,
     /// The hash of `bigbrotr.toml`, as `config check` prints it.
     toml: String,
     memory: u64,
+    split: Split,
     /// The SHA-256 of the password in `secrets/ch_admin`, in hex.
     admin: String,
+    /// The npub of `secrets/identity_key`; `None`: no key file.
+    npub: Option<String>,
     notify: bool,
     heartbeat: bool,
     backup_credentials: bool,
@@ -172,16 +182,24 @@ fn of_this_folder(toml: &str) -> bool {
     fs::read("bigbrotr.toml").map_or(true, |bytes| crate::config::hash(&bytes) == toml)
 }
 
-/// The state of the install folder that the working folder is, for the file with the hash `toml` and `memory`. `None`:
+/// The state of the install folder that the working folder is, for the file with the hash `toml` and the shares
+/// `memory`. `None`:
 /// it is none, because it has no `.env` that sets `BIGBROTR_DATA`, or the file checked is another one than its own.
-pub(crate) fn installed(toml: &str, memory: u64) -> Option<Result<Installed, Refusal>> {
-    let env = String::from_utf8_lossy(&fs::read(ENV).ok()?).into_owned();
+pub(crate) fn installed(toml: &str, memory: Shares) -> Option<Result<Installed, Refusal>> {
+    (is_install_folder() && of_this_folder(toml)).then(|| compare(&plan(read(toml, memory)?)?))
+}
+
+/// The working folder has a `.env` that sets `BIGBROTR_DATA`.
+pub(crate) fn is_install_folder() -> bool {
+    let Ok(env) = fs::read(ENV) else {
+        return false;
+    };
+    let env = String::from_utf8_lossy(&env).into_owned();
     // A `.env` that cannot be read as one still says that this is an install folder.
-    let sets_data = DotEnv::parse(env.clone()).map_or_else(
+    DotEnv::parse(env.clone()).map_or_else(
         |_| env.contains("BIGBROTR_DATA"),
         |env| env.get("BIGBROTR_DATA") != Ok(""),
-    );
-    (sets_data && of_this_folder(toml)).then(|| compare(&plan(read(toml, memory)?)?))
+    )
 }
 
 fn compare(plan: &Plan) -> Result<Installed, Refusal> {
@@ -213,13 +231,13 @@ fn compare(plan: &Plan) -> Result<Installed, Refusal> {
 
 /// The bytes that a user of the host can still write on the file system of `path`, or of its nearest folder that is
 /// there.
-fn free(path: &Path) -> Option<u64> {
+pub(crate) fn free(path: &Path) -> Option<u64> {
     let stat = rustix::fs::statvfs(nearest(path)?).ok()?;
     stat.f_bavail.checked_mul(stat.f_frsize)
 }
 
 /// `path`, or the nearest folder above it that is there.
-fn nearest(path: &Path) -> Option<&Path> {
+pub(crate) fn nearest(path: &Path) -> Option<&Path> {
     path.ancestors()
         .map(|p| {
             if p.as_os_str().is_empty() {
@@ -234,7 +252,7 @@ fn nearest(path: &Path) -> Option<&Path> {
 /// Whether `path` is the folder of the host with that name here. In a container that is a path inside the install folder,
 /// or one with a mount of its own: the container's own folders go with it, and what is below the mounts of the install
 /// folder and of the backup target has another name on the host.
-fn seen(path: &Path) -> bool {
+pub(crate) fn seen(path: &Path) -> bool {
     if !Path::new("/.dockerenv").exists() {
         return true;
     }
@@ -251,7 +269,7 @@ fn seen(path: &Path) -> bool {
 }
 
 /// The number that Linux gives the mount on which `path` is.
-fn mount_of(path: &Path) -> Option<u64> {
+pub(crate) fn mount_of(path: &Path) -> Option<u64> {
     let stat = rustix::fs::statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID);
     stat.ok().map(|s| s.stx_mnt_id)
 }
@@ -273,7 +291,7 @@ fn followed(path: &Path) -> Option<PathBuf> {
 }
 
 /// One read of each input of the working folder.
-fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
+fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
     let env = match fs::metadata(ENV).and_then(|m| {
         if m.is_file() {
             fs::read_to_string(ENV)
@@ -326,12 +344,22 @@ fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
     };
     let secret = read_secret(admin).map_err(|why| password(why.to_string()))?;
     let line = secret.line().map_err(|why| password(why.to_owned()))?;
+    let key = Path::new(IDENTITY);
+    let npub = crate::key::npub_of(key).map_err(|why| {
+        Refusal::new(
+            format!("the secret file {IDENTITY} cannot be used: {why}"),
+            "bigbrotr key import identity <file>, with your copy of the key; its file rules: \
+             docs/spec/security.md#secrets",
+        )
+    })?;
     let there = |name: &str| Path::new("secrets").join(name).is_file();
     Ok(Input {
         env,
         toml: toml.to_owned(),
         memory,
+        split,
         admin: sha256(line.as_bytes()),
+        npub,
         notify: there("notify_url"),
         heartbeat: there("heartbeat_url"),
         backup_credentials: there("backup_credentials"),
@@ -471,7 +499,8 @@ impl Machine {
 
 /// What a run writes for `input`.
 fn plan(input: Input) -> Result<Plan, Refusal> {
-    let of_the_block = |key: &str| key == FILES || key == GENERATED || key.starts_with(LIMIT);
+    let of_the_block =
+        |key: &str| [FILES, GENERATED, NPUB].contains(&key) || key.starts_with(LIMIT);
     if let Some((line, key)) = input.env.sets(of_the_block) {
         return Err(Refusal::new(
             format!(
@@ -551,14 +580,17 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
     if input.own_compose {
         let _ = write!(files, ":{OVERRIDE}");
     }
-    let split = Split::of(input.memory);
+    let split = input.split;
     let limit = |service: &str, bytes: u64| format!("{LIMIT}{service}={bytes}");
     // An alert target counts by its name: its content is a credential, and maintain reads it by itself.
     let secrets = hash(&format!(
-        "{}\nnotify_url {}\nheartbeat_url {}\n",
-        input.admin, input.notify, input.heartbeat
+        "{}\nnotify_url {}\nheartbeat_url {}\nidentity_key {}\n",
+        input.admin,
+        input.notify,
+        input.heartbeat,
+        input.npub.as_deref().unwrap_or("none")
     ));
-    vec![
+    let mut lines = vec![
         format!("{FILES}={files}"),
         format!(
             "{:<44}# the memory limits in bytes, from memory (config.md#shares)",
@@ -569,12 +601,14 @@ fn block(input: &Input, env_hash: &str) -> Vec<String> {
         limit("CENSUS", CENSUS),
         limit("MAINTAIN", MAINTAIN),
         limit("SERVE", split.serve),
-        format!(
-            "{GENERATED}={} toml:{} env:{env_hash} secrets:{secrets}",
-            env!("CARGO_PKG_VERSION"),
-            input.toml
-        ),
-    ]
+    ];
+    lines.extend(input.npub.as_ref().map(|npub| format!("{NPUB}={npub}")));
+    lines.push(format!(
+        "{GENERATED}={} toml:{} env:{env_hash} secrets:{secrets}",
+        env!("CARGO_PKG_VERSION"),
+        input.toml
+    ));
+    lines
 }
 
 /// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.
@@ -780,7 +814,7 @@ impl Plan {
             "bigbrotr has another version",
             "bigbrotr.toml changed",
             "your lines of .env changed",
-            "secrets/ch_admin, notify_url or heartbeat_url changed",
+            "secrets/ch_admin, identity_key, notify_url or heartbeat_url changed",
         ];
         let mut changed: Vec<String> = what
             .iter()
@@ -808,22 +842,33 @@ impl Plan {
     }
 }
 
-/// A file or a folder that could not be written: the roles run on, on the files they have (docs/spec/deploy.md#one-run).
+/// What a run that could not end leaves (docs/spec/deploy.md#one-run).
+pub(crate) const KEPT: &str = "the running roles keep their files, and the generated files are stale until a run of config env ends";
+
+/// A file or a folder that could not be written: the roles run on, on the files they have.
 fn not_written(what: &str, e: &io::Error, fix: String) -> Failure {
     Failure::new(
         Class::Runtime,
         ProblemType::Config,
         format!("{what} was not written"),
-        format!(
-            "{e}; the running roles keep their files, and the generated files are stale until a run of config env ends"
-        ),
+        format!("{e}; {KEPT}"),
         vec![fix],
     )
 }
 
+/// Who runs it: an installation, or `init`, whose backup target may still wait for its credentials.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Run {
+    First,
+    Again,
+}
+
 /// `config env`: every check first, then the folders, the files of `deploy/`, and the block of `.env` last. `file` reads
-/// and checks `bigbrotr.toml` and gives its hash and its `memory`: under the lock, as every other read.
-pub(crate) fn write(file: impl Fn() -> Result<(String, u64), Failure>) -> Result<Written, Failure> {
+/// and checks `bigbrotr.toml` and gives its hash and its shares: under the lock, as every other read.
+pub(crate) fn write(
+    run: Run,
+    file: impl Fn() -> Result<(String, Shares), Failure>,
+) -> Result<Written, Failure> {
     let ready = || -> Result<(Plan, PathBuf, Written), Failure> {
         let (toml, memory) = file()?;
         if !of_this_folder(&toml) {
@@ -833,7 +878,9 @@ pub(crate) fn write(file: impl Fn() -> Result<(String, u64), Failure>) -> Result
             )
             .into());
         }
-        let plan = plan(read(&toml, memory)?)?;
+        let mut input = read(&toml, memory)?;
+        input.backup_credentials |= run == Run::First;
+        let plan = plan(input)?;
         let (env, folders) = plan.check()?;
         Ok((plan, env, folders))
     };

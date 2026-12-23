@@ -1,0 +1,604 @@
+//! `bigbrotr init` (docs/spec/cli.md#init): four questions, an estimate after each answer, then an install folder. The
+//! facts of the machine are only compared with the answers; the answers alone decide the files.
+
+pub(crate) mod answers;
+mod files;
+mod session;
+#[cfg(test)]
+mod tests;
+mod text;
+
+use std::fmt::Write as _;
+use std::io::IsTerminal;
+use std::path::{Component, Path};
+
+use bigbrotr_core::{Level, shell_word};
+use bigbrotr_store::ops::backup::target::Address;
+use schemars::JsonSchema;
+use serde::Serialize;
+
+use crate::cli::args::InitArgs;
+use crate::cli::{Failure, Out, Style};
+use crate::config::kinds::level_name;
+use crate::config::seeds::Seeds;
+use crate::config::{SMALLEST_MEMORY, best_list};
+use crate::date::Date;
+use crate::doc::EstimateDoc;
+use crate::machine::{self, Disk, Memory};
+use crate::render::form::{gb_short, gb1};
+use answers::{Answers, Draft, Which, kind_list, shown};
+use session::{Given, Session};
+
+/// The `compose.yaml` of the release in its image (docs/spec/deploy.md#compose).
+const COMPOSE: &str = "/usr/share/bigbrotr/compose.yaml";
+/// The windows that a disk too small for the history of the answers is offered, the longest first, in days.
+const WINDOWS: [u32; 5] = [365, 180, 90, 30, 7];
+
+/// Everything that the files depend on besides the answers.
+pub(crate) struct Host<'a> {
+    pub(crate) version: &'a str,
+    pub(crate) today: Date,
+    pub(crate) cores: usize,
+    pub(crate) memory: Memory,
+    /// The data folder, as `.env` names it.
+    pub(crate) data: String,
+    /// `None`: the data folder is not mounted where `init` runs.
+    pub(crate) disk: Option<Disk>,
+    pub(crate) uid: u32,
+    pub(crate) gid: u32,
+    /// The name of the install folder.
+    pub(crate) instance: String,
+    pub(crate) seeds: &'a Seeds,
+}
+
+impl Host<'_> {
+    /// The version that a URL of the documentation has: `0.3` of `0.3.1`.
+    fn release(&self) -> &str {
+        let release = self.version.rsplit_once('.');
+        release.map_or(self.version, |(release, _)| release)
+    }
+}
+
+/// `bigbrotr.init/1`: what `init` wrote, and the numbers it printed (docs/spec/cli.md#init).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct InitDoc {
+    format: InitFormat,
+    ok: bool,
+    machine: MachineDoc,
+    data: DataDoc,
+    answers: AnswersDoc,
+    estimate: EstimateDoc,
+    /// The value of the commented `keep` line, when the disk reaches the history guard in less than 3 months; `null`:
+    /// that line shows the default.
+    keep_proposed: Option<String>,
+    /// The answers that this machine does not hold, each with a narrower one that fits. The files are written.
+    warnings: Vec<String>,
+    /// The kind of the backup target, `file` or `s3`; `null`: none.
+    backup: Option<String>,
+    /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`.
+    hash: String,
+    /// The keys of `bigbrotr.toml` that are active lines.
+    active: Vec<String>,
+    /// The files that it wrote.
+    files: Vec<String>,
+    /// The data folders that it made.
+    folders: Vec<String>,
+    /// The folders of the host that are not mounted here: neither made nor checked. The first command of `next` makes
+    /// them.
+    not_mounted: Vec<String>,
+    /// The command that gives the same result without questions; `null` when a relay has a secret path, which no text
+    /// shows.
+    same: Option<String>,
+    /// The commands to run now, in their order.
+    next: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+enum InitFormat {
+    #[serde(rename = "bigbrotr.init/1")]
+    V1,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct MachineDoc {
+    cores: u64,
+    memory_bytes: u64,
+    /// `MemAvailable`, or the limit of the container when that is smaller.
+    memory_available_bytes: u64,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct DataDoc {
+    /// `BIGBROTR_DATA`.
+    folder: String,
+    /// The disk under it; `null`: the folder is not mounted here.
+    device: Option<String>,
+    file_system: Option<String>,
+    /// `NVMe` or `SSD`; `null` when Linux does not say that it is one.
+    disk: Option<String>,
+    free_bytes: Option<u64>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+struct AnswersDoc {
+    /// `discovered`, `seeds:<N>`, or the URLs of the user separated by spaces, the path of a secret one as `/…`.
+    relays: String,
+    store: String,
+    /// `null`: every kind.
+    kinds: Option<String>,
+    /// The level of the encrypted kinds.
+    encrypted: String,
+    provenance: bool,
+    /// As `since` of `bigbrotr.toml`.
+    since: String,
+    memory_bytes: u64,
+}
+
+/// `bigbrotr.init.secrets/1`: the secret files that `init --secrets` wrote.
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct SecretsDoc {
+    format: SecretsFormat,
+    ok: bool,
+    files: Vec<String>,
+    /// What a new file needs beside the commands of `then`.
+    notes: Vec<String>,
+    then: Vec<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+enum SecretsFormat {
+    #[serde(rename = "bigbrotr.init.secrets/1")]
+    V1,
+}
+
+pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
+    if args.secrets {
+        return secrets(out);
+    }
+    let data = data_folder(args.data.as_deref().unwrap_or("./data"))?;
+    let backup = args.backup.as_deref().map(target).transpose()?;
+    let found = files::found(&data);
+    if !found.is_empty() {
+        return Err(files::never_overwrites(&found));
+    }
+    let compose = files::release_compose(Path::new(COMPOSE))?;
+    let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
+    if !args.yes && !asks {
+        return Err(needs_yes(args));
+    }
+    let seeds = match Seeds::load() {
+        Some(seeds) => seeds,
+        None => Err(format!(
+            "this build ships no seed list (config/seeds.txt) and {} names none",
+            crate::config::seeds::ENV
+        )),
+    }
+    .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    let host = Host {
+        version: env!("CARGO_PKG_VERSION"),
+        today: crate::date::today(),
+        cores: machine::cores(),
+        memory: machine::memory(Path::new("/")).ok_or_else(|| {
+            Failure::internal(
+                "the memory of this machine cannot be read".into(),
+                "/proc/meminfo has no MemTotal and MemAvailable".into(),
+            )
+        })?,
+        disk: machine::disk(Path::new(&data)),
+        data,
+        uid: rustix::process::geteuid().as_raw(),
+        gid: rustix::process::getegid().as_raw(),
+        instance: machine::folder_name().unwrap_or_else(|| "bigbrotr".into()),
+        seeds: &seeds,
+    };
+    let mut terminal = |text: &str, prompt: Option<&str>| match prompt {
+        Some(prompt) => out.ask(|_| text.to_owned(), prompt),
+        None => {
+            out.line(text.strip_suffix('\n').unwrap_or(text));
+            None
+        }
+    };
+    let doc = run(args, &host, &compose, backup.as_ref(), &mut terminal)?;
+    Ok(out.document(&doc, |style| text::installed(&doc, &host, args.yes, style)))
+}
+
+/// `init` after its checks of the folder: the questions unless `--yes`, then the files.
+fn run(
+    args: &InitArgs,
+    host: &Host<'_>,
+    compose: &[u8],
+    backup: Option<&Address>,
+    terminal: session::Terminal<'_>,
+) -> Result<InitDoc, Failure> {
+    let mut answers = Answers::of(args, host.seeds)?;
+    let fits = host.memory.available >= SMALLEST_MEMORY || args.force;
+    if !args.yes {
+        terminal(&text::head(host, fits), None);
+    }
+    if !fits {
+        return Err(too_small(host));
+    }
+    let mut draft = draft(&answers, host)?;
+    if !args.yes {
+        let session = Session::new(host, terminal);
+        (answers, draft) = session.run(answers, draft, &Given::of(args))?;
+    }
+    let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
+    // What the answers gave and what the file says are one: the file is read back as every role will.
+    let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);
+    if let Some(error) = checked.errors.first() {
+        return Err(Failure::internal(
+            "init made a file with an error".into(),
+            format!("line {}: {}", error.line.unwrap_or(0), error.rule),
+        ));
+    }
+    let installed = files::write(&files, compose, &draft)?;
+    Ok(document(args, host, &answers, &draft, backup, installed))
+}
+
+fn draft(answers: &Answers, host: &Host<'_>) -> Result<Draft, Failure> {
+    answers.draft(host.seeds, host.today).map_err(|why| {
+        Failure::usage(
+            "the answers make no valid bigbrotr.toml".into(),
+            why,
+            vec!["bigbrotr init --help".into()],
+        )
+    })
+}
+
+fn document(
+    args: &InitArgs,
+    host: &Host<'_>,
+    answers: &Answers,
+    draft: &Draft,
+    backup: Option<&Address>,
+    installed: files::Installed,
+) -> InitDoc {
+    let derived = &draft.derived;
+    let mut same = vec!["bigbrotr init --yes".to_owned()];
+    same.extend(answers.flags(draft));
+    for (flag, value) in [("--data", &args.data), ("--backup", &args.backup)] {
+        if let Some(value) = value {
+            same.push(format!("{flag} {}", shell_word(value)));
+        }
+    }
+    let deployed = installed.deployed;
+    let mut files: Vec<String> = ["compose.yaml", "bigbrotr.toml", ".env"]
+        .map(str::to_owned)
+        .into();
+    files.extend(files::passwords().map(|name| format!("secrets/{name}")));
+    files.push(format!("secrets/{}", files::IDENTITY));
+    files.extend(deployed.files.into_iter().filter(|f| f != ".env"));
+    files.extend(["bigbrotr".to_owned(), "README".to_owned()]);
+    InitDoc {
+        format: InitFormat::V1,
+        ok: true,
+        machine: MachineDoc {
+            cores: u64::try_from(host.cores).unwrap_or(u64::MAX),
+            memory_bytes: host.memory.total,
+            memory_available_bytes: host.memory.available,
+        },
+        data: DataDoc {
+            folder: host.data.clone(),
+            device: host.disk.as_ref().map(|d| d.device.clone()),
+            file_system: host.disk.as_ref().map(|d| d.file_system.clone()),
+            disk: host.disk.as_ref().and_then(|d| d.kind).map(str::to_owned),
+            free_bytes: host.disk.as_ref().map(|d| d.free),
+        },
+        answers: AnswersDoc {
+            relays: match &answers.which {
+                Which::Discovered => "discovered".into(),
+                Which::Seeds(n) => format!("seeds:{n}"),
+                Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+            },
+            store: level_name(answers.store).into(),
+            kinds: (!answers.kinds.is_empty()).then(|| kind_list(&answers.kinds)),
+            encrypted: level_name(draft.config.kinds.encrypted.level).into(),
+            provenance: answers.provenance,
+            since: answers.since.to_string(),
+            memory_bytes: derived.memory,
+        },
+        estimate: EstimateDoc::of(&draft.config, derived, host.disk.as_ref().map(|d| d.free)),
+        keep_proposed: files::proposed_keep(draft, host),
+        warnings: misfits(answers, draft, host)
+            .iter()
+            .map(|m| m.sentence(true))
+            .collect(),
+        backup: backup.map(|target| match target {
+            Address::File { .. } => "file".to_owned(),
+            Address::S3 { .. } => "s3".to_owned(),
+        }),
+        hash: installed.hash,
+        active: active(answers, draft),
+        files,
+        folders: deployed.folders,
+        not_mounted: deployed.unseen,
+        same: (!answers.has_secret()).then(|| same.join(" ")),
+        next: deployed
+            .make
+            .into_iter()
+            .chain([
+                "docker compose up -d".to_owned(),
+                "./bigbrotr status".to_owned(),
+            ])
+            .collect(),
+    }
+}
+
+/// The active lines of `bigbrotr.toml`, in its order.
+fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
+    let mut keys = vec!["relays".to_owned()];
+    let of_collect = |name: &str| {
+        let path = format!("collect.{name}");
+        let of = |config| crate::config::written_value(&path, config);
+        of(&draft.config) != of(&crate::config::Config::default())
+    };
+    let set = ["since", "provenance", "default"].into_iter();
+    keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
+    if draft.config.kinds.encrypted.line.is_some() {
+        keys.push("encrypted".into());
+    }
+    keys.extend(answers.rules().into_iter().map(|(left, _)| left.key()));
+    keys.push("memory".into());
+    keys
+}
+
+/// An answer that this machine does not hold.
+struct Misfit {
+    /// What it needs and what is there, without the full stop.
+    what: String,
+    /// What happens with it.
+    then: &'static str,
+    /// The narrower answer that fits: its flag, its value, and its numbers.
+    narrower: Option<(&'static str, String, String)>,
+}
+
+impl Misfit {
+    /// With `flag` the narrower answer as a flag of the command line, else as it is typed at the question.
+    fn sentence(&self, flag: bool) -> String {
+        let mut text = format!("{}.", self.what);
+        if !self.then.is_empty() {
+            let _ = write!(text, " {}", self.then);
+        }
+        if let Some((name, value, numbers)) = &self.narrower {
+            let name = if flag {
+                format!("{name} ")
+            } else {
+                String::new()
+            };
+            let _ = write!(text, " Narrower: {name}{value} {numbers}.");
+        }
+        text
+    }
+}
+
+/// The answers that do not fit, the memory first (docs/spec/config.md#detection).
+fn misfits(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Vec<Misfit> {
+    [
+        memory_misfit(draft, draft.derived.memory, host),
+        disk_misfit(answers, draft, host),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// `memory` against the available memory, with the longest list of the seed list that fits.
+fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> {
+    let available = host.memory.available;
+    if memory <= available {
+        return None;
+    }
+    // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
+    let whole = available / crate::config::GB * crate::config::GB;
+    let narrower = best_list(host.seeds, draft.config.bandwidth, whole, false)
+        .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < draft.derived.load.relays))
+        .map(|(n, need)| {
+            let numbers = format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
+            ("--relays", format!("seeds:{n}"), numbers)
+        });
+    Some(Misfit {
+        what: format!(
+            "{} GB of memory does not fit in {} GB available",
+            gb_short(memory),
+            gb1(available)
+        ),
+        then: "With less memory live comes first: the relays beyond the live sockets get one revisit a day.",
+        narrower,
+    })
+}
+
+/// The history of the answers against the free space, with the longest window that fits.
+fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misfit> {
+    let free = host.disk.as_ref()?.free;
+    let disk = draft.disk().ok()?;
+    if disk.months(free).is_some() {
+        return None;
+    }
+    let size = crate::render::form::disk_size;
+    let narrower = WINDOWS.into_iter().find_map(|days| {
+        let shorter = Answers {
+            since: crate::config::Since::Back(days, crate::config::Unit::Days),
+            ..answers.clone()
+        };
+        let shorter = shorter.draft(host.seeds, host.today).ok()?;
+        let of = shorter.disk().ok()?;
+        (of.history < disk.history && of.months(free).is_some()).then(|| {
+            (
+                "--since",
+                format!("{days}d"),
+                format!("(about {})", size(of.history)),
+            )
+        })
+    });
+    Some(Misfit {
+        what: format!(
+            "about {} of history does not fit: {} free, and history stops at {} free",
+            size(disk.history),
+            size(free),
+            size(disk.guard)
+        ),
+        then: if narrower.is_none() {
+            "No shorter history fits: this disk is too small for these relays."
+        } else {
+            ""
+        },
+        narrower,
+    })
+}
+
+/// The data folder as `.env` holds it: an absolute path, or one below the install folder with `./` at its start, which
+/// Docker Compose reads as a folder and not as the name of a volume.
+fn data_folder(given: &str) -> Result<String, Failure> {
+    let path = Path::new(given);
+    let above = path.components().any(|c| c == Component::ParentDir);
+    let text = given.trim_end_matches('/');
+    if text.is_empty() || above || given.contains(':') {
+        return Err(Failure::usage(
+            "--data is not a folder that every service can mount".into(),
+            "it is an absolute path or a folder inside the install folder, with no .. and no :"
+                .into(),
+            vec!["bigbrotr init --data /mnt/big/bigbrotr".into()],
+        ));
+    }
+    if path.is_absolute() || text == "." || text.starts_with("./") {
+        Ok(text.to_owned())
+    } else {
+        Ok(format!("./{text}"))
+    }
+}
+
+fn target(url: &str) -> Result<Address, Failure> {
+    Address::parse(url).map_err(|e| {
+        Failure::usage(
+            "--backup is not a target".into(),
+            e.to_string(),
+            vec![
+                "bigbrotr init --backup file:///mnt/usb/bigbrotr-backups".into(),
+                "bigbrotr init --backup s3://bucket/prefix".into(),
+            ],
+        )
+    })
+}
+
+/// `init` outside a terminal and without `--yes`. The command is the flag alone: a flag of the call can hold a secret.
+fn needs_yes(args: &InitArgs) -> Failure {
+    let more = if *args == InitArgs::default() {
+        ""
+    } else {
+        " and your flags"
+    };
+    Failure::usage(
+        "init asks its questions on a terminal".into(),
+        "this input or output is none; with --yes every question without its flag takes its default. Nothing was \
+         written."
+            .into(),
+        vec![format!("bigbrotr init --yes{more}")],
+    )
+}
+
+/// A machine below the smallest supported memory.
+fn too_small(host: &Host<'_>) -> Failure {
+    Failure::config(
+        "BigBrotr does not run on this machine".into(),
+        format!(
+            "{} GB of memory available, and the smallest supported memory is {}GB.\n\
+             The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD\n\
+             (https://bigbrotr.com/docs/{}/requirements). Nothing was written.\n\
+             To prepare the files here for another host:",
+            gb1(host.memory.available),
+            gb_short(SMALLEST_MEMORY),
+            host.release(),
+        ),
+        vec!["bigbrotr init --force".into()],
+    )
+}
+
+fn secrets(out: &Out) -> Result<u8, Failure> {
+    if !Path::new("bigbrotr.toml").exists() {
+        return Err(Failure::usage(
+            "this folder is no installation".into(),
+            "it has no bigbrotr.toml; init --secrets writes the missing secret files of an install folder".into(),
+            vec!["bigbrotr init".into()],
+        ));
+    }
+    let written = files::missing_secrets()?;
+    let has = |name: &str| written.iter().any(|w| w == name);
+    let mut notes = Vec::new();
+    if has("pg_bigbrotr") {
+        notes.push(
+            "a database that is there keeps its old password until PostgreSQL has the new one: \
+             docs/spec/deploy.md#secrets"
+                .to_owned(),
+        );
+    }
+    if has(files::IDENTITY) {
+        notes.push(
+            "a new identity_key is a new name on the network: put the copy of the old one back if you have it"
+                .to_owned(),
+        );
+    }
+    let then: &[&str] = if written.is_empty() {
+        &[]
+    } else {
+        &[
+            "bigbrotr config env",
+            "docker compose up -d --force-recreate",
+        ]
+    };
+    let doc = SecretsDoc {
+        format: SecretsFormat::V1,
+        ok: true,
+        files: written
+            .iter()
+            .map(|name| format!("secrets/{name}"))
+            .collect(),
+        notes,
+        then: then.iter().map(|c| (*c).to_owned()).collect(),
+    };
+    Ok(out.document(&doc, |style: &Style| text::secrets(&doc, style)))
+}
+
+fn cores_text(cores: usize) -> String {
+    format!("{cores} core{}", if cores == 1 { "" } else { "s" })
+}
+
+/// `memory` of a computed need of `bytes`: whole GB, at least the smallest supported memory.
+fn whole_need(bytes: u64) -> u64 {
+    (bytes.div_ceil(crate::config::GB) * crate::config::GB).max(SMALLEST_MEMORY)
+}
+
+/// `part` of `whole` in millionths.
+fn ppm(part: u64, whole: u64) -> u64 {
+    u64::try_from(u128::from(part) * 1_000_000 / u128::from(whole.max(1))).unwrap_or(0)
+}
+
+/// A share of the events in millionths, with a tenth of a percent.
+fn share_text(ppm: u64) -> String {
+    let tenths = (ppm + 500) / 1000;
+    format!("{}.{} %", tenths / 10, tenths % 10)
+}
+
+/// Question 2 and the flags: the level of a word.
+impl From<crate::cli::args::StoreLevel> for Level {
+    fn from(level: crate::cli::args::StoreLevel) -> Level {
+        use crate::cli::args::StoreLevel;
+        match level {
+            StoreLevel::Full => Level::Full,
+            StoreLevel::Lean => Level::Lean,
+            StoreLevel::Meta => Level::Meta,
+        }
+    }
+}
+
+impl From<crate::cli::args::KeepLevel> for Level {
+    fn from(level: crate::cli::args::KeepLevel) -> Level {
+        use crate::cli::args::KeepLevel;
+        match level {
+            KeepLevel::Full => Level::Full,
+            KeepLevel::Lean => Level::Lean,
+            KeepLevel::Meta => Level::Meta,
+            KeepLevel::Skip => Level::Skip,
+        }
+    }
+}

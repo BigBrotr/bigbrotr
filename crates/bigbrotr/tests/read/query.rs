@@ -414,7 +414,7 @@ async fn arrival_waits_for_an_open_epoch() {
     let created = u64::try_from(now / 1000).unwrap() - 7_200;
     let of = |n: u64| note(n, n, 1, created - n, "gm");
     let take = async |writer, seal_ms| {
-        open_epoch::take(db.postgres(), writer, seal_ms)
+        open_epoch::take(db.postgres(), writer, seal_ms, &[])
             .await
             .unwrap()
     };

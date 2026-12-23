@@ -62,6 +62,9 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     if args.candidates {
         return candidates(&args.page, out);
     }
+    if args.sort == Some(Sort::UnexplainedShare) {
+        return Failure::unbuilt("relay list --sort unexplained_share").print(out);
+    }
     let (config, _) = match file(global, out, "relay list") {
         Ok(file) => file,
         Err(code) => return code,
@@ -133,7 +136,8 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         }),
         q: None,
         sort: match args.sort {
-            Some(Sort::Events30d) | None => lookup::Sort::Events30d,
+            // `list` refused `UnexplainedShare`.
+            Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
             Some(Sort::Url) => lookup::Sort::Url,
             Some(Sort::OpenP50Ms) => lookup::Sort::OpenP50Ms,
             Some(Sort::LastCheckMs) => lookup::Sort::LastCheckMs,
@@ -292,7 +296,7 @@ fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
                 None => "bigbrotr relay list --scope known".into(),
             }],
         ),
-        LookupError::Cursor => Failure::cursor(),
+        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
         LookupError::Store(e) => Failure::store(e),
         _ => Failure::internal("a lookup gave no document".into(), e.to_string()),
     }

@@ -41,16 +41,17 @@ enum ConfigEnvFormat {
 
 fn checked(file: &Path) -> Checked {
     let seeds = crate::config::seeds::Seeds::load();
-    crate::config::check(file, crate::date::today(), seeds)
+    let mut checked = crate::config::check(file, crate::date::today(), seeds);
+    checked.key_files(|file| crate::key::exists(file, |name| std::env::var(name).ok()));
+    checked
 }
 
-/// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
-pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
-    let written = env::write(|| {
+fn write(global: &Global) -> Result<env::Written, Failure> {
+    env::write(env::Run::Again, || {
         let file = &global.config;
         let checked = checked(file);
         match (checked.hash, checked.valid) {
-            (Some(hash), Some((_, derived))) => Ok((hash, derived.memory)),
+            (Some(hash), Some((_, derived))) => Ok((hash, (derived.memory, derived.split))),
             _ => Err(Failure::config(
                 format!("{} has an error", file.display()),
                 format!(
@@ -63,7 +64,23 @@ pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
                 )],
             )),
         }
-    })?;
+    })
+}
+
+/// `config env` after a new key at `path`, so `.env` names it: the files that it wrote. None for a key that is not the
+/// one of an install folder that the working folder is: no `.env` names it.
+pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Failure> {
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    if env::is_install_folder() && real(path) == real(Path::new(env::IDENTITY)) {
+        write(global).map(|written| written.files)
+    } else {
+        Ok(Vec::new())
+    }
+}
+
+/// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
+pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
+    let written = write(global)?;
     let doc = ConfigEnvDoc {
         format: ConfigEnvFormat::V1,
         ok: true,
@@ -124,7 +141,7 @@ pub(crate) const RULES: [&str; 3] = ["install-folder", "bind-folder", "generated
 /// (docs/spec/config.md#errors). `None`: the file has an error, or the working folder is not its install folder.
 pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
     let (_, derived) = checked.valid.as_ref()?;
-    let installed = env::installed(checked.hash.as_deref()?, derived.memory)?;
+    let installed = env::installed(checked.hash.as_deref()?, (derived.memory, derived.split))?;
     let finding = |rule: &str, message: String| Finding {
         key: String::new(),
         line: None,
@@ -169,7 +186,7 @@ pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
 pub(crate) fn foreign_folder(file: &Path) -> Option<Failure> {
     let checked = checked(file);
     let (_, derived) = checked.valid.as_ref()?;
-    let found = env::installed(checked.hash.as_deref()?, derived.memory)?.ok()?;
+    let found = env::installed(checked.hash.as_deref()?, (derived.memory, derived.split))?.ok()?;
     let refusal = found.owned_by(found.foreign.first()?);
     Some(Failure::config(
         refusal.what,

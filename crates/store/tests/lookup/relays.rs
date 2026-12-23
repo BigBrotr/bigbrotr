@@ -1309,8 +1309,8 @@ async fn health_unknown_when_the_census_does_not_run() {
 // keep), each row with its source and validation state as written; `matching` is the whole queue on every page, and
 // the last page has no `next`. An empty queue gives no row, `matching` 0 and no `next`. Race: a candidate that enters
 // between two pages after the cursor comes on a later page, one before it on none, and `matching` counts both from
-// then on. Hostile: a cursor of the relay list, a cut cursor and text that is no cursor are `Cursor`. Source of truth:
-// the test's own SQL over `candidate`, and docs/spec/api.md#pagination.
+// then on. Hostile: a cursor of the relay list is `Cursor`, a cut one and text that is no cursor `NoCursor`. Source of
+// truth: the test's own SQL over `candidate`, and docs/spec/api.md#pagination.
 #[tokio::test]
 async fn candidates_page() {
     let db = fixture::database().await;
@@ -1433,13 +1433,12 @@ async fn candidates_page() {
         .unwrap()
         .next
         .unwrap();
-    for c in [
-        "eyJrIjoid3NzOi8vYWIuZXhhbXBsZSIsImYiOiIwMDAwMDAwMDAwMDAwMDAwIn0".to_owned(),
-        page_cursor[1..].to_owned(),
-        "not a cursor".to_owned(),
-    ] {
-        let got = lookup::candidates(&store, 3, Some(&c)).await;
-        assert!(matches!(got, Err(LookupError::Cursor)), "{c}: {got:?}");
+    let of_another = "eyJrIjoid3NzOi8vYWIuZXhhbXBsZSIsImYiOiIwMDAwMDAwMDAwMDAwMDAwIn0";
+    let got = lookup::candidates(&store, 3, Some(of_another)).await;
+    assert!(matches!(got, Err(LookupError::Cursor)), "{got:?}");
+    for c in [&page_cursor[1..], "not a cursor"] {
+        let got = lookup::candidates(&store, 3, Some(c)).await;
+        assert!(matches!(got, Err(LookupError::NoCursor)), "{c}: {got:?}");
     }
 }
 

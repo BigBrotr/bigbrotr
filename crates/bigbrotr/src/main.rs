@@ -1,6 +1,7 @@
 //! The `bigbrotr` binary: parse, dispatch, map errors to exit codes (docs/spec/code.md#workspace).
 
 mod alerts;
+mod around;
 mod census;
 mod cli;
 mod collect;
@@ -10,8 +11,10 @@ mod deploy;
 mod doc;
 mod event;
 mod https;
+mod init;
 mod key;
 mod logs;
+mod machine;
 mod maintain;
 mod metrics;
 mod probe;
@@ -121,12 +124,14 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             let path = file.unwrap_or_else(|| global.config.clone());
             let seeds = config::seeds::Seeds::load();
             let env = |name: &str| std::env::var(name).ok();
-            let doc = config_check(&path, seeds, env, strict, &kinds);
+            let root = std::path::Path::new("/");
+            let doc = config_check(&path, seeds, env, root, strict, &kinds);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
                 failed => failed,
             }
         }
+        Command::Init(args) => ended(init::command(&args, out), out),
         Command::Schema(SchemaCmd::Json { name }) => schema_json(name.as_deref(), out),
         Command::Schema(SchemaCmd::Metrics) => out.raw(&metrics::markdown(&metrics::reference(
             &metrics::reference_registry(),
@@ -154,7 +159,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }),
         Command::Health { role } => metrics::health(role, out),
         Command::Census(CensusCmd::Census) => census::role(global, out),
-        Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
+        Command::Relay(RelayCmd::Check { relay, store }) => {
+            probe::command(&relay, store, global, out)
+        }
         Command::Status(args) => status::command(args, global, out),
         Command::Upgrade(args) => upgrade::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
@@ -169,7 +176,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Block(args)) => relay::block(&args, out),
         Command::Relay(RelayCmd::Unblock { relay }) => relay::unblock(&relay, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
-        Command::Key(cmd) => key::command(cmd, out),
+        Command::Key(cmd) => key::command(cmd, global, out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
         Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
@@ -185,16 +192,19 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
 }
 
 /// The document of `config check` for the file at `path`, with the seed list `seeds` (`Seeds::load`) and the setup
-/// variables that `env` gives; `strict` and `kinds` are its flags. With no file at `path` that is the one error: the
-/// secret files belong to an installation that is not there.
+/// variables that `env` gives; `/proc` and `/sys` of the machine are under `root`; `strict` and `kinds` are its flags.
+/// With no file at `path` that is the one error: the secret files belong to an installation that is not there.
 fn config_check(
     path: &std::path::Path,
     seeds: Option<Result<config::seeds::Seeds, String>>,
     env: impl Fn(&str) -> Option<String>,
+    root: &std::path::Path,
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::today(), seeds);
+    checked.key_files(|file| key::exists(file, &env));
+    let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
     let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
@@ -202,7 +212,7 @@ fn config_check(
     }
     let files = deploy::check(&mut checked);
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, strict, kinds, setup, files)
+    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
@@ -314,8 +324,9 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
     let path = &global.config;
     let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
         Ok(start) => {
+            let tor = start.config.tor();
             return start.config.memory.map(|memory| Machine {
-                clickhouse_share: config::Split::of(memory).clickhouse,
+                clickhouse_share: config::Split::of(memory, tor).clickhouse,
                 cores: std::thread::available_parallelism()
                     .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
             });
@@ -460,19 +471,20 @@ fn checked_file(
     let checked = config::check(&global.config, date::today(), seeds);
     match checked.valid {
         Some(file) => Ok(file),
-        None => Err(Failure::config(
-            format!("{} has an error, so {without}", global.config.display()),
-            checked
-                .errors
-                .first()
-                .map_or_else(String::new, |f| f.message.clone()),
-            vec![format!(
-                "bigbrotr config check -c {}",
-                global.config.display()
-            )],
-        )
-        .print(out)),
+        None => Err(file_error(global, &checked.errors, without).print(out)),
     }
+}
+
+/// The failure of a command that a file with `errors` stops; `without`: what it cannot do.
+fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Failure {
+    let file = global.config.display();
+    Failure::config(
+        format!("{file} has an error, so {without}"),
+        errors
+            .first()
+            .map_or_else(String::new, |f| f.message.clone()),
+        vec![format!("bigbrotr config check -c {file}")],
+    )
 }
 
 /// The engine URLs from the environment; `Err` is the exit code after the problem is printed.
@@ -613,7 +625,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Import { .. } => (
             ProblemType::ImportStopped,
             "the import writes nothing more".into(),
-            "run the same import again; it goes on after its last block",
+            "run the same import again: it writes only missing rows",
         ),
         Error::EpochInFlight { .. } => (
             ProblemType::EpochInFlight,
@@ -698,10 +710,10 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the prune cannot find the event now: the index is incomplete".into(),
             fix.as_str(),
         ),
-        Error::CollectNotStopped { .. } => (
+        Error::CollectNotStopped { fix, .. } => (
             ProblemType::CollectNotStopped,
-            "collect did not stop for the prune".into(),
-            "run the prune again; if collect does not stop again: docker compose logs collect --tail 50",
+            "a writer of the record did not stop for the prune".into(),
+            fix.as_str(),
         ),
         Error::SchemaHeld { .. } => (
             ProblemType::SchemaLocked,

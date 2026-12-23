@@ -231,7 +231,7 @@ fn refused(e: &LookupError, input: &Input) -> Failure {
                 vec![scan],
             )
         }
-        LookupError::Cursor => Failure::cursor(),
+        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
         LookupError::NotAnEvent | LookupError::NoRelay => Failure::usage(
             "the event reference is not valid".into(),
             e.to_string(),

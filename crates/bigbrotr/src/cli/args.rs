@@ -10,6 +10,80 @@ use clap::{ArgGroup, Subcommand, ValueEnum};
 use crate::date::Date;
 use crate::upgrade::Version;
 
+/// `init` (docs/spec/cli.md#init): a flag for each question, and those that no question asks.
+// The answers are text, not parsed values: clap repeats a refused value in its error, and a URL can hold a password.
+#[derive(clap::Args, Clone, Debug, Default, PartialEq, Eq)]
+#[command(after_help = "Examples:
+  bigbrotr init                                the whole network, all history
+  bigbrotr init --relays seeds:20 --since 7d   a trial: 20 relays, one week
+  bigbrotr init --relay wss://my.relay --encrypted full
+                                               a full copy of your own relay
+  bigbrotr init --kinds 0,3,10002,10050        profiles, follow and relay lists")]
+pub(crate) struct InitArgs {
+    /// Which relays: discovered, or the best N of the seed list as seeds:N
+    #[arg(long, value_name = "WHICH", conflicts_with = "relay")]
+    pub(crate) relays: Option<String>,
+    /// Only this relay; repeat it for more than one
+    #[arg(long, value_name = "URL")]
+    pub(crate) relay: Vec<String>,
+    /// What to store of each event
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    pub(crate) store: Option<StoreLevel>,
+    /// How far back history goes: all, 180d, 2025-01, 2025-01-01 or none
+    #[arg(long, value_name = "SINCE")]
+    pub(crate) since: Option<String>,
+    /// The memory of the whole installation, as 11GB; default: the computed need
+    #[arg(long, value_name = "SIZE")]
+    pub(crate) memory: Option<String>,
+    /// Only these kinds: numbers and ranges, as 0,3,30000-30099
+    #[arg(long, value_name = "LIST")]
+    pub(crate) kinds: Option<String>,
+    /// The level of the encrypted kinds; full keeps the ciphertext
+    #[arg(long, value_enum, value_name = "LEVEL")]
+    pub(crate) encrypted: Option<KeepLevel>,
+    /// off: no record of which relay sent which event
+    #[arg(long, value_enum, value_name = "off")]
+    pub(crate) provenance: Option<Off>,
+    /// The data folder; default: ./data
+    #[arg(long, value_name = "DIR")]
+    pub(crate) data: Option<String>,
+    /// The backup target: file:///<folder> or s3://<bucket>/<prefix>
+    #[arg(long, value_name = "URL")]
+    pub(crate) backup: Option<String>,
+    /// Ask nothing: every question without its flag takes its default
+    #[arg(long)]
+    pub(crate) yes: bool,
+    /// Write the files on a machine below the smallest supported memory, for another host
+    #[arg(long)]
+    pub(crate) force: bool,
+    /// Write only the secret files that are missing
+    #[arg(long, exclusive = true)]
+    pub(crate) secrets: bool,
+}
+
+/// `--store`: the answers of question 2.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum StoreLevel {
+    Full,
+    Lean,
+    Meta,
+}
+
+/// Any level (docs/spec/config.md#levels).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum KeepLevel {
+    Full,
+    Lean,
+    Meta,
+    Skip,
+}
+
+/// The one value of a flag that turns a default off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Off {
+    Off,
+}
+
 /// `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` (docs/spec/cli.md#event).
 #[derive(clap::Args, Debug)]
 #[command(
@@ -242,6 +316,7 @@ pub(crate) enum Sort {
     Url,
     OpenP50Ms,
     LastCheckMs,
+    UnexplainedShare,
 }
 
 /// The check types of v0.3: `open` and `read`; the others are v0.5.
@@ -251,7 +326,7 @@ pub(crate) enum CheckType {
     Read,
 }
 
-/// `key show` · `key new identity` · `key import identity <file>` (docs/spec/cli.md#key).
+/// `key show` · `key new identity|probe` · `key import identity <file>` (docs/spec/cli.md#key).
 #[derive(Subcommand, Debug)]
 pub(crate) enum KeyCmd {
     /// The keys of this installation: npubs and files, never a secret
@@ -260,7 +335,7 @@ pub(crate) enum KeyCmd {
     New {
         /// The key
         #[arg(value_enum)]
-        key: KeyName,
+        key: NewKey,
         /// The key name, in a script: --confirm=identity
         #[arg(long, value_name = "KEY")]
         confirm: Option<String>,
@@ -269,15 +344,24 @@ pub(crate) enum KeyCmd {
     Import {
         /// The key
         #[arg(value_enum)]
-        key: KeyName,
+        key: ImportKey,
         /// The key file
         file: PathBuf,
     },
 }
 
-/// The keys of v0.3: `probe` is v0.5, `nip85` v0.10.
+/// The keys that `key new` makes: `nip85` is v0.10.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub(crate) enum KeyName {
+pub(crate) enum NewKey {
+    /// The one name of the installation
+    Identity,
+    /// The key of the test writes of [census] write_probe
+    Probe,
+}
+
+/// The one key that another installation can hold already.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum ImportKey {
     Identity,
 }
 

@@ -41,6 +41,15 @@
     "engines": {
       "$ref": "#/$defs/Engines"
     },
+    "events_kept_by_prune": {
+      "description": "The events with no sighting that `prune --import` kept, as collect can have received them with no trace\n(docs/spec/data.md#prune-kept): `events_without_sighting` counts none of them. Absent when there is none, and\nwhile a migration is pending (v0.4).",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint64",
+      "minimum": 0
+    },
     "findings": {
       "description": "One finding per problem or warning, with the commands to go on.",
       "type": "array",
@@ -331,13 +340,13 @@
           "minimum": 0
         },
         "events_without_sighting": {
-          "description": "Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of\nthe day (`config_log`) are left out: collect writes no sighting then. From v0.2 a key that an `epoch_journal`\nrow holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).",
+          "description": "Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of\nthe day (`config_log`) are left out: collect writes no sighting then. So are the months that\n`prune --provenance` removed, and the events of `events_kept_by_prune`. From v0.2 a key that an `epoch_journal`\nrow holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "identity_sequences_behind_data": {
-          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id` and\n`sightings.src`.",
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,\n`sightings.src` and the runs that `prune --import` removed.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -418,7 +427,7 @@
           "minimum": 0
         },
         "what": {
-          "description": "The form: the `what` of its row, `months` (`--before`), `provenance`, `kind`, `level`, `author` or `id`.",
+          "description": "The form: the `what` of its row, `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or\n`import`.",
           "type": "string"
         }
       },

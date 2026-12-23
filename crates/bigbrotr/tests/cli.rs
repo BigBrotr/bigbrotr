@@ -995,8 +995,7 @@ fn v03_tree() {
         reads_its_arguments(args);
     }
     for args in [
-        &["relay", "list", "--sort", "unexplained_share"][..],
-        &["relay", "list", "--sort", "open_ms_p50"],
+        &["relay", "list", "--sort", "open_ms_p50"][..],
         &["relay", "list", "--sort", "last_check"],
         &["relay", "list", "--limit", "0"],
         &["relay", "list", "--limit", "501"],
@@ -1013,7 +1012,6 @@ fn v03_tree() {
         &["event", id, "--raw", "--absence"],
         &["event", id, "--at", "2027-05-14T09:41:12+02:00"],
         &["event", "npub1x"],
-        &["key", "new", "probe", "--confirm=probe"],
         &["key", "import", "identity"],
         &["upgrade", "--dry-run"],
         &["upgrade", "--confirm=0.5.0"],
@@ -1101,11 +1099,10 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
-/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for;
-/// `stats delay`, a question of a later release, exits 4 with `not-found` and names v0.5; the help lists the commands,
+/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help lists the commands,
 /// those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
 /// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
-/// question, `period` of each, a question of a later release) and #time-values (the forms), and the nprofile of the
+/// question, `period` of each) and #time-values (the forms), and the nprofile of the
 /// test vectors of NIP-19.
 #[test]
 fn v04_tree() {
@@ -1274,16 +1271,6 @@ fn v04_tree() {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "relay-url");
     }
 
-    let later = "stats delay --month 2026-11 --kinds 1 --json";
-    let out = bigbrotr(&later.split_whitespace().collect::<Vec<_>>(), &[]);
-    assert_eq!(out.status.code(), Some(4), "{out:?}");
-    let problem: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(problem["type"], "/docs/problems#not-found", "{problem}");
-    assert!(
-        problem["title"].as_str().unwrap().contains("v0.5"),
-        "{problem}"
-    );
-
     let help = listed(&["--help"]);
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
@@ -1300,7 +1287,7 @@ fn v04_tree() {
 
 /// Property: `--as-of` takes an insert day and no other form; on a question that keeps only its last state it exits 2
 /// with `cut-not-kept`, which has no day to offer (`available` `null`) and names the recipe or the section;
-/// `--count-by` takes the two counts of v0.4 and refuses `held_at_last_audit`. Source of truth: docs/spec/cli.md#stats
+/// `--count-by` takes its three counts and no other word. Source of truth: docs/spec/cli.md#stats
 /// (the flags, the release of each count, `cut-not-kept`), docs/spec/api.md#errors and docs/spec/api.md#cut ("Where it
 /// is not": the questions, and the SQL recipes 12 and 13).
 #[test]
@@ -1330,6 +1317,11 @@ fn stats_flags() {
         ("stats authors", "recipe 12", Some(12)),
         ("stats overlap", "recipe 13", Some(13)),
         (
+            "stats replication --count-by held_at_last_audit",
+            "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
+            None,
+        ),
+        (
             "stats replication --count-by content_groups",
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
             None,
@@ -1352,10 +1344,42 @@ fn stats_flags() {
         assert_eq!(doc.get("methods").is_some(), recipe.is_none(), "{line}");
     }
     reads_its_arguments(&["stats", "replication", "--count-by", "seen_at_any_time"]);
-    refuses(
-        &["stats", "replication", "--count-by", "held_at_last_audit"],
-        "usage",
-    );
+    refuses(&["stats", "replication", "--count-by", "held"], "usage");
+}
+
+/// Property: each v0.5 row of the command tree in lane app parses with its flags and says that this build does not run
+/// it; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
+/// asked for. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.5, #relay, #stats and #key.
+#[test]
+fn v05_app_tree() {
+    for line in [
+        "key new probe",
+        "key new probe --confirm=probe",
+        "relay check wss://relay.example.com --store",
+        "stats delay",
+        "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
+        "stats delay --month 2026-11 --kinds 1",
+        "stats replication --count-by held_at_last_audit --month 2026-11 --kinds 1 --limit 3",
+        "relay list --sort unexplained_share --state active --limit 3",
+    ] {
+        reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
+    }
+    for line in [
+        "key new nip85",
+        "key import probe key.txt",
+        "relay check",
+        "relay check wss://relay.example.com --store --store",
+        "relay show wss://relay.example.com --store",
+        "relay list --sort unexplained",
+        "relay list --store",
+        "stats delay --period month",
+        "stats delay --count-by held_at_last_audit",
+        "stats delay --relay wss://relay.example.com",
+        "stats events --count-by held_at_last_audit",
+        "stats authors --count-by held_at_last_audit",
+    ] {
+        refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
+    }
 }
 
 /// Property: `relay alias` takes exactly one of `--of` and `--none`, and refuses an address or a target that the URL
@@ -2817,11 +2841,21 @@ mod host {
     /// The exit code and the `--json` document of `bigbrotr relay check <url>` on the pair of `db`, with PostgreSQL
     /// at `pg` and the name `relay.test` at `RELAYS_AT`. The process runs off the runtime that serves the relay.
     async fn probe(db: &TempDb, pg: &str, url: &str) -> (Option<i32>, Value) {
-        let (ch, pg, url) = (urls(db).0, pg.to_owned(), url.to_owned());
+        probe_with(db, pg, url, &[]).await
+    }
+
+    /// [`probe`] with the flags `global` before the command.
+    async fn probe_with(db: &TempDb, pg: &str, url: &str, global: &[&str]) -> (Option<i32>, Value) {
+        let (ch, pg) = (urls(db).0, pg.to_owned());
         let hosts = format!("relay.test={RELAYS_AT}");
+        let args: Vec<String> = [global, &["relay", "check", url, "--json"]]
+            .concat()
+            .iter()
+            .map(|&arg| arg.to_owned())
+            .collect();
         let out = tokio::task::spawn_blocking(move || {
             bigbrotr(
-                &["relay", "check", &url, "--json"],
+                &args.iter().map(String::as_str).collect::<Vec<_>>(),
                 &[
                     ("BIGBROTR_CLICKHOUSE_URL", &ch),
                     ("BIGBROTR_POSTGRES_URL", &pg),
@@ -2835,6 +2869,44 @@ mod host {
             out.status.code(),
             serde_json::from_slice(&out.stdout).unwrap(),
         )
+    }
+
+    // Property: `relay check` sends the contact of `[identity]` of the file of `-c` in the `User-Agent` of its upgrade;
+    // with a file whose contact is refused it exits 2, names the contact and opens no socket. Source of
+    // truth: the upgrades that the replay server read and the form of docs/spec/config.md#identity.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn check_carries_the_contact() {
+        let db = TempDb::new().await;
+        let pg = urls(&db).1;
+        let net = relay().await;
+        let url = format!("ws://relay.test:{}", net.addr(0).port());
+        let path = format!("{}/{}.toml", env!("CARGO_TARGET_TMPDIR"), db.name());
+        let write = |contact: &str| {
+            std::fs::write(
+                &path,
+                format!("[resources]\nmemory = \"8GB\"\n[identity]\ncontact = \"{contact}\"\n"),
+            )
+            .unwrap();
+        };
+
+        write("ftp://example.org");
+        let (code, doc) = probe_with(&db, &pg, &url, &["-c", &path]).await;
+        assert_eq!(code, Some(2), "{doc}");
+        assert_eq!(doc["type"], "/docs/problems#config", "{doc}");
+        assert!(
+            doc["detail"].as_str().unwrap().starts_with("contact = "),
+            "{doc}"
+        );
+        assert!(net.counters(0).upgrades.is_empty());
+
+        write("mailto:ops@example.org");
+        let (code, doc) = probe_with(&db, &pg, &url, &["-c", &path]).await;
+        assert_eq!(code, Some(0), "{doc}");
+        let sent = net.counters(0).http;
+        let agents: Vec<_> = sent.iter().map(|r| r.header("user-agent")).collect();
+        let own = bigbrotr_net::USER_AGENT.strip_suffix(')').unwrap();
+        let want = format!("{own}; mailto:ops@example.org)");
+        assert_eq!(agents, [Some(want.as_str())]);
     }
 
     /// The UTC hour of `t`, in hours since 1970.

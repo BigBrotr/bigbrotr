@@ -1,7 +1,9 @@
 -- The denominators of counts of the created_at months {of}, each (month YYYYMM, true for a count with no kind, kind), at
 -- the end of the insert day {T} (docs/spec/statistics.md#coverage): one row for each. {since}: the oldest created_at
 -- that history asks for at the cut, before the end of each of the months; each of them has begun at the cut.
--- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last).
+-- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last). {read}: the rows of collected.sql from
+-- the first month on, a statement of its own, so that the rows of `checks` and those of `relay_day` do not add up to
+-- one limit.
 WITH
   toDateTime64(toDate({T:UInt16}) + 1, 3, 'UTC') AS cut,
   dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
@@ -15,15 +17,8 @@ WITH
          FROM (SELECT arrayJoin({of:Array(Tuple(UInt32, Bool, UInt16))}) AS x))) AS months,
   arrayMin(x -> x.2, months) AS first_day,
   addMonths(arrayMax(x -> x.2, months), 1) AS last_day,
-  -- the relays that collect read since the first month began, each with the last time: a session that started, or a try
-  read AS (
-    SELECT r, max(t) AS last FROM (
-      SELECT canonical AS r, max(started) AS t FROM sessions
-      WHERE started >= toDateTime64(first_day, 3, 'UTC') AND started < cut GROUP BY r
-      UNION ALL
-      SELECT canonical AS r, max(at) AS t FROM checks
-      WHERE method = 128 AND relay != 0 AND at >= toDateTime64(first_day, 3, 'UTC') AND at < cut GROUP BY r)
-    GROUP BY r),
+  read AS (SELECT arrayJoin(bitmapToArray(CAST(unhex(x.2) AS AggregateFunction(groupBitmap, UInt32)))) AS r, x.1 AS last
+           FROM (SELECT arrayJoin({read:Array(Tuple(UInt32, String))}) AS x)),
   cov AS (
     SELECT month AS m, relay AS r, covered_s, kinds_skipped FROM coverage_month FINAL
     WHERE stored AND month IN (SELECT arrayJoin(months).1)
@@ -44,12 +39,22 @@ WITH
             WHERE NOT stored AND method IN ('req', 'neg') AND status != 'open' AND ended < cut))
     GROUP BY r, access, method, m),
   -- of each relay with an event before the end of the last month: the month of the oldest one, and the events of the 3
-  -- months before each month
+  -- months before each month. relay_day grows with the age of the record, so at the current cut only these months are
+  -- read from it: relay_span has the oldest event, but not its insert day. A relay that has no event there up to the
+  -- first month is looked up in all its days: it is young, or a rebuild took its removed months from relay_span.
   held AS (
     SELECT relay AS r, 1 AS is_there, min(day) AS first,
            sumMap(map(addMonths(day, 1), n, addMonths(day, 2), n, addMonths(day, 3), n)) AS before
     FROM (SELECT relay, toStartOfMonth(day) AS day, sum(n) AS n FROM relay_day FINAL
-          WHERE ins <= {T:UInt16} AND day < last_day GROUP BY relay, day HAVING n > 0)
+          WHERE ins <= {T:UInt16} AND day < last_day
+            AND (day >= if(stored, addMonths(first_day, -3), toDate(0))
+                 OR relay IN (SELECT r FROM read
+                              WHERE stored AND r NOT IN (SELECT relay FROM relay_span
+                                                         WHERE first_ca < arrayMin(x -> x.4, months))))
+          GROUP BY relay, day HAVING n > 0
+          UNION ALL
+          SELECT relay, toStartOfMonth(toDate(toUInt16(least(intDiv(first_ca, 86400), 49709)))), 0 FROM relay_span
+          WHERE stored)
     GROUP BY relay),
   -- the horizons that an audit found
   gone AS (
@@ -59,7 +64,7 @@ WITH
   -- a relay that covered it with no session or could not hold events of it
   relays AS (
     SELECT c.x.1 AS m, covering, count() AS n, sum(h.before[c.x.2]) AS w
-    FROM (SELECT r, arrayJoin(arrayFilter(x -> last >= toDateTime64(x.2, 3, 'UTC'), months)) AS x FROM read) AS c
+    FROM (SELECT r, arrayJoin(arrayFilter(x -> last >= x.1, months)) AS x FROM read) AS c
     LEFT JOIN held AS h ON h.r = c.r
     LEFT JOIN gone AS g ON g.r = c.r
     LEFT JOIN (SELECT m, r, groupArray((kinds_skipped, covered_s)) AS found FROM cov GROUP BY m, r) AS v

@@ -1,0 +1,423 @@
+//! The texts of `init` for people (docs/spec/cli.md#init): the facts of the machine, the summary, what was written and
+//! the commands to run next.
+
+use super::answers::Draft;
+use super::{Host, InitDoc, SecretsDoc, cores_text};
+use crate::cli::Style;
+use crate::config::HistoryDownload;
+use crate::config::size;
+use crate::doc::EstimateDoc;
+use crate::machine::Disk;
+use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, runway, thousands};
+use crate::render::inert::inert;
+use crate::render::mark::Mark;
+use crate::render::screen::{Screen, WIDTH, width, words};
+
+/// The columns where the facts of the machine, the summary and the written files start.
+const FACTS: usize = 15;
+const SUMMARY: usize = 12;
+const FILES: usize = 24;
+
+const TERMINAL: Style = Style {
+    tty: true,
+    color: false,
+    quiet: false,
+    width: WIDTH,
+};
+
+/// The first lines: the facts of the machine, and in a session how it goes. They go to stderr with the questions.
+pub(super) fn head(host: &Host<'_>, session: bool) -> String {
+    let mut s = Screen::new(&TERMINAL, FACTS);
+    facts(&mut s, host);
+    if session {
+        s.line("Four questions. Enter keeps the default. Every answer has a flag.");
+        s.line("The machine facts are shown to check the answers, never to choose them.");
+        s.line("To try it small first, answer 2 with 20 relays, then 7d.");
+    }
+    s.end()
+}
+
+fn facts(s: &mut Screen<'_>, host: &Host<'_>) {
+    s.line(&format!(
+        "bigbrotr init {}{DOT}this folder becomes an installation",
+        host.version
+    ));
+    let memory = format!(
+        "{} GB RAM, {} GB available",
+        gb1(host.memory.total),
+        gb1(host.memory.available)
+    );
+    s.row("this machine", &[vec![cores_text(host.cores), memory]]);
+    s.row("data folder", &[data(host)]);
+    let seeds = host.seeds;
+    s.row(
+        "network rate",
+        &[vec![format!(
+            "{} new events a day (seed list of {})",
+            millions(seeds.network_rate),
+            inert(&seeds.date)
+        )]],
+    );
+}
+
+/// The data folder with its disk: `./data on /dev/nvme0n1p2 (ext4, NVMe)`, `3.6 TB free`.
+fn data(host: &Host<'_>) -> Vec<String> {
+    let folder = inert(&host.data);
+    let Some(Disk {
+        device,
+        file_system,
+        kind,
+        free,
+    }) = &host.disk
+    else {
+        return vec![folder, "not mounted here, so its disk is not known".into()];
+    };
+    let kind = kind.map_or(String::new(), |kind| format!(", {kind}"));
+    vec![
+        format!(
+            "{folder} on {} ({}{kind})",
+            inert(device),
+            inert(file_system)
+        ),
+        format!("{} free", disk_size(*free)),
+    ]
+}
+
+/// A size of the disk: `about 673 GB`, or an upper bound.
+pub(super) fn at_most(draft: &Draft, bytes: u64) -> String {
+    let bound = draft
+        .derived
+        .estimate
+        .as_ref()
+        .is_ok_and(|e| e.per_event.at_most);
+    let word = if bound { "at most" } else { "about" };
+    format!("{word} {}", disk_size(bytes))
+}
+
+/// What `init` did: with `yes` the facts first, as a session has shown them before its questions.
+pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, yes: bool, style: &Style) -> String {
+    if style.quiet {
+        return format!("{} bigbrotr.toml{DOT}hash {}\n", style.ok(), doc.hash);
+    }
+    let mut s = Screen::new(style, FACTS);
+    if yes {
+        facts(&mut s, host);
+        s.gap();
+    }
+    let mut text = s.end();
+    text.push_str(&summary(doc, host, style));
+    text.push_str(&written(doc, host, style));
+    text
+}
+
+fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
+    let mut s = Screen::new(style, SUMMARY);
+    if style.tty {
+        s.line("summary");
+    }
+    let mut row = |label: &str, groups: &[Vec<String>]| {
+        let label = if style.tty {
+            format!("  {label}")
+        } else {
+            label.to_owned()
+        };
+        s.row(&label, groups);
+    };
+    let one = |text: String| vec![text];
+    let (answers, estimate) = (&doc.answers, &doc.estimate);
+
+    let count = thousands(estimate.relays);
+    let relays = match answers.relays.strip_prefix("seeds:") {
+        Some(n) => format!(
+            "the best {n} of seeds.txt ({}), written as a list",
+            inert(&host.seeds.date)
+        ),
+        None if answers.relays == "discovered" => format!("discovered{DOT}{count} now"),
+        None if estimate.relays <= 3 => answers.relays.replace(' ', DOT),
+        None => format!("{count} of your own"),
+    };
+    let mut relays = vec![one(relays)];
+    if answers.relays.starts_with("seeds:") {
+        let of = super::ppm(estimate.events_per_day, host.seeds.network_rate);
+        relays.push(one(format!(
+            "{} of events (seed list)",
+            super::share_text(of)
+        )));
+    }
+    row("relays", &relays);
+
+    let mut store = vec![answers.store.clone()];
+    if let Some(kinds) = &answers.kinds {
+        let word = if kinds.contains([',', '-']) {
+            "kinds"
+        } else {
+            "kind"
+        };
+        store[0].push_str(&format!(" for {word} {} only", kinds.replace(',', ", ")));
+    }
+    store.push(format!(
+        "provenance {}",
+        if answers.provenance { "all" } else { "off" }
+    ));
+    store.push(match answers.encrypted.as_str() {
+        "full" => "encrypted content stored".to_owned(),
+        "lean" => "encrypted content not stored".to_owned(),
+        "meta" => "encrypted kinds at meta".to_owned(),
+        _ => "encrypted kinds not stored".to_owned(),
+    });
+    row("store", &[store]);
+
+    let word = if estimate.at_most { "at most" } else { "about" };
+    let size = |bytes: Option<u64>| bytes.map(|b| format!("{word} {}", disk_size(b)));
+    let history = match (size(estimate.history_bytes), size(estimate.month_bytes)) {
+        _ if answers.since == "none" && estimate.month_bytes.is_none() => {
+            vec!["none: live only".to_owned()]
+        }
+        (Some(_), Some(month)) if answers.since == "none" => {
+            vec!["none: live only".to_owned(), format!("{month} a month")]
+        }
+        (Some(once), Some(month)) => {
+            vec![
+                answers.since.clone(),
+                format!("{once} once, then {month} a month"),
+            ]
+        }
+        _ => vec![answers.since.clone(), unknown(estimate)],
+    };
+    row("history", &[history]);
+    let disk = match (estimate.months_to_history_guard, doc.data.free_bytes) {
+        (Some(months), _) => format!("history guard {} (estimate)", runway(months)),
+        (None, Some(_)) if estimate.history_bytes.is_some() => {
+            "too small for this history (estimate)".to_owned()
+        }
+        (None, None) => "its free space is not known here".to_owned(),
+        _ => unknown(estimate),
+    };
+    let mut disk = vec![one(disk)];
+    if let Some(size) = &doc.keep_proposed {
+        disk.push(one(format!("proposed: keep = \"{size}\"")));
+    }
+    row("disk", &disk);
+    row(
+        "data",
+        &[data(host), one("elsewhere: --data <dir>".to_owned())],
+    );
+    let live = match estimate.live_month_bytes {
+        Some(bytes) => vec![format!("live about {} a month", about_bytes(bytes))],
+        None => one("unknown until 24 h of collection".to_owned()),
+    };
+    let once = estimate
+        .history_download
+        .as_ref()
+        .and_then(HistoryDownload::size);
+    let mut traffic: Vec<String> = live
+        .into_iter()
+        .chain(once.map(|size| format!("history {size} once")))
+        .collect();
+    if let (Some(last), true) = (traffic.last_mut(), estimate.live_month_bytes.is_some()) {
+        last.push_str(" (estimate)");
+    }
+    row(
+        "traffic",
+        &[
+            traffic,
+            one("to cap it: transfer_per_month in [resources]".to_owned()),
+        ],
+    );
+    let need = estimate.memory_need_bytes;
+    let memory = if answers.memory_bytes == super::whole_need(need) {
+        format!("{}, the computed need", size::text(answers.memory_bytes))
+    } else {
+        format!(
+            "{}; the computed need is {} GB",
+            size::text(answers.memory_bytes),
+            gb1(need)
+        )
+    };
+    let available = format!("{} GB available", gb1(doc.machine.memory_available_bytes));
+    row("memory", &[vec![memory, available]]);
+
+    let mut setup = vec![format!(
+        "backup {}",
+        doc.backup.as_deref().unwrap_or("none")
+    )];
+    setup.extend(["notify off".to_owned(), "heartbeat off".to_owned()]);
+    let mut setup = vec![setup];
+    if doc.backup.as_deref() == Some("s3") {
+        setup.push(one(
+            "write secrets/backup_credentials before the first start".to_owned(),
+        ));
+    }
+    setup.push(one(format!(
+        "how: https://bigbrotr.com/docs/{}/setup",
+        host.release()
+    )));
+    row("setup", &setup);
+    for warning in &doc.warnings {
+        s.text(&format!("{} ", Mark::Attention.show(style)), warning);
+    }
+    s.end()
+}
+
+fn unknown(estimate: &EstimateDoc) -> String {
+    if estimate.bytes_per_event.is_some() {
+        "size unknown until 24 h of collection".to_owned()
+    } else {
+        "size unknown: the seed list has no bytes".to_owned()
+    }
+}
+
+fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
+    let mut s = Screen::new(style, FILES);
+    let ok = style.ok();
+    let sep = if style.tty { " " } else { "\t" };
+    let row = |s: &mut Screen<'_>, did: &str, name: &str, facts: &[Vec<String>]| {
+        s.row(&format!("{ok}{sep}{did}{sep}{name}"), facts);
+    };
+    let one = |text: String| vec![text];
+    row(
+        &mut s,
+        "wrote",
+        "compose.yaml",
+        &[one(format!(
+            "bigbrotr {}, every image pinned by digest",
+            host.version
+        ))],
+    );
+    let keys = doc.active.len();
+    let active = format!("{keys} active lines ({})", doc.active.join(", "));
+    row(
+        &mut s,
+        "wrote",
+        "bigbrotr.toml",
+        &[
+            vec![active, format!("hash {}", doc.hash)],
+            one("every other key as a comment".to_owned()),
+        ],
+    );
+    row(
+        &mut s,
+        "wrote",
+        ".env",
+        &[vec![
+            format!("data {}", inert(&host.data)),
+            format!("uid {}", host.uid),
+            format!("gid {}", host.gid),
+            format!("instance {}", inert(&host.instance)),
+        ]],
+    );
+    let passwords = doc
+        .files
+        .iter()
+        .filter(|f| f.starts_with("secrets/"))
+        .count()
+        - 1;
+    row(
+        &mut s,
+        "wrote",
+        "secrets/",
+        &[one(format!(
+            "{passwords} engine passwords and the identity key, mode 0600"
+        ))],
+    );
+    let keep = "keep a copy of secrets/identity_key off this host: no backup holds it";
+    s.line(&if style.tty {
+        format!("  {keep}")
+    } else {
+        format!("note\t{keep}")
+    });
+    row(
+        &mut s,
+        "wrote",
+        "deploy/",
+        &[vec![
+            "compose.yaml".to_owned(),
+            "clickhouse config and users".to_owned(),
+            "rules".to_owned(),
+        ]],
+    );
+    let engines = [("clickhouse", "clickhouse/"), ("postgres", "postgres/")];
+    let made: Vec<String> = engines
+        .into_iter()
+        .filter(|(name, _)| {
+            doc.folders
+                .iter()
+                .any(|f| *f == format!("{}/{name}", host.data))
+        })
+        .map(|(_, shown)| shown.to_owned())
+        .collect();
+    if !made.is_empty() {
+        let folder = host.data.trim_start_matches("./");
+        row(&mut s, "made ", &format!("{}/", inert(folder)), &[made]);
+    }
+    for folder in &doc.not_mounted {
+        let head = format!("{} ", style.attention());
+        let what = "is not mounted here, so it was neither made nor checked";
+        s.text(&head, &format!("{} {what}", inert(folder)));
+    }
+    s.line(&format!("{ok}{sep}wrote{sep}bigbrotr, README"));
+    match &doc.same {
+        Some(command) => {
+            block(
+                &mut s,
+                style,
+                "same result without questions:",
+                std::slice::from_ref(command),
+            );
+        }
+        None => s.line("a relay has a secret path, so no command shows the answers"),
+    }
+    block(&mut s, style, "next:", &doc.next);
+    if style.tty {
+        let check = ["./bigbrotr config check".to_owned()];
+        block(&mut s, style, "after an edit of bigbrotr.toml:", &check);
+        let link = ["sudo ln -s \"$PWD/bigbrotr\" /usr/local/bin/bigbrotr".to_owned()];
+        block(&mut s, style, "to type bigbrotr in any folder:", &link);
+    }
+    s.end()
+}
+
+/// A title and its commands. A command longer than a line goes on after a `\`, so it works as pasted.
+fn block(s: &mut Screen<'_>, style: &Style, title: &str, commands: &[String]) {
+    if !style.tty {
+        for command in commands {
+            s.line(&format!("{}\t{command}", title.trim_end_matches(':')));
+        }
+        return;
+    }
+    s.line(title);
+    for command in commands {
+        let command = inert(command);
+        if width(&command) + 2 <= WIDTH {
+            s.line(&format!("  {command}"));
+            continue;
+        }
+        let lines = words(&command, WIDTH - 6);
+        for (i, line) in lines.iter().enumerate() {
+            let head = if i == 0 { "  " } else { "    " };
+            let end = if i + 1 == lines.len() { "" } else { " \\" };
+            s.line(&format!("{head}{line}{end}"));
+        }
+    }
+}
+
+/// `init --secrets`.
+pub(super) fn secrets(doc: &SecretsDoc, style: &Style) -> String {
+    let mut s = Screen::new(style, FILES);
+    let sep = if style.tty { ' ' } else { '\t' };
+    if doc.files.is_empty() {
+        s.line(&format!("{}{sep}no secret file is missing", style.ok()));
+    }
+    for file in &doc.files {
+        s.line(&format!("{}{sep}wrote{sep}{file}", style.ok()));
+    }
+    if !style.quiet {
+        for note in &doc.notes {
+            s.text(&format!("{} ", style.attention()), note);
+        }
+        for command in &doc.then {
+            s.line(&format!("then: {command}"));
+        }
+    }
+    s.end()
+}

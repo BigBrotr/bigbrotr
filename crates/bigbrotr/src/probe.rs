@@ -34,7 +34,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::cli::{Class as Exit, Failure, Out, Style};
+use crate::cli::{Class as Exit, Failure, Global, Out, Style};
 use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::MESSAGE_POOL;
 use crate::date::unix_ms;
@@ -115,10 +115,19 @@ pub(crate) enum NoClass {
 
 /// The command: exit 0 with a class; 2 for a URL that a retry cannot probe; 1 when the relay gave no class now, or the
 /// shared budget lets no connection go now; 130 after Ctrl-C (docs/spec/cli.md#exit-codes).
-pub(crate) fn command(input: &str, out: &Out) -> u8 {
+pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u8 {
     let url = match crate::cli::relay_reference(input, out) {
         Ok(url) => url,
         Err(code) => return code,
+    };
+    if store {
+        return Failure::unbuilt("relay check --store").print(out);
+    }
+    let identity = match crate::config::identity(&global.config) {
+        Ok(identity) => identity,
+        Err(errors) => {
+            return crate::file_error(global, &errors, "no relay is tested").print(out);
+        }
     };
     if url.network() != Network::Clearnet {
         return Failure::new(
@@ -144,7 +153,7 @@ pub(crate) fn command(input: &str, out: &Out) -> u8 {
         let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
             .await
             .map_err(Fail::Engine)?;
-        let guard = Guard::default().with_engines(engines);
+        let guard = identity.guard(engines);
         if let Err(no) = guarded(&url, &guard, &resolver).await {
             return Ok((Err(no), false));
         }

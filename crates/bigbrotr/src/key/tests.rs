@@ -294,6 +294,7 @@ fn texts_follow_the_spec_examples() {
         form: "nsec".into(),
         source_mode: Some("0600".into()),
         old_file: Some("secrets/identity_key.old-2027-05-18".into()),
+        generated: vec![".env".into()],
         notes: Vec::new(),
     };
     let want = example("$ ./bigbrotr key import identity /tmp/registered.nsec");
@@ -312,6 +313,7 @@ fn texts_follow_the_spec_examples() {
         form: "nsec".into(),
         source_mode: None,
         old_file: import.old_file,
+        generated: import.generated,
         notes: NEW_NOTES.map(str::to_owned).to_vec(),
     };
     let asked = example("$ ./bigbrotr key new identity");

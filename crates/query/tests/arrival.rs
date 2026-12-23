@@ -700,7 +700,7 @@ async fn history_rows_after_cursor() {
     let relay = db.store().relay_id(&relay, "operator").await.unwrap();
     let mut writer = db.writer().await;
     let mut commit = async |sealed: i64, events: &[Event]| {
-        let number = open_epoch::take(db.postgres(), BodyWriter::Collect, sealed)
+        let number = open_epoch::take(db.postgres(), BodyWriter::Collect, sealed, &[])
             .await
             .unwrap();
         let mut epoch = testkit::epoch(number);

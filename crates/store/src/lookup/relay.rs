@@ -17,6 +17,7 @@ use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
 use super::check;
+use super::collection::Collections;
 use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
@@ -38,12 +39,14 @@ const EXPIRING_MS: i64 = 14 * DAY_MS;
 /// The closed UTC days of `health_days` (docs/spec/api.md#res-relay).
 const HEALTH_DAYS: u32 = 30;
 
-/// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`.
+/// The document of the relay of `url` at `now_ms`, for an installation whose collect is `collect`, with the `collection`
+/// of `collections`.
 pub(super) async fn relay(
     door: Door<'_>,
     url: &RelayUrl,
     collect: &Collect,
     now_ms: i64,
+    collections: Option<&Collections>,
 ) -> Result<RelayDoc, LookupError> {
     let reads = Reads::of(door).await?;
     let store = door.store;
@@ -60,6 +63,9 @@ pub(super) async fn relay(
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
+    let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
+    let (collection, words) = collection.unzip();
+    missing.extend(words.unwrap_or_default());
     let measured = if r.state == RelayState::Alias {
         Measured::none(vantage)?
     } else {
@@ -104,7 +110,7 @@ pub(super) async fn relay(
         latency: measured.latency,
         health_days: measured.health_days,
         open_success: measured.open_success,
-        collection: None,
+        collection,
         missing: Missing(missing),
         links: RelayLinks {
             checks: format!("{}/-/checks", relay_path(&r.url)),

@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{CheckType, Health, Network, RelayState};
+use bigbrotr_core::doc::{CheckType, Health, MissingWord, Network, RelayState};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::Time;
@@ -23,7 +23,7 @@ use bigbrotr_query::{
     Word, denominator,
 };
 use bigbrotr_store::Store;
-use bigbrotr_store::lookup;
+use bigbrotr_store::lookup::{self, Collections};
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 
@@ -136,8 +136,17 @@ async fn relay_doors_equal_lookup() {
     let store: Store = db.store_as(&db.reader().await).await;
     let now = now_ms();
 
+    // no job has run, and no session asked for history
+    let nothing = Collections {
+        missing: ["events_30d", "days", "seen_on_no_other"]
+            .map(|field| (field, MissingWord::NotMeasured))
+            .to_vec(),
+        ..Collections::default()
+    };
     for u in &urls {
-        let want = lookup::relay(&store, u, &collect, now).await.unwrap();
+        let want = lookup::relay_with(&store, u, &collect, now, &nothing)
+            .await
+            .unwrap();
         assert_eq!(text(&q.relay(u, ANSWER).await.unwrap()), text(&want), "{u}");
     }
     let of = |i: usize| q.relay(&urls[i], ANSWER);
@@ -186,7 +195,7 @@ async fn relay_doors_equal_lookup() {
         loop {
             let from = after.as_deref();
             let got = q.relays(f, 2, from, ANSWER).await.unwrap();
-            let want = lookup::relays(&store, &collect, f, 2, from, now)
+            let want = lookup::relays_with(&store, &collect, f, 2, from, now, &nothing)
                 .await
                 .unwrap();
             assert_eq!(text(&got), text(&want), "{f:?} {after:?}");
@@ -291,8 +300,8 @@ async fn relay_doors_equal_lookup() {
 
 // Property: a URL that the registry does not hold is `404 not-found` with exit 4 and names the relay; a cursor of the
 // checks of one relay is `400 cursor-filter-mismatch` for another relay, for the sessions of the same one and for
-// another filter, as is a cursor of another list or a text that is none; a `limit` outside 1 to 500 is
-// `400 invalid-filter` on `limit` alone. Source of truth: docs/spec/api.md#errors and #pagination.
+// another filter, as is a cursor of another list; a text that is no cursor is `400 invalid-filter` on `cursor`, and a
+// `limit` outside 1 to 500 on `limit` alone. Source of truth: docs/spec/api.md#errors and #pagination.
 #[tokio::test]
 async fn relay_door_errors() {
     let db = database().await;
@@ -337,9 +346,6 @@ async fn relay_door_errors() {
             .await
             .unwrap_err(),
         q.checks(a, &every, 1, of_list, ANSWER).await.unwrap_err(),
-        q.checks(a, &every, 1, Some("no cursor"), ANSWER)
-            .await
-            .unwrap_err(),
         q.relays(&RelayFilter::default(), 1, of_list, ANSWER)
             .await
             .unwrap_err(),
@@ -350,6 +356,19 @@ async fn relay_door_errors() {
             (status, kind.as_str(), exit),
             (400, "cursor-filter-mismatch", 2)
         );
+    }
+    for e in [
+        q.checks(a, &every, 1, Some("no cursor"), ANSWER)
+            .await
+            .unwrap_err(),
+        q.sessions(a, &all, 1, Some(""), ANSWER).await.unwrap_err(),
+        q.relays(&known, 1, Some("no cursor"), ANSWER)
+            .await
+            .unwrap_err(),
+    ] {
+        let (status, kind, detail, exit) = refusal(&e);
+        assert_eq!((status, kind.as_str(), exit), (400, "invalid-filter", 2));
+        assert_eq!(detail, "cursor: not a cursor of a page");
     }
 
     for limit in [0, 501, u16::MAX] {

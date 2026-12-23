@@ -307,6 +307,23 @@ fn status_collect_of_flow_md() {
     assert_screen(&collect(&stages(), &TTY), &want);
 }
 
+// render::dedupe_map_line (#2126). Property: the dedupe line ends with the ids of the dedupe map: with its separators
+// on a terminal, as the last cell of its record and as a bare number in a pipe. Source of truth:
+// docs/spec/flow.md#status (the example, "In a pipe a stage is one record"), docs/spec/cli.md#output.
+#[test]
+fn dedupe_map_line() {
+    let of = |style: &Style| {
+        let text = collect(&stages(), style);
+        let rest = text.split_once("\ndedupe").unwrap().1;
+        rest.split_once("\nwriter").unwrap().0.to_owned()
+    };
+    let tty = of(&TTY);
+    assert!(tty.ends_with(" map 6,120,334 ids"), "{tty}");
+    let pipe = of(&PIPE);
+    assert!(pipe.ends_with("\tmap 6120334 ids"), "{pipe}");
+    assert!(!pipe.contains('\n'), "{pipe}");
+}
+
 // render::part_screens_of_the_spec. Property: each part renders to its example in at most 80 columns. Source of truth:
 // docs/spec/cli.md#status and #errors, docs/spec/flow.md#status, docs/spec/census.md#reading.
 #[test]

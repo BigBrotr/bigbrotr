@@ -124,6 +124,15 @@ impl Coordination {
         .await
     }
 
+    /// Every relay of the registry, as `Store::relays`.
+    pub async fn relays(&self) -> Result<Vec<pg::Registered>, Error> {
+        self.run(Again::Always, |c| async move {
+            let relays = pg::registered(&c).await;
+            (c, relays)
+        })
+        .await
+    }
+
     /// The status of the relay whose stored URL is `url`, in one statement. `RelayUrl` is the canonical form that the
     /// `relay` table stores, so two spellings of one URL find one relay.
     pub async fn relay(&self, url: &RelayUrl) -> Result<RelayLookup, Error> {

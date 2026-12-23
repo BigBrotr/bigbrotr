@@ -142,6 +142,17 @@ pub(crate) fn disk_size(bytes: u64) -> String {
     }
 }
 
+/// `in about 5 years`: whole months below two years, whole years from there on, a century at most.
+pub(crate) fn runway(months: u64) -> String {
+    match months {
+        0 => "in less than a month".to_owned(),
+        1 => "in about 1 month".to_owned(),
+        2..24 => format!("in about {months} months"),
+        24..1200 => format!("in about {} years", months / 12),
+        _ => "in more than 100 years".to_owned(),
+    }
+}
+
 /// Bytes for people: MB below 1 GB, with one decimal below 10 MB; else as `size`.
 pub(crate) fn bytes(b: u64) -> String {
     if b < 10_000_000 {

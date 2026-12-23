@@ -4,33 +4,42 @@
 use bigbrotr_core::Level;
 use bigbrotr_core::policy::{EPHEMERAL, KindClass};
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
+use crate::init::answers::shown;
 use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
 use super::{
     Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR, Load,
     MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window, build,
-    derived, keys, kinds,
+    census, derived, keys, kinds,
 };
 
 impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
-        let sized = self.reads(&[
-            "collect.relays",
-            "resources.memory",
-            "resources.connections",
-            "resources.bandwidth",
-        ]);
+        let collects = config.collects();
+        if !collects {
+            self.notes.push(
+                "collect does not run: every kind is skip; census measures the relays of [collect] relays".into(),
+            );
+        }
+        let sized = collects
+            && self.reads(&[
+                "collect.relays",
+                "resources.memory",
+                "resources.connections",
+                "resources.bandwidth",
+            ]);
         if sized {
             self.collect_share(config, derived, seeds);
         }
         if !self.errors.is_empty() {
             return;
         }
-        if self.reads(&["collect.default", "collect.kinds"]) {
+        if collects && self.reads(&["collect.default", "collect.kinds"]) {
             self.levels(config);
         }
         let c = &derived.collect;
@@ -65,6 +74,7 @@ impl File {
         }
         let live_month = derived.load.live_month();
         if let Some(cap) = derived.transfer_per_month
+            && collects
             && live_month > cap
         {
             let message = format!(
@@ -77,6 +87,24 @@ impl File {
                 gb(cap),
             );
             self.warn("resources.transfer_per_month", "transfer", message);
+        }
+        if let Limit::Months(n) = config.keep.limit {
+            // `keep` counts back from the end of the record, which is this month at the latest.
+            let kept = self.today.months_ago(n).month_start();
+            let older = match derived.since {
+                Window::All => true,
+                Window::LiveOnly => false,
+                Window::From(day) => day < kept,
+            };
+            if older {
+                let message = format!(
+                    "since = \"{}\" is older than keep = \"{keep}\": history fetches months that maintain then \
+                     removes; write since = \"{keep}\"",
+                    config.since,
+                    keep = config.keep.written,
+                );
+                self.warn("collect.since", "since-keep", message);
+            }
         }
         if !config.provenance {
             self.warn(
@@ -141,11 +169,11 @@ impl File {
         }
         // No `memory` holds `n` sockets when their need is above `u64::MAX` bytes: then only a smaller `connections`
         // passes, and with the floor not held it needs the memory of "auto" as well.
-        match derived::memory_for(asked, load.events_per_day) {
+        match derived::memory_for(asked, load.events_per_day, config.tor()) {
             Some(gb) => writes.push(format!("memory >= \"{gb}GB\"")),
             None if !floor_held => {
                 let auto = derived::sockets_needed(relays, config.bandwidth);
-                if let Some(gb) = derived::memory_for(auto, load.events_per_day) {
+                if let Some(gb) = derived::memory_for(auto, load.events_per_day, config.tor()) {
                     writes.push(format!("connections = \"auto\" and memory >= \"{gb}GB\""));
                 }
             }
@@ -206,24 +234,17 @@ impl File {
         let c = &derived.collect;
         let fixed = derived::fixed_parts(c.map_bytes) + HISTORY_FLOOR * SOCKET;
         // The floor of 20 sockets fits far below `u64::MAX` bytes; the largest memory is the bound all the same.
-        let smallest =
-            derived::memory_for(HISTORY_FLOOR, load.events_per_day).unwrap_or(u64::MAX / GB);
+        let smallest = derived::memory_for(HISTORY_FLOOR, load.events_per_day, config.tor())
+            .unwrap_or(u64::MAX / GB);
         let live_then = Collect::of(
-            Split::of(smallest * GB).collect,
+            Split::of(smallest * GB, config.tor()).collect,
             load.relays,
             load.events_per_day,
             config.bandwidth,
             config.connections,
         )
         .live;
-        let fits = (1..=seeds.lines.len()).rev().find_map(|n| {
-            let l = Load::first_lines(seeds, n);
-            let need = derived::need(
-                derived::sockets_of_need(l.relays, config.bandwidth),
-                l.events_per_day,
-            );
-            (need <= derived.memory).then_some((n, need))
-        });
+        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.tor());
         let mut fixes = vec![
             format!(
                 "memory >= \"{smallest}GB\" ({} of {} relays live)",
@@ -353,23 +374,31 @@ impl File {
             Some(at) => format!("{}:{}", self.name, self.position(at).0),
             None => "default".to_owned(),
         };
-        let setting = |key: &str, value: Value, origin: String| Setting {
-            key: key.to_owned(),
-            not_applied: build::not_applied(key).map(str::to_owned),
+        let setting = |key: &str, value: Value, origin: String| {
+            let default = keys::default_text(key);
             // A rule of `[collect.kinds]` is no key of the table: its level is a word, the same everywhere.
-            written: match self.origins.get(key) {
+            let written = match self.origins.get(key) {
                 Some(o) => o.written.clone(),
-                None => keys::default_text(key)
+                None => default
+                    .clone()
                     .or_else(|| value.as_str().map(str::to_owned))
                     .unwrap_or_default(),
-            },
-            value,
-            origin,
-            set: self.at(key).is_some(),
+            };
+            Setting {
+                key: key.to_owned(),
+                // A build does what the default says, also for a key that it does not apply.
+                not_applied: build::not_applied(key)
+                    .filter(|_| default.as_ref() != Some(&written))
+                    .map(str::to_owned),
+                written,
+                value,
+                origin,
+                set: self.at(key).is_some(),
+            }
         };
         // A value that is the same in the file, in the document and in the text.
         let plain = |key: &str, value: Value| setting(key, value, origin(key));
-        let urls = |list: &[RelayUrl]| json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>());
+        let urls = |list: &[RelayUrl]| json!(list.iter().map(shown).collect::<Vec<_>>());
         let (relays, inputs) = match &config.relays {
             Relays::Discovered => (json!("discovered"), "active relays"),
             Relays::Listed(list) => (urls(list), "listed relays"),
@@ -386,12 +415,17 @@ impl File {
             plain("collect.relays", relays),
             plain("collect.networks", json!(networks)),
             plain("collect.since", json!(since)),
+            plain("collect.keep", json!(config.keep.written)),
             plain(
                 "collect.provenance",
                 json!(if config.provenance { "all" } else { "off" }),
             ),
             plain("collect.default", level(&kinds.default)),
             plain("collect.max_event_size", json!(config.max_event_size)),
+            plain(
+                "collect.auth",
+                json!(if config.auth { "on" } else { "off" }),
+            ),
             plain("collect.kinds.encrypted", level(&kinds.encrypted)),
         ];
         for rule in &kinds.rules {
@@ -420,14 +454,47 @@ impl File {
         // A key of `[identity]` has no default, so a file without it has no value to print.
         for (key, value) in [
             ("identity.name", &config.identity.name),
+            ("identity.contact", &config.identity.contact),
+            ("identity.nip05", &config.identity.nip05),
             ("identity.licence", &config.identity.licence),
         ] {
             if let Some(value) = value {
                 values.push(plain(key, json!(value)));
             }
         }
+        let (census, publish) = (&config.census, &config.publish);
+        values.push(plain("census.canary", urls(&census.canary)));
+        // What the file sets: a row for each default would say only that nothing is on.
+        let set = |key: &str| self.at(key).is_some();
+        let path = |path: &Option<String>| json!(path.as_deref().unwrap_or(""));
+        for (key, value) in [
+            ("census.directories", census::shown(&census.directories)),
+            ("census.write_probe", json!(census.write_probe)),
+            ("census.geo_database", path(&census.geo_database)),
+            ("census.asn_database", path(&census.asn_database)),
+            ("census.geohash_precision", json!(census.geohash_precision)),
+        ] {
+            if set(key) {
+                values.push(plain(key, value));
+            }
+        }
+        values.push(plain("census.publish.enabled", json!(publish.enabled)));
+        for (key, value, shown) in [
+            ("census.publish.relays", urls(&publish.relays), false),
+            ("census.publish.key_file", path(&publish.key_file), false),
+            ("census.publish.extended", json!(publish.extended), false),
+            // With publication on, the vantage is a fact that goes out.
+            (
+                "census.publish.vantage",
+                json!(publish.vantage.text()),
+                publish.enabled,
+            ),
+        ] {
+            if set(key) || shown {
+                values.push(plain(key, value));
+            }
+        }
         values.extend([
-            plain("census.canary", urls(&config.canary)),
             plain("resources.memory", json!(derived.memory)),
             setting(
                 "resources.connections",

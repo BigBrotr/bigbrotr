@@ -41,14 +41,21 @@ fn write<K: Serialize>(k: K, f: &str, b: &[u64]) -> String {
     b64url(&serde_json::to_vec(&Cursor { k, f, b }).unwrap_or_default())
 }
 
-/// The key of `cursor` when it is a cursor of the filter of hash `f`; `None` for any other text.
-pub(crate) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Option<K> {
+/// The key of `cursor`, a cursor of the filter of hash `f`: `Cursor` for one of another filter, or of another list, whose
+/// key has another form (two lists with the same filter have the same hash), `NoCursor` for a text that is no cursor.
+pub(crate) fn key<K: DeserializeOwned>(cursor: &str, f: &str) -> Result<K, LookupError> {
     read(cursor, f).map(|c| c.k)
 }
 
-fn read<K: DeserializeOwned>(cursor: &str, f: &str) -> Option<Cursor<K>> {
-    let c: Cursor<K> = from_b64url(cursor).and_then(|json| serde_json::from_slice(&json).ok())?;
-    (c.f == f).then_some(c)
+fn read<K: DeserializeOwned>(cursor: &str, f: &str) -> Result<Cursor<K>, LookupError> {
+    let c: Option<Cursor<Value>> =
+        from_b64url(cursor).and_then(|json| serde_json::from_slice(&json).ok());
+    let c = c.ok_or(LookupError::NoCursor)?;
+    if c.f != f {
+        return Err(LookupError::Cursor);
+    }
+    let k = serde_json::from_value(c.k).map_err(|_| LookupError::Cursor)?;
+    Ok(Cursor { k, f: c.f, b: c.b })
 }
 
 /// The place of one page in the walk of a list whose filter has `N` times.
@@ -63,8 +70,8 @@ pub(crate) struct Place<K, const N: usize> {
 }
 
 impl<K: Serialize + DeserializeOwned, const N: usize> Place<K, N> {
-    /// The page of `filter` and its `times`, by name, that `cursor` asks for at `now_ms`; `Cursor` for a text that no
-    /// page of this filter gave. The hash takes a span as written, so it is the same at each request.
+    /// The page of `filter` and its `times`, by name, that `cursor` asks for at `now_ms`; the errors are those of `key`,
+    /// and a cursor with another number of spans is `Cursor`. The hash takes a span as written, so it is the same at each request.
     pub(crate) fn of(
         mut filter: Fields,
         times: [(&'static str, Option<Time>); N],
@@ -85,7 +92,7 @@ impl<K: Serialize + DeserializeOwned, const N: usize> Place<K, N> {
         let hash = hash(&filter);
         let mut after = None;
         if let Some(text) = cursor {
-            let c: Cursor<K> = read(text, &hash).ok_or(LookupError::Cursor)?;
+            let c: Cursor<K> = read(text, &hash)?;
             if c.b.len() != spans.len() {
                 return Err(LookupError::Cursor);
             }

@@ -27,8 +27,8 @@ const DAY_MS: i64 = 86_400_000;
 /// An announcement counts up to this long after its time: maintain can miss some rounds. An older one was made for a
 /// record of another time, or the clock jumped.
 const LATE_MS: i64 = 7 * DAY_MS;
-/// The newest months, which never go.
-const NEWEST: u32 = 3;
+/// The newest months, which never go; the shortest duration.
+pub const NEWEST: u32 = 3;
 /// A month is small below this part of the bytes of the newest months: a tenth of a month (docs/spec/config.md#keep). A
 /// removal pauses collect and builds the locators again whatever it frees.
 const SMALL: u64 = 30;
@@ -46,6 +46,15 @@ pub struct Keep {
     /// The value as the file has it, which the announcement shows.
     pub written: String,
     pub limit: Limit,
+}
+
+impl Default for Keep {
+    fn default() -> Keep {
+        Keep {
+            written: "off".to_owned(),
+            limit: Limit::Off,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

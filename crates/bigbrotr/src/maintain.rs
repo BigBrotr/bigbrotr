@@ -8,7 +8,6 @@ mod tick;
 
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_jobs::io::keep::{Keep, Limit};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
@@ -152,7 +151,14 @@ async fn run(
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
         answered_ms: None,
-        jobs: Jobs::new(&jobs::TABLE, own, pg.to_owned(), checked, facts, keep()),
+        jobs: Jobs::new(
+            &jobs::TABLE,
+            own,
+            pg.to_owned(),
+            checked,
+            facts,
+            config.keep.clone(),
+        ),
     };
     // With the last tick of a run before it, this one would be ready before its first.
     m.coordination
@@ -174,15 +180,6 @@ async fn run(
     m.stop(SystemTime::now()).await;
     tracing::info!("maintain stopped");
     Ok(how)
-}
-
-/// What `keep` asks of the record. `bigbrotr.toml` takes no `keep` yet, so no month goes; the round of a day then only
-/// finishes a removal that stopped in the middle.
-fn keep() -> Keep {
-    Keep {
-        written: "off".to_owned(),
-        limit: Limit::Off,
-    }
 }
 
 /// The work before the first job: each `running` action of `prune_log` runs its next steps to `done`. An action that

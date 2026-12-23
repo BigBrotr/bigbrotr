@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 use super::check_tests::seed_list;
 use super::keys::{self, KEYS};
 use super::role::{Given, for_role, role_file, role_hash};
-use super::{Config, File, Finding, Identity, RELEASE, Service, kinds};
+use super::{Census, Config, File, Finding, Identity, Publish, Service, kinds};
 use crate::date::today;
 use crate::maintain;
 
@@ -23,14 +23,15 @@ const SERVICES: [(Service, &str); 4] = [
     (Service::Maintain, "maintain"),
 ];
 
-/// A value of each key that is not its default, as the file writes it. `networks` has one value in this build, its
-/// default: `"tor"` is an error until v0.5 (`role_files_follow_the_table` checks that it still is).
-const SET: [(&str, &str); 15] = [
+/// A value of each key that is not its default, as the file writes it.
+const SET: [(&str, &str); 30] = [
     (
         "collect.relays",
         "[\"wss://b.example.com\", \"wss://a.example.com/%22x\", \"wss://[2606:4700::1]:8443\"]",
     ),
+    ("collect.networks", "[\"clearnet\", \"tor\"]"),
     ("collect.since", "\"180 days\""),
+    ("collect.keep", "\"18 months\""),
     ("collect.provenance", "\"off\""),
     ("collect.default", "\"meta\""),
     (
@@ -38,7 +39,10 @@ const SET: [(&str, &str); 15] = [
         "{ \"9\" = \"meta\", \"10002\" = \"full\", \"30000-30099\" = \"skip\", replaceable = \"full\", encrypted = \"skip\" }",
     ),
     ("collect.max_event_size", "\"256KiB\""),
+    ("collect.auth", "\"on\""),
     ("identity.name", "\"Example \\\"Observatory\\\"\""),
+    ("identity.contact", "\"mailto:ops@example.org\""),
+    ("identity.nip05", "\"_@example.org\""),
     ("identity.licence", "\"CC0-1.0\""),
     ("resources.memory", "\"12500MB\""),
     ("resources.connections", "64"),
@@ -47,6 +51,19 @@ const SET: [(&str, &str); 15] = [
     ("resources.transfer_per_month", "\"10TB\""),
     ("resources.new_connections_per_second", "7"),
     ("census.canary", "[\"wss://c.example.com\"]"),
+    (
+        "census.directories",
+        "[{ name = \"watch\", url = \"https://api.example.org/online?key=\\\"1\\\"\", path = \"$.relays\" }]",
+    ),
+    ("census.write_probe", "true"),
+    ("census.geo_database", "\"geo/Country.mmdb\""),
+    ("census.asn_database", "\"geo/ASN.mmdb\""),
+    ("census.geohash_precision", "0"),
+    ("census.publish.enabled", "true"),
+    ("census.publish.relays", "[\"wss://p.example.com\"]"),
+    ("census.publish.key_file", "\"secrets/monitor_key\""),
+    ("census.publish.extended", "true"),
+    ("census.publish.vantage", "\"u0\""),
 ];
 
 /// Each field of `Config` with its value. The pattern names every field, so a new field does not compile until it is
@@ -56,11 +73,35 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         relays,
         networks,
         since,
+        keep,
         provenance,
         kinds: levels,
         max_event_size,
-        identity: Identity { name, licence },
-        canary,
+        auth,
+        identity:
+            Identity {
+                name,
+                contact,
+                nip05,
+                licence,
+            },
+        census:
+            Census {
+                canary,
+                directories,
+                write_probe,
+                geo_database,
+                asn_database,
+                geohash_precision,
+            },
+        publish:
+            Publish {
+                enabled,
+                relays: publish_relays,
+                key_file,
+                extended,
+                vantage,
+            },
         memory,
         disk_free_min,
         bandwidth,
@@ -76,12 +117,26 @@ fn fields(config: &Config) -> BTreeMap<&'static str, String> {
         ("relays", format!("{relays:?}")),
         ("networks", format!("{networks:?}")),
         ("since", format!("{since:?}")),
+        ("keep", format!("{keep:?}")),
         ("provenance", format!("{provenance:?}")),
         ("default", kinds::text(&levels.default)),
         ("kinds", rules.join(", ")),
         ("max_event_size", format!("{max_event_size:?}")),
         ("name", format!("{name:?}")),
+        ("auth", format!("{auth:?}")),
+        ("contact", format!("{contact:?}")),
+        ("nip05", format!("{nip05:?}")),
         ("licence", format!("{licence:?}")),
+        ("directories", format!("{directories:?}")),
+        ("write_probe", format!("{write_probe:?}")),
+        ("geo_database", format!("{geo_database:?}")),
+        ("asn_database", format!("{asn_database:?}")),
+        ("geohash_precision", format!("{geohash_precision:?}")),
+        ("enabled", format!("{enabled:?}")),
+        ("publish_relays", format!("{publish_relays:?}")),
+        ("key_file", format!("{key_file:?}")),
+        ("extended", format!("{extended:?}")),
+        ("vantage", format!("{vantage:?}")),
         ("canary", format!("{canary:?}")),
         ("memory", format!("{memory:?}")),
         ("disk_free_min", format!("{disk_free_min:?}")),
@@ -145,7 +200,8 @@ fn toml(set: &[(&str, &str)]) -> String {
     for table in keys::tables() {
         text.push_str(&format!("[{table}]\n"));
         for (path, value) in set {
-            if let Some(name) = path.strip_prefix(&format!("{table}.")) {
+            let name = path.strip_prefix(&format!("{table}."));
+            if let Some(name) = name.filter(|name| !name.contains('.')) {
                 text.push_str(&format!("{name} = {value}\n"));
             }
         }
@@ -158,6 +214,9 @@ fn release(text: &str) -> (u32, u32) {
     let (major, minor) = text.trim_start_matches('v').split_once('.').unwrap();
     (major.parse().unwrap(), minor.parse().unwrap())
 }
+
+/// The release whose keys the parser reads, all but the ones of `keys::LATER`.
+const OF_THIS_BUILD: (u32, u32) = (0, 5);
 
 /// The table of docs/spec/config.md#reload: for each key the services that read it in this release. A key is its path
 /// (`collect.relays`), or its table alone (`[census]`) for a row of the whole table.
@@ -174,7 +233,7 @@ fn table_of_the_spec() -> Vec<(String, BTreeSet<String>)> {
             .filter_map(|reader| match reader.split_once(" (from ") {
                 Some((name, from)) => {
                     let from = release(from.trim_end_matches(')'));
-                    (from <= release(RELEASE)).then_some(name)
+                    (from <= OF_THIS_BUILD).then_some(name)
                 }
                 None => Some(reader),
             })
@@ -223,15 +282,10 @@ fn role_files_follow_the_table() {
         set_by_a_key.extend(fields);
     }
     let every: BTreeSet<&str> = fields(&Config::default()).into_keys().collect();
-    let left: Vec<&&str> = every.difference(&set_by_a_key).collect();
-    assert_eq!(left, [&"networks"], "a field that no key sets");
-    let tor = toml(&[("collect.networks", "[\"tor\"]"), MEMORY]);
-    let refused = start(Service::Collect, "tor", &tor).unwrap_err();
-    assert_eq!(refused[0].rule, "later-release");
+    assert_eq!(every, set_by_a_key, "a field that no key sets");
     let sampled: BTreeSet<String> = SET.iter().map(|(path, _)| (*path).to_owned()).collect();
     let known: BTreeSet<String> = KEYS.iter().map(keys::Key::path).collect();
-    let left: Vec<&String> = known.difference(&sampled).collect();
-    assert_eq!(left, ["collect.networks"], "a key that the parser accepts");
+    assert_eq!(known, sampled, "a key that the parser accepts");
 
     let spec = table_of_the_spec();
     for key in KEYS {
@@ -292,8 +346,18 @@ fn role_starts_from_its_keys() {
     let text = toml(&SET);
     let whole = whole("every-key", &text);
     let default = Config::default();
-    assert_eq!(changed(&whole).len(), 15, "every key but networks is set");
+    assert_eq!(changed(&whole).len(), SET.len(), "every key is set");
     let spec = table_of_the_spec();
+    // The row of a key, or the one of its whole table (`[census]`).
+    let row = |path: &str| {
+        let table = path.rsplit_once('.').unwrap().0;
+        let of = |name: &str| spec.iter().find(|(p, _)| p == name);
+        of(path).or_else(|| of(table)).unwrap()
+    };
+    let key_of: BTreeMap<&str, &str> = SET
+        .iter()
+        .map(|(path, value)| (*changed(&alone(path, value)).first().unwrap(), *path))
+        .collect();
     for (service, name) in SERVICES {
         let own = role_file(&whole, service);
         for (from, text) in [("its own file", &own), ("the whole file", &text)] {
@@ -301,11 +365,7 @@ fn role_starts_from_its_keys() {
                 .unwrap_or_else(|e| panic!("{name} from {from}: {e:?}"));
             let got = fields(&start.config);
             for (field, value) in &got {
-                let row = spec.iter().find(|(path, _)| {
-                    path.rsplit('.').next() == Some(*field)
-                        || (path == "census" && *field == "canary")
-                });
-                let reads = row.unwrap().1.contains(name);
+                let reads = row(key_of[field]).1.contains(name);
                 let want = fields(if reads { &whole } else { &default });
                 assert_eq!(*value, want[field], "{name} from {from}: {field}");
             }
