@@ -82,11 +82,11 @@ mod sync {
         let (mut got, mut need, mut have) = (Vec::new(), 0, 0);
         for r in reports {
             match r {
-                Report::Need { session, ids } => {
+                Report::Need { session, ids, .. } => {
                     assert_eq!(session, SESSION);
                     need += u64::try_from(ids.len()).unwrap();
                 }
-                Report::Have { session, ids } => {
+                Report::Have { session, ids, .. } => {
                     assert_eq!(session, SESSION);
                     have += u64::try_from(ids.len()).unwrap();
                 }

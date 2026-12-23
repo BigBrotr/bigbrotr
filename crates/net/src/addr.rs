@@ -1153,9 +1153,25 @@ impl Table {
     /// the slot, which a relay or a proxy can close. Another request of the host can take the room in between: then
     /// `request` waits.
     pub async fn request_room(&self, relay: &RelayUrl) {
-        self.wait(|| match self.room_for_request(relay, false) {
-            Ok(()) | Err(NoRequest::Paused(_)) => Ok(()),
-            Err(NoRequest::Full(wait)) => Err(Some(wait)),
+        self.request_room_as(relay, false).await;
+    }
+
+    /// `request_room` for a history request that waits for more than its host before it goes out: while it waits for
+    /// the ceiling, its relay counts in `holding`.
+    pub(crate) async fn history_request_room(&self, relay: &RelayUrl) {
+        self.request_room_as(relay, true).await;
+    }
+
+    async fn request_room_as(&self, relay: &RelayUrl, history: bool) {
+        let mut held = None;
+        self.wait(|| {
+            let answer = match self.room_for_request(relay, false) {
+                Ok(()) | Err(NoRequest::Paused(_)) => Ok(()),
+                Err(NoRequest::Full(wait)) => Err(Some(wait)),
+            };
+            let waits = history && answer.is_err();
+            self.hold_while(waits, &mut held, relay, |s| &mut s.holding);
+            answer
         })
         .await;
     }

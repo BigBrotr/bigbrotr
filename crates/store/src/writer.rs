@@ -587,6 +587,8 @@ pub struct SessionRow {
     pub status: Status,
     /// The size of the local set that a `neg` audit compared with the relay; 0 for every other session.
     pub compared: u64,
+    /// The known ids of the stretches of a history `req` walk that it did not return; 0 for every other session.
+    pub missing_known: u64,
 }
 
 impl SessionRow {
@@ -2136,6 +2138,7 @@ struct SessionRecord {
     tls: i8,
     status: i8,
     compared: u64,
+    missing_known: u64,
 }
 
 impl From<SessionRow> for SessionRecord {
@@ -2172,6 +2175,7 @@ impl From<SessionRow> for SessionRecord {
             // The eleven stored numbers are 0 to 10.
             status: i8::try_from(u8::from(s.status)).unwrap_or(i8::MAX),
             compared: s.compared,
+            missing_known: s.missing_known,
         }
     }
 }
