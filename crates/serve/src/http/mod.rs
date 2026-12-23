@@ -1,17 +1,20 @@
 //! The HTTP surface (docs/spec/api.md): one router, and the rules that every route shares. A route is one handler that
-//! asks the query core one question (`api`). The rest is here once: who asks (`caller`), the parameters (`params`), the
-//! path of a relay (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), the headers and the
-//! log (`front`), the listener and its limits (`conn`).
+//! asks the query core one question (`api`). The rest is here once: the parameters (`params`), the path of a relay
+//! (`relay_path`), the document and its `etag` (`document`), the errors (`problem`), who asks (`caller`), from where
+//! (`client`, `origins`) and how much (`share`), the headers and the log (`front`), the listener and its limits (`conn`).
 
 mod api;
 mod caller;
+mod client;
 mod conn;
 mod document;
 mod front;
+mod origins;
 pub mod params;
 mod problem;
 mod relay_path;
 mod routes;
+mod share;
 
 use std::future::Future;
 use std::io;
@@ -23,6 +26,8 @@ use tokio::net::TcpListener;
 
 pub use api::api;
 pub use caller::{App, Caller};
+pub(crate) use client::Client;
+pub use client::Trust;
 pub use document::Document;
 pub(crate) use front::OwnPage;
 pub use front::Relay;
@@ -30,6 +35,7 @@ pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
 pub use routes::{Pages, Routes};
+pub use share::Limits;
 
 /// The surfaces as one service: the routes of the API, the pages, and the front layer with the access check around both.
 /// With no `api`, no path of the API is a route, `/openapi.json` neither. The metrics, `/healthz` and `/readyz` are not

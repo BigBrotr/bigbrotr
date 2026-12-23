@@ -12,6 +12,7 @@ use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::lookup::Door;
+use crate::reading::Reading;
 use crate::{Error, Store, ch_error};
 
 /// What `config_log` keeps of the configuration of one collect start.
@@ -80,7 +81,7 @@ impl Store {
     /// What the last start or reload of collect up to the end of the insert day `cut` asked for. `None`: there was
     /// none, or `policy` does not read its levels.
     pub async fn asked_at(&self, cut: u16) -> Result<Option<Asked>, Error> {
-        asked_at(self.clickhouse(), cut).await
+        asked_at(&self.reading(), cut).await
     }
 }
 
@@ -92,7 +93,7 @@ impl Door<'_> {
 }
 
 /// `Store::asked_at` through `ch`, a client of the store that can carry the limits of a request.
-pub(crate) async fn asked_at(ch: &clickhouse::Client, cut: u16) -> Result<Option<Asked>, Error> {
+pub(crate) async fn asked_at(ch: &Reading, cut: u16) -> Result<Option<Asked>, Error> {
     let row: Option<(u64, String)> = ch
         .query(
             "SELECT since, levels FROM config_log WHERE at < toDateTime64(toDate(?) + 1, 3, 'UTC') \

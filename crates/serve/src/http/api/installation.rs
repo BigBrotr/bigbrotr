@@ -27,16 +27,19 @@ async fn meta(caller: Caller, State(app): State<Arc<App>>, p: Params) -> Answer<
     Ok(Document(doc.await?))
 }
 
+// The two operator resources take no `Caller`: they ask ClickHouse nothing, so they answer also while the queue of its
+// reads is full.
+
 /// The state of the roles, the verdict, the lag, the limits and the alerts; also with ClickHouse down
 #[utoipa::path(get, path = "/v1/status")]
-async fn status(_: Caller, State(app): State<Arc<App>>, p: Params) -> Answer<StatusDoc> {
+async fn status(State(app): State<Arc<App>>, p: Params) -> Answer<StatusDoc> {
     p.done()?;
     Ok(Document(app.installation.status().await?))
 }
 
 /// The configuration that serve loaded, with no secret, and the values derived from it
 #[utoipa::path(get, path = "/v1/config")]
-async fn config(_: Caller, State(app): State<Arc<App>>, p: Params) -> Answer<ConfigDoc> {
+async fn config(State(app): State<Arc<App>>, p: Params) -> Answer<ConfigDoc> {
     p.done()?;
     Ok(Document(app.installation.config()))
 }

@@ -82,7 +82,7 @@ pub use index::{
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
     CollectionScope, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface, PageLimits,
-    Quota, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software,
+    QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface, Software,
     StatisticsState, Surfaces,
 };
 pub use page::{Page, StatsPage};
@@ -93,7 +93,7 @@ pub use presence::{
 use presence::{add_up, sum};
 pub use problem::{
     AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Sought,
+    Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,

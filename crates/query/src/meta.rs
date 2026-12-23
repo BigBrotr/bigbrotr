@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use bigbrotr_core::doc::{
     AccessMode, BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf,
     CollectionRole, CollectionScope, IdentityWords, ImportRun, MetaDoc, MetaFormat, Network,
-    Nip85Surface, PageLimits, Provenance, Quota, QuotaUnit, RankSurface, RecordSpan,
+    Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankSurface, RecordSpan,
     SchemaVersions, SearchSurface, Software, Sought, StatisticsState, Surfaces,
 };
 use bigbrotr_store::Engine;
@@ -58,7 +58,7 @@ pub fn limits(
             max_rows_to_read: budget.max_rows_to_read,
             max_time_ms: u64::try_from(budget.max_time.as_millis()).unwrap_or(u64::MAX),
         },
-        quota: Quota {
+        quota: QuotaLimits {
             unit: QuotaUnit::Rows,
             per_minute,
             requests_at_once,

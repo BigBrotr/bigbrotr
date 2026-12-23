@@ -25,6 +25,8 @@ tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }
 tracing.workspace = true
 # The name of the document of a route comes from the type that its handler returns.
 utoipa = { workspace = true, features = ["auto_into_responses"] }
+# The encoding of an answer (docs/spec/api.md#conventions).
+zstd.workspace = true
 
 [dev-dependencies]
 # TempDb and its reader (docs/spec/code.md#integration).

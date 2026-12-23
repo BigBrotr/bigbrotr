@@ -38,6 +38,7 @@ use crate::locator::{Incomplete, Look};
 use crate::migrations::Target;
 use crate::ops::Hooks;
 use crate::pg::rows::marked_day::Locator;
+use crate::reading::Read;
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
@@ -465,7 +466,7 @@ impl<'s> Reads<'s> {
         self.target.statement(text)
     }
 
-    fn query(&self, text: &str) -> clickhouse::query::Query {
+    fn query(&self, text: &str) -> Read {
         self.door.clickhouse().query(&self.sql(text))
     }
 

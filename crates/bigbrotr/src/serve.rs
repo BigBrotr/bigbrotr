@@ -12,8 +12,8 @@ use bigbrotr_core::shell_word;
 use bigbrotr_query::Installation;
 use bigbrotr_query::status::serve_fields;
 use bigbrotr_serve::access::Access;
-use bigbrotr_serve::http::{self, App};
-use bigbrotr_serve::settings;
+use bigbrotr_serve::http::{self, App, Trust};
+use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::{Every, TICK};
@@ -61,9 +61,13 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let env = |name: &str| std::env::var(name).ok();
     let ready = || {
         let secrets = Secrets::read(env, start.config.serve.access)?;
-        Ok((secrets, listen_addr(env(LISTEN).as_deref())?))
+        let trust = Trust {
+            edge: edge(env(EDGE).as_deref())?,
+            proxies: start.config.serve.trusted_proxies.clone(),
+        };
+        Ok((secrets, trust, listen_addr(env(LISTEN).as_deref())?))
     };
-    let (secrets, addr) = match ready() {
+    let (secrets, trust, addr) = match ready() {
         Ok(ready) => ready,
         Err(failure) => return Failure::print(failure, out),
     };
@@ -72,7 +76,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Role::Serve, out, |_| {
-        match runtime.block_on(run(&start, secrets, addr, (&ch, &pg), since)) {
+        match runtime.block_on(run(&start, secrets, trust, addr, (&ch, &pg), since)) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(failure) => failure.print(out),
@@ -114,6 +118,7 @@ impl Secrets {
 async fn run(
     start: &Start,
     secrets: Secrets,
+    trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
     since: SystemTime,
@@ -135,7 +140,8 @@ async fn run(
         .await
         .map_err(|e| Failure::read(&e))?;
     let installation = installation(start, pg).await?;
-    let app = Arc::new(match &secrets.public {
+    let edge = trust.edge.is_some();
+    let app = match &secrets.public {
         None => App::private(access, operator, installation),
         Some(password) => {
             let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
@@ -144,7 +150,9 @@ async fn run(
             let anonymous = anonymous.map_err(|e| Failure::read(&e))?;
             App::public(access, operator, anonymous, installation)
         }
-    });
+    };
+    let origins = config.serve.allowed_origins.clone();
+    let app = Arc::new(app.trusting(trust).allowing(origins));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,
@@ -155,7 +163,7 @@ async fn run(
         )
     })?;
     let addr = listener.local_addr().unwrap_or(addr);
-    say(config, &names, addr);
+    say(config, &names, addr, edge);
     let fields = {
         let (app, listen) = (Arc::clone(&app), addr.to_string());
         move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
@@ -249,15 +257,14 @@ fn public_user(e: &Error) -> Failure {
     failure
 }
 
-/// What serves, for whom, and what stands open.
-fn say(config: &Config, tokens: &str, addr: SocketAddr) {
+/// What serves, for whom, and what stands open. `edge`: the environment names the network of the proxy service.
+fn say(config: &Config, tokens: &str, addr: SocketAddr, edge: bool) {
     let access = config.serve.access.as_str();
     tracing::info!(%addr, access, %tokens, "listening");
     let proxied = env::proxied();
     if public_without_proxy(&config.serve, proxied) {
         tracing::warn!("{NO_PROXY}");
     }
-    let edge = std::env::var_os(EDGE).is_some_and(|v| !v.is_empty());
     let behind = proxied || edge || !config.serve.trusted_proxies.is_empty();
     if !addr.ip().is_loopback() && !behind {
         tracing::warn!("plain HTTP on a non-loopback address; turn on the proxy profile for TLS");
@@ -302,6 +309,18 @@ fn listen_addr(text: Option<&str>) -> Result<SocketAddr, Failure> {
             format!("{LISTEN} is not an address and port"),
             format!("{LISTEN} takes the form {}", open::PUBLISHED),
             vec![format!("unset {LISTEN}")],
+        )
+    })
+}
+
+/// The network of `BIGBROTR_EDGE_SUBNET`, whose peers but the gateway are trusted to name their client.
+fn edge(text: Option<&str>) -> Result<Option<Block>, Failure> {
+    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    text.map(str::parse).transpose().map_err(|_| {
+        Failure::usage(
+            format!("{EDGE} is not a network"),
+            format!("{EDGE} takes the form 172.31.255.0/28, with no bit set after the prefix"),
+            vec![format!("unset {EDGE}")],
         )
     })
 }

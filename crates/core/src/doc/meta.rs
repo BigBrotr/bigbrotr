@@ -173,7 +173,7 @@ pub struct CallerLimits {
     pub ids: u32,
     pub body_bytes: u64,
     pub budget: BudgetLimits,
-    pub quota: Quota,
+    pub quota: QuotaLimits,
 }
 
 /// The items of a page.
@@ -191,7 +191,7 @@ pub struct BudgetLimits {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
-pub struct Quota {
+pub struct QuotaLimits {
     pub unit: QuotaUnit,
     /// Null: no limit.
     pub per_minute: Option<u64>,

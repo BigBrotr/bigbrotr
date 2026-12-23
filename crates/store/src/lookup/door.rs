@@ -9,6 +9,7 @@ use bigbrotr_core::url::RelayUrl;
 use clickhouse::error::Error as Engine;
 
 use super::LookupError;
+use crate::reading::Reading;
 use crate::{Error, Store};
 
 /// The limits of one request.
@@ -110,19 +111,14 @@ impl<'s> Door<'s> {
 
     /// The ClickHouse client of the store for the next statement, which it sends with the limits: the rows, and the
     /// time that is left.
-    pub(crate) fn clickhouse(&self) -> clickhouse::Client {
-        let client = self.store.clickhouse().clone();
-        let Some((Some(rows), ends)) = self.limits else {
-            return client;
-        };
-        // whole seconds, at least 1: 0 is no limit, and the profile of `reader` refuses it
-        let left = ends.saturating_duration_since(Instant::now());
-        let seconds = left.as_secs_f64().ceil().max(1.0);
-        client
-            .with_setting("max_rows_to_read", rows.to_string())
-            .with_setting("read_overflow_mode", "throw")
-            .with_setting("max_execution_time", format!("{seconds}"))
-            .with_setting("timeout_overflow_mode", "throw")
+    pub(crate) fn clickhouse(&self) -> Reading {
+        let client = self.store.reading();
+        match self.limits {
+            Some((Some(rows), ends)) => {
+                client.limited(ends.saturating_duration_since(Instant::now()), Some(rows))
+            }
+            _ => client,
+        }
     }
 
     /// What `lookup` gives, or `Limit::Time` at the end of the time: also the reads of PostgreSQL end with it. A
