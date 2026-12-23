@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::permit::{Credit, Pool};
 use bigbrotr_core::unix_ms;
 use serde::Serialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
@@ -509,6 +509,48 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
         tracing::warn!(error = %e, "governor: no go-ahead");
         Bulk::Pause
     })
+}
+
+/// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
+/// some, does not wait for it (docs/spec/flow.md#disk).
+pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<bool, Error> {
+    let volume = disk::volume(store).await?;
+    let partitions = disk::partitions(store).await?;
+    let guards = disk::thresholds(disk_free_min.value(volume, &partitions));
+    // With a guard as the last state, so that it ends where it ends for the governor.
+    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
+}
+
+/// The turns of two jobs of one process (docs/spec/code.md#maintain-jobs): a long job takes one for each of its steps,
+/// so a job that waits for a turn goes between two of them. The first that asks goes first.
+#[derive(Debug, Default)]
+pub struct Turns(Mutex<()>);
+
+/// A turn, until its drop.
+pub type Turn<'t> = MutexGuard<'t, ()>;
+
+impl Turns {
+    pub async fn take(&self) -> Turn<'_> {
+        self.0.lock().await
+    }
+}
+
+/// The turn of one step of a bulk job that has the go-ahead; `None` with no `turns`, for a job that shares the engine
+/// with no other one of its process. The error is what the governor said: ask again later. The turn comes first, so the
+/// go-ahead is as new as the step, and a wait for the go-ahead holds no turn.
+pub async fn may_start<'t>(
+    store: &Store,
+    disk_free_min: DiskFreeMin,
+    turns: Option<&'t Turns>,
+) -> Result<Option<Turn<'t>>, Bulk> {
+    let turn = match turns {
+        Some(turns) => Some(turns.take().await),
+        None => None,
+    };
+    match go_ahead(store, disk_free_min).await {
+        Bulk::MayStart => Ok(turn),
+        bulk => Err(bulk),
+    }
 }
 
 /// One tick at `at` of a governor that no writer and no collect feed: that of a job, and that of maintain where the

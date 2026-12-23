@@ -48,6 +48,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             store: &store,
             postgres_url: &pg,
             disk_free_min: config.disk_free_min.of_store(),
+            turns: None,
         };
         let now_ms = bigbrotr_core::unix_ms(SystemTime::now());
         match cmd {

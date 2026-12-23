@@ -2125,6 +2125,7 @@ fn keep_lines() {
             store: db.store(),
             postgres_url: &urls.1,
             disk_free_min: bigbrotr_store::disk::DiskFreeMin::Auto,
+            turns: None,
         };
         let four = bigbrotr_jobs::io::keep::Keep {
             written: "4 months".into(),

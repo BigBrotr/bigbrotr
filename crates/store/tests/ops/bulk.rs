@@ -50,7 +50,6 @@ impl Slow {
                 db.clickhouse_password()
             ),
             format!("GRANT ALL ON {d}.* TO {name}"),
-            format!("GRANT ALL ON {d}_piece.* TO {name}"),
             format!("GRANT ALL ON {d}_verify.* TO {name}"),
             format!(
                 "GRANT SELECT ON system.parts, SELECT ON system.tables, SELECT ON system.disks, \
@@ -109,6 +108,7 @@ fn v() -> Verify {
         disk_free_min: bigbrotr_store::disk::DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        time: Duration::ZERO,
         daily: false,
     }
 }
@@ -333,37 +333,6 @@ async fn cancel_needs_the_processes_grant() {
     assert!(refused.contains("ACCESS_DENIED"), "{refused}");
 }
 
-// Property (race): a cancel that lands on the `RESTORE` with which a backup reads the rows of an increment is no damage
-// of its chain: the run stops with the cancel (code 394) and sends no `BACKUP` of a new base after it, so it never
-// copies a partition again past the cancel (crates/store/src/ops/backup/mod.rs, `PieceReader::rows`). Source of truth:
-// `system.backups` as the admin user (the increment is the one `BACKUP` of the second run), the job rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_piece_read_starts_no_base() {
-    let db = TempDb::new().await;
-    let target = target(&db).await;
-    insert(&db, DEC, 2_000, 0).await;
-    let t0 = start();
-    run(db.store(), &target, plan(t0)).await.unwrap();
-    insert(&db, DEC, 200, 10_000).await;
-    let slow = Slow::new(&db).await;
-    let store = slow.store(&db).await;
-    let work = Box::pin(run(&store, &target, plan(t0 + 60)));
-    let (ended, found, left) = Box::pin(cancel_during(&db, &store, "restore", work)).await;
-    assert_eq!((found, left), (1, Vec::new()));
-    let error = text(ended);
-    assert!(error.contains("QUERY_WAS_CANCELLED"), "{error}");
-    let second = id_of(&db, t0 + 60).await;
-    let sent: Vec<(String, String)> = backups(&db, &target)
-        .await
-        .into_iter()
-        .filter(|(name, _)| name.contains(&second))
-        .collect();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].1, "BACKUP_CREATED", "{sent:?}");
-    assert_eq!(backup_jobs(&db).await, ["done", "failed"]);
-    clean(&target).await;
-}
-
 // Property (race): a cancel that lands on the `RESTORE` of a verify step proves nothing about the piece: the step
 // stops with the cancel (code 394), writes no proof row and marks no chain, and the next verify proves the partition.
 // A failed proof would raise `BackupVerifyFailed` and make the next backup a new base (docs/spec/deploy.md#backup-verify).
@@ -412,8 +381,6 @@ async fn cancelled_verify_step_proves_nothing() {
 fn kind_of(query: &str) -> Option<&'static str> {
     if query.starts_with("BACKUP TABLE") {
         Some("backup")
-    } else if query.starts_with("RESTORE TABLE") && query.contains("_piece`") {
-        Some("restore")
     } else if query.starts_with("RESTORE TABLE") || query.starts_with("CHECK TABLE") {
         Some("verify")
     } else if query.starts_with("INSERT INTO") && query.contains("FROM events") {

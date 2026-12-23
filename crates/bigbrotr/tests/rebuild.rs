@@ -1623,6 +1623,7 @@ async fn maintained(db: &TempDb, now: SystemTime) {
         store: db.store(),
         postgres_url: &url,
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     };
     while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
         assert!(report.failed.is_empty(), "{:?}", report.failed);

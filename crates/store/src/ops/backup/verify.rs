@@ -1,14 +1,14 @@
 //! `bigbrotr backup verify` (docs/spec/deploy.md#backup-verify, docs/spec/cli.md#backup): under the job lock `backup`,
-//! one partition of a backup restored with its chain of pieces into the scratch database `<record>_verify`, counted,
-//! checked file by file and on a sample of ids and signatures, proven in `backup_proof`, and dropped; then the
-//! PostgreSQL files of that backup loaded into the scratch schema `bigbrotr_verify` and counted, and its config files
-//! looked up at the target. The space it takes is one partition, never the whole backup, and it starts only with that
-//! room above the history guard.
+//! the partitions whose turn it is, one after the other: each restored with its chain of pieces into the scratch
+//! database `<record>_verify`, counted, checked file by file and on a sample of ids and signatures, proven in
+//! `backup_proof`, and dropped; then the PostgreSQL files of that backup loaded into the scratch schema
+//! `bigbrotr_verify` and counted, and its config files looked up at the target. The space it takes is one partition,
+//! never the whole backup, and a partition is restored only with that room above the history guard.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::{Future, pending};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures_util::SinkExt;
 use schemars::JsonSchema;
@@ -32,6 +32,13 @@ use crate::{Error, Store, ch_error, interrupt, pg_error};
 /// The rows of `events` whose id and signature a step computes again (start value, docs/spec/deploy.md#backup-verify).
 pub const SAMPLE: u64 = 10_000;
 
+/// The days in which a daily run proves every partition of the newest backup once (start value,
+/// docs/spec/deploy.md#backup-verify): a run proves at least this part of them.
+pub const CYCLE_DAYS: usize = 30;
+
+/// The time in which a daily run starts the proof of more partitions than its part (start value).
+pub const TIME: Duration = Duration::from_secs(3_600);
+
 /// The PostgreSQL schema that a step loads the files into, in the database of the store.
 pub const PG_SCRATCH: &str = "bigbrotr_verify";
 
@@ -48,6 +55,8 @@ pub struct Verify {
     pub lock_wait: Duration,
     /// The rows of `events` sampled per partition.
     pub sample: u64,
+    /// `TIME`: a run with `Scope::Next` starts no partition beyond its part after it.
+    pub time: Duration,
     /// The daily step of maintain, which the busy message of another command names.
     pub daily: bool,
 }
@@ -55,7 +64,7 @@ pub struct Verify {
 /// Which partitions a run proves.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
-    /// The next one of the order of docs/spec/deploy.md#backup-verify.
+    /// Those of one day (docs/spec/deploy.md#backup-verify, step 2).
     Next,
     /// Every partition of the backup, one at a time, in that order.
     All,
@@ -73,6 +82,8 @@ pub struct VerifyDoc {
     /// The backup id.
     pub backup: String,
     pub partitions: Vec<PartitionProof>,
+    /// The partitions whose turn it was and that had no room on the disk.
+    pub no_room: Vec<NoRoom>,
     pub postgres: Vec<PostgresProof>,
     /// The config files that the manifest names and the target lacks, paths under the backup's folder: the record
     /// restores without them, the settings do not.
@@ -109,6 +120,14 @@ pub struct PartitionProof {
     pub detail: Option<String>,
 }
 
+/// A partition that a run did not restore: free space minus its bytes would be at or under the history guard.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NoRoom {
+    pub table: String,
+    pub partition: String,
+    pub bytes: u64,
+}
+
 /// The load of one PostgreSQL file.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PostgresProof {
@@ -121,8 +140,7 @@ pub struct PostgresProof {
     pub detail: Option<String>,
 }
 
-/// Why a verify step, or a piece read of `backup run` (`Room` only), did not start: nothing was restored. The text
-/// names no command; its caller does.
+/// Why the proof of a partition did not start: nothing was restored. The text names no command; its caller does.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Wait {
     /// The governor gives bulk work no go-ahead.
@@ -156,7 +174,8 @@ impl fmt::Display for Wait {
     }
 }
 
-/// The end of a run: its document, or the wait of its first step. A wait after proofs ends the run with them.
+/// The end of a run: its document, or what it waits for with work left: every proof with `Scope::All`; else the first
+/// one, or with no go-ahead one of its part.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Ended {
     Done(VerifyDoc),
@@ -190,7 +209,7 @@ pub enum Point {
     Proven(usize),
 }
 
-/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `order` puts the partitions
+/// The `stop` of `backup verify <id> --all`: each proof is a row of `backup_proof`, and `queues` puts the partitions
 /// with none first, then the oldest proof.
 pub fn stop() -> Stop {
     Stop::safe("the proofs of the partitions done stay; run again, it proves the others first")
@@ -268,6 +287,7 @@ async fn act(
         stop: None,
         backup: m.id.clone(),
         partitions: Vec::new(),
+        no_room: Vec::new(),
         postgres: Vec::new(),
         config_missing: Vec::new(),
         cycle: 0,
@@ -279,34 +299,68 @@ async fn act(
         // mark.
         target.write_collection(store.clickhouse()).await?;
         let scratch = Scratch::clean(store, lock.pg()).await?;
-        let order = order(m, &proofs(lock.pg()).await?);
-        let take = if scope == Scope::All { order.len() } else { 1 };
-        for (i, e) in order.into_iter().take(take).enumerate() {
-            if let Some(wait) = room(store, e, v.disk_free_min).await? {
-                cycle(lock.pg(), m, &mut doc).await?;
-                return Ok(Some(wait));
-            }
-            let proof = scratch
-                .prove(store, target, m, e, v.sample, &mut hooks)
+        let started = Instant::now();
+        let mut wait = None;
+        'queues: for (queue, least) in queues(&m.tables, &proofs(lock.pg()).await?, scope) {
+            let mut proven = 0;
+            for e in queue {
+                if proven >= least && started.elapsed() >= v.time {
+                    break;
+                }
+                let bulk = governor::go_ahead(store, v.disk_free_min).await;
+                if bulk != Bulk::MayStart {
+                    // Its part is done without the others.
+                    if proven < least {
+                        wait = Some(Wait::Governor(bulk));
+                        break 'queues;
+                    }
+                    break;
+                }
+                if let Some(room) = space(store, e.bytes, v.disk_free_min).await? {
+                    doc.no_room.push(NoRoom {
+                        table: e.table.clone(),
+                        partition: e.partition.clone(),
+                        bytes: e.bytes,
+                    });
+                    wait.get_or_insert(room);
+                    continue;
+                }
+                let proof = scratch
+                    .prove(store, target, m, e, v.sample, &mut hooks)
+                    .await?;
+                let cycle_now = next_cycle(lock.pg(), m).await?;
+                backup_proof::put(
+                    lock.pg(),
+                    &Proof {
+                        tbl: e.table.clone(),
+                        partition: e.partition.clone(),
+                        backup: m.id.clone(),
+                        piece: e.piece.clone(),
+                        cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
+                        proven_at: SystemTime::now(),
+                        result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
+                        detail: proof.detail.clone(),
+                    },
+                )
                 .await?;
-            let cycle_now = next_cycle(lock.pg(), m).await?;
-            backup_proof::put(
-                lock.pg(),
-                &Proof {
-                    tbl: e.table.clone(),
-                    partition: e.partition.clone(),
-                    backup: m.id.clone(),
-                    piece: e.piece.clone(),
-                    cycle: i32::try_from(cycle_now).unwrap_or(i32::MAX),
-                    proven_at: SystemTime::now(),
-                    result: if proof.ok { Outcome::Ok } else { Outcome::Fail },
-                    detail: proof.detail.clone(),
-                },
-            )
-            .await?;
-            doc.ok &= proof.ok;
-            doc.partitions.push(proof);
-            hooks.reached(|p| *p == Point::Proven(i + 1)).await;
+                doc.ok &= proof.ok;
+                doc.partitions.push(proof);
+                proven += 1;
+                hooks
+                    .reached(|p| *p == Point::Proven(doc.partitions.len()))
+                    .await;
+            }
+        }
+        // A partition with no room holds back no other one, and the document names it.
+        if matches!(wait, Some(Wait::Room { .. }))
+            && scope == Scope::Next
+            && !doc.partitions.is_empty()
+        {
+            wait = None;
+        }
+        if wait.is_some() {
+            cycle(lock.pg(), m, &mut doc).await?;
+            return Ok(wait);
         }
         doc.postgres = postgres(lock.pg(), target, m).await?;
         for rel in &m.config {
@@ -381,25 +435,36 @@ async fn proofs(
         .collect())
 }
 
-/// The order of docs/spec/deploy.md#backup-verify, step 2: the unproven partitions (no proof, or a proof of another
-/// piece than the manifest names) first, the newest piece first; then the partition whose last proof is oldest.
-fn order<'a>(
-    m: &'a Manifest,
+/// The partitions `tables` of a backup in the order in which a run proves them, each queue with the number that it proves at least
+/// (docs/spec/deploy.md#backup-verify, step 2). First those whose last proof failed and that got a new piece since: a
+/// queue of its own, so a partition that fails each day takes no turn from the others. Then the others, those with no
+/// proof first, the newest piece first, and then the oldest proof. `Scope::All` proves each one.
+fn queues<'a>(
+    tables: &'a [TableEntry],
     proofs: &BTreeMap<(String, String), LastProof>,
-) -> Vec<&'a TableEntry> {
+    scope: Scope,
+) -> [(Vec<&'a TableEntry>, usize); 2] {
     let last = |e: &TableEntry| proofs.get(&(e.table.clone(), e.partition.clone()));
-    let (mut unproven, mut proven): (Vec<&TableEntry>, Vec<&TableEntry>) = m
-        .tables
-        .iter()
-        .partition(|e| last(e).is_none_or(|p| p.piece != e.piece));
+    let mut entries: Vec<&TableEntry> = tables.iter().collect();
     // A piece path ends in the id of the backup that wrote it; ids sort as times.
     let written = |e: &TableEntry| e.piece.rsplit('/').next().unwrap_or_default().to_owned();
-    unproven.sort_by(|a, b| {
+    entries.sort_by(|a, b| {
         (written(b), &b.table, &b.partition).cmp(&(written(a), &a.table, &a.partition))
     });
-    proven.sort_by_key(|e| last(e).map(|p| p.at));
-    unproven.extend(proven);
-    unproven
+    entries.sort_by_key(|e| last(e).map(|p| p.at));
+    let (again, others): (Vec<&TableEntry>, Vec<&TableEntry>) = entries
+        .into_iter()
+        .partition(|e| last(e).is_some_and(|p| !p.ok && p.piece != e.piece));
+    match scope {
+        Scope::Next => {
+            let part = others.len().div_ceil(CYCLE_DAYS);
+            [(again, 1), (others, part)]
+        }
+        Scope::All => {
+            let all = (again.len(), others.len());
+            [(again, all.0), (others, all.1)]
+        }
+    }
 }
 
 /// The cycle a new proof belongs to: the newest cycle of the proofs, or the next one once every partition of the
@@ -414,8 +479,9 @@ async fn next_cycle(pg: &tokio_postgres::Client, m: &Manifest) -> Result<u32, Er
     })
 }
 
-/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` it verified: a
-/// passed proof of the piece that `m` names. A failed partition holds the cycle open until a new base of it passes.
+/// The newest cycle of the proofs of record partitions (0 with none), and how many partitions of `m` have a passed proof
+/// of it, whichever backup it proved: a partition that changes each day would else hold the cycle open for ever. A
+/// failed partition holds it open until a new base of it passes.
 pub(crate) async fn cycle_of(
     pg: &tokio_postgres::Client,
     m: &Manifest,
@@ -428,7 +494,7 @@ pub(crate) async fn cycle_of(
         .filter(|e| {
             proofs
                 .get(&(e.table.clone(), e.partition.clone()))
-                .is_some_and(|p| p.cycle == current && p.ok && p.piece == e.piece)
+                .is_some_and(|p| p.cycle == current && p.ok)
         })
         .count();
     Ok((
@@ -449,24 +515,9 @@ async fn cycle(
     Ok(())
 }
 
-/// docs/spec/deploy.md#backup-verify, step 4: the governor's go-ahead, and free space minus the partition above the
-/// history guard. `None`: the step may start.
-async fn room(store: &Store, e: &TableEntry, min: DiskFreeMin) -> Result<Option<Wait>, Error> {
-    let bulk = governor::go_ahead(store, min).await;
-    if bulk != Bulk::MayStart {
-        return Ok(Some(Wait::Governor(bulk)));
-    }
-    space(store, e.bytes, min).await
-}
-
-/// The room of a restore of `needs` bytes on the disk of the record now: free space minus `needs` above the history
-/// guard of `min`. `None`: the restore may start. The piece read of `backup run` asks it before each restore
-/// (docs/spec/deploy.md#backup, "The rows of a piece").
-pub(crate) async fn space(
-    store: &Store,
-    needs: u64,
-    min: DiskFreeMin,
-) -> Result<Option<Wait>, Error> {
+/// The room of a restore of `needs` bytes on the disk of the record now (docs/spec/deploy.md#backup-verify, step 4):
+/// free space minus `needs` above the history guard of `min`. `None`: the restore may start.
+async fn space(store: &Store, needs: u64, min: DiskFreeMin) -> Result<Option<Wait>, Error> {
     let volume = disk::volume(store).await?;
     Ok(room_on(volume, &disk::partitions(store).await?, needs, min))
 }
@@ -924,6 +975,14 @@ impl VerifyDoc {
                     .map_or_else(String::new, |d| format!(" {d}"))
             ));
         }
+        for e in &self.no_room {
+            s.push_str(&format!(
+                "no room      {} {} needs {} above the history guard\n",
+                e.table,
+                e.partition,
+                gigabytes(e.bytes)
+            ));
+        }
         let bad: Vec<&PostgresProof> = self.postgres.iter().filter(|p| !p.ok).collect();
         s.push_str(&format!(
             "postgres     {} tables · rows = manifest {}\n",
@@ -963,7 +1022,13 @@ impl VerifyDoc {
 
 #[cfg(test)]
 mod tests {
-    use super::{PG_SCRATCH, Wait, fits, room_on, scratch_schema};
+    use std::collections::BTreeMap;
+    use std::time::{Duration, SystemTime};
+
+    use super::{
+        CYCLE_DAYS, LastProof, PG_SCRATCH, Scope, TableEntry, Wait, fits, queues, room_on,
+        scratch_schema,
+    };
     use crate::disk::{DiskFreeMin, PartitionSize, Volume};
     use crate::testkit::TempDb;
 
@@ -1017,6 +1082,57 @@ mod tests {
         pg.batch_execute("ROLLBACK").await.unwrap();
     }
 
+    // Property (docs/spec/deploy.md#backup-verify, step 2): with 200 partitions, a day that proves no more than its part
+    // proves each partition once in 30 days, whatever changes: 10 of them get a new piece each day, a new month comes
+    // each 30 days, and one fails its proof each day, on a new base each day, which takes no turn from the others and is
+    // proven again each day. Source of truth: the 30 days of the specification, and the days counted here over 200 days.
+    #[test]
+    fn a_turn_within_the_cycle() {
+        let entry = |n: usize, day: usize| TableEntry {
+            table: "events".to_owned(),
+            partition: format!("{n:03}"),
+            rows: 0,
+            bytes: 0,
+            piece: format!("pieces/events/{n:03}/{day:03}"),
+            chain: Vec::new(),
+        };
+        const BAD: usize = 17;
+        let mut tables: Vec<TableEntry> = (0..200).map(|n| entry(n, 0)).collect();
+        let mut proofs = BTreeMap::new();
+        let mut last = vec![0; tables.len()];
+        for day in 1..=200 {
+            for i in 0..10 {
+                let n = (day * 7 + i * 13) % tables.len();
+                tables[n] = entry(n, day);
+            }
+            tables[BAD] = entry(BAD, day);
+            if day % CYCLE_DAYS == 0 {
+                tables.push(entry(tables.len(), day));
+                last.push(day);
+            }
+            let mut turns = 0;
+            for (queue, least) in queues(&tables, &proofs, Scope::Next) {
+                for e in queue.into_iter().take(least) {
+                    turns += 1;
+                    let n: usize = e.partition.parse().unwrap();
+                    last[n] = day;
+                    let seconds = u64::try_from(day * 1_000 + turns).unwrap();
+                    let proof = LastProof {
+                        piece: e.piece.clone(),
+                        at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
+                        cycle: 1,
+                        ok: n != BAD,
+                    };
+                    proofs.insert((e.table.clone(), e.partition.clone()), proof);
+                }
+            }
+            assert!(turns <= tables.len().div_ceil(CYCLE_DAYS) + 1, "{turns}");
+            let late = last.iter().position(|d| day - d > CYCLE_DAYS);
+            assert_eq!(late, None, "day {day}");
+        }
+        assert_eq!(last[BAD], 200);
+    }
+
     // Property (docs/spec/deploy.md#backup-verify, step 4, at the edge): a step starts only while free space minus the
     // partition stays above the history guard; one byte less waits, and a partition larger than the free space never
     // wraps around. Source of truth: the rule of the spec, with the bytes counted by hand.
@@ -1038,8 +1154,8 @@ mod tests {
         );
     }
 
-    // Property (docs/spec/deploy.md#backup, "The rows of a piece"; the failing input of the review of PR #1778 at
-    // d003ffe6, at the size of docs/ARCHITECTURE.md: a month of `events` is about 85 GB): with `disk_free_min = auto`
+    // Property (docs/spec/deploy.md#backup-verify, step 4, at the size of docs/ARCHITECTURE.md: a month of `events` is
+    // about 85 GB): with `disk_free_min = auto`
     // the engine refuses at 102 GB, collection stops at 136 GB and history at 170 GB. With 160 GB free (live collection
     // runs, history is stopped) a restore of that month would leave 75 GB, under the engine refusal: it does not start.
     // Below 85 GB the month does not fit at all: it does not start either. It starts only with more than 255 GB free.

@@ -15,12 +15,12 @@ use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::backup::Report;
 use bigbrotr_store::ops::backup::list;
 use bigbrotr_store::ops::backup::manifest::Manifest;
-use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{
     self, Ended, Point, SAMPLE, Scope, Verify, VerifyDoc, Wait,
 };
-use bigbrotr_store::ops::{Hooks, OpsReport};
+use bigbrotr_store::ops::backup::{RunDoc, run};
+use bigbrotr_store::ops::{Hooks, Marks, OpsReport};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::job::BackupFacts;
@@ -50,6 +50,7 @@ fn v() -> Verify {
         disk_free_min: DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        time: Duration::ZERO,
         daily: false,
     }
 }
@@ -129,11 +130,18 @@ fn written_by(m: &Manifest, id: &str) -> BTreeSet<(String, String)> {
         .collect()
 }
 
+/// The partitions that `doc` proved, in the order of their proofs.
+fn proven(doc: &VerifyDoc) -> Vec<(String, String)> {
+    let of = |p: &verify::PartitionProof| (p.table.clone(), p.partition.clone());
+    doc.partitions.iter().map(of).collect()
+}
+
 // Property (test `backup::verify_order`, docs/spec/deploy.md#backup-verify step 2): after every partition was proven
-// once, one partition changes and a new backup names a new piece for it; the next steps prove the changed partitions
-// first (in `events` and in `sightings`), then the partition whose proof is oldest; each step writes one `ok` row and
-// leaves no table in the scratch database and no scratch schema. Source of truth: the manifests at the target (which
-// pieces the second backup wrote) and the `proven_at` of the rows of the first pass, read before the steps.
+// once, a month changes and a new month comes. Each step without more time proves a thirtieth of the partitions, here
+// one: those with no proof first, then the one whose proof is oldest, also when another one changed since; each step
+// writes one `ok` row and leaves no table in the scratch database and no scratch schema. A step with time proves every
+// partition, the oldest proof first. Source of truth: the manifests at the target and the `proven_at` of the rows of the
+// first pass, read before the steps.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verify_order() {
     let db = TempDb::new().await;
@@ -147,6 +155,7 @@ async fn verify_order() {
     assert!(all.ok, "{all:?}");
     assert_eq!(all.partitions.len(), m1.tables.len());
     let n = u64::try_from(m1.tables.len()).unwrap();
+    assert!(n <= 30, "{n}");
     assert_eq!((all.cycle, all.cycle_done, all.cycle_total), (1, n, n));
     assert!(
         all.postgres.iter().all(|p| p.ok) && !all.postgres.is_empty(),
@@ -162,31 +171,25 @@ async fn verify_order() {
         "every signed event of the month is in the sample"
     );
 
+    const SEP: u64 = 1_725_148_800;
     insert(&db, NOV, 3, 5_000).await;
+    insert(&db, SEP, 3, 0).await;
     let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let m2 = manifest(&target, &second.id).await;
-    let changed = written_by(&m2, &second.id);
-    let want: BTreeSet<(String, String)> = [("events", "202411"), ("sightings", "202411")]
-        .iter()
-        .map(|(t, p)| ((*t).to_owned(), (*p).to_owned()))
-        .collect();
-    assert_eq!(changed, want);
-    let oldest: (String, String) = {
-        let rows = db
-            .postgres()
-            .query(
-                "SELECT tbl, partition FROM backup_proof WHERE tbl NOT LIKE 'pg:%' ORDER BY proven_at",
-                &[],
-            )
-            .await
-            .unwrap();
-        rows.iter()
-            .map(|r| (r.get(0), r.get(1)))
-            .find(|k| !changed.contains(k))
-            .unwrap()
+    let pairs = |month: &str| {
+        ["events", "sightings"]
+            .map(|t| (t.to_owned(), month.to_owned()))
+            .into()
     };
-    let mut proven = Vec::new();
-    for _ in 0..3 {
+    let new: BTreeSet<(String, String)> = pairs("202409");
+    assert_eq!(
+        written_by(&m2, &second.id),
+        &new | &pairs("202411"),
+        "the partitions of the second backup"
+    );
+    let oldest = proven(&all);
+    let mut steps = Vec::new();
+    for _ in 0..4 {
         let doc = done(&db, &collect, &target, None, Scope::Next).await;
         assert_eq!(doc.backup, second.id);
         assert_eq!(doc.partitions.len(), 1, "{doc:?}");
@@ -197,13 +200,151 @@ async fn verify_order() {
         assert_eq!(row, ("ok".to_owned(), p.piece.clone(), false));
         assert_eq!(scratch_tables(&db).await, 0);
         assert!(!scratch_schema(&db).await);
-        proven.push((p.table.clone(), p.partition.clone()));
+        steps.extend(proven(&doc));
     }
-    assert_eq!(
-        proven[..2].iter().cloned().collect::<BTreeSet<_>>(),
-        changed
+    assert_eq!(steps[..2].iter().cloned().collect::<BTreeSet<_>>(), new);
+    assert_eq!(steps[2..], oldest[..2]);
+
+    let with_time = Verify {
+        time: Duration::from_secs(3_600),
+        ..v()
+    };
+    let doc = done_with(&db, &collect, &target, &with_time).await;
+    assert!(doc.ok, "{doc:?}");
+    assert_eq!(proven(&doc), [&oldest[2..], &steps[..]].concat());
+    assert_eq!((doc.cycle_done, doc.cycle_total), (n + 2, n + 2));
+    clean(&target).await;
+}
+
+// verify::every_partition_gets_a_turn (the bound at 200 partitions: the unit test `a_turn_within_the_cycle`). Property
+// (hostile): with a month that changes each day and one proof a day, each partition has its turn once in as many days
+// as there are partitions. A data file that is damaged at the target in the base under the increments of that month is
+// found in its turn, with the step that fails; the backups until then chain on it and pass. The next backup copies the
+// month as a new base, and the next step proves that one first, beside the partition whose turn it is. Source of truth:
+// the byte flipped here at the target, the manifests, and the days counted here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn every_partition_gets_a_turn() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let all = done(&db, &collect, &target, None, Scope::All).await;
+    assert!(all.ok, "{all:?}");
+    let base = entry(&manifest(&target, &first.id).await, "events", "202412")
+        .piece
+        .clone();
+    damage(&target, &data_file(&target, &base).await, |b| {
+        let at = b.len() / 2;
+        b[at] ^= 0xFF;
+    })
+    .await;
+
+    let month = ("events".to_owned(), "202412".to_owned());
+    let mut day = 0;
+    let mut backup = async || {
+        day += 1;
+        insert(&db, DEC, 1, 10_000 + 10 * day).await;
+        let at = t0 + 60 * i64::try_from(day).unwrap();
+        run(db.store(), &target, plan(at)).await.unwrap()
+    };
+    let of_events = |doc: &RunDoc| {
+        let done = doc.tables.iter().find(|t| t.table == "events").unwrap();
+        (done.bases.clone(), done.increments.clone())
+    };
+    let mut turns = Vec::new();
+    let found = loop {
+        let doc = backup().await;
+        assert_eq!(of_events(&doc), (Vec::new(), vec!["202412".to_owned()]));
+        let step = done(&db, &collect, &target, None, Scope::Next).await;
+        assert_eq!(step.partitions.len(), 1, "{step:?}");
+        turns.extend(proven(&step));
+        if !step.ok {
+            break step;
+        }
+        assert!(turns.len() < all.partitions.len(), "{turns:?}");
+    };
+    // The order of the first pass is the order of the turns.
+    assert_eq!(turns, proven(&all)[..turns.len()]);
+    assert_eq!(turns.last(), Some(&month));
+    let bad = &found.partitions[0];
+    assert_eq!(bad.chain, u64::try_from(turns.len()).unwrap());
+    assert!(
+        bad.detail.as_deref().unwrap().starts_with("checksum: "),
+        "{bad:?}"
     );
-    assert_eq!(proven[2], oldest);
+    assert!(
+        proof(&db, "events", "202412").await.unwrap().2,
+        "the chain is marked"
+    );
+
+    let doc = backup().await;
+    assert_eq!(of_events(&doc), (vec!["202412".to_owned()], Vec::new()));
+    let step = done(&db, &collect, &target, None, Scope::Next).await;
+    assert!(step.ok, "{step:?}");
+    let next = proven(&all)[turns.len()].clone();
+    assert_eq!(proven(&step), [month, next]);
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup-verify step 4): a partition with no room above the history guard holds back no
+// other one: the run names it with its size in `no_room` and in its text, and proves the next one in its place; with
+// `--all` the run proves the others and then ends with the wait. Source of truth: the size that this test writes into
+// the manifest at the target, 10^17 bytes, more than any disk holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_partition_with_no_room_holds_back_no_other() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let target = target(&db).await;
+    seed(&db).await;
+    let backup = run(db.store(), &target, plan(start())).await.unwrap();
+    let mut m = manifest(&target, &backup.id).await;
+    const HUGE: u64 = 100_000_000_000_000_000;
+    // With no proof yet the order is that of the names, from the last one.
+    let large = m
+        .tables
+        .iter_mut()
+        .max_by_key(|e| (e.table.clone(), e.partition.clone()))
+        .unwrap();
+    large.bytes = HUGE;
+    let name = (large.table.clone(), large.partition.clone());
+    let bytes = serde_json::to_vec(&m).unwrap();
+    let path = format!("backups/{}/BACKUP.json", backup.id);
+    target.put(&path, bytes).await.unwrap();
+
+    let step = done(&db, &collect, &target, None, Scope::Next).await;
+    assert!(step.ok && step.partitions.len() == 1, "{step:?}");
+    assert_ne!(proven(&step)[0], name);
+    let [no_room] = &step.no_room[..] else {
+        panic!("{step:?}")
+    };
+    assert_eq!((no_room.table.clone(), no_room.partition.clone()), name);
+    let marks = Marks {
+        ok: "ok",
+        error: "error:",
+    };
+    let line = format!(
+        "no room      {} {} needs 100000000.0 GB above the history guard\n",
+        name.0, name.1
+    );
+    assert!(step.render(marks).contains(&line), "{}", step.render(marks));
+
+    let all = with_go_ahead(
+        &db,
+        &collect,
+        verify::run(db.store(), &target, Some(&backup.id), Scope::All, &v()),
+    )
+    .await
+    .unwrap();
+    let Ended::Waits {
+        wait: Wait::Room { needs, .. },
+        done,
+    } = all
+    else {
+        panic!("{all:?}")
+    };
+    assert_eq!((needs, done.partitions.len()), (HUGE, m.tables.len() - 1));
     clean(&target).await;
 }
 

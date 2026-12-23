@@ -41,6 +41,7 @@ fn job(db: &TempDb) -> Job<'_> {
         // One test opens a session, with the URL of its database.
         postgres_url: "",
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     }
 }
 

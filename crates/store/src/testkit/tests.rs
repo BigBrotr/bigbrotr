@@ -62,7 +62,7 @@ impl Admin {
     /// and grants of the shared user `reader` on each database.
     async fn leave(&self, name: &str) {
         self.pg(&format!("CREATE DATABASE {name}")).await;
-        for database in ["", "_verify", "_piece"].map(|s| format!("{name}{s}")) {
+        for database in ["", "_verify"].map(|s| format!("{name}{s}")) {
             self.ch(&format!("CREATE DATABASE {database}")).await;
             self.ch(&format!(
                 "CREATE TABLE {database}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
@@ -138,13 +138,12 @@ impl Admin {
     }
 }
 
-// Property: a name is of a test only as a whole. Source of truth: the form of `fresh_name`, the suffixes of the
-// databases that `backup verify` and `backup run` make, written by hand here. Hostile: names that differ from one in one
-// place only.
+// Property: a name is of a test only as a whole. Source of truth: the form of `fresh_name`, the suffix of the database
+// that `backup verify` makes, written by hand here. Hostile: names that differ from one in one place only.
 #[test]
 fn only_a_whole_name_has_a_pair() {
     let name = fresh_name();
-    let suffixes = ["", "_verify", "_piece"];
+    let suffixes = ["", "_verify"];
     for suffix in suffixes {
         assert_eq!(pair(&format!("{name}{suffix}"), &suffixes), Some(&*name));
     }
@@ -275,7 +274,7 @@ async fn refused_leftover_fails_nothing() {
         ch: db.clickhouse_as(&limited),
         ..Admin::of(&db).await
     };
-    let e = user.ch.query(&format!("DROP DATABASE {refused}_piece"));
+    let e = user.ch.query(&format!("DROP DATABASE {refused}_verify"));
     let e = e.execute().await.unwrap_err().to_string();
     assert!(e.contains("ACCESS_DENIED"), "{e}");
     let template = |on: bool| format!("ALTER DATABASE {refused} IS_TEMPLATE {on}");

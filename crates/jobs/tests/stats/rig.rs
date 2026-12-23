@@ -105,6 +105,7 @@ impl Rig {
             store,
             postgres_url: &self.url,
             disk_free_min: DiskFreeMin::Bytes(1),
+            turns: None,
         }
     }
 
