@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use bigbrotr_core::kinds::{self, Line};
 use bigbrotr_jobs::stats::monthly;
 use bigbrotr_jobs::stats::run::Session;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -274,7 +275,7 @@ async fn read_in_order(rig: &Rig, sql: &str) -> Vec<String> {
 
 /// What the direct queries share: an event with an insert day of the job, a pair of an event and a canonical relay (3 is
 /// an alias of 1, and 4 stands for an import) with its first insert day, the URL of a relay, the day of a `created_at`,
-/// and the month of a monthly table.
+/// the month of a monthly table, and the words of the kind registry.
 fn direct(sql: &str) -> String {
     sql.replace(
         "{events}",
@@ -297,6 +298,24 @@ fn direct(sql: &str) -> String {
     )
     .replace("{day}", "toDate(toDateTime(least(created_at, 4294967295)))")
     .replace("{as_of}", &format!("'{AS_OF}'"))
+    .replace("{name}", &registry(|l| l.name))
+    .replace("{nip}", &registry(|l| l.nip))
+    .replace("{family}", &registry(|l| l.family.as_str()))
+}
+
+/// What `config/kinds.tsv` says of the column `kind`, as the core reads the file; NULL for nothing.
+fn registry(of: impl Fn(&Line) -> &'static str) -> String {
+    let rows = kinds::rows(&kinds::LINES);
+    let kinds: Vec<String> = rows.keys().map(|k| k.0.to_string()).collect();
+    let words: Vec<String> = rows
+        .values()
+        .map(|l| format!("'{}'", of(l).replace('\'', "''")))
+        .collect();
+    format!(
+        "nullIf(transform(kind, [{}], [{}], ''), '')",
+        kinds.join(", "),
+        words.join(", ")
+    )
 }
 
 /// A view, the columns to read, the same in DuckDB where a word differs, and the direct query.
@@ -320,8 +339,9 @@ const fn case(view: &'static str, columns: &'static str, direct: &'static str) -
 const BOTH: [Case; 10] = [
     case(
         "kind_day",
-        "day, kind, events, content_bytes, as_of",
-        "SELECT {day} AS day, kind, count(), sum(content_len), {as_of} FROM {events} GROUP BY day, kind",
+        "day, kind, name, nip, family, events, content_bytes, as_of",
+        "SELECT {day} AS day, kind, {name} AS n, {nip}, if(n IS NULL, 'other', {family}), count(), sum(content_len), {as_of} \
+         FROM {events} GROUP BY day, kind",
     ),
     case(
         "relay_day",
@@ -364,8 +384,8 @@ const BOTH: [Case; 10] = [
     ),
     case(
         "author_relay",
-        "pubkey_prefix, relay, events, as_of",
-        "SELECT substring(lower(hex(e.pubkey)), 1, 16) AS a, {url} AS relay, count(), {as_of} \
+        "pubkey_prefix, relay, events, first_insert_day, as_of",
+        "SELECT substring(lower(hex(e.pubkey)), 1, 16) AS a, {url} AS relay, count(), toDate(min(p.mi)), {as_of} \
          FROM {pairs} AS p INNER JOIN {events} AS e ON e.created_at = p.created_at AND e.id = p.id \
          WHERE e.kind != 1059 GROUP BY a, relay",
     ),
@@ -621,10 +641,17 @@ async fn stats_views_exact_after_replay() {
     }
     let reader = rig.db.store_as(&rig.db.reader().await).await;
     let cut = u16::try_from(LAST).unwrap();
+    rig.ch(&format!(
+        "INSERT INTO holder_month SELECT DISTINCT toDateOrZero(toString(r.month * 100 + 1)), 'no_other_network', \
+                'clearnet', 0, 1, 0, 1, {LAST} FROM replication AS r WHERE r.month BETWEEN 202001 AND 203912"
+    ))
+    .await;
     for (view, kind) in [
         ("replication", "kind"),
         ("replication_month", "kind"),
+        ("replication_summary", "kind"),
         ("seen_on_no_other", "'-'"),
+        ("holder_month", "'-'"),
     ] {
         let lines = denominators(&rig, view, kind).await;
         assert!(lines.len() > 2, "{view}: {lines:?}");
@@ -632,7 +659,7 @@ async fn stats_views_exact_after_replay() {
             let cells: Vec<&str> = line.splitn(3, ' ').collect();
             let month: u32 = cells[0][..7].replace('-', "").parse().unwrap();
             // the row of every month before 2020
-            let many = view != "replication" && month == 197_001;
+            let many = !["replication", "replication_summary"].contains(&view) && month == 197_001;
             let store = reader.denominators(month, cells[1].parse().ok(), cut).await;
             let want = match store.unwrap() {
                 Some(d) if !many => format!(
