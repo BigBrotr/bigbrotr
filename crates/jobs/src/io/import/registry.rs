@@ -43,6 +43,13 @@ pub(super) struct Found {
     pub(super) conflicts: Vec<Conflict>,
 }
 
+impl Found {
+    /// Whether the folder itself has sightings on the placeholder relay `url`: of an import into its installation.
+    pub(super) fn names(&self, url: &str) -> bool {
+        self.placeholders.contains(url)
+    }
+}
+
 fn is_alias(address: &Address) -> bool {
     address.state == "alias" && !address.alias_of.is_empty()
 }
@@ -220,6 +227,15 @@ pub(super) async fn enter_placeholder(
         .await
         .map_err(pg_failed(at))?;
     Ok(relay_id(row.get(0)))
+}
+
+/// The registry id of the placeholder relay `url`; `None` when no import entered it.
+pub(super) async fn placeholder_id(pg: &Client, url: &str) -> Result<Option<RelayId>, Error> {
+    let row = pg
+        .query_opt("SELECT id FROM relay WHERE url = $1", &[&url])
+        .await
+        .map_err(pg_failed("read the placeholder relay of an import"))?;
+    Ok(row.map(|row| relay_id(row.get(0))))
 }
 
 /// `url` when it is the URL of a placeholder relay.

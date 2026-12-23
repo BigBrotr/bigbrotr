@@ -260,7 +260,7 @@ impl ImportCmd {
             said(Said::NothingToDo(report));
             return Ok(report.clone());
         }
-        let goes_on = earlier.as_ref().filter(|e| !e.done && !self.again);
+        let goes_on = earlier.as_ref().filter(|e| !e.done);
         let read = goes_on.map_or(0, |e| e.progress.events.read);
         let number = earlier.as_ref().map(|e| e.run);
 
@@ -570,6 +570,7 @@ impl Work<'_> {
                     .await?;
                 self.row(source, None).await?;
                 self.file(dump, relay, said).await?;
+                self.progress.sightings.written = self.in_record().await?;
             }
         }
         self.aliases =
@@ -659,7 +660,7 @@ impl Work<'_> {
                 }
                 Step::Unseen(file) => {
                     if todo {
-                        self.unseen(export, file, pg, n).await?;
+                        self.unseen(export, file, pg, found, n).await?;
                     }
                 }
             }
@@ -704,13 +705,20 @@ impl Work<'_> {
         export: &Export,
         file: &FileEntry,
         pg: &Client,
+        found: &registry::Found,
         n: u64,
     ) -> Result<(), Stop> {
         run::may_start(self.run.job).await;
-        let events = export.unseen(self.run.job, file).await?;
+        let url = registry::placeholder_of(Export::name());
+        let mine = if found.names(&url) {
+            None
+        } else {
+            registry::placeholder_id(pg, &url).await?
+        };
+        let mine = (self.number, mine.unwrap_or(RelayId(0)));
+        let events = export.unseen(self.run.job, file, mine).await?;
         let mut block = Block::default();
         if !events.is_empty() {
-            let url = registry::placeholder_of(Export::name());
             let relay = self.placeholder(pg, &url).await?;
             for e in events {
                 let at = self.progress.started_ms;
@@ -747,7 +755,6 @@ impl Work<'_> {
             let Some((block, tally)) = block else { break };
             self.block(block, lines.at, |next, ack| {
                 next.events.add(&tally, ack);
-                next.sightings.written += ack.sightings;
             })
             .await?;
             if self.told.elapsed() >= PROGRESS {
@@ -765,6 +772,16 @@ impl Work<'_> {
             of: None,
         });
         Ok(())
+    }
+
+    /// The sightings of the run that the record holds. The blocks of a dump cannot give the sum: an event that comes
+    /// again in a later block has its sighting already.
+    async fn in_record(&self) -> Result<u64, Stop> {
+        const SQL: &str = "SELECT count() FROM (SELECT 1 FROM sightings WHERE src = {src:UInt16} \
+             GROUP BY created_at, id, relay, method) SETTINGS optimize_aggregation_in_order = 1";
+        let src = [("src", self.number.get().into())];
+        let rows: Vec<u64> = run::rows(self.run.job, SQL, &src, "import.sightings").await?;
+        Ok(rows.first().copied().unwrap_or(0))
     }
 
     /// Writes `block` with the checkpoint after it: `done`, and the counts that `add` takes from what was written.

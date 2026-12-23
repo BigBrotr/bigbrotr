@@ -58,7 +58,12 @@ async fn plans_say_stop() {
         let (done, said) = fixture::run(&db, run).await.unwrap();
         assert!(said.contains(&stop), "{said}");
         let document = match done {
-            Done::Plan(plan) => serde_json::to_value(plan),
+            Done::Plan(plan) => {
+                let text = serde_json::to_string(&plan).unwrap();
+                let start = "{\"format\":\"bigbrotr.export.plan/1\",\"ok\":true,";
+                assert!(text.starts_with(start), "{text}");
+                serde_json::to_value(plan)
+            }
             Done::Folder(folder) => serde_json::to_value(folder),
         };
         assert_eq!(document.unwrap()["stop"], words(&stop));

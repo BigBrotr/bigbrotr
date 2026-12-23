@@ -2337,6 +2337,41 @@ async fn long_commands_say_stop() {
     );
 }
 
+/// Property: a word that is no UTF-8 ends `import` and `export` with exit 2 and a problem that shows the word, before
+/// the configuration file is read, and a value that clap refuses for it is a usage error: none is a panic. Source of
+/// truth: docs/spec/cli.md#import, "Which path", and #exit-codes.
+#[test]
+fn a_word_that_is_no_utf8() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let word = OsStr::from_bytes(b"dump\xff.jsonl");
+    let [import, export, path, x] = ["import", "export", "--out", "x"].map(OsStr::new);
+    let source = OsStr::new("--source");
+    for (args, problem) in [
+        (vec![import, word, source, x], "import-refused"),
+        (vec![export, path, word], "export-refused"),
+        (vec![import, x, source, word], "usage"),
+    ] {
+        let run = |json: bool| {
+            let mut cmd = command(&["-c", "none.toml"], &[]);
+            cmd.args(&args).args(json.then_some("--json"));
+            let out = cmd.output().unwrap();
+            assert_eq!(out.status.code(), Some(2), "{out:?}");
+            out
+        };
+        let said = String::from_utf8(run(false).stderr).unwrap();
+        assert!(said.starts_with("error: "), "{said}");
+        let doc: Value = serde_json::from_slice(&run(true).stdout).unwrap();
+        assert_eq!(doc["type"], format!("/docs/problems#{problem}"), "{doc}");
+        if problem != "usage" {
+            let shown = "dump\u{fffd}.jsonl is not UTF-8";
+            assert!(said.contains(shown), "{said}");
+            assert!(doc["detail"].as_str().unwrap().contains(shown), "{doc}");
+        }
+    }
+}
+
 /// Property: SIGINT ends `import` with exit 130 and the command that goes on, here while it waits for collect; that
 /// command then ends with exit 3, because of the line that is no event, and its document says so. Source of truth:
 /// docs/spec/cli.md#import and #exit-codes, and the row of the event.

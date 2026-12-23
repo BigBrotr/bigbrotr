@@ -106,6 +106,29 @@ impl Here {
         Ok((report, text))
     }
 
+    /// Runs `cmd` and ends it at its line of progress `nth`, as Ctrl-C does; gives the report of a run that ended before.
+    async fn stopped_at(&self, nth: usize, cmd: ImportCmd) -> Option<Report> {
+        let policy = KindPolicy::all(Level::Full);
+        let (stop, stopped) = tokio::sync::oneshot::channel();
+        let (mut stop, mut left) = (Some(stop), nth);
+        let mut said = |line: &Said<'_>| {
+            if matches!(line, Said::Progress { .. }) {
+                left -= 1;
+                if left == 0 {
+                    _ = stop.take().unwrap().send(());
+                }
+            }
+        };
+        let run = self.run_as(cmd, &policy, &mut said);
+        let ctrl_c = async {
+            if stopped.await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        };
+        let done = interrupt::until(ctrl_c, run).await?;
+        Some(done.unwrap().0)
+    }
+
     pub(crate) async fn import(
         &self,
         path: &Path,
@@ -1197,6 +1220,18 @@ async fn rows_of_a_folder() {
         ),
         (5, 5, 2, 1)
     );
+
+    // `--again` counts the sightings on the placeholder relay as the first run did, in the `imports` row too.
+    const ROW: &str = "SELECT toString((relay > 0, sightings, (SELECT count() FROM sightings FINAL WHERE src = 1))) \
+         FROM imports FINAL";
+    assert_eq!(here.ch(ROW).await, ["(1,7,7)"]);
+    let again = ImportCmd {
+        again: true,
+        ..here.cmd(&folder, None)
+    };
+    let (again, _) = here.run_as(again, &policy, &mut |_| {}).await.unwrap();
+    assert_eq!(again.sightings, report.sightings);
+    assert_eq!(here.ch(ROW).await, ["(1,7,7)"]);
 }
 
 /// Writes `manifest` over the one of `folder`.
@@ -1388,25 +1423,8 @@ async fn goes_on_after_a_stop() {
     // Each run ends at one more line of progress, until one comes to its end.
     let mut stops = 0;
     let report = loop {
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        let mut stop = Some(stop);
-        let mut left = stops + 1;
-        let mut said = |line: &Said<'_>| {
-            if matches!(line, Said::Progress { .. }) {
-                left -= 1;
-                if left == 0 {
-                    _ = stop.take().unwrap().send(());
-                }
-            }
-        };
-        let run = here.run_as(here.cmd(&folder, None), &policy, &mut said);
-        let ctrl_c = async {
-            if stopped.await.is_err() {
-                std::future::pending::<()>().await;
-            }
-        };
-        match interrupt::until(ctrl_c, run).await {
-            Some(done) => break done.unwrap().0,
+        match here.stopped_at(stops + 1, here.cmd(&folder, None)).await {
+            Some(report) => break report,
             None => stops += 1,
         }
     };
@@ -1499,6 +1517,154 @@ async fn goes_on_after_a_stop() {
         (5, 1, None)
     );
     assert!(!here.file("rejects/5.jsonl").exists());
+}
+
+// Property: a run of `--again` that was stopped goes on as any other: the same command reads the rows after the last
+// whole block alone, and its counts are those of a run with no stop. After its end, `--again` starts at the first row
+// again. Source of truth: docs/spec/cli.md#import, "A stop and a repeat", and the counts of a run with no stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn again_goes_on_after_a_stop() {
+    let (there, dir) = origin().await;
+    let folder = exported(&there, &dir).await;
+    let here = Here::new().await;
+    let again = || ImportCmd {
+        again: true,
+        ..here.cmd(&folder, None)
+    };
+    let policy = KindPolicy::all(Level::Full);
+    // The report, and the rows that an earlier process read.
+    let run = async || {
+        let mut read = None;
+        let mut said = |line: &Said<'_>| {
+            if let Said::Plan(plan) = line {
+                read = Some(plan.read);
+            }
+        };
+        let (report, _) = here.run_as(again(), &policy, &mut said).await.unwrap();
+        (report, read.unwrap())
+    };
+    let (first, _) = here.import(&folder, None).await.unwrap();
+    let (whole, read) = run().await;
+    assert_eq!((whole.events.known, read), (first.events.read, 0));
+
+    // The lines of progress of a small folder: the relays, the events, the sightings.
+    for nth in [2, 3] {
+        assert_eq!(here.stopped_at(nth, again()).await, None);
+        // The rows of the runs before it are `done`.
+        let job = "SELECT concat_ws('|', state, checkpoint->'events'->>'read') FROM job WHERE state <> 'done'";
+        let all = whole.events.read;
+        assert_eq!(here.pg(job).await, [format!("running|{all}")]);
+        let (report, read) = run().await;
+        assert_eq!(
+            (report.import_id, read, &report.events, &report.sightings),
+            (1, all, &whole.events, &whole.sightings)
+        );
+    }
+    assert_eq!(run().await.1, 0);
+}
+
+// Property: `row` of a rejected row of a folder is its number in the file, from 1, also in a file of several blocks of
+// the engine, in one row group as `export` writes it and in many. Source of truth: each false row holds its own number
+// in the place of its id, and the order that the file was written in.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_number_of_a_rejected_row() {
+    const ROWS: u64 = 300_000;
+    let (there, dir) = origin().await;
+    let folder = exported(&there, &dir).await;
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("MANIFEST.json")).unwrap()).unwrap();
+    let here = Here::new().await;
+    let files: Vec<(usize, u64)> = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f["path"].as_str().unwrap().starts_with("events/"))
+        .map(|(n, f)| (n, f["rows"].as_u64().unwrap()))
+        .take(2)
+        .collect();
+    let mut expected = Vec::new();
+    for ((n, before), group) in files.into_iter().zip([ROWS, 20_000]) {
+        // Each other row is of a skip kind, so the import stores none.
+        let sql = format!(
+            "SELECT if(number % 1000 = 999, concat('row ', toString(number + 1)), leftPad(lower(hex(number)), 64, '0')) AS id, \
+               repeat('00', 32) AS pubkey, 9::UInt16 AS kind, {NOV}::UInt64 AS created_at, \
+               []::Array(Array(String)) AS tags, NULL::Nullable(String) AS content, repeat('00', 64)::Nullable(String) AS sig, \
+               'meta' AS level, 0::UInt32 AS content_bytes FROM numbers({ROWS}) ORDER BY number \
+             SETTINGS output_format_parquet_row_group_size = {group}, output_format_parquet_parallel_encoding = 0"
+        );
+        let query = here.db.store().job_query(&sql, "test").unwrap();
+        let bytes = query
+            .fetch_bytes("Parquet")
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+        exchange(&folder, &mut manifest, n, &bytes);
+        manifest["files"][n]["rows"] = json!(ROWS);
+        let rows = &mut manifest["tables"]["events"]["rows"];
+        *rows = json!(rows.as_u64().unwrap() - before + ROWS);
+        let path = manifest["files"][n]["path"].as_str().unwrap().to_owned();
+        expected.extend(
+            (1..=ROWS / 1000).map(|k| (path.clone(), k * 1000, format!("row {}", k * 1000))),
+        );
+    }
+    assert_eq!(expected.len(), 600);
+    tell(&folder, &manifest);
+    let (report, _) = here
+        .run_as(here.cmd(&folder, None), &levels(), &mut |_| {})
+        .await
+        .unwrap();
+    assert_eq!(report.events.rejected, 600);
+    let rejects: Vec<(String, u64, String)> = std::fs::read_to_string(here.file("rejects/1.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let line: Value = serde_json::from_str(l).unwrap();
+            let raw: Value = serde_json::from_str(line["raw"].as_str().unwrap()).unwrap();
+            (
+                line["file"].as_str().unwrap().to_owned(),
+                line["row"].as_u64().unwrap(),
+                raw["id"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    let wrong: Vec<_> = rejects
+        .iter()
+        .zip(&expected)
+        .filter(|(a, b)| a != b)
+        .collect();
+    assert_eq!(
+        (rejects.len(), wrong.first()),
+        (600, None),
+        "{} wrong",
+        wrong.len()
+    );
+}
+
+// Property: an event that comes again in a later block of a dump has one sighting in the record and in the count of the
+// report and of the `imports` row; each copy after the first is known. Source of truth: the lines written here, more
+// than a block holds, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_event_in_two_blocks() {
+    let here = Here::new().await;
+    let e = |at| line(&stored(1, NOV + at, 1, &[], "a line", CUT));
+    let mut lines = vec![e(1), e(1), e(2)];
+    lines.resize(250_000, "{}".to_owned());
+    lines.extend([e(1), e(3), e(3)]);
+    let dump = here.file("dump.jsonl");
+    write_dump(&dump, &lines);
+    let (report, _) = here.import(&dump, Some("x")).await.unwrap();
+    let blocks = "SELECT count(*)::text FROM batch WHERE writer = 'import:1'";
+    assert_eq!(here.pg(blocks).await, ["2"]);
+    assert_eq!((report.events.new, report.events.known), (3, 3));
+    assert_eq!(report.sightings.written, 3);
+    for sql in [
+        "SELECT toString(count()) FROM sightings FINAL WHERE src = 1",
+        "SELECT toString(sightings) FROM imports FINAL",
+    ] {
+        assert_eq!(here.ch(sql).await, ["3"], "{sql}");
+    }
 }
 
 // Property: the plan, the progress and the result of an import are the lines of the examples of docs/spec/cli.md#import,

@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
+use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::verify::Reject;
@@ -253,6 +254,8 @@ impl Source {
             .with_setting("async_insert", "0")
             .with_setting("max_insert_threads", "1")
             .with_setting("max_memory_usage", FILE_MEMORY)
+            // With one thread that reads the table, the rows come in the order of the file: `rejects/` numbers them.
+            .with_setting("input_format_parquet_preserve_order", "1")
             // A column that is not there is an error, never a default value.
             .with_setting("input_format_parquet_allow_missing_columns", "0");
         let mut bytes = File::open(self.root.join(&file.path)).map_err(Stop::Disk)?;
@@ -353,7 +356,7 @@ const EVENT_SQL: &str = "WITH isValidUTF8(r.id) AND isValidUTF8(r.pubkey) AND is
      SELECT ok AS utf8, if(ok, r.id, '') AS id, if(ok, r.pubkey, '') AS pubkey, r.created_at AS created_at, \
        r.kind AS kind, if(ok, r.tags, []) AS tags, if(ok, ifNull(r.content, ''), '') AS content, \
        r.content IS NOT NULL AS has_content, if(ok, ifNull(r.sig, ''), '') AS sig, if(ok, r.level, '') AS level, \
-       r.content_bytes AS content_bytes FROM rows AS r";
+       r.content_bytes AS content_bytes FROM rows AS r SETTINGS max_threads = 1";
 
 /// The signed event as one JSON line, so a row of a file passes the admission of a line of a dump.
 #[derive(Serialize)]
@@ -515,14 +518,21 @@ impl Source {
         Ok((block, left_out))
     }
 
-    /// The events of a file that the record holds with no sighting.
-    pub(super) async fn unseen(&self, job: Job<'_>, file: &FileEntry) -> Result<Vec<Unseen>, Stop> {
+    /// The events of a file that the record holds with no sighting but one of `mine`: those that an earlier read of the
+    /// source wrote, by the number of the run and its placeholder relay.
+    pub(super) async fn unseen(
+        &self,
+        job: Job<'_>,
+        file: &FileEntry,
+        mine: (NonZeroU16, RelayId),
+    ) -> Result<Vec<Unseen>, Stop> {
+        let (run, RelayId(relay)) = mine;
         let columns = "id String, created_at UInt64, kind UInt16";
         let sql = format!(
             "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind FROM rows AS r WHERE {} \
                AND (r.created_at, {KEY}) NOT IN (SELECT created_at, id FROM sightings \
                  WHERE created_at BETWEEN (SELECT min(created_at) FROM rows) AND (SELECT max(created_at) FROM rows) \
-                   AND id IN (SELECT {KEY} FROM rows AS r))",
+                   AND id IN (SELECT {KEY} FROM rows AS r) AND NOT (src = {run} AND relay = {relay}))",
             stored()
         );
         let loaded = self.load(job, file, columns, "import.unseen").await?;

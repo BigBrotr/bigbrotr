@@ -25,7 +25,8 @@ text_enum! {
 }
 
 /// Adds the richer rows of each kind of `rows` to `late` of the marks of that kind whose rebuild is `done`, in the
-/// caller's transaction; the rebuild of any other mark reads the rows itself.
+/// caller's transaction. A mark that waits takes none: of a kind that was raised before, a `late` above 0 would start
+/// the rebuild at once, and not a day after the raise.
 pub(crate) async fn add_late(
     c: &impl GenericClient,
     rows: &BTreeMap<u16, u64>,

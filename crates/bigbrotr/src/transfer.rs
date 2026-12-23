@@ -1,6 +1,7 @@
 //! `bigbrotr export` and `bigbrotr import` (docs/spec/cli.md#export, #import): what the commands of `crates/jobs` take
 //! from the file of `-c`, the engines, Ctrl-C and the printed result.
 
+use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::Path;
 use std::time::SystemTime;
@@ -15,11 +16,10 @@ use crate::render::inert;
 
 pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
     let name = cmd.name();
-    let typed = std::env::args()
-        .skip(1)
-        .fold("bigbrotr".to_owned(), |line, word| {
-            format!("{line} {}", shell_word(&word))
-        });
+    let typed = match typed(std::env::args_os().skip(1)) {
+        Ok(typed) => typed,
+        Err(e) => return failed(&e, name, out),
+    };
     if let Err(e) = cmd.check_place(&typed) {
         return failed(&e, name, out);
     }
@@ -115,6 +115,23 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
             }
         }
     })
+}
+
+/// The command as it was typed: the steps after a stop or a refusal name it. A word that is no UTF-8 has no text to name.
+fn typed(words: impl Iterator<Item = OsString>) -> Result<String, io::Error> {
+    let mut line = "bigbrotr".to_owned();
+    for word in words {
+        let Some(word) = word.to_str() else {
+            return Err(io::Error::Refused {
+                reason: format!("{} is not UTF-8", word.display()),
+                fix: "give the file or the folder a name in UTF-8, and run the command again"
+                    .to_owned(),
+            });
+        };
+        line.push(' ');
+        line.push_str(&shell_word(word));
+    }
+    Ok(line)
 }
 
 /// What a command says, with each hidden character of a path or a URL as a visible escape.

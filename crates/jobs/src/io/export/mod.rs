@@ -117,6 +117,7 @@ pub enum PlanFormat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct PlanDoc {
     pub format: PlanFormat,
+    pub ok: bool,
     /// Whether a person may stop the export, and what a stop leaves.
     pub stop: MayStop,
     /// As the manifest will hold it: the kinds, both ends of `created_at` in seconds, and the relay.
@@ -399,6 +400,7 @@ impl Plan {
     fn document(&self) -> PlanDoc {
         PlanDoc {
             format: PlanFormat::V1,
+            ok: true,
             stop: self.stop.clone(),
             filter: self.filter.clone(),
             files: self.form.as_str(),

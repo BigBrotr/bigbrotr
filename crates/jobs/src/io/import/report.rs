@@ -70,7 +70,8 @@ pub struct Events {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Sightings {
-    /// The sightings of the source that are stored with this import; for a file one for each event.
+    /// The sightings of the source that are stored with this import; for a file one for each event, also for one that
+    /// it has on several lines.
     pub written: u64,
     /// The sightings of a folder that name no stored event, or no address that can enter the registry.
     pub left_out: u64,

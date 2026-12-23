@@ -84,7 +84,7 @@ fn usage(mut e: clap::Error) -> u8 {
             vec!["bigbrotr --help".into()],
         )
     });
-    if std::env::args().any(|a| a == "--json") {
+    if std::env::args_os().any(|a| a == "--json") {
         cli::usage_doc(&wrong.problem);
     }
     exit_code(wrong.class)
