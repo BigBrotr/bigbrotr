@@ -25,7 +25,7 @@ use bigbrotr_store::testkit::TempDb;
 use crate::fixture::{self, instant};
 use crate::world::{
     self, Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, candidates, discovered, log, registry, role,
-    rounds, status, url,
+    round_log, rounds, status, url,
 };
 
 async fn reader(db: &TempDb) -> Store {

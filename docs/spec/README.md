@@ -205,7 +205,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | registry | The list of known URLs with state, health, aliases and discovery source, in PostgreSQL. | `bb.relay` | — | `relay list` | S C D | "relay table", "directory" (the web uses it for a view) |
 | candidate | A URL found but not yet validated, in the candidate queue: `waiting` or `expired`. A candidate is not a relay. | `counts.candidates` | "candidates 1,184" | `relay list --candidates` | A C | "pending relay" |
 | state | What BigBrotr does with a relay: `active`, `dormant`, `alias`, `blocked`. Only the user sets `blocked`. | `state`; `state_reason` (`down-7d`, `refused-30d`) | the word | head `STATE`; `--state` | all | "status"; "dead", "banned" |
-| health | What the last rounds say about an `active` relay, from this installation: `up`, `flaky`, `down` (unreachable from this installation), `unknown`. A round answers when the relay answered NIP-01 on a fresh connection, or a socket of this installation to it delivered; a `refused` or `limited` round never changes health ([census.md#health-evidence](census.md#health-evidence)). | `health` | the word after its mark; `down` reads "unreachable from this installation" | head `HEALTH`; `--health` | all | "online", "offline", "dead", "degraded"; a score |
+| health | What the last rounds say about an `active` relay, from this installation: `up`, `down` (unreachable from this installation), `unknown`. A round answers when the relay answered NIP-01 on a fresh connection, or a socket of this installation to it delivered; a `refused` or `limited` round never changes health ([census.md#health-evidence](census.md#health-evidence)). | `health` | the word after its mark; `down` reads "unreachable from this installation" | head `HEALTH`; `--health` | all | "online", "offline", "dead", "degraded"; a score |
 | relay class | How history is asked from a relay: `nip77`, `paged`, `live` (no history). Found by the probe. | `class` in a relay document | the word | head `CLASS`; `relay check` prints it | A C W | `history_method` (`method` is how a sighting came); "type" |
 | network | `clearnet`, `tor`, `i2p`, `loki` (the NIP-66 `n` values); `import` for placeholder relays of an import. | `network` | the word | `--network` | all | "transport" |
 | collected | collect reads this relay now | `collected` (a boolean), `scope=collected`, `counts.collected`, `relays_collected` | "collected"; in a sentence "the relays it collects from" | `--scope collected`; head `collected` of `coverage` | all | "read", "monitored", "tracked", "crawled"; a second meaning |
@@ -438,7 +438,7 @@ client accepts a value that it does not know.
 | spot check outcome | `outcome` | `served`, `not_served`, `not_checkable` | no |
 | relay state | `state` | `active`, `dormant`, `alias`, `blocked` | no |
 | state reason | `state_reason` | `validated`, `down-7d`, `refused-30d`, … (hyphens) | yes |
-| health | `health` | `up`, `flaky`, `down`, `unknown` | no |
+| health | `health` | `up`, `down`, `unknown` | no |
 | round outcome | `round_outcome` | `answered`, `limited`, `failed`, `refused`, `unknown` | yes |
 | relay class | `class` | `nip77`, `paged`, `live` | yes |
 | network | `network` | `clearnet`, `tor`, `i2p`, `loki`, `import` | yes |

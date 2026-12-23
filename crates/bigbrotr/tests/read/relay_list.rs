@@ -136,7 +136,7 @@ async fn socket_filter() {
         let (day, time) = (record::date(since), record::time(since));
         assert_eq!(
             lines[2],
-            format!("  down since {day} {} UTC · dns", &time[..5])
+            format!("  it does not answer since {day} {} UTC · dns", &time[..5])
         );
         assert_eq!(lines[3], "1 matching", "{shown}");
     }

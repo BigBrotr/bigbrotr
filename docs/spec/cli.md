@@ -75,7 +75,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `health [<role>]` | exit 0 when the role is ready: the Compose healthcheck; with no role, exit 0 while the verdict is not `fail`: the one call of a script | v0.1; with no role v0.3 |
 | `meta` | what this installation is and has: its name, its version, its access mode, the span of its record ([api.md#res-meta](api.md#res-meta)) | v0.6 |
 | **Relays** | | |
-| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|flaky\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--q`, `--country`, `--sort events_30d\|url\|open_p50_ms\|last_check_ms\|unexplained_share\|reachable_share`, `--limit`, `--cursor`, `--all`, `--candidates`, `--count-by state\|health\|network\|country`, `--format csv`) | v0.3; `--q` and `--format csv` v0.4; `--sort unexplained_share` and `--country` v0.5; `--count-by` v0.6; `--sort reachable_share` v0.10 |
+| `relay list` | relays in the registry (`--scope collected\|known`, `--state active\|dormant\|alias\|blocked`, `--health up\|down\|unknown`, `--socket probe\|connected\|backoff\|refused\|revisit`, `--network`, `--nip`, `--software`, `--requires`, `--q`, `--country`, `--sort events_30d\|url\|open_p50_ms\|last_check_ms\|unexplained_share\|reachable_share`, `--limit`, `--cursor`, `--all`, `--candidates`, `--count-by state\|health\|network\|country`, `--format csv`) | v0.3; `--q` and `--format csv` v0.4; `--sort unexplained_share` and `--country` v0.5; `--count-by` v0.6; `--sort reachable_share` v0.10 |
 | `relay show <relay> [--sessions] [--checks [--type T] [--since D] [--until D]] [--nip11]` | one relay: the fields of `bigbrotr.relay/1`; `--sessions` lists its sessions, `--checks` its checks, `--nip11` the versions of its NIP-11 document | v0.3; `--nip11` v0.6 |
 | `relay alias <url> --of <url>` · `relay alias <url> --none` | make an address an alias of a relay, or a relay of its own again (a new relay map version) | v0.4 |
 | `relay add <url>… [--file F\|-]` | add URLs as candidates and run their first validation attempt now | v0.3 |
@@ -229,7 +229,7 @@ By default a command prints what it understood, the plan with sizes, one line pe
 
 A size of the configuration prints as its shortest exact text with at most one decimal (`6GB`, `512KiB`, `1.5TB` for `"1500GB"` in the file), but in `config check` as the file writes it; an estimate has two digits (`about 2.2 TB`). The examples are the look: the render tests print each example document and compare the text with the example, line by line and space by space, and the test `render::first_screen_fits` fails on a line of more than 80 columns ([JSON contract](#json-contract)).
 
-Marks: thirteen, one meaning each, the same set in the design (`design/study/SPEC.md`, section 9), in this specification and in the binary. Four state marks, before a state word: `●` full (served, up, ok, running, idle), `◐` half (flaky, warn, interrupted, announced), `○` ring (down, fail, absent, not found, not running, paused, stopped, stale), `◌` dotted (unknown). Three message marks: `✓` done or passed; `!` goes on, with something to know; `✗` refused or failed, always followed by a sentence. And `·` separator; `→` from … to; `…` shortened; `—` no value; `█` and `▁` the filled and the empty cell of a progress bar. In a pipe a message mark is its word (`ok`, `warning:`, `error:`), `→` is `->`, `—` stays, `·` is a tab, and a state mark and a bar are left out, because the state word and the percent stand beside them. In ASCII the marks are `*`, `~`, `o`, `?`, `+`, `!`, `x`, `|`, `->`, `...`, `-`, `#` and `.`, each as wide as its mark but `->` and `...`. Color goes on the mark only, never on the sentence; only bold, dim, green, red and yellow, never a background. ASCII when the encoding is not UTF-8 or with `TERM=dumb`: the `cli` service gets `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS` from the terminal of the person ([deploy.md#compose-yaml](deploy.md#compose-yaml)), so no flag sets the form. Text that comes from relays or authors is printed with control characters and bidirectional controls as visible escapes ([security.md#output](security.md#output)).
+Marks: thirteen, one meaning each, the same set in the design (`design/study/SPEC.md`, section 9), in this specification and in the binary. Four state marks, before a state word: `●` full (served, up, ok, running, idle), `◐` half (up with failed checks, warn, interrupted, announced), `○` ring (down, fail, absent, not found, not running, paused, stopped, stale), `◌` dotted (unknown). Three message marks: `✓` done or passed; `!` goes on, with something to know; `✗` refused or failed, always followed by a sentence. And `·` separator; `→` from … to; `…` shortened; `—` no value; `█` and `▁` the filled and the empty cell of a progress bar. In a pipe a message mark is its word (`ok`, `warning:`, `error:`), `→` is `->`, `—` stays, `·` is a tab, and a state mark and a bar are left out, because the state word and the percent stand beside them. In ASCII the marks are `*`, `~`, `o`, `?`, `+`, `!`, `x`, `|`, `->`, `...`, `-`, `#` and `.`, each as wide as its mark but `->` and `...`. Color goes on the mark only, never on the sentence; only bold, dim, green, red and yellow, never a background. ASCII when the encoding is not UTF-8 or with `TERM=dumb`: the `cli` service gets `NO_COLOR`, `TERM`, `LANG`, `LC_ALL`, `LC_CTYPE` and `COLUMNS` from the terminal of the person ([deploy.md#compose-yaml](deploy.md#compose-yaml)), so no flag sets the form. Text that comes from relays or authors is printed with control characters and bidirectional controls as visible escapes ([security.md#output](security.md#output)).
 
 | Value | For people | In JSON |
 |---|---|---|
@@ -582,7 +582,7 @@ collect   ● running   1,642 of 1,812 relays live · 158 in backoff
                       9 paused (rate limit) · 3 refuse this installation
                       34.7 events/s new · live 1.9 s behind
 census    ● running   last check 12 min ago
-                      up 1,641 · flaky 41 · down 127 · refuse 3
+                      up 1,682 · down 127 · refuse 3
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
 seen      about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M events new · yesterday 3.0 M
@@ -719,7 +719,7 @@ $ bigbrotr status --json
       "bottleneck": "sockets" },
     "census": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 7,
       "last_check_ms": 1810625280000, "clock_offset_s": 0,
-      "relays": { "up": 1641, "flaky": 41, "down": 127, "unknown": 0, "refusing": 3,
+      "relays": { "up": 1682, "down": 127, "unknown": 0, "refusing": 3,
                   "addresses": 1240, "addresses_cdn": 61 } },
     "maintain": { "state": "idle", "since_ms": 1810096800000, "heartbeat_age_s": 9,
       "next": [ { "job": "backup", "at_ms": 1810633800000 }, { "job": "backup_verify", "at_ms": 1810635600000 } ],
@@ -746,7 +746,7 @@ Release: v0.2 (collect lines, `status collect`, `status history`, `status disk`,
 <a id="relay"></a>
 ## relay
 
-The registry and its rules (URL rules v1, candidates, validation, aliases, state and health) are in [census.md](census.md). State words: `active`, `dormant`, `alias`, `blocked`; health words, only inside `active`: `up`, `flaky`, `down`, `unknown`; a candidate is `waiting` or `expired`. A relay that refuses this installation is shown as such, never as `down`. Every count of relays carries the count of their distinct addresses, CDN addresses apart ([census.md#reading](census.md#reading)).
+The registry and its rules (URL rules v1, candidates, validation, aliases, state and health) are in [census.md](census.md). State words: `active`, `dormant`, `alias`, `blocked`; health words, only inside `active`: `up`, `down`, `unknown`; a candidate is `waiting` or `expired`. A relay that refuses this installation is shown as such, never as `down`. Every count of relays carries the count of their distinct addresses, CDN addresses apart ([census.md#reading](census.md#reading)).
 
 `relay list` reads the registry (PostgreSQL), the per-relay status row of collect and the statistics tables. Every column and the footer are fields of `bigbrotr.relays/1` ([api.md#res-relays](api.md#res-relays)):
 
@@ -756,7 +756,8 @@ URL                       STATE     HEALTH  CLASS  OPEN P50
 wss://relay.damus.io      ● active  up      nip77  121 ms
 wss://nos.lol             ● active  up      nip77  143 ms
 wss://relay.primal.net    ● active  up      paged  188 ms
-wss://relay.nostr.bg      ◐ active  flaky   paged  402 ms
+wss://relay.nostr.bg      ◐ active  up      paged  402 ms
+  it answers, but 2 of 3 checks failed since 2026-12-09 09:05 UTC
 wss://relay.noswhere.com  ● active  up      live   347 ms
 wss://relay.example.net   ○ active  down    —      —
 … 1,476 more
@@ -766,15 +767,14 @@ paused (rate limit) 9 · refuse this installation 3
 candidates 1,184 (--candidates) · aliases 27 (--aliases)
 ```
 
-A terminal of 96 columns adds `SEEN 30D` (`18,204,118`), one of 120 columns `ON NO OTHER 2026-11` (`3.1 % (of 1,294 covering)`), each with a sentence under the footer that says what the column counts. A pipe has every column at any width, and `--json` every field. The mark of a relay is that of its health while it is `active` (`●` up, `◐` flaky, `○` down, `◌` unknown); a relay that is `dormant`, `blocked` or an `alias` has `○`, and one that refuses this installation `◌` in `relay show`.
+A terminal of 96 columns adds `SEEN 30D` (`18,204,118`), one of 120 columns `ON NO OTHER 2026-11` (`3.1 % (of 1,294 covering)`), each with a sentence under the footer that says what the column counts. A pipe has every column at any width, and `--json` every field. The mark of a relay is that of its health while it is `active` (`●` up, `◐` up with failed checks in the last 24 h, `○` down, `◌` unknown), and the line under a `◐` says them ([census.md#failing](census.md#failing)); a relay that is `dormant`, `blocked` or an `alias` has `○`, and one that refuses this installation `◌` in `relay show`.
 
 `CLASS` is the relay class found by `relay check` (`live`: the relay gives no history). `OPEN P50` is `open_p50_ms` (it is not a round trip): the median of the census `open` checks of 24 h, TCP connect to upgrade, from this installation. `SEEN 30D` (`events_30d`) and `ON NO OTHER` (`seen_on_no_other`) read the statistics and coverage tables, so they are `—` (null) before v0.4. `ON NO OTHER` always carries its denominator `relays_covered`; `relay show` splits it by whether the author declares the relay. When `relays_covered / relays_collected` or `weighted_share` of that month is below `low_coverage_ratio`, the header reads `ON NO OTHER 2026-11 (low coverage)`: the flag is month-wide, never per relay, and the number is never hidden ([statistics.md#coverage](statistics.md#coverage)). The footer prints `matching` and `counts` and nothing else; health counts are `bigbrotr status census`.
 
 Filters and order use the words of the API: `--scope collected|known`, `--state`, `--health`, `--network`, `--nip` (tested where a test exists, else declared, [census.md#checks](census.md#checks)), `--software`, `--requires auth|payment`, `--q <text>`, `--country <code>` (v0.5), `--sort events_30d|url|open_p50_ms|last_check_ms` (a value of `--sort` is the name of a field), from v0.5 `--sort unexplained_share` (the `unexplained` removals as a share of the ids audited in the last complete month, highest first; relays that are not audited last), and from v0.10 `--sort reachable_share` (`reach.reachable_share`, highest first; relays not measured last), `--limit`, `--cursor`. From v0.4 `--format csv` prints the rows of the page as CSV: its header is the field names (a file for programs), never the titles. From v0.6 `--count-by state|health|network|country` prints the counts of the matching relays by that word (`bigbrotr.relay_counts/1`) in place of the list. The aliases are `--scope known --state alias`: they have no flag of their own, and from v0.4 the last line of the list names that form. `--health down` and `--socket <state>` show the socket columns instead (socket state, attempts, next attempt, last error or last refusal; examples, `--socket refused` among them, in [collect.md#backoff](collect.md#backoff)). `-q` prints only URLs; outside a terminal the table is tab-separated with no header; `--json` prints a `bigbrotr.relays/1` page, the body of `GET /v1/relays` with the same filters.
 
 ```
-$ ./bigbrotr relay list --health down,flaky -q
-wss://relay.nostr.bg
+$ ./bigbrotr relay list --health down -q
 wss://relay.example.net
 $ ./bigbrotr relay list --json | jq -c '{format, n: (.items | length), counts, next}'
 {"format":"bigbrotr.relays/1","n":100,"counts":{"collected":1482,"known":21604,"paused":9,"refusing":3,"candidates":1184,"aliases":27,"addresses":{"collected":1103,"collected_cdn":58,"known":11870,"known_cdn":476}},"next":"eyJrIjpbMzgyMDQxMTcsIndzczovL3JlbGF5LmV4YW1wbGUuY29tIl0sImYiOiIzYTllNWMxN2QwYjJmODQ2In0"}
@@ -799,7 +799,7 @@ next: --cursor eyJrIjoid3NzOi8vb2xkLmV4YW1wbGUub3JnIiwiZiI6IjNmMWM4YTZlNTJkOTBiN
 ```
 $ ./bigbrotr relay show wss://relay.example.com
 wss://relay.example.com · relay 204 · clearnet · class nip77
-state       ● active    health up
+state       ● active    it answers
 discovered  2024-03-11 08:02:51 UTC · source event
 aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
             their sightings count here
@@ -833,7 +833,7 @@ alerts      none
 | Line | Field of `bigbrotr.relay/1` | From |
 |---|---|---|
 | header | `url`, `relay_id`, `network`, `class` | v0.3 |
-| state | `state` (with `alias_of` for an alias), `health` | v0.3 |
+| state | the sentence of the relay ([census.md#sentence](census.md#sentence)): `state` (with `alias_of` for an alias), `health`, `failing`, `down_since_ms`, `refused`; for a `down` relay `seen_up_by` | v0.3 |
 | discovered | `discovered` | v0.3 |
 | aliases | `aliases` | v0.3 (the list is empty until aliases exist, v0.4) |
 | twin | `twin`, only when it is not `null` | v0.3 |
@@ -854,12 +854,13 @@ No line says which events reached this installation first from a relay: no table
 ```
 $ ./bigbrotr relay show wss://relay.example.com/inbox
 wss://relay.example.com/inbox · relay 1310 · clearnet
-state       ○ alias     of wss://relay.example.com
+state       ○ alias     it is a copy of wss://relay.example.com
 no measurements: while its target is not an alias itself, its sightings count
 under wss://relay.example.com
 $ ./bigbrotr relay show wss://paid.example.org
 wss://paid.example.org · relay 2204 · clearnet · class paged
-state       ◌ active    refuses this installation
+state       ◌ active    it refuses this installation since 2026-11-02 08:15 UTC
+                        (HTTP 429)
 refused     refuses this installation since 2026-11-02 (HTTP 429 with
             Retry-After; host paused until 14:32:10)
 pace        checked every 7.5 h, not every 30 min: host paid.example.org has 40
@@ -868,20 +869,20 @@ pace        checked every 7.5 h, not every 30 min: host paid.example.org has 40
 …
 $ ./bigbrotr relay show wss://busy.example.net
 wss://busy.example.net · relay 731 · clearnet · class nip77
-state       ● active    health up
+state       ● active    it answers
 limited     12 rounds in 24 h: new connections fail while the sockets of this
             installation get answers (HTTP 503 without Retry-After)
 …
 $ ./bigbrotr relay show wss://gone.example.com
 wss://gone.example.com · relay 88 · clearnet
-state       ○ dormant   refused-30d · refused since 2026-10-02
-                        re-checked daily
+state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC
+                        (HTTP 403) · refused-30d · re-checked daily
 refused     blocked by the CDN's bot protection since 2026-10-02 (HTTP 403,
             cf-mitigated challenge; one connection a day)
 …
 ```
 
-A relay whose run of refused rounds is 7 days or more shows "refuses this installation" in place of its health word, and before that "paused (rate limit)" in its `refused` line beside the health word ([census.md#refusals](census.md#refusals)). `down` reads "unreachable from this installation".
+The text after the state is the one sentence of the relay ([census.md#sentence](census.md#sentence)). In a run of refused rounds it says since when the relay refuses this installation in place of its health, and the `refused` line below says what that means: "paused (rate limit)" for a run shorter than 7 days, "refuses this installation" from then on ([census.md#refusals](census.md#refusals)). Under the sentence of a `down` relay stands how many other monitors see it up ([census.md#seen-by](census.md#seen-by)): 0 of them points to the relay, a few of them to the network of this machine.
 
 `--sessions` lists the relay's sessions, newest first, as a `bigbrotr.sessions/1` page (the body of `GET /v1/relays/{relay}/-/sessions`). `--checks` lists its checks, newest first, as a `bigbrotr.checks/1` page (the body of `GET /v1/relays/{relay}/-/checks`), with `--type`, `--since` and `--until`; it is the CLI path of the 30-day health trend of the relay page ([web.md#relay](web.md#relay)). At v0.3 and v0.4 the page holds the `open` and `read` checks; from v0.5 every check. `WINDOW` is in `created_at`. A terminal of 96 columns adds `MISSING` to the sessions, one of 120 columns `ACCESS` and `TOOK`.
 
@@ -1958,7 +1959,7 @@ bigbrotr 0.5.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
 collect   ○ paused    live subscriptions closed
                       the live gap is fetched again when collection resumes
 census    ● running   last check 4 min ago
-                      up 1,640 · flaky 44 · down 125 · refuse 3
+                      up 1,684 · down 125 · refuse 3
 maintain  ● idle      next: backup in 12 min · verify in 42 min
 seen      about 857 M events · 8.30 billion sightings
           on 1,702 relays · today 401,220 events new · yesterday 1.1 M

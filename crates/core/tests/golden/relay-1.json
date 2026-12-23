@@ -6,6 +6,9 @@
   "state": "active",
   "state_reason": "validated",
   "health": "up",
+  "down_since_ms": null,
+  "failing": null,
+  "seen_up_by": null,
   "collected": true,
   "class": "nip77",
   "aliases": [

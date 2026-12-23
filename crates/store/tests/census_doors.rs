@@ -763,8 +763,8 @@ async fn status_equals_sql() {
         })
         .collect();
     assert_eq!(refused, runs);
-    // 5 `up`, 2 of them on Tor, 1 `flaky` and 3 `unknown`; the 2 `dormant` `flaky` relays.
-    assert_eq!((runs.len(), got.dormant_refused), (9, 2));
+    // 5 `up`, 2 of them on Tor, and the `unknown` ones; the `dormant` ones whose health is not `down`.
+    assert_eq!((runs.len(), got.dormant_refused), (6, 4));
     let newest = newest_round(&db).await;
     assert_eq!(got.newest_round, newest);
     assert_eq!(newest.map(|r| (r.number, r.row.unknown)), Some((7, true)));

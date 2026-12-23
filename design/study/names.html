@@ -102,7 +102,7 @@
 <tr><td>registry</td><td data-label="Definition">The list of known relays with state, health, aliases and discovery source, in PostgreSQL.</td><td data-label="Where">docs, CLI</td></tr>
 <tr><td>candidate</td><td data-label="Definition">A URL found and not yet validated, in the candidate queue: <code>waiting</code> or <code>expired</code>. A candidate is not a relay.</td><td data-label="Where">CLI, API</td></tr>
 <tr><td>state</td><td data-label="Definition">What BigBrotr does with a relay: <code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>.</td><td data-label="Where">all</td></tr>
-<tr><td>health</td><td data-label="Definition">What the last rounds say about an <code>active</code> relay, from this installation: <code>up</code>, <code>flaky</code>, <code>down</code>, <code>unknown</code>.</td><td data-label="Where">all</td></tr>
+<tr><td>health</td><td data-label="Definition">What the last rounds say about an <code>active</code> relay, from this installation: <code>up</code>, <code>down</code>, <code>unknown</code>.</td><td data-label="Where">all</td></tr>
 <tr><td>relay class (<code>class</code>)</td><td data-label="Definition">How history is asked from a relay: <code>nip77</code>, <code>paged</code>, <code>live</code> (no history). Found by the probe.</td><td data-label="Where">CLI, API, SQL</td></tr>
 <tr><td>network</td><td data-label="Definition"><code>clearnet</code>, <code>tor</code>, <code>i2p</code>, <code>loki</code>; <code>import</code> for the placeholder relays of an import.</td><td data-label="Where">all</td></tr>
 <tr><td>check</td><td data-label="Definition">One measurement of a relay or host in a round, with a <code>status</code> and a <code>reason</code>.</td><td data-label="Where">all</td></tr>
@@ -188,8 +188,7 @@
 <table class="k2" data-list="relay_health">
 <thead><tr><th>health</th><th>Meaning, from this installation</th></tr></thead>
 <tbody>
-<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>up</code></span></td><td data-label="Meaning, from this installation">In its last round the relay answered this installation: NIP-01 on a fresh connection, or a message or a pong on a socket this installation holds.</td></tr>
-<tr><td><span class="state part w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg><code>flaky</code></span></td><td data-label="Meaning, from this installation">1 or 2 failed rounds since the last answered one.</td></tr>
+<tr><td><span class="state ok w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg><code>up</code></span></td><td data-label="Meaning, from this installation">The relay answered this installation, and no 3 rounds in a row failed since: NIP-01 on a fresh connection, or a message or a pong on a socket this installation holds. With failed checks in the last 24 h the lens is half, and a line counts them.</td></tr>
 <tr><td><span class="state down w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg><code>down</code></span></td><td data-label="Meaning, from this installation">3 failed rounds in a row. People read "unreachable from this installation": the relay may answer other clients.</td></tr>
 <tr><td><span class="state unknown w"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg><code>unknown</code></span></td><td data-label="Meaning, from this installation">No round with a result yet, or the last census check of the relay is older than 3 × its check interval (<code>pace.interval_s</code>).</td></tr>
 </tbody>
@@ -200,9 +199,8 @@
 <tr><td>candidate <code>waiting</code></td><td data-label="To"><code>active</code>, health <code>unknown</code></td><td data-label="When (start values)">validation passes; the alias test says separate</td><td data-label="Who">census</td></tr>
 <tr><td>candidate <code>waiting</code></td><td data-label="To"><code>alias</code></td><td data-label="When (start values)">the alias test says alias</td><td data-label="Who">census</td></tr>
 <tr><td>candidate <code>waiting</code></td><td data-label="To">candidate <code>expired</code></td><td data-label="When (start values)">5 failed attempts</td><td data-label="Who">census</td></tr>
-<tr><td><code>up</code>, <code>unknown</code></td><td data-label="To"><code>flaky</code></td><td data-label="When (start values)">1 failed round</td><td data-label="Who">census</td></tr>
-<tr><td><code>flaky</code></td><td data-label="To"><code>down</code></td><td data-label="When (start values)">3 failed rounds in a row</td><td data-label="Who">census</td></tr>
-<tr><td><code>flaky</code>, <code>down</code>, <code>unknown</code></td><td data-label="To"><code>up</code></td><td data-label="When (start values)">1 answered round</td><td data-label="Who">census</td></tr>
+<tr><td><code>up</code>, <code>unknown</code></td><td data-label="To"><code>down</code></td><td data-label="When (start values)">3 failed rounds in a row</td><td data-label="Who">census</td></tr>
+<tr><td><code>down</code>, <code>unknown</code></td><td data-label="To"><code>up</code></td><td data-label="When (start values)">1 answered round</td><td data-label="Who">census</td></tr>
 <tr><td><code>active</code>, <code>down</code></td><td data-label="To"><code>dormant</code> (<code>down-7d</code>)</td><td data-label="When (start values)">down for 7 days</td><td data-label="Who">census</td></tr>
 <tr><td><code>active</code></td><td data-label="To"><code>dormant</code> (<code>refused-30d</code>)</td><td data-label="When (start values)">every round refused or unknown for 30 days</td><td data-label="Who">census</td></tr>
 <tr><td><code>dormant</code></td><td data-label="To"><code>active</code>, <code>up</code></td><td data-label="When (start values)">1 answered round</td><td data-label="Who">census</td></tr>
@@ -350,7 +348,7 @@
 <tr><td><code>RefusedHigh</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">more than 5&nbsp;% of active hosts refused this installation more than once in 24 h</td></tr>
 <tr><td><code>BackupLate</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a backup target is set and the last good backup is older than 26 h</td></tr>
 <tr><td><code>BackupVerifyFailed</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a verify step found a piece that does not restore</td></tr>
-<tr><td><code>ListedRelayDown</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a relay of an explicit <code>[collect] relays</code> list is <code>flaky</code> or <code>down</code> for 5 min</td></tr>
+<tr><td><code>ListedRelayDown</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">a relay of an explicit <code>[collect] relays</code> list gives no answer for 5 min</td></tr>
 <tr><td><code>RelayMapCycle</code></td><td data-label="severity">warn</td><td data-label="Condition (start value)">an alias chain longer than 8 steps, or a cycle</td></tr>
 </tbody>
 </table>

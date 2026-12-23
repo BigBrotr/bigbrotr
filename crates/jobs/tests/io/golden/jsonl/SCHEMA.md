@@ -14,7 +14,7 @@ One row per relay URL of the registry, with its state at the cut. Files: `relays
 | `network` | VARCHAR | clearnet, tor, i2p, loki, or import for the pseudo relay of an import. |
 | `state` | VARCHAR | active, dormant, alias or blocked; NULL when the URL has no state yet. |
 | `state_reason` | VARCHAR | Why the state changed last, such as down-7d or refused-30d. |
-| `health` | VARCHAR | up, flaky, down or unknown; NULL when the URL has no state yet. |
+| `health` | VARCHAR | up, down or unknown; NULL when the URL has no state yet. |
 | `round_outcome` | VARCHAR | Outcome of the latest census round that changed it; NULL when none did. |
 | `alias_of` | VARCHAR | The canonical relay of the target when state = alias, else NULL. |
 | `discovered_at` | TIMESTAMP WITH TIME ZONE | When the URL entered the registry, UTC milliseconds. |

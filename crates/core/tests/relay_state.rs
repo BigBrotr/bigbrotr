@@ -488,10 +488,7 @@ fn limited_rules() {
     let (_, c) = step(&u, http(last + 7 * DAY, 503, false, false, 1));
     assert_eq!(c, [active(last + 7 * DAY, Health::Up, Outcome::Limited)]);
     let (_, c) = step(&u, http(last + 7 * DAY + 1, 503, false, false, 1));
-    assert_eq!(
-        c,
-        [active(last + 7 * DAY + 1, Health::Up, Outcome::Failed)]
-    );
+    assert_eq!(c, [active(last + 7 * DAY + 1, Health::Up, Outcome::Failed)]);
     let (_, c) = step(&u, http(t, 503, false, false, 0));
     assert_eq!(c, [active(t, Health::Up, Outcome::Failed)]);
     let (_, c) = step(&u, http(t, 503, true, false, 1));

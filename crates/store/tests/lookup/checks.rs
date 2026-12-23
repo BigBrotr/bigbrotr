@@ -22,8 +22,8 @@ use serde_json::{Map, Value, json};
 use crate::fixture;
 use crate::schema::validate;
 use crate::world::{
-    Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, ch, checks, discovered, log, pg, registry, sessions,
-    status, url,
+    Chk, DAY, HOUR, MIN, NOW, R, Ses, Status, ch, checks, discovered, registry, round_log,
+    sessions, status, url,
 };
 
 /// The one host of these tests, its relay on port 443 and its relay on port 8443.

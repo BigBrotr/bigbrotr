@@ -208,7 +208,7 @@ Release: v0.3 (the header, the commit of a build that is not a release, and the 
 
 Two levels, never mixed:
 
-- The **registry state** (`relay.state`: `active`, `dormant`, `alias`, `blocked`) and the **health** (`up`, `flaky`, `down`, `unknown`) are written by the census only ([census.md#life-cycle](census.md#life-cycle)). collect never writes them. At v0.1 and v0.2 there is no life cycle: listed relays stay `active`.
+- The **registry state** (`relay.state`: `active`, `dormant`, `alias`, `blocked`) and the **health** (`up`, `down`, `unknown`) are written by the census only ([census.md#life-cycle](census.md#life-cycle)). collect never writes them. At v0.1 and v0.2 there is no life cycle: listed relays stay `active`.
 - The **socket state** lives in the actor's RAM and in the per-relay status row: `probe`, `connected`, `backoff` (waiting on the failure or violation wait), `refused` (its host is paused), `revisit` (no live socket: live budget or address cap, [#relays](#relays)). After a restart every active relay starts again from `probe`, and its failure ladder goes on: the actor takes the count of failures and the time of the next attempt from the status row (`attempts`, `next_attempt`), does not dial before that time (at most 6 h ahead), and takes the time since the first failure as the sum of the waits of the ladder for that count (12 failures in a row are past the first hour), so the next wait is the one of the stage that the count had reached.
 
 **collect's evidence for the census.** From v0.3 collect writes the outcome of each new connection it opens as rows of the census table `checks` ([data.md#census-tables](data.md#census-tables)), through its own writer, in its own epochs (chain step 3, [flow.md#epoch](flow.md#epoch)), with `method` = `collect-v1` (the check definition of collect's connections, [census.md#checks](census.md#checks)):
@@ -263,17 +263,17 @@ This wait is beside the ladder of the live loop, with its own counts: the two sh
 7. **The 403 rule.** A relay whose every refused round for 7 days was a flat no on the upgrade (HTTP 401, 402, 403 or 451): the census sets the pause of its host to 24 h (`refused_wait` = 86,400 s, `refused_daily` true) and renews it at each further one; while this rule holds the host, collect drops the actors of that host's relays that hold no open socket, so the census's daily re-check is the only new connection ([census.md#refusals](census.md#refusals)). A socket that is open and delivers is never closed by this rule. A relay can ask for a wait of 24 h itself, so `refused_daily`, and not the length of the wait, tells the pause of this rule: the first pause that a refusal begins after it is no longer of the rule, and one that a refusal only makes longer (rule 4) still is. The first answer that is not a flat no ends the rule, and with it the run of refusals of the host in both roles, with no quiet time (the one exception), and collect takes the relays up again from the probe. collect reads the rule from the rows alone: a host whose `refused_daily` is true has no actor from that read until the census takes the pause out of the rows, or until 1 h after the end of the pause. In this hour the census checks the host again; a new pause in the rows alone gives no actor back in it, as the census writes the pause of a refusal at the answer and `refused_daily` only when it judges the round. Why: the pause doubles only up to 6 h, so without this rule a relay that refuses the installation would still get about 4 connections a day for ever. The operators page states it ([#user-agent](#user-agent)).
 8. **A fixed refusal is not retried on the failure ladder.** Three answers do not change by waiting. A `CLOSED` with `blocked:` that answers the live `REQ` (or the census `read`, [census.md#refused](census.md#refused)) is a refusal: the host pause, and the words and the rules of 7 and 30 days of rule 6; for rule 7 it counts as an HTTP 403. A `blocked:` that answers a history request refuses that request only and ends its session as any other `CLOSED`: relays use the prefix for one filter too. With `auth = "off"`, and with `auth = "on"` when the authenticated request is refused too, a live `REQ` closed with `auth-required:` or `restricted:` gets no new attempt until the next probe of the relay (7 days, [#class](#class)); the relay reads "auth required", and its census rounds stay answered. With `auth = "off"` the column `auth_required` holds this wait, also across a restart: while it is true no live `REQ` goes out, and only a probe whose step 1 passes clears it. With `auth = "on"` each start of collect sends the authenticated request once. A session that ends `refused_auth` only because the clock stopped the AUTH answer ([#auth](#auth)) starts no such wait: no authenticated request was refused. Why: on the failure ladder such a relay gets a connection every 6 h for ever (measured on staging, 2026-12-22: three relays that answer `auth-required:` got 188 to 194 live `REQ`s in 22 h with 17 starts of collect).
 
-Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, test corpus 2026-03-15 to 2026-06-15).
+Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `down` and then `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, test corpus 2026-03-15 to 2026-06-15).
 
 ```
 $ bigbrotr relay list --health down
 URL                      STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
 wss://relay.example.net  ○ active  down    backoff        58  12-09 14:42
-  down since 2026-12-02 11:42 UTC · tls
+  it does not answer since 2026-12-02 11:42 UTC · tls
 wss://nostr.example.com  ○ active  down    backoff        14  12-09 11:37
-  down since 2026-12-09 08:37 UTC · dns
+  it does not answer since 2026-12-09 08:37 UTC · dns
 wss://r.example.io       ○ active  down    backoff        10  12-09 10:53
-  down since 2026-12-09 10:21 UTC · http
+  it does not answer since 2026-12-09 10:21 UTC · http
 … 65 more
 68 matching
 collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
@@ -282,9 +282,9 @@ candidates 1,184 (--candidates) · aliases 27 (--aliases)
 $ bigbrotr relay list --socket refused
 URL                     STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
 wss://paid.example.org  ● active  up      refused         1  12-09 10:50
-  refused since 2026-12-09 10:26 UTC · http
+  it refuses this installation since 2026-12-09 10:26 UTC (http)
 wss://busy.example.com  ● active  up      refused         5  12-09 11:34
-  refused since 2026-12-09 08:02 UTC · rate-limited
+  it refuses this installation since 2026-12-09 08:02 UTC (rate-limited)
 … 3 more
 5 matching
 collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604

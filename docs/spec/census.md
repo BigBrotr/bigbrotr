@@ -475,7 +475,7 @@ Release: v0.3 (steps 1-3, by the census and the CLI), v0.5 (step 4).
 <a id="life-cycle"></a>
 ## Life cycle
 
-Two fields, with the words of [product.md](product.md). **State** (`relay.state` in PostgreSQL) decides who is contacted: `active`, `dormant`, `alias`, `blocked`. **Health** (`relay.health`) says how the last rounds went, only inside `active`: `up`, `flaky`, `down`, `unknown`. The candidate queue (`waiting`, `expired`) is a separate table. A relay down for an hour is `active` and `down`, not `dormant`.
+Two fields, with the words of [product.md](product.md). **State** (`relay.state` in PostgreSQL) decides who is contacted: `active`, `dormant`, `alias`, `blocked`. **Health** (`relay.health`) says how the last rounds went, only inside `active`: `up`, `down`, `unknown`. The candidate queue (`waiting`, `expired`) is a separate table. A relay down for an hour is `active` and `down`, not `dormant`.
 
 Release: v0.3
 
@@ -490,7 +490,25 @@ Release: v0.3
 | refused | an answer of the `refused` class ([check result](#check-result)), and no `live` row overlaps its slice | none: health does not change |
 | unknown | the round failed the canary or the mass-failure guard, or the fault is on the census side ([canary](#canary)) | none: health does not change |
 
-So **`up` means: in its last round the relay answered this installation**: NIP-01 on a fresh connection, or a message or a pong on a socket that this installation holds. A web server that returns 101 while its relay process never answers a `REQ` is not up. A relay that answers every read with `CLOSED auth-required:` is up: it speaks NIP-01, and only AUTH is missing ([collect.md#auth](collect.md#auth)). A relay that refuses this installation is not judged at all. Every health word means "from this installation": a relay that is `down` here is unreachable from this installation, and may answer other clients.
+So **`up` means: the relay answered this installation, and no 3 rounds in a row failed since**. An answer is NIP-01 on a fresh connection, or a message or a pong on a socket that this installation holds. A web server that returns 101 while its relay process never answers a `REQ` is not up. A relay that answers every read with `CLOSED auth-required:` is up: it speaks NIP-01, and only AUTH is missing ([collect.md#auth](collect.md#auth)). A relay that refuses this installation is not judged at all. Every health word means "from this installation": a relay that is `down` here is unreachable from this installation, and may answer other clients.
+
+<a id="failing"></a>
+**One failure is a fact, not a word.** In the test corpus 95.3% of single failures recover (measured), so a failed round changes no health until it is the third in a row. The surfaces say it beside the word: `failing` of the relay document has the census `open` + `read` checks of the last 24 h from the first failed one on. `since_ms` is the time of that one, `checks` counts those that the relay answered or failed, and `failed` the failed ones: "2 of 3 checks failed since 14:05". A refused, a skipped and an `unknown` check are not among them. It is `null` with no failed check in 24 h, and for a relay that is not `up`.
+
+<a id="sentence"></a>
+**One sentence.** What a relay is to this installation now is one sentence. One function makes it (`core::relay_state::sentence`), and each surface that says it prints that text, with the times in UTC. The first row that applies holds:
+
+| Relay | Sentence |
+|---|---|
+| `alias` | "it is a copy of wss://relay.example.com" |
+| `blocked` | "you blocked it" |
+| in a run of refusals ([refusals](#refusals)) | "it refuses this installation since 2026-11-02 14:05 UTC (HTTP 403)", from the first refused round, with the last answer |
+| `active`, `up` | "it answers", or "it answers, but 2 of 3 checks failed since 2026-12-09 14:05 UTC" ([a failure](#failing)) |
+| `active`, `down`, and `dormant` | "it does not answer since 2026-12-09 14:05 UTC", from the first failed round after its last answer; without the time when no round tells it |
+| `active`, `unknown` | "not known yet" |
+
+<a id="seen-by"></a>
+**Who else sees it.** A relay that is `down` here can answer others: this installation has one place in the network. The other monitors of the network say so already, in the events of kind 30166 that collect stores: a monitor gives one to a relay that it reaches and none to another ([NIP-66](nip66.md#readers)). So the document of a `down` relay has `seen_up_by`: the number of other keys with such an event of the last 24 h whose `d` tag is the URL of the relay. The keys of this installation do not count. `relay show` prints "seen up by 3 other monitors in 24 h", and 0 as it is: it says that no monitor whose events are stored here sees the relay. It is a hint and never evidence: it changes no health.
 
 **Live evidence.** collect writes one `live` row of `checks` per relay and per 5-min UTC bucket (the length of a round, start value) in which a socket of collect to the relay (live, history or audit) received an `EVENT`, an `EOSE`, an `OK`, a `NEG-MSG` or a WebSocket pong ([collect.md#backoff](collect.md#backoff)). `at` is the first such message of the bucket, `last_at` the last one, `events` the `EVENT` count. A `live` row counts for every round whose slice overlaps `[at, last_at]`. With the keepalive ping every 60 s ([collect.md#live](collect.md#live)), each slice of a socket that works holds a pong.
 
@@ -518,10 +536,8 @@ stateDiagram-v2
   waiting --> alias: validated, alias test = alias
   state active {
     unknown --> up: 1 answered round
-    unknown --> flaky: 1 failed round
-    up --> flaky: 1 failed round
-    flaky --> up: 1 answered round
-    flaky --> down: 3 failed rounds in a row
+    unknown --> down: 3 failed rounds in a row
+    up --> down: 3 failed rounds in a row
     down --> up: 1 answered round
   }
   active --> dormant: down for 7 days
@@ -546,10 +562,8 @@ stateDiagram-v2
 | `waiting` | `expired` | 5 failed attempts at +0, +10 min, +1 h, +1 d, +7 d | |
 | `expired` | `waiting` | mentioned by a source 30 days or more after expiry, or `relay add` | |
 | `active` · `unknown` | `active` · `up` | 1 answered round (the first round after validation, or after the census starts) | |
-| `active` · `unknown` | `active` · `flaky` | 1 failed round | |
-| `active` · `up` | `active` · `flaky` | 1 failed round | in the test corpus 95.3% of single failures recover (measured) |
-| `active` · `flaky` | `active` · `up` | 1 answered round | |
-| `active` · `flaky` | `active` · `down` | 3 failed rounds in a row, the one that made it `flaky` included | runs of 2 to 4 failures recover in about 96% (measured): down is a state to watch, not a verdict |
+| `active` · `up` or `unknown` | the same | 1 or 2 failed rounds in a row; the surfaces say it ([a failure](#failing)) | in the test corpus 95.3% of single failures recover (measured) |
+| `active` · `up` or `unknown` | `active` · `down` | 3 failed rounds in a row | runs of 2 to 4 failures recover in about 96% (measured): down is a state to watch, not a verdict |
 | `active` · `down` | `active` · `up` | 1 answered round | |
 | `active` · `down` | `dormant` | down for 7 days: the health is `down` and the last answered round is 7 days old or more (or validation, if there was none); reason `down-7d`. Refused, `limited` and unknown rounds never make a relay `down` | outages of 3-7 days recovered in 73.2%, of 7-14 days in 60.2% (measured): dormant keeps re-checks |
 | `active` (any health) | `dormant` | refused for 30 days (start value): the first refused round of the current run of refusals is 30 days old or more, and every round since then was refused or unknown; reason `refused-30d`. A `limited` or answered round ends the run, so a relay whose socket delivers to this installation never reaches it | the 7-day rule of [refusals](#refusals) already spares the relay most connections; `dormant` keeps the daily re-check |
@@ -576,7 +590,7 @@ Rules:
 - <a id="registry-writes"></a>**Registry writes.** The census commits each PostgreSQL write of its judgement (a change of state or health with its `relay_state_log` row, `recheck_at`, `refused_since`, the pause of the 403 rule, a candidate's attempt or its entry) in a transaction on the session that holds its lock, so a census that lost its lock commits none. A judgement writes a change with one conditional update of the `relay` row, which holds only while the row has the state and health that the census judged from; else it writes nothing, and the census reads the relay again. So no judgement writes over a `relay block`, and each `from_state` of `relay_state_log` is the state that the row held. Each writer of a URL (the census, `relay add`, `relay block`, a listed URL, an import) first takes a lock on that URL and reads its rows only then, so one URL gives one row. One writer writes `relay` rows by URL without that lock: the reconcile of `relay` rows in `restore`; it inserts with `ON CONFLICT DO NOTHING`, so a row that another writer committed meanwhile stays the one row of the URL, and a locked writer whose insert finds that row reads its id (`store::registry`, "a writer without the URL lock"). Of the locked writers: a listed URL of a candidate removes the candidate, as `relay block` and an import do, and the relay keeps the candidate's discovery columns. A user transition writes PostgreSQL only; the census alone writes the ClickHouse copies of `relay_state_log`, each row once, at each round end, from the rows that PostgreSQL marks as not yet copied. Until that copy, the record in ClickHouse shows the state before the transition. A pause after a refused answer is a fact of that answer, not a judgement: each role writes it ([collect.md#backoff](collect.md#backoff), rule 1). collect never writes `refused_since`.
 - **Every change is logged.** Each change of state, of health or of the round outcome writes a row to `relay_state_log` in PostgreSQL: relay, time, from, to, health, round outcome, reason, round. So the interval between two rows says what the latest round of the relay said at every moment of it ([data.md#relays](data.md#relays)); time outside every `rounds` slice is not judged.
 - **In a row.** A failed round adds to the run toward `down`; an answered or `limited` round ends it, and so does a round stored as `unknown` (as for the collect rows above); a refused round changes no health, so it neither adds to the run nor ends it.
-- **Speed.** From the census checks alone, `flaky` comes at the first failed check and `down` after 3 failed checks in a row, about 1 h; for a relay that collect reads, about 20 min (estimate); `dormant` after a week down.
+- **Speed.** From the census checks alone, `down` comes after 3 failed checks in a row, about 1 h; for a relay that collect reads, about 20 min (estimate); `dormant` after a week down.
 
 <a id="refusals"></a>
 **Refusals: one rule on every surface.** The rule is per relay, in this file and in [collect.md#backoff](collect.md#backoff). Refused rounds leave health as it was. The census keeps the time of the first refused round of the current run of refusals of each relay (`refused_since` of `relay_status`, [data.md#postgresql](data.md#postgresql)) and clears it at the next answered, `limited` or failed round; an unknown round neither ends nor clears the run. A relay whose socket delivers to this installation has `limited` rounds, so it never shows as refusing. The API, the CLI and the web pages print the same words from the same fields of the relay document (`refused`, `state_reason`, [api.md#res-relay](api.md#res-relay)):
@@ -594,7 +608,7 @@ The first round that is not refused ends the run, and with it the 403 rule: the 
 |---|---|---|---|
 | candidate `waiting` | nothing | validation attempts | nothing |
 | `active` · `up` | live, history, audit | `open` + `read` every 30 min, or every 2 h beside a live socket that delivers; the other checks at their cadence | 30166 every hour; on a host with many relays only with a live socket ([nip66.md#cadence](nip66.md#cadence)) |
-| `active` · `flaky` | same as up; sockets retry with backoff | same as up | nothing new (its latest round failed); the last event stays until it expires |
+| `active` · `up`, its last round failed | same as up; sockets retry with backoff | same as up | nothing new; the last event stays until it expires |
 | `active` · `down` | reconnects on the retry ladder of [collect.md#backoff](collect.md#backoff); no new history session | the same ladder, only for relays that collect does not read ([cadence](#cadence)) | nothing new; the last event expires |
 | `active` · `unknown` | connects normally | first round as soon as possible | nothing |
 | `active`, `limited` round | keeps its sockets; new connections wait for the pause, when one is set | same as up | nothing from this round; the next answered round gives the event ([nip66.md#rules](nip66.md#rules), G1) |
@@ -609,7 +623,7 @@ Thresholds that need a live measurement (all start values; the 7-day run of v1.0
 
 | Threshold | Why it is not settled | Measurement |
 |---|---|---|
-| flaky after 1, down after 3; a check every 30 min | The test corpus cadence was about 4.6 h, not 30 min; short blips will be more frequent | run lengths of failures and recovery rates over 7 days of rounds |
+| `down` after 3 failed rounds in a row; a check every 30 min | The test corpus cadence was about 4.6 h, not 30 min; short blips will be more frequent | run lengths of failures and recovery rates over 7 days of rounds |
 | dormant after 7 days | The test corpus rates are cut at the end of the window and include monitor-side faults | the same 7 days, then the first month |
 | refuses this installation after 7 days; `dormant` after 30 days of refusals | No data on how long relays refuse one address | refused rounds per relay and answer over the same 7 days, then the first month |
 | a 503 without `Retry-After` is `limited` for at most 7 days after the last answered round | No data on per-address connection caps | `limited` rounds per relay and answer over the same 7 days |
@@ -821,7 +835,7 @@ Release: v0.5.
 
 Not every fact changes at the same speed. Latency changes from minute to minute; a certificate every 60 to 90 days. There is one schedule and no configuration key for it: how often the census connects is a matter of politeness to relays and of how fast `down` is known, not of the size of the machine (the whole census is a few KB/s, [costs](#costs)).
 
-| Check | Level | `active` · up / flaky | `active` · down | `dormant` | candidate | From |
+| Check | Level | `active` · up | `active` · down | `dormant` | candidate | From |
 |---|---|---|---|---|---|---|
 | `open` + `read` | relay | every 30 min, on a fresh connection; every 2 h while the socket of collect delivers (below) | the stages of the retry ladder of [collect.md#backoff](collect.md#backoff) at their largest wait (below), only for relays that collect does not read; for the others, collect's connection rows are the rounds | once a day | the attempt ladder of [validation](#validation) | v0.3 |
 | `nip11` | relay | 6 h (a `docs` row only on change); 2 intervals of the relay where that is longer | at the first answered round | with a dormant re-check that is answered | at validation | v0.5 |
@@ -937,7 +951,7 @@ The event:
 **Limits.**
 
 - At most 4 writes per relay per day, the daily slot included.
-- Only on `active` relays with health `up` or `flaky`. Never on `dormant`, `alias` or `blocked` relays, and never on a relay that refuses this installation.
+- Only on `active` relays with health `up`. Never on `dormant`, `alias` or `blocked` relays, and never on a relay that refuses this installation.
 - After 3 writes in a row that a relay refused with the same fixed prefix (`blocked`, `restricted`, `payment-required`, `pow`, or `auth-required` after AUTH), one probe a week on that relay (start value), in the same slot of the day, until a write gets another answer. Why: 164 of 300 relays answered `blocked:` or `restricted:` to kind 30078 from a new key (measured, the study of #953), and without this rule each of them gets 4 refused writes a day for ever from each installation that probes. What the 30166 of such a relay carries is rule G4 ([nip66.md#rules](nip66.md#rules)).
 - No probe event is signed while the clock of the host is off by more than 60 s ([clock](#clock)): the slot has a `write` row `skip` with reason `monitor`, and the read-backs wait, as the AUTH that one may need states the time too.
 - After a `rate-limited` answer to a write, no probe on that relay for 24 h; a `refused` answer also pauses the host ([check result](#refused)).
@@ -1063,7 +1077,7 @@ Release: v0.3 (`User-Agent` without contact), v0.5 (the contact)
 7. **How to block it.** Every installation: HTTP 403 on the upgrade for the `User-Agent` token `bigbrotr`, or `CLOSED blocked:` to its live `REQ`. One installation: its address. A relay that refuses for 7 days is shown as "refuses this installation", never as unreachable. After 7 days of HTTP 401, 402, 403, 451 or `blocked:` only, an installation opens no new connection to the relay but one a day, to see whether the block has ended; after 30 days of refusals the relay is `dormant` with the reason `refused-30d` and gets the same daily connection ([refusals](#refusals)). An IP block that drops packets reads as `timeout`, so the relay is "unreachable from this installation", then `dormant`. No NIP lets a relay say "do not read me", and BigBrotr reads no `robots.txt`: there is no opt-out file (a later row; trigger: a relay operator asks).
 8. **What it writes.** Nothing by default. The write probe, only when its user turns it on: kind 30078, two slots, an expiration, its own key ([write probe](#write-probe)). NIP-66 events about the relay, on the relays that the installer lists.
 9. **What it does with what it reads.** It stores public events with the relay that had them, encrypted kinds without the ciphertext by default; its user may serve and export them. The project holds no data: a request about data goes to the operator of the installation.
-10. **How a relay is shown.** The words "paused (rate limit)", "refuses this installation" and `down` (unreachable from this installation), and the session words `violation` and `inconsistent` ([collect.md#spot-checks](collect.md#spot-checks)), each with what it means and how to report a wrong one.
+10. **How a relay is shown.** The words "paused (rate limit)", "refuses this installation" and `down` (unreachable from this installation, with the other monitors that see it up, [who else sees it](#seen-by)), and the session words `violation` and `inconsistent` ([collect.md#spot-checks](collect.md#spot-checks)), each with what it means and how to report a wrong one.
 11. **Contact.** The person who runs an installation: the contact in the `User-Agent`, when its user set one. The project cannot reach installations (no telemetry). It takes the report of a build that misbehaves in an issue of the repository, and it takes a relay out of the default seed list on request ([seed list](#seeds-exclude)).
 12. **What BigBrotr never does.** Pay, mine proof of work, publish without its user's setting, change its key per session, hide its `User-Agent`.
 
@@ -1110,7 +1124,7 @@ census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
                       round 1748 · a round is 5 min · open + read every 30 min
 registry  19,090 relays · 611 candidates waiting · 2,940 expired · 5,232 aliases
 active    2,183 relays on 1,186 addresses and 64 CDN addresses
-          up 1,733 · flaky 96 · down 345 · unknown 0 · refuse 9
+          up 1,829 · down 345 · unknown 0 · refuse 9
           paused (rate limit) now 4 · limited rounds in 24 h: 1,204 on 37 relays
 dormant   16,904 relays on 9,870 addresses and 412 CDN addresses
           checked once a day · down 16,880 · refuse 24
@@ -1127,16 +1141,16 @@ A census that does not run prints `○ not running`, the age of its last check a
 v0.5 adds, between `blocked` and `vantage`, one row per network, and after `canary` three lines:
 
 ```
-NETWORK   UP     FLAKY  DOWN  DORMANT  MEDIAN OPEN, 24 h (TCP to upgrade)
-clearnet  1,712  90     331   16,612   188 ms
-tor       21     6      14    292      1,910 ms
+NETWORK   UP     DOWN  DORMANT  MEDIAN OPEN, 24 h (TCP to upgrade)
+clearnet  1,802  331   16,612   188 ms
+tor       27     14    292      1,910 ms
 last 24 h discovered 525 · validated 61 · aliases found 212
           went down 38 · came back 44
 probe     off (write_probe = false)
 publish   off ([census.publish] enabled = false)
 ```
 
-The table has one row per network with relays (aliases are none): its `active` relays by health (`up`, `flaky`, `down`), its `dormant` relays, and the median `ms`, of the nearest rank, of the `ok` census `open` checks of its `active` and `dormant` relays in 24 h (`—` with none; `null` in the document). A relay that refuses this installation is in no health column, as in the `active` lines; the document has it in `refusing`. `last 24 h` counts, over the 24 h before the read: `discovered`, the relays and candidates whose `discovered_at` is in them; `validated`, the `relay_state_log` rows with reason `validated`; `aliases found`, the rows to state `alias` with reason `alias-test` or `alias-retest`; `went down`, the rows that set health `down` (not a row of a relay that its row before has `down`: that one changes the round outcome only); `came back`, the rows that set health `up` on a relay whose row before set `down`. `probe` and `publish` print `off` with the key that turns them on, or `on` with their counts, the probe over the 24 h and publication at the read: `probe     on · 24 h: 412 relays written · write ok 388 · not ok 24` (the relays with a `write` row, and those rows by status: `not ok` is `fail`, `skip` and `unknown`, which the document gives apart) and `publish   on · 2,183 events kept · 4,366 of their sends acknowledged · 12 waiting` (the `own_events` rows of NIP-66, the kind 0 of the probe key with them, their `own_event_send` rows answered `OK true`, and those that wait for a send or a retry). These are not the events of a day: a newer event replaces the one of its address with its sends, and a 30166 leaves the table 3 h after its `created_at` ([nip66.md#own-events](nip66.md#own-events)), so a relay that is announced each hour counts once, and one that is announced no more soon counts no more. The events of NIP-85 are in no count here. Off, each count is `null` in the document, also while the tables hold rows of a time when it was on. With publication on and at least one such relay, a second line says which relays this monitor does not speak about: `          212 active relays not announced: checked less often than every 2 h, no live socket` (`publish.not_announced`). It counts, at the read, the `active` relays that the rule of [nip66.md#cadence](nip66.md#cadence) leaves out, by the function that the census publishes with; `relay list --socket` and the `pace` line of `relay show` give the two facts of one relay.
+The table has one row per network with relays (aliases are none): its `active` relays by health (`up`, `down`), its `dormant` relays, and the median `ms`, of the nearest rank, of the `ok` census `open` checks of its `active` and `dormant` relays in 24 h (`—` with none; `null` in the document). A relay that refuses this installation is in no health column, as in the `active` lines; the document has it in `refusing`. `last 24 h` counts, over the 24 h before the read: `discovered`, the relays and candidates whose `discovered_at` is in them; `validated`, the `relay_state_log` rows with reason `validated`; `aliases found`, the rows to state `alias` with reason `alias-test` or `alias-retest`; `went down`, the rows that set health `down` (not a row of a relay that its row before has `down`: that one changes the round outcome only); `came back`, the rows that set health `up` on a relay whose row before set `down`. `probe` and `publish` print `off` with the key that turns them on, or `on` with their counts, the probe over the 24 h and publication at the read: `probe     on · 24 h: 412 relays written · write ok 388 · not ok 24` (the relays with a `write` row, and those rows by status: `not ok` is `fail`, `skip` and `unknown`, which the document gives apart) and `publish   on · 2,183 events kept · 4,366 of their sends acknowledged · 12 waiting` (the `own_events` rows of NIP-66, the kind 0 of the probe key with them, their `own_event_send` rows answered `OK true`, and those that wait for a send or a retry). These are not the events of a day: a newer event replaces the one of its address with its sends, and a 30166 leaves the table 3 h after its `created_at` ([nip66.md#own-events](nip66.md#own-events)), so a relay that is announced each hour counts once, and one that is announced no more soon counts no more. The events of NIP-85 are in no count here. Off, each count is `null` in the document, also while the tables hold rows of a time when it was on. With publication on and at least one such relay, a second line says which relays this monitor does not speak about: `          212 active relays not announced: checked less often than every 2 h, no live socket` (`publish.not_announced`). It counts, at the read, the `active` relays that the rule of [nip66.md#cadence](nip66.md#cadence) leaves out, by the function that the census publishes with; `relay list --socket` and the `pace` line of `relay show` give the two facts of one relay.
 
 `bigbrotr relay show URL` prints state, health, the refusal line and the pace line below when they apply, discovery provenance, the latest result of each check with its time, the aliases of the relay (count and the latest alias test; a twin that is an alias of it is listed there like any other) or, for an alias, its target, the line "same host also as <twin>" when its twin (R3) is a relay of the registry that is not an alias, and alerts (certificate expiry within 14 days, NIP-11 changed in the last 24 h). Each printed fact is a field of `bigbrotr.relay/1` ([api.md#res-relay](api.md#res-relay)). The two census facts of `alerts` come after the rules of [flow.md#alerts](flow.md#alerts): `CertificateExpiring` while the `not_after_ms` of `latest.ssl` is less than 14 days after the read, an expired certificate included (`since_ms` is `not_after_ms` minus 14 days, `value` the day `YYYY-MM-DD` of `not_after_ms`); `Nip11Changed` while the newest change of the relay's document is less than 24 h old: the change is the newest `nip11` row with a document whose `doc_norm` differs from that of the `nip11` row with a document before it (a failed check is no change), so with two changes in 24 h the alert names the second (`since_ms` the `at` of that row, `value` the sha256 of its `doc`, the key of `…/-/nip11/{sha256}`). `bigbrotr relay show URL --checks --since 30d` prints the check history instead, one row per check, as a `bigbrotr.checks/1` page with `--json` (the document of `/-/checks`).
 
@@ -1260,8 +1274,9 @@ Release: v0.3 (`open` + `read`), v0.5 (the rest).
 | v0.3 | `dial::both_families` | replay mode `BrokenAaaa`: the host name has an AAAA record whose address refuses TCP and an A record that answers: the relay is `up`, every census `open` row has `tcp_v6 = port-closed`, `tcp_v4 = ok`, and `ms` equals `tcp_ms + tls_ms + upgrade_ms` |
 | v0.3 | `cycle::state_log_outcomes` | over the simulated days of the tests above, `relay_state_log` holds one row per change of state, health or round outcome, equal to what `core::relay_state` computes again from `checks` (both writers, `live` rows included) and `rounds`; for each relay and day the intervals of the five outcomes, cut by the `rounds` slices, add up to the judged time of the day |
 | v0.3 | `cycle::address_counts` | 6 replay relays on 2 addresses and 3 on an address in a test CDN ranges file: `status census` and `relay list --json` print 9 relays on 2 addresses and 1 CDN address |
-| v0.3 | `cycle::health_needs_answer` | a replay relay that returns 101 and never answers a `REQ` becomes `flaky`, then `down`; one that answers `CLOSED auth-required:` stays `up` |
-| v0.3 | `cycle::collect_rows_by_time` | collect rows (`method = collect-v1`) of a dying relay make it `flaky`, then `down`; 9 failed collect rows inside rounds stored as `unknown` give no failed round; `relay_state_log` equals what `core::relay_state` computes again from the stored `checks` (both writers) and `rounds` |
+| v0.3 | `cycle::health_needs_answer` | a replay relay that returns 101 and never answers a `REQ` is never `up` and becomes `down` at its third round; one that answers `CLOSED auth-required:` stays `up` |
+| v0.5 | `relay_state::three_words` | each sequence of up to 6 rounds of the five outcomes on a new relay gives `up`, `down` or `unknown` and no other word; the failed rounds before the third in a row change none; the sentence of each standing is a row of [one sentence](#sentence) |
+| v0.3 | `cycle::collect_rows_by_time` | collect rows (`method = collect-v1`) of a dying relay make failed rounds, and the third in a row makes it `down`; 9 failed collect rows inside rounds stored as `unknown` give no failed round; `relay_state_log` equals what `core::relay_state` computes again from the stored `checks` (both writers) and `rounds` |
 | v0.3 | `cycle::outage_drill` | census and collect both run; all egress of the host is dropped for 40 min: the rounds are stored as `unknown`, collect's rows of those 40 min are not evidence, and no relay changes state or health. At v0.5 the same test also proves that nothing is published |
 | v0.4 | `cycle::operator_alias` | `relay alias A --of B` makes A an alias with reason `operator` and a new mapping version; `relay alias A --none` makes it `active` again with another version; a target on another host changes nothing (exit 2). The statistics side of the undo is the test of [data.md#canonical](data.md#canonical) |
 | v0.4 | `cycle::operator_alias_pair` | `relay alias ws://h --of wss://h` and `relay alias ws://h/x --of wss://h` make aliases (exit 0). `relay alias wss://h --of ws://h` (a `ws` target), `relay alias ws://h:8080 --of wss://h:8443` (not the default ports), `relay alias ws://h:443 --of wss://h` (port 443 is not the default of `ws`) and `relay alias ws://h --of wss://g` (another host) exit 2 and change nothing. `relay alias ws://h --of wss://h/x` while `wss://h/x` is an alias exits 2. With `ws://h/x` an alias of `ws://h` (by the user), `relay alias ws://h --of wss://h` leaves `alias_of` of `ws://h/x` at `ws://h`, and the relay map counts it under `wss://h`; `relay alias ws://h --none` makes it count under `ws://h` again. Two steps deep: after `relay alias wss://h/o --of wss://h/r`, `relay alias wss://h/r --of wss://h/t`, `relay alias wss://h/t --of wss://h/u` and `relay alias wss://h/r --none`, `wss://h/o` counts under `wss://h/r`; after `relay alias ws://h/o --of ws://h`, `relay alias ws://h --of wss://h`, `relay alias wss://h --of wss://h/p`, `relay alias wss://h --none` and `relay alias ws://h --none`, `ws://h/o` counts under `ws://h`. `alias_of` never changes but by a decision about that row |

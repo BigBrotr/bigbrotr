@@ -185,7 +185,10 @@ async fn block_wins() {
     let failed_one = (RelayState::Active, Health::Down);
     // b first in the call and second in relay order: the results keep the order of the call.
     let got = lock
-        .judge(&[judged(b, t(60), failed_one, up), judged(a, t(60), failed_one, up)])
+        .judge(&[
+            judged(b, t(60), failed_one, up),
+            judged(a, t(60), failed_one, up),
+        ])
         .await
         .unwrap();
     assert_eq!(got, [Judgement::Written, Judgement::Stale]);
@@ -199,7 +202,12 @@ async fn block_wins() {
     // A judgement from the blocked row (the census read it again) writes; a dormant one sets recheck_at.
     let dormant = Judged {
         recheck_at: Some(t(86_400)),
-        ..judged(b, t(120), (RelayState::Dormant, Health::Unknown), failed_one)
+        ..judged(
+            b,
+            t(120),
+            (RelayState::Dormant, Health::Unknown),
+            failed_one,
+        )
     };
     assert_eq!(lock.judge(&[dormant]).await.unwrap(), [Judgement::Written]);
     assert_eq!(

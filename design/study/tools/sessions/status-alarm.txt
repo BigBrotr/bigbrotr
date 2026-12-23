@@ -5,7 +5,7 @@ verdict   fail {dim}·{/} CollectionPaused: 41 GB free, live stops below 41 GB
 collect   {err}○{/} paused    live subscriptions closed
                       the live gap is fetched again when collection resumes
 census    {ok}●{/} running   last check 4 min ago
-                      up 1,640 {dim}·{/} flaky 44 {dim}·{/} down 125 {dim}·{/} refuse 3
+                      up 1,684 {dim}·{/} down 125 {dim}·{/} refuse 3
 maintain  {ok}●{/} idle      next: backup in 12 min {dim}·{/} verify in 42 min
 seen      about 857 M events {dim}·{/} 8.30 billion sightings
           on 1,702 relays {dim}·{/} yesterday 1.1 M events new

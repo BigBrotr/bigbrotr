@@ -4,7 +4,8 @@ wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,
 wss://nos.lol               active  {ok}●{/} up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  {ok}●{/} up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  {ok}●{/} up        paged   132 ms  21,063,420
-wss://offchain.pub          active  {warn}◐{/} flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  {warn}◐{/} up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  {ok}●{/} up        paged    96 ms  11,730,180
 wss://nostr.mom             active  {ok}●{/} up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090
@@ -17,7 +18,8 @@ $ bigbrotr relay list --network tor --limit 4
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  {ok}●{/} up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  {warn}◐{/} flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  {warn}◐{/} up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  {ok}●{/} up        paged 3,122 ms     186,450
 {dim}…{/} 37 more
 41 matching {dim}·{/} network tor

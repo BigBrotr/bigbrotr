@@ -6,7 +6,8 @@ wss://relay.damus.io        active  {ok}●{/} up        nip77    88 ms  52,204,
 wss://nos.lol               active  {ok}●{/} up        nip77   104 ms  48,912,005  1.9 % (of 1,861 covering)
 wss://relay.primal.net      active  {ok}●{/} up        paged    71 ms  44,880,417  4.4 % (of 1,861 covering)
 wss://relay.snort.social    active  {ok}●{/} up        paged   132 ms  21,063,420  0.6 % (of 1,861 covering)
-wss://offchain.pub          active  {warn}◐{/} flaky     nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+wss://offchain.pub          active  {warn}◐{/} up        nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  {ok}●{/} up        paged    96 ms  11,730,180  2.2 % (of 1,861 covering)
 wss://nostr.mom             active  {ok}●{/} up        nip77   143 ms   8,655,510  0.3 % (of 1,861 covering)
 ws://oxtrdevav64z64yb7x6r…  active  {ok}●{/} up        nip77 1,940 ms   1,236,090  5.0 % (of 1,861 covering)

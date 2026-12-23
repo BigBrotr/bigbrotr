@@ -327,7 +327,7 @@ Release: v0.5.
 - About the other relays of such a host BigBrotr says nothing, also when a check answers or a history session leaves a `live` row (the daily walk of a relay in `revisit`). Their event would expire hours before the next one, and a reader would take a relay that is up for one not reached; a missing event is no claim ([readers](#readers)). `status census` prints how many they are ([census.md#reading](census.md#reading)). A relay whose live socket is gone for 3 h reads as not reached: collect could not connect again, or does not run. When a host grows past the bound, the last event of each relay with no live socket expires once.
 - Up to an interval of 2 h each answered round counts. Two checks are at most the interval + 1 h apart, so at 2 h the next event comes when the last one expires at the latest (3 h, [expiration](#expiration)).
 - Only for relays that are up by rule G1 ([rules](#rules)).
-- Never for `flaky`, `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
+- Never for `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a failed, refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
 - Never re-dated: a value older than 28,800 s is left out, not refreshed.
 
 Release: v0.5.

@@ -574,7 +574,7 @@ fn a_long_value_fits_a_chat() {
             listed_down: (0..relays)
                 .map(|n| RelayDown {
                     relay: 10_000 + n,
-                    health: "down",
+                    word: "down",
                 })
                 .collect(),
             ..calm()

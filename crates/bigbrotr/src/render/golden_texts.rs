@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
     StatusDoc,
 };
-use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
@@ -126,7 +126,7 @@ fn relay_item(
     });
     json!({
         "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
-        "down_since_ms": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
+        "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
         "removals": null, "history": null, "reach": null, "missing": {},
@@ -145,6 +145,14 @@ fn relay_page(v04: bool) -> RelaysDoc {
         .unwrap();
     let excerpt: Value = serde_json::from_str(line).unwrap();
     let seen = |n: u64, share: Option<f64>| v04.then_some((n, share));
+    let mut failing = relay_item(
+        "wss://relay.nostr.bg",
+        "up",
+        Some("paged"),
+        Some(402),
+        seen(2_901_330, Some(0.008)),
+    );
+    failing["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": 1_796_807_100_000_i64 });
     let items = vec![
         relay_item(
             "wss://relay.damus.io",
@@ -167,13 +175,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
             Some(188),
             seen(14_880_417, Some(0.044)),
         ),
-        relay_item(
-            "wss://relay.nostr.bg",
-            "flaky",
-            Some("paged"),
-            Some(402),
-            seen(2_901_330, Some(0.008)),
-        ),
+        failing,
         relay_item(
             "wss://relay.noswhere.com",
             "up",
@@ -197,21 +199,16 @@ fn relay_list_of_cli_md() {
     // The two columns of the statistics are not in this width, so v0.3 prints the same.
     assert_eq!(relays(&relay_page(false), &TTY), want);
 
-    // `-q` prints only the URLs (docs/spec/cli.md#relay, `--health down,flaky -q`).
+    // `-q` prints only the URLs (docs/spec/cli.md#relay, `--health down -q`).
     let mut page = relay_page(true);
-    page.items.retain(|r| {
-        matches!(
-            r.url.as_str(),
-            "wss://relay.nostr.bg" | "wss://relay.example.net"
-        )
-    });
+    page.items.retain(|r| r.health == Health::Down);
     let quiet = Style { quiet: true, ..TTY };
     assert_eq!(
         relays(&page, &quiet),
         output(
             "cli.md",
             "relay",
-            "$ ./bigbrotr relay list --health down,flaky -q"
+            "$ ./bigbrotr relay list --health down -q"
         )
     );
 }
@@ -604,9 +601,10 @@ fn relay_list_pipe_has_every_field() {
     }
 }
 
-/// Property: the state line of `relay show` has the mark of the relay and what the word means here: a relay that
-/// refuses this installation is no `down` one, and a dormant relay says since when. Source of truth: the examples of
-/// docs/spec/cli.md#relay (`wss://paid.example.org`, `wss://gone.example.com`) and the sentence under them.
+/// Property: the state line of `relay show` has the mark of the relay and the sentence of what it is here: a relay with
+/// a failed check answers, a `down` one says since when it does not and who else sees it up, one that refuses this
+/// installation is no `down` one. Source of truth: the sentences of docs/spec/census.md#sentence and #seen-by, and the
+/// example `wss://gone.example.com` of docs/spec/cli.md#relay.
 #[test]
 fn state_line_of_a_relay() {
     let mut doc: RelayDoc = golden("relay");
@@ -619,19 +617,45 @@ fn state_line_of_a_relay() {
             .unwrap();
         lines[..end].join("\n")
     };
+    doc.failing = Some(Failing {
+        failed: 2,
+        checks: 3,
+        since_ms: 1_796_807_100_000,
+    });
+    assert_eq!(
+        state(&doc),
+        "state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09\n                        \
+         09:05 UTC"
+    );
+    doc.failing = None;
     doc.health = Health::Down;
-    assert_eq!(
-        state(&doc),
-        "state       ○ active    unreachable from this installation"
-    );
+    doc.down_since_ms = Some(1_796_807_100_000);
+    for (monitors, says) in [
+        (0, "seen up by 0 other monitors in 24 h"),
+        (1, "seen up by 1 other monitor in 24 h"),
+        (3, "seen up by 3 other monitors in 24 h"),
+    ] {
+        doc.seen_up_by = Some(monitors);
+        assert_eq!(
+            state(&doc),
+            format!(
+                "state       ○ active    it does not answer since 2026-12-09 09:05 UTC\n{:24}{says}",
+                ""
+            )
+        );
+    }
+    doc.seen_up_by = None;
     doc.refused.words = Some(Words::Refuses);
+    doc.refused.since_ms = Some(1_790_899_200_000);
+    doc.refused.answer = Some(serde_json::from_value(json!({ "http_status": 403 })).unwrap());
     assert_eq!(
         state(&doc),
-        "state       ◌ active    refuses this installation"
+        "state       ◌ active    it refuses this installation since 2026-10-02 00:00 UTC\n                        \
+         (HTTP 403)"
     );
+    doc.health = Health::Unknown;
     doc.state = RelayState::Dormant;
     doc.state_reason = "refused-30d".to_owned();
-    doc.refused.since_ms = Some(1_790_899_200_000);
     let gone = output(
         "cli.md",
         "relay",

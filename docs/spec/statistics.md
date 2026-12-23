@@ -1830,7 +1830,7 @@ What the current relay lists declare, over all authors. Rebuilt after each `rela
 | `relay` | the canonical relay id | the authors whose list names the relay (through `relays.url` and the relay map), and of them those that declare it for writing and for reading |
 | `size` | the number of URLs of a list; 20: 20 or more | the lists of that size; a list with no URL has no row in `relay_list`, so the size 0 comes from the kind 10002 winners of `current` |
 | `age` | the age of the list in whole years at the cut, as `list_age` of [#author-dist](#author-dist) | the lists of that age |
-| `known` | `not_known`: the URL is no relay of the registry; else the state and health of the relay at the end of insert day *d*: `up`, `flaky`, `down`, `unknown`, `dormant`, `blocked` | the declarations, and the authors with one |
+| `known` | `not_known`: the URL is no relay of the registry; else the state and health of the relay at the end of insert day *d*: `up`, `down`, `unknown`, `dormant`, `blocked` | the declarations, and the authors with one |
 | `active` | `listed`, `not_listed` | the authors of the last ended month (`author_day`), by whether they have a list |
 
 The state and health of class `known` are those of the latest `relay_state_log` row of the canonical relay with `at` before the end of day *d*, so a second run for the day writes the same rows; a relay with no such row, or an active one with no health yet, is `unknown`. A URL that the URL rules reject is in no row (`relay_list` drops it). "Declared relays that do not answer from this installation" is the `down` and `dormant` rows; "not known here" is `not_known`: a relay that no source of this installation named ([census.md#sources](census.md#sources)). Health is the health of [census.md#life-cycle](census.md#life-cycle), from this installation.
@@ -2394,7 +2394,7 @@ Two numbers per relay, each "from this installation", never combined into one sc
 CREATE TABLE bigbrotr.relay_reach (
   relay  UInt32        CODEC(Delta, ZSTD(1)),  -- the address, as relay_state_log; an alias address keeps its own rows
   day    Date          CODEC(Delta, ZSTD(1)),
-  reachable_s   UInt32 CODEC(ZSTD(1)),         -- health up or flaky, and the latest round outcome not refused or unknown
+  reachable_s   UInt32 CODEC(ZSTD(1)),         -- health up, and the latest round outcome not refused or unknown
   unreachable_s UInt32 CODEC(ZSTD(1)),         -- health down, and the latest round outcome not refused or unknown
   unknown_s     UInt32 CODEC(ZSTD(1)),         -- the rest: health or round outcome unknown, no health yet, a census gap, an unknown round
   refused_s     UInt32 CODEC(ZSTD(1)),         -- the latest round outcome refused, whatever the health
@@ -2432,7 +2432,7 @@ SELECT relay, toDate({d}) AS day, sum(up) AS reachable, sum(down) AS unreachable
        86400 - reachable - unreachable - refused, sum(no) AS refused, sum(n),
        arraySort(groupArrayArray(opens)), arraySort(groupArrayArray(reads))
 FROM (
-  SELECT relay, sumIf(judged, health IN ('up', 'flaky') AND outcome NOT IN ('refused', 'unknown')) AS up,
+  SELECT relay, sumIf(judged, health = 'up' AND outcome NOT IN ('refused', 'unknown')) AS up,
          sumIf(judged, health = 'down' AND outcome NOT IN ('refused', 'unknown')) AS down,
          sumIf(judged, outcome = 'refused') AS no,
          toUInt64(0) AS n, CAST([], 'Array(UInt32)') AS opens, CAST([], 'Array(UInt32)') AS reads
