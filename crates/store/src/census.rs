@@ -2,14 +2,15 @@
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
 //! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
 //! number of its last round (docs/spec/census.md#check-result) and the rows of `status census`
-//! (docs/spec/census.md#reading).
+//! (docs/spec/census.md#reading; `day`: its counts of 24 h).
 
 mod copies;
+pub mod day;
 
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::doc::{Health, Network, RelayState};
 use bigbrotr_core::relay_state::ChangeReason;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
@@ -167,12 +168,22 @@ impl CensusLock {
     }
 }
 
-/// The relays of one pair of state and health.
+/// The relays of one state, health and network.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RelayCount {
     pub state: RelayState,
     pub health: Health,
+    pub network: Network,
     pub relays: u64,
+}
+
+/// An `active` relay in a run of refused rounds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Refused {
+    pub health: Health,
+    pub network: Network,
+    /// `refused_since`: the start of the run.
+    pub since: SystemTime,
 }
 
 /// The session that holds the census lock.
@@ -193,10 +204,9 @@ pub struct StoredRound {
 /// The rows of `status census` (docs/spec/census.md#reading). The PostgreSQL fields come from one committed state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CensusStatus {
-    /// One item per pair of state and health that has relays, in the order of the stored words.
+    /// One item per state, health and network that has relays, in the order of the stored words.
     pub relays: Vec<RelayCount>,
-    /// The health and the `refused_since` of each `active` relay in a run of refused rounds.
-    pub refused: Vec<(Health, SystemTime)>,
+    pub refused: Vec<Refused>,
     /// The `dormant` relays whose state has the reason `refused-30d`.
     pub dormant_refused: u64,
     pub candidates_waiting: u64,
@@ -311,8 +321,8 @@ impl Store {
         Ok(registry.max(rounds).max(checks).max(copy))
     }
 
-    /// The rows of `status census`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state
-    /// and health, the candidates by status and the session that holds the census lock; from ClickHouse the newest
+    /// The rows of `status census`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state,
+    /// health and network, the candidates by status and the session that holds the census lock; from ClickHouse the newest
     /// `rounds` row, the `unknown` rounds, the `checks` rows and the newest census `open` or `read` of
     /// `relay_latest`.
     pub async fn census_status(&self) -> Result<CensusStatus, Error> {
@@ -379,7 +389,7 @@ impl Store {
 /// The PostgreSQL part of `CensusStatus`.
 struct Registry {
     relays: Vec<RelayCount>,
-    refused: Vec<(Health, SystemTime)>,
+    refused: Vec<Refused>,
     dormant_refused: u64,
     waiting: u64,
     expired: u64,
@@ -397,8 +407,8 @@ async fn registry(c: &mut Client) -> Result<Registry, Error> {
         .map_err(pg_error(at))?;
     let relays = tx
         .query(
-            "SELECT state, health, count(*) FROM relay WHERE network <> 'import' \
-             GROUP BY state, health ORDER BY state, health",
+            "SELECT state, health, network, count(*) FROM relay WHERE network <> 'import' \
+             GROUP BY state, health, network ORDER BY state, health, network",
             &[],
         )
         .await
@@ -408,20 +418,27 @@ async fn registry(c: &mut Client) -> Result<Registry, Error> {
             Ok(RelayCount {
                 state: get::<Word<RelayState>>(r, 0, at)?.0,
                 health: get::<Word<Health>>(r, 1, at)?.0,
-                relays: count(r, 2, at)?,
+                network: get::<Word<Network>>(r, 2, at)?.0,
+                relays: count(r, 3, at)?,
             })
         })
         .collect::<Result<Vec<_>, Error>>()?;
     let refused = tx
         .query(
-            "SELECT r.health, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
+            "SELECT r.health, r.network, s.refused_since FROM relay r JOIN relay_status s ON s.relay = r.id \
              WHERE r.state = 'active' AND s.refused_since IS NOT NULL ORDER BY r.id",
             &[],
         )
         .await
         .map_err(pg_error(at))?
         .iter()
-        .map(|r| Ok((get::<Word<Health>>(r, 0, at)?.0, get(r, 1, at)?)))
+        .map(|r| {
+            Ok(Refused {
+                health: get::<Word<Health>>(r, 0, at)?.0,
+                network: get::<Word<Network>>(r, 1, at)?.0,
+                since: get(r, 2, at)?,
+            })
+        })
         .collect::<Result<Vec<_>, Error>>()?;
     let dormant_refused = tx
         .query_one(

@@ -4,6 +4,7 @@
 
 use bigbrotr_census::discover::{self, Rejection, Report};
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::time::Axis;
 use bigbrotr_core::url::Network;
 use bigbrotr_store::Store;
 use bigbrotr_store::discover::{EVENT_URLS, Events};
@@ -104,7 +105,7 @@ pub(crate) fn command(args: &RelayDiscoverArgs, out: &Out) -> u8 {
         let at_ms = now_ms();
         let since = args
             .since
-            .map(|t| Day::try_from(t.first_ms(at_ms).div_euclid(86_400_000)).unwrap_or(Day::MAX));
+            .map(|t| Day::try_from(t.resolve(Axis::Clock, at_ms) / 86_400_000).unwrap_or(Day::MAX));
         let report = run(&store, args.dry_run, since, at_ms).await?;
         let doc = document(report, !args.dry_run);
         Ok(out.document(&doc, |style| text(&doc, style)))

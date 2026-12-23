@@ -71,6 +71,11 @@ pub(super) struct Registered {
     pub(super) status_at_ms: Option<i64>,
     pub(super) refused_until_ms: Option<i64>,
     pub(super) refused_since_ms: Option<i64>,
+    pub(super) attempts: i32,
+    pub(super) next_attempt_ms: Option<i64>,
+    pub(super) last_error: Option<String>,
+    /// The first row of the newest run of `down` rows of `relay_state_log`, for a relay in health `down`.
+    pub(super) down_since_ms: Option<i64>,
     pub(super) seen_on_no_other: Option<f32>,
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
     pub(super) auth_required: bool,
@@ -108,18 +113,25 @@ impl Registered {
 pub(crate) const STATE_REASON: &str = "SELECT g.reason FROM relay_state_log g \
      WHERE g.relay = r.id AND g.from_state IS DISTINCT FROM g.to_state ORDER BY g.at DESC LIMIT 1";
 
+/// The start of the newest run of `down` rows of the relay `r`.
+const DOWN_SINCE: &str = "SELECT min(g.at) AS at FROM relay_state_log g \
+     WHERE g.relay = r.id AND g.health = 'down' \
+       AND g.at > coalesce((SELECT max(x.at) FROM relay_state_log x \
+                            WHERE x.relay = r.id AND x.health IS DISTINCT FROM 'down'), '-infinity')";
+
 /// `SELECT` of the columns that `registered` reads, from every relay `r` with a host.
 fn select() -> String {
     format!(
         "SELECT r.id, r.url, r.network, r.state, r.health, coalesce(l.reason, ''), a.url, h.id, h.name, \
            r.discovered_at, r.discovered_source, s.socket, s.class, s.at, s.refused_until, s.refused_since, \
-           s.seen_on_no_other, s.auth_required, t.at \
+           s.seen_on_no_other, s.auth_required, t.at, coalesce(s.attempts, 0), s.next_attempt, s.last_error, d.at \
          FROM relay r \
          JOIN host h ON h.id = r.host \
          LEFT JOIN relay a ON a.id = r.alias_of AND r.state = 'alias' \
          LEFT JOIN relay_status s ON s.relay = r.id \
          LEFT JOIN role_status t ON t.role = 'census' AND t.state != 'stopped' \
-         LEFT JOIN LATERAL ({STATE_REASON}) l ON true"
+         LEFT JOIN LATERAL ({STATE_REASON}) l ON true \
+         LEFT JOIN LATERAL ({DOWN_SINCE}) d ON r.health = 'down'"
     )
 }
 
@@ -209,6 +221,10 @@ fn registered(r: &PgRow, at: &str) -> Result<Registered, Error> {
         seen_on_no_other: get(r, 16, at)?,
         auth_required: get::<Option<bool>>(r, 17, at)? == Some(true),
         census_at_ms: ms(18)?,
+        attempts: get(r, 19, at)?,
+        next_attempt_ms: ms(20)?,
+        last_error: get(r, 21, at)?,
+        down_since_ms: ms(22)?,
     })
 }
 

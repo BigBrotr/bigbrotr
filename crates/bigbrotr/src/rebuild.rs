@@ -231,6 +231,7 @@ fn confirmed<T>(
         command: &format!("bigbrotr rebuild {table} --drop-removed"),
         name: table,
         also: None,
+        asks: "the table",
     })
 }
 
@@ -384,7 +385,7 @@ impl Run<'_> {
         }
         confirmed(name, |action| {
             match action.confirm(args.confirm.as_deref()) {
-                Ok(Confirm::Ask) => action.ask(self.out, plan, "Type the table to confirm: "),
+                Ok(Confirm::Ask) => action.ask(self.out, plan),
                 given => {
                     self.out.step(plan);
                     given.map(|_| ())

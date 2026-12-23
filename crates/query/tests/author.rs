@@ -21,15 +21,17 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 use common::{ANSWER, budget, database, done, query, query_storing, rebuild, run, too_broad};
-use fixture::{Rec, Ss};
+use fixture::{Rec, Ss, instant};
 
 /// The insert day 2026-12-09, the last closed one.
 const D: u16 = 20_796;
 const DAY: u64 = 86_400;
 const A: [u8; 32] = [0xaa; 32];
-const TABLES: [&str; 5] = [
+const TABLES: [&str; 7] = [
     "author_kind",
     "author_relay",
+    "current",
+    "deletion",
     "relay_declared",
     "relay_list",
     "write_relay_span",
@@ -169,8 +171,8 @@ async fn sessions(db: &TempDb, sessions: Vec<Ss>) {
     rec.write(db).await;
 }
 
-/// The rows of the steps `current` and `author_kind` of the day job, from the events of the days up to `day`, and the
-/// checkpoint of every table that the document reads.
+/// The rows of the steps `current`, `author_kind` and `deletion` of the day job, from the events of the days up to `day`,
+/// and the checkpoint of every table that the document reads. An event arrived at noon of its insert day.
 async fn close(db: &TempDb, day: u16) {
     for sql in [
         "TRUNCATE TABLE author_kind".to_owned(),
@@ -179,8 +181,29 @@ async fn close(db: &TempDb, day: u16) {
              FROM events FINAL WHERE ins <= {day} GROUP BY pubkey, kind"
         ),
         format!(
-            "INSERT INTO current SELECT kind, pubkey, '', max((created_at, bitNot(id))), 1 \
-             FROM events FINAL WHERE ins <= {day} AND kind IN (0, 3, 10002) GROUP BY kind, pubkey"
+            "INSERT INTO current \
+             SELECT kind, pubkey, if(kind >= 30000, arrayFirst(t -> t[1] = 'd', tags)[2], '') AS dt, \
+                    max((created_at, bitNot(id))), 1 \
+             FROM events FINAL \
+             WHERE ins <= {day} AND created_at <= toUInt64(ins) * 86400 + 43200 + 86400 \
+               AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999) \
+             GROUP BY kind, pubkey, dt"
+        ),
+        format!(
+            "INSERT INTO deletion \
+             SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', \
+                    max(created_at) \
+             FROM events FINAL ARRAY JOIN tags AS t \
+             WHERE kind = 5 AND ins <= {day} AND t[1] IN ('e', 'a') GROUP BY tk, target, pubkey"
+        ),
+        format!(
+            "INSERT INTO deletion \
+             SELECT 'v', substring(pubkey, 1, 32), pubkey, \
+                    multiIf(empty(r), 'none', has(r, 'ALL_RELAYS'), '', arrayStringConcat(r, ' ')) AS scope, \
+                    max(created_at) \
+             FROM (SELECT pubkey, created_at, \
+                          arraySort(arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', tags))) AS r \
+                   FROM events FINAL WHERE kind = 62 AND ins <= {day}) GROUP BY pubkey, scope"
         ),
     ] {
         run(db, &sql).await;
@@ -222,6 +245,12 @@ fn outbox(doc: &AuthorDoc) -> Vec<String> {
 }
 
 const TAGS: &str = "[]";
+
+/// The tags of an event that expires at `at`.
+fn expires(at: impl std::fmt::Display) -> String {
+    format!("[['expiration', '{at}']]")
+}
+
 /// The kinds that a session of history always skips.
 const EPHEMERAL: (u16, u16) = (20_000, 29_999);
 
@@ -239,6 +268,9 @@ const EPHEMERAL: (u16, u16) = (20_000, 29_999);
 /// | 10 | 30023 | 3 | a kind that r1 skips |
 /// | 11 | 1 | 91 | before the window |
 /// | 12 | 1 | 1 | a day before the end, and it came after the last closed day |
+/// | 14, 15 | 0 | 25, 14 | the profile, and the version that replaced it |
+/// | 16, 17 | 1, 5 | 13, 12 | a note, and the request to delete it |
+/// | 18 | 1 | 11 | expired |
 ///
 /// The first list names r1, r4, r6 and r10; the second also r3 and r5, and r9 for reads.
 async fn outbox_record() -> TempDb {
@@ -273,6 +305,15 @@ async fn outbox_record() -> TempDb {
         event(&db, n, A, kind, ago(days), "[['r', 'wss://r1.example']]").await;
     }
     insert(&db, 12, A, 1, ago(1), TAGS, "full", D + 1).await;
+    for (n, kind, days, tags) in [
+        (14, 0, 25, TAGS),
+        (15, 0, 14, TAGS),
+        (16, 1, 13, TAGS),
+        (17, 5, 12, &format!("[['e', '{}']]", "10".repeat(32))),
+        (18, 1, 11, &expires(ago(1))),
+    ] {
+        event(&db, n, A, kind, ago(days), tags).await;
+    }
     lists(
         &db,
         A,
@@ -319,7 +360,8 @@ async fn outbox_record() -> TempDb {
         )
         .await;
     }
-    // On r1, of 1, 2, 3, 5, 6 and 7: all but 3, one through its other address, one after the last closed day.
+    // On r1, of 1, 2, 3, 5, 6, 7, 15 and 17: all but 3 and 17, one through its other address, one after the last closed
+    // day. The events that it does not have to hold any more, 14, 16 and 18, are on r1 and r3.
     for (n, relay, ins) in [
         (1, 1, D),
         (2, 8, D),
@@ -330,10 +372,17 @@ async fn outbox_record() -> TempDb {
         (8, 1, D),
         (12, 1, D + 1),
         (13, 1, D),
-        // On r3, of 5 to 10: only 6. The event 1 is older than the list that names r3.
+        (15, 1, D),
+        (14, 1, D),
+        (16, 1, D),
+        (18, 1, D),
+        // On r3, of 5 to 10, 15 and 17: only 6. The event 1 is older than the list that names r3.
         (1, 3, D),
         (6, 3, D),
-        // On r4, of 7 to 10: only 10.
+        (14, 3, D),
+        (16, 3, D),
+        (18, 3, D),
+        // On r4, of 7 to 10 and 17: only 10.
         (10, 4, D),
         (3, 4, D),
         (1, 10, D),
@@ -371,16 +420,16 @@ async fn found(db: &TempDb, rows: &[(u32, u64, u64)]) {
 async fn outbox_share_direct() {
     let db = outbox_record().await;
     close(&db, D).await;
-    // `A` has 13 stored events, 12 of them up to the last closed day.
-    found(&db, &[(1, 12, 90), (20, 11, 49), (21, 11, 50), (22, 10, 0)]).await;
+    // `A` has 18 stored events, 17 of them up to the last closed day.
+    found(&db, &[(1, 17, 90), (20, 16, 49), (21, 16, 50), (22, 15, 0)]).await;
     let q = query(&db).await;
 
     let doc = author(&q, A).await;
     let whole = [
-        "r1 5/6",
+        "r1 6/8",
         "r10 BelowRetention",
-        "r3 1/6",
-        "r4 1/4",
+        "r3 1/8",
+        "r4 1/5",
         "r5 NotCollected",
         "r6 NotCovered",
         "r9 NotDeclaredForWrites",
@@ -394,8 +443,8 @@ async fn outbox_share_direct() {
     assert_eq!(doc.last, "90d");
     assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"));
 
-    // 11 of 12 is over 90 %, 10 of 12 is not
-    assert_eq!(doc.events.unwrap().total, 12);
+    // 16 of 17 is over 90 %, 15 of 17 is not
+    assert_eq!(doc.events.unwrap().total, 17);
     let ids =
         |found: Vec<&FoundOn>| -> Vec<String> { found.iter().map(|f| f.relay.clone()).collect() };
     let all = [1, 20, 21, 22].map(|id| format!("wss://r{id}.example"));
@@ -436,10 +485,10 @@ async fn outbox_share_direct() {
         )
         .await;
         let removed = [
-            "r1 3/4",
+            "r1 4/6",
             "r10 BelowRetention",
-            "r3 1/6",
-            "r4 1/4",
+            "r3 1/8",
+            "r4 1/5",
             "r5 NotCollected",
             "r6 NotCovered",
             "r9 NotDeclaredForWrites",
@@ -458,7 +507,411 @@ async fn outbox_share_direct() {
     // The next day closes, with the event 12, which r1 gave.
     close(&db, D + 1).await;
     assert_eq!(outbox(&author(&q, b).await), ["r1 Removed"]);
-    assert_eq!(outbox(&author(&q, A).await)[0], "r1 4/5");
+    assert_eq!(outbox(&author(&q, A).await)[0], "r1 5/7");
+}
+
+/// A key that ends in a zero byte, as an id of zero bytes does: a cast of a fixed string to a text loses them.
+const Z: [u8; 32] = {
+    let mut key = A;
+    key[31] = 0;
+    key
+};
+
+/// A record in which collect read r1, r2 and r3 over the 90 days; r8 is another address of r1.
+async fn read_whole() -> TempDb {
+    let db = database().await;
+    relays(&db, [1, 2, 3, 8]).await;
+    for sql in [
+        "INSERT INTO relay_canon VALUES (8, 1, 1, now64(3), 'alias-test')".to_owned(),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    ] {
+        run(&db, &sql).await;
+    }
+    let end = start(0) + DAY;
+    let all = [1, 2, 3].map(|r| walk(r.into(), r, (0, end), D));
+    sessions(&db, all.into()).await;
+    db
+}
+
+/// The events `(n, kind, created_at, tags)` of `key`, each seen on r1, under the list `list` from before the window,
+/// which names `writes`.
+async fn on_r1(
+    db: &TempDb,
+    key: [u8; 32],
+    list: u8,
+    writes: &[u32],
+    events: &[(u8, u16, u64, impl AsRef<str>)],
+) {
+    event(db, list, key, 10_002, ago(100), TAGS).await;
+    lists(db, key, &[(ago(100), list, writes)], &[]).await;
+    for (n, kind, at, tags) in events {
+        event(db, *n, key, *kind, *at, tags.as_ref()).await;
+        seen(db, *n, 1, D).await;
+    }
+}
+
+// Property: of the versions of a coordinate, the check counts the current one alone, also when the relay holds an older
+// one: the author and the relay did nothing wrong. A version from the future never is the current one, and a list says
+// where the events of its time belong also when a list of the same day replaced it. Source of truth: the cases of
+// docs/spec/api.md#outbox-counted, counted by hand.
+#[tokio::test]
+async fn expected_is_the_current_version() {
+    let db = &read_whole().await;
+    // five profiles, the newest with an id of zero bytes, and a note; r2 holds the note and an older profile
+    on_r1(
+        db,
+        Z,
+        0xf0,
+        &[1, 2],
+        &[
+            (1, 0, ago(60), TAGS),
+            (2, 0, ago(50), TAGS),
+            (3, 0, ago(40), TAGS),
+            (4, 0, ago(30), TAGS),
+            (0, 0, ago(20), TAGS),
+            (5, 1, ago(10), TAGS),
+        ],
+    )
+    .await;
+    for n in [4, 5] {
+        seen(db, n, 2, D).await;
+    }
+    // two versions of the article `a` and one of `b`; r2 holds the current ones of both
+    let b = [0xbb; 32];
+    let [first, second] = ["a", "b"].map(|d| format!("[['d', '{d}'], ['d', 'c']]"));
+    on_r1(
+        db,
+        b,
+        0xf1,
+        &[1, 2, 3],
+        &[
+            (0x10, 30_023, ago(30), &first),
+            (0x11, 30_023, ago(20), &first),
+            (0x12, 30_023, ago(40), &second),
+        ],
+    )
+    .await;
+    for n in [0x11, 0x12] {
+        seen(db, n, 2, D).await;
+    }
+    // at one second the lowest id is the current version
+    let c = [0xcc; 32];
+    on_r1(
+        db,
+        c,
+        0xf2,
+        &[1, 2],
+        &[(0x21, 3, ago(9), TAGS), (0x20, 3, ago(9), TAGS)],
+    )
+    .await;
+    seen(db, 0x21, 2, D).await;
+    // a profile dated two days after its arrival, and one within a day of it
+    let d = [0xdd; 32];
+    on_r1(db, d, 0xf3, &[1, 2], &[(0x30, 0, ago(9), TAGS)]).await;
+    insert(db, 0x31, d, 0, ago(1), TAGS, "full", D - 3).await;
+    seen(db, 0x31, 1, D - 3).await;
+    insert(db, 0x32, d, 3, ago(2), TAGS, "full", D - 3).await;
+    seen(db, 0x32, 1, D - 3).await;
+    // in the morning a list names r1, at noon a profile, in the evening a list names r1 and r2
+    let e = [0xee; 32];
+    let day = start(20);
+    for (n, kind, hour) in [(0x40, 10_002, 8), (0x41, 0, 12), (0x42, 10_002, 20)] {
+        event(db, n, e, kind, day + hour * 3_600, TAGS).await;
+        seen(db, n, 1, D).await;
+    }
+    seen(db, 0x42, 2, D).await;
+    let versions: &[(u64, u8, &[u32])] = &[
+        (day + 8 * 3_600, 0x40, &[1]),
+        (day + 20 * 3_600, 0x42, &[1, 2]),
+    ];
+    lists(db, e, versions, &[]).await;
+    close(db, D).await;
+    let q = query(db).await;
+
+    assert_eq!(outbox(&author(&q, Z).await), ["r1 2/2", "r2 1/2"]);
+    assert_eq!(outbox(&author(&q, b).await), ["r1 2/2", "r2 2/2", "r3 0/2"]);
+    assert_eq!(outbox(&author(&q, c).await), ["r1 1/1", "r2 0/1"]);
+    assert_eq!(outbox(&author(&q, d).await), ["r1 2/2", "r2 0/2"]);
+    assert_eq!(outbox(&author(&q, e).await), ["r1 2/2", "r2 1/1"]);
+}
+
+// Property: an event that its author asked to delete, or that expired, is in neither number, also when the relay holds
+// it, and brings no older version back; the request to delete counts as any other event. A request takes out only what
+// NIP-09 lets it: the events of its own author, no other request, and of a coordinate the versions up to its time. Source
+// of truth: docs/spec/api.md#outbox-counted, counted by hand; r1 holds every event and r2 none, so the two numbers of
+// each case are read apart.
+#[tokio::test]
+async fn deleted_and_expired_leave_both_numbers() {
+    let db = &read_whole().await;
+    let hex = |n: u8| hex::encode([n; 32]);
+    let e = |n: u8| format!("[['e', '{}']]", hex(n));
+    let a =
+        |kind: u16, key: [u8; 32], d: &str| format!("[['a', '{kind}:{}:{d}']]", hex::encode(key));
+    let key = |n: u8| [n; 32];
+    let article = "[['d', 'x:y']]".to_owned();
+    type Event = (u8, u16, u64, String);
+    let none = || TAGS.to_owned();
+    let cases: Vec<(&str, [u8; 32], Vec<Event>, u8)> = vec![
+        (
+            "a note named by its id",
+            Z,
+            vec![(0, 1, ago(20), none()), (1, 5, ago(10), e(0))],
+            1,
+        ),
+        (
+            "an id in a request that is older than the event",
+            key(0xa1),
+            vec![(2, 1, ago(10), none()), (3, 5, ago(20), e(2))],
+            1,
+        ),
+        (
+            "a coordinate, at the second of the request",
+            key(0xa2),
+            vec![
+                (4, 30_023, ago(10), article.clone()),
+                (5, 5, ago(10), a(30_023, key(0xa2), "x:y")),
+            ],
+            1,
+        ),
+        (
+            "a coordinate of a replaceable kind",
+            key(0xa3),
+            vec![
+                (6, 0, ago(20), none()),
+                (7, 5, ago(10), a(0, key(0xa3), "")),
+            ],
+            1,
+        ),
+        (
+            "a version newer than the request for its coordinate",
+            key(0xa4),
+            vec![
+                (8, 30_023, ago(9), article.clone()),
+                (9, 5, ago(10), a(30_023, key(0xa4), "x:y")),
+            ],
+            2,
+        ),
+        (
+            "another `d` of the kind",
+            key(0xa5),
+            vec![
+                (10, 30_023, ago(20), article.clone()),
+                (11, 5, ago(10), a(30_023, key(0xa5), "x")),
+            ],
+            2,
+        ),
+        (
+            "a note, whose kind has no coordinate",
+            key(0xa6),
+            vec![
+                (12, 1, ago(20), none()),
+                (13, 5, ago(10), a(1, key(0xa6), "")),
+            ],
+            2,
+        ),
+        (
+            "a note and a profile, for the next author to name",
+            key(0xa7),
+            vec![(14, 1, ago(20), none()), (15, 0, ago(20), none())],
+            2,
+        ),
+        (
+            "requests for the events of another author",
+            key(0xa8),
+            vec![
+                (16, 5, ago(10), e(14)),
+                (17, 5, ago(10), a(0, key(0xa7), "")),
+            ],
+            2,
+        ),
+        (
+            "a request that names a request",
+            key(0xa9),
+            vec![(18, 5, ago(20), none()), (19, 5, ago(10), e(18))],
+            2,
+        ),
+        (
+            "the current version: the older one does not come back",
+            key(0xaa),
+            vec![
+                (20, 0, ago(30), none()),
+                (21, 0, ago(20), none()),
+                (22, 5, ago(10), e(21)),
+            ],
+            1,
+        ),
+        (
+            "an expired current version",
+            key(0xab),
+            vec![
+                (23, 0, ago(30), none()),
+                (24, 0, ago(20), expires(ago(10))),
+                (25, 1, ago(5), none()),
+            ],
+            1,
+        ),
+        (
+            "an expired request",
+            key(0xac),
+            vec![(26, 5, ago(20), expires(ago(10))), (27, 1, ago(5), none())],
+            1,
+        ),
+        (
+            "no expiration, and one that is not over",
+            key(0xad),
+            vec![
+                (28, 1, ago(20), expires(0)),
+                (29, 1, ago(20), expires(-1)),
+                (30, 1, ago(20), expires("soon")),
+                (31, 1, ago(20), expires(u64::MAX)),
+                (32, 1, ago(20), expires("99999999999999999999")),
+                (33, 1, ago(20), "[['expiration']]".to_owned()),
+            ],
+            6,
+        ),
+        (
+            "only expired events",
+            key(0xae),
+            vec![
+                (34, 1, ago(20), expires(ago(10))),
+                (35, 1, ago(9), expires(1)),
+            ],
+            0,
+        ),
+    ];
+    for (i, (_, key, events, _)) in cases.iter().enumerate() {
+        let list = 0xe0 + u8::try_from(i).unwrap();
+        on_r1(db, *key, list, &[1, 2], events).await;
+    }
+    close(db, D).await;
+    let q = query(db).await;
+    for (case, key, _, n) in cases {
+        let doc = author(&q, key).await;
+        let want = if n == 0 {
+            ["r1 NoEvents".to_owned(), "r2 NoEvents".to_owned()]
+        } else {
+            [format!("r1 {n}/{n}"), format!("r2 0/{n}")]
+        };
+        assert_eq!(outbox(&doc), want, "{case}");
+        if n == 0 {
+            for r in doc.relay_list.iter().flatten() {
+                assert_eq!((r.seen, r.expected, r.share), (Some(0), Some(0), None));
+            }
+        }
+    }
+}
+
+// Property: a request to vanish takes out the events of its author up to its time, its requests to delete too, on the
+// relays that it names by any of their addresses: every relay with `ALL_RELAYS`, none without a `relay` tag. The request
+// counts on no relay, and an event after it does. Source of truth: docs/spec/api.md#outbox-counted, counted by hand; r1
+// holds every event and r2 none.
+#[tokio::test]
+async fn vanish_counts_by_its_relays() {
+    let db = &read_whole().await;
+    let relay = |urls: &[&str]| {
+        let tags: Vec<String> = urls.iter().map(|u| format!("['relay', '{u}']")).collect();
+        format!("[{}]", tags.join(", "))
+    };
+    let (r1, r2, r8) = ("wss://r1.example", "wss://r2.example", "wss://r8.example");
+    // Before the request: a note, a deletion request, and a note of the same second; after it a note.
+    let cases = [
+        ("every relay", Z, relay(&["ALL_RELAYS"]), [1, 1, 1]),
+        (
+            "every relay and one",
+            [0xb1; 32],
+            relay(&[r2, "ALL_RELAYS"]),
+            [1, 1, 1],
+        ),
+        ("one relay", [0xb2; 32], relay(&[r2]), [4, 1, 4]),
+        ("another address", [0xb3; 32], relay(&[r8]), [1, 4, 4]),
+        ("two relays", [0xb4; 32], relay(&[r2, r1]), [1, 1, 4]),
+        (
+            "a relay that no list names",
+            [0xb5; 32],
+            relay(&["wss://x.example"]),
+            [4, 4, 4],
+        ),
+        ("no relay", [0xb6; 32], TAGS.to_owned(), [4, 4, 4]),
+    ];
+    for (i, (_, key, tags, _)) in cases.iter().enumerate() {
+        let first = u8::try_from(i * 5).unwrap();
+        let events: &[(u8, u16, u64, &str)] = &[
+            (first, 1, ago(30), TAGS),
+            (first + 1, 5, ago(20), TAGS),
+            (first + 2, 1, ago(10), TAGS),
+            (first + 3, 62, ago(10), tags),
+            (first + 4, 1, ago(5), TAGS),
+        ];
+        // the list names r1 by its two addresses in turn
+        let r1 = if i % 2 == 0 { 1 } else { 8 };
+        on_r1(db, *key, 0xe0 + first / 5, &[r1, 2, 3], events).await;
+    }
+    // two requests of one author: the later one is for r2 alone; and one with nothing after it
+    let (two, last) = ([0xb7; 32], [0xb8; 32]);
+    let (all, one) = (relay(&["ALL_RELAYS"]), relay(&[r2]));
+    on_r1(
+        db,
+        two,
+        0xf0,
+        &[1, 2],
+        &[
+            (0x40, 1, ago(30), TAGS),
+            (0x41, 62, ago(20), &all),
+            (0x42, 1, ago(15), TAGS),
+            (0x43, 62, ago(10), &one),
+            (0x44, 1, ago(5), TAGS),
+        ],
+    )
+    .await;
+    on_r1(
+        db,
+        last,
+        0xf1,
+        &[1, 2],
+        &[(0x45, 1, ago(30), TAGS), (0x46, 62, ago(20), &one)],
+    )
+    .await;
+    close(db, D).await;
+    let q = query(db).await;
+    for (i, (case, key, _, [on_1, on_2, on_3])) in cases.into_iter().enumerate() {
+        let want = [
+            format!("r2 0/{on_2}"),
+            format!("r3 0/{on_3}"),
+            format!("r{} {on_1}/{on_1}", if i % 2 == 0 { 1 } else { 8 }),
+        ];
+        let mut got = outbox(&author(&q, key).await);
+        got.sort_by_key(|line| !line.contains(" 0/"));
+        assert_eq!(got, want, "{case}");
+    }
+    assert_eq!(outbox(&author(&q, two).await), ["r1 2/2", "r2 0/1"]);
+    assert_eq!(outbox(&author(&q, last).await), ["r1 1/1", "r2 NoEvents"]);
+}
+
+// Property (the race: a day closes table by table): the document is of the last day that `current` and `deletion` have
+// too, so an event that a request or a version of the next day takes out is no miss of a day that knows of neither.
+// Source of truth: the checkpoints written here.
+#[tokio::test]
+async fn cut_waits_for_current_and_deletion() {
+    let db = &read_whole().await;
+    on_r1(db, A, 0xf0, &[1], &[(1, 0, ago(9), TAGS)]).await;
+    close(db, D).await;
+    let q = query(db).await;
+    // a profile of the next day, which `author_kind` counts and `current` does not know yet
+    insert(db, 2, A, 0, ago(0) + DAY, TAGS, "full", D + 1).await;
+    for behind in ["current", "deletion"] {
+        for table in TABLES {
+            let day = if table == behind { D } else { D + 1 };
+            done(db, table, day, "ok").await;
+        }
+        let doc = author(&q, A).await;
+        assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"), "{behind}");
+        assert_eq!(outbox(&doc), ["r1 1/1"], "{behind}");
+    }
+    close(db, D + 1).await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.complete_to.as_deref(), Some("2026-12-10"));
+    // no session has covered the new version yet, and the old one is not the current one any more
+    assert_eq!(outbox(&doc), ["r1 NotCovered"]);
 }
 
 /// What the outbox check says of the one event of an author on each relay: `seen`, `missed`, or the reason.
@@ -485,7 +938,7 @@ async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
         PresenceWord::Absent,
         PresenceWord::Unknown,
     ]);
-    let page = q.event_relays(&id, Some(at), &all, 100, None, ANSWER);
+    let page = q.event_relays(&id, instant(at), &all, 100, None, ANSWER);
     for item in page.await.unwrap().items {
         let word = match (item.presence, item.reason) {
             (PresenceWord::Served | PresenceWord::Announced, _) => "seen",
@@ -502,22 +955,26 @@ async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
 
 // Property: the outbox check misses an event exactly where the presence of that event on that relay is `absent`, and
 // expects none of it where the presence is `unknown`, for every reason of it, and also when the event came again after
-// a prune took it. One difference is meant: an event of a restricted kind, or that a prune removed, is not expected on
-// a relay that holds it either (`NOT_EXPECTED`). Source of truth: the answers of the event `1` by hand, and for each pair of an event and a relay the
-// answer of `Query::event_relays`, which `every_reason_of_the_rule` holds against the rule of
-// docs/spec/data.md#presence.
+// a prune took it. Two differences are meant: an event of a restricted kind, or that a prune removed, is not expected on
+// a relay that holds it either (`NOT_EXPECTED`), and an event that no relay has to hold any more is in neither number,
+// whether it is seen or absent (`NOT_HELD`). A replaced version of a removed month is removed. Source of truth: the
+// answers of the event `1` by hand, and for each pair of an event and a relay the answer of `Query::event_relays`,
+// which `every_reason_of_the_rule` holds against the rule of docs/spec/data.md#presence.
 #[tokio::test]
 async fn a_miss_is_an_absence() {
     const ALL: [u32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18];
     /// The event of a restricted kind, and those that a prune removed, each stored again since.
-    const NOT_EXPECTED: [(u8, &str); 6] = [
+    const NOT_EXPECTED: [(u8, &str); 7] = [
         (2, "NoEvents"),
         (3, "Removed"),
         (4, "Removed"),
         (5, "Removed"),
         (7, "Removed"),
         (9, "Removed"),
+        (14, "Removed"),
     ];
+    /// A replaced version, a deleted event and an expired one.
+    const NOT_HELD: [u8; 3] = [11, 12, 13];
     let db = database().await;
     relays(&db, 1..=18).await;
     // 14 is another address of 15; a table of an older relay map says that 16 covered all
@@ -547,9 +1004,22 @@ async fn a_miss_is_an_absence() {
         (8, 11, 20),
         (9, 1, 80),
         (10, 1, 3),
+        // replaced, deleted, expired; replaced, and of a month that is removed
+        (11, 0, 20),
+        (12, 1, 20),
+        (13, 1, 20),
+        (14, 0, 80),
     ];
+    // What replaced or deleted them is dated after the cut, so the event is the one of its author in the window.
+    let after = start(0) + DAY + 3_600;
+    let named = format!("[['e', '{}']]", hex::encode([12; 32]));
+    for (n, kind, tags) in [(11, 0, TAGS), (12, 5, &named), (14, 0, TAGS)] {
+        event(&db, 0x60 + n, key(n), kind, after, tags).await;
+    }
+    let expired = expires(ago(1));
     for (n, kind, days) in events {
-        event(&db, n, key(n), kind, ago(days), TAGS).await;
+        let tags = if n == 13 { &expired } else { TAGS };
+        event(&db, n, key(n), kind, ago(days), tags).await;
         event(
             &db,
             0x40 + n,
@@ -666,6 +1136,13 @@ async fn a_miss_is_an_absence() {
                     all.clone().all(|w| w == word),
                     "the event {n}, {state}: {want:?}"
                 );
+            }
+            if NOT_HELD.contains(&n) {
+                let on = |id: u8| want[&format!("wss://r{id}.example")].as_str();
+                assert_eq!((on(1), on(3)), ("seen", "missed"), "the event {n}");
+                for word in want.values_mut().filter(|w| *w != "NotCollected") {
+                    "NoEvents".clone_into(word);
+                }
             }
             assert_eq!(checked, want, "the event {n}, {state}");
             if n == 1 {

@@ -46,6 +46,8 @@ enum Fill {
     WriteRelays,
     /// The coverage of the sessions that ended on the insert days, with the `since` of the configuration of the last one.
     Sessions(&'static str),
+    /// One statement on `samples`, for the insert days and the `asked_at` months `{m1}` to `{m2}`.
+    Samples(&'static str),
     /// `deletion`: the kind 5 by one statement, the kind 62 through the URL rules.
     Deletion,
 }
@@ -59,7 +61,8 @@ pub(in crate::stats) struct Step {
     pub(in crate::stats) pass: &'static [&'static str],
     /// The rows count canonical relays, or compare them, so another relay map gives other rows.
     pub(in crate::stats) relays: bool,
-    /// The month of `created_at` that a row is of, as a partition value; `None`: a row has no such time.
+    /// The month of `created_at` that a row is of, or of `asked_at` when it counts `samples`, as a partition value; `None`:
+    /// a row has no such time.
     pub(in crate::stats) month: Option<&'static str>,
     /// The tables that the step reads, so their steps of the day come first.
     pub(in crate::stats) after: &'static [&'static str],
@@ -73,10 +76,16 @@ impl Step {
         !self.pass.is_empty()
     }
 
-    /// Whether a rebuild fills the table one month of `created_at` at a time: the working tables give all of its rows.
-    /// `active_authors` also reads them, but to find the periods of a day: it is made from the whole of `author_day`.
+    /// Whether a rebuild fills the table one month at a time, of `created_at` or `asked_at`: the working tables, or
+    /// `samples`, give all of its rows. `active_authors` also reads them, but to find the periods of a day: it is made from
+    /// the whole of `author_day`.
     pub(in crate::stats) fn by_month(&self) -> bool {
-        self.reads_pass() && !matches!(self.fill, Fill::Periods(_))
+        self.of_samples() || (self.reads_pass() && !matches!(self.fill, Fill::Periods(_)))
+    }
+
+    /// Whether the rows count `samples`, whose months are those of `asked_at`.
+    pub(in crate::stats) fn of_samples(&self) -> bool {
+        matches!(self.fill, Fill::Samples(_))
     }
 
     /// What follows the name of `<table>_part` in its `CREATE TABLE`, for a table of which two statements of one fill, for
@@ -122,6 +131,8 @@ impl Step {
 pub(in crate::stats) struct Rows<'a> {
     /// The insert days. From the day 0 on: every row up to the last day, whatever the days of the working tables.
     pub(in crate::stats) days: (u16, u16),
+    /// The first and the last `asked_at` month of the samples, `YYYYMM`.
+    pub(in crate::stats) asked: (u32, u32),
     /// The table that gets them: `<table>_next`, or the `<table>_part` of a rebuild.
     pub(in crate::stats) into: &'a str,
     /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
@@ -213,6 +224,15 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &[],
         place: Place::Attach,
         fill: Fill::Sessions("coverage_month"),
+    },
+    Step {
+        table: "id_checks",
+        pass: &[],
+        relays: true,
+        month: Some("month"),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Samples("id_checks"),
     },
     Step {
         table: "author_day",
@@ -400,6 +420,7 @@ async fn in_place(
     let last = u16::try_from(done).map_err(|_| Error::NoInsertDay { day: done })?;
     let rows = Rows {
         days: (day, last),
+        asked: (0, u32::MAX),
         into: &format!("{}_next", step.table),
         without: &[],
         limits,
@@ -504,6 +525,11 @@ pub(in crate::stats) async fn fill(
             let asked = job.store.asked_at(d2).await?;
             let since = asked.map_or(u64::MAX, |asked| asked.since);
             let params = [&days[..], &[("since", since.into())]].concat();
+            send(job, session, file, &params).await
+        }
+        Fill::Samples(file) => {
+            let (m1, m2) = rows.asked;
+            let params = [&days[..], &[("m1", m1.into()), ("m2", m2.into())]].concat();
             send(job, session, file, &params).await
         }
         Fill::RelayList => relay_list(job, session).await,

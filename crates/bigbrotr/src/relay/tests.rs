@@ -8,6 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use bigbrotr_core::time::Time;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_replay::{Config, Handle, Rate, Server};
 use bigbrotr_store::coordination::Coordination;
@@ -300,11 +301,13 @@ const PIPE: crate::cli::Style = crate::cli::Style {
     tty: false,
     color: false,
     quiet: false,
+    width: 80,
 };
 const TTY: crate::cli::Style = crate::cli::Style {
     tty: true,
     color: false,
     quiet: false,
+    width: 80,
 };
 
 /// `doc` written as JSON and read back.
@@ -363,7 +366,7 @@ async fn text_renders_from_document() {
     let mut args = EventArgs {
         reference: e.id.clone(),
         // The default is the time of the newest epoch of collect, which this record has none of.
-        at: Some(crate::cli::Time::Instant { ms: now }),
+        at: Some(Time::At(u64::try_from(now).unwrap())),
         raw: false,
         relays: false,
         presence: vec![PresenceWord::Absent, PresenceWord::Served],
@@ -463,6 +466,52 @@ async fn text_renders_from_document() {
             assert_eq!(a, b, "{shown:?}");
         }
     }
+}
+
+// Property: the range from a span to a fixed instant is in order on page 1, and page 2 keeps that range when the span
+// alone now counts back to after its end; the same range as a new walk at that time is refused. Source of truth:
+// docs/spec/api.md#pagination ("All pages of a walk have one window") and #time-values, and the checks written here.
+#[tokio::test]
+async fn later_page_keeps_the_range() {
+    use bigbrotr_core::time::Span;
+    use bigbrotr_store::ops::page::Page;
+    use record::{DAY, HOUR, MIN};
+
+    let db = record::database().await;
+    let now = record::now_ms();
+    let url = bigbrotr_core::url::canonical("wss://a.example").unwrap();
+    record::registry(&db, &[record::R::active(1, url.as_str(), 1, "up")], now).await;
+    let at = [now - DAY + 20 * MIN, now - DAY + 10 * MIN];
+    let rows = at.map(|at| record::Chk::census("open", 1, 1, at, "ok"));
+    record::checks(&db, &rows).await;
+    let store = db.store_as(&db.reader().await).await;
+    let args = crate::cli::RelayShowArgs {
+        relay: url.as_str().to_owned(),
+        sessions: false,
+        checks: true,
+        check_type: None,
+        since: Some(Time::Back(Span::Hours(24))),
+        until: Some(Time::At(u64::try_from(now - DAY + 30 * MIN).unwrap())),
+        page: Page {
+            limit: Some(1),
+            ..Page::default()
+        },
+    };
+    let page = async |now: i64, cursor: Option<&str>| match super::shown(
+        &store, &url, &args, None, now, cursor,
+    )
+    .await
+    {
+        Ok(super::Shown::Checks(page)) => Ok((page.items[0].at_ms, page.next)),
+        Ok(other) => panic!("{other:?}"),
+        Err(failure) => Err(failure.problem.title),
+    };
+    let (first, next) = page(now, None).await.unwrap();
+    assert_eq!(first, at[0]);
+    let second = page(now + HOUR, next.as_deref()).await.unwrap();
+    assert_eq!(second, (at[1], None));
+    let refused = page(now + HOUR, None).await.unwrap_err();
+    assert_eq!(refused, "--since is after --until");
 }
 
 // Property: `relay add` of a URL whose host already made its hourly ceiling of new connections (another relay of the

@@ -3,10 +3,12 @@
 
 use std::path::PathBuf;
 
+use bigbrotr_core::time::{self, Axis, DayOrMonth, End, Time};
 use bigbrotr_store::ops::page::Page;
 use clap::{ArgGroup, Subcommand, ValueEnum};
 
 use crate::date::Date;
+use crate::upgrade::Version;
 
 /// `init` (docs/spec/cli.md#init): a flag for each question, and those that no question asks.
 // The answers are text, not parsed values: clap repeats a refused value in its error, and a URL can hold a password.
@@ -96,8 +98,8 @@ pub(crate) struct EventArgs {
     // handler decodes it with core::nip19, whose reason never holds the input.
     #[arg(value_name = "REF")]
     pub(crate) reference: String,
-    /// The presence at an earlier instant: a day, a month or an RFC 3339 time (UTC); default: now
-    #[arg(long, value_name = "T", value_parser = parse_at)]
+    /// The presence at an earlier time: Unix seconds, a day, a month, a UTC time or a span (24h, 30d); default: now
+    #[arg(long, value_name = "T", value_parser = clock_since)]
     pub(crate) at: Option<Time>,
     /// Print the signed event as one JSON line
     #[arg(long, conflicts_with = "relays")]
@@ -114,8 +116,8 @@ pub(crate) struct EventArgs {
     /// Search the record directly, not the id index (slow)
     #[arg(long, requires = "since")]
     pub(crate) scan: bool,
-    /// The oldest created_at that --scan reads: a day, a month or a duration (24h, 180d)
-    #[arg(long, value_name = "D", value_parser = parse_since, requires = "scan")]
+    /// The oldest created_at that --scan reads: Unix seconds, a day, a month, a UTC time or a span (24h, 180d)
+    #[arg(long, value_name = "T", value_parser = created_since, requires = "scan")]
     pub(crate) since: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,
@@ -163,8 +165,10 @@ pub(crate) struct RelayListArgs {
     pub(crate) sort: Option<Sort>,
     #[command(flatten)]
     pub(crate) page: Page,
-    /// List the candidates instead
-    #[arg(long, conflicts_with = "aliases")]
+    /// List the URLs that are found and not validated instead: no relays, so no filter and no order of relays
+    #[arg(long, conflicts_with_all = [
+        "aliases", "scope", "state", "health", "socket", "network", "nip", "software", "requires", "sort",
+    ])]
     pub(crate) candidates: bool,
     /// List the aliases instead
     #[arg(long)]
@@ -192,11 +196,11 @@ pub(crate) struct RelayShowArgs {
     /// The check type
     #[arg(long = "type", value_enum, value_name = "T", requires = "checks")]
     pub(crate) check_type: Option<CheckType>,
-    /// The oldest check: a day, a month or a duration (24h, 30d)
-    #[arg(long, value_name = "D", value_parser = parse_since, requires = "checks")]
+    /// The oldest check: Unix seconds, a day, a month, a UTC time or a span (24h, 30d)
+    #[arg(long, value_name = "T", value_parser = clock_since, requires = "checks")]
     pub(crate) since: Option<Time>,
-    /// The newest check: a day or a month
-    #[arg(long, value_name = "D", value_parser = parse_until, requires = "checks")]
+    /// The newest check, included: the same forms
+    #[arg(long, value_name = "T", value_parser = clock_until, requires = "checks")]
     pub(crate) until: Option<Time>,
     #[command(flatten)]
     pub(crate) page: Page,
@@ -242,21 +246,21 @@ pub(crate) struct RelaySyncArgs {
     #[arg(long, value_name = "M", value_parser = parse_month, conflicts_with = "until")]
     pub(crate) month: Option<Date>,
     /// The first created_at, with --until: a day YYYY-MM-DD or a month YYYY-MM (UTC)
-    #[arg(long, value_name = "D", value_parser = parse_until, requires = "until")]
-    pub(crate) since: Option<Time>,
+    #[arg(long, value_name = "D", value_parser = DayOrMonth::parse, requires = "until")]
+    pub(crate) since: Option<DayOrMonth>,
     /// The last created_at, with --since: a day or a month, to its end
-    #[arg(long, value_name = "D", value_parser = parse_until, requires = "since")]
-    pub(crate) until: Option<Time>,
+    #[arg(long, value_name = "D", value_parser = DayOrMonth::parse, requires = "since")]
+    pub(crate) until: Option<DayOrMonth>,
     /// Print the plan and write nothing
     #[arg(long)]
     pub(crate) dry_run: bool,
 }
 
 impl RelaySyncArgs {
-    /// The first and the last `created_at` time of the window, both included: `--month M` is `--since M --until M`
+    /// The first and the last period of `created_at` of the window, both included: `--month M` is `--since M --until M`
     /// (docs/spec/cli.md#grammar). clap refuses the arguments with neither form.
-    pub(crate) fn window(&self) -> Option<(Time, Time)> {
-        let month = self.month.map(Time::Month);
+    pub(crate) fn window(&self) -> Option<(DayOrMonth, DayOrMonth)> {
+        let month = self.month.map(DayOrMonth::Month);
         month.map(|m| (m, m)).or(self.since.zip(self.until))
     }
 }
@@ -278,9 +282,9 @@ pub(crate) struct RelayDiscoverArgs {
     /// Print what the pass finds and write nothing
     #[arg(long)]
     pub(crate) dry_run: bool,
-    /// Read again the events that arrived from here on: a day, a month or a duration (24h, 30d), from the start of its
-    /// day; default: what the last pass left
-    #[arg(long, value_name = "D", value_parser = parse_since)]
+    /// Read again the events that arrived from here on: a day, a month, a duration (24h, 30d) or a time, from the start
+    /// of its day; default: what the last pass left
+    #[arg(long, value_name = "D", value_parser = clock_since)]
     pub(crate) since: Option<Time>,
 }
 
@@ -388,18 +392,20 @@ pub(crate) enum ImportKey {
     Identity,
 }
 
-/// `upgrade <version> | --from <dir> [--confirm=<version>]` (docs/spec/cli.md#upgrade).
+/// `upgrade [<version> | --from <dir>] [--dry-run] [--confirm=<version>]` (docs/spec/cli.md#upgrade).
 #[derive(clap::Args, Debug)]
-#[command(group(ArgGroup::new("target").required(true).args(["version", "from"])))]
+#[command(group(ArgGroup::new("target").args(["version", "from"])))]
 pub(crate) struct UpgradeArgs {
-    /// The next release, as 0.5.0
-    #[arg(value_parser = parse_version)]
-    pub(crate) version: Option<String>,
+    /// The release to move to, as 0.5.0; without it, print which one is next
+    pub(crate) version: Option<Version>,
     /// A folder with the compose.yaml and SHA256SUMS of a candidate build
     #[arg(long, value_name = "DIR")]
     pub(crate) from: Option<PathBuf>,
+    /// Check the release, print the backup and the files, and change nothing
+    #[arg(long, requires = "target")]
+    pub(crate) dry_run: bool,
     /// The version, in a script without a backup target
-    #[arg(long, value_name = "VERSION")]
+    #[arg(long, value_name = "VERSION", requires = "target")]
     pub(crate) confirm: Option<String>,
 }
 
@@ -427,171 +433,28 @@ pub(crate) enum Shell {
     Fish,
 }
 
-/// A time argument (docs/spec/cli.md#grammar). A month means its first day for a start and its end for an end; the
-/// handler that reads it resolves it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Time {
-    Day(Date),
-    Month(Date),
-    /// A duration back from now, in hours: `24h`, `180d`.
-    Back {
-        hours: u32,
-    },
-    /// An RFC 3339 time in UTC, in milliseconds since 1970.
-    Instant {
-        ms: i64,
-    },
+/// A start on `created_at` (docs/spec/api.md#time-values).
+pub(crate) fn created_since(text: &str) -> Result<Time, String> {
+    time::parse(text, Axis::CreatedAt, End::First)
 }
 
-impl Time {
-    /// The first millisecond of a start: a day or a month from midnight UTC, a duration back from `now_ms`.
-    pub(crate) fn first_ms(self, now_ms: i64) -> i64 {
-        match self {
-            Time::Day(day) | Time::Month(day) => day.days() * 86_400_000,
-            Time::Instant { ms } => ms,
-            Time::Back { hours } => now_ms - i64::from(hours) * 3_600_000,
-        }
-    }
-
-    /// The last millisecond of an end, which the range includes: the end of the day, or of the month.
-    pub(crate) fn last_ms(self, now_ms: i64) -> i64 {
-        match self {
-            Time::Day(day) => (day.days() + 1) * 86_400_000 - 1,
-            Time::Month(month) => month.next_month().days() * 86_400_000 - 1,
-            Time::Instant { .. } | Time::Back { .. } => self.first_ms(now_ms),
-        }
-    }
+/// A start on the clock of this installation, and `--at`.
+pub(crate) fn clock_since(text: &str) -> Result<Time, String> {
+    time::parse(text, Axis::Clock, End::First)
 }
 
-/// `--since`: a day, a month or a duration back from now.
-pub(crate) fn parse_since(text: &str) -> Result<Time, String> {
-    day_or_month(text).or_else(|| back(text)).ok_or_else(|| {
-        format!("\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM or a duration as 24h or 180d")
-    })
-}
-
-/// `--until`: a day or a month.
-pub(crate) fn parse_until(text: &str) -> Result<Time, String> {
-    day_or_month(text)
-        .ok_or_else(|| format!("\"{text}\" is not a day YYYY-MM-DD or a month YYYY-MM"))
+/// An end on the clock of this installation.
+pub(crate) fn clock_until(text: &str) -> Result<Time, String> {
+    time::parse(text, Axis::Clock, End::Last)
 }
 
 /// `--month`: one month, YYYY-MM.
 pub(crate) fn parse_month(text: &str) -> Result<Date, String> {
-    Date::parse_month(text).ok_or_else(|| format!("\"{text}\" is not a month YYYY-MM"))
-}
-
-/// `--at`: a day, a month or an RFC 3339 time in UTC.
-pub(crate) fn parse_at(text: &str) -> Result<Time, String> {
-    day_or_month(text).or_else(|| instant(text)).ok_or_else(|| {
-        format!("\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM or a UTC time as 2027-05-14T09:41:12Z")
-    })
-}
-
-/// `--arrived-until`: the forms of `parse_arrived`. An end given to the second includes its last millisecond
-/// (docs/spec/api.md#time-values).
-pub(crate) fn parse_arrived_until(text: &str) -> Result<Time, String> {
-    parse_arrived(text).map(|time| match time {
-        Time::Instant { ms } if !text.contains('.') => Time::Instant { ms: ms + 999 },
-        time => time,
-    })
-}
-
-/// `--arrived-since`: every form of docs/spec/api.md#time-values but `now`. An integer is seconds; one after the year
-/// 3000 is a value in milliseconds.
-pub(crate) fn parse_arrived(text: &str) -> Result<Time, String> {
-    const YEAR_3001: i64 = 32_535_216_000;
-    if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) {
-        return match text.parse::<i64>() {
-            Ok(s) if s < YEAR_3001 => Ok(Time::Instant { ms: s * 1000 }),
-            _ => Err(format!(
-                "{text} is after the year 3000: an integer is seconds"
-            )),
-        };
-    }
-    // The axis is in milliseconds: a finer instant is refused, never cut.
-    let whole_ms = text
-        .split_once('.')
-        .is_none_or(|(_, fraction)| fraction.len() <= "250Z".len());
-    day_or_month(text)
-        .or_else(|| back(text))
-        .or_else(|| instant(text).filter(|_| whole_ms))
-        .ok_or_else(|| {
-            format!(
-                "\"{text}\" is not a day YYYY-MM-DD, a month YYYY-MM, a UTC time as 2027-05-14T09:41:12Z, Unix \
-                 seconds or a duration as 24h or 30d"
-            )
-        })
-}
-
-fn day_or_month(text: &str) -> Option<Time> {
-    Date::parse_day(text)
-        .map(Time::Day)
-        .or_else(|| Date::parse_month(text).map(Time::Month))
-}
-
-/// A whole number and a unit, `h` or `d`; never 0, which would be no window.
-fn back(text: &str) -> Option<Time> {
-    let (number, hours_per_unit) = match text.split_at_checked(text.len().checked_sub(1)?)? {
-        (n, "h") => (n, 1),
-        (n, "d") => (n, 24),
-        _ => return None,
-    };
-    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    let hours = number.parse::<u32>().ok()?.checked_mul(hours_per_unit)?;
-    (hours > 0).then_some(Time::Back { hours })
-}
-
-/// `YYYY-MM-DDTHH:MM:SS[.fraction]Z`: UTC only, as every time of the CLI (docs/spec/cli.md#output).
-fn instant(text: &str) -> Option<Time> {
-    let (day, rest) = text.split_once('T')?;
-    let clock = rest.strip_suffix('Z')?;
-    let (hms, fraction) = clock.split_once('.').unwrap_or((clock, ""));
-    let fields: Vec<&str> = hms.split(':').collect();
-    let [h, m, s] = fields[..] else {
-        return None;
-    };
-    let field = |t: &str, max: i64| -> Option<i64> {
-        (t.len() == 2 && t.bytes().all(|b| b.is_ascii_digit()))
-            .then(|| t.parse().ok())
-            .flatten()
-            .filter(|v| *v <= max)
-    };
-    let seconds = field(h, 23)? * 3600 + field(m, 59)? * 60 + field(s, 59)?;
-    if !fraction.bytes().all(|b| b.is_ascii_digit()) || (clock.contains('.') && fraction.is_empty())
-    {
-        return None;
-    }
-    // Whole milliseconds, as the sighting times (docs/spec/cli.md#output): later digits are cut.
-    let ms: i64 = format!("{:0<3}", fraction.get(..3).unwrap_or(fraction))
-        .parse()
-        .ok()?;
-    let days = Date::parse_day(day)?.days();
-    Some(Time::Instant {
-        ms: (days * 86_400 + seconds) * 1000 + ms,
-    })
-}
-
-/// `X.Y.Z`, three decimal numbers: a release (docs/spec/cli.md#upgrade).
-fn parse_version(text: &str) -> Result<String, String> {
-    let parts: Vec<&str> = text.split('.').collect();
-    let decimal = |p: &&str| {
-        !p.is_empty()
-            && p.bytes().all(|b| b.is_ascii_digit())
-            && (p.len() == 1 || !p.starts_with('0'))
-    };
-    if parts.len() == 3 && parts.iter().all(decimal) {
-        Ok(text.to_owned())
-    } else {
-        Err(format!("\"{text}\" is not a release version as 0.5.0"))
-    }
+    Date::parse_month(text).ok_or_else(|| "not a month 2026-11".to_owned())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     // Property: the two forms of the window of `relay sync` give the same first and last time, and the earlier flag
     // `--window` is a usage error (exit 2). Source of truth: docs/spec/cli.md#grammar ("both ends of a range are
@@ -606,7 +469,7 @@ mod tests {
         let window = |flags: &str| match parsed(flags).unwrap().command {
             crate::cli::Command::Relay(crate::cli::RelayCmd::Sync(args)) => {
                 let (since, until) = args.window().unwrap();
-                (since.first_ms(0), until.last_ms(0))
+                (since.first(), until.last())
             }
             other => panic!("not relay sync: {other:?}"),
         };
@@ -642,120 +505,6 @@ mod tests {
                 );
                 crate::cli::Cli::try_parse_from(line.split(' ')).unwrap();
             }
-        }
-    }
-
-    // Property: a day and a month start at their first millisecond and end at their last, on the last day of the
-    // calendar too; a duration and an instant are one millisecond at both ends. Source of truth:
-    // docs/spec/api.md#time-values, and `date -u -d <time> +%s` of GNU coreutils: 2026-11-01T00:00:00Z is 1793491200,
-    // 2026-11-30T00:00:00Z 1795996800, 2026-11-30T23:59:59Z 1796083199, 9999-12-31T23:59:59Z 253402300799.
-    #[test]
-    fn time_bounds() {
-        let bounds = |t: Time| (t.first_ms(1_796_083_199_999), t.last_ms(1_796_083_199_999));
-        let month = Date::parse_month("2026-11").map(Time::Month);
-        assert_eq!(
-            month.map(bounds),
-            Some((1_793_491_200_000, 1_796_083_199_999))
-        );
-        let day = Date::parse_day("2026-11-30").map(Time::Day);
-        assert_eq!(
-            day.map(bounds),
-            Some((1_795_996_800_000, 1_796_083_199_999))
-        );
-        for last in [
-            Date::parse_day("9999-12-31").map(Time::Day),
-            Date::parse_month("9999-12").map(Time::Month),
-        ] {
-            assert_eq!(last.map(|t| t.last_ms(0)), Some(253_402_300_799_999));
-        }
-        let back = bounds(Time::Back { hours: 24 });
-        assert_eq!(back, (1_795_996_799_999, 1_795_996_799_999));
-        let instant = Time::Instant {
-            ms: 1_795_874_591_250,
-        };
-        assert_eq!(bounds(instant), (1_795_874_591_250, 1_795_874_591_250));
-    }
-
-    // Property: each time form of the grammar parses to its value, and every other text is refused. Source of truth:
-    // docs/spec/cli.md#grammar, #event (`--at`) and docs/spec/api.md#time-values (`--arrived-since`); the instant
-    // 2027-05-14T09:41:12.104Z is 1810287672104 ms, from `date -u -d 2027-05-14T09:41:12Z +%s` = 1810287672 of GNU
-    // coreutils, which gives 1795874591 for 2026-11-28T14:03:11Z and 32535216000 for the start of 3001.
-    #[test]
-    fn time_forms() {
-        let day = |t| Date::parse_day(t).map(Time::Day);
-        assert_eq!(parse_since("2026-11-03").ok(), day("2026-11-03"));
-        assert_eq!(
-            parse_since("2026-11").ok(),
-            Date::parse_month("2026-11").map(Time::Month)
-        );
-        assert_eq!(parse_since("24h"), Ok(Time::Back { hours: 24 }));
-        assert_eq!(parse_since("30d"), Ok(Time::Back { hours: 720 }));
-        for bad in [
-            "0d",
-            "d",
-            "-3d",
-            "3w",
-            "1.5d",
-            "180 days",
-            "all",
-            "",
-            "99999999999d",
-        ] {
-            assert!(parse_since(bad).is_err(), "{bad}");
-        }
-        assert!(parse_until("30d").is_err());
-        assert_eq!(
-            parse_at("2027-05-14T09:41:12.104Z"),
-            Ok(Time::Instant {
-                ms: 1_810_287_672_104
-            })
-        );
-        assert_eq!(
-            parse_at("2027-05-14T09:41:12Z"),
-            Ok(Time::Instant {
-                ms: 1_810_287_672_000
-            })
-        );
-        assert_eq!(
-            parse_at("2027-05-14T09:41:12.1049Z"),
-            Ok(Time::Instant {
-                ms: 1_810_287_672_104
-            })
-        );
-        for bad in [
-            "2027-05-14T09:41:12+02:00",
-            "2027-05-14T24:00:00Z",
-            "2027-05-14T09:41Z",
-            "2027-05-14T09:41:12.Z",
-            "2027-05-14 09:41:12Z",
-            "24h",
-        ] {
-            assert!(parse_at(bad).is_err(), "{bad}");
-        }
-        for bad in ["1795874591000", "32535216000", "now", "all", "", "-1", "+1"] {
-            assert!(parse_arrived(bad).is_err(), "{bad}");
-        }
-        for (text, ms) in [
-            ("0", 0),
-            ("1795874591", 1_795_874_591_000),
-            ("32535215999", 32_535_215_999_000),
-            ("2026-11-28T14:03:11.250Z", 1_795_874_591_250),
-        ] {
-            assert_eq!(parse_arrived(text), Ok(Time::Instant { ms }));
-        }
-        for (text, ms) in [
-            ("1795874591", 1_795_874_591_999),
-            ("2026-11-28T14:03:11Z", 1_795_874_591_999),
-            ("2026-11-28T14:03:11.000Z", 1_795_874_591_000),
-        ] {
-            assert_eq!(parse_arrived_until(text), Ok(Time::Instant { ms }));
-        }
-        assert!(parse_arrived("2026-11-28T14:03:11.2501Z").is_err());
-        assert_eq!(parse_arrived("24h"), Ok(Time::Back { hours: 24 }));
-        assert_eq!(parse_arrived("2026-11-28").ok(), day("2026-11-28"));
-        assert_eq!(parse_version("0.5.0"), Ok("0.5.0".to_owned()));
-        for bad in ["v0.5.0", "0.5", "0.05.0", "0.5.0-rc1", "0..0"] {
-            assert!(parse_version(bad).is_err(), "{bad}");
         }
     }
 }

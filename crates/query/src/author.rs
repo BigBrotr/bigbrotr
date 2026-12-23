@@ -29,9 +29,11 @@ const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 const GIFT_WRAP: u16 = 1059;
 /// The statistics tables of the document, all of the day job.
-const TABLES: [&str; 5] = [
+const TABLES: [&str; 7] = [
     "author_kind",
     "author_relay",
+    "current",
+    "deletion",
     "relay_declared",
     "relay_list",
     "write_relay_span",
@@ -531,7 +533,6 @@ mod tests {
         let reader = db.reader().await;
         let q = Query::new(
             db.store_as(&reader).await,
-            db.clickhouse_as(&reader),
             Coordination::connect(&db.postgres_url()).await.unwrap(),
             Collect {
                 runs: true,

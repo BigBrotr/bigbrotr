@@ -8,6 +8,7 @@
 
 mod addresses;
 mod candidates;
+mod check;
 mod collection;
 pub(crate) mod cursor;
 mod door;
@@ -24,6 +25,7 @@ use std::fmt;
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, Provenance, RelayDoc, RelaysDoc, SessionsDoc};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
@@ -34,6 +36,7 @@ use crate::pg::rows::marked_day::Locator;
 use crate::{Error, Store, ch_error};
 
 pub use addresses::{AddressCount, address_counts};
+pub(crate) use candidates::DOCUMENT as CANDIDATES;
 pub use candidates::{Candidate, Candidates};
 pub use collection::Collections;
 pub use door::{Door, Limit, Limits};
@@ -196,30 +199,27 @@ pub async fn event_scan(
     })
 }
 
-/// The page of the collected relays of the event `id` at `at_ms` that `filter` names
-/// (docs/spec/api.md#res-event-relays), at most `limit` items after the cursor `after`, a `next` of an earlier page.
-/// `NoRelay` for the URL of a relay that collect did not read up to then.
+/// The page of the collected relays of the event `id` at `at` that `filter` names (docs/spec/api.md#res-event-relays), at
+/// most `limit` items after the cursor `after`, a `next` of an earlier page. A span back from `now_ms` as `at` is one
+/// instant on every page: that of page 1. `NoRelay` for the URL of a relay that collect did not read up to then.
 pub async fn event_relays(
     door: impl Into<Door<'_>>,
     id: &EventId,
-    at_ms: Option<i64>,
+    at: Option<Time>,
     now_ms: i64,
     filter: &EventRelayFilter,
     limit: usize,
     after: Option<&str>,
 ) -> Result<EventRelaysDoc, LookupError> {
     let door = door.into();
-    let asked = page::Asked {
-        filter,
-        at_ms,
-        limit,
-        after,
-    };
     door.within(async {
         let reads = Reads::of(door).await?;
+        let place = page::place(id, filter, at, after, now_ms)?;
+        let [at] = place.at;
+        let at_ms = at.map(|ms| i64::try_from(ms).unwrap_or(i64::MAX));
         let (at_ms, before) = reads.start(at_ms, now_ms).await?;
         let body = reads.by_id(&hex::encode(id.0), &before).await?;
-        page::relays(&reads, &body, at_ms, &asked).await
+        page::relays(&reads, &body, at_ms, filter, &place, limit).await
     })
     .await
 }
@@ -234,7 +234,8 @@ pub async fn relay(
     now_ms: i64,
 ) -> Result<RelayDoc, LookupError> {
     let door = door.into();
-    door.within(relay::relay(door, url, collect, now_ms, None))
+    // On the heap: the reads of the whole document make a future of 16 KB, which every caller would hold.
+    door.within(Box::pin(relay::relay(door, url, collect, now_ms, None)))
         .await
 }
 
@@ -247,8 +248,8 @@ pub async fn relay_with(
     collections: &Collections,
 ) -> Result<RelayDoc, LookupError> {
     let door = door.into();
-    door.within(relay::relay(door, url, collect, now_ms, Some(collections)))
-        .await
+    let one = relay::relay(door, url, collect, now_ms, Some(collections));
+    door.within(Box::pin(one)).await
 }
 
 /// The registry number of the relay of `url`; `None` when `collect` does not read it now, as an alias.
@@ -304,29 +305,32 @@ pub async fn candidates(
     candidates::candidates(store, limit, after).await
 }
 
-/// The page of the checks of the relay of `url` (`-/checks`), newest first.
+/// The page of the checks of the relay of `url` (`-/checks`), newest first, at `now_ms`: a span of the window counts
+/// back from it on page 1, and every later page has the window of page 1 (docs/spec/api.md#pagination).
 pub async fn checks(
     door: impl Into<Door<'_>>,
     url: &RelayUrl,
     filter: &CheckFilter,
     limit: usize,
     after: Option<&str>,
+    now_ms: i64,
 ) -> Result<ChecksDoc, LookupError> {
     let door = door.into();
-    door.within(pages::checks(door, url, filter, limit, after))
+    door.within(pages::checks(door, url, filter, limit, after, now_ms))
         .await
 }
 
-/// The page of the sessions of the address of `url` (`-/sessions`), newest first.
+/// The page of the sessions of the address of `url` (`-/sessions`), newest first, with the window rule of `checks`.
 pub async fn sessions(
     door: impl Into<Door<'_>>,
     url: &RelayUrl,
     filter: &SessionFilter,
     limit: usize,
     after: Option<&str>,
+    now_ms: i64,
 ) -> Result<SessionsDoc, LookupError> {
     let door = door.into();
-    door.within(pages::sessions(door, url, filter, limit, after))
+    door.within(pages::sessions(door, url, filter, limit, after, now_ms))
         .await
 }
 

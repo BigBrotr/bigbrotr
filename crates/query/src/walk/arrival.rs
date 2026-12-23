@@ -3,7 +3,7 @@
 //! sightings for a `relay` condition, the marks of its item. The position moves over decided rows and over read slices
 //! only, so a page that the budget ends early is short and never skips a row.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventItem;
@@ -11,8 +11,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    BATCH, Body, Group, IN_ORDER, Loc, Member, Reads, body_reads, one_of, prefix, sightings, unhex,
-    window,
+    Absent, BATCH, Body, Group, IN_ORDER, Loc, Member, Read, Reads, body_reads, one_of, prefix,
+    sightings, unhex, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -35,7 +35,7 @@ struct Arrival {
 /// A page by arrival as the walk fills it.
 struct Arrivals {
     items: Vec<EventItem>,
-    /// The position that the request reached; `None` before it reached one.
+    /// The position that the request reached; `None` before it reached one, and when `arrived_until` ended the walk.
     at: Option<Key>,
 }
 
@@ -53,26 +53,29 @@ fn whole_groups(rows: &[Arrival], n: usize) -> usize {
 }
 
 /// What a client changes when its request was refused and its position did not move. The time can be enough at the next
-/// try; the rows are the same at each try and each cursor. Those that a filter brings with it are the versions of its
-/// addresses, all read before the first slice. The cursor belongs to the filter with every address.
+/// try; the rows are the same at each try and each cursor. Those that a filter brings with it are its ids and the
+/// versions of its coordinates, all read before the first slice. The cursor belongs to the filter with all of them.
 fn fix(f: &Filter, cause: TooBroad, has_cursor: bool) -> Vec<String> {
     let mut fix = Vec::new();
     if matches!(cause, TooBroad::Time(_)) {
-        fix.push("send the same request again");
+        fix.push("send the same request again".to_owned());
     }
-    if f.addresses.len() > 1 {
-        fix.push(if has_cursor {
-            "fewer addresses, without the cursor"
-        } else {
-            "fewer addresses"
-        });
+    let start = if has_cursor {
+        ", without the cursor"
+    } else {
+        ""
+    };
+    for (field, n) in [("ids", f.ids.len()), ("coordinates", f.coordinates.len())] {
+        if n > 1 {
+            fix.push(format!("fewer {field}{start}"));
+        }
     }
     // the first batch has the rows of a page
     if matches!(cause, TooBroad::Memory(_)) && f.limit > 1 {
-        fix.push("lower limit");
+        fix.push("lower limit".to_owned());
     }
-    fix.push(USE_SQL);
-    fix.into_iter().map(str::to_owned).collect()
+    fix.push(USE_SQL.to_owned());
+    fix
 }
 
 /// The conditions of a request on the rows of `by_arrival`.
@@ -80,7 +83,7 @@ struct Conditions<'f> {
     f: &'f Filter,
     /// Those that the columns of `by_arrival` can hold.
     sql: String,
-    /// The ids of the current versions of `f.addresses`, lower-case hex.
+    /// The ids of the current versions of `f.coordinates`, lower-case hex.
     current: Option<Vec<String>>,
 }
 
@@ -187,7 +190,7 @@ impl Reads<'_> {
         mut self,
         f: &Filter,
         page: Option<Key>,
-    ) -> Result<(Vec<EventItem>, Option<Key>), ReadError> {
+    ) -> Result<Read, ReadError> {
         let before = self.q.look(Locator::ByArrival).await?;
         before.complete()?;
         self.keep_for_marks();
@@ -195,7 +198,12 @@ impl Reads<'_> {
             items: Vec::new(),
             at: page,
         };
-        match self.arrive(f, page, usize::from(f.limit), &mut out).await {
+        let mut absent = None;
+        let read = async {
+            absent = self.looked_up(f).await?;
+            self.arrive(f, page, usize::from(f.limit), &mut out).await
+        };
+        match read.await {
             Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
             Err(ReadError::QueryTooBroad { budget, cause, .. }) => {
                 return Err(ReadError::QueryTooBroad {
@@ -206,8 +214,24 @@ impl Reads<'_> {
             }
             done => done?,
         }
+        let not_found = self.not_found(absent, &out.items).await?;
         self.q.missed(&before).await?;
-        Ok((out.items, out.at))
+        Ok(Read {
+            not_found,
+            items: out.items,
+            next: out.at,
+        })
+    }
+
+    /// What `f` names and the record does not hold, read before the first slice. Every request reads the ids and the
+    /// versions of the coordinates again. They leave half of the budget to the walk, so a list that passes at one cursor
+    /// passes at the next one too.
+    async fn looked_up(&mut self, f: &Filter) -> Result<Option<Absent>, ReadError> {
+        let half = self.budget.max_rows_to_read / 2;
+        let kept = std::mem::replace(&mut self.kept, half);
+        let absent = self.absent(f, &HashSet::new()).await?;
+        self.kept = kept;
+        Ok(absent)
     }
 
     async fn arrive(
@@ -230,37 +254,39 @@ impl Reads<'_> {
             out.at = page.or(Some(start));
             return Ok(());
         };
+        // No epoch at or before the end can still come: a walk that reached its last one has ended.
+        let is_over = f.arrived_until.is_some_and(|until| until <= end);
+        let last = f.arrived_until.map_or(end, |until| until.min(end));
         // The row of the cursor is read again when its group is.
         let again = usize::from(page.is_some_and(|k| At::after(k).is_some_and(|at| at.end() != k)));
-        let mut from = match page {
-            Some(key) => At::after(key),
-            None => Some(At {
+        // A number is a time, so an instant is a position: no table is read for it.
+        let start = f.arrived_since.map(|epoch| At { epoch, id8: 0 });
+        let end = At {
+            epoch: end,
+            id8: u64::MAX,
+        };
+        let mut from = match (page, start) {
+            (Some(key), start) => At::after(key).map(|at| start.map_or(at, |start| at.max(start))),
+            (None, Some(start)) => Some(start),
+            (None, None) if f.is_from_now() => end.next(),
+            (None, None) => Some(At {
                 epoch: self.first_epoch(f).await?,
                 id8: 0,
             }),
         };
-        if from.is_none_or(|from| from.epoch > end) {
-            let end = At {
-                epoch: end,
-                id8: u64::MAX,
-            };
-            out.at = page.or(Some(end.end()));
+        if from.is_none_or(|from| from.epoch > last) {
+            out.at = page.or(Some(end.end())).filter(|_| !is_over);
             return Ok(());
         }
-        let current = if f.addresses.is_empty() {
+        let current = if f.coordinates.is_empty() {
             None
         } else {
-            // Every request reads them again. They leave half of the budget to the walk, so a list that passes at one
-            // cursor passes at the next one too.
-            let half = self.budget.max_rows_to_read / 2;
-            let kept = std::mem::replace(&mut self.kept, half);
             let current = self.current_versions(f).await?;
-            self.kept = kept;
-            Some(current.into_iter().map(|l| l.idp).collect())
+            Some(current.into_iter().map(|c| c.body.idp).collect())
         };
         let c = Conditions::new(f, current);
-        // the slices share what the addresses left, so that a quarter of it stays for the bodies and the marks
-        let mut epochs = Epochs::new(end, self.budget.max_rows_to_read - self.spent);
+        // the slices share what the lists left, so that a quarter of it stays for the bodies and the marks
+        let mut epochs = Epochs::new(last, self.budget.max_rows_to_read - self.spent);
         // The first statement takes the rows of the page, the next ones those of the slice; the rows are decided in
         // batches that grow, so a page whose first rows match reads no body more.
         let (mut n, mut batch) = (want + again, want + again);
@@ -294,6 +320,9 @@ impl Reads<'_> {
             }
             out.at = Some(span.to.end());
             from = span.to.next();
+        }
+        if is_over {
+            out.at = None;
         }
         Ok(())
     }

@@ -354,7 +354,7 @@ pub(crate) fn hex_of(tag: u8, n: u64) -> String {
     )
 }
 
-/// One `full` event: its body row, its rows in `id_index` and `by_author`, inserted on the day of `created_at`.
+/// One `full` event: its body row, its rows in `id_index`, `by_author` and `by_time`, inserted on the day of `created_at`.
 #[derive(Clone, Debug)]
 pub(crate) struct Ev {
     pub(crate) id: String,
@@ -412,6 +412,14 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
         db,
         &format!(
             "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events \
+             {only}"
+        ),
+    )
+    .await;
+    ch(
+        db,
+        &format!(
+            "INSERT INTO by_time SELECT kind, created_at, substring(id, 1, 8), substring(pubkey, 1, 4) FROM events \
              {only}"
         ),
     )

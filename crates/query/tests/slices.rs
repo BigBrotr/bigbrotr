@@ -6,7 +6,7 @@
 
 mod common;
 
-use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query};
+use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, INS, Read, Reads, T0, bodies, budget, database, direct, estimated, filter,
@@ -216,8 +216,8 @@ async fn sorted_read_starts_with_an_hour() {
 // Property: an event dated after the request is first on its page, with no `until` and with an `until` a year ahead, for
 // a read in key order and for a sorted one, inside a budget that only a slice fits; a second with more rows than the
 // budget is refused with the estimate of that slice, also when it is the first one before it; and a range with `since`
-// above `until` is an empty page. Source of truth: the fixture, and docs/spec/api.md#read-paths ("The first slice",
-// "The refusal").
+// above `until` is refused, with no read of the record. Source of truth: the fixture, and docs/spec/api.md#read-paths
+// ("The first slice", "The refusal") and #time-values (`since` is not after `until`).
 #[tokio::test]
 async fn future_and_crowded_second() {
     let db = fixture().await;
@@ -256,24 +256,18 @@ async fn future_and_crowded_second() {
     let page = q.events(&f, None, budget(20_000)).await.unwrap();
     assert_eq!(ids_of(&page), direct(&db, "kind = 3").await[..100]);
 
-    let reads = Reads::from_now(&db).await;
-    let f = filter(&format!(
-        r#"{{"kinds": [1], "since": {END}, "until": {}}}"#,
-        END - 1
-    ));
-    let page = q.events(&f, None, budget(1_000)).await.unwrap();
-    assert!(page.items == Some(vec![]) && page.page.next.is_none());
-    q.events(&filter(r#"{"kinds": [9999]}"#), None, budget(20_000))
-        .await
-        .unwrap();
-    // only the reads of the second request: the first ran none
-    assert!(
-        reads
-            .so_far(&db)
-            .await
-            .iter()
-            .all(|r| r.sql.contains("9999"))
-    );
+    // One second is a range; one that ends before its start is no filter, so nothing can read the record for it.
+    let range = |until: u64| format!(r#"{{"kinds": [3], "since": {END}, "until": {until}}}"#);
+    let page = q.events(&filter(&range(END)), None, budget(20_000)).await;
+    let crowd = direct(&db, &format!("kind = 3 AND created_at = {END}")).await;
+    assert_eq!(ids_of(&page.unwrap()), crowd[..100]);
+    match Filter::parse(range(END - 1).as_bytes(), 0) {
+        Err(ReadError::InvalidFilter { errors }) => {
+            let fields: Vec<&str> = errors.iter().map(|e| e.field.as_str()).collect();
+            assert_eq!(fields, ["since"], "{errors:?}");
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// The ids of every page of `f` from the first, and the number of requests.

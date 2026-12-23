@@ -213,7 +213,8 @@ pub enum OutboxReason {
     NotDeclaredForWrites,
     /// No session of the relay in the 90 days, and no check of collect; the counts are null.
     NotCollected,
-    /// No event of the window has the relay as a declared write relay; the counts are 0.
+    /// The record holds no event of the last 90 days that names the relay as a write relay and that the relay still has
+    /// to hold: the current version, neither deleted nor expired; the counts are 0.
     NoEvents,
     /// Such events exist, and provenance was off on or after the insert day of each, so no relay of a copy was written
     /// then; the counts are 0.
@@ -234,7 +235,8 @@ pub struct DeclaredRelayFields {
     pub marker: Marker,
     /// The events of `expected` with a sighting on the relay, at the time of the request.
     pub seen: Option<u64>,
-    /// The author's events of the 90 days before the cut that the relay was expected to hold.
+    /// The author's events of the 90 days before the cut that the relay was expected to hold and still has to: a version
+    /// that is not the current one, a deleted event, an expired one and a request to vanish are in neither number.
     pub expected: Option<u64>,
     /// `seen / expected`; null with a `reason`.
     pub share: Option<f64>,
