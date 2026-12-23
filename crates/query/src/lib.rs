@@ -55,8 +55,6 @@ use search::Question;
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time: Duration,
-    /// The most rows with the words of a search that one request reads to rank them (docs/spec/api.md#search).
-    pub max_candidates: u64,
 }
 
 impl Budget {
@@ -64,7 +62,6 @@ impl Budget {
     pub const OPERATOR: Budget = Budget {
         max_rows_to_read: 200_000_000,
         max_time: Duration::from_secs(10),
-        max_candidates: 25_000,
     };
 }
 
@@ -131,7 +128,7 @@ impl Query {
         let mut doc = EventsDoc {
             format: EventsFormat::V1,
             items: None,
-            matching: None,
+            matching_at_most: None,
             skipped_kinds: self.skipped(f),
             not_found: None,
             missing: Missing::default(),
@@ -149,15 +146,14 @@ impl Query {
         let reads = walk::Reads::new(self, first_plan(*fixed, f), budget, question);
         let page = match fixed {
             Some(Plan::Arrival) => reads.by_arrival(f, *page).await?,
-            Some(Plan::Search) => reads.by_rank(f, *page).await?,
             _ => reads.by_created_at(f, *page, path).await?,
         };
-        // the other two orders have no `created_at` down to which a page is whole
-        if !matches!(page.plan, Plan::Arrival | Plan::Search) {
+        // a page by arrival has no `created_at` down to which it is whole
+        if page.plan != Plan::Arrival {
             doc.read_to = page.next.map(|key| key.at);
         }
         doc.page.plan = page.plan.as_str().to_owned();
-        doc.matching = page.matching;
+        doc.matching_at_most = page.matching_at_most;
         doc.not_found = page.not_found;
         doc.missing = self.unknown_marks(&page.items);
         doc.items = Some(page.items);

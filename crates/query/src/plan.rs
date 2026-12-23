@@ -26,7 +26,7 @@ pub enum Plan {
     Arrival,
     /// `relay`: `sightings` by `created_at`, then `id_index` and the key of `events`.
     RelaySightings,
-    /// `search`: the text index, whatever else the filter has: the ranking needs every match.
+    /// `search`: the text index, with the other fields of the key of `events` beside it, then the key of `events`.
     Search,
     /// A count of whole days of kinds: `kind_day` (docs/spec/api.md#counts).
     KindDay,
@@ -60,6 +60,8 @@ pub enum Table {
     Tags(char),
     ByTime,
     Sightings,
+    /// The rows of `events` that hold the words of the search, by the text index.
+    Text,
 }
 
 impl Table {
@@ -71,6 +73,7 @@ impl Table {
             Table::Tags(_) => Plan::Tags,
             Table::ByTime => Plan::ByTime,
             Table::Sightings => Plan::RelaySightings,
+            Table::Text => Plan::Search,
         }
     }
 }
@@ -99,7 +102,7 @@ const HASHED: u64 = 2;
 impl Path {
     fn new(main: Table, f: &Filter) -> Path {
         let has_open_tags = match main {
-            Table::Events => false,
+            Table::Events | Table::Text => false,
             Table::Tags(_) => f.tags.len() > 1,
             _ => !f.tags.is_empty(),
         };
@@ -122,7 +125,7 @@ impl Path {
     /// The path of a count: no body decides, so `by_author` does where the tables hold 4 bytes of an author. As many
     /// authors share those (docs/spec/data.md#locators), 8 are taken for a whole key, as the statistics do.
     pub(crate) fn of_count(mut self, f: &Filter) -> Path {
-        let is_long = matches!(self.main, Table::Events | Table::ByAuthor);
+        let is_long = matches!(self.main, Table::Events | Table::ByAuthor | Table::Text);
         if !f.authors.is_empty() && !is_long && !self.sets.contains(&Table::ByAuthor) {
             self.sets.push(Table::ByAuthor);
         }
@@ -173,11 +176,9 @@ impl fmt::Display for Path {
 }
 
 /// The one plan of a filter that names its events, or its order; `None` for a filter that a walk by `created_at`
-/// answers by one of `paths`. A search ranks every match, so its plan is the first, whatever else the filter has.
+/// answers by one of `paths`.
 pub fn fixed(f: &Filter) -> Option<Plan> {
-    if f.search.is_some() {
-        Some(Plan::Search)
-    } else if f.sort == EventSort::ArrivedMs {
+    if f.sort == EventSort::ArrivedMs {
         Some(Plan::Arrival)
     } else if !f.ids.is_empty() {
         Some(Plan::IdIndex)
@@ -187,7 +188,16 @@ pub fn fixed(f: &Filter) -> Option<Plan> {
 }
 
 /// Every path to the events of `f` newest first, none twice, at least one. Each gives the same events in the same order.
+/// A search has one, whatever else the filter has.
 pub fn paths(f: &Filter) -> Vec<Path> {
+    match f.search {
+        Some(_) => vec![Path::new(Table::Text, f)],
+        None => paths_of_fields(f),
+    }
+}
+
+/// The paths of the fields of `f` but `search`, whose words the body of each event then shows.
+pub(crate) fn paths_of_fields(f: &Filter) -> Vec<Path> {
     let path = |main| Path::new(main, f);
     let mut paths = Vec::new();
     if !f.authors.is_empty() && !f.kinds.is_empty() {
@@ -245,8 +255,8 @@ mod tests {
         r#""authors": ["1111111111111111111111111111111111111111111111111111111111111111"]"#;
     const RELAY: &str = r#""relay": "wss://relay.example.com""#;
 
-    // Property: a filter that names its events or its order has one plan, whatever else it holds: search, then arrival,
-    // then ids, then coordinates; any other filter has none. Source of truth: the first rows of the table of
+    // Property: a filter that names its events or its order has one plan, whatever else it holds: arrival, then ids, then
+    // coordinates; any other filter has none. Source of truth: the first rows of the table of
     // docs/spec/api.md#read-paths, read by hand.
     #[test]
     fn plans_that_are_fixed() {
@@ -257,8 +267,8 @@ mod tests {
             (vec![address], Some(Plan::Address)),
             (vec![id, address, A], Some(Plan::IdIndex)),
             (vec![address, r##""#t": ["x"]"##], Some(Plan::Address)),
-            (vec![r#""search": "x""#, RELAY], Some(Plan::Search)),
-            (vec![r#""search": "x""#, id, address], Some(Plan::Search)),
+            (vec![r#""search": "x""#, id], Some(Plan::IdIndex)),
+            (vec![r#""search": "x""#, RELAY], None),
             (vec![id, r#""sort": "arrived_ms""#], Some(Plan::Arrival)),
             (vec![A, r#""kinds": [1]"#, RELAY], None),
             (vec![], None),
@@ -326,6 +336,8 @@ mod tests {
                     "Sightings with Tags('t')",
                 ],
             ),
+            (&[r#""search": "x""#, A, kinds, t], &["Text"]),
+            (&[r#""search": "x""#, RELAY], &["Text, then relay"]),
         ] {
             assert_eq!(of(fields), expected, "{fields:?}");
         }

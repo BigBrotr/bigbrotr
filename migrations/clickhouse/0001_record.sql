@@ -1462,7 +1462,7 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     use_skip_indexes = 1 CONST,                -- a search that skips the text index gives wrong rows
     use_skip_indexes_if_final = 1 CONST,
     use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
-    use_query_condition_cache = 0 CONST,       -- else the candidates of a search are not counted from the index alone
+    use_query_condition_cache = 0 CONST,       -- else the rows of a search are not counted from the index alone
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once

@@ -108,7 +108,6 @@ impl At {
         let mut id = [0xff; 32];
         id[..8].copy_from_slice(&self.id8.to_be_bytes());
         Key {
-            place: 0,
             at: self.epoch,
             id: EventId(id),
         }
@@ -222,7 +221,7 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
-            matching: None,
+            matching_at_most: None,
             plan: self.plan,
         })
     }
@@ -252,7 +251,6 @@ impl Reads<'_> {
         let Some(end) = self.q.end_of_walk().await? else {
             // no epoch yet: the start of the data
             let start = Key {
-                place: 0,
                 at: 0,
                 id: EventId([0; 32]),
             };
@@ -390,7 +388,7 @@ impl Reads<'_> {
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
-        let bodies = |n: usize| body_reads::<Body>(f, None, &locs[..n], &member);
+        let bodies = |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let n = self
             .fitting(f, &groups, |n| {
@@ -413,7 +411,6 @@ impl Reads<'_> {
             let key = (r.idp.clone(), r.kind, r.created_at, r.pk.clone());
             for b in of.get(&key).into_iter().flatten() {
                 let key = Key {
-                    place: 0,
                     at: r.epoch,
                     id: b.key()?.id,
                 };
@@ -456,7 +453,6 @@ mod tests {
             let mut id = [rest; 32];
             id[..8].copy_from_slice(&[0, 0, 0, 0, 0, 0, 1, head]);
             Key {
-                place: 0,
                 at,
                 id: EventId(id),
             }
@@ -466,7 +462,6 @@ mod tests {
         assert_eq!(At::after(key(9, 2, 0xfe)), at(9, 0x102));
         assert_eq!(At::after(key(9, 2, 0xff)), at(9, 0x103));
         let last = |at: u64| Key {
-            place: 0,
             at,
             id: EventId([0xff; 32]),
         };

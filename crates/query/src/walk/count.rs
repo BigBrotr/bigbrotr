@@ -8,8 +8,8 @@ use std::collections::BTreeMap;
 use bigbrotr_core::doc::{CountBasis, CountGroup, Cut, DayCount, GroupBy, KindCount};
 
 use super::estimate::{fits, sum};
-use super::{Id, Reads, SET, Source, Start, fix, now};
-use crate::error::date;
+use super::{FINAL, Id, Reads, SET, Source, Start, between, fix, now};
+use crate::error::{date, first_of_month};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
@@ -106,12 +106,6 @@ fn day(day: u64) -> String {
     date(i32::try_from(day).unwrap_or(i32::MAX))
 }
 
-/// The first day of the month of `day`.
-fn first_of_month(day: u64) -> u64 {
-    let of_month: u64 = self::day(day)[8..].parse().unwrap_or(1);
-    day + 1 - of_month
-}
-
 impl Reads<'_> {
     /// The number of the distinct events of `f`, on `path` or on the cheapest one, and of each group of `by`.
     pub(crate) async fn count(
@@ -123,10 +117,7 @@ impl Reads<'_> {
         let mut groups = Groups::new(by);
         if let Some(plan) = plan::fixed(f) {
             self.plan = plan;
-            return match plan {
-                Plan::Search => self.of_search(f, groups).await,
-                _ => self.of_bodies(f, None, groups).await,
-            };
+            return self.of_bodies(f, None, groups).await;
         }
         if f.relay.is_some() {
             self.relay = self.relay_addresses(f).await?;
@@ -141,6 +132,9 @@ impl Reads<'_> {
         if !path.holds_all() || self.q.has_removed(&source.locators).await? {
             return self.of_bodies(f, Some(path), groups).await;
         }
+        if path.main == Table::Text {
+            return self.of_search(f, &source, groups).await;
+        }
         let mut slicer = Slicer::of_count(f.since, now(), self.budget.max_rows_to_read);
         let whole = slicer.whole(f.until);
         let rows = self.rows_of(&source, f, &whole).await?;
@@ -149,7 +143,7 @@ impl Reads<'_> {
                 return Ok(counted);
             }
             let sum = sum(&rows);
-            let since = self.since_that_fits(&source, f, &slicer, whole).await?;
+            let since = self.since_that_fits(&source, f, &slicer, whole, 1).await?;
             return Err(self.over(sum, fix(f)).with_fits(since));
         }
         self.spent += sum(&rows).unwrap_or(0);
@@ -199,14 +193,56 @@ impl Reads<'_> {
         })
     }
 
-    /// The same of a search: of every candidate that holds its phrases.
-    async fn of_search(mut self, f: &Filter, mut groups: Groups) -> Result<Counted, ReadError> {
-        let of = (groups.sql(), groups.keys());
-        for (key, n) in self.matching(f, (&of.0, of.1)).await? {
-            groups.add(key, n);
+    /// The same of a search, month by month: the keys of the rows that match, by the text index, then the events of these
+    /// keys as they are now. So a row that a merge has not replaced yet is no event more, and an event that lost its
+    /// content is none.
+    async fn of_search(
+        mut self,
+        f: &Filter,
+        source: &Source,
+        mut groups: Groups,
+    ) -> Result<Counted, ReadError> {
+        // each of the two takes the granules of the matches
+        const READS: u64 = 2;
+        let mut slicer = Slicer::of_months(f.since, now(), self.budget.max_rows_to_read);
+        let whole = slicer.whole(f.until);
+        let rows = self.rows_of(source, f, &whole).await?;
+        let twice = |rows: &[Option<u64>]| sum(rows).map(|rows| rows.saturating_mul(READS));
+        if !twice(&rows).is_some_and(|rows| self.has_room(rows)) {
+            let since = self.since_that_fits(source, f, &slicer, whole, READS);
+            let since = since.await?;
+            return Err(self.over(twice(&rows), fix(f)).with_fits(since));
         }
-        if groups.is_too_many() {
-            return Err(self.too_broad(TooBroad::Groups, vec![by_fewer(groups.by)]));
+        let phrases = self
+            .question
+            .as_ref()
+            .map(|q| q.conditions("content", true));
+        let phrases = phrases.unwrap_or_default().into_iter();
+        let phrases: String = phrases.map(|c| format!(" AND {c}")).collect();
+        let mut top = Some(f.until);
+        while let Some(to) = top {
+            let month = slicer.month(to);
+            let rows = twice(&self.rows_of(source, f, &month).await?);
+            if rows.is_none_or(|rows| rows > 0) {
+                self.spent = self.spent.saturating_add(rows.unwrap_or(0));
+                let sql = format!(
+                    "SELECT {} AS g, count() FROM bigbrotr.events AS e FINAL \
+                     WHERE (e.kind, e.pubkey, e.created_at, e.id) IN \
+                     (SELECT kind, pubkey, created_at, id {}{phrases}) AND e.level = 'full'{} \
+                     GROUP BY g ORDER BY g LIMIT {} {FINAL}",
+                    groups.sql(),
+                    source.rows(&month, &Start::at(month.to)),
+                    between(month.from, month.to),
+                    groups.keys()
+                );
+                for (key, n) in self.fetch::<(u64, u64)>(&sql, f).await? {
+                    groups.add(key, n);
+                }
+                if groups.is_too_many() {
+                    return Err(self.too_broad(TooBroad::Groups, vec![by_fewer(groups.by)]));
+                }
+            }
+            top = slicer.below(&month).map(Some);
         }
         Ok(Counted {
             count: groups.count(),

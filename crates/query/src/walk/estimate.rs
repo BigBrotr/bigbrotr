@@ -1,11 +1,12 @@
 //! What a read costs before it runs, held against the budget of its request (docs/spec/api.md#budget), and which path
 //! reads a range for the least (docs/spec/api.md#read-paths, "The cheapest path"). Each number is of rows, and a row that
-//! a merge has not replaced yet is one of them: it says what a read takes, and no answer gives it as a number of events.
-//! So this is the one place that may count with a plain `count()` (docs/spec/data.md#exact-counts).
+//! a merge has not replaced yet is one of them: it says what a read takes, and an answer gives it only as an upper bound,
+//! named as one (`matching_at_most`). So this is the one place that may count with a plain `count()`
+//! (docs/spec/data.md#exact-counts).
 
 use std::collections::HashMap;
 
-use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix};
+use super::{ESTIMATE, Reads, Rows, SET, Source, Start, Walk, Way, between, fix, window};
 use crate::filter::Filter;
 use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
@@ -49,15 +50,6 @@ impl Cost {
     }
 }
 
-/// The rows that the text index finds for `cond`. The engine counts them from the index alone, with no row read, only
-/// with no cached condition.
-fn found(cond: &str) -> String {
-    format!(
-        "SELECT count() FROM bigbrotr.events AS e WHERE {cond} \
-         SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0"
-    )
-}
-
 impl Reads<'_> {
     /// The rows that `sql` would read. `None`: they pass the row limit of the user, and the engine, which counts them as
     /// for the read, refused the estimate itself.
@@ -91,23 +83,37 @@ impl Reads<'_> {
         }
     }
 
-    /// The rows that a search must read for `cond`, which the text index alone answers.
-    pub(super) async fn rows_to_rank(&self, cond: &str, f: &Filter) -> Result<u64, ReadError> {
-        Ok(self.fetch::<u64>(&found(cond), f).await?.pop().unwrap_or(0))
-    }
-
-    /// The same for a `cond` that also reads columns; `None`: that read does not fit the request.
-    pub(super) async fn rows_to_rank_with_fields(
-        &mut self,
-        cond: &str,
-        f: &Filter,
-    ) -> Result<Option<u64>, ReadError> {
-        let rows = self.estimated(&found(cond), f).await?;
-        let Some(rows) = rows.filter(|rows| self.has_room(*rows)) else {
+    /// The rows that the search of `f` matches in its whole range, a phrase and the other fields included: no fewer than
+    /// its events, for a row that a merge has not replaced yet is one of them. `None` when the read of them costs more
+    /// than the page did or has no time, and for the fields that are in no row of `events`. For words alone the engine
+    /// counts them from the index, with no row read, but only with no cached condition.
+    pub(super) async fn matching_at_most(&self, f: &Filter) -> Result<Option<u64>, ReadError> {
+        let is_in_row = f.ids.is_empty() && f.coordinates.is_empty() && f.relay.is_none();
+        let Some(question) = self.question.as_ref().filter(|_| is_in_row) else {
             return Ok(None);
         };
-        self.spent += rows;
-        Ok(Some(self.rows_to_rank(cond, f).await?))
+        let of = Rows::of(Table::Text, f, &self.relay);
+        let phrases = question.conditions("content", true);
+        let phrases = phrases.iter().map(|c| format!(" AND {c}"));
+        let sql = format!(
+            "SELECT count() {}{}{} SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0",
+            of.from,
+            window(f, "created_at"),
+            phrases.collect::<String>(),
+        );
+        let count = async {
+            match self.estimated(&sql, f).await? {
+                Some(rows) if rows <= self.spent && self.has_room(rows) => {
+                    self.fetch::<u64>(&sql, f).await
+                }
+                _ => Ok(Vec::new()),
+            }
+        };
+        match count.await {
+            Ok(rows) => Ok(rows.first().copied()),
+            Err(ReadError::QueryTooBroad { .. }) => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     /// The estimates of the reads of `slice`: the main table, then each set.
@@ -124,17 +130,19 @@ impl Reads<'_> {
         Ok(rows)
     }
 
-    /// The oldest `since` with which the count is inside the budget, as the estimates of the halves of `slice` say it.
+    /// The oldest `since` with which the count is inside the budget, as the estimates of the halves of `slice` say it;
+    /// `reads`: how often it reads the rows of its tables.
     pub(super) async fn since_that_fits(
         &self,
         source: &Source,
         f: &Filter,
         slicer: &Slicer,
         mut slice: Slice,
+        reads: u64,
     ) -> Result<Option<u64>, ReadError> {
         while let Some(half) = slicer.halved(&slice) {
             let rows = self.rows_of(source, f, &half).await?;
-            if fits(&rows, |rows| self.has_room(rows)) {
+            if fits(&rows, |rows| self.has_room(rows.saturating_mul(reads))) {
                 return Ok(Some(half.from));
             }
             slice = half;

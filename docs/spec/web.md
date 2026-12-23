@@ -635,8 +635,8 @@ A search box with the grammar of [api.md](api.md#search), a page of results orde
 
 - `/search` without `q` shows the box, the grammar and the index state, and runs no search.
 - A NIP-05 name from the universal box arrives as a phrase over kind 0, and the head says "Profiles that state this name (as written, not checked)" ([#home](#home)).
-- Each result shows why it is where it is, from `match` of the item (phrase match, terms matched). The head says "results 1 to N of M", M being `matching` of the answer.
-- A query over the budget shows the `422 query-too-broad` text with `estimate.candidates` and `budget.max_candidates`, both as rows to read, never as events; a query that gives no token shows the `422 search-unavailable` text.
+- The results are newest first. The head says "at most M events match", M being `matching_at_most` of the answer, and nothing where the answer has none. A page that its budget ended before it was full says "read down to" the day of `read_to`, with the link to go on.
+- A query that gives no token shows the `422 search-unavailable` text.
 - With `search` `building` the page says "text index building (41 %)" from `search_progress`; with `disabled` it says "search off" and lists the accepted forms of the box. The words are the ones of [#states](#states).
 
 Release: v0.9.

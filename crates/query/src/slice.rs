@@ -2,6 +2,8 @@
 //! estimate fits. `Slicer` goes down the seconds of `created_at`, `Epochs` up the numbers of the epochs. Pure: `walk`
 //! estimates the ranges and reads them.
 
+use crate::error::first_of_month;
+
 /// The length of the first slice; a slice over it takes at most a quarter of the budget.
 const HOUR: u64 = 3_600;
 /// Each slice of a page is this many times as long as the one before it.
@@ -49,6 +51,21 @@ pub(crate) struct Slice {
     len: u64,
 }
 
+/// The partitions of `events` (docs/spec/data.md#events): one for each month from the first of these seconds up to the
+/// last one, one for the time before, one for the time after.
+const MONTHS: std::ops::Range<u64> = 1_577_836_800..2_208_988_800;
+
+/// The first second of the partition of `at`.
+fn start_of_partition(at: u64) -> u64 {
+    if at < MONTHS.start {
+        0
+    } else if at >= MONTHS.end {
+        MONTHS.end
+    } else {
+        first_of_month(at / 86_400) * 86_400
+    }
+}
+
 /// The slices of one request.
 pub(crate) struct Slicer {
     since: u64,
@@ -58,6 +75,9 @@ pub(crate) struct Slicer {
     /// The length of the next slice; `None` before the first one.
     len: Option<u64>,
     growth: u64,
+    /// Each slice starts where a partition does: the text index says which rows of a part hold a word, whatever their
+    /// time, so a part of a month costs as much as the month.
+    of_months: bool,
 }
 
 impl Slicer {
@@ -68,6 +88,15 @@ impl Slicer {
             share: Share::new(budget),
             len: None,
             growth: GROWTH,
+            of_months: false,
+        }
+    }
+
+    /// The slices of a search: the month of the start first, then whole months.
+    pub(crate) fn of_months(since: Option<u64>, now: u64, budget: u64) -> Slicer {
+        Slicer {
+            of_months: true,
+            ..Slicer::new(since, now, budget)
         }
     }
 
@@ -100,9 +129,28 @@ impl Slicer {
         self.slice(top, u64::MAX)
     }
 
+    /// The newest second of a range up to `top` that counts.
+    fn end(&self, top: Option<u64>) -> u64 {
+        top.map_or(self.now, |t| t.min(self.now))
+    }
+
+    /// The part in one partition of the range that ends at `top`.
+    pub(crate) fn month(&self, top: Option<u64>) -> Slice {
+        self.slice_from(top, start_of_partition(self.end(top)))
+    }
+
     fn slice(&self, top: Option<u64>, len: u64) -> Slice {
-        let end = top.map_or(self.now, |t| t.min(self.now));
-        let from = end.saturating_sub(len - 1).max(self.since);
+        let from = self.end(top).saturating_sub(len - 1);
+        let from = if self.of_months {
+            start_of_partition(from)
+        } else {
+            from
+        };
+        self.slice_from(top, from)
+    }
+
+    fn slice_from(&self, top: Option<u64>, from: u64) -> Slice {
+        let (end, from) = (self.end(top), from.max(self.since));
         Slice {
             from,
             to: top,
@@ -110,14 +158,30 @@ impl Slicer {
         }
     }
 
-    /// `s` without the older half of its time before the request; `None` when that is one second.
+    /// `s` without the older half of its time before the request; `None` when that is one second, or one month of a
+    /// search.
     pub(crate) fn halved(&self, s: &Slice) -> Option<Slice> {
-        (s.len > 1).then(|| self.slice(s.to, s.len.div_ceil(2)))
+        let half = self.slice(s.to, s.len.div_ceil(2));
+        let shorter = |half: &Slice| half.from > s.from;
+        // the half of two months can start in the older one
+        let month = || self.of_months.then(|| self.month(s.to));
+        Some(half)
+            .filter(shorter)
+            .or_else(|| month().filter(shorter))
+    }
+
+    /// Whether `s` is longer than the first slice of a request can be.
+    fn is_long(&self, s: &Slice) -> bool {
+        if self.of_months {
+            s.from < start_of_partition(self.end(s.to))
+        } else {
+            s.len > HOUR
+        }
     }
 
     /// Whether `s`, estimated at `rows`, is inside the share of the slices.
     pub(crate) fn fits(&self, s: &Slice, rows: u64) -> bool {
-        self.share.holds(s.len > HOUR, rows)
+        self.share.holds(self.is_long(s), rows)
     }
 
     /// Whether the rest of a range, estimated at `rows`, fits in place of a slice that costs half of it at least. It can
@@ -331,6 +395,43 @@ mod tests {
         assert_eq!((ahead.from, ahead.to), (NOW + 10, None));
         assert_eq!(s.halved(&ahead), None);
         assert_eq!(s.whole(None), ahead);
+    }
+
+    // Property: each slice of a search starts where a partition of `events` does, the first one with the month of the
+    // request, and they follow each other down to `since` or to the second 0; the time before 2020 is one partition. A
+    // slice is halved at such a start, down to one month, which takes three quarters of the budget; more months take one
+    // quarter. Source of truth: the partition key of docs/spec/data.md#events, the calendar by hand.
+    #[test]
+    fn slices_of_months() {
+        // 2027-01-15, 2027-01-01, 2026-05-01, 2026-04-01, 2020-01-01
+        let (jan, may, apr, old) = (1_798_761_600, 1_777_593_600, 1_775_001_600, 1_577_836_800);
+        assert_eq!(NOW, jan + 14 * 86_400 + 8 * 3_600);
+        let all = walk(&mut Slicer::of_months(None, NOW, 100), None);
+        let from: Vec<u64> = all.iter().map(|s| s.from).collect();
+        // 14.3 days, 229 days back to 2026-05-16, 3,920 days back to 2015
+        assert_eq!(from, [jan, may, 0]);
+        for pair in all.windows(2) {
+            assert_eq!(pair[1].to, Some(pair[0].from - 1));
+        }
+        let cut = walk(&mut Slicer::of_months(Some(apr + 5), NOW, 100), None);
+        assert_eq!(cut.last().map(|s| s.from), Some(apr + 5));
+
+        let s = Slicer::of_months(None, NOW, 1_000);
+        let mut halves = vec![s.whole(Some(jan - 1))];
+        while let Some(half) = s.halved(&halves[halves.len() - 1]) {
+            assert_eq!(half.from, start_of_partition(half.from));
+            halves.push(half);
+        }
+        let month = halves[halves.len() - 1];
+        // 2026-12-01
+        assert_eq!((month.from, month.to), (1_796_083_200, Some(jan - 1)));
+        assert_eq!(month, s.month(Some(jan - 1)));
+        assert!(s.fits(&month, 750) && !s.fits(&month, 751));
+        let two = halves[halves.len() - 2];
+        assert!(s.fits(&two, 250) && !s.fits(&two, 251));
+        assert_eq!(s.month(Some(old - 1)).from, 0);
+        assert_eq!(s.month(Some(old)).from, old);
+        assert_eq!(s.month(None).from, jan);
     }
 
     // Property: the slices of a request take at most three quarters of its budget together, one longer than an hour at

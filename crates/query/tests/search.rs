@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 
 use bigbrotr_core::doc::{CountBasis, EventsDoc, GroupBy, ProblemDoc};
 use bigbrotr_query::search::analyzer::v1;
-use bigbrotr_query::{Budget, Cursor, Query, ReadError};
+use bigbrotr_query::{Budget, Filter, Query, ReadError};
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{ANSWER, T0, filter, run};
 use serde_json::json;
@@ -245,9 +246,6 @@ fn count<T>(list: &[T]) -> u64 {
     u64::try_from(list.len()).unwrap()
 }
 
-/// A search, its answer by the number of each event and `phrase` of it, and the number of its terms.
-type Case = (&'static str, &'static [(u64, bool)], u32);
-
 /// The number that `events` gave to each item of a page.
 fn numbers(page: &EventsDoc) -> Vec<u64> {
     let items = page.items.as_ref().unwrap();
@@ -266,9 +264,8 @@ async fn statements(db: &TempDb, n: usize) -> Vec<String> {
 }
 
 // Property: words are joined by AND; a quoted text, and a word of several tokens, is a phrase; a `key:value` is ignored and
-// a URL is not; the answer has the whole match first, then the phrases, then the others, each with `match`, and `matching`
-// counts the events that pass the phrases; a query with no token is refused. Source of truth: docs/spec/api.md#search, applied
-// by hand to seven texts.
+// a URL is not; the answer has the newest event first, and the number of the page counts the events that pass the phrases;
+// a query with no token is refused. Source of truth: docs/spec/api.md#search, applied by hand to seven texts.
 #[tokio::test]
 async fn grammar() {
     let (_db, q) = searching(&array(&[
@@ -281,37 +278,27 @@ async fn grammar() {
         "see https://nostr.example",
     ]))
     .await;
-    let cases: &[Case] = &[
-        ("nostr relays", &[(1, true), (2, false)], 2),
-        ("nostr relays nostr", &[(2, false), (1, false)], 2),
-        (r#""nostr relays""#, &[(1, true)], 2),
-        (r#""relays nostr""#, &[], 2),
-        (r#""fast relays" nostr"#, &[(2, false)], 3),
-        (r#""fast relays"#, &[(2, true), (1, false)], 2),
-        ("e-mail", &[(3, true)], 2),
-        ("e mail", &[(3, true), (4, false)], 2),
-        (
-            "language:en nostr",
-            &[(5, true), (7, true), (2, true), (1, true)],
-            1,
-        ),
-        ("https://nostr.example", &[(7, true)], 3),
-        ("nothing", &[], 1),
-    ];
-    for (text, matches, terms) in cases {
+    for (text, found) in [
+        ("nostr relays", &[2, 1][..]),
+        ("nostr relays nostr", &[2, 1]),
+        (r#""nostr relays""#, &[1]),
+        (r#""relays nostr""#, &[]),
+        (r#""fast relays" nostr"#, &[2]),
+        (r#""fast relays"#, &[2, 1]),
+        ("e-mail", &[3]),
+        ("e mail", &[4, 3]),
+        ("language:en nostr", &[7, 5, 2, 1]),
+        ("https://nostr.example", &[7]),
+        ("nothing", &[]),
+    ] {
         let f = filter(&searches(text));
         let page = q.events(&f, None, ANSWER).await.unwrap();
-        let found: Vec<u64> = matches.iter().map(|(n, _)| *n).collect();
         assert_eq!(numbers(&page), found, "{text}");
-        assert_eq!(page.matching, Some(count(&found)), "{text}");
+        assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
         assert_eq!(page.page.plan, "search");
-        assert_eq!(page.page.next, None);
-        for (item, (_, phrase)) in page.items.unwrap().iter().zip(*matches) {
-            let matched = item.matched.unwrap();
-            assert_eq!((matched.phrase, matched.terms), (*phrase, *terms), "{text}");
-        }
+        assert_eq!((page.page.next, page.read_to), (None, None));
         let counted = q.count(&f, None, ANSWER).await.unwrap();
-        assert_eq!(counted.count, Some(count(&found)), "{text}");
+        assert_eq!(counted.count, Some(count(found)), "{text}");
     }
     for text in ["", "  ", "\"\"", "!!! —", "language:en"] {
         let refused = refusal(q.events(&filter(&searches(text)), None, ANSWER).await);
@@ -346,82 +333,195 @@ async fn cjk_phrase() {
         let f = filter(&searches(text));
         let page = q.events(&f, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{text}");
-        assert_eq!(page.matching, Some(count(found)), "{text}");
+        assert_eq!(page.matching_at_most, Some(count(found)), "{text}");
     }
 }
 
-// Property: among 10,000 candidates the best match is first though it is the oldest; the pages follow each other in the
-// order of the ranking, with ties at one second by id, and each says how many match; an event whose content a later row
-// took away is none, though its old row is still there. Source of truth: the ranking of docs/spec/api.md#search, computed
-// here from the numbers of the fixture.
-#[tokio::test]
-async fn rank_full_candidates() {
+/// 256,000 events of the eight months before December 2026, in 32 parts that no merge joins. `common` is in nine of ten,
+/// `rare` in 16, `Big cat` in one of 40 and `cat, big` in as many others; about each second minute with one has more.
+async fn archive() -> (TempDb, Query) {
     let (db, q) = searching("['nothing']").await;
     run(&db, "SYSTEM STOP MERGES events").await;
-    // two events a second; the event 0 has a second of its own, the oldest
-    let text = "multiIf(n = 0 OR n = 10000, 'alpha beta', n % 100 = 0, 'the alpha beta', 'beta and alpha')";
-    let at = format!("{T0} + 100 + intDiv(n + 1, 2)");
-    for (rows, level, content, lowered) in [
-        ("numbers(10001)", "full", text, 0),
-        ("numbers(10000, 1)", "lean", "''", 1),
+    for part in 0..4 {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
+                 SELECT if(n % 8 = 0, 7, 1), SHA256(toString(n % 500)), \
+                 {T0} - 60 * intDiv(n * 7919 % {}, 60), SHA256(toString(n)), toFixedString('', 64), [], \
+                 concat('w', toString(n % 1000), if(n % 10 != 3, ' common', ''), if(n % 16000 = 5, ' rare', ''), \
+                 if(n % 40 = 0, ' Big cat', ''), if(n % 40 = 20, ' cat, big', '')), 10, 'full', {} \
+                 FROM (SELECT number * 4 + {part} AS n FROM numbers(64000))",
+                243 * 86_400,
+                common::INS,
+            ),
+        )
+        .await;
+    }
+    common::rebuild(&db, &[Locator::ByTime]).await;
+    (db, q)
+}
+
+/// The pages of `f` from the first one, up to `most`: each with its items.
+async fn pages(q: &Query, f: &Filter, budget: Budget, most: usize) -> Vec<EventsDoc> {
+    let mut pages: Vec<EventsDoc> = Vec::new();
+    while pages.len() < most {
+        let after = pages.last().map(common::next_of);
+        let Some(after) = after.map_or(Some(None), |next| next.map(Some)) else {
+            break;
+        };
+        pages.push(q.events(f, after.as_ref(), budget).await.unwrap());
+    }
+    pages
+}
+
+// search::newest_first. Property: a search gives the events that hold the words, newest first and at one second by id,
+// also with kinds, an author, dates and a phrase, over several pages, the last of them included. Source of truth: a scan
+// of the contents with no analyzer and no index.
+#[tokio::test]
+async fn newest_first() {
+    let (db, q) = archive().await;
+    let author: String = db
+        .clickhouse()
+        .query("SELECT lower(hex(SHA256('7')))")
+        .fetch_one()
+        .await
+        .unwrap();
+    let (common, cat) = ("content LIKE '% common%'", "content LIKE '% Big cat%'");
+    let (from, to) = (T0 - 100 * 86_400, T0 - 40 * 86_400);
+    let cases = [
+        (r#""search": "Common""#.to_owned(), common.to_owned()),
+        (
+            r#""search": "rare""#.to_owned(),
+            "content LIKE '% rare%'".to_owned(),
+        ),
+        (r#""search": "\"big cat\"""#.to_owned(), cat.to_owned()),
+        (
+            r#""search": "cat big", "kinds": [1]"#.to_owned(),
+            "content LIKE '% cat%' AND kind = 1".to_owned(),
+        ),
+        (
+            format!(r#""search": "common", "authors": ["{author}"]"#),
+            format!("{common} AND pubkey = unhex('{author}')"),
+        ),
+        (
+            format!(r#""search": "common", "since": {from}, "until": {to}"#),
+            format!("{common} AND created_at BETWEEN {from} AND {to}"),
+        ),
+    ];
+    for (fields, cond) in cases {
+        let scan = common::direct(&db, &cond).await;
+        let f = filter(&format!("{{{fields}, \"limit\": 60}}"));
+        let pages = pages(&q, &f, ANSWER, 4).await;
+        let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
+        assert_eq!(got, scan[..scan.len().min(240)], "{fields}");
+        assert!(pages.iter().all(|p| p.page.plan == "search"), "{fields}");
+        let ended = pages.last().unwrap().page.next.is_none();
+        assert_eq!(ended, scan.len() <= 240, "{fields}");
+    }
+}
+
+// search::reads_from_the_index. Property: a page of a word that few events hold reads a small part of the table, over
+// many parts and months. Source of truth: the rows of `system.query_log`, and those of the table.
+#[tokio::test]
+async fn reads_from_the_index() {
+    let (db, q) = archive().await;
+    let start = common::Reads::from_now(&db).await;
+    let f = filter(r#"{"search": "rare", "limit": 3}"#);
+    let page = q.events(&f, None, ANSWER).await.unwrap();
+    assert_eq!(common::ids_of(&page).len(), 3);
+    let reads = start.so_far(&db).await;
+    let rows = common::rows(&reads);
+    assert!(rows * 5 < 256_000, "{rows} rows: {reads:?}");
+}
+
+// search::common_word_answers. Property: a word that most events hold gives a full page, also where the rows with it in
+// one month are more than a request may read. Source of truth: a scan of the contents.
+#[tokio::test]
+async fn common_word_answers() {
+    let (db, q) = archive().await;
+    let scan = common::direct(&db, "content LIKE '% common%'").await;
+    for (limit, budget, plan) in [
+        (100, ANSWER, "search"),
+        (3, common::budget(30_000), "by_time"),
     ] {
+        let f = filter(&format!(r#"{{"search": "common", "limit": {limit}}}"#));
+        let pages = pages(&q, &f, budget, 2).await;
+        let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
+        assert_eq!(got, scan[..2 * limit], "{plan}");
+        assert_eq!(pages[0].page.plan, plan);
+    }
+}
+
+// search::lowered_event. Property: an event that lost its content is in no answer and in no count though its old row is
+// still there, and one that is stored twice is there once; the number of the page is an upper bound: it counts these
+// rows. Source of truth: the rows written here.
+#[tokio::test]
+async fn lowered_event() {
+    let (db, q) = searching(&array(&["gm one", "gm two", "gm three", "gm four"])).await;
+    run(&db, "SYSTEM STOP MERGES events").await;
+    for (n, content, level, lowered) in [(2, "''", "lean", 1), (3, "content", "full", 0)] {
         run(
             &db,
             &format!(
                 "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins, lowered) \
                  SETTINGS exclude_materialize_skip_indexes_on_insert = '' \
-                 SELECT 1, SHA256('a'), {at}, SHA256(concat('n', toString(n))), toFixedString('', 64), [], {content}, 10, \
-                 '{level}', {}, {lowered} FROM (SELECT number AS n FROM {rows})",
-                common::INS
+                 SELECT kind, pubkey, created_at, id, sig, tags, {content}, content_len, '{level}', ins, {lowered} \
+                 FROM events WHERE created_at = {T0} + {n}"
             ),
         )
         .await;
     }
-    let ids: Vec<(u64, String)> = db
-        .clickhouse()
-        .query(
-            "SELECT number, lower(hex(SHA256(concat('n', toString(number))))) FROM numbers(10000)",
-        )
-        .fetch_all()
-        .await
-        .unwrap();
-    let mut ranked: Vec<(u8, std::cmp::Reverse<u64>, String)> = ids
-        .into_iter()
-        .map(|(n, id)| {
-            let place = match n {
-                0 => 0,
-                n if n % 100 == 0 => 1,
-                _ => 2,
-            };
-            (place, std::cmp::Reverse(n.div_ceil(2)), id)
-        })
-        .collect();
-    ranked.sort();
-    let ranked: Vec<&str> = ranked.iter().map(|r| r.2.as_str()).collect();
-
-    let ten = filter(r#"{"search": "alpha beta", "limit": 10}"#);
-    let page = q.events(&ten, None, ANSWER).await.unwrap();
-    assert_eq!(page.items.as_ref().unwrap()[0].event.created_at, T0 + 100);
-    let mut got = common::ids_of(&page);
-    let mut next = page.page.next;
-    let long = filter(r#"{"search": "alpha beta", "limit": 480}"#);
-    while got.len() < 970 {
-        let cursor = Cursor::parse(&next.unwrap()).unwrap();
-        let page = q.events(&long, Some(&cursor), ANSWER).await.unwrap();
-        assert_eq!((page.matching, page.read_to), (Some(10_000), None));
-        got.extend(common::ids_of(&page));
-        next = page.page.next;
+    for (text, found, rows) in [
+        ("gm", &[4, 3, 1][..], 5),
+        ("two", &[], 1),
+        (r#""gm two""#, &[], 1),
+        (r#""gm three""#, &[3], 2),
+    ] {
+        let f = filter(&searches(text));
+        let page = q.events(&f, None, ANSWER).await.unwrap();
+        assert_eq!(numbers(&page), found, "{text}");
+        assert_eq!(page.matching_at_most, Some(rows), "{text}");
+        let counted = q.count(&f, None, ANSWER).await.unwrap();
+        assert_eq!(counted.count, Some(count(found)), "{text}");
     }
-    assert_eq!(got, ranked[..970]);
+}
+
+// search::short_page_says_how_far. Property: where the budget ends before the page is full, the page says how far it
+// read: every match with a later `created_at` is on it or on one before it; the pages together are every match once.
+// Source of truth: a scan of the contents.
+#[tokio::test]
+async fn short_page_says_how_far() {
+    let (db, q) = archive().await;
+    let scan = common::direct(&db, "content LIKE '% rare%'").await;
+    assert_eq!(scan.len(), 16);
+    let f = filter(&searches("rare"));
+    let pages = pages(&q, &f, common::budget(40_000), 40).await;
+    let mut got = Vec::new();
+    for page in &pages {
+        got.extend(common::ids_of(page));
+        let Some(read_to) = page.read_to else {
+            continue;
+        };
+        let later = format!("content LIKE '% rare%' AND created_at > {read_to}");
+        let later = common::direct(&db, &later).await;
+        assert!(later.len() <= got.len(), "{read_to}");
+        assert_eq!(got, scan[..got.len()], "{read_to}");
+    }
+    assert_eq!(got, scan);
+    assert!(pages.len() > 1);
+    let (last, short) = pages.split_last().unwrap();
+    assert_eq!((last.read_to, &last.page.next), (None, &None));
+    assert!(short.iter().all(|p| p.read_to.is_some()));
 }
 
 // Property: where the marks of a page of a search do not fit its budget, the page ends after the first items whose marks
-// do, and the pages together are the whole ranking, each item once with its marks. Source of truth: the same search under
+// do, and the pages together are the whole search, each item once with its marks. Source of truth: the same search under
 // a budget that fits it.
 #[tokio::test]
 async fn search_marks_inside_the_budget() {
-    let texts = "arrayMap(n -> if(n % 3 = 0, 'gm', 'gm all'), range(60))";
-    let (db, q) = searching(texts).await;
+    let (db, q) = searching("arrayMap(n -> 'gm all', range(60))").await;
     // a request for each second event among 800,000 others
     for sql in [
         "INSERT INTO deletion SELECT 'e', unhex(hex(id)), pubkey, '', created_at FROM events WHERE created_at % 2 = 0",
@@ -436,19 +536,12 @@ async fn search_marks_inside_the_budget() {
     let whole = whole.items.unwrap();
     assert_eq!(whole.len(), 60);
 
-    let small = Budget {
-        max_rows_to_read: 100_000,
-        ..ANSWER
-    };
-    let (mut got, mut after) = (Vec::new(), None);
-    loop {
-        let page = q.events(&f, after.as_ref(), small).await.unwrap();
-        assert_eq!((page.matching, page.read_to), (Some(60), None));
+    let mut got = Vec::new();
+    for page in pages(&q, &f, common::budget(100_000), 60).await {
+        assert_eq!(page.matching_at_most, Some(60));
         let items = page.items.unwrap();
         assert!((1..60).contains(&items.len()), "{}", items.len());
         got.extend(items);
-        let Some(next) = page.page.next else { break };
-        after = Some(Cursor::parse(&next).unwrap());
     }
     assert_eq!(got, whole);
 }
@@ -485,6 +578,7 @@ async fn search_with_fields() {
         ),
     )
     .await;
+    common::rebuild(&db, &common::ALL).await;
     let a1 = common::A1;
     let (id1, id9) = ("01".repeat(32), "09".repeat(32));
     let cases = [
@@ -506,8 +600,11 @@ async fn search_with_fields() {
         let f = filter(&format!(r#"{{"search": "nostr", {fields}}}"#));
         let page = q.events(&f, None, ANSWER).await.unwrap();
         assert_eq!(numbers(&page), found, "{fields}");
+        // no row of `events` says these fields
+        let is_of_others = !f.ids.is_empty() || !f.coordinates.is_empty() || f.relay.is_some();
         let matching = if f.limit == 0 { 4 } else { count(&found) };
-        assert_eq!(page.matching, Some(matching), "{fields}");
+        let matching = (!is_of_others).then_some(matching);
+        assert_eq!(page.matching_at_most, matching, "{fields}");
         let absent = (!f.ids.is_empty()).then(|| vec![id9.clone()]);
         let absent = absent.or((!f.coordinates.is_empty()).then(Vec::new));
         assert_eq!(page.not_found, absent, "{fields}");
@@ -557,57 +654,6 @@ async fn search_with_fields() {
         (refused.status, refused.errors[0].field.as_str()),
         (400, "search")
     );
-}
-
-// Property: a search that must read more rows than the caller may rank is refused, with their number and the cap,
-// before any ranking; another field that leaves fewer lets the search run; an operator may rank 25,000. Source of truth:
-// docs/spec/api.md#search and `system.query_log`, as admin.
-#[tokio::test]
-async fn refusal_over_budget() {
-    let (db, q) =
-        searching("arrayMap(i -> if(i < 10001, 'common some', 'common'), range(25001))").await;
-    let anonymous = Budget {
-        max_candidates: 10_000,
-        ..ANSWER
-    };
-    for (text, budget, candidates) in [("some", anonymous, 10_001), ("common", ANSWER, 25_001)] {
-        let refused = refusal(q.events(&filter(&searches(text)), None, budget).await);
-        assert_eq!(refused.status, 422);
-        assert_eq!(refused.kind, "/docs/problems#query-too-broad");
-        let estimate = refused.estimate.unwrap();
-        assert_eq!(estimate.candidates, Some(candidates), "{text}");
-        assert_eq!(estimate.plan, "search");
-        let cap = refused.budget.unwrap().max_candidates;
-        assert_eq!(cap, Some(budget.max_candidates));
-        assert_eq!(refused.fix[0], "add a word to search");
-    }
-    let ran = statements(&db, 2).await;
-    assert_eq!(ran.len(), 2, "{ran:?}");
-    assert!(
-        ran.iter().all(|sql| sql.starts_with("SELECT count() FROM")),
-        "{ran:?}"
-    );
-
-    assert_eq!(
-        q.count(&filter(r#"{"search": "some"}"#), None, ANSWER)
-            .await
-            .unwrap()
-            .count,
-        Some(10_001)
-    );
-    let f = format!(
-        r#"{{"search": "common", "since": {}, "limit": 1}}"#,
-        T0 + 15_002
-    );
-    let page = q.events(&filter(&f), None, anonymous).await.unwrap();
-    assert_eq!(page.matching, Some(10_000));
-    // the count of the other fields does not fit: what is known is the count of the words
-    let few = Budget {
-        max_rows_to_read: 1_000,
-        ..anonymous
-    };
-    let refused = refusal(q.events(&filter(&f), None, few).await);
-    assert_eq!(refused.estimate.unwrap().candidates, Some(25_001));
 }
 
 // Property: with search off, or before maintain said anything, a search is refused, and while the index is built it is told

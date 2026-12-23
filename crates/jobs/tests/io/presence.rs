@@ -22,7 +22,6 @@ use crate::import::{Here, folder_of, line, write_dump};
 const ANSWER: Budget = Budget {
     max_time: Duration::from_secs(3_600),
     max_rows_to_read: 1_000_000_000,
-    max_candidates: u64::MAX,
 };
 
 /// The fields of the document of an event that are `null` while the record can hold a kind 7, a kind 5 and a kind 62

@@ -1,5 +1,5 @@
 //! Text search over `content` (docs/spec/api.md#search): the grammar of a query, and whether the installation can answer
-//! one. `walk::ranked` counts and ranks.
+//! one. `walk` reads the events.
 
 pub mod analyzer;
 
@@ -18,13 +18,11 @@ pub const TEXT_INDEX: &str = "text_index";
 /// once, and an engine field holds 128 KiB.
 const MAX_BYTES: usize = 32 * 1024;
 
-/// A query of words and phrases, as `walk::ranked` asks for it.
+/// A query of words and phrases.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Question {
-    /// Each token once: a candidate holds all of them.
+    /// Each token once: a match holds all of them.
     pub(crate) tokens: Vec<String>,
-    /// All tokens in the order of the query, written as [`spaced`].
-    pub(crate) whole: String,
     /// The tokens of each phrase, written as [`spaced`].
     pub(crate) phrases: Vec<String>,
     /// The runs of characters with no space between words that a phrase holds as they are.
@@ -37,6 +35,29 @@ fn spaced(tokens: &[String]) -> String {
 }
 
 impl Question {
+    /// The conditions that the text `column` matches, each in SQL. `found`: the index says that it holds the tokens.
+    pub(crate) fn conditions(&self, column: &str, found: bool) -> Vec<String> {
+        let of = |sql: &str| sql.replace("(content)", &format!("({column})"));
+        let tokens = format!("tokens({}, 'splitByNonAlpha')", of(&v1::SQL));
+        let mut conditions = Vec::new();
+        if !found {
+            conditions.push(format!("hasAll({tokens}, {{tokens:Array(String)}})"));
+        }
+        if !self.phrases.is_empty() {
+            conditions.push(format!(
+                "arrayAll(p -> position(concat(' ', arrayStringConcat({tokens}, ' '), ' '), p) > 0, \
+                 {{phrases:Array(String)}})"
+            ));
+        }
+        if !self.runs.is_empty() {
+            conditions.push(format!(
+                "arrayAll(r -> position({}, r) > 0, {{runs:Array(String)}})",
+                of(v1::NORMAL_SQL)
+            ));
+        }
+        conditions
+    }
+
     /// `422 search-unavailable` for a query with no token.
     pub(crate) fn parse(text: &str) -> Result<Question, ReadError> {
         let mut all = Vec::new();
@@ -53,8 +74,7 @@ impl Question {
         if all.is_empty() {
             return Err(ReadError::SearchUnavailable(NoSearch::NoToken));
         }
-        let whole = spaced(&all);
-        if whole.len() > MAX_BYTES {
+        if spaced(&all).len() > MAX_BYTES {
             let reason = "the words are longer together than 32 KiB".to_owned();
             return Err(invalid(vec![ProblemField::new("search", reason)]));
         }
@@ -64,7 +84,6 @@ impl Question {
         }
         Ok(Question {
             tokens: all,
-            whole,
             phrases,
             runs,
         })

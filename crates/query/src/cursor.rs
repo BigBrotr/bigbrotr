@@ -24,8 +24,6 @@ const MAX_CHARS: usize = (MAX_BYTES * 4).div_ceil(3);
 /// `sort=arrived_ms`) and its id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Key {
-    /// The place of a match in the ranking of a search, 0 the best; 0 in every other order.
-    pub(crate) place: u8,
     pub(crate) at: u64,
     pub(crate) id: EventId,
 }
@@ -39,25 +37,14 @@ pub struct Cursor {
     bounds: Vec<u64>,
 }
 
-/// The JSON of a cursor and no other key; `b` is there when the filter has a bound measured from the request, `p` on a
-/// place of a search after the first.
+/// The JSON of a cursor and no other key; `b` is there when the filter has a bound measured from the request.
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
     k: (u64, String),
-    #[serde(default, skip_serializing_if = "is_first")]
-    p: u8,
     f: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     b: Vec<u64>,
-}
-
-#[expect(
-    clippy::trivially_copy_pass_by_ref,
-    reason = "the signature that serde asks for"
-)]
-fn is_first(place: &u8) -> bool {
-    *place == 0
 }
 
 impl Cursor {
@@ -80,7 +67,6 @@ impl Cursor {
         let hash = hex8(&wire.f).ok_or_else(not_one)?;
         Ok(Cursor {
             key: Key {
-                place: wire.p,
                 at: wire.k.0,
                 id: EventId(id),
             },
@@ -114,7 +100,6 @@ impl fmt::Display for Cursor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let wire = Wire {
             k: (self.key.at, hex::encode(self.key.id.0)),
-            p: self.key.place,
             f: hex::encode(self.hash),
             b: self.bounds.clone(),
         };

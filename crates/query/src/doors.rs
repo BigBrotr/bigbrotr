@@ -25,7 +25,6 @@ pub(crate) const USE_SQL: &str = "use SQL for scans";
 const SQL: Budget = Budget {
     max_rows_to_read: u64::MAX,
     max_time: Duration::from_secs(600),
-    max_candidates: 0, // no search reads by it
 };
 
 impl Query {
