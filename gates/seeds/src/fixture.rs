@@ -711,7 +711,10 @@ fn check_list(
         return fail("the text lines".to_owned());
     };
     let is_packed = |of: &f64| *of > 0.0 && *of < 17.0;
-    if *of_all < 17.0 || !(1.0..*of_all).contains(of_text) || ![packed, all_packed].into_iter().all(is_packed) {
+    if *of_all < 17.0
+        || !(1.0..*of_all).contains(of_text)
+        || ![packed, all_packed].into_iter().all(is_packed)
+    {
         return fail(format!("the text lines: {text:?}"));
     }
 

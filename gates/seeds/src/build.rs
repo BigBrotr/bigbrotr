@@ -620,17 +620,18 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .fetch_one()
             .await
             .map_err(err("rows"))?;
-        let (bytes, of_text): (u64, [u64; 4]) = ch
+        let (bytes, plain, packed, plain_all, packed_all): (u64, u64, u64, u64, u64) = ch
             .query(
-                "WITH (SELECT (sumIf(column_data_uncompressed_bytes, column = 'search_text'), \
-                               sumIf(column_data_compressed_bytes, column = 'search_text'), \
-                               sumIf(column_data_uncompressed_bytes, column = 'content'), \
-                               sumIf(column_data_compressed_bytes, column = 'content')) \
+                "SELECT toUInt64(sum(bytes_on_disk) - any(t.packed)), any(t.plain), any(t.packed), any(t.plain_all), \
+                        any(t.packed_all) \
+                 FROM system.parts, \
+                      (SELECT sumIf(column_data_uncompressed_bytes, column = 'search_text') AS plain, \
+                              sumIf(column_data_compressed_bytes, column = 'search_text') AS packed, \
+                              sumIf(column_data_uncompressed_bytes, column = 'content') AS plain_all, \
+                              sumIf(column_data_compressed_bytes, column = 'content') AS packed_all \
                        FROM system.parts_columns \
                        WHERE database = {d:String} AND table = {n:String} AND active) AS t \
-                 SELECT toUInt64(sum(bytes_on_disk) - t.2), \
-                        CAST([t.1, t.2, t.3, t.4], 'Array(UInt64)') \
-                 FROM system.parts WHERE database = {d:String} AND table = {n:String} AND active",
+                 WHERE database = {d:String} AND table = {n:String} AND active",
             )
             .param("d", scratch)
             .param("n", name)
@@ -642,8 +643,8 @@ async fn measure(ch: &Client, db: &str, scratch: &str) -> Result<Bytes, String> 
             .map_err(err("drop"))?;
         groups.push((name, ratio(rows, stored), ratio(bytes, rows)));
         rows_all += rows;
-        for (sum, bytes) in text.iter_mut().zip(of_text) {
-            *sum += bytes;
+        for (sum, of_group) in text.iter_mut().zip([plain, packed, plain_all, packed_all]) {
+            *sum += of_group;
         }
     }
     let all: u64 = ch
