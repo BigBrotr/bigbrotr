@@ -151,8 +151,8 @@ fn addresses(release: &Release, service: &str) -> Vec<IpAddr> {
 
 /// Properties: `no_other_outbound`: in a run where census validates relays, collect collects them, maintain makes the
 /// backup of the day and sends an alert and a heartbeat, each destination of a role is an engine, a relay, the backup
-/// target or an alert URL, each DNS question is the one of a dial for the host of a relay, and each role reached each
-/// class that it has. `logs_hold_no_relay_bytes`: no line of the logs
+/// target or an alert URL, each DNS question is the one of a dial for the host of a relay, or in the census one
+/// of its `dns` check, and each role reached each class that it has. `logs_hold_no_relay_bytes`: no line of the logs
 /// of that run holds a marker of the relays, which are in event content and tags, URL paths, `NOTICE` and `CLOSED`.
 /// Each check finds what is added to the output of this run: one more destination, one line with a marker. Sources of
 /// truth: the packets that leave the network of each role, docs/spec/security.md#outbound, and the markers made here.
@@ -285,6 +285,21 @@ async fn no_other_outbound() {
         let line = format!("dns {gateway} AAAA {host}");
         allowed.push(Place { class: "dns", line });
     }
+    // The `dns` check of the census (docs/spec/census.md#checks) for the names and the address of the relays. A round
+    // makes it for each relay that the registry holds at its start: here in some runs only, as the pass that enters the
+    // relays runs beside the first round.
+    let IpAddr::V4(v4) = gateway else {
+        panic!("{gateway} is no IPv4 address")
+    };
+    let [a, b, c, d] = v4.octets();
+    let mut check = vec![format!("PTR {d}.{c}.{b}.{a}.in-addr.arpa")];
+    for host in ["r0.replay.test", "r1.replay.test"] {
+        check.extend(["CNAME", "NS"].map(|kind| format!("{kind} {host}")));
+    }
+    let check = check.iter().map(|question| Place {
+        class: "dns",
+        line: format!("dns {gateway} {question}"),
+    });
     let roles = [
         ("collect", &["clickhouse", "dns", "postgres", "relay"][..]),
         ("census", &["clickhouse", "dns", "postgres", "relay"]),
@@ -303,11 +318,17 @@ async fn no_other_outbound() {
         captures.iter().map(|(r, c)| (*r, questions(c))).collect();
     let markers = [path, content, tag, notice, closed];
     for (role, classes) in roles {
-        let own: Vec<Place> = allowed
+        let mut own: Vec<Place> = allowed
             .iter()
             .filter(|p| classes.contains(&p.class))
             .cloned()
             .collect();
+        if role == "census" {
+            own.extend(check.clone());
+        }
+        for Place { line, .. } in check.clone() {
+            assert_eq!(reached(&line, &own).is_ok(), role == "census", "{role}");
+        }
         let capture = &captures[role];
         let want = classes.iter().copied().collect();
         let got = reached(capture, &own);
@@ -318,6 +339,9 @@ async fn no_other_outbound() {
             "dns 192.0.2.7 AAAA r0.replay.test",
             &format!("dns {gateway} AAAA r2.replay.test"),
             &format!("dns {gateway} TXT r0.replay.test"),
+            &format!("dns {gateway} NS r2.replay.test"),
+            &format!("dns {gateway} PTR 7.2.0.192.in-addr.arpa"),
+            &format!("dns {gateway} 2 questions"),
             &format!("tcp {gateway} 1"),
         ] {
             let more = format!("{capture}{stranger}\n");
