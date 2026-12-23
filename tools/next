@@ -125,7 +125,7 @@ publish = issue files in plan/wave/ of this checkout (dev) that tools/publish-is
           the title, and no issue with it was created after the file's last commit (a closed title alone: a
           rewrite). The coordinator runs tools/publish-issues plan/wave (inside open_issues). Not while fixes come
           first.
-join    = open PRs at step fix or review with JOIN or more code files in common: one implementer joins them (DECISIONS.md, "One PR
+join    = open PRs at step fix with JOIN or more code files in common, at most BOXES boxes in all: one implementer joins them (DECISIONS.md, "One PR
           is one bundle").
 study   = a READY issue whose title starts with "Study:": it is claimed, and the planner does it, not an implementer.
           Once claimed it is FLIGHT, so it shows no study line and starts no replan. One of the next stage needs a
@@ -613,16 +613,19 @@ def inversions(issues, train, closed):
                 out.append((i["number"], d, where(o)))
     return out
 
-def joins_of(files, clean):
-    """The lines "join": pairs of open PRs, neither clean, with JOIN or more code files in common. files: PR number -> its
-    paths; clean: the PRs whose last review says no must-fix. A PR stands in one line: the oldest of the group first."""
-    code = {n: {f for f in fs if f.startswith(("crates/", "deploy/"))} for n, fs in files.items() if n not in clean}
+def joins_of(files, size):
+    """The lines "join": open PRs at step fix with JOIN or more code files in common. files: PR number -> its paths;
+    size: PR at step fix -> the boxes of its issues. A PR stands in one line, the oldest first, with at most BOXES in all."""
+    code = {n: {f for f in files.get(n, ()) if f.startswith(("crates/", "deploy/"))} for n in size}
     out, used = [], set()
     for n in sorted(code):
-        group = [m for m in sorted(code) if m > n and m not in used and len(code[n] & code[m]) >= JOIN]
-        if group and n not in used:
-            used |= {n, *group}
-            out.append("join    %s  <- %d or more code files in common, neither clean: one PR, one repair, one review (DECISIONS.md)" % (" ".join("#%d" % m for m in [n] + group), JOIN))
+        group, room = [n], BOXES - size[n]
+        for m in sorted(code):
+            if n not in used and m > n and m not in used and len(code[n] & code[m]) >= JOIN and size[m] <= room:
+                group.append(m); room -= size[m]
+        if len(group) > 1:
+            used |= set(group)
+            out.append("join    %s  <- %d or more code files in common, each at step fix: one PR, one repair, one review (DECISIONS.md)" % (" ".join("#%d" % m for m in group), JOIN))
     return out
 
 def subjects_of(path=os.path.join(ROOT, "tools", "subjects.json")):
@@ -1891,11 +1894,13 @@ def self_test():
     assert first(built([big[0], *named], "v0.2", cap={"default": 9}, subjects={820: "init"})) == [820, 824, 821], "a line Feature: of a new issue; a name that is not on the list counts for nothing"
     rows = built([big[0], *named], "v0.2", cap={"default": 9}, subjects={820: "init"})
     assert lint([big[0], *named], rows=rows, subjects={820: "init"}) == ["  lint    #821  <- no large feature: a line \"Feature: <name of tools/subjects.json>\""], lint([big[0], *named], rows=rows, subjects={820: "init"})
-    print("--- join: open PRs with code files in common, neither clean")
+    print("--- join: open PRs at step fix with code files in common")
     abc, doc = ["crates/a/src/%s.rs" % x for x in "abc"], ["docs/spec/%s.md" % x for x in "abcd"]
-    assert joins_of({5: abc, 7: abc + doc, 9: abc + ["crates/b/src/x.rs"], 8: doc, 6: doc}, {9}) == [
-        "join    #5 #7  <- 3 or more code files in common, neither clean: one PR, one repair, one review (DECISIONS.md)"], "the clean #9 stays out; pages of the specification alone join nothing"
-    assert joins_of({5: abc, 7: abc[:2]}, set()) == [] and joins_of({5: abc, 7: abc, 9: abc}, set())[0].startswith("join    #5 #7 #9  <- "), "two files: no line; three PRs: one line"
+    diffs = {5: abc, 7: abc + doc, 9: abc + ["crates/b/src/x.rs"], 8: doc, 6: doc}
+    assert joins_of(diffs, {5: 9, 7: 9, 8: 1, 6: 1}) == [
+        "join    #5 #7  <- 3 or more code files in common, each at step fix: one PR, one repair, one review (DECISIONS.md)"], "#9 is not at step fix; pages of the specification alone join nothing"
+    assert joins_of({5: abc, 7: abc[:2]}, {5: 1, 7: 1}) == [] and joins_of({}, {5: 1, 7: 1}) == [], "two files, or a diff that did not read: no line"
+    assert [l.split("  <-")[0] for l in joins_of(diffs, {5: 20, 7: 21, 9: 20})] == ["join    #5 #9"] and joins_of(diffs, {5: BOXES, 7: 1}) == [], "at most BOXES in one line"
     listed = [n for ns in json.load(open(os.path.join(ROOT, "tools", "subjects.json"))).values() for n in ns] if os.path.exists(os.path.join(ROOT, "tools", "subjects.json")) else []
     assert len(listed) == len(set(listed)), "an issue stands in one feature"
     assert not [n for n in set(subjects_of().values()) if "," in n], "a name with a comma cannot stand on a line Feature:"
@@ -2137,7 +2142,8 @@ def main():
                    after, opt.all, bool(through))
     unplanned = {i["number"] for i in shut if (i.get("stateReason") or "").upper() in ("NOT_PLANNED", "DUPLICATE")}
     print("\n".join([shown] + lint(issues, unplanned, critical_lanes(text) if prof["stakes"] == "high" else [], rows, subjects if through else None)
-                    + joins_of(diffs, {n for n in diffs if (steps or {}).get(n) not in ("fix", "review")}) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
+                    + joins_of(diffs, {p["number"]: sum(boxes(i) for i in issues if i["number"] in {c["number"] for c in p.get("closingIssuesReferences") or []}) or 1
+                                       for p in prs if (steps or {}).get(p["number"]) == "fix"}) + [line] * bool(line) + actions(rows, target, prof, now, close, comments, merged, restructure, days, first,
                                                             conflicts(prs, trusted), [m for m, s in state(target).items() if s == "due"] if close and not through else [],
                                                             os.path.exists(STAGING), early, branches,
                                                             unpublished(os.path.join(ROOT, "plan", "wave"), {i["title"] for i in issues}, issues + shut),

@@ -11,6 +11,7 @@ One file per issue, <slug>.md. The header lines come first, then an empty line, 
                                     phase harden: tools/next parks it in the phase build)
     Milestone: v0.2                 optional; the default is --milestone
     Lane: storage                   optional: a lane of ROADMAP.md; several for a change that must land in one PR
+    Feature: export and import      optional: the large feature it belongs to (tools/subjects.json)
     Locks: format                   optional
     Depends on: other-slug, #12     optional: a slug of this folder, the number of an issue that exists,
                                     or "*": every other file of the same milestone (the close issue)
@@ -26,7 +27,7 @@ issue "Hardening v1.0: <lane>" of its lane is open: its boxes are a comment on t
 published is skipped as before, whatever its milestone.
 Order: needs-owner issues first, "*" issues last, each issue after its dependencies. Each milestone that does
 not exist is created first, in stage order (v0.2 < v0.10 < v1.0), with a title only: a milestone has no due date.
-The published body starts with the Lane, Locks and Depends on lines: tools/next reads them there.
+The published body starts with the Lane, Feature, Locks and Depends on lines: tools/next reads them there.
 A slug becomes #N on the Depends on line, and where the body says "#<slug>". A body that names "#<slug>" (a lower-case
 word after #) with no file of that slug in the folder is refused: GitHub would show it as plain text.
 - A title never stops a run. An issue with the title created after the file's last commit (open or closed) was
@@ -42,7 +43,7 @@ Tested: --self-test, with a fake gh. Not tested: the calls against GitHub.
 """
 import argparse, contextlib, datetime, io, json, os, pathlib, re, subprocess, sys, tempfile
 
-HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Locks", "Depends on")
+HEADER = ("Title", "Type", "Labels", "Milestone", "Lane", "Feature", "Locks", "Depends on")
 TYPES, LABELS = ("Bug", "Feature", "Task"), ("needs-owner", "blocked", "critical", "correctness", "later", "harden")
 PARKED, HARDEN = ("Hardening", "Close ", "Run:", "Study:"), "v1.0"  # the titles that tools/next parks; their milestone
 SLUG = re.compile(r"(?<![\w/.#&`])#([a-z][\w-]*)")  # "#slug" in a body; not a path anchor (docs/x.md#a), code (`#a`) or "#12"
@@ -137,7 +138,7 @@ def order(issues, default):
 
 def body(issue, number):
     """The body as published. number maps a slug to its issue number."""
-    top = ["%s: %s" % (key, issue["head"][key]) for key in ("Lane", "Locks") if issue["head"].get(key)]
+    top = ["%s: %s" % (key, issue["head"][key]) for key in ("Lane", "Feature", "Locks") if issue["head"].get(key)]
     if issue["deps"]:
         top.append("Depends on: " + ", ".join(d if d.startswith("#") else "#%d" % number[d] for d in issue["deps"]))
     text = re.sub(r"(?<![\w/.])#([A-Za-z0-9][\w-]*)", lambda m: "#%d" % number[m.group(1)] if m.group(1) in number else m.group(0), issue["body"])
@@ -232,7 +233,7 @@ def self_test():
     box = "\n- [ ] `x` exits 0\n"
     boxes = box + "- [ ] `y` exits 0\n- [ ] `z` exits 0\n"
     files = {"b-reader": "Title: Reader\nType: Task\nLane: io\nDepends on: a-format, old, #3\n\n**Goal.** Read. See #a-format and #3, not docs/spec.md#a-format." + boxes,
-             "a-format": "Title: Format\nType: Feature\nLabels: critical\nMilestone: v0.10\nLocks: format\n\n**Goal.** Write." + boxes,
+             "a-format": "Title: Format\nType: Feature\nLabels: critical\nMilestone: v0.10\nFeature: init\nLocks: format\n\n**Goal.** Write." + boxes,
              "d-later": "Title: Later stage\nMilestone: v0.2\nLane: io\n\n**Goal.** Next." + boxes,
              "old": "Title: Old one\nLane: io\n\nBody." + boxes,
              "c-board": "Title: Flash the board\nLabels: needs-owner\n\nDo." + box,
@@ -253,7 +254,7 @@ def self_test():
         number = publish(issues, opt, fake_gh)
         assert [i["slug"] for i in issues] == ["c-board", "a-format", "old", "b-reader", "d-later", "idea", "close"], [i["slug"] for i in issues]
         assert number == {"c-board": 21, "a-format": 22, "old": 7, "b-reader": 23, "d-later": 24, "idea": 25, "close": 26}, number
-        assert made[1] == "Locks: format\n\n**Goal.** Write." + boxes and made[5] == "Locks: plan\nDepends on: #23, #21, #7\n\nClose." + box, made
+        assert made[1] == "Feature: init\nLocks: format\n\n**Goal.** Write." + boxes and made[5] == "Locks: plan\nDepends on: #23, #21, #7\n\nClose." + box, made
         idea = next(c for c in calls if c[:2] == ("issue", "create") and "An idea" in c)
         assert "--milestone" not in idea and idea[-2:] == ("--label", "later"), idea  # a later issue: no milestone
         assert made[2] == "Lane: io\nDepends on: #22, #7, #3\n\n**Goal.** Read. See #22 and #3, not docs/spec.md#a-format." + boxes, made[2]

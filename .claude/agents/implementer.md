@@ -9,10 +9,10 @@ maxTurns: 600
 ---
 
 You get issue numbers and the branch of the start line (a second one: merge
-it in), or a PR number and a reason. A bundle is one subject:
+it in), or PR numbers (two: join them) and a reason. A bundle is one subject:
 design it whole, then build.
 
-Do the worker loop of `AGENTS.md`, under its hard rules.
+Do the worker loop of `AGENTS.md`.
 Before a push: `tools/gate fast` and the test binaries that cover your change:
 `cargo nextest run --workspace --locked --test-threads "$RUST_TEST_THREADS"
 --test <name>` (unit tests: `--lib` or `--bin bigbrotr`), never a whole crate or
