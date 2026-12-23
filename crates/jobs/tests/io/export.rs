@@ -1079,6 +1079,9 @@ async fn filters() {
             ("bb.kind_day", false),
             ("bb.relay_day", false),
             ("bb.relay_kind_month", false),
+            ("bb.delay_first", false),
+            ("bb.relay_lag", false),
+            ("bb.relay_removal_month", false),
             ("bb.replication", false),
             ("bb.relay_span", held.is_empty()),
             ("bb.author_kind", held.is_empty()),
@@ -2186,7 +2189,12 @@ async fn no_name_no_licence() {
 }
 
 /// The columns of the statistics files, a Float64 as both engines print it.
-const STATS: [(&str, &str, &str); 4] = [
+const STATS: [(&str, &str, &str); 7] = [
+    (
+        "delay_first",
+        "month, kind, from_s, to_s, late, events, as_of",
+        "",
+    ),
     (
         "kind_day",
         "day, kind, name, nip, family, events, content_bytes, as_of",
@@ -2195,20 +2203,30 @@ const STATS: [(&str, &str, &str); 4] = [
     ("relay_day", "relay, day, events, as_of", ""),
     ("relay_kind_month", "relay, month, kind, events, as_of", ""),
     (
+        "relay_lag",
+        "relay, month, from_ms, to_ms, events, as_of",
+        "",
+    ),
+    (
+        "relay_removal_month",
+        "relay, month, retention, superseded, deleted, expired, unexplained, back, audited, as_of",
+        "unexplained_share",
+    ),
+    (
         "replication",
         "month, kind, relays, events, relays_collected, relays_covered, low_coverage, as_of",
         "weighted_share",
     ),
 ];
 
-/// The rows of the four statistics views of the installation, in the order of `STATS`.
+/// The rows of these statistics views of the installation, in the order of `STATS`.
 async fn statistics(rig: &Rig) -> Vec<Vec<String>> {
     let mut views = Vec::new();
     for (view, columns, share) in STATS {
         let share = if share.is_empty() {
-            ""
+            String::new()
         } else {
-            ", weighted_share"
+            format!(", {share}")
         };
         views.push(read(rig, &format!("SELECT {columns}{share} FROM bb.{view}")).await);
     }
@@ -2271,7 +2289,28 @@ async fn stats_files_equal_views() {
         events.push(old.unseen().seen(2, "req", T, LAST - 1));
     }
     let rig = record_of(&events).await;
+    // an audit of the relay A on `day` that compared `compared` ids, and what it found on the event `of`
+    let audit = async |day: i32, of: &Ev, change: &str, compared: u64| {
+        let at = i64::from(day) * 86_400 + 60;
+        rig.ch(&format!(
+            "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status, compared) VALUES \
+             (cityHash64({at}), 1, 'anon', 'neg', {}, {DEC}, {at} - 9, {at}, 'ok', {compared})",
+            views::NOV
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             VALUES ({}, unhex('{}'), 1, toDateTime64({at}, 3, 'UTC'), '{change}', cityHash64({at}))",
+            of.at, of.id
+        ))
+        .await;
+    };
+    audit(LAST, &events[1], "gone", 3).await;
+    let removals = &["relay_removal_month"];
+    let ran = counted::run(rig.job(), removals, Removed::Keep, end_of(LAST), ONE).await;
+    assert!(ran.unwrap().unwrap().failed.is_empty());
     let at_cut = statistics(&rig).await;
+    assert!(at_cut.iter().all(|rows| !rows.is_empty()), "{at_cut:?}");
     let shares = read(
         &rig,
         "SELECT DISTINCT weighted_share FROM bb.replication WHERE length(toString(weighted_share)) > 5",
@@ -2282,9 +2321,11 @@ async fn stats_files_equal_views() {
     let next = LAST + 1;
     rig.write(&[
         Ev::new(1, &author(2), DEC, &id(50), next),
+        Ev::new(1, &author(1), DEC + 1, &id(51), next),
         events[1].clone().seen(2, "req", T + 2 * DAY, next),
     ])
     .await;
+    audit(next, &events[1], "back", 5).await;
     // B covers the rest of November too, on the next day
     rig.ch(&format!(
         "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) VALUES \
@@ -2773,6 +2814,9 @@ pub(crate) async fn with_secret_paths() -> TempDb {
         ),
         "INSERT INTO relay_day SELECT 6, * EXCEPT relay FROM relay_day FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO relay_lag SELECT 6, * EXCEPT relay FROM relay_lag FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO relay_removal_month SELECT 6, * EXCEPT relay FROM relay_removal_month FINAL WHERE relay = 3"
+            .to_owned(),
         "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
         "INSERT INTO samples SELECT 6, * EXCEPT relay FROM samples FINAL WHERE relay = 2".to_owned(),
         "INSERT INTO transitions (created_at, id, relay, at, state, session) \
@@ -2933,6 +2977,8 @@ async fn public_leaves_out() {
             "month=2040-01",
             "relay_day",
             "relay_kind_month",
+            "relay_lag",
+            "relay_removal_month",
             "relays",
             "retention",
             "samples",
@@ -3015,14 +3061,22 @@ async fn public_leaves_out() {
         "SELECT count(*) FROM bb.sighting WHERE id = '{first}' AND relay = 'wss://a.example' AND method = 'req'"
     );
     assert_eq!(duckdb(&all, &on_a), ["1"]);
-    for (view, key) in [
-        ("bb.relay_day", "relay, day"),
-        ("bb.relay_kind_month", "relay, month, kind"),
+    for (view, key, count) in [
+        ("bb.relay_day", "relay, day", "events"),
+        ("bb.relay_kind_month", "relay, month, kind", "events"),
+        ("bb.relay_lag", "relay, month, from_ms, to_ms", "events"),
+        // two relays under one name have twice the copies gone, and one share
+        (
+            "bb.relay_removal_month",
+            "relay, month, unexplained_share",
+            "unexplained",
+        ),
+        ("bb.relay_removal_month", "relay, month", "audited"),
     ] {
         let secret = |folder: &Path, url: &str, times: u8| {
             rows(
                 folder,
-                &format!("SELECT {key}, {times} * events FROM {view} WHERE relay = '{url}'"),
+                &format!("SELECT {key}, {times} * {count} FROM {view} WHERE relay = '{url}'"),
             )
         };
         let counts = secret(&all, HIDDEN, 1);

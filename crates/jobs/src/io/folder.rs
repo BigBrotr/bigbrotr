@@ -765,7 +765,38 @@ const AS_OF: Column = col(
 );
 
 /// The statistics files: the statistics views of the tables per period, Parquet in either form.
-pub const STATS: [Table; 4] = [
+pub const STATS: [Table; 7] = [
+    Table {
+        name: "stats/delay_first",
+        what: "The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.",
+        monthly: false,
+        parquet: &[
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col(
+                "from_s",
+                "UBIGINT",
+                "Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at.",
+            ),
+            col("to_s", "UBIGINT", "End of the bucket, excluded, seconds."),
+            col(
+                "late",
+                "VARCHAR",
+                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other.",
+            ),
+            col(
+                "events",
+                "UBIGINT",
+                "Events whose first live arrival has this delay after created_at.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
     Table {
         name: "stats/kind_day",
         what: "Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.",
@@ -823,6 +854,83 @@ pub const STATS: [Table; 4] = [
             ),
             KIND,
             col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_lag",
+        what: "The first live arrival on each canonical relay less the first live arrival anywhere, in log2 buckets of milliseconds per month of `created_at`, whatever the filter. It holds the network distance from the installation.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            col(
+                "from_ms",
+                "UBIGINT",
+                "Start of the lag bucket, included, milliseconds.",
+            ),
+            col(
+                "to_ms",
+                "UBIGINT",
+                "End of the bucket, excluded, milliseconds.",
+            ),
+            col(
+                "events",
+                "UBIGINT",
+                "Live copies on the relay with this lag, whose author declares it as a write relay at created_at.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_removal_month",
+        what: "Copies that each canonical relay stopped returning per month of the audits, by removal cause, whatever the filter. Only `unexplained` has no reason in the protocol: read it with `audited`.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of the audits, UTC, as its first day.",
+            ),
+            col(
+                "retention",
+                "UBIGINT",
+                "Copies gone below the horizon of the relay.",
+            ),
+            col(
+                "superseded",
+                "UBIGINT",
+                "Copies gone with a newer version stored.",
+            ),
+            col(
+                "deleted",
+                "UBIGINT",
+                "Copies gone after a request of the author to delete or to vanish.",
+            ),
+            col("expired", "UBIGINT", "Copies gone after their expiration."),
+            col(
+                "unexplained",
+                "UBIGINT",
+                "Copies gone with no cause in the record.",
+            ),
+            col("back", "UBIGINT", "Copies that the relay gave again."),
+            col(
+                "audited",
+                "UBIGINT",
+                "Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited.",
+            ),
+            col(
+                "unexplained_share",
+                "DOUBLE",
+                "unexplained / audited; NULL when the relay was not audited.",
+            ),
             AS_OF,
         ],
         jsonl: None,

@@ -416,21 +416,21 @@ fn an_ssl_check_is_of_its_port() {
                AS n (name, tls, result)";
     for (file, rows) in [
         (
-            "relays/ssl.parquet",
+            "relays/part-0001.parquet",
             format!(
                 "SELECT r.* REPLACE (address AS url, address AS relay, net AS network) \
                  FROM (SELECT * FROM read_parquet('relays/*.parquet') LIMIT 1) AS r, {relays}"
             ),
         ),
         (
-            "checks/open.parquet",
+            "checks/part-0001.parquet",
             format!(
                 "SELECT c.* REPLACE (address AS url, address AS relay, name AS host) \
                  FROM (SELECT * FROM read_parquet('checks/*.parquet') WHERE type = 'open' LIMIT 1) AS c, {relays}"
             ),
         ),
         (
-            "checks/ssl.parquet",
+            "checks/part-0002.parquet",
             format!(
                 "SELECT c.* REPLACE ('ssl' AS type, name AS host, tls AS port, result AS status) \
                  FROM (SELECT * FROM read_parquet('checks/*.parquet') WHERE type = 'dns' LIMIT 1) AS c, {ssl}"

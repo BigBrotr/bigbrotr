@@ -671,6 +671,47 @@
         }
       ]
     },
+    "stats/delay_first": {
+      "rows": 4,
+      "files": 1,
+      "columns": [
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of created_at, UTC, as its first day."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "from_s",
+          "type": "UBIGINT",
+          "meaning": "Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at."
+        },
+        {
+          "name": "to_s",
+          "type": "UBIGINT",
+          "meaning": "End of the bucket, excluded, seconds."
+        },
+        {
+          "name": "late",
+          "type": "VARCHAR",
+          "meaning": "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other."
+        },
+        {
+          "name": "events",
+          "type": "UBIGINT",
+          "meaning": "Events whose first live arrival has this delay after created_at."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
     "stats/kind_day": {
       "rows": 11,
       "files": 1,
@@ -774,6 +815,103 @@
         }
       ]
     },
+    "stats/relay_lag": {
+      "rows": 2,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay (relay map)."
+        },
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of created_at, UTC, as its first day."
+        },
+        {
+          "name": "from_ms",
+          "type": "UBIGINT",
+          "meaning": "Start of the lag bucket, included, milliseconds."
+        },
+        {
+          "name": "to_ms",
+          "type": "UBIGINT",
+          "meaning": "End of the bucket, excluded, milliseconds."
+        },
+        {
+          "name": "events",
+          "type": "UBIGINT",
+          "meaning": "Live copies on the relay with this lag, whose author declares it as a write relay at created_at."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
+    "stats/relay_removal_month": {
+      "rows": 3,
+      "files": 1,
+      "columns": [
+        {
+          "name": "relay",
+          "type": "VARCHAR",
+          "meaning": "The canonical relay (relay map)."
+        },
+        {
+          "name": "month",
+          "type": "DATE",
+          "meaning": "Month of the audits, UTC, as its first day."
+        },
+        {
+          "name": "retention",
+          "type": "UBIGINT",
+          "meaning": "Copies gone below the horizon of the relay."
+        },
+        {
+          "name": "superseded",
+          "type": "UBIGINT",
+          "meaning": "Copies gone with a newer version stored."
+        },
+        {
+          "name": "deleted",
+          "type": "UBIGINT",
+          "meaning": "Copies gone after a request of the author to delete or to vanish."
+        },
+        {
+          "name": "expired",
+          "type": "UBIGINT",
+          "meaning": "Copies gone after their expiration."
+        },
+        {
+          "name": "unexplained",
+          "type": "UBIGINT",
+          "meaning": "Copies gone with no cause in the record."
+        },
+        {
+          "name": "back",
+          "type": "UBIGINT",
+          "meaning": "Copies that the relay gave again."
+        },
+        {
+          "name": "audited",
+          "type": "UBIGINT",
+          "meaning": "Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited."
+        },
+        {
+          "name": "unexplained_share",
+          "type": "DOUBLE",
+          "meaning": "unexplained / audited; NULL when the relay was not audited."
+        },
+        {
+          "name": "as_of",
+          "type": "DATE",
+          "meaning": "The last insert day in the count: the cut of the folder, UTC."
+        }
+      ]
+    },
     "stats/replication": {
       "rows": 14,
       "files": 1,
@@ -865,17 +1003,17 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 4407,
+      "bytes": 5143,
       "rows": null,
       "created_at": null,
-      "sha256": "9cbe9144297fd3ca04dfeb0698c0b977fd55b2cd95858b36cd159e2439cc06a9"
+      "sha256": "3874b1278755833325d177f75f4a382990c74e94a1c9edf26235e8496354bd34"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 13642,
+      "bytes": 16570,
       "rows": null,
       "created_at": null,
-      "sha256": "4a5ff72ceb352937fc0df4da6a1e29d60d0044dbe55f67f5cf3c8ec51876d40f"
+      "sha256": "ee92f0c09615e5f400df0eaa57aff0c1e77377cac98457e6f7a2bfd8f83097a3"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -933,6 +1071,13 @@
       "sha256": "455809c338ff27b7d6d75b708f9b4c2d0a0b394ac6410e69dd913c2fe919486f"
     },
     {
+      "path": "stats/delay_first/part-0000.parquet",
+      "bytes": 2791,
+      "rows": 4,
+      "created_at": null,
+      "sha256": "ad8359520911ecacc9fe5963665af5df06ce8af43ebe4c57f1afe29c40b8c6fc"
+    },
+    {
       "path": "stats/kind_day/part-0000.parquet",
       "bytes": 3501,
       "rows": 11,
@@ -954,6 +1099,20 @@
       "sha256": "d9b3490f38670798bed2a884fcbfe605accb585099bee250e3e63916e53f8035"
     },
     {
+      "path": "stats/relay_lag/part-0000.parquet",
+      "bytes": 2667,
+      "rows": 2,
+      "created_at": null,
+      "sha256": "439af842bcafd83ad2519e981020f6c22a99bc9c69f48c244786d99f531d7494"
+    },
+    {
+      "path": "stats/relay_removal_month/part-0000.parquet",
+      "bytes": 4806,
+      "rows": 3,
+      "created_at": null,
+      "sha256": "1e8110b151760a1d3ccb40f75879cf57a8b67ca7b67388353e52fc098b164220"
+    },
+    {
       "path": "stats/replication/part-0000.parquet",
       "bytes": 3681,
       "rows": 14,
@@ -969,10 +1128,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 11244,
+      "bytes": 11508,
       "rows": null,
       "created_at": null,
-      "sha256": "478074a2eb85e571dfc6ff522f893535f9cc9924eed801e9fa610d25fb3c2ed9"
+      "sha256": "b3f8d0fbf3af02a41f91945c9a0a657799497ae851d879add7594a1124eb4248"
     }
   ]
 }

@@ -409,10 +409,13 @@ pub(crate) async fn put_sightings(db: &TempDb, rows: &[(&Stored, Seen)]) {
 /// with its copy in ClickHouse. The rows of a locator and of `relay_health_day` say a day that no cut may take.
 pub(crate) async fn close_day(db: &TempDb, day: u16) {
     for (tbl, done) in [
+        ("delay_first", day),
         ("kind_day", day),
         ("replication", day + 1),
         ("relay_day", day),
         ("relay_kind_month", day),
+        ("relay_lag", day),
+        ("relay_removal_month", day),
         ("coverage_month", day),
         ("relay_span", day),
         ("tags", 0),
@@ -610,7 +613,9 @@ pub(crate) async fn record() -> TempDb {
 }
 
 /// Fills the statistics tables of a folder with every insert day of the record: the events, the pairs of an event and a
-/// canonical relay, and the relays of each event, by the day they are new.
+/// canonical relay, and the relays of each event, by the day they are new. The delays, the lags and the removals are rows
+/// of their own, the last of each after the cut: two insert days of one bucket, an arrival before `created_at`, a late
+/// one with its class, and two audits of one window.
 async fn count_days(db: &TempDb) {
     let pairs = "(SELECT created_at, id, any(kind) AS kind, if(relay = 2, 1, relay) AS on, min(ins) AS new \
                   FROM sightings FINAL WHERE relay != 4 GROUP BY created_at, id, on)";
@@ -634,6 +639,22 @@ async fn count_days(db: &TempDb) {
             "INSERT INTO replication SELECT {month} AS m, kind, change.1 AS k, new, sum(change.2) \
              FROM (SELECT *, row_number() OVER (PARTITION BY id ORDER BY new, on) AS n FROM {pairs}) \
              ARRAY JOIN [(toInt64(n), 1), (toInt64(n) - 1, -1)] AS change WHERE k > 0 GROUP BY m, kind, k, new"
+        ),
+        format!(
+            "INSERT INTO delay_first (month, kind, b, late, ins, n) VALUES \
+             (202611, 1, 3, 'no', {OLD}, 2), (202611, 1, 3, 'no', {CUT}, 1), (202611, 1, -1, 'no', {CUT}, 1), \
+             (202611, 1, 13, 'backdated', {CUT}, 1), (202610, 0, 0, 'no', {CUT}, 1), (202611, 1, 3, 'no', {TODAY}, 9)"
+        ),
+        format!(
+            "INSERT INTO relay_lag (relay, month, b, ins, n) VALUES \
+             (1, 202611, 0, {OLD}, 2), (1, 202611, 0, {CUT}, 1), (3, 202611, 6, {CUT}, 1), (3, 202611, 6, {TODAY}, 9)"
+        ),
+        format!(
+            "INSERT INTO relay_removal_month (relay, month, w_month, ins, retention, superseded, deleted, expired, \
+             unexplained, back, audited) VALUES \
+             (1, 202612, 202611, {OLD}, 0, 1, 0, 0, 1, 0, 6), (1, 202612, 202611, {CUT}, 0, 0, 0, 0, 0, 1, 8), \
+             (1, 202612, 202610, {CUT}, 2, 0, 0, 0, 0, 0, 2), (3, 202612, 202610, {CUT}, 0, 0, 1, 1, 1, 0, 3), \
+             (3, 202611, 202610, {CUT}, 1, 0, 0, 0, 0, 0, 0), (1, 202612, 202611, {TODAY}, 0, 0, 0, 0, 9, 0, 99)"
         ),
     ] {
         exec(db, &sql).await;

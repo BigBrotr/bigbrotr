@@ -1358,14 +1358,14 @@ plan      filter kinds 1, 6, 7 · all relays
           about 3.0 GB (from the indexes, estimate)
 stop      safe: the manifest is written last, so a folder with no
           manifest is not complete; run the command again
-stats     3,902,114 rows · 7 files
+stats     3,902,114 rows · 10 files
 relays    100 rows · 1 file
 sessions  4,212 rows · 1 file
 samples   1,740 rows · 1 file
 checks    24,410 rows · 1 file
 events    10,088,104 rows · 48 files
 sightings 67,590,297 rows · 101 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 163 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 166 files
 next time:
   bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
       --out <DIR> --kinds 1,6,7 --month 2027-05
@@ -1378,7 +1378,7 @@ events    3,412,077 rows · 18 files
 sightings 4,620,411 rows · 9 files
 left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
           verify; Parquet keeps them, with their level
-✓ ./exports/nos-lol · 1.1 GB · 41 files
+✓ ./exports/nos-lol · 1.1 GB · 44 files
 next time:
   bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
       --out <DIR> --relay wss://nos.lol --format jsonl

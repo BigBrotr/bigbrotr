@@ -176,6 +176,20 @@ One row per event, relay URL, method, access and import run: when that copy was 
 | `import_id` | USMALLINT | The import run that brought the row; NULL: the installation saw it itself. |
 | `first_seen_ms` | BIGINT | First arrival, Unix milliseconds. |
 
+## stats/delay_first
+
+The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter. Files: `stats/delay_first/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `month` | DATE | Month of created_at, UTC, as its first day. |
+| `kind` | USMALLINT | Event kind. |
+| `from_s` | UBIGINT | Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at. |
+| `to_s` | UBIGINT | End of the bucket, excluded, seconds. |
+| `late` | VARCHAR | Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other. |
+| `events` | UBIGINT | Events whose first live arrival has this delay after created_at. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
 ## stats/kind_day
 
 Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter. Files: `stats/kind_day/part-NNNN.parquet`.
@@ -212,6 +226,37 @@ Distinct events seen on each canonical relay per month of `created_at` and kind,
 | `month` | DATE | Month of created_at, UTC, as its first day. |
 | `kind` | USMALLINT | Event kind. |
 | `events` | UBIGINT | Distinct events seen on the relay. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/relay_lag
+
+The first live arrival on each canonical relay less the first live arrival anywhere, in log2 buckets of milliseconds per month of `created_at`, whatever the filter. It holds the network distance from the installation. Files: `stats/relay_lag/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay (relay map). |
+| `month` | DATE | Month of created_at, UTC, as its first day. |
+| `from_ms` | UBIGINT | Start of the lag bucket, included, milliseconds. |
+| `to_ms` | UBIGINT | End of the bucket, excluded, milliseconds. |
+| `events` | UBIGINT | Live copies on the relay with this lag, whose author declares it as a write relay at created_at. |
+| `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
+
+## stats/relay_removal_month
+
+Copies that each canonical relay stopped returning per month of the audits, by removal cause, whatever the filter. Only `unexplained` has no reason in the protocol: read it with `audited`. Files: `stats/relay_removal_month/part-NNNN.parquet`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `relay` | VARCHAR | The canonical relay (relay map). |
+| `month` | DATE | Month of the audits, UTC, as its first day. |
+| `retention` | UBIGINT | Copies gone below the horizon of the relay. |
+| `superseded` | UBIGINT | Copies gone with a newer version stored. |
+| `deleted` | UBIGINT | Copies gone after a request of the author to delete or to vanish. |
+| `expired` | UBIGINT | Copies gone after their expiration. |
+| `unexplained` | UBIGINT | Copies gone with no cause in the record. |
+| `back` | UBIGINT | Copies that the relay gave again. |
+| `audited` | UBIGINT | Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited. |
+| `unexplained_share` | DOUBLE | unexplained / audited; NULL when the relay was not audited. |
 | `as_of` | DATE | The last insert day in the count: the cut of the folder, UTC. |
 
 ## stats/replication

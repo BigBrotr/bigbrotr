@@ -11,10 +11,29 @@ use crate::io::{Error, Stop};
 use crate::stats::run::{self, Job};
 
 /// The sources, in the order of `STATS`.
-pub(super) const SOURCES: [Source; 4] = {
+pub(super) const SOURCES: [Source; 7] = {
     use Key::Number;
-    let [kind_day, relay_day, relay_kind_month, replication] = &STATS;
+    let [
+        delay_first,
+        kind_day,
+        relay_day,
+        relay_kind_month,
+        relay_lag,
+        relay_removal_month,
+        replication,
+    ] = &STATS;
     [
+        Source {
+            table: delay_first,
+            rows: include_str!("sql/delay_first.sql"),
+            key: &[
+                Number("UInt32"),
+                Number("UInt16"),
+                Number("Int8"),
+                Number("Int8"),
+            ],
+            twice: false,
+        },
         Source {
             table: kind_day,
             rows: include_str!("sql/kind_day.sql"),
@@ -34,6 +53,18 @@ pub(super) const SOURCES: [Source; 4] = {
             twice: false,
         },
         Source {
+            table: relay_lag,
+            rows: include_str!("sql/relay_lag.sql"),
+            key: &[Number("UInt32"), Number("UInt32"), Number("Int8")],
+            twice: false,
+        },
+        Source {
+            table: relay_removal_month,
+            rows: include_str!("sql/relay_removal_month.sql"),
+            key: &[Number("UInt32"), Number("UInt32")],
+            twice: false,
+        },
+        Source {
             table: replication,
             rows: include_str!("sql/replication.sql"),
             key: &[Number("UInt32"), Number("UInt16"), Number("UInt32")],
@@ -43,10 +74,13 @@ pub(super) const SOURCES: [Source; 4] = {
 };
 
 /// The statistics tables that these files are made from, the denominators included.
-pub(super) const READ: [&str; 6] = [
+pub(super) const READ: [&str; 9] = [
+    "delay_first",
     "kind_day",
     "relay_day",
     "relay_kind_month",
+    "relay_lag",
+    "relay_removal_month",
     "replication",
     "coverage_month",
     "relay_span",
