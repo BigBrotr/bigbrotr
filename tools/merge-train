@@ -2079,13 +2079,13 @@ def self_test():
         pushed_dev("success", status="in_progress")  # it still runs: read, not cancelled; with no end in LIMIT seconds, a run of its own
         LIMIT = -1
         code, text, made = far("v8")
-        LIMIT = 1800
+        LIMIT = 4500
         assert code == 0 and "dev alone: the push run 900 did not end in -1 s; a run of its own\n" in text and "dropped v8" in text and runs(made) == 2 and not cancels(made), text
         code, text, made = far("v7")
         assert code == 0 and "dev alone" not in text and "merged: v7;" in text and runs(made) == 1, "a green train asks nothing of dev alone\n%s" % text
         os.environ.pop("FAKE_DEV")
         print("--- 24. a run with no job after STUCK seconds is cancelled and started again at once")
-        assert (STUCK, LIMIT) == (300, 1800), "the waits of the owner"
+        assert (STUCK, LIMIT) == (300, 4500), "the waits of the owner"
         branches(("w3", "w3.txt"),)
         STUCK = -1
         to_come("stuck")

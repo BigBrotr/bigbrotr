@@ -272,7 +272,7 @@ jobs:
     needs: changed
     if: needs.changed.outputs.release != 'false'
     runs-on: ubuntu-latest
-    # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 602 s.
+    # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 929 s.
     timeout-minutes: 83
     env:
       IMAGE: ${{ github.event_name == 'push' && 'ghcr.io' || '127.0.0.1:5000' }}/bigbrotr/bigbrotr:dev-${{ github.sha }}
@@ -307,7 +307,7 @@ jobs:
           engines=$!
           cargo test --locked --workspace --test deploy --no-run --message-format=json-render-diagnostics > "$RUNNER_TEMP/built.json"
           mkdir deploy-tests
-          cp "$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "deploy") | .executable // empty' "$RUNNER_TEMP/built.json")" deploy-tests/deploy
+          cp "$(jq -r 'select(.reason == "compiler-artifact" and (.target.src_path | endswith("/crates/bigbrotr/tests/deploy/main.rs"))) | .executable // empty' "$RUNNER_TEMP/built.json")" deploy-tests/deploy
           wait "$engines" || { cat "$RUNNER_TEMP/engines.log"; exit 1; }
       - name: The release image and its binary; the binary is the artefact
         timeout-minutes: 15
@@ -329,7 +329,8 @@ jobs:
         run: |
           case $IMAGE in
             ghcr.io/*) echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin ;;
-            *) docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04 ;;
+            *) docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+               until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done ;;  # it answers a moment later
           esac
           mkdir candidate
           crates/bigbrotr/src/deploy/release-images "${IMAGE%:*}" "${IMAGE##*:}" "$(docker run --rm "$IMAGE-runtime" --version | sed 's/^bigbrotr //; s/+.*//')" candidate

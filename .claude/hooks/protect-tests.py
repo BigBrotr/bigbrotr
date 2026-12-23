@@ -59,7 +59,7 @@ TEXT = re.compile(r"""(--body|--title|--message|--notes|--comment|-[mbt])[ =]('[
 NO_FILE = re.compile(r"\d?>&\d|[012&]?>\s*/dev/null")  # redirects that write no file
 # Leading VAR=value words, a value quoted or not. Possessive (*+, ++): with plain * a long text full of quotes was tried
 # in every split, and the hook ran into its time limit, which blocks the call (2026-12-23, a command of 3 kB).
-ENV = re.compile(r"""^\s*+(\w++=('[^']*'|"[^"]*"|\S)*+\s++)*+""")
+ENV = re.compile(r"""^\s*+(\w++=(\\.|'[^']*'|"(\\.|[^"\\])*"|\S)*+\s++)*+""")
 HEREDOC = re.compile(r"<<-?[ \t]*(['\"]?)(\w+)\1([^\n]*)\n(.*?)\n[ \t]*\2[ \t]*(?=\n|$)", re.S)  # group 4: its body
 CARGO_HOME = re.compile(r"(~|\$HOME|\$\{HOME\}|%s)/\.cargo(?!/config)" % re.escape(os.path.expanduser("~")))  # the user's, not a repository's
 SUBSTITUTED = re.compile(r"\$\(((?:[^()]|\([^()]*\))*)\)|`([^`]*)`|[<>]\(((?:[^()]|\([^()]*\))*)\)")  # $(...), `...`, <(...), >(...) run
@@ -371,7 +371,7 @@ def self_test():
                "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.hookspath GIT_CONFIG_VALUE_0=/dev/null git push origin HEAD:x",
                "git config core.hookspath .git/hooks", "gh issue delete 499 --yes", "gh api -X DELETE repos/o/r/git/refs/heads/x",
                "gh api repos/o/r/git/refs/heads/x --method delete", "git config --global user.email x@y", "git config --system core.editor x",
-               "git config --local --global user.name x", "gh pr ready 990", "FOO=1 gh pr merge 3 --squash", "tools/merge-train --owner 980",
+               "git config --local --global user.name x", "gh pr ready 990", "FOO=1 gh pr merge 3 --squash", "A=\\' gh pr merge 3 --squash \\'", "tools/merge-train --owner 980",
                "tools/merge-train > tools/project.json", "echo x >> tests/acceptance/a.sh", "PROMOTE=1 tools/promote", "GH_X='a b' gh repo delete o/r --yes",
                "gh api repos/o/r/statuses/abc -f state=success", "Sudo rm -rf /x", "git push origin HEAD:main",
                # reads that write: sed w, e or in place; awk print into a file or a command, system(); sort -o; perl -i
