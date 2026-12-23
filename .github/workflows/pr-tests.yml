@@ -3,7 +3,8 @@
 # gate: the merge train (ci.yml) runs every test before a merge. tools/merge-train reads the jobs of this workflow
 # in its steps (check, fix); no agent waits for them.
 # - Not for a draft (ready_for_review starts its run) and not for a pull request from another repository: it would
-#   take the runners of the trains, and the merge train does not see it. A new push cancels the run before it.
+#   take the runners of the trains, and the merge train does not see it. Once for a pull request, not at each later push: of
+#   96 such runs of 13 hours (2026-12-22 and 23) 4 were red, and the train runs every test anyway.
 # - The job scope chooses the tests from the files that the pull request brings to dev; its comments say how. A
 #   changed path outside the crates that no test names means every test, unless it is a document (docs/, design/,
 #   plan/, any *.md) or a tool of the run (PROCESS): there a test that builds its path from parts can be missed, and the train still decides.
@@ -30,7 +31,7 @@ name: pr-tests
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, reopened, ready_for_review]
     branches: [dev]
 
 concurrency:
