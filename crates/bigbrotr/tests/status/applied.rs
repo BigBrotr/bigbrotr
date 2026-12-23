@@ -246,9 +246,9 @@ async fn applied_states() {
     }
 }
 
-/// Property: `config check` on a terminal names the roles that do not run the file beside its hash, and ends with the one
-/// way and the roles that it starts again; with nothing to apply it has no such line. Source of truth: the example of
-/// docs/spec/config.md#config-check.
+/// Property: `config check` on a terminal names the roles that do not run the file beside its hash, and ends with the
+/// one way and the roles that it starts again; with nothing to apply it has no such line. Source of truth: the example
+/// of docs/spec/config.md#config-check.
 #[tokio::test]
 async fn apply_line_is_the_one_way() {
     let f = Folder::new(TempDb::postgres_only().await).await;

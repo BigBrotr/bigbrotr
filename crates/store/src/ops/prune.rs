@@ -2628,8 +2628,8 @@ mod tests {
         assert!(refuse(&id, None, true).is_ok());
     }
 
-    // Property: a prune that the file would undo, `--before` and `--kinds`, ends with the key to change and the one way to
-    // apply it. Source of truth: docs/spec/config.md#reload, the example of docs/spec/cli.md#prune.
+    // Property: a prune that the file would undo, `--before` and `--kinds`, ends with the key to change and the one way
+    // to apply it. Source of truth: docs/spec/config.md#reload, the example of docs/spec/cli.md#prune.
     #[test]
     fn fix_names_the_one_way() {
         let kinds = Action::Kinds {

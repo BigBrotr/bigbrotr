@@ -551,7 +551,8 @@ fn role_hash_inputs() {
     }
 
     // What changes none: a blank line, another spelling of one target, the order of the names, a secret that every
-    // installation has or that a key of the file gives, the credentials that an `s3://` target always has, and the login.
+    // installation has or that a key of the file gives, the credentials that an `s3://` target always has, and the
+    // login.
     let nothing: [&str; 0] = [];
     assert_eq!(moved(&none, &instance(" ")), nothing);
     assert_eq!(moved(&none, &backup("")), nothing);

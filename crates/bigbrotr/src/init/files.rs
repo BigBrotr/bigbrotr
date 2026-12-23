@@ -480,8 +480,8 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
     ))
 }
 
-/// The Compose project of an install folder named `folder`, by the rule that Compose has for one with no name: lower-case
-/// letters, digits, `-` and `_`, the first one a letter or a digit.
+/// The Compose project of an install folder named `folder`, by the rule that Compose has for one with no name:
+/// lower-case letters, digits, `-` and `_`, the first one a letter or a digit.
 fn project_name(folder: &str) -> String {
     let name: String = folder.to_lowercase();
     let holds = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);

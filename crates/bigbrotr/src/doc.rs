@@ -181,7 +181,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) not_applied: Vec<String>,
     /// The start of the collect that runs something else; `null` when it does not, or no collect is compared.
     pub(crate) collect_since_ms: Option<i64>,
-    /// Each key whose value is another than in the file that the last `config env` read. Empty outside an install folder.
+    /// Each key whose value is another than in the file that the last `config env` read. Empty outside an install
+    /// folder.
     pub(crate) changes: Vec<Change>,
     /// The one way to apply the file; empty when every role runs it and the generated files are current.
     pub(crate) apply: Vec<String>,

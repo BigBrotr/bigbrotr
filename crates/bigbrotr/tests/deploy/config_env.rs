@@ -464,10 +464,10 @@ secrets:
     }
 }
 
-// scale_lines, and the key files of each role. Property: collect has the scale 0 only in a file that stores no event, tor
-// the scale 1 only with "tor" in `networks`, and each edit is stale until `config env` has run; a value that needs a key
-// file gives it to its role alone, `key_file` in place of the identity key; what the default file adds is the same
-// without them. Sources of truth: docs/spec/deploy.md#services, docs/spec/security.md#secrets, written here, and
+// scale_lines, and the key files of each role. Property: collect has the scale 0 only in a file that stores no event,
+// tor the scale 1 only with "tor" in `networks`, and each edit is stale until `config env` has run; a value that needs
+// a key file gives it to its role alone, `key_file` in place of the identity key; what the default file adds is the
+// same without them. Sources of truth: docs/spec/deploy.md#services, docs/spec/security.md#secrets, written here, and
 // Compose's own reading of the folder.
 #[test]
 fn scale_and_keys_of_each_service() {
@@ -991,8 +991,8 @@ fn a_missing_fact_is_added_alone() {
 
 // Property: what config env may not write ends the run with exit 1 and names it: a `.env` that its owner made read-only
 // stays as it is, with nothing else written; a folder of deploy/ with no right to write, the one of the files of the
-// services too, leaves deploy/compose.yaml and `.env` as they were, and config check says stale until a run ends. Source of truth: docs/spec/deploy.md#one-run and
-// docs/spec/cli.md#short-commands (exit 1).
+// services too, leaves deploy/compose.yaml and `.env` as they were, and config check says stale until a run ends.
+// Source of truth: docs/spec/deploy.md#one-run and docs/spec/cli.md#short-commands (exit 1).
 #[test]
 fn config_env_with_no_right_to_write() {
     let install = Install::new();

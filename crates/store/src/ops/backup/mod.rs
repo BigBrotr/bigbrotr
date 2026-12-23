@@ -1693,11 +1693,11 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property: a run takes the bytes of the two copies, and neither is left out: with one missing, a FIFO or a device in
-    // its place, or no right to read it, the run is refused with exit 2, the path and the command that writes the copy
-    // again. Hostile: a writer waits on the FIFO, and still waits after the refusal, so it was never opened. Sources of
-    // truth: the bytes and the file types made here, and fifo(7): the open of a writer returns only once a reader opens
-    // the FIFO.
+    // Property: a run takes the bytes of the two copies, and neither is left out: with one missing, a FIFO or a device
+    // in its place, or no right to read it, the run is refused with exit 2, the path and the command that writes the
+    // copy again. Hostile: a writer waits on the FIFO, and still waits after the refusal, so it was never opened.
+    // Sources of truth: the bytes and the file types made here, and fifo(7): the open of a writer returns only once a
+    // reader opens the FIFO.
     #[test]
     fn install_files_are_both_there() {
         let dir = folder("copies");

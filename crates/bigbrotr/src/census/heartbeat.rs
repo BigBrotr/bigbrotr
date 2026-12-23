@@ -32,8 +32,8 @@ pub(super) struct Heartbeat {
 }
 
 impl Heartbeat {
-    /// The heartbeat of the run that started at `since` with the hash `loaded` (`config::Start`), with the counts that the run read last (`cycle::Held::fields`)
-    /// and `wait` as the longest wait for one write (`WRITE_WAIT`).
+    /// The heartbeat of the run that started at `since` with the hash `loaded` (`config::Start`), with the counts that
+    /// the run read last (`cycle::Held::fields`) and `wait` as the longest wait for one write (`WRITE_WAIT`).
     pub(super) async fn connect(
         postgres_url: &str,
         since: SystemTime,

@@ -283,13 +283,13 @@ fn run_copies_the_install_files(release: &Release) {
 
 /// Property: the files of an installation reach its roles by `config env` and `docker compose up -d` alone, and only the
 /// services that read a change are made again. A restart, or `up` alone, after an edit (a value with an error, another
-/// `memory`) keeps the file of each role and the reader limits of `migrate`; every file of an earlier `config env` stays,
-/// and one that is gone stops `up`, makes no folder and comes back with the next run. An edit of BIGBROTR_BACKUP_URL or
-/// BIGBROTR_INSTANCE is applied the same way, and a value with a space, `$`, `"` and `#` reaches maintain and the `cli` as
-/// it is. A backup, that of maintain and one by hand in its container, holds the two files that the last `config env`
-/// read. After a changed line of `.env` `status` names maintain until both commands have run. Sources of truth: the ids,
-/// the mounts and the variables that `docker inspect` gives, the files on the host, the settings of ClickHouse, the
-/// objects of the backup, docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
+/// `memory`) keeps the file of each role and the reader limits of `migrate`; every file of an earlier `config env`
+/// stays, and one that is gone stops `up`, makes no folder and comes back with the next run. An edit of
+/// BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied the same way, and a value with a space, `$`, `"` and `#` reaches
+/// maintain and the `cli` as it is. A backup, that of maintain and one by hand in its container, holds the two files
+/// that the last `config env` read. After a changed line of `.env` `status` names maintain until both commands have
+/// run. Sources of truth: the ids, the mounts and the variables that `docker inspect` gives, the files on the host, the
+/// settings of ClickHouse, the objects of the backup, docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
 #[test]
 fn the_one_way_applies_a_change() {
     let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));

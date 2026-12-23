@@ -344,8 +344,8 @@ fn file_of_store(
 }
 
 /// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
-/// of the file of `-c` and the cores that `config env` gives ClickHouse. `migrate` starts from its keys as every role: `Err` is the exit
-/// code of one that does not start. `None` for every other command.
+/// of the file of `-c` and the cores that `config env` gives ClickHouse. `migrate` starts from its keys as every role:
+/// `Err` is the exit code of one that does not start. `None` for every other command.
 fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>, u8> {
     if !matches!(cmd, StoreCmd::Migrate(m) if !m.dry_run) {
         return Ok(None);
@@ -1243,12 +1243,12 @@ mod tests {
         std::fs::remove_file(bare).unwrap();
     }
 
-    // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores of
-    // this process. With no file, or one that has an error for it, as no `memory`, it does not start: exit 2, as every
-    // role. A key of another service is not its business, so a wrong one changes nothing.
-    // `--dry-run` writes nothing and reads no file. Source of truth: the shares of
-    // docs/spec/config.md#shares, 62 % of memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and
-    // 13,548,560,138 for 24 GB, by hand; the files written here.
+    // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
+    // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
+    // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
+    // `--dry-run` writes nothing and reads no file. Source of truth: the shares of docs/spec/config.md#shares, 62 % of
+    // memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and 13,548,560,138 for 24 GB, by hand; the
+    // cores of docs/spec/config.md#cores; the files written here.
     #[test]
     fn migrate_takes_the_clickhouse_share_of_the_file() {
         let file = |case: &str, text: &str| {
@@ -1266,7 +1266,10 @@ mod tests {
             machine(&cmd, &cli.global, &Out::new(&cli.global))
         };
         let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
-        let cores = u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+        // "auto" is every core but one, and ClickHouse has three quarters of them, which it rounds up.
+        let machine_cores =
+            u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+        let cores = (3 * (machine_cores - 1).max(1)).div_ceil(4);
         for (case, text, want) in [
             (
                 "6gb",

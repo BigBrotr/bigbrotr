@@ -124,7 +124,8 @@ pub enum SetupState {
     Off,
 }
 
-/// The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads it.
+/// The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads
+/// it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct SchemaVersions {

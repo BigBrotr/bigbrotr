@@ -41,9 +41,9 @@ fn running(release: &Release) -> BTreeSet<String> {
     out.lines().map(str::to_owned).collect()
 }
 
-/// Property: with a file that stores no event `docker compose up -d --wait` of an operator that is not root starts census
-/// and maintain and no collect; the census writes its first round, `config check` and `doctor` find no error, and
-/// `status` compares no collect. Source of truth: docs/spec/deploy.md#services, docs/spec/census.md#scope.
+/// Property: with a file that stores no event `docker compose up -d --wait` of an operator that is not root starts
+/// census and maintain and no collect; the census writes its first round, `config check` and `doctor` find no error,
+/// and `status` compares no collect. Source of truth: docs/spec/deploy.md#services, docs/spec/census.md#scope.
 fn monitor_only_stack(release: &Release) {
     let running = running(release);
     for role in ["census", "maintain"] {
@@ -61,9 +61,9 @@ fn monitor_only_stack(release: &Release) {
     assert_eq!(status["config_applied"], true, "{status}");
 }
 
-/// Property: the proxy is healthy (`up --wait` ended) and runs as the operator in the container settings of docs/spec/deploy.md#hardening, with no file of
-/// the installation, and answers a SOCKS5 greeting (RFC 1928: version 5, no method asked but "no authentication") from
-/// the network of the census.
+/// Property: the proxy is healthy (`up --wait` ended) and runs as the operator in the container settings of
+/// docs/spec/deploy.md#hardening, with no file of the installation, and answers a SOCKS5 greeting (RFC 1928: version 5,
+/// no method asked but "no authentication") from the network of the census.
 fn tor_container(release: &Release) {
     let of = release.inspect("tor");
     let own = fs::metadata(&release.dir).unwrap();

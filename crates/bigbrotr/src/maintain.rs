@@ -106,7 +106,8 @@ impl From<Error> for Ended {
     }
 }
 
-/// The run that started at `since` with the hash `loaded` (`config::Start`), on the engines at the URLs `ch` and `pg`, to its clean stop.
+/// The run that started at `since` with the hash `loaded` (`config::Start`), on the engines at the URLs `ch` and `pg`,
+/// to its clean stop.
 async fn run(
     config: &config::Config,
     derived: config::Derived,
