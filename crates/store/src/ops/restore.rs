@@ -4,7 +4,8 @@
 //! `bigbrotr.toml.restored`, the migrations up to the backup's schema (tables, users, grants, profiles and views that
 //! no backup holds), the user step (the passwords of the secret files), the PostgreSQL files, each partition from its
 //! piece and chain, `reconcile`, the sample check, and the removal of the events without a restored sighting and the
-//! marks of their insert days. A restore does not continue: the table `restore_mark` names one that stopped.
+//! marks of their insert days. No backup holds a locator: each is `rebuilding` from the first row on, until its whole
+//! rebuild ends. A restore does not continue: the table `restore_mark` names one that stopped.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -20,6 +21,7 @@ use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, manifests, named};
+use super::rebuild;
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
@@ -27,6 +29,7 @@ use super::{Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, doctor, th
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
+use crate::pg::rows::derived::Derived;
 use crate::pg::rows::{job, marked_day};
 use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
@@ -382,7 +385,10 @@ async fn restore(
             },
             UserError::Engine(e) => e,
         })?;
-    let (postgres_tables, postgres_rows) = load_postgres(lock.pg(), target, m).await?;
+    let (postgres_tables, postgres_rows, locators) = load_postgres(lock.pg(), target, m).await?;
+    for row in &locators {
+        rebuild::copy_state(store, row).await?;
+    }
     let tables = restore_clickhouse(store, target, m).await?;
     let reconcile = reconcile::run(store).await?;
     let scrub = scrub::check(
@@ -612,12 +618,13 @@ BEGIN
 END $$";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
-/// restore: a file that fails leaves no row of any. Returns the tables and the rows.
+/// restore and the state of the locators (`rebuild::restored`): a file that fails leaves no row of any. Returns the
+/// tables, the rows and the state of each locator.
 async fn load_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
     m: &Manifest,
-) -> Result<(u64, u64), Error> {
+) -> Result<(u64, u64, Vec<Derived>), Error> {
     let mut files: Vec<PgFile<'_>> = Vec::new();
     for f in &m.postgres {
         files.push((
@@ -639,11 +646,11 @@ async fn load_postgres(
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
-        Ok::<_, Error>(loaded)
+        Ok::<_, Error>((loaded, rebuild::restored(pg).await?))
     }
     .await;
     let bad = match &loaded {
-        Ok(per_file) => per_file
+        Ok((per_file, _)) => per_file
             .iter()
             .zip(&m.postgres)
             .find_map(|((_, detail), f)| detail.as_ref().map(|d| format!("{}: {d}", f.table))),
@@ -659,12 +666,9 @@ async fn load_postgres(
     pg.batch_execute("COMMIT")
         .await
         .map_err(pg_error("end the PostgreSQL load"))?;
-    let rows = loaded
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|(rows, _)| *rows)
-        .sum();
-    Ok((u64::try_from(files.len()).unwrap_or(u64::MAX), rows))
+    let (per_file, locators) = loaded.unwrap_or_default();
+    let rows = per_file.iter().filter_map(|(rows, _)| *rows).sum();
+    Ok((count(files.len()), rows, locators))
 }
 
 /// The table that takes the ClickHouse ledger of the backup until one `EXCHANGE TABLES` puts it in the place of the
@@ -788,10 +792,16 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
             .await
             .map_err(at())?;
         if n > 0 {
-            ch.query(&format!("DELETE FROM events WHERE {filter}"))
-                .execute()
-                .await
-                .map_err(at())?;
+            // `transitions` is copied after `sightings`, so an event of which the backup has no sighting can have a
+            // transition. It goes first, as in a prune: it points to the event.
+            for delete in [
+                format!(
+                    "DELETE FROM transitions WHERE (created_at, id) IN (SELECT created_at, id FROM events WHERE {filter})"
+                ),
+                format!("DELETE FROM events WHERE {filter}"),
+            ] {
+                ch.query(&delete).execute().await.map_err(at())?;
+            }
             removed += n;
         }
         for locator in LOCATORS {
@@ -871,6 +881,13 @@ impl RestoreDoc {
                 "config     no bigbrotr.toml of this backup at the target: write bigbrotr.toml by hand before bigbrotr \
                  config env\n",
             ),
+        }
+        s.push_str(
+            "derived    no backup holds the locators: a search that misses answers \"index\n           incomplete\", \
+             never \"not found\", until each is rebuilt whole, by\n",
+        );
+        for locator in LOCATORS {
+            let _ = writeln!(s, "             {}", rebuild::command(locator));
         }
         let _ = writeln!(
             s,

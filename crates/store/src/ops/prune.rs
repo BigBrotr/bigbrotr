@@ -1,15 +1,15 @@
 //! `bigbrotr prune` (docs/spec/cli.md#prune, docs/spec/config.md#prune, docs/spec/data.md#prune): each form runs the
 //! steps of docs/spec/data.md#prune-restart under the advisory lock `prune`. `--before YYYY-MM` drops the whole
-//! `created_at` months before a month from `sightings` and `events`, and the `asked_at` months before it from `samples`
-//! (this module); `--provenance --before` drops the months of `sightings` only (`provenance`); `--kinds`, `--author`
-//! and `--id` delete the events that they find by their keys, with their sightings (`keys`); `--kinds --to lean|meta`
-//! writes the rows of each kind again at a poorer level (`level`). A list of kinds is one action per kind, in the order
-//! typed, under one plan and one question. `keep` drops one whole month by the same steps, for the key `keep` of the
-//! file (docs/spec/config.md#keep). The `prune_log` row is written first, so a removed window answers `unknown` with
-//! the reason `removed` from step 0 on. A drop waits for no go-ahead of the governor: it is the way out of a full disk
-//! (docs/spec/flow.md#disk). Every form that removes events runs its steps inside the pause of collect
-//! (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a new token of the collect fence, and a writer
-//! of collect that has stopped.
+//! `created_at` months before a month from `sightings`, `transitions` and `events`, and the `asked_at` months before it
+//! from `samples` (this module); `--provenance --before` drops the months of `sightings` and `transitions` only
+//! (`provenance`); `--kinds`, `--author` and `--id` delete the events that they find by their keys, with their
+//! sightings and transitions (`keys`); `--kinds --to lean|meta` writes the rows of each kind again at a poorer level
+//! (`level`). A list of kinds is one action per kind, in the order typed, under one plan and one question. `keep` drops
+//! one whole month by the same steps, for the key `keep` of the file (docs/spec/config.md#keep). The `prune_log` row is
+//! written first, so a removed window answers `unknown` with the reason `removed` from step 0 on. A drop waits for no
+//! go-ahead of the governor: it is the way out of a full disk (docs/spec/flow.md#disk). Every form that removes events
+//! runs its steps inside the pause of collect (docs/spec/collect.md#prune-pause): the advisory lock `prune_pause`, a
+//! new token of the collect fence, and a writer of collect that has stopped.
 
 mod keys;
 mod kinds;
@@ -33,14 +33,14 @@ use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::part_snapshot;
-use crate::pg::rows::repeats;
+use crate::pg::rows::repeats::{self, Table};
 use crate::writer::Rewrite;
 use crate::{Error, Store, ch_error};
 
 pub use self::kinds::KindList;
 pub use crate::calendar::Month;
 
-/// The first and the last month that `--before` takes: the partition expression of `events` and `sightings` puts every
+/// The first and the last month that `--before` takes: the partition expression of `events` and `POINTERS` puts every
 /// `created_at` before 2020 in the partition 0 and from 2040 in the partition 1 (docs/spec/data.md#partitions), and a
 /// drop removes a partition whole, never a part of it.
 const FIRST: Month = Month::new(2020, 1);
@@ -115,19 +115,20 @@ pub struct Args {
     /// Drop the whole created_at months before this month; with --kinds, only their rows before it
     #[arg(long, value_name = "YYYY-MM", value_parser = Month::parse)]
     pub before: Option<Month>,
-    /// With --before: drop only the sightings of those months; the events stay
+    /// With --before: drop only the sightings and transitions of those months; the events stay
     #[arg(long, requires = "before", conflicts_with_all = ["kinds", "author", "id"])]
     pub provenance: bool,
-    /// Remove the stored rows of these kinds, with their sightings: numbers and closed ranges, 4,1059,30000-30099
+    /// Remove the stored rows of these kinds, with their sightings and transitions: numbers and closed ranges,
+    /// 4,1059,30000-30099
     #[arg(long, value_name = "LIST", value_parser = KindList::parse, conflicts_with_all = ["author", "id"])]
     pub kinds: Option<KindList>,
     /// With --kinds: keep their rows at this poorer level in place of removing them
     #[arg(long, value_name = "LEVEL", value_enum, requires = "kinds")]
     pub to: Option<Poorer>,
-    /// Remove every stored event of one author, with their sightings: hex, npub1… or nprofile1…
+    /// Remove every stored event of one author, with their sightings and transitions: hex, npub1… or nprofile1…
     #[arg(long, value_name = "PUBKEY", conflicts_with_all = ["before", "id"])]
     pub author: Option<String>,
-    /// Remove one stored event, with its sightings: hex, note1… or nevent1…
+    /// Remove one stored event, with its sightings and transitions: hex, note1… or nevent1…
     #[arg(long, value_name = "REF", conflicts_with = "before")]
     pub id: Option<String>,
     /// Print the plan and change nothing
@@ -388,7 +389,8 @@ pub struct KindDoc {
     pub months: Vec<u32>,
     /// The events that it removes or rewrites, each id once.
     pub events: u64,
-    /// The rows of these events and of their sightings that it removes, each key once; with `--to` the richer rows.
+    /// The rows of these events, of their sightings and of their transitions that it removes, each key once; with
+    /// `--to` the richer rows.
     pub rows: u64,
     /// The bytes that the compaction of its partitions frees, an estimate.
     pub bytes: u64,
@@ -402,9 +404,16 @@ pub enum PruneFormat {
     V1,
 }
 
+/// The tables whose rows point to an event by `(created_at, id)`, each with its key: a row counts once, at any number
+/// of unmerged copies (docs/spec/data.md#exact-counts). Their partitions are those of `events`, and every form that
+/// removes an event removes their rows before it (step 2).
+const POINTERS: [(Table, &str); 2] = [
+    (Table::Sightings, "created_at, id, relay, method, src"),
+    (Table::Transitions, "created_at, id, relay, at"),
+];
 /// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3). `transitions` joins step 2 with #2178.
-const TABLES: [&str; 3] = ["sightings", "samples", "events"];
+/// events (step 3).
+const TABLES: [&str; 4] = ["sightings", "transitions", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
 /// The longest wait for the writer of collect to stop inside the pause: doctor's bound (docs/spec/collect.md#prune-pause,
@@ -506,7 +515,8 @@ async fn act(
 /// What `keep` removed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Kept {
-    /// The `prune_log` id of the action; `None` when no event and no sighting of the month was in the record.
+    /// The `prune_log` id of the action; `None` when the record held no event of the month and no row that points to
+    /// one.
     pub id: Option<u64>,
     /// The rows of the dropped partitions, before any merge.
     pub rows: u64,
@@ -519,10 +529,10 @@ pub struct Kept {
 /// How many of the newest months `keep` never removes (docs/spec/config.md#keep).
 const NEWEST: usize = 3;
 
-/// Removes the whole `created_at` month `month` for the key `keep` of the file (docs/spec/config.md#keep): its events
-/// and sightings, and the `samples` asked in it, by the steps and inside the pause of `--before`, as one `prune_log`
-/// row with `what = 'keep'` that `finish_running` finishes after a stop. The caller chooses the month. A month among
-/// the 3 newest and the partitions before 2020 and from 2040 are refused before anything is written.
+/// Removes the whole `created_at` month `month` for the key `keep` of the file (docs/spec/config.md#keep): its events,
+/// sightings and transitions, and the `samples` asked in it, by the steps and inside the pause of `--before`, as one
+/// `prune_log` row with `what = 'keep'` that `finish_running` finishes after a stop. The caller chooses the month. A
+/// month among the 3 newest and the partitions before 2020 and from 2040 are refused before anything is written.
 pub async fn keep(store: &Store, month: Month) -> Result<Kept, Error> {
     keep_hooked(store, month, Hooks::default()).await
 }
@@ -1045,7 +1055,7 @@ impl Plan {
         Ok(plans)
     }
 
-    /// What `keep` of `month` removes: the partition of the month in `events` and `sightings`, and the `samples` asked
+    /// What `keep` of `month` removes: the partition of the month in `events` and `POINTERS`, and the `samples` asked
     /// in it.
     async fn keep(store: &Store, month: Month) -> Result<Plan, Error> {
         let mut gone = parts(store, &TABLES).await?;
@@ -1081,7 +1091,7 @@ impl Plan {
         samples_months.dedup();
         // The months of the marker run without a hole from the oldest month removed to the month before `month`, so
         // the first month kept is the one after the last month of the row: a restart reads it from there.
-        // A `samples` month needs no marker (docs/spec/data.md#prune): only `events` and `sightings` start it, so no
+        // A `samples` month needs no marker (docs/spec/data.md#prune): only `events` and `POINTERS` start it, so no
         // event month that held nothing reads `removed`.
         let record: Vec<&&Part> = gone.iter().filter(|p| p.table != "samples").collect();
         let oldest = record.iter().map(|p| p.value.max(FIRST.value())).min();
@@ -1433,11 +1443,11 @@ async fn writer_stopped(store: &Store, bound: Duration) -> Result<(), Error> {
 /// each step names its rows again after a restart (docs/spec/data.md#prune-restart).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Form {
-    /// `--before`: whole `created_at` months of `events` and `sightings`, and `samples` by `asked_at`.
+    /// `--before`: whole `created_at` months of `events` and `POINTERS`, and `samples` by `asked_at`.
     Months(Vec<u32>),
-    /// `keep`: one whole `created_at` month of `events` and `sightings`, and the `samples` asked in it.
+    /// `keep`: one whole `created_at` month of `events` and `POINTERS`, and the `samples` asked in it.
     Keep(u32),
-    /// `--provenance --before`: whole `created_at` months of `sightings`.
+    /// `--provenance --before`: whole `created_at` months of `POINTERS`.
     Provenance(Vec<u32>),
     /// One kind of `--kinds`, `--author`, `--id`: the events that a selection finds, by their keys in `prune_keys`.
     Keys(Select),
@@ -1481,10 +1491,11 @@ impl Form {
 
     /// The tables whose rows the steps remove or write.
     fn tables(&self) -> Vec<&'static str> {
+        let pointers = POINTERS.map(|(table, _)| table.as_str());
         match self {
             Form::Months(_) | Form::Keep(_) => TABLES.to_vec(),
-            Form::Provenance(_) => vec!["sightings"],
-            Form::Keys(_) => vec!["sightings", "events"],
+            Form::Provenance(_) => pointers.to_vec(),
+            Form::Keys(_) => [&pointers[..], &["events"]].concat(),
             Form::Level(_) => vec!["events"],
         }
     }
@@ -1505,7 +1516,7 @@ impl Form {
     }
 
     /// The locators whose rows the action changes, which maintain rebuilds (docs/spec/data.md#prune): every one after
-    /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when only sightings or content go.
+    /// a removal of events; `tags` after `--to meta`, whose rows keep only `d`; none when every event keeps its tags.
     fn locators(&self) -> &'static [Locator] {
         match self {
             Form::Months(_) | Form::Keep(_) | Form::Keys(_) => &LOCATORS,
@@ -1711,7 +1722,7 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
             0
         }
         (Form::Keep(month), 2) => {
-            drop_partitions(store, lock, "sightings", &[*month]).await?
+            drop_pointers(store, lock, &[*month]).await?
                 + drop_partitions(store, lock, "samples", &[*month]).await?
         }
         (Form::Months(months), 2) => {
@@ -1722,11 +1733,11 @@ async fn work(store: &Store, lock: &Lock, run: &Run, step: u8) -> Result<u64, St
                 .map(|p| p.value)
                 .filter(|v| *v < kept.value())
                 .collect();
-            drop_partitions(store, lock, "sightings", months).await?
+            drop_pointers(store, lock, months).await?
                 + drop_partitions(store, lock, "samples", &samples).await?
         }
-        (Form::Provenance(months), 2) => drop_partitions(store, lock, "sightings", months).await?,
-        (Form::Keys(_), 2) => keys::sightings(store, lock, run.id).await?,
+        (Form::Provenance(months), 2) => drop_pointers(store, lock, months).await?,
+        (Form::Keys(_), 2) => keys::pointers(store, lock, run.id).await?,
         (Form::Level(rewrite), 2) => {
             level::insert(store, lock, *rewrite).await?;
             0
@@ -1752,15 +1763,24 @@ async fn end(store: &Store, lock: &Lock, run: &mut Run) -> Result<Vec<u32>, Stop
             months
         }
         Form::Keys(_) => {
-            // collect writes beside a run that stopped after step 2 until `finish_running` pauses it again: a copy of
-            // a removed id is then a sighting whose body step 3 dropped. With the writer stopped, the sightings of
+            // collect writes beside a run that stopped after step 2 until `finish_running` pauses it again: a copy or
+            // an audit of a removed id is then a row whose body step 3 dropped. With the writer stopped, the rows of
             // the keys go again.
-            run.rows += keys::sightings(store, lock, run.id).await?;
+            run.rows += keys::pointers(store, lock, run.id).await?;
             keys::months(store, run.id).await?
         }
         Form::Provenance(months) => months.clone(),
         Form::Level(rewrite) => level::months(store, *rewrite).await?,
     })
+}
+
+/// Drops the partitions `months` of each table of `POINTERS`; returns the rows they held.
+async fn drop_pointers(store: &Store, lock: &Lock, months: &[u32]) -> Result<u64, Error> {
+    let mut rows = 0;
+    for (table, _) in POINTERS {
+        rows += drop_partitions(store, lock, table.as_str(), months).await?;
+    }
+    Ok(rows)
 }
 
 /// Drops the partitions `values` of `table`, under a proof of the lock; returns the rows they held. A partition
@@ -1797,11 +1817,11 @@ async fn drop_partitions(
     Ok(rows)
 }
 
-/// The sightings of the removed months whose event is gone. The steps run inside the pause, with the writer of
+/// The rows of `POINTERS` of the removed months whose event is gone. The steps run inside the pause, with the writer of
 /// collect stopped; but a prune killed after step 2 frees its pause, and collect then writes into the removed months
-/// until `finish_running` pauses it again: a sighting of a body that step 3 then drops. A lightweight delete removes
-/// them; it is idempotent, so a restart from step 3 runs it again. Returns the sightings removed: each key once, at
-/// any number of unmerged copies (docs/spec/data.md#exact-counts).
+/// until `finish_running` pauses it again: a sighting or a transition of a body that step 3 then drops. A lightweight
+/// delete removes them; it is idempotent, so a restart from step 3 runs it again. Returns the rows removed, each key
+/// once.
 async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64, Error> {
     let from = if run.form.months().contains(&BEFORE_2020) {
         0
@@ -1817,12 +1837,12 @@ async fn torn(store: &Store, lock: &Lock, run: &Run, kept: Month) -> Result<u64,
          (SELECT created_at, id FROM events WHERE created_at >= {from} AND created_at < {to})",
         to = kept.start_s()
     );
-    delete_marked(store, lock, "sightings", &window, SIGHTING_KEY).await
+    let mut rows = 0;
+    for (table, key) in POINTERS {
+        rows += delete_marked(store, lock, table, &window, key).await?;
+    }
+    Ok(rows)
 }
-
-/// `uniqExact` of the key of a sighting: each sighting once, at any number of unmerged copies
-/// (docs/spec/data.md#exact-counts).
-const SIGHTING_KEY: &str = "created_at, id, relay, method, src";
 
 /// A lightweight delete of the rows of `table` that `filter` keeps, under a proof of the lock, and the mark
 /// `repeats.pruned_at` of each partition it touched, so maintain compacts them (docs/spec/data.md#prune); their parts
@@ -1831,40 +1851,37 @@ const SIGHTING_KEY: &str = "created_at, id, relay, method, src";
 async fn delete_marked(
     store: &Store,
     lock: &Lock,
-    table: &str,
+    table: Table,
     filter: &str,
     key: &str,
 ) -> Result<u64, Error> {
     let ch = store.clickhouse();
+    let name = table.as_str();
     let per_partition: Vec<(String, u64)> = ch
         .query(&format!(
-            "SELECT _partition_id, uniqExact({key}) FROM {table} WHERE {filter} GROUP BY _partition_id"
+            "SELECT _partition_id, uniqExact({key}) FROM {name} WHERE {filter} GROUP BY _partition_id"
         ))
         .fetch_all()
         .await
-        .map_err(ch_error(format!("read the rows of {table} to delete")))?;
+        .map_err(ch_error(format!("read the rows of {name} to delete")))?;
     if per_partition.is_empty() {
         return Ok(0);
     }
     lock.prove().await?;
-    ch.query(&format!("DELETE FROM {table} WHERE {filter}"))
+    ch.query(&format!("DELETE FROM {name} WHERE {filter}"))
         .execute()
         .await
-        .map_err(ch_error(format!("delete the rows of {table}")))?;
+        .map_err(ch_error(format!("delete the rows of {name}")))?;
     // A lightweight delete frees its space when maintain compacts the partition. The marks follow their delete with
     // no proof of their own: they name only the partitions that this delete touched.
-    let tbl = match table {
-        "events" => repeats::Table::Events,
-        _ => repeats::Table::Sightings,
-    };
     let at = SystemTime::now();
     for (partition, _) in &per_partition {
         if let Ok(part) = partition.parse::<i32>() {
-            repeats::mark_pruned(store.postgres(), tbl, part, at).await?;
+            repeats::mark_pruned(store.postgres(), table, part, at).await?;
         }
     }
     let pruned: Vec<&str> = per_partition.iter().map(|(p, _)| p.as_str()).collect();
-    part_snapshot::forget(store.postgres(), table, &pruned).await?;
+    part_snapshot::forget(store.postgres(), name, &pruned).await?;
     Ok(per_partition.iter().map(|(_, n)| n).sum())
 }
 
@@ -1891,7 +1908,7 @@ async fn queue_rebuilds(
     Ok(names)
 }
 
-/// The `created_at` of the partition `p` of `events` and `sightings`: before 2020, from 2040, or one month
+/// The `created_at` of the partition `p` of `events` and `POINTERS`: before 2020, from 2040, or one month
 /// (docs/spec/data.md#partitions).
 pub(crate) fn window(p: u32) -> String {
     match p {
@@ -1975,7 +1992,14 @@ impl PruneDoc {
                 );
             }
             "months" => self.dropped(&mut s, marks, "dropped", free),
-            "provenance" => self.dropped(&mut s, marks, "dropped the sightings of", free),
+            "provenance" => {
+                self.dropped(
+                    &mut s,
+                    marks,
+                    "dropped the sightings and transitions of",
+                    free,
+                );
+            }
             _ => self.rewrote(&mut s, marks),
         }
         s
@@ -1991,7 +2015,9 @@ impl PruneDoc {
         let kinds: Vec<u16> = self.kinds.iter().map(|k| k.kind).collect();
         match (self.what.as_str(), &self.to, &self.author, &self.event) {
             ("months", ..) => format!("nothing to drop before {before}"),
-            ("provenance", ..) => format!("no sightings to drop before {before}"),
+            ("provenance", ..) => {
+                format!("no sightings and no transitions to drop before {before}")
+            }
             ("author", _, Some(npub), _) => {
                 format!("nothing to remove: no stored event of author {npub}")
             }
@@ -2023,7 +2049,7 @@ impl PruneDoc {
         let n = self.months.len();
         let _ = writeln!(
             s,
-            "plan     drop {n} month{} {} of events, sightings, samples, locators · {} · frees at once",
+            "plan     drop {n} month{} {} of events, sightings, transitions, samples, locators · {} · frees at once",
             plural(n),
             span(&self.months),
             gigabytes(self.bytes)
@@ -2035,7 +2061,7 @@ impl PruneDoc {
         let n = self.months.len();
         let _ = writeln!(
             s,
-            "plan     drop the sightings of {n} month{} {} · {} · frees at once · the events stay",
+            "plan     drop the sightings and transitions of {n} month{} {} · {} · frees at once · the events stay",
             plural(n),
             span(&self.months),
             gigabytes(self.bytes)
@@ -2081,7 +2107,7 @@ impl PruneDoc {
                 "id, author, kind and time stay",
             ],
             Some(_) => &["content goes; id, author, time, tags and signature stay"],
-            None => &["the events go, with their sightings"],
+            None => &["the events go, with their sightings and transitions"],
         };
         lines.extend(what.iter().map(|&line| line.to_owned()));
         if self.kinds.is_empty() {

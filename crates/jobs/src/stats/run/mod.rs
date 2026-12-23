@@ -85,7 +85,7 @@ pub async fn rows<T: RowOwned + RowRead>(
     read(job, sql, params, kind).await
 }
 
-/// The rows of `sql`, a small read, with no wait for the go-ahead.
+/// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.
 pub(crate) async fn read<T: RowOwned + RowRead>(
     job: Job<'_>,
     sql: &str,
