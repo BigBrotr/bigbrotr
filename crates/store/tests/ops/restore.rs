@@ -30,14 +30,13 @@ use super::{random_rows, record};
 
 /// The record tables that `record` does not fill, given 3 rows each by `generateRandom` with a fixed seed: no check
 /// of the record reads them, and a restore must bring them back like the others.
-const RANDOM: [&str; 8] = [
+const RANDOM: [&str; 7] = [
     "checks",
     "rounds",
     "relay_state_log",
     "relay_canon",
     "hosts",
     "retention",
-    "imports",
     "headline_log",
 ];
 
@@ -119,8 +118,8 @@ fn rand_hex() -> String {
 }
 
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
-/// `prune_log` row `done`, two `samples` rows and 3 random rows in each table of `RANDOM`: every record table holds
-/// rows.
+/// `prune_log` row `done`, an import with id 3, two `samples` rows and 3 random rows in each table of `RANDOM`: every
+/// record table holds rows.
 async fn seeded() -> TempDb {
     let a = TempDb::new().await;
     let mut events = synthetic_at(20, NOV + 1_000);
@@ -133,6 +132,7 @@ async fn seeded() -> TempDb {
         "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) \
          VALUES (1, now64(3), 'months', '[]', [], 'done', 3, 0, now64(3))"
             .to_owned(),
+        "INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')".to_owned(),
         format!(
             "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) \
              VALUES (1, 1, unhex('{}'), {}, 1, 'known', 'served', now64(3), 20797), \
@@ -659,12 +659,6 @@ async fn refuses_non_empty() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_written_during_the_backup() {
     let a = seeded().await;
-    // The backup lists the partitions when it starts, so the later import needs one that is there.
-    a.clickhouse()
-        .query("INSERT INTO imports (id, source, format) VALUES (3, 'jsonl:early', 'jsonl')")
-        .execute()
-        .await
-        .unwrap();
     let target = target(&a).await;
     let cut: i32 = a
         .postgres()
@@ -707,6 +701,7 @@ async fn rows_written_during_the_backup() {
             "INSERT INTO relays (id, url, network, host, norm_version, secret_path) \
              VALUES (5000, 'wss://late.example.com', 'clearnet', 0, 1, 0)",
             "INSERT INTO sessions (id, relay) VALUES (900000, 5000)",
+            // The backup lists the partitions when it starts: the partition of `imports` is there by the import 3.
             "INSERT INTO imports (id, source, format) VALUES (41, 'jsonl:late', 'jsonl')",
         ] {
             a.clickhouse().query(sql).execute().await.unwrap();
