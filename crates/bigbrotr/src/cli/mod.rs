@@ -25,7 +25,7 @@ pub(crate) use args::{
     EventArgs, KeyCmd, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
     RelayShowArgs, RelaySyncArgs, Shell, Time, UpgradeArgs,
 };
-pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url, shell_word};
+pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};
 pub(crate) use reference::relay_reference;
 

@@ -1,7 +1,6 @@
 //! A failed command: its class, which `main` maps to the exit code, and its `bigbrotr.problem/1` document
 //! (docs/spec/cli.md#exit-codes, docs/spec/code.md#errors).
 
-use std::borrow::Cow;
 use std::io::IsTerminal;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
@@ -231,19 +230,12 @@ impl Action<'_> {
 
     /// The way forward is the whole command, so that a person can copy it (docs/spec/cli.md#rules).
     fn refused(&self, title: String, detail: String) -> Failure {
-        let command = format!("{} --confirm={}", self.command, shell_word(self.name));
+        let command = format!(
+            "{} --confirm={}",
+            self.command,
+            bigbrotr_core::shell_word(self.name)
+        );
         Failure::usage(title, detail, vec![command])
-    }
-}
-
-/// `text` as one word of a shell. A relay URL keeps `$`, `;`, `&` and `(` of its path, and a stranger can have chosen
-/// it: in a command that a person pastes it is only text.
-pub(crate) fn shell_word(text: &str) -> Cow<'_, str> {
-    let plain = |b: u8| b.is_ascii_alphanumeric() || b"-_./:@%+=,".contains(&b);
-    if !text.is_empty() && text.bytes().all(plain) {
-        Cow::Borrowed(text)
-    } else {
-        Cow::Owned(format!("'{}'", text.replace('\'', r"'\''")))
     }
 }
 
@@ -281,22 +273,5 @@ mod tests {
         let script = action.confirm_on(None, false).unwrap_err();
         assert_eq!(script.class, Class::Usage);
         assert_eq!(script.problem.fix, whole);
-    }
-
-    // Property: a word with a character that a shell reads is quoted, so that a pasted command holds the text as it
-    // is. Source of truth: POSIX.1-2024, Shell Command Language 2.2.2 (single quotes keep each character).
-    #[test]
-    fn shell_words() {
-        for plain in ["nos.lol", "wss://nos.lol:8080/in_box", "2025-01"] {
-            assert_eq!(shell_word(plain), plain);
-        }
-        for (text, word) in [
-            ("wss://h.example/$(id);x&y", "'wss://h.example/$(id);x&y'"),
-            ("wss://[2a01:4f8::1]", "'wss://[2a01:4f8::1]'"),
-            ("wss://h.example/it's", r"'wss://h.example/it'\''s'"),
-            ("", "''"),
-        ] {
-            assert_eq!(shell_word(text), word);
-        }
     }
 }

@@ -367,17 +367,13 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 
 | Earlier name (in an example, in a text or in the code) | Name | Where | The issue that changes it |
 |---|---|---|---|
-| `ins` | `insert_day`, a date | the export files | #691 |
-| `cut.ins_max` (a day number) | `cut.as_of`, a date everywhere | `MANIFEST.json` | #691 |
 | `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
 | `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
-| `src`, `relay_url`, `content_len` | `import_id`, `relay`, `content_bytes`: the columns of the `bb.*` views ([data.md#views](data.md#views)) | the export files | #691 |
 | `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4); a view of v0.8 or v0.10 takes the names with the issue that builds it |
-| the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*`; the events files | #692; #691 |
+| the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*` | #692 |
 | `seen_only_here` | `seen_on_no_other` | `bb.seen_on_no_other` | #692 |
 | an item of `replication` and of `delay` per bucket | one item per month and kind, with its headline numbers and the histogram in `buckets` ([Statistics](#res-stats), "One item, one month and kind") | `bigbrotr.stats.replication/1`, `bigbrotr.stats.delay/1` | #700; #746 |
 | the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | #2402 |
-| `created`, `schema_version`, `cut.ins_max`, `cut.as_of_ms`, `filter.ins_after`, `collect[].from`, `blake3`; the files `events-*.jsonl.zst` and `sightings.jsonl.zst` | `created_ms`, `schema`, `cut.as_of`, no key, `cut.after`, `from_ms`, no key; the tree of a Parquet folder | `MANIFEST.json` and the JSONL form ([data.md#export](data.md#export)) | #691 (the format); #712 (the command) |
 | `GET /v1/count`; `…/-/docs`, `links.docs` | `GET /v1/events/count`; `…/-/nip11`, `links.nip11` | the example of [Counts](#counts); `bigbrotr.relay/1` and the example of [census.md#reading](census.md#reading) | #787; #2324 |
 | `bigbrotr.rank/1` for the estimate from one key; its `method` and `error` as sentences | `bigbrotr.rank_estimate/1`, with `walks` as a number; the sentence on the error is its `meaning` | [Rank](#res-rank) (v0.10) | #893 |
 | `follows(dst, src)` in an export | `follows(followed, follower)` | [Export files](#export) (v0.10) | #898 |
@@ -565,7 +561,7 @@ x-bigbrotr-as-of-ms: 1796812937104
 - `write_relays` answers the question a person has first: is the event on the relays where its author said they write? It reads the author's kind 10002 version that held at the event's `created_at` (the relays with no marker or the `write` marker; [statistics.md#write-relay-span](statistics.md#write-relay-span)), never the current one, and gives the presence word of the event on each. `relay_list` is the id of that version and `list_created_at` its `created_at`. It is `null` when no stored version held that time, or that version is stored at `meta`. A declared relay that is not collected counts `unknown`. Only the versions that this installation stored count, and the page says so. At v0.3 the core reads the versions from the `events` key (kind 10002, the author), with the rules of [data.md#current-state](data.md#current-state); from v0.4 it reads `write_relay_span`.
 - `versions` counts every stored version of the event's coordinate ([data.md#current-state](data.md#current-state)), this one included, so it is never 0; the CLI prints it as "current version of 3" ([cli.md#event](cli.md#event)). It is `null` for a kind that is neither replaceable nor addressable.
 - `references`: exact counts of stored events that cite this event with an `e` tag, through `tags`: `cited_by_notes` (kind 1 events that tag the id: replies, mentions and quotes alike, because the NIP-10 marker stays in the body), reactions (kind 7), reposts (kinds 6 and 16), zaps (kind 9735). They are counted inside the request budget; when a count does not fit, `references` is `null`, never an inexact number.
-- `insert_day`: the day on which this installation wrote the first copy, a date: the value of the column `insert_day` of `bb.event`, and of the column `ins` of the export ([data.md#events](data.md#events)).
+- `insert_day`: the day on which this installation wrote the first copy, a date: the value of the column `insert_day` of `bb.event` and of the export ([data.md#events](data.md#events)).
 - `deletion_request` and `vanish_request` (v0.4) say which request marks the event: `{"id", "created_at"}` of the newest valid request of the author, `null` when there is none. The time is the one that `deletion` keeps ([statistics.md#deletion](statistics.md#deletion)); the id is one read of `tags`. Only the event document has them: an item of a list has the marks.
 - `marks.deletion_requested`: a kind 5 by the same author targets it (`e` or `a`). `marks.vanish_requested`: a kind 62 of the author covers it for the relays it names, or for all relays with `ALL_RELAYS` (rules in [data.md#current-state](data.md#current-state)). `marks.expired`: a NIP-40 `expiration` in the past. `marks.replaced`: a newer version of a replaceable or addressable event exists. The direct current-state path gives `replaced` from v0.3; the other marks need the `current` and `deletion` tables and are `null` before v0.4. `bb.event` and the export carry `deletion_requested`, `expired` and `vanish_requested` ([data.md#views](data.md#views)); `replaced` is not a column there, because the current version is the read of `bb.current_*` and of the `addresses` path.
 - Provenance `off` for the event's insert period: `"provenance": "off"`, `sightings`, `presence` and `write_relays` are `null`, and `missing` names each of them with `not_recorded` ([Missing words](#conventions)). The surface says "not recorded", never "0 relays". The insert period is read from `config_log` and the insert day: it is `off` when a row with provenance `off` holds some instant of that day (the newest row at or before the start of the day, or a row inside it) and no sighting of this installation (`src = 0`) was written on that day; a day with a change of provenance and a recorded sighting reads `all`.
@@ -1604,9 +1600,9 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `relay-timeout` | 504 | 1 | a probe with no class in its time |
 | `relay-refused`, `host-paused`, `probe-limit` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |
 | `interrupted` | 499 | 130 | Ctrl-C |
-| `backup-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
+| `backup-refused`, `export-refused`, `prune-refused`, `migrate-refused`, `sql-refused` | 400 | 2 | the command refuses its input; the fix names what to change |
 | `no-backup-target` | 400 | 2 | the command needs a backup target, and `BIGBROTR_BACKUP_URL` in `.env` names none |
-| `backup-failed` | 503 | 1 | a backup that did not complete |
+| `backup-failed`, `export-failed` | 503 | 1 | a backup or an export that did not complete |
 | `prune-running`, `rebuild-running` | 409 | 1 | another process runs the same job |
 | `prune-no-room` | 507 | 1 | the disk has no room for the next partition of a prune |
 | `collect-not-stopped` | 503 | 1 | a prune waited 300 s and the writer of collect did not stop ([collect.md#prune-pause](collect.md#prune-pause)); the text names what still ran: its lock, or its inserts with the lock free |
@@ -2122,11 +2118,11 @@ exports/2026-11/
 The manifest, with its one example and its fields, is in [data.md#export](data.md#export).
 
 ```text
-$ duckdb -init ./exports/2026-11/views.sql
+$ cd ./exports/2026-11 && duckdb -init views.sql
 D SELECT kind, level, count(*) AS events, count(content) AS with_content FROM bb.event GROUP BY ALL ORDER BY kind;
 ```
 
-A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
+DuckDB starts in the folder: `views.sql` names the files from there. A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
 
 Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 
