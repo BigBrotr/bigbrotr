@@ -942,7 +942,7 @@ A follow is gained when a version names P and the version before it of the same 
 
 Fixture (`graph::follow_span_equals_direct`): author A with three versions (B and C; then B and D with a duplicate, a value that is not hex, a self-follow and the zero key; then an empty list), author E with a version stored two days after its `created_at`, two versions of one author at the same `created_at`, a version at `meta`, a version dated in the future, and keys with no list (B, C, D). At the cuts 2026-11-10, 11-11, 11-12 and 11-13 the graph has 5, 5, 3 and 4 edges, each equal to a direct query on `events` and `sightings`.
 
-Questions: q-22, q-27, q-81, q-82, q-86 (with `author_relay`), q-97. Needs: `lean` or `full` for kinds 3 and 10000. Measured on the test corpus: 50,676,158 current follows; followers per key p50 1, p90 48, p99 431, max 2,259,849. The size and the times of this form are not measured at size.
+Questions: q-22, q-27, q-81, q-82, q-86 (with `author_relay`), q-97. Needs: `lean` or `full` for kinds 3 and 10000. Measured on the test corpus: 50,676,158 current follows; followers per key p50 1, p90 48, p99 431, max 2,259,849. On a sample of it (a quarter of the events of three months) the table has 2.24 M rows and 92 MB, and the edges of the rank at a past cut are read in 0.4 s of CPU; the size of the whole corpus is not measured.
 
 Release: v0.4 (first set)
 
