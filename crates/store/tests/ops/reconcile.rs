@@ -67,6 +67,8 @@ fn session(
         unserved: Vec::new(),
         tls: true,
         status,
+        compared: 0,
+        missing_known: 0,
     }
 }
 

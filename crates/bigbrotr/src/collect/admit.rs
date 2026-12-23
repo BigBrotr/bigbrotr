@@ -28,7 +28,9 @@ use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
 use bigbrotr_core::{Access, Event, EventId, Method, RelayId, SessionId};
-use bigbrotr_net::actor::{Fingerprints, Report, Samples, SessionEnd, SessionOpen, Skipped};
+use bigbrotr_net::actor::{
+    CheckedId, Fingerprints, Report, Samples, SessionEnd, SessionOpen, Skipped,
+};
 use bigbrotr_net::addr;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
@@ -36,11 +38,12 @@ use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{Hold, KnownId, Map, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
-    Ack, Change, CheckRow, ColdBytes, CursorMove, SessionMethod, SessionRow, Stream,
+    Ack, Change, CheckRow, ColdBytes, CursorMove, SampleRow, SessionMethod, SessionRow, Stream,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::MissedTickBehavior;
 
+use super::MAP_HOLD_MS;
 use super::evidence::Evidence;
 use super::flow::Shares;
 use super::memory::{self, Account, Charge, Lists};
@@ -48,7 +51,7 @@ use super::metrics::AdmitMetrics;
 use super::rows::Board;
 use super::scheduler::unserved::{Tallies, Tally};
 use super::scheduler::{fetch, share};
-use super::spot::{Came, Claims, Named, Sampled, Stretch, Verdict};
+use super::spot::{Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
 use crate::config::WantedRows;
 
@@ -143,7 +146,7 @@ pub(super) struct SpotCheck {
     pub(super) stretch: Stretch,
     /// A NIP-77 session: its need and have samples, and the reply of `Report::Samples`. `None` for a walk
     /// (`Handle::check`).
-    pub(super) of_neg: Option<(Samples, oneshot::Sender<Samples>)>,
+    pub(super) of_neg: Option<(Sampled, oneshot::Sender<Samples>)>,
 }
 
 /// A body whose `wanted` rows go: `server` served it, at `at_ms`; `None`: it was here when the sweep found the rows
@@ -212,6 +215,8 @@ struct HubState {
     /// The top of the highest stretch of each history session whose ids were not read for its spot check
     /// (`Hub::unproved`), until its end takes it.
     unproved: HashMap<SessionId, u64>,
+    /// The missing known ids of the stretches of each walk so far (`Hub::missing_known`), until its final row takes them.
+    missing_known: HashMap<SessionId, u64>,
     /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
     sampled: HashMap<SessionId, Sampled>,
 }
@@ -491,6 +496,15 @@ impl Hub {
         if s.sessions.contains(&session) {
             let t = s.unproved.entry(session).or_default();
             *t = top.max(*t);
+        }
+    }
+
+    /// A stretch of the walk of `session` has `count` missing known ids. Said before the check is answered, as
+    /// `unproved`, so also when no request of the check goes out.
+    pub(super) fn missing_known(&self, session: SessionId, count: u64) {
+        let mut s = self.state();
+        if s.sessions.contains(&session) && count > 0 {
+            *s.missing_known.entry(session).or_default() += count;
         }
     }
 
@@ -874,11 +888,13 @@ struct Open {
     /// its last spot check, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other
     /// session.
     walked: Option<Vec<(u64, u64)>>,
-    /// What `claims` and `walked` take in RAM, but for the part of `walked` that the runner charged at the start
-    /// (`memory::WALK`).
+    /// What `claims`, `walked` and `samples` take in RAM, but for the part of `walked` that the runner charged at the
+    /// start (`memory::WALK`).
     charge: Charge,
     /// The need ids of a NIP-77 session in the line.
     lined: u64,
+    /// The rows of its spot checks, which go out with its final row (docs/spec/data.md#samples).
+    samples: Vec<SampleRow>,
 }
 
 impl Open {
@@ -895,16 +911,24 @@ impl Open {
             walked: None,
             charge: Charge::default(),
             lined: 0,
+            samples: Vec::new(),
         }
     }
 
-    /// How long the map holds the id of a copy of `method` of this session (docs/spec/collect.md#dedupe-map): 48 h for
-    /// `live` and for a `req` copy of the live socket, the recovery after a reconnection; a history copy, of a session
-    /// that the runner named, only by its window. With no runner every `req` session is of the live socket.
-    fn hold(&self, method: Method) -> Hold {
-        match method {
+    /// How long the map holds the id of `copy` of this session (docs/spec/collect.md#dedupe-map): 48 h for `live` and
+    /// for a `req` copy of the live socket, the recovery after a reconnection; a history copy, of a session that the
+    /// runner named, only by its window. With no runner every `req` session is of the live socket. A history copy that
+    /// brings an event of the last 48 h, an id not `known`, holds as one of live: the revisits of these hours run in no
+    /// window, and their checks ask only ids whose kind the map knows. No revisit asks an event dated after its arrival.
+    fn hold(&self, copy: &Admitted, known: bool) -> Hold {
+        let recent = || {
+            let created_ms = i64::try_from(copy.event().created_at.saturating_mul(1_000));
+            let at = copy.recv_ms();
+            created_ms.is_ok_and(|c| (at - MAP_HOLD_MS..=at).contains(&c))
+        };
+        match copy.method() {
             Method::Live => Hold::Arrival,
-            Method::Req if !self.runner => Hold::Arrival,
+            Method::Req if !self.runner || (!known && recent()) => Hold::Arrival,
             Method::Req | Method::Neg | Method::Import => Hold::Window,
         }
     }
@@ -917,7 +941,8 @@ impl Open {
         self.charge.set(
             bytes(walked, memory::WALKED)
                 .saturating_sub(memory::WALK)
-                .saturating_add(bytes(claims, memory::ANNOUNCED)),
+                .saturating_add(bytes(claims, memory::ANNOUNCED))
+                .saturating_add(bytes(self.samples.capacity(), memory::SAMPLE)),
         );
     }
 
@@ -1086,7 +1111,9 @@ impl Stage {
                 if let Some(claims) = claims {
                     let map = read_map(&self.map);
                     for (id, _) in ids {
-                        claims.have(id, map.known_id(&id).map(|k| k.kind()));
+                        if let Some(known) = map.known_id(&id) {
+                            claims.have(known);
+                        }
                     }
                 }
                 Ok(())
@@ -1097,39 +1124,29 @@ impl Stage {
                 if let Some(open) = self.sessions.get_mut(&session)
                     && let Some(claims) = open.claims.as_mut()
                 {
-                    let (samples, named) = claims.samples();
+                    let (sampled, named) = claims.samples();
                     let window = open.asked.window();
                     let check = SpotCheck {
                         session,
                         relay: open.relay,
                         stretch: open.stretch(window, Vec::new(), named),
-                        of_neg: Some((samples, reply)),
+                        of_neg: Some((sampled, reply)),
                     };
                     let back = match hub {
                         Some(hub) => hub.spot_check(check),
                         None => Some(check),
                     };
                     // No checker: the claims of the session itself are still tested.
-                    if let Some((samples, reply)) = back.and_then(|c| c.of_neg)
-                        && reply.send(samples).is_ok()
+                    if let Some((sampled, reply)) = back.and_then(|c| c.of_neg)
+                        && reply.send(sampled.samples()).is_ok()
                     {
                         self.tested(session);
                     }
                 }
                 Ok(())
             }
-            Report::Checked {
-                session,
-                served,
-                not_served,
-                not_checkable,
-            } => {
-                let came = Came {
-                    served,
-                    not_served,
-                    not_checkable,
-                };
-                self.checked(session, &came);
+            Report::Checked { session, ids } => {
+                self.checked(session, &ids);
                 Ok(())
             }
             Report::Dial(d) => {
@@ -1276,16 +1293,17 @@ impl Stage {
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
+        let seen = read_map(&self.map).lookup(&copy.event().id);
+        let known = matches!(seen, Seen::Known { .. });
         let mut p = Pending {
-            hold: open.hold(copy.method()),
+            hold: open.hold(&copy, known),
             copy,
             permit,
             fetched: false,
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
-        let seen = read_map(&self.map).lookup(&p.copy.event().id);
-        if let Seen::Known { .. } = seen {
+        if known {
             return self.write(p, By::Map).await;
         }
         open.pending += 1;
@@ -1529,15 +1547,17 @@ impl Stage {
         self.hub.as_ref()?.take_sampled(session)
     }
 
-    /// The last spot check of `session` is over: `came` of its ids.
-    fn checked(&mut self, session: SessionId, came: &Came) {
+    /// The last spot check of `session` is over: `came` of its ids. Their rows wait for the final row of the session.
+    fn checked(&mut self, session: SessionId, came: &[CheckedId]) {
         let Some(sampled) = self.take_sampled(session) else {
             return;
         };
         self.tested(session);
-        let Some(open) = self.sessions.get(&session) else {
+        let Some(open) = self.sessions.get_mut(&session) else {
             return;
         };
+        open.samples.extend(sampled.rows(open.relay, session, came));
+        open.weigh();
         for (kind, result) in sampled.results(came) {
             let at_ms = self.clock.now_ms();
             self.board.spot(open.relay, at_ms, kind, result);
@@ -2028,8 +2048,12 @@ impl Stage {
             }
         }
         for (row, pos) in ready {
-            self.sessions.remove(&row.id);
             let id = row.id;
+            // The samples go first: the chain holds them for the final row, so both are in one epoch.
+            let samples = self.sessions.remove(&id).map(|o| o.samples);
+            for sample in samples.unwrap_or_default() {
+                self.send(Item::Sample(sample)).await?;
+            }
             self.send(Item::Session(row, pos)).await?;
             let ending = self.hub.as_ref().map(|h| h.state().endings.remove(&id));
             self.rows(Vec::new(), ending.flatten().unwrap_or_default());
@@ -2168,6 +2192,8 @@ impl Stage {
             unserved: Vec::new(),
             tls: self.tls(o.relay),
             status: Status::Open,
+            compared: 0,
+            missing_known: 0,
         })
     }
 
@@ -2184,6 +2210,8 @@ impl Stage {
         if let Some(o) = open {
             add_counts(&mut rejected, &o.fetched);
         }
+        let missing_known =
+            (self.hub.as_ref()).and_then(|h| h.state().missing_known.remove(&e.session));
         Some(SessionRow {
             id: e.session,
             relay: e.relay,
@@ -2205,6 +2233,8 @@ impl Stage {
             unserved: e.unserved,
             tls: self.tls(e.relay),
             status: e.status,
+            compared: 0,
+            missing_known: missing_known.unwrap_or(0),
         })
     }
 

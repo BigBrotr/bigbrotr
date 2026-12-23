@@ -21,6 +21,8 @@ pub(super) const ENTRY: u64 = 64;
 /// What the stage keeps of each copy of a walk until the next spot check of the walk, and of each held `neg` sighting.
 pub(super) const WALKED: u64 = 16;
 pub(super) const ANNOUNCED: u64 = 48;
+/// A row of a spot check (`store::writer::SampleRow`), which the stage keeps until the final row of its session.
+pub(super) const SAMPLE: u64 = 64;
 /// What a walk takes from its start to its end: the copies of the pages between two spot checks.
 #[allow(clippy::as_conversions)] // from u32, in a const
 pub(super) const WALK: u64 = CHECK_EVERY as u64 * PAGE_START as u64 * WALKED;
@@ -31,6 +33,11 @@ pub(super) const LOCAL_ID: u64 = 40;
 /// each session can want some ids, however little is left.
 #[allow(clippy::as_conversions)] // from u32, in a const
 pub(super) const FIRST: u64 = PAGE_START as u64 * WANTED_BYTES;
+/// What a NIP-77 session with a local set of `ids` takes at its start.
+pub(super) fn of_set(ids: usize) -> u64 {
+    let ids = u64::try_from(ids).unwrap_or(u64::MAX);
+    ids.saturating_mul(LOCAL_ID).saturating_add(FIRST)
+}
 /// How often `Guard::judge` runs: the 10 s tick of the governor is too slow for a memory bound, as for the cold quota.
 pub(super) const EVERY: Duration = Duration::from_secs(1);
 
@@ -178,19 +185,23 @@ impl Account {
             .clamp(least, least.saturating_add(room / 4))
     }
 
-    /// A walk may start: its part has room for it. Alone it always does, so a room below one walk stops none.
-    pub(super) fn walk_starts(&self) -> bool {
-        let walks = self.lists(Lists::Walks);
-        walks == 0 || walks.saturating_add(WALK) <= self.part(Lists::Walks)
+    /// The part of `of` has room for a session that takes `bytes` at its start; of the part of the NIP-77 sessions a
+    /// quarter stays for what the running ones add.
+    fn starts(&self, of: Lists, bytes: u64) -> bool {
+        let part = self.part(of);
+        let stays = match of {
+            Lists::Walks => 0,
+            Lists::Neg => part / 4,
+        };
+        let held = self.lists(of).saturating_add(bytes);
+        held.saturating_add(stays) <= part
     }
 
-    /// A NIP-77 session that takes `bytes` at its start may start: a quarter of the part stays for what the running ones
-    /// add. With `alone`, no other one has its actor at work, it always does: a session that only waits for its bodies
-    /// can do so for days, and stops no other relay.
-    pub(super) fn neg_starts(&self, bytes: u64, alone: bool) -> bool {
-        let part = self.part(Lists::Neg);
-        let held = self.lists(Lists::Neg).saturating_add(bytes);
-        alone || held.saturating_add(part / 4) <= part
+    /// The most ids of the local set of a revisit: a quarter of the part, and what `FIRST` takes in any case. A revisit
+    /// asks the newest part of its window that fits, so no set of one stops the others for long.
+    pub(super) fn most_of_set(&self) -> usize {
+        let most = (self.part(Lists::Neg) / 4).max(FIRST);
+        usize::try_from(most / LOCAL_ID).unwrap_or(usize::MAX)
     }
 
     /// The ids that a NIP-77 session whose wanted ids take `own` bytes may still want: all of them take at most a fifth
@@ -216,6 +227,19 @@ pub(super) struct Charge {
 }
 
 impl Charge {
+    /// Takes the `bytes` of a session at its start in place of what it has, when the part of its method has room for them
+    /// (`Account::starts`). `alone`, the only one of its kind at work, it always does, so a room below one session
+    /// stops none.
+    pub(super) fn starts(&mut self, bytes: u64, alone: bool) -> bool {
+        let more = bytes.saturating_sub(self.bytes);
+        let of = self.of.as_ref();
+        let starts = alone || of.is_none_or(|(account, of)| account.starts(*of, more));
+        if starts {
+            self.set(bytes);
+        }
+        starts
+    }
+
     /// The lists of the holder take `bytes` now.
     pub(super) fn set(&mut self, bytes: u64) {
         let Some((account, of)) = &self.of else {
@@ -385,7 +409,7 @@ pub(super) mod tests {
     // Property: neither method takes the room of the other. Walks start in a quarter of it whatever the NIP-77 sessions
     // hold, also past the whole room, and in no more than a half; NIP-77 sessions start in a half whatever the walks
     // hold, and in no more than three quarters, while a quarter of that part stays free. One of either that is alone
-    // starts with any bytes. Source of truth: docs/spec/flow.md#history-memory; a room of 3,200,000 B, by hand.
+    // starts with any bytes. One that does not start takes nothing. Source of truth: docs/spec/flow.md#history-memory; a room of 3,200,000 B, by hand.
     #[test]
     fn parts_case_table() {
         // What the walks and the NIP-77 sessions hold, whether another walk starts, and the most bytes with which a
@@ -406,18 +430,49 @@ pub(super) mod tests {
             held[0].set(walks);
             held[1].set(neg);
             let case = format!("walks {walks}, NIP-77 {neg}");
-            assert_eq!(account.walk_starts(), walk, "{case}");
-            assert_eq!(account.neg_starts(most, false), neg < 9_000_000, "{case}");
-            assert!(!account.neg_starts(most + 1, false), "{case}");
-            assert!(account.neg_starts(1 << 40, true), "{case}: alone");
+            for (of, bytes, alone, starts) in [
+                (Lists::Walks, WALK, false, walk),
+                (Lists::Walks, WALK, true, true),
+                (Lists::Neg, most, false, neg < 9_000_000),
+                (Lists::Neg, most + 1, false, false),
+                (Lists::Neg, 1 << 40, true, true),
+            ] {
+                let before = account.lists(of);
+                let mut charge = account.charge(of);
+                assert_eq!(
+                    charge.starts(bytes, alone),
+                    starts,
+                    "{case}: {bytes}, {alone}"
+                );
+                let takes = if starts { bytes } else { 0 };
+                assert_eq!(account.lists(of), before + takes, "{case}: {bytes}");
+            }
         }
-        assert!(
-            Account::new(Room {
-                sessions: 0,
-                ..ROOM
-            })
-            .walk_starts()
-        );
+    }
+
+    // Property: the set of a revisit takes a quarter of the part of the NIP-77 sessions at most, and 315,000 B in any case;
+    // a charge that grows as the set is read stops at what a session may start with, and takes only what it adds. Source
+    // of truth: docs/spec/flow.md#history-memory; a part of 12,000,000 B, by hand.
+    #[test]
+    fn set_of_a_revisit() {
+        let account = Account::new(Room {
+            sessions: 16_000_000,
+            ..ROOM
+        });
+        assert_eq!(account.most_of_set(), 75_000);
+        assert_eq!(Account::new(ROOM).most_of_set(), 15_000);
+        let mut other = account.charge(Lists::Neg);
+        other.set(5_000_000);
+        let mut set = account.charge(Lists::Neg);
+        for (bytes, starts, held) in [
+            (1_000_000, true, 6_000_000),
+            (4_000_000, true, 9_000_000),
+            (4_000_001, false, 9_000_000),
+            (500_000, true, 5_500_000),
+        ] {
+            assert_eq!(set.starts(bytes, false), starts, "{bytes}");
+            assert_eq!(account.lists(Lists::Neg), held, "{bytes}");
+        }
     }
 
     // Property: a NIP-77 session wants ids until they take a fifth of what the others leave of the part, whatever the

@@ -903,6 +903,8 @@ async fn lost_session_keeps_the_mark_false() {
                 unserved: Vec::new(),
                 tls: true,
                 status: Status::Ok,
+                compared: 0,
+                missing_known: 0,
             },
             Change::Keep,
         ))

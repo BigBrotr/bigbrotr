@@ -332,7 +332,7 @@ pub(crate) fn top(cursor: Option<u64>, lowest_refused: Option<u64>, clock: u64) 
 }
 
 /// Sorted, with each run of windows that overlap or touch as one; empty windows left out.
-fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
+pub(super) fn merged(windows: impl Iterator<Item = Window>) -> Vec<Window> {
     let mut spans: Vec<Window> = windows.filter(|c| !c.is_empty()).collect();
     spans.sort_by_key(|c| c.t_from);
     let mut out: Vec<Window> = Vec::with_capacity(spans.len());

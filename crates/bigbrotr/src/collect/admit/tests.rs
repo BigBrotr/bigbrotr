@@ -8,7 +8,7 @@ use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
-use bigbrotr_net::actor::{self, Ids, Limits, Shared, Stop};
+use bigbrotr_net::actor::{self, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, HostResolver};
 use bigbrotr_net::metrics::NetMetrics;
@@ -20,9 +20,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use super::super::metrics::Verdict;
+use super::super::scheduler::samples::Known;
 use super::super::{MAP_HOLD_MS, Resolver, load_map};
 use super::*;
 use crate::date::now_ms;
+use crate::metrics::SpotKind;
 
 /// The event size limit of the start values (docs/spec/config.md#event-size).
 const MAX_EVENT_SIZE: u32 = 512 << 10;
@@ -496,7 +498,11 @@ async fn runner_rows_with(provenance: bool) {
             )),
             Item::Session(r, _) if r.status == Status::Open => None,
             Item::Session(r, _) => Some(format!("row {}", r.id.0)),
-            Item::Watermark(_) | Item::Check(_) | Item::Sample(_) => None,
+            Item::Watermark(_)
+            | Item::Check(_)
+            | Item::Sample(_)
+            | Item::Transition(_)
+            | Item::Retention(_) => None,
         })
         .collect();
     let t = now - 4_500;
@@ -1120,6 +1126,97 @@ fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
         }
     }
     out
+}
+
+// Property: the rows of the spot checks of a session go to the chain just before its final row, in the order of the
+// checks, so the chain puts them in the epoch of that row; none goes before W covers the end. An id whose request did
+// not go out, which the actor does not report, has none. The final row has the sum of the missing known ids of its
+// stretches. Race: an end that waits for W; a count that comes after the end of the session. Source of truth:
+// docs/spec/data.md#samples ("Rules"), docs/spec/collect.md#spot-checks ("`missing_known`") and the items that this
+// test reads off the chain's channel.
+#[tokio::test]
+async fn samples_before_final() {
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, Vec::new());
+    let (relay, session) = (RelayId(1), SessionId(7));
+    let events = synthetic(4);
+    let of = |i: usize| Known {
+        id: events[i].id,
+        kind: events[i].kind,
+        created_at: events[i].created_at,
+    };
+    hub.run(session, relay, false);
+    s.report(open(7, relay, Method::Req, "{}", 1_000))
+        .await
+        .ok()
+        .unwrap();
+    let checks = [
+        (
+            vec![
+                (SpotKind::Walk, vec![of(0)]),
+                (SpotKind::Elsewhere, vec![of(1)]),
+            ],
+            vec![(0, IdOutcome::NotServed), (1, IdOutcome::NotCheckable)],
+        ),
+        (
+            vec![(SpotKind::Walk, vec![of(2), of(3)])],
+            vec![(2, IdOutcome::Served)],
+        ),
+    ];
+    for ((asked, came), missing) in checks.into_iter().zip([40, 17]) {
+        hub.missing_known(session, missing);
+        hub.sampled(session, Sampled(asked));
+        let ids = came.into_iter().map(|(i, outcome)| CheckedId {
+            id: events[i].id,
+            outcome,
+            asked_ms: 2_000 + i64::try_from(i).unwrap(),
+        });
+        let ids = ids.collect();
+        s.report(Report::Checked { session, ids })
+            .await
+            .ok()
+            .unwrap();
+    }
+    s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
+    hub.end(session, Vec::new());
+    hub.missing_known(session, 5);
+    s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
+    let mut rows = || {
+        let mut rows = Vec::new();
+        while let Ok(item) = chain.try_recv() {
+            match item {
+                Item::Sample(s) => {
+                    assert_eq!((s.relay, s.session), (relay, session));
+                    let i = events.iter().position(|e| e.id == s.id).unwrap();
+                    assert_eq!(
+                        (s.created_at, s.kind),
+                        (events[i].created_at, events[i].kind)
+                    );
+                    rows.push(format!(
+                        "{i} {:?} {:?} {}",
+                        s.claim, s.outcome, s.asked_at_ms
+                    ));
+                }
+                Item::Session(r, _) if r.status != Status::Open => {
+                    rows.push(format!("final {}", r.missing_known));
+                }
+                _ => {}
+            }
+        }
+        rows
+    };
+    s.advance(4_999).await.ok().unwrap();
+    assert!(rows().is_empty());
+    s.advance(5_000).await.ok().unwrap();
+    assert_eq!(
+        rows(),
+        [
+            "0 Known NotServed 2000",
+            "1 Elsewhere NotCheckable 2001",
+            "2 Known Served 2002",
+            "final 57"
+        ]
+    );
 }
 
 // Property: the stage sends the final rows that move one cursor in the order in which the actor reported them,
@@ -2883,6 +2980,47 @@ mod dedupe {
         let (stage, chain, _) = run.stop();
         stage.await.unwrap();
         chain.await.unwrap().unwrap();
+    }
+
+    // Property: a history copy of an event created in the 48 h before it came, both ends included, holds its id 48 h from
+    // its arrival, with no window over it; an older one leaves once its row is written, and so does one dated after its
+    // arrival, a date that a hostile relay is free to choose. A second history copy an hour later adds no time. Source of
+    // truth: docs/spec/collect.md#dedupe-map ("How long an id stays"), the seconds by hand.
+    #[tokio::test]
+    async fn recent_history_copy_holds_as_live() {
+        let relay = RelayId(1);
+        let map: SharedMap = Arc::default();
+        let (mut s, _chain, hub, _toward) = hub_stage(&map, Vec::new());
+        let came_s = 1_800_000_000_u64;
+        let came = i64::try_from(came_s).unwrap() * 1_000;
+        let at = |created_at: u64| synthetic_at(1, created_at).remove(0);
+        let recent = [at(came_s - 48 * 3_600), at(came_s)];
+        let others = [at(came_s - 48 * 3_600 - 1), at(came_s + 1)];
+        let known = |id: &EventId| matches!(read_map(&map).lookup(id), Seen::Known { .. });
+        hub.run(SessionId(3), relay, false);
+        s.report(open(3, relay, Method::Req, "{}", came))
+            .await
+            .ok()
+            .unwrap();
+        for e in recent.iter().chain(&others) {
+            s.report(copy(e, relay, 3, Method::Req, came))
+                .await
+                .ok()
+                .unwrap();
+            assert!(s.next_read().is_some());
+            s.answered(Vec::new()).await.ok().unwrap();
+        }
+        let again = copy(&recent[0], relay, 3, Method::Req, came + HOUR_MS);
+        s.report(again).await.ok().unwrap();
+        s.advance(came + HOUR_MS + 1_000).await.ok().unwrap();
+        s.confirm(came + HOUR_MS + 1_000);
+        // An id leaves at the first expiry past the one that last kept it.
+        let expire = |t: i64| (0..3).for_each(|n| write_map(&map).expire(t + n * 2_000));
+        expire(came + 47 * HOUR_MS);
+        assert_eq!(recent.each_ref().map(|e| known(&e.id)), [true; 2]);
+        assert_eq!(others.each_ref().map(|e| known(&e.id)), [false; 2]);
+        expire(came + 48 * HOUR_MS + 2_000);
+        assert_eq!(recent.each_ref().map(|e| known(&e.id)), [false; 2]);
     }
 
     // dedupe::open_epoch_holds_a_history_copy, at the stage (#2070). Property: the id that a history copy brought, a

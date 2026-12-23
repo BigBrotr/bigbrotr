@@ -1662,34 +1662,36 @@ async fn prune_pause_read_at_the_tick() {
 /// The key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 const SCHEMA_KEY: i64 = 0x6262_7363_6865_6d61;
 
-/// Ends the backend of the role that holds the schema lock and takes the lock in exclusive mode on the session of the
-/// test at once, as a `migrate` that applies. The role takes the lock again as soon as it sees the end: a take that
-/// came first is ended too, until the test holds the lock. Only a take that is complete is ended: its connection is
-/// idle after the read of the announcement, the last step of `Schema::retake`. A take ended in its middle would end
-/// the role for another cause ("the schema lock is lost again").
-async fn exclusive_after_end(db: &TempDb) {
-    loop {
+/// Takes the schema lock in exclusive mode on the session of the test, as a `migrate` that applies, at the end of the
+/// backend of the role that holds it. The session asks for the lock first, and the session of `other`, a database that
+/// the test has for this, ends the backend while it waits: so PostgreSQL gives it the lock before any take of the role
+/// that sees the end. The role is between two reads of its hold (a tick has ended): a take ended in its middle ends the
+/// role for another cause ("the schema lock is lost again"), and `pg_stat_activity` does not show that middle: a read
+/// that is prepared and not yet executed has the state and the text of one that is over.
+async fn exclusive_after_end(db: &TempDb, other: &TempDb) {
+    let pid: i32 = db
+        .postgres()
+        .query_one("SELECT pg_backend_pid()", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let (held, ()) = tokio::join!(
         db.postgres()
-            .execute(
-                "SELECT pg_terminate_backend(l.pid) FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-                 WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted \
-                 AND a.application_name = 'bigbrotr collect' AND a.state = 'idle' \
-                 AND a.query LIKE 'SELECT EXISTS (SELECT 1 FROM migration_announce%' \
-                 AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-                &[],
-            )
-            .await
-            .unwrap();
-        let held: bool = db
-            .postgres()
-            .query_one("SELECT pg_try_advisory_lock($1)", &[&SCHEMA_KEY])
-            .await
-            .unwrap()
-            .get(0);
-        if held {
-            return;
-        }
-    }
+            .execute("SELECT pg_advisory_lock($1)", &[&SCHEMA_KEY]),
+        reached("the test waits for the lock of the role", || async {
+            let ended = other
+                .postgres()
+                .query(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                     WHERE application_name = 'bigbrotr collect' AND pid = ANY (pg_blocking_pids($1))",
+                    &[&pid],
+                )
+                .await
+                .unwrap();
+            !ended.is_empty()
+        })
+    );
+    held.unwrap();
 }
 
 /// The highest epoch of the `batch` rows of collect.
@@ -1728,7 +1730,7 @@ async fn due(clock: &Manual) -> i64 {
 // its chain clock, which seals the epoch after the hold; the key of the schema lock as #624 names it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_seen_at_once() {
-    let db = TempDb::new().await;
+    let (db, other) = (TempDb::new().await, TempDb::postgres_only().await);
     let clock = Manual::new(now_ms());
     let wiring = Wiring {
         hot: Hot::Every,
@@ -1754,6 +1756,9 @@ async fn lost_schema_lock_seen_at_once() {
             now.len() == 1 && now[0].0 != before[0].0 && now[0].1 == "bigbrotr collect"
         })
         .await;
+        // The hold is there before the take is over: the ledgers and the announcement are read under it. A tick goes in
+        // after them, so neither this read of `asked` nor the next end comes in the middle of the take.
+        role.tick(at(10 * n + 5)).await;
         assert_eq!(role.asked.try_recv(), Err(TryRecvError::Empty), "end {n}");
     }
 
@@ -1765,7 +1770,7 @@ async fn lost_schema_lock_seen_at_once() {
         .unwrap()
         .unwrap()
         .epoch;
-    exclusive_after_end(&db).await;
+    exclusive_after_end(&db, &other).await;
     let held = last_batch(&db).await;
     assert!(held >= Some(i64::try_from(first).unwrap()), "{held:?}");
     let sealed = due(&clock).await;
@@ -1813,7 +1818,7 @@ async fn lost_schema_lock_seen_at_once() {
 // the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lost_schema_lock_taken_again() {
-    let db = TempDb::new().await;
+    let (db, other) = (TempDb::new().await, TempDb::postgres_only().await);
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     let base = wall_s();
     let at = |s: u64| UNIX_EPOCH + Duration::from_secs(base + s);
@@ -1830,7 +1835,7 @@ async fn lost_schema_lock_taken_again() {
     // (1) The apply in the gap: the role waits to take the lock again behind the exclusive hold of the test, which
     // writes the ledger row of a later migration as a `migrate` of a newer binary leaves it, then lets go. A whole
     // `migrate` would hold the lock past `RETAKE` on a busy engine: the take then ends the role as in (2).
-    exclusive_after_end(&db).await;
+    exclusive_after_end(&db, &other).await;
     let later = i32::try_from(POSTGRES.last().map_or(0, |m| m.version) + 1).unwrap();
     db.postgres()
         .execute(
@@ -1862,7 +1867,7 @@ async fn lost_schema_lock_taken_again() {
     let db = TempDb::new().await;
     let mut role = Role::start(&db, Counter::from(0), calm(), Hot::Every).await;
     role.tick(at(0)).await;
-    exclusive_after_end(&db).await;
+    exclusive_after_end(&db, &other).await;
     let asked = tokio::time::timeout(DEADLINE, &mut role.asked).await;
     assert_eq!(
         asked.expect("no ask in time"),

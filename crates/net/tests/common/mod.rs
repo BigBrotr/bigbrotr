@@ -5,14 +5,13 @@
 //! The generators are proptest strategies: a failing case shrinks and is saved under `proptest-regressions/`.
 
 // Each test binary uses a part of this module.
-#![allow(dead_code)]
+#![allow(dead_code, unused_imports)]
 
 pub(crate) mod actor;
 pub(crate) mod log;
 pub(crate) mod meter;
 pub(crate) mod raw;
 pub(crate) mod socks;
-pub(crate) mod tap;
 pub(crate) mod tls;
 
 use std::collections::HashSet;
@@ -22,6 +21,7 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::{EventId, Kind, Window};
 use bigbrotr_net::dial::{Dns, Resolve};
 use bigbrotr_net::walk::{CheckResult, Fate, Filter, Outcome, Step, Walk};
+pub(crate) use bigbrotr_replay::tap;
 use proptest::collection;
 use proptest::prelude::*;
 use proptest::test_runner::FileFailurePersistence;

@@ -22,6 +22,7 @@ use bigbrotr_net::addr::{Clock as NetClock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
+use bigbrotr_replay::tap::{Play, Tap, Up, lower_limit};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
 use bigbrotr_store::coordination::Coordination;
@@ -117,6 +118,29 @@ impl chain::Clock for OneStatement {
 /// `Loopback` gives `r<i>.own.test` the address `own_address(i)`, so the socket caps of one address hold no relay back when
 /// a test has many.
 const OWN_ADDRESS: &str = ".own.test";
+
+/// The port of a tap before `relay`: each text frame of the role goes through `up`.
+async fn front(
+    relay: std::net::SocketAddr,
+    up: impl Fn(&str) -> Up + Send + Sync + 'static,
+) -> u16 {
+    let play = Play {
+        up: Box::new(up),
+        ..Play::pass()
+    };
+    Tap::play(relay, play).await.addr.port()
+}
+
+/// `text` is a request by id. Not every text with the hex of an id is one: a small `NEG-MSG` lists its ids.
+fn by_id(text: &str) -> bool {
+    text.starts_with(r#"["REQ""#) && text.contains(r#""ids":["#)
+}
+
+/// The `CLOSED` with `why` to the request `text`.
+fn closed(text: &str, why: &str) -> Up {
+    let sub = text.split('"').nth(3).unwrap();
+    Up::Answer(format!(r#"["CLOSED","{sub}","{why}"]"#))
+}
 
 fn own_address(i: usize) -> Ipv4Addr {
     Ipv4Addr::new(127, 0, 2, u8::try_from(i + 1).unwrap())
@@ -597,6 +621,16 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
+        {
+            // The start load, for the plan clock. The stage lets ids go by its own clock, the wall.
+            let mut held = bigbrotr_store::dedupe::Map::new();
+            let (from, until_ms) = (
+                START_S - 48 * 3_600,
+                crate::date::now_ms() + super::super::MAP_HOLD_MS,
+            );
+            held.load_held(&store, from, until_ms, true).await.unwrap();
+            *map.write().unwrap() = held;
+        }
         let (hub, toward, checks) = Hub::new();
         let account = Account::new(wiring.room);
         let hub = hub.with_account(account.clone());
@@ -1286,7 +1320,7 @@ async fn sighted(db: &TempDb, relay: RelayId) -> BTreeSet<String> {
 // plan reads their written windows from RAM, and no window is asked twice. Oracles, with SQL of this test: the
 // written windows of `sessions FINAL` of each relay hold [2023-10-01, 2023-12-01) and every replay id, each relay has
 // a sighting of each id (on a NIP-77 relay a `neg` one when a walk stored the body first, after the samples of its
-// session pass), the written windows of a relay never overlap, each history cursor read at an ack is the
+// session pass), the written windows of the history of a relay never overlap, each history cursor read at an ack is the
 // `t_from` of a closed session of its relay; and the request log of each paged relay holds no walk twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_covers_replay() {
@@ -1397,7 +1431,10 @@ async fn history_covers_replay() {
                 e.created_at
             );
         }
-        for pair in ws.windows(2) {
+        // The revisits of a NIP-77 relay go up to a later clock than its first session, and ask 48 h again.
+        let top = ws.iter().map(|w| w.1).filter(|t| *t > DEC_1).min().unwrap();
+        let history: Vec<_> = ws.iter().filter(|w| w.1 <= top).collect();
+        for pair in history.windows(2) {
             assert!(
                 pair[0].1 <= pair[1].0,
                 "relay {}: windows overlap: {pair:?}",
@@ -1967,6 +2004,8 @@ async fn body_fetch_order() {
             unserved: Vec::new(),
             tls: false,
             status: Status::Interrupted,
+            compared: 0,
+            missing_known: 0,
         });
     }
     testkit::seal(&mut epoch, start_ms, start_ms);
@@ -2653,7 +2692,9 @@ mod neg;
 mod probe;
 mod relays;
 mod retry;
+mod revisit;
 mod room;
+mod samples;
 mod spot;
 mod stages;
 mod sweep;

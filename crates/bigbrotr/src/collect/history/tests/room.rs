@@ -331,7 +331,8 @@ async fn step_at(runner: &mut Runner, clock: u64, relays: &[(u32, u64)], running
         floor: plan::floor(runner.setup.room.windows, runner.cut, clock),
         density: Vec::new(),
     };
-    runner.windows_of(&mut inputs).await.unwrap();
+    let later = BTreeSet::new();
+    runner.windows_of(&mut inputs, &later).await.unwrap();
 }
 
 // scheduler::whole_range_is_no_cut. Property: a range that opens whole is not a cut. With less than 1/16 of the memory

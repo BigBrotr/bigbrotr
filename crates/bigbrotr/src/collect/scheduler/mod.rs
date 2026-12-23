@@ -12,6 +12,8 @@
 //!   wanted ids ends (docs/spec/collect.md#nip77).
 //! - `unserved`: how a NIP-77 session ends by the ids that its relay announced and never served
 //!   (docs/spec/collect.md#nip77, "Unserved ids").
+//! - `revisit`: when a relay is asked again for its recent window, by which window, and the part of the request budget
+//!   of its host that the daily walks take (docs/spec/collect.md#recent-walk).
 //! - `registry`: the actors that a read of the registry stops (docs/spec/collect.md#relays).
 //! - `share`: how many `wanted` rows a relay may have, and whether it may start a NIP-77 session
 //!   (docs/spec/flow.md#wanted-share).
@@ -22,6 +24,7 @@ pub(crate) mod fetch;
 pub(crate) mod ladder;
 pub(crate) mod plan;
 pub(crate) mod registry;
+pub(crate) mod revisit;
 pub(crate) mod samples;
 pub(crate) mod share;
 pub(crate) mod unserved;

@@ -109,6 +109,8 @@ pub fn session(id: SessionId, relay: RelayId, method: SessionMethod) -> SessionR
         unserved: Vec::new(),
         tls: true,
         status: Status::Ok,
+        compared: 0,
+        missing_known: 0,
     }
 }
 
