@@ -1,8 +1,9 @@
 -- The checks that started up to a cut (docs/spec/data.md#census-tables). The hash of the row ends the key, which is not
 -- unique without it; `checks` keeps a row twice when its writer sent it twice, so the reads take one row per key.
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls,
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls,
   (SELECT (groupArray(id), groupArray(name)) FROM (SELECT id, any(name) AS name FROM hosts GROUP BY id)) AS names
 SELECT
   toInt8(c.type) AS k1, c.host AS k2, c.relay AS k3, toUnixTimestamp64Milli(c.at) AS k4, sipHash64(tuple(c.*)) AS k5,

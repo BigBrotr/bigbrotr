@@ -13,7 +13,8 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::{Source as Named, thousands};
-use bigbrotr_core::{shell_word, url};
+use bigbrotr_core::shell_word;
+use bigbrotr_core::url::{self, HIDDEN_PATH, hide_path};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
 use schemars::JsonSchema;
@@ -57,6 +58,9 @@ pub struct ExportCmd {
     /// Only the rows that entered after the cut of this manifest
     #[arg(long, value_name = "MANIFEST")]
     pub after: Option<PathBuf>,
+    /// Write a folder that may leave this machine: the secret path of a relay URL becomes /…
+    #[arg(long)]
+    pub public: bool,
     /// Print the plan, write nothing
     #[arg(long)]
     pub dry_run: bool,
@@ -132,6 +136,10 @@ pub struct PlanDoc {
     pub filter: Filter,
     /// The form of the files: `parquet` or `jsonl`.
     pub files: &'static str,
+    /// `public`, or `private` for the complete copy.
+    pub access_mode: &'static str,
+    /// The relay URLs with a secret path that the files name: `--public` replaces the paths.
+    pub secret_paths: u64,
     /// The last insert day of the files, `YYYY-MM-DD`.
     pub as_of: String,
     /// The `as_of` of the manifest of `--after`.
@@ -156,12 +164,17 @@ pub struct Plan {
     pub stop: MayStop,
     pub filter: Filter,
     pub form: Form,
+    pub public: bool,
+    /// The relay URLs with a secret path that the files name.
+    pub secret_paths: u64,
     pub as_of: String,
     /// The insert day after the cut.
     pub next: String,
     pub after: Option<String>,
     /// The filter of the manifest of `--after`, when it is not the one of this export.
     pub other_filter: Option<Filter>,
+    /// The `access_mode` of the manifest of `--after`, when it is not the one of this export.
+    pub other_access: Option<String>,
     /// The rows that the filter selects and that entered after the cut.
     pub entered_after: u64,
     /// Per table the most rows that a read meets, and the bytes of the record that hold as many.
@@ -172,6 +185,7 @@ pub struct Plan {
 struct Base {
     day: u16,
     filter: Filter,
+    access: String,
     as_of: String,
     sha256: String,
 }
@@ -206,16 +220,29 @@ impl ExportCmd {
         }
         let epochs = stats::epochs(job).await?;
         let months = months(job).await?;
+        let access = access_mode(self.public);
+        let other_access = base
+            .as_ref()
+            .map(|b| b.access.clone())
+            .filter(|of_base| of_base != access);
+        // One relay has two names over a public folder and a complete one.
+        let of = |filter: &Filter| match &other_access {
+            Some(_) => on_screen(filter),
+            None => filter.clone(),
+        };
         let plan = Plan {
             stop: may_stop(),
             form: self.format,
+            public: self.public,
+            secret_paths: secret_paths(job, &select).await?,
             as_of: time::date(select.as_of.into()),
             next: time::date(u64::from(select.as_of) + 1),
             after: base.as_ref().map(|b| b.as_of.clone()),
             other_filter: base
                 .as_ref()
                 .map(|b| b.filter.clone())
-                .filter(|f| *f != filter),
+                .filter(|f| of(f) != of(&filter)),
+            other_access,
             entered_after: entered_after(job, &select, self.format).await?,
             at_most: at_most(job, &select, self.format, &months).await?,
             filter,
@@ -299,7 +326,7 @@ impl ExportCmd {
                 source: Some(source),
                 coverage: Some(coverage),
                 schema: schema.first().copied().unwrap_or(0),
-                access_mode: "private".to_owned(),
+                access_mode: access.to_owned(),
                 licence: run.licence.map(str::to_owned),
                 cite: None,
                 cut: Cut {
@@ -311,7 +338,9 @@ impl ExportCmd {
                 },
                 filter: plan.filter.clone(),
                 collect,
-                left_out: LeftOut { secret_paths: 0 },
+                left_out: LeftOut {
+                    secret_paths: if plan.public { plan.secret_paths } else { 0 },
+                },
                 tables,
                 files: Vec::new(),
             };
@@ -343,12 +372,13 @@ impl ExportCmd {
         let path =
             |flag: &str, path: &Path| format!(" {flag} {}", shell_word(&path.to_string_lossy()));
         format!(
-            "bigbrotr export{}{}{}{}",
+            "bigbrotr export{}{}{}{}{}",
             self.after
                 .as_deref()
                 .map_or_else(String::new, |after| path("--after", after)),
             path("--out", &self.out),
-            flags(filter, self.format),
+            flags(&on_screen(filter), self.format),
+            if self.public { " --public" } else { "" },
             if self.dry_run { " --dry-run" } else { "" }
         )
     }
@@ -388,7 +418,7 @@ impl ExportCmd {
             });
         }
         let relay = match &self.relay {
-            Some(url) => Some(relay(run.job, url).await?),
+            Some(url) => Some(relay(run.job, url, self.public).await?),
             None => None,
         };
         let kinds: Vec<u16> = self
@@ -411,6 +441,7 @@ impl ExportCmd {
             relay: relay.map_or(0, |(id, _)| id),
             first_ins: 0,
             as_of: 0,
+            public: self.public,
             own: Vec::new(),
         };
         Ok((filter, select))
@@ -432,6 +463,8 @@ impl Plan {
             stop: self.stop.clone(),
             filter: self.filter.clone(),
             files: self.form.as_str(),
+            access_mode: access_mode(self.public),
+            secret_paths: self.secret_paths,
             as_of: self.as_of.clone(),
             after: self.after.clone(),
             entered_after: self.entered_after,
@@ -480,7 +513,11 @@ impl Work<'_> {
     /// Writes the statistics files, and gives their rows and files. `epochs`: the rebuilds of their tables at the plan.
     async fn stats(&mut self, epochs: &[(String, u32)]) -> Result<(u64, u64), Stop> {
         let as_of = self.select.as_of;
-        let select = stats::select(as_of, &stats::shares(self.job, as_of).await?);
+        let select = stats::select(
+            as_of,
+            self.select.public,
+            &stats::shares(self.job, as_of).await?,
+        );
         let mut total = (0, 0);
         for source in &stats::SOURCES {
             let whole = vec![(source.table.name.to_owned(), select.clone())];
@@ -722,28 +759,71 @@ fn base(path: &Path) -> Result<Base, Error> {
     Ok(Base {
         day,
         filter: manifest.filter,
+        access: manifest.access_mode,
         as_of: manifest.cut.as_of,
         sha256: hex::encode(Sha256::digest(&bytes)),
     })
 }
 
-/// The canonical relay of a URL, by its id and its URL.
-async fn relay(job: Job<'_>, text: &str) -> Result<(u32, String), Error> {
+/// The canonical relay of a URL, by its id and its URL as the manifest names it.
+async fn relay(job: Job<'_>, text: &str, public: bool) -> Result<(u32, String), Error> {
+    if text.ends_with(HIDDEN_PATH) {
+        return Err(Error::Refused {
+            reason: format!("--relay: {HIDDEN_PATH} stands for a secret path"),
+            fix: "write the relay URL with its path".to_owned(),
+        });
+    }
     let url = url::canonical(text).map_err(|e| Error::Refused {
         reason: format!("--relay: {e}"),
         fix: "write a relay URL, such as wss://relay.example".to_owned(),
     })?;
-    let found: Vec<(u32, String)> = run::rows(
+    let found: Vec<(u32, String, bool)> = run::rows(
         job,
         include_str!("sql/relay.sql"),
         &[("url", url.as_str().into())],
         "export.relay",
     )
     .await?;
-    found.into_iter().next().ok_or_else(|| Error::NotFound {
+    let found = found.into_iter().next();
+    let found = found.map(|(id, url, secret)| match public && secret {
+        true => (id, hide_path(&url)),
+        false => (id, url),
+    });
+    found.ok_or_else(|| Error::NotFound {
         reason: "--relay: the registry does not hold this URL".to_owned(),
         fix: "bigbrotr relay list shows the relays of the registry".to_owned(),
     })
+}
+
+/// The relay URLs with a secret path that the files of `select` name, the statistics files among them.
+async fn secret_paths(job: Job<'_>, select: &Select) -> Result<u64, Error> {
+    let params = [
+        ("as_of", select.as_of.into()),
+        ("relay", select.relay.into()),
+    ];
+    let sql = include_str!("sql/secret_paths.sql");
+    let found: Vec<u64> = run::rows(job, sql, &params, "export.secret_paths").await?;
+    Ok(found.into_iter().sum())
+}
+
+/// The word of the manifest for a folder that may leave the machine, or for the complete copy.
+const fn access_mode(public: bool) -> &'static str {
+    if public { "public" } else { "private" }
+}
+
+/// A filter as a terminal or an error shows it: a secret path is no part of it.
+fn on_screen(filter: &Filter) -> Filter {
+    let relay = filter
+        .relay
+        .as_ref()
+        .map(|text| match url::canonical(text) {
+            Ok(url) if url.secret_path() => hide_path(text),
+            _ => text.clone(),
+        });
+    Filter {
+        relay,
+        ..filter.clone()
+    }
 }
 
 /// The configurations of `[collect]` that were in force up to the end of the day `as_of`.
@@ -838,7 +918,7 @@ async fn at_most(
         Ok((rows, u64::try_from(bytes).unwrap_or(u64::MAX)))
     };
     let mut counts = (0, 0);
-    let whole = stats::select(select.as_of, &[]);
+    let whole = stats::select(select.as_of, select.public, &[]);
     for source in &stats::SOURCES {
         let (rows, bytes) = of(source, &whole).await?;
         counts = (counts.0 + rows, counts.1 + bytes);
@@ -897,11 +977,15 @@ impl fmt::Display for Said<'_> {
                         "file"
                     )
                 )?;
+                let mut next = flags(&on_screen(&manifest.filter), *form);
+                if manifest.access_mode == access_mode(true) {
+                    next.push_str(" --public");
+                }
                 writeln!(
                     f,
                     "next time:\n  bigbrotr export --after {} \\\n      --out <DIR>{}",
                     shell_word(&out.join(MANIFEST).to_string_lossy()),
-                    flags(&manifest.filter, *form)
+                    next
                 )
             }
         }
@@ -910,7 +994,7 @@ impl fmt::Display for Said<'_> {
 
 impl fmt::Display for Plan {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let [filter, window] = words(&self.filter);
+        let [filter, window] = words(&on_screen(&self.filter));
         writeln!(f, "plan      filter {filter}")?;
         writeln!(f, "          {window}")?;
         writeln!(
@@ -929,13 +1013,34 @@ impl fmt::Display for Plan {
             writeln!(f, "          only rows inserted after insert day {after}")?;
         }
         if let Some(other) = &self.other_filter {
-            let [filter, window] = words(other);
+            let [filter, window] = words(&on_screen(other));
             writeln!(
                 f,
                 "          the folder of --after has another filter, so the two do not"
             )?;
             writeln!(f, "          add up to one: {filter}")?;
             writeln!(f, "          {window}")?;
+        }
+        let urls = counted(self.secret_paths, "relay URL");
+        match (self.public, self.secret_paths) {
+            (false, 0) => {}
+            (true, 0) => writeln!(f, "          public: no relay URL has a secret path")?,
+            (true, _) => writeln!(
+                f,
+                "          public: the secret path of {urls} is written as {HIDDEN_PATH}"
+            )?,
+            (false, _) => writeln!(
+                f,
+                "          holds {urls} with a secret path · --public replaces their paths"
+            )?,
+        }
+        if let Some(other) = &self.other_access {
+            writeln!(
+                f,
+                "          the folder of --after is {other} and this one {}: over both,\n          a relay with a secret \
+                 path reads as two",
+                access_mode(self.public)
+            )?;
         }
         writeln!(
             f,

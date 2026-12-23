@@ -631,6 +631,7 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
         relay: None,
         format: Form::Parquet,
         after: None,
+        public: false,
         dry_run: false,
     }
 }

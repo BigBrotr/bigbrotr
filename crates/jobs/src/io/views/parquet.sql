@@ -56,7 +56,7 @@ CREATE OR REPLACE VIEW folder.sighting AS
 SELECT s.* FROM folder.sighting_row AS s WHERE folder.one()
 UNION ALL
 SELECT s.* REPLACE (coalesce(r.relay, s.relay) AS relay)
-FROM folder.sighting_row AS s LEFT JOIN bb.relay AS r ON r.url = s.url WHERE NOT folder.one();
+FROM folder.sighting_row AS s LEFT JOIN folder.canonical AS r ON r.url = s.url WHERE NOT folder.one();
 
 -- One row per event, canonical relay, method, access and import run.
 CREATE OR REPLACE VIEW bb.sighting AS

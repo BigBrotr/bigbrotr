@@ -4,6 +4,7 @@
 use std::fmt::Write as _;
 
 use bigbrotr_core::doc::thousands;
+use bigbrotr_core::url::HIDDEN_PATH;
 use serde_json::Value;
 
 use super::words;
@@ -197,6 +198,14 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
              sightings are."
                 .to_owned(),
         );
+    }
+    if manifest.left_out.secret_paths > 0 {
+        limits.push(format!(
+            "The path of a relay URL can be a secret. Here {} with such a path {} in `{HIDDEN_PATH}`, and two of one host \
+             read as one relay. An event is as its author signed it, also when its own text names such a URL.",
+            counted(manifest.left_out.secret_paths, "URL"),
+            if manifest.left_out.secret_paths == 1 { "ends" } else { "end" }
+        ));
     }
     if manifest.cut.after.is_some() {
         limits.push(

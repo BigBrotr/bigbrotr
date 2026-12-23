@@ -25,7 +25,7 @@ SELECT s.id, any_value(e.created_at) AS created_at, any_value(e.kind) AS kind, c
 FROM read_json(folder.files('sightings/**/*.jsonl.zst'), format = 'newline_delimited', hive_partitioning = false,
                columns = {id: 'VARCHAR', url: 'VARCHAR', relay: 'VARCHAR', method: 'VARCHAR', access: 'VARCHAR',
                           import_id: 'USMALLINT', first_seen_ms: 'BIGINT'}) AS s
-LEFT JOIN bb.relay AS r ON r.url = s.url
+LEFT JOIN folder.canonical AS r ON r.url = s.url
 LEFT JOIN bb.event AS e ON e.id = s.id
 GROUP BY s.id, coalesce(r.relay, s.relay), s.method, s.access, s.import_id;
 

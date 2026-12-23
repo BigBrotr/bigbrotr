@@ -9,12 +9,13 @@ SELECT DISTINCT ON (s.relay_id, s.method, s.id) s.* FROM folder.session_row AS s
 CREATE OR REPLACE VIEW bb.spot_check AS
 SELECT DISTINCT s.id, s.created_at, s.kind, coalesce(r.relay, s.relay) AS relay, s.session, s.claim, s.outcome,
        s.asked_at, s.insert_day
-FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN bb.relay AS r ON r.url = s.relay;
+FROM read_parquet(folder.files('samples/*.parquet')) AS s LEFT JOIN folder.canonical AS r ON r.url = s.relay;
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
 WITH checks AS (SELECT c.host, coalesce(r.relay, c.relay) AS relay, c.type, c.checked_at, c.status, c.reason, c.ms
-                FROM read_parquet(folder.files('checks/*.parquet')) AS c LEFT JOIN bb.relay AS r ON r.url = c.url
+                FROM read_parquet(folder.files('checks/*.parquet')) AS c
+                LEFT JOIN folder.canonical AS r ON r.url = c.url
                 WHERE c.type <> 'live'),
      hosts AS (SELECT DISTINCT host, relay FROM checks WHERE relay IS NOT NULL),
      of_relay AS (SELECT * EXCLUDE (host) FROM checks WHERE relay IS NOT NULL

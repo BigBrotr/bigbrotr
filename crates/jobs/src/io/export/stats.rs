@@ -83,7 +83,7 @@ pub(super) async fn epochs(job: Job<'_>) -> Result<Vec<(String, u32)>, Error> {
 }
 
 /// What the statistics files hold: every row up to `as_of`, with the denominators of `shares`.
-pub(super) fn select(as_of: u16, shares: &[Share]) -> Select {
+pub(super) fn select(as_of: u16, public: bool, shares: &[Share]) -> Select {
     let own = |value: fn(&Share) -> Value| Value::from_iter(shares.iter().map(value));
     Select {
         kinds: Vec::new(),
@@ -92,6 +92,7 @@ pub(super) fn select(as_of: u16, shares: &[Share]) -> Select {
         relay: 0,
         first_ins: 0,
         as_of,
+        public,
         own: vec![
             ("month", own(|s| s.month.into())),
             ("kind", own(|s| s.kind.into())),

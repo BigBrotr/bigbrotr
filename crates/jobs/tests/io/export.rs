@@ -9,7 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bigbrotr_core::Level;
-use bigbrotr_jobs::io::export::{ExportCmd, Said};
+use bigbrotr_jobs::io::export::{Done, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::{Form, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
 use bigbrotr_jobs::stats::rebuild::{self as counted, Removed};
@@ -22,6 +22,7 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error as StoreError, Store};
 use clap::Parser;
+use serde_json::json;
 
 use crate::fixture::{
     self, CUT, CUT_END, Dir, EVENT_LINE, Installation, NOON, NOV, NPUB, OCT, OLD, SECRET, Seen,
@@ -378,6 +379,33 @@ async fn after_is_a_delta() {
     assert_eq!(
         both("sightings", "base", "delta", SEEN_LINE),
         lines(&|_| true)
+    );
+    // with a delta of no row, over which a view gives a key once too
+    close_day(&db, TODAY + 2).await;
+    let none = export(&db, after("none", "delta", None)).await.unwrap().0;
+    let none = none.unwrap();
+    assert_eq!(
+        (none.tables["events"].rows, none.tables["sightings"].rows),
+        (0, 0)
+    );
+    let three = ["../base", "../delta", "../none"];
+    for (view, key) in [
+        ("bb.event", "id"),
+        ("bb.session", "id"),
+        ("bb.relay", "url"),
+    ] {
+        let sql = format!("SELECT count(*) = count(DISTINCT {key}), count(*) > 0 FROM {view}");
+        assert_eq!(
+            over(&dir.join("none"), &three, &sql),
+            ["true,true"],
+            "{view}"
+        );
+    }
+    let read = "SELECT count(*) FROM bb.event UNION ALL \
+                SELECT DISTINCT CAST(epoch(as_of) AS BIGINT) // 86400 FROM bb.relay_day";
+    assert_eq!(
+        over(&dir.join("base"), &three, read),
+        sorted(vec![events.len().to_string(), (TODAY + 2).to_string()])
     );
     let there: BTreeSet<String> = seen
         .iter()
@@ -1347,6 +1375,7 @@ async fn next_time_is_pasted() {
             until: Some("2026-11-30T23:59:59Z".to_owned()),
             relay: Some(url.to_owned()),
             format,
+            public: format == Form::Jsonl,
             ..command(&dir.join(name))
         };
         let (_, said) = export(&db, run.clone()).await.unwrap();
@@ -1361,11 +1390,14 @@ async fn next_time_is_pasted() {
             relay,
             format,
             after,
+            public,
             dry_run,
         } = pasted(&next.replace("<DIR>", "new"));
         assert_eq!(
-            (kinds, since, until, relay, format),
-            (run.kinds, run.since, run.until, run.relay, run.format),
+            (kinds, since, until, relay, format, public),
+            (
+                run.kinds, run.since, run.until, run.relay, run.format, run.public
+            ),
             "{next}"
         );
         assert_eq!(after, Some(run.out.join("MANIFEST.json")));
@@ -1384,6 +1416,7 @@ async fn next_time_is_pasted() {
         relay: Some(url.to_owned()),
         format: Form::Jsonl,
         after: Some(dir.join("it's a folder").join("MANIFEST.json")),
+        public: true,
         dry_run: true,
         ..command(&dir.join("it's new"))
     };
@@ -2341,9 +2374,8 @@ fn of_folders(dir: &Path, folders: &[&str]) -> [Vec<String>; 2] {
 // old event, one more relay and one more address of a known event, a relay that becomes an alias, and requests that
 // name events of the first folder by id, by coordinate and by a vanish; an expiration ends between two cuts. Over the
 // three folders `bb.event` and `bb.sighting` hold every row once and equal the views of the installation at the last
-// cut, marks included, in any order of the list and with a folder named twice or by two paths; so does a folder of a
-// delta with no row; a statistics view counts once; a session and a relay URL are there once. Source of truth: the views
-// of the installation, and for one expiration after the last cut, which is in the past now, this test.
+// cut, marks included, in any order of the list and with a folder named twice or by two paths; a statistics view counts
+// once. Source of truth: the views of the installation, and for one expiration after the last cut, which is in the past now, this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn delta_reads_as_one() {
     let [x, y] = [6, 7].map(author);
@@ -2408,12 +2440,6 @@ async fn delta_reads_as_one() {
     let later = events.iter_mut().find(|l| l.starts_with(&id(87))).unwrap();
     *later = later.replace(" true", " false");
     let counts = statistics(&rig).await;
-    rig.run(two + 1).await;
-    let none = export_of("none", Some("two"), two + 1).await;
-    assert_eq!(
-        (none.tables["events"].rows, none.tables["sightings"].rows),
-        (0, 0)
-    );
     if !has_duckdb() {
         return;
     }
@@ -2431,40 +2457,30 @@ async fn delta_reads_as_one() {
         );
     }
     // the marks and the alias are those of the last cut, not of the folder of the row
-    let marked = |mark: &str, folders: &[&str]| {
-        let sql = format!("SELECT id FROM bb.event WHERE {mark} AND pubkey IN ('{x}', '{y}')");
+    let marked = |folders: &[&str]| {
+        let sql = format!(
+            "SELECT concat(mark, ' ', id) FROM (UNPIVOT (FROM bb.event) ON deletion_requested, vanish_requested, expired \
+             INTO NAME mark VALUE yes) WHERE yes AND pubkey IN ('{x}', '{y}')"
+        );
         over(&dir.join("base"), folders, &sql)
     };
-    for (mark, ids) in [
-        ("deletion_requested", vec![id(80), id(82)]),
-        ("vanish_requested", vec![id(84), id(94)]),
-        ("expired", vec![id(86)]),
-    ] {
-        assert_eq!(marked(mark, &["."]), Vec::<String>::new(), "{mark}");
-        assert_eq!(marked(mark, &three), sorted(ids), "{mark}");
-    }
+    assert_eq!(marked(&["."]), Vec::<String>::new());
+    let ids = [
+        ("deletion_requested", 80),
+        ("deletion_requested", 82),
+        ("expired", 86),
+        ("vanish_requested", 84),
+        ("vanish_requested", 94),
+    ];
+    assert_eq!(
+        marked(&three),
+        ids.map(|(mark, n)| format!("{mark} {}", id(n)))
+    );
     let sql = format!(
         "SELECT DISTINCT relay FROM bb.sighting WHERE id = '{}'",
         id(6)
     );
     assert_eq!(over(&dir.join("base"), &three, &sql), [B]);
-
-    let four = [&three[..], &["../none"]].concat();
-    let [got_events, _] = of_folders(&dir.join("none"), &four);
-    assert_eq!(got_events.len(), events.len());
-    for (view, key) in [
-        ("bb.session", "id"),
-        ("bb.relay", "url"),
-        ("bb.event", "id"),
-    ] {
-        let sql = format!("SELECT count(*) = count(DISTINCT {key}) AND count(*) > 0 FROM {view}");
-        assert_eq!(over(&dir.join("none"), &four, &sql), ["true"], "{view}");
-    }
-    let newest = "SELECT DISTINCT as_of FROM (SELECT as_of FROM bb.relay_day UNION ALL SELECT as_of FROM bb.relay_span)";
-    assert_eq!(
-        over(&dir.join("base"), &four, newest),
-        [day(u16::try_from(two + 1).unwrap())]
-    );
 }
 
 // Property: the two limits of a delta hold and are said. A body that became whole after the first cut is in no delta, so
@@ -2612,4 +2628,383 @@ fn a_broken_manifest_is_no_folder() {
         }
     }
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The relay of `SECRET` and of its other secret paths in a public folder.
+const HIDDEN: &str = "wss://b.example/…";
+
+/// The record of the fixture with a second secret path on the host of `SECRET`, of which `SECRET` is a prefix and which
+/// holds as much of each day, and with a third one, an alias of the first relay; and one more event of the first relay
+/// and of the second secret path, whose level is lean.
+async fn with_secret_paths() -> TempDb {
+    let db = fixture::record().await;
+    let event = Stored {
+        level: "lean",
+        ..stored(1, NOV + 60, 4, &[&["p", &"aa".repeat(32)]], "?iv=", CUT)
+    };
+    put_events(&db, std::slice::from_ref(&event)).await;
+    let first = &fixture::events()[0];
+    let seen = |relay, at| Seen {
+        relay,
+        method: "req",
+        src: 0,
+        at: i64::from(CUT) * 86_400_000 + at,
+        ins: CUT,
+    };
+    put_sightings(
+        &db,
+        &[
+            (first, seen(6, 1)),
+            (first, seen(3, 2)),
+            (first, seen(7, 3)),
+            (&event, seen(1, 4)),
+            (&event, seen(6, 5)),
+        ],
+    )
+    .await;
+    let known = format!("fromUnixTimestamp64Milli({})", i64::from(OLD) * 86_400_000);
+    for sql in [
+        format!(
+            "INSERT INTO relays VALUES (6, '{SECRET}/inbox', 'clearnet', 2, 1, 1, {known}, 'seed'), \
+             (7, '{}', 'clearnet', 1, 1, 1, {known}, 'seed')",
+            SECRET.replace("b.example", "a.example")
+        ),
+        format!("INSERT INTO relay_canon VALUES (7, 1, 1, {known}, 'alias-test')"),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!(
+            "INSERT INTO relay_state_log VALUES (7, {known}, 'active', 'alias', 'unknown', '', 1, 'alias-test', 0)"
+        ),
+        "INSERT INTO relay_day SELECT 6, * EXCEPT relay FROM relay_day FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO relay_kind_month SELECT 6, * EXCEPT relay FROM relay_kind_month FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO sessions SELECT id + 10, 6, * EXCEPT (id, relay) FROM sessions FINAL WHERE relay = 3".to_owned(),
+        "INSERT INTO samples SELECT 6, * EXCEPT relay FROM samples FINAL WHERE relay = 2".to_owned(),
+        "INSERT INTO checks SELECT * REPLACE (6 AS relay) FROM checks WHERE relay = 3".to_owned(),
+    ] {
+        exec(&db, &sql).await;
+    }
+    db
+}
+
+/// Every file of a folder as text, by its path: a Parquet file as one JSON line per row.
+fn texts(folder: &Path) -> Vec<(String, String)> {
+    let text = |bytes: Vec<u8>| String::from_utf8_lossy(&bytes).into_owned();
+    files(folder)
+        .into_iter()
+        .map(|path| {
+            let sql = format!("COPY (SELECT to_json(t) FROM '{path}' AS t) TO '/dev/stdout' (HEADER false, QUOTE '', ESCAPE '', DELIMITER '\t')");
+            let content = match path.rsplit_once('.').map(|(_, end)| end) {
+                Some("parquet") => duckdb(folder, &sql).join("\n"),
+                Some("zst") => {
+                    let out = Command::new("zstd").arg("-dc").arg(folder.join(&path)).output();
+                    text(out.unwrap().stdout)
+                }
+                _ => text(std::fs::read(folder.join(&path)).unwrap()),
+            };
+            (path, content)
+        })
+        .collect()
+}
+
+// Property: a public folder holds a secret path in no file, in no file name and in no line of its command, in both
+// forms and also when it is the relay of the filter, one being the start of another; the two of one host read as one
+// relay, with one row a day in the statistics, and an alias stays under its canonical relay. The manifest counts the
+// paths that it replaced. The folder of a complete export has them, so the search finds them. Source of truth: the text
+// of every file, read with `zstd` and DuckDB, and the rows written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_leaves_out() {
+    let db = with_secret_paths().await;
+    let dir = Dir::new(&db);
+    let token = SECRET.rsplit_once('/').unwrap().1;
+    let of = |out: &str, relay: Option<&str>, format: Form| ExportCmd {
+        relay: relay.map(str::to_owned),
+        format,
+        public: true,
+        ..command(&dir.join(out))
+    };
+    let inbox = format!("{SECRET}/inbox");
+    for (out, relay, form, replaced) in [
+        ("one", Some(SECRET), Form::Parquet, 2),
+        ("lines", Some(inbox.as_str()), Form::Jsonl, 2),
+        // with the alias
+        ("all", None, Form::Parquet, 3),
+    ] {
+        let (manifest, said) = export(&db, of(out, relay, form)).await.unwrap();
+        let manifest = manifest.unwrap();
+        let folder = dir.join(out);
+        valid(&folder);
+        assert_eq!(manifest.access_mode, "public");
+        assert_eq!(manifest.left_out.secret_paths, replaced, "{out}");
+        assert_eq!(manifest.filter.relay.as_deref(), relay.map(|_| HIDDEN));
+        let cite = manifest.cite.unwrap();
+        assert_eq!(
+            cite.contains(&format!("relay {HIDDEN}")),
+            relay.is_some(),
+            "{cite}"
+        );
+        assert!(!said.contains(token), "{said}");
+        assert!(
+            said.contains(&format!(
+                "the secret path of {replaced} relay URLs is written as /…"
+            )),
+            "{said}"
+        );
+        assert!(said.contains(" --public\n"), "{said}");
+        let readme = std::fs::read_to_string(folder.join("README.md")).unwrap();
+        assert!(
+            readme.contains(&format!(
+                "Here {replaced} URLs with such a path end in `/…`"
+            )),
+            "{readme}"
+        );
+        for path in files(&folder) {
+            let bytes = std::fs::read(folder.join(&path)).unwrap();
+            let raw = bytes.windows(token.len()).any(|w| w == token.as_bytes());
+            assert!(!raw && !path.contains(token), "{path}");
+        }
+        if has_duckdb() {
+            for (path, text) in texts(&folder) {
+                assert!(!text.contains(token), "{path}: {text}");
+            }
+        }
+    }
+    let whole = ExportCmd {
+        public: false,
+        ..of("whole", None, Form::Parquet)
+    };
+    export(&db, whole).await.unwrap();
+    if !has_duckdb() {
+        return;
+    }
+    let [whole, all] = ["whole", "all"].map(|out| dir.join(out));
+    let named: BTreeSet<String> = texts(&whole)
+        .into_iter()
+        .filter(|(_, text)| text.contains(token))
+        .map(|(path, _)| path.split('/').rev().nth(1).unwrap_or_default().to_owned())
+        .collect();
+    assert_eq!(
+        named,
+        [
+            "checks",
+            "month=2026-10",
+            "month=2026-11",
+            "relay_day",
+            "relay_kind_month",
+            "relays",
+            "samples",
+            "sessions"
+        ]
+        .map(str::to_owned)
+        .into()
+    );
+
+    let first = fixture::events()[0].id();
+    // the first secret path served it with and with no AUTH, the second with none
+    let served = format!(
+        "SELECT relay, access, method FROM bb.sighting WHERE id = '{first}' AND relay LIKE 'wss://b.%'"
+    );
+    let [anon, auth] = ["anon", "auth"].map(|access| format!("{HIDDEN},{access},req"));
+    for (out, copies) in [
+        ("one", vec![anon.clone(), auth.clone()]),
+        ("lines", vec![anon.clone()]),
+        ("all", vec![anon, auth]),
+    ] {
+        let folder = dir.join(out);
+        let one = "SELECT url, relay, state FROM bb.relay WHERE url LIKE 'wss://b.%'";
+        assert_eq!(rows(&folder, one), [format!("{HIDDEN},{HIDDEN},NULL")]);
+        assert_eq!(rows(&folder, &served), copies, "{out}");
+    }
+    // the copy from the alias counts for its canonical relay
+    let on_a = format!(
+        "SELECT count(*) FROM bb.sighting WHERE id = '{first}' AND relay = 'wss://a.example' AND method = 'req'"
+    );
+    assert_eq!(duckdb(&all, &on_a), ["1"]);
+    for (view, key) in [
+        ("bb.relay_day", "relay, day"),
+        ("bb.relay_kind_month", "relay, month, kind"),
+    ] {
+        let secret = |folder: &Path, url: &str, times: u8| {
+            rows(
+                folder,
+                &format!("SELECT {key}, {times} * events FROM {view} WHERE relay = '{url}'"),
+            )
+        };
+        let counts = secret(&all, HIDDEN, 1);
+        assert!(!counts.is_empty());
+        assert_eq!(
+            counts,
+            secret(&whole, SECRET, 2)
+                .iter()
+                .map(|l| l.replace(SECRET, HIDDEN))
+                .collect::<Vec<_>>(),
+            "{view}"
+        );
+    }
+}
+
+// Property: but for the secret paths a public folder is the complete one of its cut: the files that name no relay have
+// the same bytes, so a deleted event keeps its content and its mark, a kind 4 event its level and an event that names a
+// secret path its text; every other row is the row of the complete folder with that path as `/…`. Two public exports
+// of one cut are byte-identical. Source of truth: the complete folder, with the paths replaced by this test.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_keeps_the_record() {
+    let db = with_secret_paths().await;
+    let dir = Dir::new(&db);
+    let names_it = stored(1, NOV + 61, 1, &[&["r", SECRET]], SECRET, CUT);
+    put_events(&db, std::slice::from_ref(&names_it)).await;
+    for (out, public) in [("whole", false), ("public", true), ("again", true)] {
+        let cmd = ExportCmd {
+            public,
+            ..command(&dir.join(out))
+        };
+        export(&db, cmd).await.unwrap();
+    }
+    let [whole, public, again] = ["whole", "public", "again"].map(|out| dir.join(out));
+    let sums = |folder: &Path| -> BTreeMap<String, String> {
+        let text = std::fs::read_to_string(folder.join("SHA256SUMS")).unwrap();
+        let line = |l: &str| {
+            l.split_once("  ")
+                .map(|(sum, path)| (path.to_owned(), sum.to_owned()))
+        };
+        text.lines().map(|l| line(l).unwrap()).collect()
+    };
+    let [sums_whole, sums_public] = [&whole, &public].map(|f| sums(f));
+    assert_eq!(sums_public, sums(&again));
+    assert_eq!(
+        sums_public.keys().collect::<Vec<_>>(),
+        sums_whole.keys().collect::<Vec<_>>()
+    );
+    let of_events = |path: &&String| {
+        ["events/", "stats/kind_day/", "stats/replication/"]
+            .iter()
+            .any(|name| path.starts_with(name))
+    };
+    assert_eq!(sums_whole.keys().filter(of_events).count(), 5);
+    for path in sums_whole.keys().filter(of_events) {
+        assert_eq!(sums_whole[path], sums_public[path], "{path}");
+    }
+    if !has_duckdb() {
+        return;
+    }
+    let of = |sql: &str| duckdb(&public, sql);
+    let deleted =
+        "SELECT count(*) > 0 FROM bb.event WHERE deletion_requested AND content = 'taken back'";
+    assert_eq!(of(deleted), ["true"]);
+    assert_eq!(
+        of("SELECT level, content FROM bb.event WHERE kind = 4"),
+        ["lean,NULL"]
+    );
+    assert_eq!(
+        of(&format!(
+            "SELECT content, tags[1][2] FROM bb.event WHERE id = '{}'",
+            names_it.id()
+        )),
+        [format!("{SECRET},{SECRET}")]
+    );
+    // the longer path first: the other one is its start
+    let hidden = |text: &str| {
+        text.replace(&format!("{SECRET}/inbox"), HIDDEN)
+            .replace(SECRET, HIDDEN)
+            .replace(
+                &SECRET.replace("b.example", "a.example"),
+                "wss://a.example/…",
+            )
+    };
+    let texts_whole = texts(&whole);
+    for ((path, text), (_, got)) in texts_whole.iter().zip(texts(&public)) {
+        if !path.ends_with(".parquet") || path.starts_with("events/") {
+            continue;
+        }
+        let lines = |text: &str| sorted(text.lines().map(str::to_owned).collect());
+        if path.starts_with("stats/relay_") {
+            // one row for the two relays: `public_leaves_out`
+            let others = |text: &str| -> Vec<String> {
+                lines(text)
+                    .into_iter()
+                    .filter(|l| !l.contains(HIDDEN))
+                    .collect()
+            };
+            assert_eq!(others(&got), others(&hidden(text)), "{path}");
+        } else {
+            assert_eq!(lines(&got), lines(&hidden(text)), "{path}");
+        }
+    }
+}
+
+// Property: the plan of a complete export says how many relay URLs with a secret path the folder will name, and the flag
+// that leaves the paths out; its manifest counts none as replaced. The screen shows no such path, the documents do. A
+// path that was replaced is no `--relay`. A delta of the other form of folder is said. With no secret path a public
+// folder differs from the complete one in its manifest alone. Source of truth: the registry written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn private_plan_names_public() {
+    let db = with_secret_paths().await;
+    let dir = Dir::new(&db);
+    let names = |n: &str| {
+        format!("holds {n} relay URLs with a secret path · --public replaces their paths\n")
+    };
+    let (manifest, said) = export(&db, command(&dir.join("whole"))).await.unwrap();
+    assert!(said.contains(&names("3")), "{said}");
+    let manifest = manifest.unwrap();
+    assert_eq!(
+        (
+            manifest.access_mode.as_str(),
+            manifest.left_out.secret_paths
+        ),
+        ("private", 0)
+    );
+
+    let plan = |relay: Option<&str>, public: bool| ExportCmd {
+        relay: relay.map(str::to_owned),
+        public,
+        after: Some(dir.join("whole").join("MANIFEST.json")),
+        dry_run: true,
+        ..command(&dir.join("plan"))
+    };
+    let doc = async |cmd: ExportCmd| match fixture::run(&db, cmd).await.unwrap() {
+        (Done::Plan(doc), said) => (serde_json::to_value(*doc).unwrap(), said),
+        (done, _) => panic!("no plan: {done:?}"),
+    };
+    let (_, said) = refusal(export(&db, plan(Some(HIDDEN), false)).await);
+    assert!(said.contains("/… stands for a secret path"), "{said}");
+    exec(&db, &format!("INSERT INTO derived_state SELECT * REPLACE ({TODAY} AS done_ins) FROM derived_state FINAL")).await;
+    let (json, said) = doc(plan(Some(SECRET), false)).await;
+    assert_eq!(json["filter"]["relay"], SECRET);
+    assert_eq!(
+        (&json["access_mode"], &json["secret_paths"]),
+        (&json!("private"), &json!(2))
+    );
+    assert!(
+        said.contains(&names("2")) && said.contains(HIDDEN) && !said.contains(SECRET),
+        "{said}"
+    );
+    assert!(!said.contains("the folder of --after is"), "{said}");
+    let (json, said) = doc(plan(Some(SECRET), true)).await;
+    assert_eq!(json["filter"]["relay"], HIDDEN);
+    assert_eq!(json["access_mode"], "public");
+    assert!(
+        said.contains("the folder of --after is private and this one public"),
+        "{said}"
+    );
+
+    exec(
+        &db,
+        "ALTER TABLE relays UPDATE secret_path = 0 WHERE 1 SETTINGS mutations_sync = 2",
+    )
+    .await;
+    for (out, public) in [("no-secret", false), ("no-secret-public", true)] {
+        let cmd = ExportCmd {
+            public,
+            ..command(&dir.join(out))
+        };
+        let (manifest, said) = export(&db, cmd).await.unwrap();
+        assert_eq!(manifest.unwrap().left_out.secret_paths, 0);
+        assert_eq!(
+            said.contains("public: no relay URL has a secret path\n"),
+            public,
+            "{said}"
+        );
+        assert!(!said.contains("replaces their paths"), "{said}");
+    }
+    let [one, other] = ["no-secret", "no-secret-public"]
+        .map(|out| std::fs::read(dir.join(out).join("SHA256SUMS")).unwrap());
+    assert_eq!(one, other);
 }

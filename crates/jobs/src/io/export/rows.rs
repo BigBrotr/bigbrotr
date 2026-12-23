@@ -95,6 +95,8 @@ pub(super) struct Select {
     pub relay: u32,
     pub first_ins: u16,
     pub as_of: u16,
+    /// The secret paths of the relay URLs are replaced.
+    pub public: bool,
     /// The parameters that only one source names.
     pub own: Vec<(&'static str, Value)>,
 }
@@ -304,6 +306,7 @@ impl Source {
         let once = if self.twice { "LIMIT 1 BY {{key}}" } else { "" };
         sql.replace("{{rows}}", self.rows)
             .replace("{{asked}}", ASKED)
+            .replace("{{urls}}", include_str!("sql/urls.sql").trim_end())
             .replace("{{entered}}", entered)
             .replace("{{once}}", once)
             .replace("{{key}}", &self.names())
@@ -389,6 +392,7 @@ fn params(select: &Select, file: Option<&Rows>) -> Vec<(&'static str, Value)> {
         ("relay", select.relay.into()),
         ("first_ins", select.first_ins.into()),
         ("as_of", select.as_of.into()),
+        ("public", u8::from(select.public).into()),
         ("author_from", authors.0.into()),
         ("author_to", authors.1.into()),
     ];
