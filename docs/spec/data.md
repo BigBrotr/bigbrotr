@@ -377,7 +377,7 @@ The eleven values and their numbers are the list of [collect.md#sessions](collec
 In no session:
 
 - what collect sent; pings, pongs, close frames, binary messages and the upgrade;
-- a message that the end of the socket cuts. Of a message above the message limit the bytes read count all the same: on the live socket all of them, on the history socket from its first 128 B on;
+- a message that the actor had not read when the socket ended: one that the end cuts, each one behind the last message read, and one that is no UTF-8, which ends the socket. Of a message above the message limit the bytes read count all the same: on the live socket all of them, on the history socket from its first 128 B on;
 - the messages that wait for a next session when the actor of the relay ends (collect stops, or the relay is removed);
 - a session that the start repair closed: its row keeps 0.
 
