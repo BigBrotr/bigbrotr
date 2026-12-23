@@ -119,7 +119,7 @@ impl Here {
                 }
             }
         };
-        let run = self.run_as(cmd, &policy, &mut said);
+        let run = Box::pin(self.run_as(cmd, &policy, &mut said));
         let ctrl_c = async {
             if stopped.await.is_err() {
                 std::future::pending::<()>().await;
@@ -1561,6 +1561,165 @@ async fn again_goes_on_after_a_stop() {
         );
     }
     assert_eq!(run().await.1, 0);
+}
+
+// Property: a stop at the start of a run, before its first block, keeps the number of its source, for a new source and
+// for `--again`: the next command goes on under it, and the record has each sighting once. Source of truth:
+// docs/spec/cli.md#import, "A stop and a repeat", and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stop_at_the_start() {
+    let here = Here::new().await;
+    let policy = KindPolicy::all(Level::Full);
+    let events: Vec<String> = (1..=3)
+        .map(|at| line(&stored(1, NOV + at, 1, &[], "a line", CUT)))
+        .collect();
+    let dump = here.file("dump.jsonl");
+    write_dump(&dump, &events);
+    let (holder, watcher) = (session(&here.db).await, session(&here.db).await);
+    for again in [false, true] {
+        // A run frees the open numbers of its earlier process before it reads a row.
+        hold(&holder, "open_epoch").await;
+        let cmd = ImportCmd {
+            again,
+            ..here.cmd(&dump, Some("x"))
+        };
+        let mut said = |_: &Said<'_>| {};
+        let run = Box::pin(here.run_as(cmd, &policy, &mut said));
+        let stopped = interrupt::until(waiting(&watcher, "open_epoch"), run).await;
+        assert!(stopped.is_none());
+        holder.batch_execute("COMMIT").await.unwrap();
+
+        let (report, _) = here.import(&dump, Some("x")).await.unwrap();
+        assert_eq!(
+            (
+                report.import_id,
+                report.events.read,
+                report.sightings.written
+            ),
+            (1, 3, 3),
+            "{again}"
+        );
+        assert_eq!(here.numbers().await, 1, "{again}");
+        assert_eq!(
+            here.ch("SELECT toString((src, count())) FROM sightings FINAL GROUP BY src")
+                .await,
+            ["(1,3)"],
+            "{again}"
+        );
+    }
+}
+
+/// The export of `events`, each with its relay of `RELAYS` or 8, the relay `import:unnamed`; 0: it has no sighting.
+async fn folder_of(events: &[(Stored, u32)]) -> (Dir, PathBuf) {
+    let there = fixture::empty().await;
+    name_placeholder(&there).await;
+    exec(
+        &there,
+        "INSERT INTO relays VALUES (8, 'import:unnamed', 'import', 0, 1, 0, 0, 'import:1')",
+    )
+    .await;
+    let dir = Dir::new(&there);
+    let copies: Vec<Stored> = events.iter().map(|(e, _)| e.clone()).collect();
+    put_events(&there, &copies).await;
+    let seen: Vec<(&Stored, fixture::Seen)> = events
+        .iter()
+        .filter(|(_, relay)| *relay > 0)
+        .map(|(e, relay)| {
+            (
+                e,
+                seen_on(*relay, if *relay == 8 { "import" } else { "req" }),
+            )
+        })
+        .collect();
+    put_sightings(&there, &seen).await;
+    close_day(&there, CUT).await;
+    let folder = exported(&there, &dir).await;
+    (dir, folder)
+}
+
+fn seen_on(relay: u32, method: &'static str) -> fixture::Seen {
+    fixture::Seen {
+        relay,
+        method,
+        src: 0,
+        at: i64::from(CUT) * 86_400_000,
+        ins: CUT,
+    }
+}
+
+// Property: `written` and `placeholder` of a folder are the sightings that the record holds with `src` = N, those of the
+// folder and those that the import gave to an event with none; so also when two files of the folder hold the same rows,
+// and after `--again`, when the folder has sightings on `import:unnamed` itself and an event got a live sighting between
+// the two runs. The `imports` row has their sum. Source of truth: the rows written here, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_sightings_of_a_folder() {
+    let here = Here::new().await;
+    let of = |at: u64, relay| (stored(1, NOV + at, 1, &[], "text", CUT), relay);
+    let counts = |written, placeholder| Sightings {
+        written,
+        left_out: 0,
+        placeholder,
+    };
+    let row = async |n: u16| {
+        let sql = format!(
+            "SELECT toString((relay > 0, sightings, (SELECT count() FROM sightings FINAL WHERE src = {n}))) \
+             FROM imports FINAL WHERE id = {n}"
+        );
+        here.ch(&sql).await
+    };
+
+    // Each file of events and of sightings twice, as no export writes them.
+    let (_dir, folder) = folder_of(&[of(1, 1), of(2, 0), of(3, 0), of(4, 0), of(5, 0)]).await;
+    let mut manifest: Value =
+        serde_json::from_slice(&std::fs::read(folder.join("MANIFEST.json")).unwrap()).unwrap();
+    let mut twice = Vec::new();
+    for file in manifest["files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap();
+        twice.push(file.clone());
+        if path.starts_with("events/") || path.starts_with("sightings/") {
+            let second = path.replace("part-0000", "part-0001");
+            assert_ne!(second, path);
+            std::fs::copy(folder.join(path), folder.join(&second)).unwrap();
+            let mut file = file.clone();
+            file["path"] = json!(second);
+            twice.push(file);
+        }
+    }
+    manifest["files"] = Value::Array(twice);
+    for table in ["events", "sightings"] {
+        let rows = &mut manifest["tables"][table]["rows"];
+        *rows = json!(rows.as_u64().unwrap() * 2);
+    }
+    tell(&folder, &manifest);
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    assert_eq!((report.events.new, report.events.known), (5, 5));
+    assert_eq!(report.sightings, counts(1, 4));
+    assert_eq!(row(1).await, ["(1,5,5)"]);
+
+    let events = [
+        of(11, 1),
+        of(12, 8),
+        of(13, 8),
+        of(14, 0),
+        of(15, 0),
+        of(16, 0),
+    ];
+    let (_dir, folder) = folder_of(&events).await;
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    assert_eq!(report.sightings, counts(3, 3));
+    let live: Vec<(&Stored, fixture::Seen)> = events[3..]
+        .iter()
+        .map(|(e, _)| (e, seen_on(1, "live")))
+        .collect();
+    put_sightings(&here.db, &live).await;
+    let again = ImportCmd {
+        again: true,
+        ..here.cmd(&folder, None)
+    };
+    let policy = KindPolicy::all(Level::Full);
+    let (again, _) = here.run_as(again, &policy, &mut |_| {}).await.unwrap();
+    assert_eq!((again.import_id, &again.sightings), (2, &report.sightings));
+    assert_eq!(row(2).await, ["(1,6,6)"]);
 }
 
 // Property: `row` of a rejected row of a folder is its number in the file, from 1, also in a file of several blocks of

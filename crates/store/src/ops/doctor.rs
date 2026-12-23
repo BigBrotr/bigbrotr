@@ -754,7 +754,8 @@ async fn data(store: &Store) -> Result<Data, Error> {
     type Sightings = (u64, u64, i64, i64, String, String);
     let (sightings, relays, min_ms, max_ms, min, max): Sightings = ch
         .query(&format!(
-            "SELECT count(), uniqExact(relay), toUnixTimestamp64Milli(min(first_seen)), \
+            "SELECT count(), uniqExactIf(relay, relay NOT IN (SELECT id FROM relays WHERE network = 'import')), \
+             toUnixTimestamp64Milli(min(first_seen)), \
              toUnixTimestamp64Milli(max(first_seen)), \
              formatDateTime(min(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
              formatDateTime(max(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \

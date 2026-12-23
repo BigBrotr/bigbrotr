@@ -123,7 +123,8 @@ async fn with_go_ahead<T>(db: &TempDb, work: impl Future<Output = T>) -> T {
 /// Writes `blocks` through the import writer, a door to `events` that needs no relay, on the insert day `TODAY`: each
 /// block is one part.
 async fn import(db: &TempDb, blocks: impl IntoIterator<Item = Block>) {
-    let writer = db.store().import(NonZeroU16::MIN).await.unwrap();
+    let first = Checkpoint::new();
+    let writer = db.store().import(NonZeroU16::MIN, &first).await.unwrap();
     let writer = writer.with_clock(Arc::new(Manual::new(NOW)));
     for block in blocks {
         writer.block(block, |_| Checkpoint::new()).await.unwrap();

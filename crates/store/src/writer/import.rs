@@ -137,15 +137,16 @@ impl Store {
     /// The writer of the import run `run` (`imports.id`, taken from the sequence `import_id`). It takes the job lock
     /// `import:<run>`, writes the `running` row of the job or takes over the row of an earlier process, waits until no
     /// insert of that process runs, and releases the epoch numbers that it left open (docs/spec/flow.md#epoch-number,
-    /// rule 3). A run that is `done` can be written again, from an empty checkpoint. An error while another process
-    /// holds the lock: nothing is written. An error too when an earlier insert outlasts the wait: nothing is written to
-    /// the record, and the job row is `running` by then.
-    pub async fn import(&self, run: NonZeroU16) -> Result<ImportWriter, Error> {
+    /// rule 3). A new run, and one that is `done` and is written again, starts at the checkpoint `first`: the statement
+    /// that sets the row `running` writes it, so a stop at any moment leaves a row that names its source. An error while
+    /// another process holds the lock: nothing is written. An error too when an earlier insert outlasts the wait:
+    /// nothing is written to the record, and the job row is `running` by then.
+    pub async fn import(&self, run: NonZeroU16, first: &Checkpoint) -> Result<ImportWriter, Error> {
         let ended = |reason| Error::Import { run, reason };
         let lock = JobLock::take_within(self, lock::Key::import(run), LOCK_WAIT)
             .await?
             .ok_or_else(|| ended("another process writes it"))?;
-        let (job, checkpoint) = start_job(&lock.pg, run).await?;
+        let (job, checkpoint) = start_job(&lock.pg, run, first).await?;
         let ch = insert_client(self.clickhouse().clone());
         let ids = ImportIds::read(&ch, &lock.pg, run).await?;
         let called = tokio::time::Instant::now();
@@ -179,24 +180,30 @@ impl Store {
 }
 
 /// The `job` row of the run, `running`, and its checkpoint: a new row, the row that an earlier process left, or the row
-/// of a run that is `done`, with no checkpoint: its caller reads the source from the start (`import --again`,
+/// of a run that is `done`, at `first` again: its caller reads the source from the start (`import --again`,
 /// docs/spec/cli.md#import).
-async fn start_job(pg: &Client, run: NonZeroU16) -> Result<(i64, Checkpoint), Error> {
+async fn start_job(
+    pg: &Client,
+    run: NonZeroU16,
+    first: &Checkpoint,
+) -> Result<(i64, Checkpoint), Error> {
     let at = format!("start the job row of import {run}");
     let name = BodyWriter::Import(run).to_string();
+    // An object of JSON values always serializes.
+    let first = serde_json::to_string(first).unwrap_or_default();
     let row = pg
         .query_one(
             "WITH old AS (UPDATE job SET state = 'running', ended = NULL, \
-                 checkpoint = CASE WHEN state <> 'done' THEN checkpoint END \
+                 checkpoint = coalesce(CASE WHEN state <> 'done' THEN checkpoint END, $2::text::jsonb) \
                WHERE name = $1 RETURNING id, checkpoint), \
-             new AS (INSERT INTO job (name, state, started) SELECT $1, 'running', now() \
-               WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1) RETURNING id) \
-             SELECT id, coalesce(checkpoint, '{}')::text FROM old UNION ALL SELECT id, '{}' FROM new",
-            &[&name],
+             new AS (INSERT INTO job (name, state, started, checkpoint) SELECT $1, 'running', now(), $2::text::jsonb \
+               WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1) RETURNING id, checkpoint) \
+             SELECT id, checkpoint::text FROM old UNION ALL SELECT id, checkpoint::text FROM new",
+            &[&name, &first],
         )
         .await
         .map_err(pg_error(at))?;
-    // Only `set_checkpoint` writes the checkpoint: an object.
+    // This function and `set_checkpoint` alone write the checkpoint: an object.
     let checkpoint = serde_json::from_str(row.get(1)).unwrap_or_default();
     Ok((row.get(0), checkpoint))
 }
@@ -295,8 +302,8 @@ impl ImportWriter {
         self.job
     }
 
-    /// What the acknowledged blocks of an earlier process set: the run goes on after it. Empty for a new run, and for one
-    /// that was done.
+    /// What the acknowledged blocks of an earlier process set: the run goes on after it. The `first` of `Store::import`
+    /// for a new run, and for one that was done.
     pub fn checkpoint(&self) -> &Checkpoint {
         &self.checkpoint
     }
@@ -321,7 +328,7 @@ impl ImportWriter {
         written
     }
 
-    /// Sets `keys` in the checkpoint of the run with no block: what names the source of a run, before its first block.
+    /// Sets `keys` in the checkpoint of the run with no block, as the report of a run after its last block.
     pub async fn note(&self, keys: &Checkpoint) -> Result<(), Error> {
         // An object of JSON values always serializes.
         let keys = serde_json::to_string(keys).unwrap_or_default();

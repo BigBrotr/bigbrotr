@@ -28,9 +28,14 @@ fn job_key(run: u16) -> String {
 
 /// The writer of `RUN`, taken from the sequence `import_id`, whose blocks are sealed at `SEAL_MS`.
 async fn import(db: &TempDb, store: &Store) -> ImportWriter {
+    import_from(db, store, &Checkpoint::new()).await
+}
+
+/// `import` of a run that starts at `first`.
+async fn import_from(db: &TempDb, store: &Store, first: &Checkpoint) -> ImportWriter {
     let given = format!("SELECT setval('import_id', {RUN})");
     db.postgres().batch_execute(&given).await.unwrap();
-    let writer = store.import(RUN).await.unwrap();
+    let writer = store.import(RUN, first).await.unwrap();
     writer.with_clock(Arc::new(Manual::new(SEAL_MS)))
 }
 
@@ -159,9 +164,10 @@ async fn last_insert(db: &TempDb, run: u16) -> tokio::task::JoinHandle<()> {
 // length of the source. A block with no row is an epoch too. Each block has a `batch` row of `import:7` with the insert
 // day of its seal, the job row holds the checkpoint of the last block and is `done` after `finish`, when the job lock is
 // free.
-// A run that another process writes is refused. A run that is done can be written again, from an empty checkpoint: its
-// rows are there, so the record stays as it was. Source of truth: the input built here, read
-// back with the SQL of this test.
+// A run that another process writes is refused. A run that is done can be written again: its rows are there, so the
+// record stays as it was. The first checkpoint of its caller is in the job row as soon as it is `running`, for a new run
+// and for one that was done; one that stopped keeps its own. Source of truth: the input built here, read back with the
+// SQL of this test.
 #[tokio::test]
 async fn rows_and_batches() {
     let db = TempDb::without_fsync().await;
@@ -176,10 +182,14 @@ async fn rows_and_batches() {
         tags.map(|t| t.map(str::to_owned).to_vec()).to_vec(),
         "text".to_owned(),
     );
-    let run = import(&db, db.store()).await;
-    assert!(run.checkpoint().is_empty());
-    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
-    let busy = db.store().import(RUN).await;
+    let from = |n: u8| progress(json!({"source": n}));
+    let of = |n: u8| Some(format!(r#"{{"source": {n}}}"#));
+    drop(import_from(&db, db.store(), &from(1)).await);
+    assert_eq!(job(&db).await, ("running".to_owned(), false, of(1)));
+    let run = import_from(&db, db.store(), &from(2)).await;
+    assert_eq!(run.checkpoint(), &from(1));
+    assert_eq!(job(&db).await, ("running".to_owned(), false, of(1)));
+    let busy = db.store().import(RUN, &from(3)).await;
     assert!(matches!(busy, Err(Error::Import { run: RUN, .. })));
 
     let seen = [
@@ -343,18 +353,22 @@ async fn rows_and_batches() {
         (
             "running".to_owned(),
             false,
-            Some(r#"{"row": 7}"#.to_owned())
+            Some(r#"{"row": 7, "source": 1}"#.to_owned())
         )
     );
     run.finish().await.unwrap();
     assert_eq!(
         job(&db).await,
-        ("done".to_owned(), true, Some(r#"{"row": 7}"#.to_owned()))
+        (
+            "done".to_owned(),
+            true,
+            Some(r#"{"row": 7, "source": 1}"#.to_owned())
+        )
     );
     assert!(lock_is_free(&session(&db).await).await);
-    let again = import(&db, db.store()).await;
-    assert!(again.checkpoint().is_empty());
-    assert_eq!(job(&db).await, ("running".to_owned(), false, None));
+    let again = import_from(&db, db.store(), &from(4)).await;
+    assert_eq!(again.checkpoint(), &from(4));
+    assert_eq!(job(&db).await, ("running".to_owned(), false, of(4)));
     for b in blocks() {
         let ack = again.block(b, |_| progress(json!({}))).await.unwrap();
         assert_eq!((ack.new, ack.richer, ack.known), (0, 0, 3));

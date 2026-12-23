@@ -35,19 +35,12 @@ pub(super) struct Address {
 pub(super) struct Found {
     /// The new addresses, each once, with the row that names it first.
     new: Vec<(RelayUrl, Address)>,
-    /// The placeholder relays of the imports of the source.
+    /// The placeholder relays of the folder itself: of the imports into its installation.
     placeholders: BTreeSet<String>,
     /// The canonical URL of each text of the folder that the URL rules take.
     canonical: HashMap<String, String>,
     pub(super) counts: Relays,
     pub(super) conflicts: Vec<Conflict>,
-}
-
-impl Found {
-    /// Whether the folder itself has sightings on the placeholder relay `url`: of an import into its installation.
-    pub(super) fn names(&self, url: &str) -> bool {
-        self.placeholders.contains(url)
-    }
 }
 
 fn is_alias(address: &Address) -> bool {
@@ -227,15 +220,6 @@ pub(super) async fn enter_placeholder(
         .await
         .map_err(pg_failed(at))?;
     Ok(relay_id(row.get(0)))
-}
-
-/// The registry id of the placeholder relay `url`; `None` when no import entered it.
-pub(super) async fn placeholder_id(pg: &Client, url: &str) -> Result<Option<RelayId>, Error> {
-    let row = pg
-        .query_opt("SELECT id FROM relay WHERE url = $1", &[&url])
-        .await
-        .map_err(pg_failed("read the placeholder relay of an import"))?;
-    Ok(row.map(|row| relay_id(row.get(0))))
 }
 
 /// `url` when it is the URL of a placeholder relay.
