@@ -106,7 +106,8 @@ fn change(relay: u32, at_ms: i64, round: u32) -> StateLogRow {
 }
 
 /// One round of three relays on two hosts: an `open` and a `read` row per relay, a failed `open` with its reason, a
-/// `nip11` row with its document, a round row, a state change, a validation (round 0), and the `relay_latest` row of each check.
+/// `nip11` row with its document, a round row, a state change, a validation (round 0), and the `relay_latest` row of
+/// each check.
 fn fixture() -> CensusEpoch {
     let mut e = CensusEpoch::new();
     e.push_host_copy(host(1)).unwrap();
@@ -155,8 +156,8 @@ async fn count(db: &TempDb, sql: &str) -> u64 {
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
-/// Every row of the census tables, with no merge (`FINAL` would hide a row written twice), as TSV. The binary columns of
-/// the fixture hold digits, so the text is UTF-8.
+/// Every row of the census tables, with no merge (`FINAL` would hide a row written twice), as TSV. The binary columns
+/// of the fixture hold digits, so the text is UTF-8.
 async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for (table, _) in STEPS {
@@ -173,10 +174,10 @@ async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
     out
 }
 
-/// The rows that break the order of docs/spec/census.md#storage: a check or a state change whose relay or host has
-/// no copy, a relay copy whose host has none, a check whose document has no row, a `relay_latest` row with no `checks` row of the same
-/// `(type, host, relay, at, port)`, and a round with fewer stored checks than its subjects (the tests push every
-/// check of a round in the epoch of its round row or before).
+/// The rows that break the order of docs/spec/census.md#storage: a check or a state change whose relay or host has no
+/// copy, a relay copy whose host has none, a check whose document has no row, a `relay_latest` row with no `checks` row
+/// of the same `(type, host, relay, at, port)`, and a round with fewer stored checks than its subjects (the tests push
+/// every check of a round in the epoch of its round row or before).
 async fn orphans(db: &TempDb) -> Vec<(&'static str, u64)> {
     const NAMES: [&str; 7] = [
         "check without relay copy",

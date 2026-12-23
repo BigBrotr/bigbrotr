@@ -326,8 +326,9 @@ async fn families_stored(w: &World) -> Vec<String> {
 // asks one relay first: `families` is `v6`, and a relay reachable only over IPv4 keeps its health, its failure
 // `unknown` with `tcp_v4 = monitor`. The relays of the list keep theirs in both cases. Each connection of a probe, the
 // second one to a relay too, is in the counters of the relay (`conns_day`, `requests_day`) and has its `open` row, as
-// each `GET` has its `nip11` row and each `REQ` its `read` row. Source of truth: docs/spec/census.md#canary ("Per family"), #health-evidence ("Both
-// address families"), docs/spec/data.md#postgresql ("Day counters"); the rows read with SQL.
+// each `GET` has its `nip11` row and each `REQ` its `read` row. Source of truth: docs/spec/census.md#canary ("Per
+// family"), #health-evidence ("Both address families"), docs/spec/data.md#postgresql ("Day counters"); the rows read
+// with SQL.
 #[tokio::test]
 async fn the_ipv4_of_the_canary() {
     let net = Server::spawn(replay(3, Vec::new())).await.unwrap();

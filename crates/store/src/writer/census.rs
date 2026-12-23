@@ -153,8 +153,9 @@ pub struct CheckRow {
     pub rule_version: u8,
 }
 
-/// One `docs` row: a NIP-11 document and the fields that the census extracted from it (docs/spec/census.md#check-result,
-/// "Content-addressed documents"). Of two rows of one `sha256` the table keeps the one of the higher `rule_version`.
+/// One `docs` row: a NIP-11 document and the fields that the census extracted from it
+/// (docs/spec/census.md#check-result, "Content-addressed documents"). Of two rows of one `sha256` the table keeps the
+/// one of the higher `rule_version`.
 #[derive(Clone, Debug, PartialEq, Eq, clickhouse::Row, Serialize)]
 pub struct DocRow {
     /// The SHA-256 of `body`.
@@ -591,11 +592,12 @@ impl CensusEpoch {
 
 impl Writer {
     /// Writes a census epoch: hosts, then relays, the copies that do not exist yet; docs; checks and the
-    /// `relay_state_log` copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that the
-    /// epoch holds or that ClickHouse held before, on the writer's connection. Each step waits for the one before.
-    /// `Err` means the epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so the
-    /// census chain retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role. Each
-    /// insert carries the census id of its table (`insert_census`), which `Store::census_lock` stops at the next start.
+    /// `relay_state_log` copy at once; rounds; relay_latest; then the `copied` marks of the PostgreSQL log rows that
+    /// the epoch holds or that ClickHouse held before, on the writer's connection. Each step waits for the one before.
+    /// `Err` means the epoch is not acknowledged; the same epoch sent again skips each step already acknowledged, so
+    /// the census chain retries it as it is. Runs as the ClickHouse user of the store: `census` in the census role.
+    /// Each insert carries the census id of its table (`insert_census`), which `Store::census_lock` stops at the next
+    /// start.
     pub async fn commit_census(&mut self, epoch: &mut CensusEpoch) -> Result<CensusAck, Error> {
         let span = tracing::info_span!("census_epoch", id = epoch.number);
         self.census_steps(epoch).instrument(span).await

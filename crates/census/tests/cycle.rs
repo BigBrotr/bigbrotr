@@ -1215,7 +1215,8 @@ async fn a_dropped_round_keeps_its_dormant_relays_due() {
     // Two checks reached the relay; only the one of the stored round is stored.
     assert_eq!(relays.counters(0).upgrades.len(), 2);
     let ok = |kind: &str| (d.0, 1, kind.to_owned(), "ok".to_owned(), judged);
-    // The relay has no NIP-11 document, and the probe that started the round could not be made: its failure says nothing.
+    // The relay has no NIP-11 document, and the probe that started the round could not be made: its failure says
+    // nothing.
     let none = (d.0, 1, "nip11".to_owned(), "unknown".to_owned(), judged);
     assert_eq!(census_rows(&db).await, [ok("open"), ok("read"), none]);
     let spans: Vec<(u32, i64, i64)> = rounds(&db).await.iter().map(|r| (r.0, r.2, r.3)).collect();

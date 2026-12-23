@@ -523,7 +523,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// Reads what the checks of the runs before say of this one, from the 24 h before `started`. Into `answered` the
     /// newest census `read` row of each relay that says that the relay answered (`monitor::answered`): the success time
     /// of a relay survives a restart of the census (docs/spec/collect.md#limits, the refusal measure). collect's
-    /// answered connections are in its status row. Into `nip11_made` the relays whose last check made its `nip11` check.
+    /// answered connections are in its status row. Into `nip11_made` the relays whose last check made its `nip11`
+    /// check.
     async fn read_before(&mut self, store: &Store, started: i64) -> Result<(), Error> {
         let from = system_time(started.saturating_sub(SUCCESS_MS));
         self.nip11_made
@@ -698,8 +699,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
     }
 
-    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count; it leaves the
-    /// relay `kept` connections of its hour. Its rows of PostgreSQL are those of this time: the round began up to a
+    /// The shared budget of one connection to `r` at `at_ms`, read in the turn of its host, and its count; it leaves
+    /// the relay `kept` connections of its hour. Its rows of PostgreSQL are those of this time: the round began up to a
     /// slice before.
     async fn budget(&self, r: &CensusRelay, at_ms: i64, kept: usize) -> Budget {
         let at = system_time(at_ms);

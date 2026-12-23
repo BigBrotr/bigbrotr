@@ -1068,8 +1068,9 @@ mod tests {
 
     // Property: the connections that a `GET` leaves for the probes of the hour: for a pool of 1 or 2 one for each
     // boundary still to come, the one whose probe can still wait included; for a larger pool two for each third one. So
-    // the one relay of a pool, with 12 probes an hour, has no room at any time. Source of truth: docs/spec/census.md#canary
-    // ("Canary relays", "When": the probe starts 0 to 20 s after the boundary), the counts worked out here.
+    // the one relay of a pool, with 12 probes an hour, has no room at any time. Source of truth:
+    // docs/spec/census.md#canary ("Canary relays", "When": the probe starts 0 to 20 s after the boundary), the counts
+    // worked out here.
     #[test]
     fn room_for_probes() {
         const MIN: i64 = 60_000;

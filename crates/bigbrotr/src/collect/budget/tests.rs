@@ -213,9 +213,9 @@ mod host {
     // table lets through, the census runs its rounds of 5 min, and in each UTC hour no relay gets more than 12
     // connections and the host no more than 60, all of them in `conns_hour`. Neither role takes it all: the census
     // makes at least the 10 that collect leaves it, its `GET`s among them. Source of truth: the upgrades and the `GET`s
-    // that each replay relay counted, the ceilings of docs/spec/collect.md#limits, `relay_status` read back. Race: both roles take the budget between two
-    // reads of collect, and at the first instant of an hour. Hostile to the budget: a collect whose every relay
-    // reconnects without end.
+    // that each replay relay counted, the ceilings of docs/spec/collect.md#limits, `relay_status` read back. Race: both
+    // roles take the budget between two reads of collect, and at the first instant of an hour. Hostile to the budget: a
+    // collect whose every relay reconnects without end.
     #[tokio::test]
     async fn budget_enforced() {
         const SLICE: i64 = 300_000;
@@ -301,11 +301,11 @@ mod host {
     }
 
     // Property: a collect that starts in an hour in which other processes opened connections counts them before its
-    // first dial: 11 of another role to one relay leave it none, as one more can be the census's; 12 leave none; and
-    // a relay that comes after the start and has no row yet gets the nine that a relay gets beside the census. A count
-    // that PostgreSQL refused is written at the next read. Source of truth: docs/spec/collect.md#limits (12 an hour, 3 of
-    // them the census's; collect counts max(what it read + 1, 3) for the others); the upgrades of
-    // the replay relays; `conns_hour` read back. Restricted: PostgreSQL takes no connection at the count.
+    // first dial: 11 of another role to one relay leave it none, as one more can be the census's; 12 leave none; and a
+    // relay that comes after the start and has no row yet gets the nine that a relay gets beside the census. A count
+    // that PostgreSQL refused is written at the next read. Source of truth: docs/spec/collect.md#limits (12 an hour, 3
+    // of them the census's; collect counts max(what it read + 1, 3) for the others); the upgrades of the replay relays;
+    // `conns_hour` read back. Restricted: PostgreSQL takes no connection at the count.
     #[tokio::test]
     async fn others_counted_before_the_first_dial() {
         let db = TempDb::new().await;

@@ -735,7 +735,8 @@ mod tests {
     }
 
     // Property: each value that a rule of v1 names as an error gives its one code, and the values beside it that the
-    // rule allows give none. Source of truth: the table of docs/spec/census.md#nip11-rules, its cases written here by hand.
+    // rule allows give none. Source of truth: the table of docs/spec/census.md#nip11-rules, its cases written here by
+    // hand.
     #[test]
     fn rules_v1() {
         let texts = [
@@ -946,11 +947,11 @@ mod tests {
         assert_eq!(norms.len(), differ.len());
     }
 
-    // Property: a body that is no JSON object is refused, with an error that holds no byte of it: an HTML page, an empty
-    // or cut body, JSON of another type, two documents, and a document of 128 levels, itself the first, in a named field
-    // or in an unknown one. A document of 127 levels passes, and so do those of the largest
-    // size. Source of truth: docs/spec/census.md#checks (row `nip11`: "a JSON object", at most 1 MiB) and the recursion
-    // limit of serde_json (128).
+    // Property: a body that is no JSON object is refused, with an error that holds no byte of it: an HTML page, an
+    // empty or cut body, JSON of another type, two documents, and a document of 128 levels, itself the first, in a
+    // named field or in an unknown one. A document of 127 levels passes, and so do those of the largest size. Source of
+    // truth: docs/spec/census.md#checks (row `nip11`: "a JSON object", at most 1 MiB) and the recursion limit of
+    // serde_json (128).
     #[test]
     fn hostile_bodies() {
         let nested = |field: &str, levels: usize| {

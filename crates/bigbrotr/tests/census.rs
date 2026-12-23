@@ -1198,8 +1198,8 @@ mod pace {
         }
     }
 
-    /// What a paced round gave: its rows, and the wall time of each upgrade and of each connection, `GET`s too, that the
-    /// replay relays counted, sorted.
+    /// What a paced round gave: its rows, and the wall time of each upgrade and of each connection, `GET`s too, that
+    /// the replay relays counted, sorted.
     pub(super) struct Paced {
         pub(super) checked: Checked,
         pub(super) upgrades_ms: Vec<i64>,
@@ -1212,8 +1212,8 @@ mod pace {
     /// from the wall time `base_ms`. The paused clock moves to the next turn only while each check in flight waits for
     /// one: every relay that upgraded has sent its `EOSE`, and the relays with no upgrade yet and those whose `GET` is
     /// due after its 20 s (`GETS` at most) sleep in the pace of the table, as many of them as the round has places
-    /// (`PARALLEL`). So no open or read timeout of a check runs while the clock moves, and each open is at a turn of the
-    /// pace.
+    /// (`PARALLEL`). So no open or read timeout of a check runs while the clock moves, and each open is at a turn of
+    /// the pace.
     pub(super) async fn round(
         db: &TempDb,
         relays: usize,
@@ -1349,8 +1349,8 @@ mod pace {
             .get(0)
     }
 
-    /// Every check of the round has its `open` and `read` rows, both `ok`, and its `nip11` row, HTTP 404: no relay has a
-    /// document.
+    /// Every check of the round has its `open` and `read` rows, both `ok`, and its `nip11` row, HTTP 404: no relay has
+    /// a document.
     pub(super) fn all_ok(checked: &Checked, relays: usize) {
         assert_eq!(checked.rows.len(), 3 * relays);
         for (kind, status, http) in [
@@ -1401,12 +1401,12 @@ async fn round_paced() {
 }
 
 // Property: at the key 1 (the census gap of 4 s), 20 relays counted in the last 10 s of a UTC clock hour open over the
-// next 76 s, past the end of that hour: no `open` or `read` row is `fail` or `skip`, and each `open` row has its `at` at
-// its start, in the hour of its count. The `GET` of each relay, 20 s after its `open` at the earliest, is a connection
-// of the next hour: PostgreSQL counts it there, and its row has its `at` in that hour. Source of truth:
+// next 76 s, past the end of that hour: no `open` or `read` row is `fail` or `skip`, and each `open` row has its `at`
+// at its start, in the hour of its count. The `GET` of each relay, 20 s after its `open` at the earliest, is a
+// connection of the next hour: PostgreSQL counts it there, and its row has its `at` in that hour. Source of truth:
 // docs/spec/census.md#pace, rule 6 ("a check that waits is late, never failed. Its row keeps the `at` of its start, the
-// instant of its count") and rule 2 (20 s); `hour_start`, `conns_hour` and `conns_day` of `relay_status`, read here with
-// SQL, and the upgrade instants of the replay relays.
+// instant of its count") and rule 2 (20 s); `hour_start`, `conns_hour` and `conns_day` of `relay_status`, read here
+// with SQL, and the upgrade instants of the replay relays.
 #[tokio::test]
 async fn late_not_failed() {
     use bigbrotr_store::writer::CheckKind;

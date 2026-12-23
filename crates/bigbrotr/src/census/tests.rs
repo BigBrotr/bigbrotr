@@ -64,9 +64,10 @@ impl Clock for Skip {
 // Property: the dialer of the role (`census::net`, with the engine addresses that the role resolves from the engine
 // URLs) runs a round of `cycle::run` whose open and read checks of two replay relays are stored `ok`, and their `nip11`
 // check `fail` with `http`, as they have no document; it refuses the relay whose name resolves to the engine address
-// 127.0.0.1: its `open` and its `nip11` row fail with `blocked-address` and its listener gets no TCP connection, on a port that is no engine port. A `test-dial` build allows all of loopback, so
-// the refusal is the engine rule. Source of truth: docs/spec/census.md#dial-guard (step 8) and #check-result, the rows
-// read here and the kernel queue of the listener.
+// 127.0.0.1: its `open` and its `nip11` row fail with `blocked-address` and its listener gets no TCP connection, on a
+// port that is no engine port. A `test-dial` build allows all of loopback, so the refusal is the engine rule. Source of
+// truth: docs/spec/census.md#dial-guard (step 8) and #check-result, the rows read here and the kernel queue of the
+// listener.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn checks_dial() {
     let db = record::database().await;

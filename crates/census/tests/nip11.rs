@@ -274,8 +274,8 @@ mod nip11 {
     const OK: &str =
         "200 OK\r\ncontent-type: application/nostr+json\r\naccess-control-allow-origin: *";
 
-    /// A relay behind a proxy that answers each upgrade with 502 and each `GET` with `bytes`; with `again` it sends them
-    /// again until the client goes.
+    /// A relay behind a proxy that answers each upgrade with 502 and each `GET` with `bytes`; with `again` it sends
+    /// them again until the client goes.
     async fn raw(bytes: Vec<u8>, again: bool) -> SocketAddr {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
@@ -361,9 +361,9 @@ mod nip11 {
         }
     }
 
-    // Property: a document of 1 MiB is stored and one byte more is a `fail` with no `docs` row; a relay with no document
-    // gives `fail` `http` 404; a row with no document has no `doc`, no codes and version 0. The `open` of the two raw
-    // relays failed: their `nip11` check runs. Source of truth: docs/spec/census.md#checks (row `nip11`,
+    // Property: a document of 1 MiB is stored and one byte more is a `fail` with no `docs` row; a relay with no
+    // document gives `fail` `http` 404; a row with no document has no `doc`, no codes and version 0. The `open` of the
+    // two raw relays failed: their `nip11` check runs. Source of truth: docs/spec/census.md#checks (row `nip11`,
     // "Dependencies") and #check-result; docs/spec/security.md#input-limits; SQL.
     #[tokio::test]
     async fn limit_and_absence() {
@@ -452,10 +452,10 @@ mod nip11 {
         assert_eq!(got(), [3, 3, 3, 0, 0]);
     }
 
-    // Property: a `GET` that the budget has no room for makes no request and no row, and goes with the next check of the
-    // relay: here the `open` takes the 12th connection of the relay in its hour. A host that refuses the `open` with
-    // 429 is paused: no `GET` goes out until the pause ends, each `nip11` check in it is `skip` `monitor`, and the first
-    // check after it has its `GET`. Restricted: both. Source of truth: docs/spec/collect.md#limits (12 an hour),
+    // Property: a `GET` that the budget has no room for makes no request and no row, and goes with the next check of
+    // the relay: here the `open` takes the 12th connection of the relay in its hour. A host that refuses the `open`
+    // with 429 is paused: no `GET` goes out until the pause ends, each `nip11` check in it is `skip` `monitor`, and the
+    // first check after it has its `GET`. Restricted: both. Source of truth: docs/spec/collect.md#limits (12 an hour),
     // docs/spec/census.md#cadence ("gets `skip` with reason `monitor` until the pause ends"); the GETs that the replay
     // relays counted.
     #[tokio::test]
@@ -532,12 +532,12 @@ mod nip11 {
         assert_eq!(rows.len(), 2);
     }
 
-    // Property: `docs.facts` holds the fields of the relay document that the NIP-11 document states and no other key, and reads into the type of
-    // `latest.nip11`: every field as stated; a string `max_limit` absent and the limit beside it kept; a retention `time`
-    // that is `null` kept as `null`. A second check of one body writes no `docs` row. Two relays that give one new body in
-    // one round give one row (race), and a relay that gives it an hour later names it: `first_at` stays the time of the
-    // first check. Source of truth: `core::doc::Nip11Check`, docs/spec/census.md#check-result (`docs`); the documents
-    // and the values are written here by hand.
+    // Property: `docs.facts` holds the fields of the relay document that the NIP-11 document states and no other key,
+    // and reads into the type of `latest.nip11`: every field as stated; a string `max_limit` absent and the limit
+    // beside it kept; a retention `time` that is `null` kept as `null`. A second check of one body writes no `docs`
+    // row. Two relays that give one new body in one round give one row (race), and a relay that gives it an hour later
+    // names it: `first_at` stays the time of the first check. Source of truth: `core::doc::Nip11Check`,
+    // docs/spec/census.md#check-result (`docs`); the documents and the values are written here by hand.
     #[tokio::test]
     async fn facts_with_document() {
         let net = replay(5, Vec::new()).await;
@@ -642,8 +642,8 @@ mod nip11 {
         assert_eq!(w.count("SELECT count() FROM docs").await, 3);
     }
 
-    // Property: one body answered with and without the header `Access-Control-Allow-Origin` gives two `nip11` rows whose
-    // codes differ by `cors` alone, sorted, with the version of the rules, and one document. Source of truth:
+    // Property: one body answered with and without the header `Access-Control-Allow-Origin` gives two `nip11` rows
+    // whose codes differ by `cors` alone, sorted, with the version of the rules, and one document. Source of truth:
     // docs/spec/census.md#nip11-rules and #check-result (`conformance`); SQL.
     #[tokio::test]
     async fn conformance_in_row() {
@@ -674,8 +674,8 @@ mod nip11 {
     // Property: a relay whose rows older rules wrote (`rule_version` 0, no facts) gets at its next document the same
     // `docs` row with the facts and version 1: the sha256, the body and `first_at` stay, also when the document of the
     // relay is volatile, so its body today is another one. The check after it writes nothing. Source of truth:
-    // docs/spec/census.md#check-result (`docs`: "The census writes the row of a body again under newer rules"); the rows
-    // of version 0 are made here with SQL.
+    // docs/spec/census.md#check-result (`docs`: "The census writes the row of a body again under newer rules"); the
+    // rows of version 0 are made here with SQL.
     #[tokio::test]
     async fn facts_follow_the_rules() {
         let volatile = Hostile::CatchAll {
@@ -733,8 +733,9 @@ mod nip11 {
     // raw control character, arrays 200 levels deep, a JSON array, 401, 403, 429, 500, a redirect to a private address
     // and one without end. None of them pauses the host, and none gives a `docs` row. A document is one whatever its
     // content type, behind a redirect too, and an escaped control character in it is stored as the escape. Source of
-    // truth: docs/spec/census.md#checks (row `nip11`: "200 and the body is a JSON object"), #check-result (the reasons),
-    // #refused (the class is of an upgrade and of a request) and #dial-guard (the redirects); the answers written here.
+    // truth: docs/spec/census.md#checks (row `nip11`: "200 and the body is a JSON object"), #check-result (the
+    // reasons), #refused (the class is of an upgrade and of a request) and #dial-guard (the redirects); the answers
+    // written here.
     #[tokio::test]
     async fn hostile_answers() {
         use CheckReason::{BlockedAddress, Http, Protocol};

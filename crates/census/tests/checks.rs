@@ -177,17 +177,16 @@ async fn commit(
 mod monitor {
     use super::*;
 
-    // Property: replay relays that answer `EOSE`, an `AUTH` challenge with `EOSE`, `CLOSED auth-required:`, TCP refused,
-    // HTTP 502, HTTP 429 with `Retry-After`, and silence give the rows of docs/spec/census.md#check-result: `open` `ok`
-    // with its phases, family and address, or `fail` with its reason, HTTP status and kept headers; `read` `ok` with its
-    // time and events, `auth_challenge` 1 after a challenge, `fail` `auth-required` with the text, `fail` `timeout` for
-    // silence (10 s), and `skip` `dependency` after a failed `open`. The 429 pauses its host in PostgreSQL for at
-    // least its 120 s. Each relay has its `nip11` check too, whatever its `open` gave: a document, `fail` with HTTP
-    // 404 of a relay with none, with the reason of a closed port, and `skip` `monitor` in the pause. Source of truth: the field
-    // table, the reason list and the `refused` table of docs/spec/census.md#check-result; the `read` and `nip11` rows
-    // of docs/spec/census.md#checks; `relay_status` read with SQL.
-    // The replay set has no mode that sends an `AUTH` challenge and then `CLOSED auth-required:` (#669): the two
-    // halves are two relays.
+    // Property: replay relays that answer `EOSE`, an `AUTH` challenge with `EOSE`, `CLOSED auth-required:`, TCP
+    // refused, HTTP 502, HTTP 429 with `Retry-After`, and silence give the rows of docs/spec/census.md#check-result:
+    // `open` `ok` with its phases, family and address, or `fail` with its reason, HTTP status and kept headers; `read`
+    // `ok` with its time and events, `auth_challenge` 1 after a challenge, `fail` `auth-required` with the text, `fail`
+    // `timeout` for silence (10 s), and `skip` `dependency` after a failed `open`. The 429 pauses its host in
+    // PostgreSQL for at least its 120 s. Each relay has its `nip11` check too, whatever its `open` gave: a document,
+    // `fail` with HTTP 404 of a relay with none, with the reason of a closed port, and `skip` `monitor` in the pause.
+    // Source of truth: the field table, the reason list and the `refused` table of docs/spec/census.md#check-result;
+    // the `read` and `nip11` rows of docs/spec/census.md#checks; `relay_status` read with SQL. The replay set has no
+    // mode that sends an `AUTH` challenge and then `CLOSED auth-required:` (#669): the two halves are two relays.
     #[tokio::test]
     async fn rows_match_answers() {
         let db = TempDb::new().await;
@@ -988,11 +987,11 @@ mod host {
         assert_eq!(reached, 78);
     }
 
-    // Property: after a 429 with `Retry-After: 120` the census opens nothing to that host for 120 s, whatever budget
-    // is left: the other relays of the host in the same round, and every relay of the host in a round 60 s later, get
-    // `open`, `read` and `nip11` `skip` `monitor` and reach no relay; after the pause the host is checked again. The pause is in
-    // the rows of every relay of the host in PostgreSQL, for collect, from 120 s to 144 s (the spread of 20% never
-    // shortens the relay's own value). Source of truth: docs/spec/census.md#refused, #pace rule 4, #cadence;
+    // Property: after a 429 with `Retry-After: 120` the census opens nothing to that host for 120 s, whatever budget is
+    // left: the other relays of the host in the same round, and every relay of the host in a round 60 s later, get
+    // `open`, `read` and `nip11` `skip` `monitor` and reach no relay; after the pause the host is checked again. The
+    // pause is in the rows of every relay of the host in PostgreSQL, for collect, from 120 s to 144 s (the spread of
+    // 20% never shortens the relay's own value). Source of truth: docs/spec/census.md#refused, #pace rule 4, #cadence;
     // docs/spec/collect.md#backoff; `relay_status` read with SQL and the upgrades that the replay relays counted.
     #[tokio::test]
     async fn refused_wins() {
