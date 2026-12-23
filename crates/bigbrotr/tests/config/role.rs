@@ -463,11 +463,18 @@ fn role_derives_what_the_file_gives() {
         ("collect.kinds", "{ encrypted = \"skip\" }"),
     ];
     let relays = ("collect.relays", "[\"wss://a.example.com\"]");
-    let one = |path, value| [relays, MEMORY, (path, value)];
+    let one = |path, value| {
+        let mut set = vec![relays, MEMORY, (path, value)];
+        if path == "rank.publish.enabled" {
+            let needs = ["rank.seeds", "rank.publish.relays"];
+            set.extend(SET.iter().filter(|(path, _)| needs.contains(path)));
+        }
+        toml(&set)
+    };
     let mut files: Vec<String> = SET
         .iter()
         .filter(|(path, _)| *path != MEMORY.0 && *path != relays.0)
-        .map(|(path, value)| toml(&one(path, value)))
+        .map(|(path, value)| one(path, value))
         .collect();
     files.push(toml(&[relays, skip[0], skip[1], MEMORY]));
     let mut runs = BTreeSet::new();

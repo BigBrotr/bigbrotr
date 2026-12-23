@@ -73,7 +73,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[serve] access` | `"private"` | the peer address is never a security boundary; every request needs a token | — |
 | `[serve] allowed_origins` | `[]` | no origin may send a token; an anonymous read in `public` mode answers `*` without it | — |
 | `[serve] trusted_proxies` | `[]` | `X-Forwarded-For` is believed only from a known proxy; the `edge` subnet of the `proxy` service (without its gateway address) is trusted without this key, by the one rule of [security.md#public-mode](security.md#public-mode) | — |
-| `[serve] surfaces` | every surface of the release | a surface the user does not want is turned off, not turned on | — |
+| `[serve] surfaces` | `["web", "api"]`, every surface of the release | a surface the user does not want is turned off, not turned on | — |
 
 Release: v0.3
 

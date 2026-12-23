@@ -581,9 +581,9 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}marked = \"meta\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
+            6,
         ),
         (
             "alert-target",
@@ -2760,10 +2760,10 @@ fn errors_v03() {
         ),
         (
             "later key",
-            collect("marked = \"lean\"\n"),
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
-            "marked in [collect]",
+            6,
+            "url in [serve]",
         ),
         (
             "later table",

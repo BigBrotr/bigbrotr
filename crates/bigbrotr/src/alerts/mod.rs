@@ -495,7 +495,7 @@ pub(crate) const RULES: &[Rule] = &[
         exists: always,
         read: in_rows,
         says: "the addresses of that chain map to themselves, so their sightings count apart",
-        fix: "`bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --json`",
+        fix: "`bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --report`",
     },
     Rule {
         name: "BackupVerifyFailed",

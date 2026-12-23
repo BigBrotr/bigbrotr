@@ -178,7 +178,8 @@ async fn report_holds_four_documents() {
 // doctor::report_has_no_secret. Property: with a marker in every secret file, in the URLs of the alert, heartbeat and
 // backup targets, in the contact of the operator and in the path of a listed relay for which `ListedRelayDown` fires,
 // whose value is 5,000 errors with the URL of that relay, no byte of a marker is in the report, and a finding that
-// quotes a relay URL has the number of the relay. A secret that is also a word of the documents changes none of them.
+// quotes a relay URL has the number of the relay, also with the engine URL of the release, which has no password. A
+// secret that is also a word of the documents changes none of them.
 // With a marker as the password that each engine refuses, the report has the problems and no marker. Source of truth:
 // docs/spec/cli.md#doctor, docs/spec/security.md#secrets, the markers written here.
 #[tokio::test]
@@ -262,6 +263,20 @@ async fn report_has_no_secret() {
     };
     assert!(findings.iter().any(quoted), "{findings:#?}");
     assert!(doc["status"]["roles"]["collect"].is_object());
+
+    // The URL of the release `compose.yaml` has the user alone, and the password is in its file.
+    let mut release = env.clone();
+    let (_, url) = release
+        .iter_mut()
+        .find(|(k, _)| *k == "BIGBROTR_POSTGRES_URL")
+        .unwrap();
+    let (login, host) = url.rsplit_once('@').unwrap();
+    let (user, password) = login.rsplit_once(':').unwrap();
+    secret(Path::new(&folder), "pg_bigbrotr", password);
+    *url = format!("{user}@{host}");
+    let (doc, _) = report(&release, 3);
+    let findings = doc["config_check"]["warnings"].as_array().unwrap();
+    assert!(findings.iter().any(quoted), "{findings:#?}");
 
     for (_, url) in env
         .iter_mut()

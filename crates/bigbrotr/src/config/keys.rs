@@ -615,11 +615,7 @@ pub(crate) const KEYS: &[Key] = &[
 /// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
 /// unknown key (docs/spec/config.md#errors). An empty table sets nothing, so it is no error: `init` of a later release
 /// writes it with commented keys only.
-pub(super) const LATER: &[(&str, &str)] = &[
-    ("collect.marked", "v0.5"),
-    ("serve.url", "v0.9"),
-    ("[search]", "v0.9"),
-];
+pub(super) const LATER: &[(&str, &str)] = &[("serve.url", "v0.9"), ("[search]", "v0.9")];
 
 /// The tables that hold a key of this build, each once, in the order of `KEYS`.
 pub(super) fn tables() -> Vec<&'static str> {

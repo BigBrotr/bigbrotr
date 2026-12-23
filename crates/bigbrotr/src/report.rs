@@ -146,7 +146,7 @@ pub(crate) fn command(full: bool, strict: bool, global: &Global, out: &Out) -> u
 
 /// The number of each relay of the registry by its URL; empty when PostgreSQL does not answer: the other parts say so.
 fn relay_numbers() -> HashMap<String, u32> {
-    let Ok(url) = std::env::var("BIGBROTR_POSTGRES_URL") else {
+    let Ok(Some(url)) = crate::login::postgres(&crate::env) else {
         return HashMap::new();
     };
     let Ok(runtime) = crate::runtime(&Out::kept()) else {
@@ -247,6 +247,10 @@ fn is_word(text: &str) -> bool {
         "skip",
         "clearnet",
         "tor",
+        "private",
+        "public",
+        "web",
+        "api",
     ];
     const UNITS: &[&str] = &[
         "%", "KB", "MB", "GB", "TB", "KiB", "MiB", "GiB", "TiB", "KB/s", "MB/s", "GB/s", "days",
