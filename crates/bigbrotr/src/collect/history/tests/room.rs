@@ -851,10 +851,10 @@ async fn local_set_counts_once() {
 }
 
 // room::lists_leave_with_their_holder. Property: a NIP-77 session that waits only for its bodies holds its own 500 ids
-// and nothing else: the local set went with the reconciliation, and the held sightings with the verdict of its samples.
-// After its final row it holds nothing. 500 ids of the relay are in its local set, 500 others are known from elsewhere,
+// and the 20 rows of its need sample, and nothing else: the local set went with the reconciliation, and the held
+// sightings with the verdict of its samples. After its final row it holds nothing. 500 ids of the relay are in its local set, 500 others are known from elsewhere,
 // and 10 are new. Restricted: the bodies do not come until the test has read the account. Source of truth:
-// docs/spec/flow.md#history-memory ("In the account"), 500 × 500 B by hand.
+// docs/spec/flow.md#history-memory ("In the account"), 500 × 500 B and 20 × 64 B by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn lists_leave_with_their_holder() {
     let db = TempDb::new().await;
@@ -875,7 +875,7 @@ async fn lists_leave_with_their_holder() {
         !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
-    assert_eq!(account.lists(Lists::Neg), 500 * 500);
+    assert_eq!(account.lists(Lists::Neg), 500 * 500 + 20 * 64);
     role.release(relay.0);
     covered(&db, &mut role, &[relay.0], DEC_1).await;
     role.until("no list left", || {
