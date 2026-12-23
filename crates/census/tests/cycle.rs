@@ -541,12 +541,12 @@ async fn lost_lock_ends_the_run() {
     again.stop().await.unwrap();
 }
 
-// Property: a lost lock ends a run at once also while a read of the registry counts waits, and the rounds do not wait
-// for that read: the first round opens, its checks ended, while the read waits on a table lock that the test holds to
-// its end, and the run ends with `LockLost` when the session of its lock ends. The clock never moves and the read has
-// no timer, so a run that waited for the read would never end. The lock is on `candidate`, which the counts read and
-// no check of a round reads. Source of truth: `LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE` (the PostgreSQL manual,
-// "Table-level Locks": it conflicts with every read of the table), the lock on `candidate` that `pg_locks` shows as
+// Property: a lost lock ends a run at once also while the read of the registry counts and the discovery pass wait, and
+// the rounds wait for neither: the first round opens, its checks ended, while both wait on a table lock that the test
+// holds to its end, and the run ends with `LockLost` when the session of its lock ends. The clock never moves and the
+// two have no timer, so a run that waited for one would never end. The lock is on `candidate`, which the counts and
+// discovery read and no check of a round reads. Source of truth: `LOCK TABLE candidate IN ACCESS EXCLUSIVE MODE` (the PostgreSQL manual,
+// "Table-level Locks": it conflicts with every read of the table), the two locks on `candidate` that `pg_locks` shows as
 // not granted, and `pg_terminate_backend` of the pid that holds the census key.
 #[tokio::test]
 async fn lost_lock_ends_a_read_of_the_counts() {
@@ -568,9 +568,12 @@ async fn lost_lock_ends_a_read_of_the_counts() {
         .await
         .unwrap()
         .get::<_, i64>(0)
-        != 1
+        != 2
     {
-        assert!(first.elapsed() < DEADLINE, "no read waits on candidate");
+        assert!(
+            first.elapsed() < DEADLINE,
+            "the two reads do not wait on candidate"
+        );
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     end_lock_session(&db).await;

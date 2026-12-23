@@ -202,11 +202,32 @@ impl Store {
         })
     }
 
+    /// Runs the read `call` of a pass on the session of its `queue`: the statements of the rounds run on the shared
+    /// connection of the store and would wait behind it. A pass with no queue is a command, which has no rounds.
+    async fn discovery_read<'s, T, F, Fut>(
+        &'s self,
+        queue: Option<&'s Queue>,
+        call: F,
+    ) -> Result<T, Error>
+    where
+        F: Fn(&'s tokio_postgres::Client) -> Fut,
+        Fut: Future<Output = Result<T, Error>>,
+    {
+        match queue {
+            Some(queue) => call(&queue.lock.pg).await,
+            None => self.postgres_run(Again::Always, call).await,
+        }
+    }
+
     /// Those of `urls`, in canonical form, that have a row in `relay` or `candidate`.
-    pub async fn known_urls(&self, urls: &[&str]) -> Result<HashSet<String>, Error> {
+    pub async fn known_urls(
+        &self,
+        queue: Option<&Queue>,
+        urls: &[&str],
+    ) -> Result<HashSet<String>, Error> {
         let at = "read the known URLs";
         let found = self
-            .postgres_run(Again::Always, |pg| async move {
+            .discovery_read(queue, |pg| async move {
                 pg.query(
                     "SELECT url FROM relay WHERE url = ANY($1) UNION SELECT url FROM candidate WHERE url = ANY($1)",
                     &[&urls],
@@ -220,12 +241,16 @@ impl Store {
 
     /// The URLs that discovery entered from `at` on, still a candidate or a relay by now: the cap of a host counts them.
     /// A URL of the seed list or of the user counts in no cap.
-    pub async fn discovered_since(&self, at: SystemTime) -> Result<Vec<String>, Error> {
+    pub async fn discovered_since(
+        &self,
+        queue: Option<&Queue>,
+        at: SystemTime,
+    ) -> Result<Vec<String>, Error> {
         let step = "read the URLs discovered today";
         let sources = "discovered_at >= $1 AND (discovered_source IN ('event', 'nip66') \
                        OR discovered_source LIKE 'directory:%')";
         let found = self
-            .postgres_run(Again::Always, |pg| async move {
+            .discovery_read(queue, |pg| async move {
                 pg.query(
                     &format!(
                         "SELECT url FROM candidate WHERE {sources} UNION ALL SELECT url FROM relay WHERE {sources}"
@@ -241,12 +266,13 @@ impl Store {
 
     /// The position of the job `name`; `None` before its first pass. A checkpoint of another form is none: the source is
     /// read from its first day again, which writes no URL twice.
-    pub async fn discovery_position(&self, name: &str) -> Result<Option<Position>, Error> {
+    pub async fn discovery_position(
+        &self,
+        queue: Option<&Queue>,
+        name: &str,
+    ) -> Result<Option<Position>, Error> {
         let found = self
-            .postgres_run(
-                Again::Always,
-                |pg| async move { job::position(pg, name).await },
-            )
+            .discovery_read(queue, |pg| async move { job::position(pg, name).await })
             .await?;
         Ok(found.and_then(|v| serde_json::from_value(v).ok()))
     }

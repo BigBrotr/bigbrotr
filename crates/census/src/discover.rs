@@ -208,7 +208,7 @@ async fn stored(sorter: &mut Sorter<'_>, since: Option<Day>, at_ms: i64) -> Resu
             Some(day) => day,
             None => {
                 let before = store
-                    .discovery_position(stream.job)
+                    .discovery_position(sorter.queue.as_deref(), stream.job)
                     .await
                     .map_err(Error::Store)?;
                 match before {
@@ -273,7 +273,8 @@ impl<'a> Sorter<'a> {
     ) -> Result<Sorter<'a>, Error> {
         let today = system_time(at_ms - at_ms.rem_euclid(DAY_MS));
         let mut hosts = HashMap::new();
-        for url in store.discovered_since(today).await.map_err(Error::Store)? {
+        let entered = store.discovered_since(queue.as_deref(), today).await;
+        for url in entered.map_err(Error::Store)? {
             // A stored URL is canonical; one that later rules refuse counts for no host.
             if let Ok(url) = canonical(&url) {
                 *hosts.entry(url.host().to_owned()).or_insert(0) += 1;
@@ -340,7 +341,11 @@ impl<'a> Sorter<'a> {
             }
         }
         let texts: Vec<&str> = urls.iter().map(|(url, _)| url.as_str()).collect();
-        let known = self.store.known_urls(&texts).await.map_err(Error::Store)?;
+        let known = self
+            .store
+            .known_urls(self.queue.as_deref(), &texts)
+            .await
+            .map_err(Error::Store)?;
         self.report.accepted += number(urls.len());
         self.report.known += number(known.len());
         let mut new = Vec::new();
@@ -617,7 +622,7 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         let job = format!("discover:{source}");
         let before = self
             .store
-            .discovery_position(&job)
+            .discovery_position(sorter.queue.as_deref(), &job)
             .await
             .map_err(Error::Store)?;
         if before.is_some_and(|p| at_ms < p.at_ms.saturating_add(DAY_MS)) {
