@@ -465,6 +465,7 @@ type SeenMonths = Arc<Mutex<Vec<BTreeSet<u32>>>>;
 
 /// collect's history as the role wires it, on the plan clock of the test.
 struct Role {
+    map: admit::SharedMap,
     account: Account,
     acks: watch::Receiver<Option<Ack>>,
     /// The `wanted` keys that wait in the writer (`Writer::wanted_keys`).
@@ -943,7 +944,7 @@ impl Role {
                 lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
                 shares: shares.clone(),
                 ids,
-                map,
+                map: Arc::clone(&map),
                 credit: pool.credit(),
                 table: shared.table.clone(),
                 unserved,
@@ -980,6 +981,7 @@ impl Role {
         });
         let runner = tokio::spawn(runner.run(runner_stopped, checks).with_subscriber(pages));
         Role {
+            map,
             account,
             acks,
             keys: waiting,

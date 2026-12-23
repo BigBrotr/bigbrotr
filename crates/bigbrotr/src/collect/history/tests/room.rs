@@ -9,6 +9,7 @@ use bigbrotr_replay::fixtures;
 use super::asks::{covered_from, runner_alone, steps_on, write_class};
 use super::neg::wanted_rows;
 use super::*;
+use crate::collect::memory::tests::Cgroup;
 
 const DAY: u64 = 86_400;
 /// 2023-11-16 00:00 UTC: the middle of the month.
@@ -589,7 +590,8 @@ fn two_reads_of_the_densest_day() {
 }
 
 // Property: the other entries of the map lower the memory left by 64 B each above the 48 h part of the share, by nothing
-// up to it, and never below 0. Source of truth: docs/spec/collect.md#dedupe-map ("The memory left").
+// up to it, and never below a quarter of the room of the windows while none is open. Source of truth:
+// docs/spec/collect.md#dedupe-map ("The memory left").
 #[tokio::test]
 async fn other_entries_lower_the_memory_left() {
     let db = TempDb::new().await;
@@ -597,7 +599,7 @@ async fn other_entries_lower_the_memory_left() {
     let (mut runner, _reports, _) = runner_alone(&db, &net, None).await;
     bound(&mut runner, 10 * 64, 1_000);
     let mut entries = 0;
-    for (up_to, left) in [(0, 1_000), (10, 1_000), (11, 936), (14, 744), (40, 0)] {
+    for (up_to, left) in [(0, 1_000), (10, 1_000), (11, 936), (14, 744), (40, 250)] {
         while entries < up_to {
             let id = event(NOV_1, entries);
             assert!(admit::write_map(&runner.parts.map).skip(&id, now_ms()));
@@ -769,6 +771,82 @@ async fn slow_walks_stop_no_nip77_relay() {
     for relay in slow {
         role.release(relay);
     }
+    role.stop().await;
+}
+
+// room::hold_ends_whatever_one_relay_does. Property: the hold closes every window and ends while a body
+// request, a reconciliation and a walk of three relays, which share a window with the 2,000 ids of a fast relay, get no
+// answer at all. The session that only waits for its bodies ends `no_credit` in the hold. Then the fast relay covers three
+// months, the two relays whose session still runs get no second one, and with their answers all four cover the months; the
+// reconciliation that lost its window ends `no_credit`. Hostile: the three relays. Race: the cgroup is over the line for
+// one look. Source of truth: docs/spec/flow.md#history-memory ("The hold"), the final rows of the runner, `sessions FINAL`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn hold_ends_whatever_one_relay_does() {
+    let db = TempDb::new().await;
+    let named = synthetic_at(60, DEC_1 + DAY);
+    let (_a, bodies) = a_relay(&db, 0, named.clone(), Class::Nip77, None).await;
+    let others = synthetic_at(60, DEC_1 + 2 * DAY);
+    let (_b, neg) = a_relay(&db, 1, others, Class::Nip77, None).await;
+    let (_c, walk) = a_relay(&db, 2, one_a_month(), Class::Paged, None).await;
+    let many = [synthetic_at(2_000, DEC_1 + 3 * DAY), one_a_month()].concat();
+    let (_d, fast) = a_relay(&db, 3, many, Class::Paged, None).await;
+    let relays = [bodies, neg, walk, fast];
+    let ids = [0, 1, 2, 3].map(|i: usize| relays[i].0);
+    let [bodies, neg, walk, fast] = ids;
+    let mut hold_from: Vec<(RelayId, Trigger)> = named
+        .iter()
+        .map(|e| (bodies, Trigger::Copy(e.id)))
+        .collect();
+    hold_from.push((neg, Trigger::Need));
+    hold_from.push((walk, Trigger::Check(START_S - 3_601)));
+    let wiring = Wiring {
+        hold_from,
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
+    let (map, tapped) = (Arc::clone(&role.map), Arc::clone(&role.tapped));
+    role.until("three relays that do not answer and 2,000 ids", || {
+        let held = &tapped.lock().unwrap().held_from;
+        let stands = |r: &RelayId| held.iter().any(|(of, _)| of == r);
+        let all = [bodies, neg, walk].iter().all(stands) && admit::read_map(&map).len() >= 2_000;
+        async move { all }
+    })
+    .await;
+    let cgroup = Cgroup::new("hold");
+    let guard = memory::Guard::new(role.account.clone(), Arc::clone(&map), cgroup.0.clone());
+    cgroup.write(900, 0, "1000");
+    assert!(guard.judge().is_some() && guard.held());
+    role.credit.set(0);
+    cgroup.write(100, 0, "1000");
+    role.until("the end of the hold", || {
+        let ends = guard.judge().is_some();
+        async move { ends }
+    })
+    .await;
+    let log = windows(&tapped);
+    let opened = log.iter().filter(|(opened, ..)| *opened).count();
+    assert_eq!(log.len(), 2 * opened, "a window is open: {log:?}");
+    let ended = |relay: RelayId| -> Vec<Status> {
+        let tapped = tapped.lock().unwrap();
+        let of = tapped.ended.iter().filter(|(r, ..)| *r == relay);
+        of.map(|(_, status, _)| *status).collect()
+    };
+    assert_eq!(ended(bodies), [Status::NoCredit]);
+    role.credit.set(CREDIT);
+    covered(&db, &mut role, &[fast], HISTORY[1]).await;
+    for relay in [neg, walk] {
+        let starts = lines(&role, "history session starts");
+        let of = starts
+            .iter()
+            .filter(|(_, f)| f["relay"] == u64::from(relay.0));
+        assert_eq!(of.count(), 1, "{relay:?}");
+        assert_eq!(ended(relay), []);
+    }
+    for relay in [bodies, neg, walk] {
+        role.release(relay);
+    }
+    covered(&db, &mut role, &ids, HISTORY[1]).await;
+    assert_eq!(ended(neg)[0], Status::NoCredit);
     role.stop().await;
 }
 

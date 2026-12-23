@@ -200,6 +200,8 @@ struct HubState {
     sessions: HashSet<SessionId>,
     /// Those of the runner that their actor has not begun: no `SessionOpen` of them came.
     queued: HashSet<SessionId>,
+    /// The NIP-77 sessions whose window the runner closed (`Hub::unload`).
+    unloaded: HashSet<SessionId>,
     tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
@@ -292,8 +294,22 @@ impl Hub {
     /// The ids that the NIP-77 session `session` may still want, by the memory of history
     /// (docs/spec/flow.md#history-memory).
     fn for_wanted(&self, session: SessionId) -> u64 {
-        let own = self.state().tallies.bytes(session);
+        let own = {
+            let s = self.state();
+            if s.unloaded.contains(&session) {
+                return 0;
+            }
+            s.tallies.bytes(session)
+        };
         self.account.for_wanted(own)
+    }
+
+    /// The window of the NIP-77 session `session` is closed, so the map does not know the ids of its range that the
+    /// store holds: the session wants no more of them, and covers nothing.
+    pub(super) fn unload(&self, session: SessionId) {
+        let mut s = self.state();
+        s.unloaded.insert(session);
+        s.tallies.cut(session);
     }
 
     /// `session` is the sweep session of a relay: its fetch reports go to the runner, and each body that comes on it
@@ -337,6 +353,7 @@ impl Hub {
         let mut s = self.state();
         s.sessions.remove(&session);
         s.queued.remove(&session);
+        s.unloaded.remove(&session);
         s.tallies.take(session);
         if !cursors.is_empty() || !bodies.is_empty() {
             s.endings.insert(session, Ending { cursors, bodies });

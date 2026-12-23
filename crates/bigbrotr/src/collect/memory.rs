@@ -24,8 +24,9 @@ pub(super) const ANNOUNCED: u64 = 48;
 /// What a walk takes from its start to its end: the copies of the pages between two spot checks.
 #[allow(clippy::as_conversions)] // from u32, in a const
 pub(super) const WALK: u64 = CHECK_EVERY as u64 * PAGE_START as u64 * WALKED;
-/// An id of the local set of a NIP-77 session, which its actor holds.
-pub(super) const LOCAL_ID: u64 = 40;
+/// An id of the local set of a NIP-77 session: 40 B in the set that its actor holds, and as many in the copy that the
+/// client of each piece takes (`net::neg`).
+pub(super) const LOCAL_ID: u64 = 80;
 /// What a NIP-77 session takes from its start to its end beside its local set: the wanted ids of one body request. So
 /// each session can want some ids, however little is left.
 #[allow(clippy::as_conversions)] // from u32, in a const
@@ -47,9 +48,12 @@ pub(super) struct Account(Arc<Counts>);
 #[derive(Debug)]
 struct Counts {
     room: Room,
-    /// The loads of the open windows, and the entries that they added to the map.
+    /// The open windows, their loads, and the entries that they added to the map.
+    open: AtomicU64,
     windows: AtomicU64,
     loaded: AtomicU64,
+    /// The entries of the map when the first of them opened: all of arrivals, as no window held one.
+    arrived: AtomicU64,
     /// The sums of the living charges.
     walks: AtomicU64,
     neg: AtomicU64,
@@ -72,8 +76,10 @@ impl Account {
     pub(super) fn new(room: Room) -> Account {
         Account(Arc::new(Counts {
             room,
+            open: AtomicU64::new(0),
             windows: AtomicU64::new(0),
             loaded: AtomicU64::new(0),
+            arrived: AtomicU64::new(0),
             walks: AtomicU64::new(0),
             neg: AtomicU64::new(0),
             held: AtomicBool::new(false),
@@ -88,10 +94,16 @@ impl Account {
         }
     }
 
-    /// The open windows load `bytes` and added `entries` to the map.
-    pub(super) fn windows(&self, bytes: u64, entries: u64) {
+    /// `open` windows are open, load `bytes` and added `entries` to the map.
+    pub(super) fn windows(&self, open: u64, bytes: u64, entries: u64) {
         self.0.windows.store(bytes, Ordering::Relaxed);
         self.0.loaded.store(entries, Ordering::Relaxed);
+        self.0.open.store(open, Ordering::Relaxed);
+    }
+
+    /// The map has `entries` and no window is open: one opens now.
+    pub(super) fn arrived(&self, entries: u64) {
+        self.0.arrived.store(entries, Ordering::Relaxed);
     }
 
     fn count(&self, of: Lists) -> &AtomicU64 {
@@ -106,35 +118,52 @@ impl Account {
         self.count(of).load(Ordering::Relaxed)
     }
 
-    /// What the `entries` of the map take above their 48 h part and the loads: more arrivals than the share expects, and
-    /// what history brought into an open window since its load.
+    /// What arrivals take of the map: their 48 h part, or what the map held when no window was open, if that is more.
+    fn arrivals(&self, entries: u64) -> u64 {
+        let held = match self.0.open.load(Ordering::Relaxed) {
+            0 => entries,
+            _ => self.0.arrived.load(Ordering::Relaxed),
+        };
+        held.saturating_mul(ENTRY).max(self.0.room.arrival)
+    }
+
+    /// The room of the windows now. More arrivals than the share expects take of it, but the last quarter stays, so they
+    /// never stop history: past that only the cgroup says that the memory is short (`Guard`).
+    pub(super) fn room_of_windows(&self, entries: u64) -> u64 {
+        let Room {
+            arrival, windows, ..
+        } = self.0.room;
+        let above = self.arrivals(entries).saturating_sub(arrival);
+        windows - above.min(windows / 4 * 3)
+    }
+
+    /// What the ids take that history brought into the open windows since their load. Arrivals above those of the first
+    /// load count here too, until no window is open.
     fn brought(&self, entries: u64) -> u64 {
         entries
             .saturating_sub(self.0.loaded.load(Ordering::Relaxed))
             .saturating_mul(ENTRY)
-            .saturating_sub(self.0.room.arrival)
+            .saturating_sub(self.arrivals(entries))
     }
 
-    /// What is left of both rooms.
-    fn left(&self, entries: u64) -> u64 {
-        let used = self
-            .0
-            .windows
-            .load(Ordering::Relaxed)
-            .saturating_add(self.brought(entries))
-            .saturating_add(self.lists(Lists::Walks))
-            .saturating_add(self.lists(Lists::Neg));
-        self.0.room.total().saturating_sub(used)
-    }
-
-    /// What is left for another window: of the room of the windows, and never more than of both.
+    /// What is left for another window: of the room of the windows, and never what the sessions took past theirs.
     pub(super) fn for_windows(&self, entries: u64) -> u64 {
-        self.0
-            .room
-            .windows
+        let lists = self
+            .lists(Lists::Walks)
+            .saturating_add(self.lists(Lists::Neg));
+        self.room_of_windows(entries)
             .saturating_sub(self.0.windows.load(Ordering::Relaxed))
             .saturating_sub(self.brought(entries))
-            .min(self.left(entries))
+            .saturating_sub(lists.saturating_sub(self.0.room.sessions))
+    }
+
+    /// The windows have no room left, and the ids that history brought into them take a quarter of it or more. With
+    /// fewer ids a hold would give little back and come again at once.
+    fn full(&self, entries: u64) -> bool {
+        let room = self.room_of_windows(entries);
+        let brought = self.brought(entries);
+        let used = brought.saturating_add(self.0.windows.load(Ordering::Relaxed));
+        brought > 0 && brought >= room / 4 && used >= room
     }
 
     /// The part of the room of the sessions that those of `of` may hold now: what the others leave, but the walks from
@@ -173,7 +202,7 @@ impl Account {
         most.saturating_sub(own) / WANTED_BYTES
     }
 
-    /// History gives its memory up: no credit, and an idle window closes at the next step of the plan.
+    /// History gives its memory up: no credit, and every window closes at the next step of the plan.
     pub(super) fn held(&self) -> bool {
         self.0.held.load(Ordering::Relaxed)
     }
@@ -214,8 +243,6 @@ pub(super) struct Guard {
     map: SharedMap,
     /// The folder of the cgroup of the process; a test gives one of its own.
     pub(super) cgroup: PathBuf,
-    /// The entries of the map at the last look that found it free: a window load holds it for long.
-    entries: u64,
 }
 
 impl Guard {
@@ -224,7 +251,6 @@ impl Guard {
             account,
             map,
             cgroup,
-            entries: 0,
         }
     }
 
@@ -233,37 +259,40 @@ impl Guard {
         self.account.held()
     }
 
-    /// The reason of a change of the hold, `None` with no change. It starts when nothing is left of the room, or when
-    /// the memory of the cgroup reaches 7/8 of its limit; it ends when the windows have a quarter of their room again
-    /// and the memory is below 3/4 of the limit. Not the room of both: the lists of the ended sessions leave at once,
-    /// and with the windows still full of the ids that history brought, the next sessions would soon end as these did.
-    pub(super) fn judge(&mut self) -> Option<String> {
-        if let Ok(map) = self.map.try_read() {
-            self.entries = u64::try_from(map.len()).unwrap_or(u64::MAX);
-        }
-        let room = self.account.0.room.total();
-        let left = self.account.left(self.entries);
+    /// The reason of a change of the hold, `None` with no change. It starts when the ids that history brought fill the
+    /// room of the windows, or when the memory of the cgroup reaches 7/8 of its limit. It ends when no window is open,
+    /// so history has given back what it can, and the memory is below 3/4 of the limit. No relay and no arrival decides
+    /// that: the runner closes a window whoever runs in it (`Runner::give_up`).
+    pub(super) fn judge(&self) -> Option<String> {
+        let account = &self.account;
         // A cgroup with no limit of its own holds other processes too: its reading says nothing of collect.
         let (used, limit) = self.reading().unwrap_or((0, u64::MAX));
-        let held = self.account.held();
-        let full = left == 0;
-        let near = used >= limit / 8 * 7;
-        let windows = self.account.for_windows(self.entries);
-        let free = windows >= self.account.0.room.windows / 4 && used < limit / 4 * 3;
-        let reason = match held {
-            false if near => {
-                format!("memory {used} >= 7/8 of {limit}: history sessions end, idle windows close")
-            }
-            false if full => format!(
-                "memory of history at its room of {room}: history sessions end, idle windows close"
-            ),
-            true if free => {
-                format!("memory {used} < 3/4 of {limit}, {left} of {room} left to history")
-            }
-            _ => return None,
-        };
-        self.account.0.held.store(!held, Ordering::Relaxed);
+        let held = account.held();
+        let reason = if held {
+            let gone = account.0.open.load(Ordering::Relaxed) == 0;
+            (gone && used < limit / 4 * 3)
+                .then(|| format!("memory {used} < 3/4 of {limit}, no window of history open"))
+        } else if used >= limit / 8 * 7 {
+            Some(format!(
+                "memory {used} >= 7/8 of {limit}: history sessions end, its windows close"
+            ))
+        } else {
+            self.filled().map(|room| {
+                format!("memory of history: its ids fill the {room} of its windows: history sessions end, its windows close")
+            })
+        }?;
+        account.0.held.store(!held, Ordering::Relaxed);
         Some(reason)
+    }
+
+    /// The room of the windows when the ids that history brought fill it. The map and the loads change under the lock of
+    /// the map (`Runner::weigh`), so both are read under it; a window load holds it for long and brings no such ids, so
+    /// the next look is soon enough.
+    fn filled(&self) -> Option<u64> {
+        let map = self.map.try_read().ok()?;
+        let entries = u64::try_from(map.len()).unwrap_or(u64::MAX);
+        let full = self.account.full(entries);
+        full.then(|| self.account.room_of_windows(entries))
     }
 
     /// The memory of the cgroup that the kernel cannot take back, and its limit. The page cache is in `memory.current`
@@ -284,7 +313,7 @@ impl Guard {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     #![allow(clippy::unwrap_used)]
 
     use super::super::admit::write_map;
@@ -305,20 +334,20 @@ mod tests {
     fn account_case_table() {
         let account = Account::new(ROOM);
         assert_eq!(account.for_windows(10), 1_000);
-        assert_eq!(account.left(10), 1_000 + 4 * WALK);
         // A load of 600 B that added 5 entries; 10 of arrival; 2 that history brought.
-        account.windows(600, 5);
+        account.arrived(10);
+        account.windows(1, 600, 5);
         assert_eq!(account.for_windows(15), 400);
         assert_eq!(account.for_windows(17), 400 - 2 * ENTRY);
         let mut walks = account.charge(Lists::Walks);
         let mut neg = account.charge(Lists::Neg);
         walks.set(WALK);
         neg.set(3 * WALK);
-        assert_eq!(account.left(17), 400 - 2 * ENTRY);
+        assert_eq!(account.for_windows(17), 400 - 2 * ENTRY);
         neg.set(3 * WALK + 300);
-        assert_eq!((account.for_windows(15), account.left(15)), (100, 100));
+        assert_eq!(account.for_windows(15), 100);
         neg.set(4 * WALK);
-        assert_eq!((account.for_windows(15), account.left(15)), (0, 0));
+        assert_eq!(account.for_windows(15), 0);
         neg.set(WALK);
         assert_eq!(account.lists(Lists::Neg), WALK);
         drop((walks, neg));
@@ -327,6 +356,30 @@ mod tests {
         // One that counts nowhere changes nothing.
         Charge::default().set(1 << 40);
         assert_eq!(account.for_windows(15), 400);
+    }
+
+    // Property: arrivals above the 48 h part take of the room of the windows, never its last quarter, however many they
+    // are; the count is that of the instant at which the first window opened, so what comes later counts as ids that
+    // history brought. Source of truth: docs/spec/flow.md#history-memory; the numbers here, in entries.
+    #[test]
+    fn arrivals_case_table() {
+        let account = Account::new(ARRIVALS);
+        for (entries, room) in [
+            (0, 100),
+            (1_000, 100),
+            (1_040, 60),
+            (1_075, 25),
+            (1_080, 25),
+            (1 << 40, 25),
+        ] {
+            assert_eq!(account.for_windows(entries), room * ENTRY, "{entries}");
+            assert_eq!(account.room_of_windows(entries), room * ENTRY, "{entries}");
+        }
+        account.arrived(1_040);
+        account.windows(1, 10 * ENTRY, 5);
+        assert_eq!(account.for_windows(1_045), 50 * ENTRY);
+        assert_eq!(account.for_windows(1_055), 40 * ENTRY);
+        assert_eq!(account.room_of_windows(1_055), 60 * ENTRY);
     }
 
     // Property: neither method takes the room of the other. Walks start in a quarter of it whatever the NIP-77 sessions
@@ -406,17 +459,24 @@ mod tests {
         assert_eq!(account.for_wanted(FIRST - 630), 1);
     }
 
+    /// 1,000 entries for the 48 h part, 100 for the windows and 100 for the sessions.
+    const ARRIVALS: Room = Room {
+        arrival: 1_000 * ENTRY,
+        windows: 100 * ENTRY,
+        sessions: 100 * ENTRY,
+    };
+
     /// A folder with the files of a cgroup, gone with its value.
-    struct Cgroup(PathBuf);
+    pub(in crate::collect) struct Cgroup(pub(in crate::collect) PathBuf);
 
     impl Cgroup {
-        fn new(name: &str) -> Cgroup {
+        pub(in crate::collect) fn new(name: &str) -> Cgroup {
             let dir = std::env::temp_dir().join(format!("bb-{name}-{}", std::process::id()));
             std::fs::create_dir_all(&dir).unwrap();
             Cgroup(dir)
         }
 
-        fn write(&self, current: u64, cache: u64, max: &str) {
+        pub(in crate::collect) fn write(&self, current: u64, cache: u64, max: &str) {
             let stat = format!("anon 1\nfile {cache}\ninactive_file {cache}\nactive_file 0\n");
             for (name, text) in [
                 ("memory.current", current.to_string()),
@@ -440,7 +500,7 @@ mod tests {
     #[test]
     fn guard_case_table_of_the_cgroup() {
         let cgroup = Cgroup::new("guard");
-        let mut guard = Guard::new(Account::default(), SharedMap::default(), cgroup.0.clone());
+        let guard = Guard::new(Account::default(), SharedMap::default(), cgroup.0.clone());
         assert_eq!(guard.judge(), None, "no files");
         for (current, cache, max, changes, held) in [
             (874, 0, "1000", false, false),
@@ -462,38 +522,69 @@ mod tests {
         }
     }
 
-    // Property: with no reading, the account alone holds: from the instant at which nothing of both rooms is left until
-    // the windows have a quarter of theirs again. The lists that leave with their sessions do not end it: the ids that
-    // history brought into the open windows are still there. Source of truth: docs/spec/flow.md#history-memory; the
-    // numbers here.
+    // Property: with no reading, the account alone holds: from the instant at which the ids that history brought take a
+    // quarter of the room of the windows or more and fill it with the loads, until no window is open. Nothing flaps: the
+    // lists that leave with their sessions do not end the hold, as the ids are still there, and ids that would give
+    // little back start none. Source of truth: docs/spec/flow.md#history-memory; the numbers here, in entries.
     #[test]
     fn guard_case_table_of_the_account() {
         let account = Account::new(Room {
             arrival: 0,
-            windows: 100 * ENTRY,
-            sessions: 100 * ENTRY,
+            ..ARRIVALS
         });
         let none = std::env::temp_dir().join("bb-no-such-cgroup");
         let map = SharedMap::default();
         let ids = bigbrotr_replay::fixtures::synthetic_at(120, 1_700_000_000);
-        let mut guard = Guard::new(account.clone(), Arc::clone(&map), none);
+        let guard = Guard::new(account.clone(), Arc::clone(&map), none);
         let mut lists = account.charge(Lists::Neg);
-        for (brought, sessions, changes, held) in [
-            (0, 199, false, false),
-            (120, 79, false, false),
-            (120, 80, true, true),
-            (120, 0, false, true),
-            (76, 0, false, true),
-            (75, 0, true, false),
-            (75, 125, true, true),
+        for (open, load, brought, sessions, changes, held) in [
+            (1, 0, 0, 199, false, false),
+            (1, 0, 99, 0, false, false),
+            (1, 0, 120, 80, true, true),
+            (1, 0, 120, 0, false, true),
+            (1, 0, 76, 0, false, true),
+            (1, 0, 0, 0, false, true),
+            (0, 0, 75, 0, true, false),
+            (0, 0, 75, 125, false, false),
+            (2, 100, 24, 0, false, false),
+            (2, 76, 24, 0, false, false),
+            (2, 75, 25, 0, true, true),
+            (1, 75, 0, 0, false, true),
+            (0, 0, 0, 0, true, false),
         ] {
             let mut now = bigbrotr_store::dedupe::Map::new();
             assert!(ids[..brought].iter().all(|e| now.skip(e, 0)));
             *write_map(&map) = now;
+            account.windows(open, load * ENTRY, 0);
             lists.set(sessions * ENTRY);
-            let case = format!("{brought} brought, {sessions}");
+            let case =
+                format!("{open} windows of {load}, {brought} brought, {sessions} of the sessions");
             assert_eq!(guard.judge().is_some(), changes, "{case}");
             assert_eq!(guard.held(), held, "{case}");
+        }
+    }
+
+    // Property: arrivals above the 48 h part, by 80% of the room of the windows and by all of it, start no hold and keep
+    // none: history has nothing to give back for them. A hold that the cgroup started ends at the first look that finds
+    // the memory free and no window open. Source of truth: docs/spec/flow.md#history-memory; the numbers here.
+    #[test]
+    fn arrivals_hold_no_history() {
+        for arrivals in [1_080, 1_100] {
+            let account = Account::new(ARRIVALS);
+            let map = SharedMap::default();
+            let ids = bigbrotr_replay::fixtures::synthetic_at(arrivals, 1_700_000_000);
+            assert!(ids.iter().all(|e| write_map(&map).skip(e, 0)));
+            let cgroup = Cgroup::new(&format!("arrivals-{arrivals}"));
+            cgroup.write(100, 0, "1000");
+            let guard = Guard::new(account.clone(), map, cgroup.0.clone());
+            let mut lists = account.charge(Lists::Neg);
+            lists.set(120 * ENTRY);
+            assert_eq!(guard.judge(), None, "{arrivals}: no hold");
+            cgroup.write(900, 0, "1000");
+            assert!(guard.judge().is_some() && guard.held(), "{arrivals}");
+            cgroup.write(100, 0, "1000");
+            assert!(guard.judge().is_some() && !guard.held(), "{arrivals}");
+            assert_eq!(guard.judge(), None, "{arrivals}: no hold again");
         }
     }
 }

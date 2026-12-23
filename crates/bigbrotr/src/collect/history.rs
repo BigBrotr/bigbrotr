@@ -10,7 +10,7 @@
 //!
 //! A window opens only when its ids fit the memory that the map has left (docs/spec/collect.md#dedupe-map, "The memory
 //! left"), and a session starts only when its lists fit theirs. `memory::Account` counts both, also what history brings
-//! into a window later; while it holds (`memory::Guard`), a step closes each idle window. The plan knows no density
+//! into a window later; while it holds (`memory::Guard`), a step closes every window. The plan knows no density
 //! before a range is read, so it opens the whole free range, `Runner::measure` counts it and the part that
 //! `plan::fit_around` gives opens; the plan runs again after each window that opens, as its sessions depend on the cut.
 //!
@@ -234,11 +234,6 @@ impl Room {
             windows: left - left / 2,
             sessions: left / 2,
         }
-    }
-
-    /// What history may hold beside its permits and the 48 h part of the map.
-    pub(super) fn total(self) -> u64 {
-        self.windows.saturating_add(self.sessions)
     }
 }
 
@@ -571,7 +566,7 @@ impl Runner {
             .map(|(s, _)| *s)
             .collect();
         for session in held {
-            self.interrupt(session, at).await;
+            self.end_wait(session, Status::Interrupted, at).await;
         }
         self.parts.hub.close();
         // The ends that the stage gave before that and no loop read: the stage writes them as those that come now.
@@ -937,7 +932,7 @@ impl Runner {
             // A session that the actor ended waits on its wanted ids here: it ends now. Any other ends in the actor,
             // at the same instant, by its stop.
             if run.ended.is_some() {
-                self.interrupt(session, at).await;
+                self.end_wait(session, Status::Interrupted, at).await;
             }
         }
         for w in &mut self.windows {
@@ -1288,6 +1283,7 @@ impl Runner {
         // NIP-77 relay only a walk that adds no `wanted` row (`Inputs::nip77`; docs/spec/flow.md#neg).
         let mut asked = HashSet::new();
         let mut held_hosts = HashMap::new();
+        let unloaded = self.unloaded();
         // Before the sweep of this step: the relays that found no place at the last one get theirs.
         let mut ways = self.ways(actors.iter().copied());
         ways.keep(self.sweep.lacks);
@@ -1309,6 +1305,7 @@ impl Runner {
             if let Some(u) = &held {
                 held_hosts.insert(relay, u.host().to_owned());
             } else if !(self.probing.contains(&relay)
+                || unloaded.contains(&relay)
                 || self.ladder.waits(relay, u64::try_from(now_ms).unwrap_or(0)))
             {
                 asked.insert(relay);
@@ -1351,6 +1348,10 @@ impl Runner {
                 walks_history: !self.walked.contains(&relay),
             });
         }
+        let held = self.parts.hub.account().held();
+        if held {
+            self.give_up().await;
+        }
         for w in &mut self.windows {
             w.ending.retain(|s| self.parts.hub.ending(*s));
             if !w.ending.is_empty() {
@@ -1377,7 +1378,7 @@ impl Runner {
             // with room for as many rows as its relay has.
             wanted_start: self.setup.wanted.per_relay.div_ceil(2),
             memory: self.memory_left(),
-            floor: plan::floor(self.setup.room.windows, self.cut, clock),
+            floor: plan::floor(self.room_of_windows(), self.cut, clock),
             density: Vec::new(),
         };
         // One function says what is left, for the plan and for `relays.history_done` (docs/spec/collect.md#history-asks).
@@ -1394,8 +1395,10 @@ impl Runner {
         self.parts
             .tally
             .history(inputs.relays.iter().map(|r| r.id).collect(), left, &holding);
-        if self.parts.hub.account().held() {
-            // The ids of an idle window are the last that history gives up (docs/spec/flow.md#history-memory).
+        if held {
+            // Every window closes, also one whose session still runs: a slow answer can last for hours, and the ids that
+            // all relays brought stay as long as their window (docs/spec/flow.md#history-memory).
+            inputs.open.iter_mut().for_each(|o| o.relays.clear());
             self.give_way(&mut inputs.open, &BTreeSet::new());
         }
         let mut relays = std::mem::take(&mut inputs.relays);
@@ -1425,6 +1428,35 @@ impl Runner {
         }
         self.lacks = lacks;
         Ok(())
+    }
+
+    /// History gives its memory up: each session that only waits for its bodies ends `no_credit` now, whatever request is
+    /// in flight, as one slow answer can last for hours. The bodies that came get their rows with the final row, and
+    /// those that still come are stored: the sweep deletes their `wanted` rows. A session at work ends in its actor, at
+    /// credit 0.
+    async fn give_up(&mut self) {
+        let waits = |r: &Run| r.ended.is_some() && r.delete.is_none();
+        let sessions: Vec<SessionId> = self
+            .runs
+            .iter()
+            .filter(|(_, r)| waits(r))
+            .map(|(s, _)| *s)
+            .collect();
+        for session in sessions {
+            self.fetch.forget(session);
+            self.end_wait(session, Status::NoCredit, now_ms()).await;
+        }
+    }
+
+    /// The relays with a session whose window a hold closed: it runs on, and its relay gets no other one before its end.
+    fn unloaded(&self) -> BTreeSet<RelayId> {
+        let loaded: BTreeSet<RelayId> = self
+            .windows
+            .iter()
+            .flat_map(|w| w.relays.iter().copied())
+            .collect();
+        let runs = self.runs.values().map(|r| r.relay);
+        runs.filter(|r| !loaded.contains(r)).collect()
     }
 
     /// Ends the wait of each idle window that holds no second of `needed`: the plan closes it in this step, and not
@@ -1459,7 +1491,7 @@ impl Runner {
             self.waits
                 .retain(|_, w| w.holds(inputs.memory, inputs.floor));
             // A second that fits no window at all frees nothing by it.
-            let room = self.setup.room.windows;
+            let room = self.room_of_windows();
             if self.waits.values().any(|w| w.second <= room) {
                 self.give_way(&mut inputs.open, &needed);
             }
@@ -1513,14 +1545,14 @@ impl Runner {
                     idle_since: inputs.clock,
                 });
                 inputs.memory = self.memory_left();
-                inputs.floor = plan::floor(self.setup.room.windows, self.cut, inputs.clock);
+                inputs.floor = plan::floor(self.room_of_windows(), self.cut, inputs.clock);
                 continue;
             }
             let wait = Wait {
                 second: needs(second(newest)),
                 range: needs(room),
             };
-            let windows = self.setup.room.windows;
+            let windows = self.room_of_windows();
             let (load, beside) = loads(second(newest));
             let alone = load.saturating_add(beside);
             if alone > windows {
@@ -1549,16 +1581,27 @@ impl Runner {
         }
     }
 
+    /// The entries of the map now.
+    fn entries(&self) -> u64 {
+        count(super::admit::read_map(&self.parts.map).len())
+    }
+
     /// The bytes that the account leaves for another window (`memory::Account`), less the reads beside the open ones.
     fn memory_left(&self) -> u64 {
-        let entries = count(super::admit::read_map(&self.parts.map).len());
-        let left = self.parts.hub.account().for_windows(entries);
+        let left = self.parts.hub.account().for_windows(self.entries());
         left.saturating_sub(self.beside())
     }
 
-    /// The loads of the open windows to the account.
+    /// What the windows may take now (`memory::Account::room_of_windows`).
+    fn room_of_windows(&self) -> u64 {
+        self.parts.hub.account().room_of_windows(self.entries())
+    }
+
+    /// The loads of the open windows to the account. Under the lock of the map that they change: `memory::Guard` reads
+    /// both, and a load that only one of them shows would be ids that history brought.
     fn weigh(&self) {
         self.parts.hub.account().windows(
+            count(self.windows.len()),
             self.windows.iter().map(|w| w.load).sum(),
             self.windows.iter().map(|w| w.added).sum(),
         );
@@ -1669,23 +1712,25 @@ impl Runner {
         let provenance = self.setup.provenance;
         let read =
             dedupe::Window::read(&self.parts.store, w.t_from, w.t_to, relays, provenance).await?;
-        let (map, added) = {
+        {
             let mut map = super::admit::write_map(&self.parts.map);
             let before = map.len();
+            if self.windows.is_empty() {
+                self.parts.hub.account().arrived(count(before));
+            }
             let id = map.load_window(read);
-            (id, count(map.len() - before))
-        };
-        self.windows.push(Win {
-            window: w,
-            map,
-            relays: BTreeSet::new(),
-            idle_since: clock,
-            ending: Vec::new(),
-            load,
-            beside,
-            added,
-        });
-        self.weigh();
+            self.windows.push(Win {
+                window: w,
+                map: id,
+                relays: BTreeSet::new(),
+                idle_since: clock,
+                ending: Vec::new(),
+                load,
+                beside,
+                added: count(map.len() - before),
+            });
+            self.weigh();
+        }
         let left = self.memory_left();
         let (t_from, t_to) = (w.t_from, w.t_to);
         tracing::info!(t_from, t_to, bytes = load, left, "history window opens");
@@ -1708,13 +1753,20 @@ impl Runner {
         if closed.is_empty() {
             return false;
         }
-        self.weigh();
         {
             let mut map = super::admit::write_map(&self.parts.map);
             for (_, id) in &closed {
                 map.close_window(*id);
             }
             map.expire(now_ms());
+            self.weigh();
+        }
+        for (session, run) in &self.runs {
+            if run.class == Class::Nip77
+                && closed.iter().any(|(w, _)| w.contains(run.window.t_from))
+            {
+                self.parts.hub.unload(*session);
+            }
         }
         for (w, _) in &closed {
             tracing::info!(t_from = w.t_from, t_to = w.t_to, "history window closes");
@@ -1919,7 +1971,7 @@ impl Runner {
             Ok(w) => w,
             Err(err) => {
                 tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
-                self.interrupt(session, now_ms()).await;
+                self.end_wait(session, Status::Interrupted, now_ms()).await;
                 return;
             }
         };
@@ -2036,12 +2088,12 @@ impl Runner {
         }
     }
 
-    /// Ends a session that waits on its wanted ids `interrupted` at `at_ms`: its open ids keep their rows. So does a
+    /// Ends a session that waits on its wanted ids with `status` at `at_ms`: its open ids keep their rows. So does a
     /// session that waits on the delete of its void rows: the delete stops first, as no statement of it may start
     /// after the final row, and the rows that it left stay, as those of any session that ends `interrupted`. A
     /// statement that the store had sent still ends; the relay has no actor then, and gets one at the earliest at the
     /// next read of the registry.
-    async fn interrupt(&mut self, session: SessionId, at_ms: i64) {
+    async fn end_wait(&mut self, session: SessionId, status: Status, at_ms: i64) {
         let Some(run) = self.runs.get_mut(&session) else {
             return;
         };
@@ -2053,7 +2105,7 @@ impl Runner {
             // Until the task is gone: it sends no statement after this.
             let _ = delete.await;
         }
-        e.status = Status::Interrupted;
+        e.status = status;
         e.ended_ms = e.ended_ms.max(at_ms.min(now_ms()));
         self.finish(session, e).await;
     }

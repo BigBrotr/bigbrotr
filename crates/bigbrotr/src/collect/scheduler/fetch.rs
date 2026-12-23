@@ -551,9 +551,10 @@ impl Fetch {
         }
     }
 
-    /// The session leaves. An id that no session holds and no request carries goes too: its count lives on in its
-    /// `wanted` row. An id it queued takes a relay again for the sessions left.
-    fn forget(&mut self, session: SessionId) {
+    /// The session leaves, and waits for none of its open requests: `report` takes their ends without it. An id that no
+    /// session holds and no request carries goes too: its count lives on in its `wanted` row. An id it queued takes a
+    /// relay again for the sessions left.
+    pub(crate) fn forget(&mut self, session: SessionId) {
         let Some(s) = self.sessions.remove(&session) else {
             return;
         };
