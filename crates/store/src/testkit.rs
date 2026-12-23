@@ -960,17 +960,24 @@ async fn leftovers(
     Ok(())
 }
 
-/// Whether a query runs in a ClickHouse database of `pair`, or one has a part made after `since`: a harness of `gates/`
+/// Whether a query or a merge runs in a ClickHouse database of `pair`, or one has a part made or a SELECT ended after
+/// `since` (only a SELECT: a killed test leaves the CREATE and the GRANT of its own in the log). A harness of `gates/`
 /// has a database of such a name in ClickHouse only, so no client in PostgreSQL shows that it is at work.
 async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool, String> {
     ch.query(
         "SELECT count() > 0 FROM (SELECT 1 FROM system.processes WHERE startsWith(current_database, ?) \
          UNION ALL SELECT 1 FROM system.parts WHERE startsWith(database, ?) \
          AND toUnixTimestamp(modification_time) > ? \
-         UNION ALL SELECT 1 FROM system.merges WHERE startsWith(database, ?))",
+         UNION ALL SELECT 1 FROM system.merges WHERE startsWith(database, ?) \
+         UNION ALL SELECT 1 FROM system.query_log WHERE event_date >= toDate(toDateTime(?)) \
+         AND toUnixTimestamp(event_time) > ? AND query_kind = 'Select' \
+         AND arrayExists(d -> startsWith(d, ?), databases))",
     )
     .bind(pair)
     .bind(pair)
+    .bind(since)
+    .bind(pair)
+    .bind(since)
     .bind(since)
     .bind(pair)
     .fetch_one::<bool>()
