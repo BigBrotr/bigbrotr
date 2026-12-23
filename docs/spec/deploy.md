@@ -147,13 +147,9 @@ name: bigbrotr
 x-bigbrotr-env: &bbenv
   BIGBROTR_CLICKHOUSE_URL: http://clickhouse:8123/bigbrotr
   BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
-  BIGBROTR_BACKUP_URL: ${BIGBROTR_BACKUP_URL:-}
-  BIGBROTR_INSTANCE: ${BIGBROTR_INSTANCE:-}
   BIGBROTR_TOR_PROXY: socks5h://tor:9050  # read only when networks holds "tor" (v0.5)
 x-bigbrotr: &bb
   image: ghcr.io/bigbrotr/bigbrotr:0.6.0@sha256:5b0c…e41a
-  volumes:                          # a missing file stops the container; the short form makes a folder of root in its place
-    - &toml {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
   environment: *bbenv
   user: "${BIGBROTR_UID:?run bigbrotr init}:${BIGBROTR_GID:?run bigbrotr init}"
   read_only: true
@@ -247,7 +243,9 @@ services:
   cli:                              # v0.3
     <<: *bb
     profiles: [cli]                 # only for: docker compose run --rm cli ...
-    volumes: [".:/work", *toml]
+    volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
+      - .:/work
+      - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
     working_dir: /work              # writes deploy/, .env block, secrets/, compose.yaml, *.restored
     environment:
       <<: *bbenv

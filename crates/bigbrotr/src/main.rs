@@ -1236,8 +1236,8 @@ mod tests {
     }
 
     // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores of
-    // this process, and none for a file with no `memory`. With no file, or one that has an error for it, it does not
-    // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
+    // this process. With no file, or one that has an error for it, as no `memory`, it does not start: exit 2, as every
+    // role. A key of another service is not its business, so a wrong one changes nothing.
     // `--dry-run` writes nothing and reads no file. Source of truth: the shares of
     // docs/spec/config.md#shares, 62 % of memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and
     // 13,548,560,138 for 24 GB, by hand; the files written here.
@@ -1263,24 +1263,24 @@ mod tests {
             (
                 "6gb",
                 format!("{relays}[resources]\nmemory = \"6GB\"\n"),
-                Ok(Some(2_388_560_138)),
+                Ok(2_388_560_138),
             ),
             (
                 "24gb",
                 format!("{relays}[resources]\nmemory = \"24GB\"\n"),
-                Ok(Some(13_548_560_138)),
+                Ok(13_548_560_138),
             ),
             (
                 "own",
                 "[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(Some(2_388_560_138)),
+                Ok(2_388_560_138),
             ),
             (
                 "small",
                 "[resources]\nmemory = \"5GB\"\n".to_owned(),
                 Err(2),
             ),
-            ("none", relays.to_owned(), Ok(None)),
+            ("none", relays.to_owned(), Err(2)),
             (
                 "unknown",
                 format!("{relays}relay = 1\n[resources]\nmemory = \"6GB\"\n"),
@@ -1294,12 +1294,12 @@ mod tests {
             (
                 "since",
                 "[collect]\nsince = 5\n[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Ok(Some(2_388_560_138)),
+                Ok(2_388_560_138),
             ),
         ] {
             let path = file(case, &text);
-            let want = want.map(|share: Option<u64>| {
-                share.map(|clickhouse_share| Machine {
+            let want = want.map(|clickhouse_share| {
+                Some(Machine {
                     clickhouse_share,
                     cores,
                 })

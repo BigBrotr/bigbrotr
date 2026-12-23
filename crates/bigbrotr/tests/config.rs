@@ -243,7 +243,12 @@ fn role_with_no_valid_file_says_what_to_run() {
         "[collect]\nrelays = [\"wss://user:hunter2@relay.example.com\"]\n[resources]\nmemory = 6\n",
     );
     let wrong = wrong.to_str().unwrap();
-    for (role, errors) in [("collect", 2), ("census", 1), ("maintain", 2)] {
+    for (role, errors) in [
+        ("migrate", 1),
+        ("collect", 2),
+        ("census", 1),
+        ("maintain", 2),
+    ] {
         let start = |path: &str| -> Vec<Value> {
             let out = bin()
                 .args(["-c", path, role])

@@ -149,6 +149,7 @@ async fn backup(db: &TempDb, dir: &Path, env: &[(&str, String)]) -> Vec<(String,
     assert!(ready, "the test S3 takes no object write");
     target.delete("backups/ready").await.unwrap();
 
+    common::copies(dir);
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["backup", "run"])
         .envs(env.iter().map(|(k, v)| (*k, v)))

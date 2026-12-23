@@ -1452,7 +1452,6 @@ async fn backup_piece(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
@@ -1682,20 +1681,14 @@ mod tests {
             .unwrap_or_else(|| panic!("no flags line: {fdinfo}"));
         assert_eq!(flags & O_NONBLOCK, O_NONBLOCK, "flags {flags:o}");
         drop(opened);
-        let (why, fix) = ("why", "fix");
-        assert!(read_checked(&regular, &checked, why, fix).unwrap() == right);
+        assert!(read_checked(&regular, &checked).unwrap() == right);
         let fifo = dir.join("fifo");
         mkfifo(&fifo);
         for swapped in [fifo.as_path(), Path::new("/dev/null")] {
-            let e = read_checked(swapped, &checked, why, fix).unwrap_err();
+            let e = read_checked(swapped, &checked).unwrap_err();
             assert_eq!(e.exit_code(), 2, "{e}");
-            assert_eq!(
-                e.to_string(),
-                format!(
-                    "{} is not a regular file, so why; nothing was written",
-                    swapped.display()
-                )
-            );
+            let head = format!("{} is not a regular file: ", swapped.display());
+            assert!(e.to_string().starts_with(&head), "{e}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }

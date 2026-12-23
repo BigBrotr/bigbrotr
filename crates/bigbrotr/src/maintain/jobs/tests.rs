@@ -244,13 +244,19 @@ async fn s3(db: &TempDb) -> S3 {
     }
     assert!(ready, "the test S3 takes no object write");
     target.delete("backups/ready").await.unwrap();
-    let credentials = std::env::temp_dir().join(format!("{}-backup_credentials", db.name()));
+    let copies = std::env::temp_dir().join(format!("{}-install", db.name()));
+    std::fs::create_dir(&copies).unwrap();
+    for name in bigbrotr_store::ops::backup::COPIED {
+        std::fs::write(copies.join(name), "").unwrap();
+    }
+    let credentials = copies.join("backup_credentials");
     std::fs::write(&credentials, KEYS).unwrap();
     std::fs::set_permissions(&credentials, Permissions::from_mode(0o600)).unwrap();
     S3 {
         facts: Facts {
             backup_url: Some(url),
             credentials,
+            copies,
             ..Facts::default()
         },
         target,
@@ -263,7 +269,7 @@ impl S3 {
         for folder in ["backups", "pieces"] {
             self.target.remove(folder).await.unwrap();
         }
-        std::fs::remove_file(&self.facts.credentials).unwrap();
+        std::fs::remove_dir_all(&self.facts.copies).unwrap();
     }
 }
 
