@@ -139,7 +139,7 @@ async fn no_holder_left_equals_direct() {
     rig.ch("INSERT INTO current SELECT kind, pubkey, 'x', max((created_at, bitNot(id))), 2 FROM events WHERE kind = 30023 GROUP BY ALL")
         .await;
     rig.ch(&format!(
-        "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{author}'), '', {T})",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{author}'), '', {T})",
         hex32(0xe0, 1_010)
     ))
     .await;

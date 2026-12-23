@@ -22,9 +22,8 @@ WITH
     SELECT f.created_at AS created_at, f.id AS id, f.relay AS r,
            multiIf(f.horizon, 'retention', c.cause = '', 'unexplained', c.cause) AS cause
     FROM removals_in_force(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, d = {d:UInt16}) AS f
-    LEFT ANY JOIN gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, kind_from = 0,
-                              kind_to = 65535, author = '', since = toDateTime64(0, 3, 'UTC'),
-                              until = toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC')) AS c
+    LEFT ANY JOIN gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
+                              since = toDateTime64(0, 3, 'UTC'), until = toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC')) AS c
       ON c.created_at = f.created_at AND c.id = f.id AND c.relay = f.relay AND c.at = f.at)
 SELECT {m:UInt32}, kind, count(), countIf(unaudited AND NOT caused), countIf(caused),
        countIf(lost AND NOT unaudited), {d:UInt16}

@@ -18,7 +18,8 @@ const DIRECT: &str = "\
 WITH
   ev AS (SELECT DISTINCT kind, pubkey, created_at, id, tags, lower(hex(id)) AS name, lower(hex(pubkey)) AS author FROM events),
   named AS (
-    SELECT e.created_at AS created_at, e.id AS id, e.kind AS kind, q.created_at AS q_at, q.id AS q_id, q.tags AS q_tags,
+    SELECT e.created_at AS created_at, e.id AS id, e.kind AS kind, q.created_at AS q_at, q.id AS q_id,
+           arraySort(arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', q.tags))) AS asks,
            multiIf(q.kind = 62, 'v', has(q.tags, ['e', e.name]), 'e', 'a') AS by
     FROM ev AS e CROSS JOIN ev AS q
     WHERE toYYYYMM(toDateTime(least(e.created_at, 4294967295))) = 202611 AND (
@@ -27,14 +28,14 @@ WITH
              AND has(q.tags, ['a', concat('30023:', e.author, ':', e.tags[1][2])])
           OR q.kind = 62 AND e.created_at <= q.created_at
              AND (q.pubkey = e.pubkey OR e.kind = 1059 AND has(e.tags, ['p', q.author])))
-    ORDER BY q_at DESC LIMIT 1 BY id, by),
+    ORDER BY q_at DESC, q_id DESC LIMIT 1 BY id, by, asks),
   copies AS (SELECT created_at, id, if(relay = 3, 1, relay) AS r, method, min(first_seen) AS at
              FROM sightings WHERE src = 0 GROUP BY created_at, id, relay, method),
   asked AS (
     SELECT n.created_at AS created_at, n.id AS id, any(n.kind) AS kind, s.r AS r, min(s.at) AS t_req
     FROM named AS n INNER JOIN copies AS s ON s.created_at = n.q_at AND s.id = n.q_id
     INNER JOIN relays AS u ON if(u.id = 3, 1, u.id) = s.r
-    WHERE n.by != 'v' OR has(n.q_tags, ['relay', 'ALL_RELAYS']) OR has(n.q_tags, ['relay', u.url])
+    WHERE n.by != 'v' OR hasAny(n.asks, ['ALL_RELAYS', u.url])
     GROUP BY created_at, id, r),
   held AS (
     SELECT a.created_at AS created_at, a.id AS id, any(a.kind) AS kind, a.r AS r, any(a.t_req) AS t_req, max(c.at) AS last_seen
@@ -154,7 +155,8 @@ pub(crate) async fn relays(rig: &Rig, n: u32) {
 // the latest thing that the relay said of it an hour after that or later, for the last request that names the target. A
 // removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force.
 // The targets are those of the same author: a note by its id, the versions of an article up to the request, and what an
-// author who vanished from a relay had there, with the gift wraps for them, which stay unknown. The same input gives
+// author who vanished from a relay had there, with the gift wraps for them, which stay unknown; of two such requests in
+// one second, each asks the relays of its own scope. The same input gives
 // the same rows, a new check replaces its cell, and slices of one event give the rows of one slice. Source of truth: the
 // class written beside each case here, and the direct query.
 #[tokio::test]
@@ -270,6 +272,21 @@ async fn deletion_compliance_equals_direct() {
     events.push(given(vanish(4, 22, "wss://r50.example"), &two, ASKED));
     events.push(given(vanish(5, 25, "ALL_RELAYS"), &two, ASKED));
 
+    // Two requests of one author in one second: 70 gave the one that names 71, so nothing asked 70. 72 gave one that
+    // names every relay, with one more value in its tag.
+    let every = vanish(8, 36, "ALL_RELAYS");
+    let every = Ev {
+        tags: vec![["relay", "ALL_RELAYS", "x"].map(String::from).to_vec()],
+        ..every
+    };
+    events.extend([
+        given(old(7, 33), &[70, 71], before),
+        given(vanish(7, 34, "wss://r70.example"), &[], ASKED),
+        given(vanish(7, 35, "wss://r71.example"), &[70, 71], ASKED),
+        given(old(8, 37), &[72], before),
+        given(every, &[72], ASKED),
+    ]);
+
     // Two requests for one note: the second one counts, and what the relay said before it does not.
     let twice = given(
         Ev::new(1, &author(6), START + 50, &id(30), D),
@@ -284,12 +301,27 @@ async fn deletion_compliance_equals_direct() {
     ]);
     rig.write(&events).await;
     rig.ch(&format!(
-        "INSERT INTO deletion VALUES \
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
          ('e', unhex('{0}'), unhex('{1}'), '', {T}), ('e', unhex('{2}'), unhex('{1}'), '', {T}), \
          ('e', unhex('{3}'), unhex('{1}'), '', {T}), ('a', '{coordinate}', unhex('{4}'), '', {START} + 20), \
-         ('v', unhex('{5}'), unhex('{5}'), 'wss://r50.example', {T}), ('v', unhex('{6}'), unhex('{6}'), '', {T}), \
-         ('e', unhex('{7}'), unhex('{8}'), '', {T}), ('e', unhex('{7}'), unhex('{8}'), '', {T} + {DAY})",
-        id(1), author(1), id(9), id(5), author(3), author(4), author(5), id(30), author(6)
+         ('e', unhex('{5}'), unhex('{6}'), '', {T}), ('e', unhex('{5}'), unhex('{6}'), '', {T} + {DAY})",
+        id(1), author(1), id(9), id(5), author(3), id(30), author(6)
+    ))
+    .await;
+    let vanished = [
+        (4, "wss://r50.example", 22),
+        (5, "", 25),
+        (7, "wss://r70.example", 34),
+        (7, "wss://r71.example", 35),
+        (8, "", 36),
+    ];
+    let vanished = vanished.map(|(of, scope, n)| {
+        let (of, n) = (author(of), id(n));
+        format!("('v', unhex('{of}'), unhex('{of}'), '{scope}', {T}, ({T}, unhex('{n}')))")
+    });
+    rig.ch(&format!(
+        "INSERT INTO deletion VALUES {}",
+        vanished.join(", ")
     ))
     .await;
     for (relay, _, says) in &cases {
@@ -303,6 +335,7 @@ async fn deletion_compliance_equals_direct() {
     // The horizon is above every event of the month on 50, the restricted ones too.
     say(&rig, 50, &gone_from_50[0], Horizon(LATER)).await;
     say(&rig, 60, &twice, Check("served", LATER)).await;
+    say(&rig, 70, &old(7, 33), Check("served", LATER)).await;
 
     let mut expected = Vec::new();
     for (relay, class, _) in &cases {
@@ -326,6 +359,7 @@ async fn deletion_compliance_equals_direct() {
         .map(String::from),
     );
     expected.extend(["51 1059 1 0 0 0", "60 1 1 0 0 0"].map(String::from));
+    expected.extend(["71 1 1 0 0 0", "72 1 1 0 0 0"].map(String::from));
     expected.sort_by_key(|row| {
         row.split(' ')
             .map(|n| n.parse::<u64>().unwrap())

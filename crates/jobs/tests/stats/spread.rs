@@ -3,6 +3,7 @@
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::run::{apart, jobs, limited, memory, sent, slice};
 
 /// The day of the first live arrival of an event that the step of `D` counts.
 const FIRST: i32 = D - 8;
@@ -174,4 +175,83 @@ async fn arrival_spread_equals_direct() {
     rig.checkpoint("arrival_spread", D - 1, "ok").await;
     rig.run(D).await;
     assert_eq!(rig.read(ROWS).await, expected);
+}
+
+// Property: a second of 60,000 events, which does not fit one statement, gives the two tables that read the record itself
+// the rows of a run with no limit: the statement of the month fails with code 241, and those that end well name parts of
+// the ids that do not overlap. A horizon and an audit, which no id cuts, count once. Source of truth: the run with no
+// limit, the numbers written here, the direct query, and `system.query_log`.
+#[tokio::test]
+async fn a_second_over_the_limit_is_cut() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 1, unhex('{}'), {NOON}, toFixedString(unhex(hex(sipHash128(number))), 32), 1, 'full', {FIRST} \
+         FROM numbers(60000)",
+        hex32(1, 1)
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, arrayJoin([1, 2]) AS relay, 'live', 0, \
+                fromUnixTimestamp64Milli(toInt64({NOON} * 1000 + cityHash64(id, relay) % 36000000)), {FIRST}, 1 \
+         FROM events"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+         SELECT created_at, id, 2, toDateTime64({T} + 60, 3, 'UTC'), if(id < unhex('40'), 'back', 'gone'), 1 FROM events"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+         (2, toDateTime64({T} + 60, 3, 'UTC'), 1, 'anon', {NOON}, {T}, 5)"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status, compared) VALUES \
+         (1, 2, 'anon', 'neg', {NOON}, {T}, {T}, {T} + 60, 'ok', 60000)"
+    ))
+    .await;
+    rig.run(D).await;
+    let removals =
+        "SELECT relay, retention, unexplained, back, audited FROM relay_removal_month FINAL";
+    // Each with a limit under the memory of its whole second, 12 MiB and 106 MiB here.
+    let tables = [
+        ("arrival_spread", ROWS, 10_000_000),
+        ("relay_removal_month", removals, 70_000_000),
+    ];
+    let mut whole = Vec::new();
+    for (table, rows, _) in tables {
+        assert_eq!(sent(&rig, table, 1).await.len(), 1);
+        whole.push(rig.read(rows).await);
+        rig.ch(&format!("TRUNCATE TABLE {table}")).await;
+    }
+    assert_eq!(whole[0], rig.read(&direct(D)).await);
+    let back = rig
+        .read("SELECT countIf(id < unhex('40')) FROM events")
+        .await;
+    let back: u32 = back[0].parse().unwrap();
+    assert_eq!(whole[1], [format!("2 5 {} {back} 60000", 60_000 - back)]);
+
+    let store = limited(&rig, &memory(tables[0].2)).await;
+    for ((table, rows, limit), whole) in tables.into_iter().zip(whole) {
+        let settings = memory(limit);
+        rig.ch(&format!(
+            "ALTER USER {} MODIFY SETTINGS {settings}",
+            jobs(&rig)
+        ))
+        .await;
+        let job = rig.job_on(&store);
+        let report = rebuild::run(job, &[table], Removed::Keep, after(D), ONE).await;
+        let failed = report.unwrap().unwrap().failed;
+        assert!(failed.is_empty(), "{failed:?}");
+        assert_eq!(rig.read(rows).await, whole, "{table}");
+        let sent = sent(&rig, table, 4).await;
+        assert_eq!(sent[1].code, 241, "{table}");
+        let done = sent[1..].iter().filter(|s| s.code == 0);
+        let parts: Vec<_> = done.map(|s| slice(&s.query)).collect();
+        assert!(parts.len() > 1, "{table}");
+        apart(&parts);
+    }
 }

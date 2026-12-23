@@ -31,22 +31,24 @@ WITH
     FROM (SELECT relay AS r, t_from, t_to, skipped, audit, max(ended) AS last
           FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) GROUP BY r, t_from, t_to, skipped, audit)
     GROUP BY r),
+  horizons AS (
+    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((t_from, t_min)) AS rows
+    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND at < cut GROUP BY r),
   limits AS (
     SELECT relay AS r, JSONExtract(facts, 'limitation', 'max_content_length', 'Nullable(UInt64)') AS most FROM nip11_facts),
   gone AS (
     SELECT f.created_at AS created_at, f.id AS id, f.relay AS r,
            multiIf(f.horizon, 'retention', c.cause = '', 'unexplained', c.cause) AS cause
     FROM removals_in_force(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, d = {d:UInt16}) AS f
-    LEFT ANY JOIN gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, kind_from = 0,
-                              kind_to = 65535, author = '', since = toDateTime64(0, 3, 'UTC'),
-                              until = toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC')) AS c
+    LEFT ANY JOIN gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
+                              since = toDateTime64(0, 3, 'UTC'), until = toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC')) AS c
       ON c.created_at = f.created_at AND c.id = f.id AND c.relay = f.relay AND c.at = f.at),
   pairs AS (
     SELECT e.created_at AS created_at, e.id AS id, e.kind AS kind, e.pubkey AS author, e.content_len AS size,
            e.vanished AS vanished, seen.relays AS on_relays, seen.first AS first, lists.relays AS declared_on,
            arrayJoin(arrayDistinct(arrayConcat(declared_on, arrayMap(x -> x.1, arrayFilter(x -> x.3, on_relays))))) AS r
-    FROM event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String}, kind_from = 0, kind_to = 65535,
-                      author = '', since = toDateTime64(0, 3, 'UTC'), until = toDateTime64(0, 3, 'UTC'), gone = 0) AS e
+    FROM event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
+                      since = toDateTime64(0, 3, 'UTC'), until = toDateTime64(0, 3, 'UTC'), gone = 0) AS e
     INNER JOIN seen ON seen.created_at = e.created_at AND seen.id = e.id
     ASOF LEFT JOIN lists ON lists.pubkey = e.pubkey AND lists.t_from <= e.created_at
     WHERE NOT e.superseded AND NOT e.deleted AND (e.expires = 0 OR e.expires >= toUnixTimestamp(cut)))
@@ -60,8 +62,11 @@ SELECT p.r, p.author, p.kind, p.created_at, p.id,
 FROM pairs AS p
 LEFT JOIN windows ON windows.r = p.r
 LEFT JOIN limits ON limits.r = p.r
+LEFT JOIN horizons ON horizons.r = p.r
 LEFT JOIN gone ON gone.created_at = p.created_at AND gone.id = p.id AND gone.r = p.r
 -- the sessions that asked for the event an hour after it was first seen anywhere, or later
 WHERE notEmpty(arrayFilter(w -> w.1 <= p.created_at AND p.created_at < w.2 AND w.4 >= p.first + toIntervalHour(1)
                                 AND NOT arrayExists(s -> s.1 <= p.kind AND p.kind <= s.2, w.3), windows.rows) AS asked)
-  AND NOT hasAny(p.vanished, [0, p.r]) AND gone.cause != 'retention' AND ifNull(limits.most >= p.size, 1)
+  AND NOT hasAny(p.vanished, [0, p.r]) AND ifNull(limits.most >= p.size, 1)
+  -- below a horizon in force: any one, for a relay that never gave the event
+  AND gone.cause != 'retention' AND (reached OR NOT arrayExists(h -> h.1 <= p.created_at AND p.created_at < h.2, horizons.rows))

@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
-use crate::rig::{A, ALIAS, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, TABLES, after, hex32};
 
 const ROWS: &str = "SELECT relay, month, w_month, ins, retention, superseded, deleted, expired, unexplained, back, \
                            audited \
@@ -56,6 +56,44 @@ async fn rebuild(rig: &Rig, day: i32) {
     assert!(report.failed.is_empty(), "{:?}", report.failed);
 }
 
+/// bb.presence says the rule for one event in its own words: each copy, which its relay gave once before the audit, is
+/// absent with the cause of the table. One is below the horizon of its relay, and that cause comes before any other.
+async fn presence_says_the_same(rig: &Rig, dropped: &[(Ev, u32, &str)], audited: u64) {
+    rig.ch(
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    )
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT t.created_at, t.id, t.relay, 'req', 0, t.at - toIntervalSecond(60), {D} + 1, 1 \
+         FROM transitions AS t WHERE t.state = 'gone'"
+    ))
+    .await;
+    for (e, address, cause) in dropped {
+        let url = [A, B, ALIAS][usize::try_from(*address).unwrap() - 1];
+        let answer = format!(
+            "SELECT presence, ifNull(cause, '') FROM bb_presence(relay = '{url}', id = '{}', at = toDateTime64({audited}, 3))",
+            e.id
+        );
+        let cause = if *address != 2 && e.at < T {
+            "retention"
+        } else {
+            cause
+        };
+        let presence = if cause.is_empty() {
+            "unknown"
+        } else {
+            "absent"
+        };
+        assert_eq!(
+            rig.read(&answer).await,
+            [format!("{presence} {cause}")],
+            "{}",
+            e.id
+        );
+    }
+}
+
 // Property: each event that an audit found gone counts once under the first cause that holds, on the canonical relay,
 // the day of the audit and the month of its created_at. A relay drops an older profile, an older addressable version,
 // and versions dated more than a day after their arrival, beside an older one, alone, and with no sighting
@@ -66,8 +104,9 @@ async fn rebuild(rig: &Rig, day: i32) {
 // version, a coordinate of kind 1, which has none, a request that names a request, a vanish for another relay, an
 // expiration after the audit, a date one day after the arrival, and an older sighting of an import. The ids below a
 // horizon are `retention` in the month where its window begins, a return is `back`, and nothing counts for a restricted
-// kind. A rebuild gives the same rows, and leaves those of a removed month. Source of truth: the cause written beside
-// each event here (docs/spec/statistics.md#removal-causes), counted in this test.
+// kind. bb.presence gives the same cause for each. A rebuild gives the same rows, and leaves those of a removed month.
+// Source of truth: the cause written beside each event here (docs/spec/statistics.md#removal-causes), counted in this
+// test.
 #[tokio::test]
 async fn removal_causes_equal_direct() {
     let rig = Rig::new().await;
@@ -172,7 +211,7 @@ async fn removal_causes_equal_direct() {
     rig.run(D + 1).await;
 
     let causes = "SELECT lower(hex(id)), cause FROM gone_causes(a = 0, b = 18446744073709551615, i = repeat('00', 32), \
-                  j = repeat('ff', 32), kind_from = 0, kind_to = 65535, author = '', \
+                  j = repeat('ff', 32), \
                   since = toDateTime64(0, 3, 'UTC'), until = toDateTime64(4000000000, 3, 'UTC')) ORDER BY id";
     let mut by_hand: Vec<String> = dropped
         .iter()
@@ -180,6 +219,8 @@ async fn removal_causes_equal_direct() {
         .map(|(e, _, cause)| format!("{} {cause}", e.id))
         .collect();
     by_hand.sort();
+    assert_eq!(rig.read(causes).await, by_hand);
+    presence_says_the_same(&rig, &dropped, audited).await;
     assert_eq!(rig.read(causes).await, by_hand);
 
     // The columns after the key: retention, superseded, deleted, expired, unexplained, back, audited.

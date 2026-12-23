@@ -43,12 +43,14 @@ WITH
       AND s.ended >= b.at + toIntervalSecond(3600)
       AND s.filter != concat('{\"skipped\":[[', toString(e.kind), ',', toString(e.kind), ']]}')
     GROUP BY id, r),
+  last AS (SELECT id, r, max(at) AS at FROM copies GROUP BY id, r),
   below AS (SELECT e.id AS id, t.relay AS r FROM ev AS e CROSS JOIN retention AS t
-            WHERE t.t_from <= e.created_at AND e.created_at < t.t_min),
+            LEFT JOIN last AS c ON c.id = e.id AND c.r = t.relay
+            WHERE t.t_from <= e.created_at AND e.created_at < t.t_min AND t.at > c.at),
   small AS (SELECT e.id AS id, l.relay AS r FROM ev AS e CROSS JOIN relay_latest AS l INNER JOIN docs AS d ON d.sha256 = l.doc
             WHERE position(d.facts, 'max_content_length\":10}') > 0 AND e.content_len > 10),
   lost AS (SELECT t.id AS id, t.relay AS r FROM transitions AS t
-           LEFT JOIN (SELECT id, r, max(at) AS at FROM copies GROUP BY id, r) AS c ON c.id = t.id AND c.r = t.relay
+           LEFT JOIN last AS c ON c.id = t.id AND c.r = t.relay
            WHERE t.state = 'gone' AND t.at > c.at),
   pairs AS (
     SELECT e.pubkey AS author, e.kind AS kind, e.created_at AS created_at, a.id AS id, a.r AS r, a.audited AS audited,
@@ -114,8 +116,11 @@ async fn selective_absence_equals_direct() {
         (2_011, 30, "", r_and(30), vec![]),
         (2_012, 31, "", r_and(31), vec![]),
         (2_013, 32, "1 0 0 0", r_and(32), vec![32]),
-        // 33 has a horizon, 34 asks for a payment, 35 takes 10 bytes of content.
+        // 33 has a horizon, whether it gave the event before or never; 34 asks for a payment, 35 takes 10 bytes of content.
         (2_014, 33, "", r_and(33), vec![33]),
+        (2_021, 33, "", r_and(33), vec![]),
+        // 36 gave the event again after its horizon.
+        (2_022, 36, there, r_and(36), vec![36]),
         (2_015, 34, missing, r_and(34), vec![]),
         (2_016, 35, "", r_and(35), vec![]),
         // Deleted, expired, and an author who vanished from R.
@@ -192,13 +197,13 @@ async fn selective_absence_equals_direct() {
     rig.ch("INSERT INTO current SELECT kind, pubkey, 'x', max((created_at, bitNot(id))), 2 FROM events WHERE kind = 30023 GROUP BY ALL")
         .await;
     rig.ch(&format!(
-        "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{}'), '', {T}), ('v', unhex('{2}'), unhex('{2}'), 'wss://r20.example', {T})",
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{}'), '', {T}), ('v', unhex('{2}'), unhex('{2}'), 'wss://r20.example', {T})",
         id(2_017), author(2_017), author(2_019)
     ))
     .await;
 
     let of = |kind: u16| &named[find(kind)];
-    for relay in (20..=26).chain([33, 34, 35]) {
+    for relay in (20..=26).chain([33, 34, 35, 36]) {
         say(&rig, relay, of(2_001), Audit("", AUDIT)).await;
     }
     say(&rig, 30, of(2_001), Audit("", SEEN + 3_599)).await;
@@ -221,6 +226,9 @@ async fn selective_absence_equals_direct() {
         (2_010, 20, Given("neg", LATER)),
         (2_013, 32, Gone(LATER)),
         (2_014, 33, Horizon(LATER)),
+        (2_021, 33, Horizon(LATER)),
+        (2_022, 36, Horizon(LATER)),
+        (2_022, 36, Given("req", LATER + 60)),
     ] {
         say(&rig, relay, of(kind), says).await;
     }

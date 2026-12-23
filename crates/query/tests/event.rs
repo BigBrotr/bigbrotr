@@ -166,7 +166,7 @@ async fn marks_and_references() {
     run(
         &db,
         &format!(
-            "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT}), \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT}), \
              ('e', unhex('{}'), unhex('{A2}'), '', {AT}), ('v', unhex('{A2}'), unhex('{A2}'), '', {AT}), \
              ('v', unhex('{A1}'), unhex('{A1}'), 'wss://r1.example.com', {AT})",
             id(1),
@@ -283,7 +283,7 @@ async fn not_known_is_null() {
     run(
         &db,
         &format!(
-            "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT})",
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT})",
             id(1)
         ),
     )

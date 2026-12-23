@@ -27,30 +27,36 @@ WITH
          [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', arrayFirst(t -> t[1] = 'd', tags)[2]), pubkey)], []),
       if(kind = 1059, arrayMap(p -> ('v', unhex(p), toFixedString(unhex(p), 32)), arrayDistinct(arrayMap(
            t -> t[2], arrayFilter(t -> t[1] = 'p' AND match(t[2], id_form), tags)))), [])) AS ref),
-  -- the targets, each with its requests: of the requests of one author that name it, the last one
+  -- the targets, each with its requests: of the requests of one author that name it in one way, the last one. A request
+  -- to vanish names an author in the way of its scope, and `last` is the id of that request
   hit AS (
     SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.tk AS tk, t.target AS target, t.author AS author,
-           d.scope AS scope, d.until_ca AS until_ca
+           d.scope AS scope, d.until_ca AS until_ca, d.last AS last
     FROM refs AS t
-    INNER JOIN (SELECT toString(tk) AS tk, target, author, scope, max(del_ca) AS until_ca FROM deletion
-                WHERE (tk, target) IN (SELECT tk, target FROM refs) GROUP BY tk, target, author, scope) AS d
+    INNER JOIN (SELECT toString(s.tk) AS tk, s.target AS target, s.author AS author, s.scope AS scope,
+                       max(s.del_ca) AS until_ca, max(s.last).2 AS last
+                FROM deletion AS s
+                WHERE (s.tk, s.target) IN (SELECT tk, target FROM refs) AND s.scope != 'none'
+                GROUP BY tk, target, author, scope) AS d
       ON d.tk = t.tk AND d.target = t.target AND d.author = t.author
     WHERE t.tk = 'e' OR d.until_ca >= t.created_at),
   -- those requests, a row for each target that one names
   requests AS (
-    SELECT pubkey, created_at, id, ref.1 AS tk, ref.2 AS target, has(tags, ['relay', 'ALL_RELAYS']) AS every
-    FROM (SELECT pubkey, created_at, id, any(e.kind) AS kind, argMax(e.tags, e.ver) AS tags
+    SELECT DISTINCT author, scope, until_ca AS created_at, last AS id, tk, target FROM hit WHERE tk = 'v'
+    UNION ALL
+    SELECT pubkey, '', created_at, id, ref.1, ref.2
+    FROM (SELECT pubkey, created_at, id, argMax(e.tags, e.ver) AS tags
           FROM events AS e
-          WHERE e.kind IN (5, 62) AND (pubkey, created_at) IN (SELECT author, until_ca FROM hit) AND ins <= {d:UInt16}
+          WHERE e.kind = 5 AND (pubkey, created_at) IN (SELECT author, until_ca FROM hit WHERE tk != 'v')
+            AND ins <= {d:UInt16}
           GROUP BY pubkey, created_at, id)
-    ARRAY JOIN if(kind = 62, [('v', substring(pubkey, 1, 32))],
-                  arrayMap(t -> if(t[1] = 'e', ('e', unhex(t[2])), ('a', t[2])),
-                           arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags))) AS ref),
+    ARRAY JOIN arrayMap(t -> if(t[1] = 'e', ('e', unhex(t[2])), ('a', t[2])),
+                        arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags)) AS ref),
   -- the relays that a scope names: one that names any address of a relay names the relay
   scopes AS (
     SELECT s.author AS author, s.scope AS scope, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay
     FROM (SELECT DISTINCT author, scope, arrayJoin(splitByChar(' ', scope)) AS url FROM deletion
-          WHERE tk = 'v' AND scope NOT IN ('', 'none')) AS s
+          WHERE tk = 'v' AND scope NOT IN ('', 'none') AND target IN (SELECT target FROM refs WHERE tk = 'v')) AS s
     INNER JOIN relays AS r ON r.url = s.url),
   -- the first time that each relay gave a request of the target
   asked AS (
@@ -60,8 +66,9 @@ WITH
           WHERE (created_at, id) IN (SELECT created_at, id FROM requests) AND src = 0 AND ins <= {d:UInt16}
           GROUP BY created_at, id, r) AS s
     INNER JOIN requests AS q ON q.created_at = s.created_at AND q.id = s.id
-    INNER JOIN hit AS h ON h.author = q.pubkey AND h.until_ca = q.created_at AND h.tk = q.tk AND h.target = q.target
-    WHERE h.tk != 'v' OR if(h.scope = '', q.every, (h.author, h.scope, s.r) IN (SELECT author, scope, relay FROM scopes))
+    INNER JOIN hit AS h ON h.author = q.author AND h.scope = q.scope AND h.until_ca = q.created_at AND h.tk = q.tk
+                       AND h.target = q.target
+    WHERE h.scope = '' OR (h.author, h.scope, s.r) IN (SELECT author, scope, relay FROM scopes)
     GROUP BY created_at, id, r),
   -- the first time of each method that gave the target; the request came after one of them
   held AS (

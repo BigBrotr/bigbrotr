@@ -31,8 +31,12 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
-    /// One statement on the record itself, no working table, for the insert days and the `created_at` `{a}` to `{b}`.
-    Range(&'static str),
+    /// One statement on the record itself, no working table, for the insert days and the `created_at` `{a}` to `{b}`, cut
+    /// where it does not fit; and one that reads windows, which have no id to cut by. The rows go into `<table>_part`.
+    Range {
+        file: &'static str,
+        windows: Option<&'static str>,
+    },
     /// The statements of a table of facets, with the bound of free text.
     Facets(&'static [&'static str]),
     /// One statement per slice of the working tables, for a step that joins two of them: the join of a whole day does not
@@ -85,14 +89,14 @@ impl Step {
     /// give all of its rows. `active_authors` also reads them, but to find the periods of a day: it is made from the whole
     /// of `author_day`.
     pub(in crate::stats) fn by_month(&self) -> bool {
-        matches!(self.fill, Fill::Range(_))
+        matches!(self.fill, Fill::Range { .. })
             || (self.reads_pass() && !matches!(self.fill, Fill::Periods(_)))
     }
 
     /// Whether the rows of the table count the sightings of an event, so it loses a month with them; another table of
     /// months loses it with the events.
     pub(in crate::stats) fn of_sightings(&self) -> bool {
-        matches!(self.fill, Fill::Range(_)) || self.pass.contains(&PAIRS)
+        matches!(self.fill, Fill::Range { .. }) || self.pass.contains(&PAIRS)
     }
 
     /// Whether the months of the table wait for a table that is filled by months itself: `relay_removal_month`, whose
@@ -116,6 +120,12 @@ impl Step {
             "delay_first" => Some(
                 "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
                  ENGINE = MergeTree ORDER BY (ins, relay, minute)",
+            ),
+            "arrival_spread" => {
+                Some("AS arrival_spread ENGINE = MergeTree ORDER BY (month, kind, kb, b, ins)")
+            }
+            "relay_removal_month" => Some(
+                "AS relay_removal_month ENGINE = MergeTree ORDER BY (relay, month, w_month, ins)",
             ),
             "relay_lag" => Some("AS relay_lag ENGINE = MergeTree ORDER BY (relay, month, b, ins)"),
             _ => None,
@@ -370,7 +380,10 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: Some(OF_MONTH),
         after: &[],
         place: Place::Attach,
-        fill: Fill::Range("arrival_spread"),
+        fill: Fill::Range {
+            file: "arrival_spread",
+            windows: None,
+        },
     },
     Step {
         table: "relay_removal_month",
@@ -379,7 +392,10 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         month: Some(OF_WINDOW),
         after: &["current", "deletion"],
         place: Place::Attach,
-        fill: Fill::Range("relay_removal_month"),
+        fill: Fill::Range {
+            file: "relay_removal_month",
+            windows: Some("relay_removal_month_windows"),
+        },
     },
     Step {
         table: "delay_first",
@@ -500,7 +516,7 @@ async fn in_place(
         slices,
     };
     match (step.fill, step.part()) {
-        (Fill::Slices(_), Some(form)) => {
+        (Fill::Slices(_) | Fill::Range { .. }, Some(form)) => {
             place::part(job.store, step.table, form).await?;
             fill(job, session, step, rows).await?;
             sum(job, session, step).await?;
@@ -547,17 +563,23 @@ pub(in crate::stats) async fn fill(
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
         }
-        Fill::Range(file) => {
+        Fill::Range { file, windows } => {
             let (a, b) = rows.seconds;
             let gone = run::removed(job, FROM_SIGHTINGS).await?;
             let gone: Vec<u32> = gone.iter().map(|r| r.0).collect();
-            let of_file = [
-                ("a", a.into()),
-                ("b", b.into()),
-                ("every", (d1 == 0).into()),
-                ("removed_sg", gone.into()),
-            ];
-            send(job, session, file, &[&days[..], &of_file].concat()).await
+            let every = [("every", (d1 == 0).into()), ("removed_sg", gone.into())];
+            let fill = Sliced {
+                target: Target::Part(step.table),
+                sql: sql::load(file)?,
+                params: &[&days[..], &every].concat(),
+                tables: RECORD,
+                // The day of a row is not the insert day of its event, which can be any day before it.
+                days: (0, d2),
+            };
+            sliced(job, session, fill, Slice::new(a, b)).await?;
+            let Some(file) = windows else { return Ok(()) };
+            let range = [("a", a.into()), ("b", b.into())];
+            send(job, session, file, &[&days[..], &range].concat()).await
         }
         Fill::Facets(files) => {
             let params = [
@@ -753,6 +775,8 @@ struct Vanish {
     /// 1: the request names `ALL_RELAYS`.
     every: u8,
     created_at: u64,
+    /// The id of the request, in hex.
+    request: String,
 }
 
 /// The vanish rows of `deletion`: the relays of each request in canonical form, sorted, each once
