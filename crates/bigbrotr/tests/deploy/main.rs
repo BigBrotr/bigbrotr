@@ -18,6 +18,7 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_store::testkit::fresh_name;
 
 mod cli;
+mod completions;
 mod config_env;
 mod example;
 mod generated;

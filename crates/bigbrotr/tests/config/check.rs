@@ -1834,8 +1834,8 @@ fn setup_line_names_the_open_gaps() {
 
 /// Property: each v0.3 error row of the error table exits 2 with the file, the line, the key and one fix, and an
 /// `[alerts]` table with a URL never prints the URL. Source of truth: the rows of docs/spec/config.md#errors that a
-/// v0.3 binary reads (the `.env` and bind source rows: #v03-deploy-config-env; later keys: one row each), one file
-/// per row written here, the line counted in its text.
+/// v0.3 binary reads (the `.env` and bind source rows: tests/deploy/config_env.rs; later keys: one row each), one
+/// file per row written here, the line counted in its text.
 #[test]
 fn errors_v03() {
     let relays = "relays = [\"wss://relay.example.com\"]\n";

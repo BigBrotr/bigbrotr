@@ -247,6 +247,12 @@ fn read(toml: &str, memory: u64) -> Result<Input, Refusal> {
                 "correct that line of .env, then run bigbrotr config env",
             )
         })?,
+        Err(e) if e.kind() == ErrorKind::NotFound && fs::symlink_metadata(ENV).is_ok() => {
+            return Err(Refusal::new(
+                ".env is a link to a file that is not there; the cli service sees only the install folder",
+                "put the file itself at .env",
+            ));
+        }
         Err(e) if e.kind() == ErrorKind::NotFound => return Err(no_line("BIGBROTR_DATA")),
         Err(e) => {
             return Err(Refusal::new(

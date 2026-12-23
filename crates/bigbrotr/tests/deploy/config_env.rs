@@ -538,6 +538,11 @@ fn config_env_refuses_before_it_writes() {
     );
     assert_eq!(install.run(&["config", "check"]).0, 0, "no install folder");
     assert_eq!(install.tree(), before);
+    symlink("gone", install.path(".env")).unwrap();
+    let (code, text) = install.run(&["config", "env"]);
+    let link = ".env is a link to a file that is not there";
+    assert!(code == 2 && text.contains(link), "{text}");
+    assert!(!install.path("gone").exists() && !install.path("deploy").exists());
 
     let install = Install::new();
     install.write(

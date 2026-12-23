@@ -22,6 +22,7 @@ const PASSWORD: &str = "the first password";
 /// An install folder whose Compose project is its own, taken down with its networks at the end, also of a failed test.
 struct Stack {
     install: Install,
+    project: String,
 }
 
 impl Stack {
@@ -53,22 +54,24 @@ networks:
             ),
         );
         install.secret("ch_admin", PASSWORD);
-        let stack = Stack { install };
+        let stack = Stack {
+            install,
+            project: fresh_name(),
+        };
         stack.set_env("");
         stack.install.config_env();
         stack
     }
 
-    /// The facts of the machine with the name of the project, then `more`; it stays the same over the test.
+    /// Your lines of `.env`: the facts of the machine with the name of the project, then `more`. The block stays, as
+    /// Compose reads the memory limits from it.
     fn set_env(&self, more: &str) {
-        let name = self.install.dir.join(".project");
-        let project = fs::read_to_string(&name).unwrap_or_else(|_| {
-            let project = fresh_name();
-            fs::write(&name, &project).unwrap();
-            project
-        });
+        let path = self.install.dir.join(".env");
+        let block = fs::read_to_string(&path).unwrap();
+        let block = block.find("# >>> bigbrotr").map_or("", |at| &block[at..]);
+        let project = &self.project;
         self.install
-            .set_env(&format!("COMPOSE_PROJECT_NAME={project}\n{more}"));
+            .set_env(&format!("COMPOSE_PROJECT_NAME={project}\n{more}{block}"));
     }
 
     fn compose(&self, args: &[&str]) -> Output {
@@ -92,19 +95,24 @@ networks:
         (out.status.code().unwrap(), doc)
     }
 
-    /// The answer of ClickHouse to `sql` as `user`, asked in its container at `host`; `Err` holds the error.
-    fn ask(&self, host: &str, user: &str, password: &str, sql: &str) -> Result<String, String> {
-        let script = "exec clickhouse-client --host \"${0:-$HOSTNAME}\" --user \"$1\" --password \"$2\" -q \"$3\"";
-        let words = [script, host, user, password, sql];
-        let exec = [
-            "exec",
-            "-T",
-            "--interactive=false",
-            "clickhouse",
-            "sh",
-            "-c",
-        ];
-        let out = self.compose(&[&exec[..], &words].concat());
+    /// The answer of ClickHouse to `sql` as `user`, from its own container or from another one; `Err` holds the error.
+    fn ask(&self, from: From, user: &str, password: &str, sql: &str) -> Result<String, String> {
+        let client = ["--user", user, "--password", password, "-q", sql];
+        let place: &[&str] = match from {
+            From::Inside => &["exec", "-T", "clickhouse", "clickhouse-client"],
+            From::Another => &[
+                "run",
+                "--rm",
+                "--no-deps",
+                "-T",
+                "--entrypoint",
+                "clickhouse-client",
+                "clickhouse",
+                "--host",
+                "clickhouse",
+            ],
+        };
+        let out = self.compose(&[place, &client].concat());
         if out.status.success() {
             Ok(String::from_utf8(out.stdout).unwrap())
         } else {
@@ -113,7 +121,7 @@ networks:
     }
 
     fn admin(&self, sql: &str) -> String {
-        self.ask(LOCAL, "admin", PASSWORD, sql)
+        self.ask(From::Inside, "admin", PASSWORD, sql)
             .unwrap_or_else(|e| panic!("{sql}: {e}"))
     }
 }
@@ -124,9 +132,12 @@ impl Drop for Stack {
     }
 }
 
-/// The address of the server for a client in its container, and the one that the other containers use.
-const LOCAL: &str = "127.0.0.1";
-const NETWORK: &str = "";
+/// Where a client runs: in the container of the server, or in another one on its network.
+#[derive(Clone, Copy)]
+enum From {
+    Inside,
+    Another,
+}
 
 // Property: the settings of the generated config.d are those of the server: the two storage policies, the disk of a
 // file:// target, on which a BACKUP arrives in the folder of the host, owned by the operator, and the overlay of a small
@@ -166,20 +177,26 @@ fn the_server_has_the_generated_settings(stack: &Stack, backups: &Path) {
 // reads `bigbrotr.relay_canon` and no other table. Source of truth: the logins and the grants that ClickHouse enforces,
 // and docs/spec/security.md#secrets.
 fn the_users_are_the_generated_ones(stack: &Stack) {
-    let one = |host: &str, user: &str, password: &str| stack.ask(host, user, password, "SELECT 1");
-    assert_eq!(one(NETWORK, "admin", PASSWORD), Ok("1\n".into()));
+    let one = |from: From, user: &str, password: &str| stack.ask(from, user, password, "SELECT 1");
+    assert_eq!(one(From::Another, "admin", PASSWORD), Ok("1\n".into()));
     stack.admin("CREATE USER made IDENTIFIED WITH sha256_password BY 'x'");
     stack.admin("CREATE NAMED COLLECTION made AS url = 'http://x/'");
     let refused = |answer: Result<String, String>, code: &str| {
         let error = answer.expect_err(code);
         assert!(error.contains(code), "{error}");
     };
-    refused(one(LOCAL, "admin", "another"), "AUTHENTICATION_FAILED");
-    refused(one(LOCAL, "default", ""), "AUTHENTICATION_FAILED");
-    refused(one(NETWORK, "canon_loader", ""), "AUTHENTICATION_FAILED");
+    refused(
+        one(From::Inside, "admin", "another"),
+        "AUTHENTICATION_FAILED",
+    );
+    refused(one(From::Inside, "default", ""), "AUTHENTICATION_FAILED");
+    refused(
+        one(From::Another, "canon_loader", ""),
+        "AUTHENTICATION_FAILED",
+    );
     let read = |table: &str| {
         stack.ask(
-            LOCAL,
+            From::Inside,
             "canon_loader",
             "",
             &format!("SELECT x FROM bigbrotr.{table}"),
@@ -200,10 +217,14 @@ fn a_new_password_needs_no_restart(stack: &Stack) {
     assert_eq!(files, "[\"deploy/clickhouse/users.d/users.xml\",\".env\"]");
     until("the new password holds", || {
         stack
-            .ask(NETWORK, "admin", "the second password", "SELECT 1")
+            .ask(From::Another, "admin", "the second password", "SELECT 1")
             .is_ok()
     });
-    assert!(stack.ask(NETWORK, "admin", PASSWORD, "SELECT 1").is_err());
+    assert!(
+        stack
+            .ask(From::Another, "admin", PASSWORD, "SELECT 1")
+            .is_err()
+    );
     assert_eq!(started(), container);
 }
 
