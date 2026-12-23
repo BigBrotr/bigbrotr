@@ -589,7 +589,7 @@ The first round that is not refused ends the run, and with it the 403 rule: the 
 | `active` · `down` | reconnects on the retry ladder of [collect.md#backoff](collect.md#backoff); no new history session | the same ladder, only for relays that collect does not read ([cadence](#cadence)) | nothing new; the last event expires |
 | `active` · `unknown` | connects normally | first round as soon as possible | nothing |
 | `active`, `limited` round | keeps its sockets; new connections wait for the pause, when one is set | same as up | nothing from this round; the next answered round gives the event ([nip66.md#rules](nip66.md#rules), G1) |
-| `active`, paused (rate limit) or refuses this installation | waits for the per-host pause; established sockets stay | waits for the per-host pause | as `up` while an established socket delivers; else nothing new, and the last event expires |
+| `active`, paused (rate limit) or refuses this installation | waits for the per-host pause; established sockets stay | waits for the per-host pause | as `up` while an established socket delivers (at an interval above 2 h: nothing new during the pause); else nothing new, and the last event expires |
 | `active`, refuses with HTTP 403 for 7 days | no new connection; actors without an open socket dropped | one re-check a day | nothing new; the last event expires |
 | `dormant` (reason `down-7d` or `refused-30d`) | no connection | the daily re-check | nothing |
 | `alias` | no connection | the endpoint test (path alias) or the pair test (pair alias) every 30 days | never |
