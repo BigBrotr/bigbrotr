@@ -256,6 +256,7 @@ fn texts_follow_the_spec_examples() {
         tty: true,
         color: false,
         quiet: false,
+        width: 80,
     };
     let key = parse_key(NSEC.as_bytes()).unwrap().0;
     let npub = npub(&key);

@@ -582,6 +582,49 @@ mod status {
         );
     }
 
+    /// `admin_env` with a file of its own, `name`, that ends with the tables `census`.
+    fn with_census(db: &TempDb, name: &str, census: &str) -> Vec<(&'static str, String)> {
+        let config = file(
+            &format!("{}-{name}.toml", db.name()),
+            &format!(
+                "[collect]\nrelays = [\"wss://listed.example.net\"]\n[resources]\nmemory = \"8GB\"\n{census}"
+            ),
+        );
+        let mut env = admin_env(db);
+        for (key, v) in &mut env {
+            if *key == "BIGBROTR_CONFIG" {
+                *v = config.display().to_string();
+            }
+        }
+        env
+    }
+
+    // Property: `probe` and `publish` of `status census` are on as `[census] write_probe` and `[census.publish]
+    // enabled` of the file say, each by its own key; both are off in a file with neither. The counts are numbers when on
+    // and null when off. Source of truth: docs/spec/census.md#reading, the keys of docs/spec/config.md#census.
+    #[tokio::test]
+    async fn probe_and_publish_of_the_file() {
+        let db = TempDb::new().await;
+        let probe = "[census]\nwrite_probe = true\n";
+        let publish = "[census.publish]\nenabled = true\nrelays = [\"wss://out.example.net\"]\nvantage = \"\"\n";
+        for (name, census, on) in [
+            ("neither", "", [false, false]),
+            ("probe", probe, [true, false]),
+            ("publish", publish, [false, true]),
+        ] {
+            let doc = document(&["status", "census"], &with_census(&db, name, census));
+            for (key, count, on) in [("probe", "relays_24h", on[0]), ("publish", "events", on[1])] {
+                assert_eq!(doc[key]["on"], on, "{name}: {doc}");
+                let count = &doc[key][count];
+                assert_eq!(
+                    (count.is_null(), count.as_u64()),
+                    (!on, on.then_some(0)),
+                    "{doc}"
+                );
+            }
+        }
+    }
+
     // Property: the canary pool of `status census` is `[census] canary` of the file, and the seed list for a file with
     // no such key; before the first round no relay is asked now. A file that `config check` refuses gives exit 2 and
     // names the error, before an engine is asked. Source of truth: docs/spec/census.md#canary, docs/spec/cli.md#census
@@ -589,21 +632,7 @@ mod status {
     #[tokio::test]
     async fn canary_pool_of_the_file() {
         let db = TempDb::new().await;
-        let with = |name: &str, census: &str| {
-            let config = file(
-                &format!("{}-{name}.toml", db.name()),
-                &format!(
-                    "[collect]\nrelays = [\"wss://listed.example.net\"]\n[resources]\nmemory = \"8GB\"\n{census}"
-                ),
-            );
-            let mut env = admin_env(&db);
-            for (key, v) in &mut env {
-                if *key == "BIGBROTR_CONFIG" {
-                    *v = config.display().to_string();
-                }
-            }
-            env
-        };
+        let with = |name: &str, census: &str| with_census(&db, name, census);
         let listed = "[census]\ncanary = [\"wss://c1.example.net\", \"wss://c2.example.net\"]\n";
         for (name, census, pool) in [("seeds", "", 1), ("listed", listed, 2)] {
             let doc = document(&["status", "census"], &with(name, census));

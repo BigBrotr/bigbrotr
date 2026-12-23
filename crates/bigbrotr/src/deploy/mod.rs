@@ -41,7 +41,7 @@ enum ConfigEnvFormat {
 
 fn checked(file: &Path) -> Checked {
     let seeds = crate::config::seeds::Seeds::load();
-    let mut checked = crate::config::check(file, crate::date::Date::today(), seeds);
+    let mut checked = crate::config::check(file, crate::date::today(), seeds);
     checked.key_files(|name| std::env::var(name).ok());
     checked
 }

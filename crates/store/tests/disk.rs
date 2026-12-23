@@ -94,7 +94,8 @@ fn status_values() {
         free: 400 * GB,
         total: 1_200 * GB,
     };
-    let d = disk::thresholds(180 * GB).status(600 * GB, volume);
+    let status = |growth| disk::thresholds(180 * GB).status(600 * GB, volume, growth);
+    let d = status(None);
     assert_eq!(
         (
             d.used_bytes,
@@ -106,7 +107,21 @@ fn status_values() {
         ),
         (600 * GB, 400 * GB, 1_200 * GB, 180 * GB, 240 * GB, 300 * GB)
     );
-    assert_eq!(d.days_to_history_guard, None);
+    // 100 GB above the history guard: 33 whole days at 3 GB a day, none counted while the growth is 0 or not known.
+    for (growth, days) in [
+        (None, None),
+        (Some(0), None),
+        (Some(3 * GB), Some(33)),
+        (Some(1), Some(u32::MAX)),
+    ] {
+        assert_eq!(status(growth).days_to_history_guard, days, "{growth:?}");
+    }
+    let under = Volume {
+        free: 299 * GB,
+        ..volume
+    };
+    let d = disk::thresholds(180 * GB).status(600 * GB, under, Some(GB));
+    assert_eq!(d.days_to_history_guard, Some(0));
 }
 
 // Property: free space that moves ±5 GB around a guard changes the guard once, not at each tick, and the live state

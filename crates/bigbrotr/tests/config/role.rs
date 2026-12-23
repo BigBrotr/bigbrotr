@@ -14,7 +14,7 @@ use super::keys::{self, KEYS};
 use super::rank::RankPublish;
 use super::role::{Given, for_role, role_file, role_hash};
 use super::{Census, Config, File, Finding, Identity, Publish, Rank, Service, kinds};
-use crate::date::Date;
+use crate::date::today;
 use crate::maintain;
 
 const SERVICES: [(Service, &str); 4] = [
@@ -188,12 +188,12 @@ fn write(name: &str, text: &str) -> PathBuf {
 /// `for_role` with the seed list fixture at 3.0 M events a day.
 fn start(service: Service, name: &str, text: &str) -> Result<super::Start, Vec<Finding>> {
     let seeds = super::seeds::parse(&seed_list::text(3_000_000)).unwrap();
-    for_role(&write(name, text), service, Date::today(), Some(Ok(seeds)))
+    for_role(&write(name, text), service, today(), Some(Ok(seeds)))
 }
 
 /// The configuration of a whole file, with no check across keys.
 fn whole(name: &str, text: &str) -> Config {
-    let mut file = File::read(&write(name, text), Date::today(), None);
+    let mut file = File::read(&write(name, text), today(), None);
     let config = file.config();
     config.unwrap_or_else(|| panic!("{name}: {:?}", file.errors))
 }

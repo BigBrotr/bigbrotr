@@ -11,6 +11,7 @@ mod deploy;
 mod doc;
 mod event;
 mod host;
+mod https;
 mod init;
 mod key;
 mod logs;
@@ -27,10 +28,12 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod restore;
 mod status;
 mod transfer;
 #[cfg(test)]
 mod turns;
+mod upgrade;
 
 use std::process::ExitCode;
 
@@ -42,7 +45,8 @@ use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan, restore};
+use bigbrotr_store::ops::restore::whole;
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -158,6 +162,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
+        Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
@@ -182,6 +187,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             probe::command(&relay, store, global, out)
         }
         Command::Status(args) => status::command(args, global, out),
+        Command::Upgrade(args) => upgrade::command(&args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
         Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
@@ -201,11 +207,9 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // #702: the documents of the query core.
         Command::Author(args) => ended(read::author(&args), out),
         Command::Coverage(args) => ended(read::coverage(&args), out),
-        Command::Query(args) => ended(read::query(&args), out),
+        Command::Query(args) => read::query(&args, global, out),
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
-        // #638: upgrade.
-        Command::Upgrade(_) => Failure::unbuilt("upgrade").print(out),
         Command::Maintain => maintain::role(global, out),
         Command::Rebuild(args) => rebuild::command(&args, global, out),
     }
@@ -222,10 +226,11 @@ fn config_check(
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
-    let mut checked = config::check(path, date::Date::today(), seeds);
+    let mut checked = config::check(path, date::today(), seeds);
     checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
     let (setup, secret_files) = config::setup_gaps(env);
+    let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
@@ -306,6 +311,9 @@ fn with_file(
 ) -> StoreCmd {
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
+    if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
+        facts.setup = Some(config::setup_gaps(|name| std::env::var(name).ok()).0);
+    }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
@@ -322,7 +330,7 @@ fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    let checked = config::check(&global.config, date::Date::today(), seeds);
+    let checked = config::check(&global.config, date::today(), seeds);
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
         path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),
@@ -339,7 +347,7 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
         return None;
     }
     let path = &global.config;
-    let errors = match config::for_role(path, Service::Migrate, date::Date::today(), None) {
+    let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
         Ok(start) => {
             let helpers = start.config.helpers();
             return start.config.memory.map(|memory| Machine {
@@ -376,7 +384,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let report = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
         if users {
-            restore::whole(&store).await.map_err(UserError::Engine)?;
+            whole(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
             StoreCmd::Ops(cmd) => {
@@ -485,7 +493,7 @@ fn checked_file(
     without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
     let seeds = config::seeds::Seeds::load();
-    let checked = config::check(&global.config, date::Date::today(), seeds);
+    let checked = config::check(&global.config, date::today(), seeds);
     match checked.valid {
         Some(file) => Ok(file),
         None => Err(file_error(global, &checked.errors, without).print(out)),
@@ -886,7 +894,7 @@ mod tests {
         assert_eq!(exit_code(missing.class), 4);
         assert_eq!(missing.problem.kind, "/docs/problems#not-found");
         assert_eq!(missing.problem.status, 404);
-        assert_eq!(exit_code(Failure::unbuilt("x").class), 1);
+        assert_eq!(exit_code(Failure::unbuilt("x").class), 2);
         assert_eq!(
             exit_code(Failure::usage(String::new(), String::new(), Vec::new()).class),
             2
@@ -921,7 +929,7 @@ mod tests {
 
     // Property: each failure that a crate or this binary builds exits with the code that the table of the problem types
     // gives its type. Source of truth: the columns `type`, `status` and `exit` of the CLI table of
-    // docs/spec/api.md#errors, read from the file; the exit of `unbuilt` is the work of #2534.
+    // docs/spec/api.md#errors, read from the file.
     #[test]
     fn exit_of_each_type_is_the_table() {
         use bigbrotr_jobs::io::{Error as Io, Name};
@@ -1043,6 +1051,7 @@ mod tests {
         failures.push(Failure::usage(text(), text(), Vec::new()));
         failures.push(Failure::config(text(), text(), Vec::new()));
         failures.push(Failure::internal(text(), text()));
+        failures.push(Failure::unbuilt("x"));
         let mut seen = 0;
         for f in &failures {
             let kind = f.problem.kind.trim_start_matches("/docs/problems#");
@@ -1055,7 +1064,7 @@ mod tests {
             assert!(exits(row[3]).contains(&exit), "{kind}: {exit}, {}", row[3]);
             seen += 1;
         }
-        assert_eq!(seen, 31);
+        assert_eq!(seen, 32);
     }
 
     // Property: a refused word of the command line that is or holds a secret key comes back cut to its prefix, in

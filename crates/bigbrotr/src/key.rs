@@ -464,7 +464,8 @@ struct Made {
     title: &'static str,
     command: &'static str,
     effect: &'static str,
-    ask: &'static str,
+    /// What a person types to confirm.
+    asks: &'static str,
     /// What the question says of a key that is replaced.
     replaced: &'static str,
 }
@@ -475,7 +476,7 @@ const IDENTITY: Made = Made {
     title: "key new identity",
     command: "bigbrotr key new identity",
     effect: "replaces the identity of this installation",
-    ask: "Type \"identity\" to confirm: ",
+    asks: "\"identity\"",
     replaced: "Relays that allow-listed it (paid or member relays) must be told the new npub. NIP-66 events then come \
                from a new author.",
 };
@@ -485,7 +486,7 @@ const PROBE: Made = Made {
     title: "key new probe",
     command: "bigbrotr key new probe",
     effect: "replaces the probe key of this installation",
-    ask: "Type \"probe\" to confirm: ",
+    asks: "\"probe\"",
     replaced: "Relays that allow-listed it must be told the new npub. Its probe events stay under the old one.",
 };
 const NIP85: Made = Made {
@@ -494,7 +495,7 @@ const NIP85: Made = Made {
     title: "key new nip85",
     command: "bigbrotr key new nip85",
     effect: "replaces the NIP-85 secret of this installation",
-    ask: "Type \"nip85\" to confirm: ",
+    asks: "\"nip85\"",
     replaced: "A new secret changes every service key: readers of the ranking must change their kind 10040.",
 };
 
@@ -505,7 +506,7 @@ fn new(
     global: &Global,
     out: &Out,
 ) -> Result<u8, Failure> {
-    let today = Date::today();
+    let today = crate::date::today();
     let name = made.file.word();
     let needs = crate::config::needs(&global.config).ok();
     // The first key of another file replaces nothing, and `init` made the first identity key.
@@ -517,13 +518,10 @@ fn new(
             command: made.command,
             name,
             also: None,
+            asks: made.asks,
         };
         if action.confirm(given)? == Confirm::Ask {
-            action.ask(
-                out,
-                |_| question(made, path, today, needs.as_ref()),
-                made.ask,
-            )?;
+            action.ask(out, |_| question(made, path, today, needs.as_ref()))?;
         }
     }
     let key = random_key().map_err(|e| {
@@ -573,7 +571,8 @@ fn import(path: &Path, from: &Path, global: &Global, out: &Out) -> Result<u8, Fa
     let secret = read_secret(from).map_err(|why| unusable(from, why))?;
     let (key, form) =
         parse_key(secret.bytes()).map_err(|why| bad_format(from, why, KeyFile::Identity))?;
-    let old = install(path, secret.bytes(), Date::today()).map_err(|e| not_written(path, e))?;
+    let old =
+        install(path, secret.bytes(), crate::date::today()).map_err(|e| not_written(path, e))?;
     let doc = WrittenDoc {
         format: ImportFormat::V1,
         ok: true,

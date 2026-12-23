@@ -1,5 +1,6 @@
 //! `relay_status::list` and the reads that share its columns and decoder (docs/spec/flow.md#status).
 
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -259,4 +260,53 @@ async fn list_equals_read() {
         last.iter()
             .all(|l| l.row.tick == tick_at(l.row.tick.relay, versions))
     );
+}
+
+// Property: `Coordination::out_of_live` gives the `active` relays that collect does not read live: those in backoff or
+// in the daily revisit, and every relay of a host whose pause has not ended, whatever its socket; not a connected
+// relay, one in no tick, one whose pause ended at the time of the read, nor a relay that left the registry. A paused
+// relay in backoff comes once. Source of truth: docs/spec/collect.md#socket-states and the rows planted here.
+#[tokio::test]
+async fn relays_out_of_live() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    assert!(c.out_of_live(t(DAY_START)).await.unwrap().is_empty());
+    let (_, a) = host(&db, "live-a.example", 5).await;
+    let (paused, b) = host(&db, "live-b.example", 3).await;
+    let ticks: Vec<Tick> = [
+        (a[0], Socket::Connected),
+        (a[1], Socket::Backoff),
+        (a[2], Socket::Revisit),
+        (a[3], Socket::Backoff),
+        (b[0], Socket::Backoff),
+        (b[1], Socket::Connected),
+    ]
+    .into_iter()
+    .map(|(relay, socket)| Tick {
+        socket,
+        ..Tick::new(relay)
+    })
+    .collect();
+    relay_status::upsert_changed(pg, t(DAY_START), &ticks)
+        .await
+        .unwrap();
+    pg.execute("UPDATE relay SET state = 'dormant' WHERE id = $1", &[&a[3]])
+        .await
+        .unwrap();
+    relay_status::pause_host(pg, paused, t(DAY_START), t(DAY_START + 60), 60)
+        .await
+        .unwrap();
+    let ids = async |s| -> Vec<i32> {
+        let rows = c.out_of_live(t(DAY_START + s)).await.unwrap();
+        let mut ids: Vec<i32> = rows.iter().map(|l| l.row.tick.relay).collect();
+        ids.sort_unstable();
+        ids
+    };
+    let mut want = vec![a[1], a[2], b[0], b[1], b[2]];
+    want.sort_unstable();
+    assert_eq!(ids(59).await, want);
+    let mut want = vec![a[1], a[2], b[0]];
+    want.sort_unstable();
+    assert_eq!(ids(60).await, want);
 }

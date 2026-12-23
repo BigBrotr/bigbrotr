@@ -18,13 +18,14 @@ use std::time::Duration;
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{DOCUMENTS, EventRelay, Presence, PresenceWord, RelaySighting, Sought};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::time::Time;
 use bigbrotr_core::url;
 use bigbrotr_query::{Budget, EventRelayFilter, Query};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
 use common::{ANSWER, done, query, run, too_broad};
-use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of};
+use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of, instant};
 
 /// The two insert days of the record: 2026-12-09 and the day after.
 const D: u16 = 20_796;
@@ -349,7 +350,7 @@ async fn walked(
 ) -> Vec<Vec<EventRelay>> {
     let (mut out, mut after) = (Vec::new(), None::<String>);
     loop {
-        let page = q.event_relays(id, Some(t), filter, limit, after.as_deref(), ANSWER);
+        let page = q.event_relays(id, instant(t), filter, limit, after.as_deref(), ANSWER);
         let page = page.await.unwrap();
         assert_eq!(page.at_ms, t);
         out.push(page.items);
@@ -559,7 +560,7 @@ async fn counts_add_up() {
         let doc = q.event(&Input::Event(id), None, ANSWER).await.unwrap();
         let summary = doc.presence.unwrap();
         let absent = words(&[PresenceWord::Absent]);
-        let page = q.event_relays(&id, Some(summary.at_ms), &absent, 1, None, ANSWER);
+        let page = q.event_relays(&id, instant(summary.at_ms), &absent, 1, None, ANSWER);
         assert_eq!(page.await.unwrap().presence, Some(summary.counts.clone()));
         let answers = pages(&q, &id, summary.at_ms, 500).await;
         for relay in ["wss://r13.example", "wss://r19.example"] {
@@ -841,7 +842,7 @@ mod event_relays {
             ("wss://r1.example", at(0) - 1),
         ] {
             let page = q
-                .event_relays(&id, Some(t), &of(url), 1, None, ANSWER)
+                .event_relays(&id, instant(t), &of(url), 1, None, ANSWER)
                 .await;
             let problem = page.unwrap_err().problem();
             assert_eq!(
@@ -855,9 +856,9 @@ mod event_relays {
 
 // Property: a wrong parameter is refused and none reaches the engine as SQL or as a failure of it: a page size of 0, over
 // 500 or the largest; a cursor that is no cursor, of another event, of another word or of another instant. An id that
-// the record does not know is not found. An instant before the first session, before 1970 or past every time that the
-// engine holds has the answer of that end of the record. With no time in the budget nothing is read. Source of truth:
-// docs/spec/api.md#res-event-relays and #errors, and the record.
+// the record does not know is not found. The first instant of 1970, one before the first session and one past every
+// time that the engine holds has the answer of that end of the record. With no time in the budget nothing is read.
+// Source of truth: docs/spec/api.md#res-event-relays and #errors, and the record.
 #[tokio::test]
 async fn wrong_parameters() {
     let db = database().await;
@@ -866,7 +867,7 @@ async fn wrong_parameters() {
     alias(&db, 3, 1, 1).await;
     let q = query(&db).await;
     let (id, other) = (event_id(&rec.events[4].id), event_id(&rec.events[5].id));
-    let now = Some(at(42));
+    let now = instant(at(42));
     let get = async |id: &EventId, at, word: PresenceWord, limit: u16, after: Option<&str>| {
         q.event_relays(id, at, &words(&[word]), limit, after, ANSWER)
             .await
@@ -892,7 +893,7 @@ async fn wrong_parameters() {
         (&id, now, PresenceWord::Absent, ""),
         (&other, now, PresenceWord::Absent, next.as_str()),
         (&id, now, PresenceWord::Unknown, next.as_str()),
-        (&id, Some(at(30)), PresenceWord::Absent, next.as_str()),
+        (&id, instant(at(30)), PresenceWord::Absent, next.as_str()),
         (&id, None, PresenceWord::Absent, next.as_str()),
     ] {
         let err = get(id, at, word, 1, Some(after)).await.unwrap_err();
@@ -903,19 +904,18 @@ async fn wrong_parameters() {
         .await
         .unwrap_err();
     assert_eq!(err.problem().status, 404, "{err:?}");
-    let whole = get(&id, Some(at(1_000)), PresenceWord::Served, 500, None)
+    let whole = get(&id, instant(at(1_000)), PresenceWord::Served, 500, None)
         .await
         .unwrap();
+    let all = whole.presence.unwrap().relays;
     for (t, relays) in [
-        (i64::MIN, 0),
-        (-1, 0),
-        (at(0) - 1, 0),
-        (i64::MAX, whole.presence.unwrap().relays),
+        (Some(Time::At(0)), 0),
+        (instant(at(0) - 1), 0),
+        (instant(i64::MAX), all),
+        (Some(Time::At(u64::MAX)), all),
     ] {
-        let page = get(&id, Some(t), PresenceWord::Served, 500, None)
-            .await
-            .unwrap();
-        assert_eq!(page.presence.unwrap().relays, relays, "{t}");
+        let page = get(&id, t, PresenceWord::Served, 500, None).await.unwrap();
+        assert_eq!(page.presence.unwrap().relays, relays, "{t:?}");
     }
     let no_time = Budget {
         max_time: Duration::ZERO,

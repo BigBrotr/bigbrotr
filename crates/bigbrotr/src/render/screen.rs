@@ -3,11 +3,11 @@
 //! cut. `Screen` is the one place that measures and breaks a line, so no renderer counts columns.
 
 use super::form::DOT;
-use super::inert::columns;
+use super::inert::{columns, wide};
 use super::mark::Mark;
 use crate::cli::Style;
 
-/// The columns of a line on a terminal; a wider terminal gets no longer lines.
+/// The columns of a line on a terminal; a wider terminal gets more columns of a table, and no longer lines.
 pub(crate) const WIDTH: usize = 80;
 /// The columns of a state after its label: the mark, a space and the word.
 const STATE: usize = 12;
@@ -153,6 +153,16 @@ pub(crate) fn width(text: &str) -> usize {
     pieces(text).map(|(_, w)| w).sum()
 }
 
+/// The columns of `text` where each mark and each sign has one, as on a terminal of UTF-8: what aligns a column. `width`
+/// is what has to fit.
+pub(crate) fn places(text: &str) -> usize {
+    pieces(text)
+        .filter(|(piece, _)| !piece.starts_with('\x1b'))
+        .flat_map(|(piece, _)| piece.chars())
+        .map(|c| 1 + usize::from(wide(c)))
+        .sum()
+}
+
 /// `text` as its characters, a color sequence as one piece, each with its columns.
 fn pieces(text: &str) -> impl Iterator<Item = (&str, usize)> {
     let mut rest = text;
@@ -177,7 +187,7 @@ pub(crate) fn pad(text: &str, columns: usize) -> String {
 }
 
 /// `text` cut to `columns` with `…`.
-fn cut(text: &str, columns: usize) -> String {
+pub(crate) fn cut(text: &str, columns: usize) -> String {
     if width(text) <= columns {
         return text.to_owned();
     }
@@ -252,6 +262,7 @@ mod tests {
         tty: true,
         color: true,
         quiet: false,
+        width: 80,
     };
 
     // Property: a line takes as many facts as its columns hold and breaks between two facts; a fact wider

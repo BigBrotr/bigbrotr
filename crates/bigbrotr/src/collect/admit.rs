@@ -34,7 +34,7 @@ use bigbrotr_net::actor::{
 use bigbrotr_net::addr;
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
-use bigbrotr_store::dedupe::fallback::{self, Found, Key};
+use bigbrotr_store::dedupe::fallback::{self, Found, Key, Stored};
 use bigbrotr_store::dedupe::{Hold, KnownId, Map, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
@@ -72,25 +72,26 @@ const READ_RETRY_MAX: Duration = Duration::from_secs(5);
 /// of `bb_bigbrotr_admitted_total` (docs/spec/collect.md#verification).
 pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
 
-/// One batched fallback read: the keys of `events` among `keys` that the body store holds. It answers once the
-/// engine answered; the role's read tries again until then.
-pub(super) type Read =
-    Arc<dyn Fn(Vec<Key>) -> Pin<Box<dyn Future<Output = Vec<Found>> + Send>> + Send + Sync>;
+/// One batched fallback read: the keys of `events` among the first list that the body store holds, and what it holds of
+/// the second, the keys of the bodies that a refetch asked. It answers once the engine answered; the role's read tries
+/// again until then.
+pub(super) type Read = Arc<dyn Fn(Vec<Key>, Vec<Key>) -> InFlight + Send + Sync>;
 
-type InFlight = Pin<Box<dyn Future<Output = Vec<Found>> + Send>>;
+type InFlight = Pin<Box<dyn Future<Output = (Vec<Found>, Vec<Stored>)> + Send>>;
 
 /// One write of the `wanted` rows of NIP-77 need ids that `relay` announced and whose body is not in hand. It
 /// answers with the rows added once PostgreSQL holds them; the role's write tries again until then.
 pub(super) type Want =
     Arc<dyn Fn(RelayId, Vec<EventId>) -> Pin<Box<dyn Future<Output = u64> + Send>> + Send + Sync>;
 
-/// One read of the relays with a `wanted` row of each of `ids`, as (id, relay) pairs. It answers once PostgreSQL
-/// answered; the role's read tries again until then.
+/// One read of the relays that announced each id of the first list, and of those with a row of a refetch for each id of
+/// the second, as (id, relay) pairs. It answers once PostgreSQL answered; the role's read tries again until then.
 pub(super) type Announcers = Arc<
-    dyn Fn(Vec<EventId>) -> Pin<Box<dyn Future<Output = Vec<(EventId, RelayId)>> + Send>>
-        + Send
-        + Sync,
+    dyn Fn(Vec<EventId>, Vec<EventId>) -> Pin<Box<dyn Future<Output = Rows> + Send>> + Send + Sync,
 >;
+
+/// The answer of `Announcers`: the rows of NIP-77 ids, then those of refetches.
+type Rows = (Vec<(EventId, RelayId)>, Vec<(EventId, RelayId)>);
 
 /// The dedupe map of the role. The stage is its only writer; the actors only read it, through `fingerprints`.
 pub(super) type SharedMap = Arc<RwLock<Map>>;
@@ -150,6 +151,9 @@ struct Body {
     id: EventId,
     server: Option<RelayId>,
     at_ms: i64,
+    /// A refetch asked it (`Hub::refetch`): only the rows of a refetch go, with no `neg` sighting, as no relay
+    /// announced the id in one of them.
+    refetch: bool,
 }
 
 /// Deletes of `wanted` rows that the chain has and no acknowledged epoch is known to hold.
@@ -184,6 +188,8 @@ struct HubState {
     closed: bool,
     /// The sessions of the sweep, one per relay (`Hub::sweep`): they have no row of their own.
     sweeps: HashSet<SessionId>,
+    /// Those of `sweeps` that ask the ids of a refetch (`Hub::refetch`).
+    refetches: HashSet<SessionId>,
     /// The bodies that are in the chain or in the record and whose rows no delivery (`Delivery`) has taken yet: those
     /// that a body fetch brought, and those of `Hub::known`.
     came: VecDeque<Body>,
@@ -342,6 +348,17 @@ impl Hub {
         s.sweeps.insert(session);
     }
 
+    /// `session` asks one relay for the bodies of a refetch: ids that the store holds at a lower level
+    /// (docs/spec/collect.md#refetch).
+    pub(super) fn refetch(&self, session: SessionId) {
+        self.sweep(session);
+        self.state().refetches.insert(session);
+    }
+
+    pub(super) fn refetches(&self, session: SessionId) -> bool {
+        self.state().refetches.contains(&session)
+    }
+
     /// The sweep reads a page of `wanted` from now on, until it asks `leaving`; `false`: `most` bodies or more wait for
     /// PostgreSQL, and it reads none, so the ones that its pages find (`known`) do not grow the line without a bound.
     pub(super) fn page(&self, most: usize) -> bool {
@@ -371,6 +388,7 @@ impl Hub {
                 id,
                 server: None,
                 at_ms,
+                refetch: false,
             });
         }
     }
@@ -677,11 +695,13 @@ pub(super) async fn retry<T, F: Future<Output = Result<T, bigbrotr_store::Error>
 
 /// The fallback read of the role, as the user of the store: sent again until ClickHouse answers.
 pub(super) fn read_of(store: Arc<Store>) -> Read {
-    Arc::new(move |keys: Vec<Key>| {
+    Arc::new(move |keys: Vec<Key>, refetched: Vec<Key>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
             let failed = "fallback read failed; read again after the wait";
-            retry(keys.len(), failed, || fallback::resolve(&store, &keys)).await
+            let found = retry(keys.len(), failed, || fallback::resolve(&store, &keys)).await;
+            let levels = || fallback::resolve_levels(&store, &refetched);
+            (found, retry(refetched.len(), failed, levels).await)
         })
     })
 }
@@ -699,11 +719,13 @@ pub(super) fn wanted_of(store: Store) -> (Want, Announcers) {
             retry(ids.len(), failed, || store.want(relay, at, &ids)).await
         })
     });
-    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>| {
+    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>, refetched: Vec<EventId>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
             let failed = "announcers of bodies not read; read again after the wait";
-            retry(ids.len(), failed, || store.announcers(&ids)).await
+            let announced = retry(ids.len(), failed, || store.announcers(&ids)).await;
+            let rows = || store.refetched(&refetched);
+            (announced, retry(refetched.len(), failed, rows).await)
         })
     });
     (want, announcers)
@@ -830,6 +852,8 @@ struct Delivery {
     known: Vec<(Body, KnownId)>,
     /// Ids that the map holds as skipped: only their `wanted` rows go.
     skipped: Vec<EventId>,
+    /// The bodies that a refetch asked (`Body::refetch`).
+    refetched: Vec<EventId>,
     cursors: Vec<CursorMove>,
     /// The void rows among its ids, read just before the announcers (`Stage::bodies`).
     void: HashSet<(RelayId, EventId)>,
@@ -837,8 +861,13 @@ struct Delivery {
 
 impl Delivery {
     /// The ids whose announcers it reads.
-    fn asks(&self) -> impl Iterator<Item = &EventId> {
+    fn announced(&self) -> impl Iterator<Item = &EventId> {
         self.known.iter().map(|(b, _)| &b.id).chain(&self.skipped)
+    }
+
+    /// The ids whose rows it reads.
+    fn asks(&self) -> impl Iterator<Item = &EventId> {
+        self.announced().chain(&self.refetched)
     }
 
     /// Every id of which it deletes a row: each holds one place in `HubState::leaving`.
@@ -856,7 +885,7 @@ enum Answer {
         n: u64,
         added: u64,
     },
-    Announcers(Delivery, Vec<(EventId, RelayId)>),
+    Announcers(Delivery, Rows),
 }
 
 type Statement = Pin<Box<dyn Future<Output = Answer> + Send>>;
@@ -870,6 +899,18 @@ struct Pending {
     /// A body fetch asked it, so its rows go: its id is in `HubState::leaving` while it waits. The end of its request
     /// can reach the runner before the answer, and the sweep would ask the id again.
     fetched: bool,
+    /// A refetch asked it: the fallback read says whether it makes the stored row richer (`Stage::raise`).
+    refetch: bool,
+}
+
+/// The body of `p`, whose rows go.
+fn body_of(p: &Pending) -> Body {
+    Body {
+        id: p.copy.event().id,
+        server: Some(p.copy.relay()),
+        at_ms: p.copy.recv_ms(),
+        refetch: p.refetch,
+    }
 }
 
 /// How the stage reached the verdict of a copy that it writes.
@@ -1337,10 +1378,11 @@ impl Stage {
             copy,
             permit,
             fetched: false,
+            refetch: self.hub.as_ref().is_some_and(|h| h.refetches(session)),
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
-        if known {
+        if known && !p.refetch {
             return self.write(p, By::Map).await;
         }
         open.pending += 1;
@@ -1369,6 +1411,7 @@ impl Stage {
             id: k.event.id,
             server: Some(k.relay),
             at_ms: k.recv_ms,
+            refetch: false,
         };
         self.came(body, k.session, fresh);
         Ok(())
@@ -1487,16 +1530,17 @@ impl Stage {
                     })));
                 }
                 Step::Rows(mut d) => {
-                    let ids: Vec<EventId> = d.asks().copied().collect();
-                    if ids.is_empty() {
-                        self.deliver(d, Vec::new()).await?;
+                    if d.asks().next().is_none() {
+                        self.deliver(d, Rows::default()).await?;
                         continue;
                     }
+                    let ids: Vec<EventId> = d.announced().copied().collect();
+                    let refetched = d.refetched.iter().chain(&d.skipped).copied().collect();
                     d.void = self.voided(&ids);
-                    let read = (self.announcers)(ids);
+                    let read = (self.announcers)(ids, refetched);
                     return Ok(Some(Box::pin(async move {
-                        let holders = read.await;
-                        Answer::Announcers(d, holders)
+                        let rows = read.await;
+                        Answer::Announcers(d, rows)
                     })));
                 }
                 Step::Then(r) => self.report(*r).await?,
@@ -1516,7 +1560,7 @@ impl Stage {
                 }
                 Ok(())
             }
-            Answer::Announcers(d, holders) => self.deliver(d, holders).await,
+            Answer::Announcers(d, rows) => self.deliver(d, rows).await,
         }
     }
 
@@ -1636,7 +1680,7 @@ impl Stage {
                 hub.state().leaves(rows.wanted.iter());
             }
             if let Some(d) = self.delivery(Vec::new(), vec![rows]) {
-                self.deliver(d, Vec::new()).await?;
+                self.deliver(d, Rows::default()).await?;
             }
         }
         Ok(())
@@ -1697,27 +1741,35 @@ impl Stage {
             return None;
         }
         self.asked = std::mem::take(&mut self.queue);
-        let keys = self.asked.iter().map(|p| Key::of(p.copy.event())).collect();
-        Some((self.read)(keys))
+        let keys = |refetch: bool| {
+            let of = self.asked.iter().filter(|p| p.refetch == refetch);
+            of.map(|p| Key::of(p.copy.event())).collect()
+        };
+        Some((self.read)(keys(false), keys(true)))
     }
 
     /// The answer of the read in flight: a key that `events` holds is a known copy that needed the read; any other
     /// enters the map as new, so of two copies of one id in the batch only the first brings the body and the map answers
     /// the second. Then the copies in the queue and those that wait for room take no read when the map knows their id
     /// now: the later copies of a new id are no copies of a known id that needed the engine
-    /// (docs/spec/api.md#res-status, `dedupe_hit_share`).
-    async fn answered(&mut self, found: Vec<Found>) -> Result<(), Closed> {
+    /// (docs/spec/api.md#res-status, `dedupe_hit_share`). A body that a refetch asked takes `stored` (`raise`).
+    async fn answered(&mut self, (found, stored): (Vec<Found>, Vec<Stored>)) -> Result<(), Closed> {
         let found: HashSet<Key> = found.into_iter().map(|f| f.key).collect();
+        let stored: HashMap<EventId, Stored> =
+            stored.into_iter().map(|s| (EventId(s.id), s)).collect();
         let now = self.clock.now_ms();
         for p in std::mem::take(&mut self.asked) {
             self.done(p.copy.session());
             self.held_bytes = self.held_bytes.saturating_sub(p.permit.bytes());
-            if found.contains(&Key::of(p.copy.event())) {
+            if p.refetch {
+                let stored = stored.get(&p.copy.event().id);
+                self.raise(p, stored).await?;
+            } else if found.contains(&Key::of(p.copy.event())) {
                 let seen = write_map(&self.map).stray(&p.copy, now);
-                self.send_copy(p, seen, true, By::Read).await?;
+                self.send_copy(p, seen, None, true, By::Read).await?;
             } else {
                 let seen = self.enter(&p);
-                self.send_copy(p, seen, true, By::Map).await?;
+                self.send_copy(p, seen, None, true, By::Map).await?;
             }
         }
         for p in std::mem::take(&mut self.queue) {
@@ -1736,9 +1788,33 @@ impl Stage {
         self.release().await
     }
 
+    /// A body that a refetch asked, with what `events` holds of its id (docs/spec/collect.md#refetch): a richer body
+    /// than the stored one goes with the stored `ins`, any other gives its sighting only. An id with no stored body, as
+    /// after a prune, writes nothing: only its rows go. The map gets no entry, as a refetch can ask every id of a kind.
+    async fn raise(&mut self, p: Pending, stored: Option<&Stored>) -> Result<(), Closed> {
+        let seen = read_map(&self.map).lookup(&p.copy.event().id);
+        let seen = match seen {
+            // In an open epoch, when the read did not find it.
+            known @ Seen::Known { .. } => known,
+            _ if stored.is_some() => Seen::Known { sig8: None },
+            _ => {
+                if let Some(hub) = &self.hub {
+                    hub.state().came.push_back(body_of(&p));
+                }
+                self.came_full();
+                return Ok(());
+            }
+        };
+        let ins = stored.and_then(|s| s.raised_by(p.copy.level()));
+        self.send_copy(p, seen, ins, false, By::Map).await
+    }
+
     /// A copy that waits for a read: when the map knows its id now, it needs no read and goes to the chain; else it
-    /// comes back.
+    /// comes back. The body of a refetch always needs the read.
     async fn known_now(&mut self, p: Pending) -> Result<Option<Pending>, Closed> {
+        if p.refetch {
+            return Ok(Some(p));
+        }
         let Seen::Known { .. } = read_map(&self.map).lookup(&p.copy.event().id) else {
             return Ok(Some(p));
         };
@@ -1753,7 +1829,7 @@ impl Stage {
     async fn write(&mut self, p: Pending, by: By) -> Result<(), Closed> {
         let seen = self.enter(&p);
         let fresh = !matches!(seen, Seen::Known { .. });
-        self.send_copy(p, seen, fresh, by).await
+        self.send_copy(p, seen, None, fresh, by).await
     }
 
     /// `p` enters the map with its hold and the tag of the last W sent: it goes to the chain before any later W. A new
@@ -1776,11 +1852,13 @@ impl Stage {
     /// The permit goes to the chain with the copy: it holds the bytes of the rows until their epoch is acknowledged,
     /// or until they are written when they wait in a cold buffer while the total holds (docs/spec/flow.md#cold-quota).
     ///
-    /// `fresh`: the map did not know the id when the copy came (`came`).
+    /// `raised`: the insert day of the poorer stored row that this body makes richer. `fresh`: the map did not know the
+    /// id when the copy came (`came`).
     async fn send_copy(
         &mut self,
         p: Pending,
         seen: Seen,
+        raised: Option<u16>,
         fresh: bool,
         by: By,
     ) -> Result<(), Closed> {
@@ -1800,17 +1878,14 @@ impl Stage {
         // Before the copy goes: the W that covers it goes after it.
         self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
         let session = p.copy.session();
-        let body = Body {
-            id: p.copy.event().id,
-            server: Some(p.copy.relay()),
-            at_ms: p.copy.recv_ms(),
+        let body = body_of(&p);
+        let item = match (raised, seen, by) {
+            (Some(ins), ..) => Item::Raised(p.copy, ins, p.permit),
+            // No read checked it: the chain reads whether `events` holds its body (docs/spec/collect.md#dedupe-map).
+            (None, Seen::New, By::Unchecked) => Item::Copy(p.copy, Seen::Unsure, p.permit),
+            (None, ..) => Item::Copy(p.copy, seen, p.permit),
         };
-        // No read checked it: the chain reads whether `events` holds its body (docs/spec/collect.md#dedupe-map).
-        let seen = match (seen, by) {
-            (Seen::New, By::Unchecked) => Seen::Unsure,
-            _ => seen,
-        };
-        self.send(Item::Copy(p.copy, seen, p.permit)).await?;
+        self.send(item).await?;
         match (&self.hub, p.fetched) {
             (Some(hub), true) => {
                 hub.state().came.push_back(body);
@@ -1888,6 +1963,7 @@ impl Stage {
         {
             last.known.extend(d.known);
             last.skipped.extend(d.skipped);
+            last.refetched.extend(d.refetched);
         } else {
             self.line.push_back(Step::Rows(d));
         }
@@ -1905,6 +1981,10 @@ impl Stage {
         {
             let map = read_map(&self.map);
             for b in bodies {
+                if b.refetch {
+                    d.refetched.push(b.id);
+                    continue;
+                }
                 match map.known_id(&b.id) {
                     Some(k) => d.known.push((b, k)),
                     None if map.skipped(&b.id) => d.skipped.push(b.id),
@@ -1920,15 +2000,11 @@ impl Stage {
         (d.asks().next().is_some() || !d.cursors.is_empty()).then_some(d)
     }
 
-    /// Sends the rows of the bodies of `d` (`bodies`), whose announcers are `holders`, then its cursors. The sweep
+    /// Sends the rows of the bodies of `d` (`bodies`), which are `rows`, then its cursors. The sweep
     /// leaves the rows of its ids until an acknowledged epoch holds the deletes (`confirm`).
-    async fn deliver(
-        &mut self,
-        d: Delivery,
-        holders: Vec<(EventId, RelayId)>,
-    ) -> Result<(), Closed> {
+    async fn deliver(&mut self, d: Delivery, rows: Rows) -> Result<(), Closed> {
         let ids: Vec<EventId> = d.leaving().copied().collect();
-        let items = self.bodies(d, holders);
+        let items = self.bodies(d, rows);
         let relays: BTreeSet<RelayId> = items
             .iter()
             .filter_map(|i| match i {
@@ -2111,10 +2187,14 @@ impl Stage {
     /// first. An announcer whose NEG session wanted the id and waits for its end gets its sighting, and loses its row,
     /// with that end (`spot::Claims::hold`), so a relay that fails its samples gets no `neg` sighting from a body of
     /// another relay.
-    fn bodies(&mut self, d: Delivery, rows: Vec<(EventId, RelayId)>) -> Vec<Item> {
+    ///
+    /// `refetched`: the rows of a refetch for the bodies that one asked and for the skipped ids. They go with no
+    /// sighting; those of a body that came another way stay, as only a refetch makes its row richer.
+    fn bodies(&mut self, d: Delivery, (rows, refetched): Rows) -> Vec<Item> {
         let Delivery {
             known,
             skipped,
+            refetched: _,
             cursors,
             void,
         } = d;
@@ -2153,6 +2233,9 @@ impl Stage {
                 deletes.entry(relay).or_default().push(id);
             }
         }
+        for (id, relay) in refetched {
+            deletes.entry(relay).or_default().push(id);
+        }
         items.extend(deletes.into_iter().map(|(relay, wanted)| {
             Item::Cursor(CursorMove {
                 relay,
@@ -2187,7 +2270,7 @@ impl Stage {
     /// id and its body came, so the id is served all the same (docs/spec/collect.md#nip77, "Unserved ids").
     async fn send(&self, item: Item) -> Result<(), Closed> {
         let sighting = match &item {
-            Item::Copy(a, ..) => Some((a.relay(), a.event().id)),
+            Item::Copy(a, ..) | Item::Raised(a, ..) => Some((a.relay(), a.event().id)),
             Item::Announced { id, relay, .. } => Some((*relay, id.id())),
             _ => None,
         };

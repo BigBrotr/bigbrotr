@@ -9,12 +9,13 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 use super::{
-    ANSWER_WITHIN, HEARTBEAT, HEARTBEAT_FILE, NOTIFY, NOTIFY_FILE, NotifyDoc, Target, Targets, Web,
-    ask, web,
+    ANSWER_WITHIN, HEARTBEAT, HEARTBEAT_FILE, NOTIFY, NOTIFY_FILE, NotifyDoc, Target, Targets, ask,
+    web,
 };
 use crate::cli::{Failure, Global, Out, Style};
 use crate::config::{self, seeds::Seeds};
-use crate::date::{Date, unix_ms};
+use crate::date::{today, unix_ms};
+use crate::https::HttpsClient;
 use crate::key::shown;
 
 /// `bigbrotr.notify.test/1`: what each alert target answered, never with a byte of its URL.
@@ -94,7 +95,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         ));
     }
     // A file that maintain refuses still leaves the targets to try, under the name of the install folder.
-    let checked = config::check(&global.config, Date::today(), Seeds::load());
+    let checked = config::check(&global.config, today(), Seeds::load());
     let config = checked.valid.map(|(config, _)| config).unwrap_or_default();
     let instance = crate::maintain::instance(&config, std::env::var("BIGBROTR_INSTANCE").ok());
     let post = NotifyDoc::test(&instance, unix_ms(SystemTime::now()));
@@ -143,7 +144,7 @@ fn why_off(path: &Path) -> String {
 
 /// One request to the target `name`: the post of `doc`, or with none the GET of a heartbeat.
 async fn tried(
-    client: &Web,
+    client: &HttpsClient,
     name: &str,
     target: Option<&Target>,
     doc: Option<&NotifyDoc>,

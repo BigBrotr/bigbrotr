@@ -358,7 +358,7 @@ fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
         toml: toml.to_owned(),
         memory,
         split,
-        admin: hex(line.as_bytes()),
+        admin: sha256(line.as_bytes()),
         npub,
         notify: there("notify_url"),
         heartbeat: there("heartbeat_url"),
@@ -368,7 +368,8 @@ fn read(toml: &str, (memory, split): Shares) -> Result<Input, Refusal> {
     })
 }
 
-fn hex(bytes: &[u8]) -> String {
+/// The SHA-256 of `bytes` in lower case, as `sha256sum` writes it.
+pub(crate) fn sha256(bytes: &[u8]) -> String {
     let mut text = String::new();
     for byte in Sha256::digest(bytes) {
         let _ = write!(text, "{byte:02x}");
@@ -990,7 +991,7 @@ fn make(path: &Path, mode: u32) -> io::Result<()> {
 
 /// Puts `bytes` at `path`: a new file beside it, on disk, then a rename, so a reader has the old file or the new one,
 /// whole. The name begins with a dot, which ClickHouse and Prometheus do not read; under the lock no other run uses it.
-fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+pub(crate) fn replace(path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
     let folder = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
