@@ -21,11 +21,11 @@ use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
 use super::backup::{LOCK_WAIT, Lock, manifests, named};
-use super::rebuild;
+use super::rebuild::{self, Statistics};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
-use super::{Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, doctor, thousands};
+use super::{Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, REBUILT, doctor, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
 use crate::pg::lock::{self, Key};
@@ -178,6 +178,10 @@ pub struct RestoreDoc {
     pub orphans_removed: u64,
     /// The insert days at and after the cut marked for the locators.
     pub days_marked: u64,
+    /// The statistics tables of the backup, whose rebuild from the restored record waits for maintain.
+    pub statistics_queued: Vec<String>,
+    /// The statistics tables that the backup names and its schema does not have: nothing rebuilds them.
+    pub statistics_unknown: Vec<String>,
     /// The path of `bigbrotr.toml.restored`; `null` when the target holds no `bigbrotr.toml` of the backup.
     pub config: Option<String>,
 }
@@ -385,8 +389,8 @@ async fn restore(
             },
             UserError::Engine(e) => e,
         })?;
-    let (postgres_tables, postgres_rows, locators) = load_postgres(lock.pg(), target, m).await?;
-    for row in &locators {
+    let loaded = load_postgres(store, lock.pg(), target, m).await?;
+    for row in &loaded.locators {
         rebuild::copy_state(store, row).await?;
     }
     let tables = restore_clickhouse(store, target, m).await?;
@@ -409,13 +413,15 @@ async fn restore(
         tag: m.tag.clone(),
         schema_clickhouse: m.schema.clickhouse,
         schema_postgres: m.schema.postgres,
-        postgres_tables,
-        postgres_rows,
+        postgres_tables: loaded.tables,
+        postgres_rows: loaded.rows,
         tables,
         reconcile,
         scrub,
         orphans_removed,
         days_marked,
+        statistics_queued: loaded.statistics.queued,
+        statistics_unknown: loaded.statistics.unknown,
         config,
     })
 }
@@ -618,13 +624,14 @@ BEGIN
 END $$";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
-/// restore and the state of the locators (`rebuild::lost`): a file that fails leaves no row of any. Returns the
-/// tables, the rows and the state of each locator.
+/// restore, the state of the locators (`rebuild::lost`) and the jobs of the statistics tables
+/// (`rebuild::queue_statistics`): a file that fails leaves no row of any.
 async fn load_postgres(
+    store: &Store,
     pg: &tokio_postgres::Client,
     target: &Target,
     m: &Manifest,
-) -> Result<(u64, u64, Vec<Derived>), Error> {
+) -> Result<Loaded, Error> {
     let mut files: Vec<PgFile<'_>> = Vec::new();
     for f in &m.postgres {
         files.push((
@@ -646,11 +653,14 @@ async fn load_postgres(
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
-        Ok::<_, Error>((loaded, rebuild::lost(pg, &LOCATORS).await?))
+        let locators = rebuild::lost(pg, &REBUILT).await?;
+        let cause = serde_json::json!({ "cause": "restore" });
+        let statistics = rebuild::queue_statistics(store, pg, &cause).await?;
+        Ok::<_, Error>((loaded, locators, statistics))
     }
     .await;
     let bad = match &loaded {
-        Ok((per_file, _)) => per_file
+        Ok((per_file, ..)) => per_file
             .iter()
             .zip(&m.postgres)
             .find_map(|((_, detail), f)| detail.as_ref().map(|d| format!("{}: {d}", f.table))),
@@ -666,9 +676,22 @@ async fn load_postgres(
     pg.batch_execute("COMMIT")
         .await
         .map_err(pg_error("end the PostgreSQL load"))?;
-    let (per_file, locators) = loaded.unwrap_or_default();
-    let rows = per_file.iter().filter_map(|(rows, _)| *rows).sum();
-    Ok((count(files.len()), rows, locators))
+    let (per_file, locators, statistics) = loaded.unwrap_or_default();
+    Ok(Loaded {
+        tables: count(files.len()),
+        rows: per_file.iter().filter_map(|(rows, _)| *rows).sum(),
+        locators,
+        statistics,
+    })
+}
+
+/// What `load_postgres` wrote.
+struct Loaded {
+    tables: u64,
+    rows: u64,
+    /// The new state of each locator, for `derived_state`.
+    locators: Vec<Derived>,
+    statistics: Statistics,
 }
 
 /// The table that takes the ClickHouse ledger of the backup until one `EXCHANGE TABLES` puts it in the place of the
@@ -883,10 +906,25 @@ impl RestoreDoc {
             ),
         }
         s.push_str(
-            "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first; \
-             until then a search that misses answers \"index\n           incomplete\", never \"not found\"\n           \
-             to rebuild one now: bigbrotr rebuild <locator>\n",
+            "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first and \
+             by_arrival last; until then a search that misses and a\n           walk by arrival answer \"index \
+             incomplete\", never \"not found\"\n           to rebuild one now: bigbrotr rebuild <locator>\n",
         );
+        if !self.statistics_queued.is_empty() {
+            s.push_str("           statistics: maintain rebuilds them after start\n");
+        }
+        if !self.statistics_unknown.is_empty() {
+            let names: Vec<String> = self
+                .statistics_unknown
+                .iter()
+                .map(|name| name.escape_debug().to_string())
+                .collect();
+            let _ = writeln!(
+                s,
+                "           not rebuilt: the schema has no table {}",
+                names.join(", ")
+            );
+        }
         let _ = writeln!(
             s,
             "{} restored {} · next: bigbrotr config env, then docker compose up -d, then bigbrotr doctor",

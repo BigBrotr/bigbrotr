@@ -37,6 +37,16 @@ impl Store {
         Ok(ids.running(self.clickhouse()).await? == 0)
     }
 
+    /// Whether `writer` has stopped, by the same rule.
+    pub(crate) async fn writer_stopped(&self, writer: BodyWriter) -> Result<bool, Error> {
+        match writer {
+            BodyWriter::Collect => {
+                Ok(!self.collect_locked().await? && self.chain_inserts_running().await? == 0)
+            }
+            BodyWriter::Import(run) => self.import_stopped(run).await,
+        }
+    }
+
     /// Releases the open epoch numbers of every writer that has stopped, so that a killed import, or a collect that
     /// nobody starts again, does not hold the walk by arrival. One transaction for each writer: it takes the lock of
     /// the writer with no wait, so no process of that writer starts between the check and the delete. For `collect` it

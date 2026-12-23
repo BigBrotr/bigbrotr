@@ -10,12 +10,13 @@ use super::{get, text_enum};
 use crate::{Error, pg_error};
 
 text_enum! {
-    /// The locators that a mark can name. `by_arrival` is never marked: it is written with the bodies.
+    /// The locators. `by_arrival` is never marked: it is written with the bodies.
     Locator {
         IdIndex = "id_index",
         Tags = "tags",
         ByTime = "by_time",
         ByAuthor = "by_author",
+        ByArrival = "by_arrival",
     }
 }
 

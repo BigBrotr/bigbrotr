@@ -111,6 +111,17 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .collect()
 }
 
+/// The open numbers, each with its writer.
+pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<(i64, BodyWriter)>, Error> {
+    let at = "read the open epoch numbers";
+    c.query("SELECT epoch, writer FROM open_epoch ORDER BY epoch", &[])
+        .await
+        .map_err(pg_error(at))?
+        .iter()
+        .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
+        .collect()
+}
+
 /// Deletes the row of `epoch`, in the transaction that writes its `batch` row: the number is acknowledged.
 pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Error> {
     let epoch = i64::try_from(epoch).unwrap_or(i64::MAX);
