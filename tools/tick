@@ -13,7 +13,7 @@ usage: tools/tick --start M[,M...]   write the milestones of the run (.git/loop.
        tools/tick --self-test
 
 The session: AGENT, an interactive Claude Code session whose first prompt is the self-paced /loop of a coordinator
-turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c CPUS" (cores 0-15: its agents' builds inherit the mask; the measurements own 16-27)
+turn (TICK_AGENT replaces it only in the self-test, with --test-timing; a real run ignores it with a line). It runs under "taskset -c" with the cores of cores() (its agents' builds inherit the mask)
 when taskset exists, with TMPDIR=TMP (on /work: /tmp is RAM on this host). It needs a terminal that outlives the
 owner's: run --supervise under tmux, screen or a systemd user unit.
 The supervisor polls every POLL seconds. .git/loop.stop: it ends the session and exits. .git/loop.restart: it ends the
@@ -37,7 +37,6 @@ import argparse, datetime, json, os, re, shlex, shutil, signal, subprocess, sys,
 PERMISSION = "--permission-mode bypassPermissions --permission-prompts none"
 PROMPT = "/loop Read docs/LOOP.md and run one turn."
 AGENT = "claude %s %s" % (PERMISSION, shlex.quote(PROMPT))
-CPUS = "0-15"                 # the cores of gates and builds (DECISIONS.md)
 TMP = os.environ.get("BB_TMPDIR", "/work/scratch/tmp")
 FALLBACK = "opus/high"        # models.coordinator_fallback when tools/profile cannot say
 POLL, PAUSE, FAST = 5, 60, 300   # seconds: choices
@@ -68,6 +67,15 @@ def fallback_model():
 
 TESTING = False  # TICK_AGENT (a stub in place of AGENT) counts only in the self-test and with --test-timing
 
+def cores():
+    """The cores of gates and builds (DECISIONS.md): 0-23 in the phase build of tools/project.json, where tools/longrun
+    holds its queue; else 0-15, and 16-23 are for measurements."""
+    try:
+        with open(os.path.join(ROOT, "tools", "project.json")) as f:
+            return "0-23" if json.load(f)["phase"]["name"] == "build" else "0-15"
+    except (OSError, ValueError, KeyError, TypeError):
+        return "0-15"
+
 def command(model=None):
     """The argv of the session: AGENT (TICK_AGENT in a test only; else it is ignored with a line) under taskset; model
     "name/effort" adds --model and --effort after the word claude."""
@@ -77,7 +85,7 @@ def command(model=None):
     if model:
         at_claude = argv.index("claude") + 1 if "claude" in argv else len(argv)
         argv[at_claude:at_claude] = ["--model", model.split("/")[0], "--effort", model.split("/")[1]]
-    return (["taskset", "-c", CPUS] if shutil.which("taskset") else []) + argv
+    return (["taskset", "-c", cores()] if shutil.which("taskset") else []) + argv
 
 def environment():
     env = dict(os.environ)
@@ -229,7 +237,15 @@ def self_test():
         TESTING = True
         argv = command("opus/high")
         assert argv[argv.index("claude") + 1:argv.index("claude") + 5] == ["--model", "opus", "--effort", "high"] and argv[-1] == "/loop x", argv
-        assert (argv[:3] == ["taskset", "-c", "0-15"]) == bool(shutil.which("taskset")), "6. the session runs on cores 0-15"
+        assert (argv[:3] == ["taskset", "-c", cores()]) == bool(shutil.which("taskset")), "6. the session runs on the cores of its phase"
+        global ROOT
+        kept, ROOT = ROOT, os.path.join(tmp, "phase")
+        os.makedirs(os.path.join(ROOT, "tools"))
+        for text, want in (('{"phase": {"name": "build", "through": "v0.2"}}', "0-23"), ('{"phase": {"name": "harden"}}', "0-15"), ("{}", "0-15"), ("no json", "0-15")):
+            with open(os.path.join(ROOT, "tools", "project.json"), "w") as f:
+                f.write(text)
+            assert cores() == want, "6. the cores of %s: %s" % (text, cores())
+        ROOT = kept
         del os.environ["TICK_AGENT"]
         with open(os.path.join(tmp, "c.json"), "w") as f:
             json.dump({"projects": {"/work/src": {"hasTrustDialogAccepted": True}, "/work/srcx": {}, "/srv": {"hasTrustDialogAccepted": False}}}, f)

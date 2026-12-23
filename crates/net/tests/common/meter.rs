@@ -83,15 +83,16 @@ impl Meter {
 
     /// The bytes written to the actor that it has not read: in the kernel queues of each connection now.
     pub(crate) fn queued(&self) -> u64 {
-        let table = queues();
-        self.conns().iter().filter_map(|c| queued(&table, c)).sum()
+        let conns = self.conns();
+        let table = queues(&conns);
+        conns.iter().filter_map(|c| queued(&table, c)).sum()
     }
 
-    /// What the actors read of each meter, summed, from one read of the kernel table: written minus queued on each
+    /// What the actors read of each meter, summed, from one state of the kernel queues: written minus queued on each
     /// open connection. A closed connection keeps what it had read at the last call that found it open: its socket
     /// read nothing after, and the kernel dropped what it held.
     pub(crate) fn read_all(meters: &[&Meter]) -> u64 {
-        let table = queues();
+        let table = queues(&meters.iter().flat_map(|m| m.conns()).collect::<Vec<_>>());
         let mut read = 0;
         for m in meters {
             for c in m.conns.lock().unwrap().iter_mut() {
@@ -113,8 +114,28 @@ impl Meter {
 /// The send and receive queues of each IPv4 socket, by its local and remote port.
 type Queues = HashMap<(u16, u16), (u64, u64)>;
 
+/// The kernel table when the bytes of `conns` stand still: two reads in a row that show the same queues. One read
+/// visits the two sockets of a connection one after the other, and bytes that the kernel moves from the meter's to the
+/// actor's between the two visits are in neither, so they look read. Nothing reads or writes these sockets meanwhile:
+/// the tasks of the test share this thread. So the kernel ends its moves, and equal receive queues mean that none
+/// arrived between the two reads.
+fn queues(conns: &[Conn]) -> Queues {
+    let mut last = table();
+    loop {
+        let now = table();
+        let still = |a, b| last.get(&(a, b)) == now.get(&(a, b));
+        if conns
+            .iter()
+            .all(|c| still(c.actor_port, c.meter_port) && still(c.meter_port, c.actor_port))
+        {
+            return now;
+        }
+        last = now;
+    }
+}
+
 /// The kernel table now, read and parsed once for every connection of a check: the host can hold thousands of sockets.
-fn queues() -> Queues {
+fn table() -> Queues {
     let port = |addr: &str| u16::from_str_radix(addr.rsplit(':').next().unwrap(), 16).unwrap();
     let bytes = |hex: &str| u64::from_str_radix(hex, 16).unwrap();
     let table = std::fs::read_to_string("/proc/net/tcp").unwrap();

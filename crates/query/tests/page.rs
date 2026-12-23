@@ -14,7 +14,7 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{Kind, Level};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, arrive, bodies, budget, database, filter, ids_of, merge,
-    next_of, now, query, query_of, rebuild, rows, run, too_broad,
+    next_of, now, query, query_storing, rebuild, rows, run, too_broad,
 };
 use serde_json::Value;
 
@@ -174,7 +174,7 @@ async fn skipped_kinds() {
     arrive(&db, &E0.to_string(), "1").await;
     // an ephemeral kind is `skip` with no rule
     let kinds = [(Selector::Kind(Kind(4)), Level::Skip)];
-    let q = query_of(&db, KindPolicy::new(&kinds, Level::Full).unwrap()).await;
+    let q = query_storing(&db, KindPolicy::new(&kinds, Level::Full).unwrap()).await;
     for order in ["created", "arrival"] {
         let f = filter(&format!(
             r#"{{"kinds": [1, 4, 20001], "order": "{order}"}}"#

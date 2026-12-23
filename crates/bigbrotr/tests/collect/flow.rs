@@ -389,6 +389,11 @@ async fn pool_gauges_show_derived_sizes() {
         assert_eq!(got, want, "{memory}: {first:?}");
         assert_eq!(over(&first), Vec::<String>::new());
         sizes.push(got);
+        // The pools are listed before the role takes its signals: a SIGTERM in between ends the process by its default.
+        wait_until("collect starts", &c, || async {
+            c.count("collect starts") == 1
+        })
+        .await;
         let (status, log) = c.term().await;
         assert_eq!(status.code(), Some(0), "log:\n{log}");
     }

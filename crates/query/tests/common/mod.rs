@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
+use bigbrotr_query::{Budget, Collect, Cursor, Filter, Query, ReadError, Relays};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::repair;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -89,19 +89,34 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-/// The core as the reader of the test database, as the CLI opens it; the installation stores every kind.
+/// The core as the reader of the test database, as the CLI opens it: collect reads every active relay and stores every
+/// kind.
 pub(crate) async fn query(db: &TempDb) -> Query {
-    query_of(db, KindPolicy::all(Level::Full)).await
+    query_storing(db, KindPolicy::all(Level::Full)).await
 }
 
-/// `query` of an installation with these levels.
-pub(crate) async fn query_of(db: &TempDb, kinds: KindPolicy) -> Query {
+/// `query` of an installation with these levels of the kinds.
+pub(crate) async fn query_storing(db: &TempDb, kinds: KindPolicy) -> Query {
+    let discovered = Collect {
+        runs: true,
+        relays: Relays::Discovered,
+    };
+    open(db, discovered, kinds).await
+}
+
+/// `query` of an installation whose `[collect]` is `collect`.
+pub(crate) async fn query_of(db: &TempDb, collect: Collect) -> Query {
+    open(db, collect, KindPolicy::all(Level::Full)).await
+}
+
+async fn open(db: &TempDb, collect: Collect, kinds: KindPolicy) -> Query {
     let reader = db.reader().await;
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
         db.store_as(&reader).await,
         db.clickhouse_as(&reader),
         coordination,
+        collect,
         kinds,
     )
     .await

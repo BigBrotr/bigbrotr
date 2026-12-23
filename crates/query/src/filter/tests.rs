@@ -101,11 +101,11 @@ fn limits() {
     }
     assert_eq!(parsed(&json!({ "limit": 500 })).limit, 500);
     assert_eq!(parsed(&json!({ "limit": 0 })).limit, 0);
-    assert_eq!(
-        refused(&json!({ "limit": 0, "order": "arrival" })),
-        (400, vec!["limit".to_owned()])
-    );
-    assert_eq!(parsed(&json!({ "limit": 1, "order": "arrival" })).limit, 1);
+    // the read of a page refuses it, not the parser: a count takes the same filter and has no page
+    let page = |limit: u16| parsed(&json!({ "limit": limit, "order": "arrival" }));
+    let problem = page(0).check().unwrap_err().problem();
+    assert_eq!((problem.status, &*problem.errors[0].field), (400, "limit"));
+    assert!(page(1).check().is_ok());
     assert_eq!(parsed(&json!({ "limit": 0 })).limit, 0);
     assert_eq!(parsed(&json!({ "kinds": [1] })).limit, DEFAULT_LIMIT);
     assert_eq!(DEFAULT_LIMIT, 100);

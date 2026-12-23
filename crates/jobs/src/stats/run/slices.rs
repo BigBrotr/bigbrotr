@@ -20,12 +20,27 @@ pub struct Counts {
     pub seconds: BTreeMap<u64, u64>,
 }
 
-/// One slice: the rows with `created_at BETWEEN a AND b`. Both ends are in it: a relay can send `created_at` = 2^64 − 1
+/// One slice: the rows with `created_at BETWEEN a AND b` and `id BETWEEN i AND j`: every id, but in a part of one second
+/// (docs/spec/statistics.md#slice-cut). All four ends are in it: a relay can send `created_at` = 2^64 − 1
 /// (docs/spec/data.md#conventions), which no `UInt64` is above.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Slice {
     pub a: u64,
     pub b: u64,
+    pub i: [u8; 32],
+    pub j: [u8; 32],
+}
+
+impl Slice {
+    /// Every event with a `created_at` of `a` to `b`.
+    pub fn new(a: u64, b: u64) -> Slice {
+        Slice {
+            a,
+            b,
+            i: [0; 32],
+            j: [0xff; 32],
+        }
+    }
 }
 
 /// Packs the counted cells into slices of at most `k` rows, the oldest first: whole hours; an hour above `k` by its
@@ -67,14 +82,14 @@ fn cells(
             Some(parts) if n > k && parts.range(a..=b).next().is_some() => {
                 cells(finer, a..=b, k, each);
             }
-            _ => each(Slice { a, b }, n),
+            _ => each(Slice::new(a, b), n),
         }
     }
 }
 
 /// Counts the rows of a fill for `slices`: the rows of the record tables `tables` that the fill reads, with an insert
-/// day of `d1` to `d2` and `created_at` in `range`, which begins and ends with an hour. One statement per table and
-/// range counts the hours, then each hour above `k` by minute and each minute above `k` by second.
+/// day of `d1` to `d2` and `created_at` in `range`. One statement per table and range counts the hours, then each hour
+/// above `k` by minute and each minute above `k` by second.
 pub async fn count(
     job: Job<'_>,
     tables: &[&str],
@@ -85,21 +100,21 @@ pub async fn count(
     const FILE: &str = "count_rows";
     let sql = sql::load(FILE)?;
     let mut counts = Counts::default();
-    let mut ranges = vec![range];
+    let mut ranges = vec![range.clone()];
     for (width, level) in
         WIDTHS
             .into_iter()
             .zip([&mut counts.hours, &mut counts.minutes, &mut counts.seconds])
     {
-        for range in &ranges {
+        for part in &ranges {
             for &tbl in tables {
                 let params = [
                     ("tbl", tbl.into()),
                     ("width", width.into()),
                     ("d1", d1.into()),
                     ("d2", d2.into()),
-                    ("a", (*range.start()).into()),
-                    ("b", (*range.end()).into()),
+                    ("a", (*part.start()).into()),
+                    ("b", (*part.end()).into()),
                 ];
                 for (cell, n) in rows::<(u64, u64)>(job, sql, &params, FILE).await? {
                     *level.entry(cell).or_default() += n;
@@ -109,7 +124,8 @@ pub async fn count(
         ranges = level
             .iter()
             .filter(|&(_, &n)| n > k)
-            .map(|(&a, _)| a..=a.saturating_add(width - 1))
+            // `range` can begin or end inside a cell.
+            .map(|(&a, _)| a.max(*range.start())..=a.saturating_add(width - 1).min(*range.end()))
             .collect();
     }
     Ok(counts)

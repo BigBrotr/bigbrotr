@@ -315,9 +315,10 @@ impl Store {
     }
 
     /// The `rounds` row with the highest number; `None` before the first.
-    pub(crate) async fn newest_round(&self) -> Result<Option<StoredRound>, Error> {
-        let newest: Option<RoundRecord> = self
-            .ch
+    pub(crate) async fn newest_round(
+        ch: &clickhouse::Client,
+    ) -> Result<Option<StoredRound>, Error> {
+        let newest: Option<RoundRecord> = ch
             .query(
                 "SELECT round AS number, monitor, toUnixTimestamp64Milli(started) AS started_ms, \
                    toUnixTimestamp64Milli(finished) AS finished_ms, canary = 'ok' AS canary_ok, \
@@ -333,7 +334,7 @@ impl Store {
     /// The ClickHouse part of `census_status`.
     async fn census_record(&self) -> Result<(Option<StoredRound>, Record), Error> {
         let at = "read the census record";
-        let newest = self.newest_round().await?;
+        let newest = Store::newest_round(&self.ch).await?;
         let record: Record = self
             .ch
             .query(

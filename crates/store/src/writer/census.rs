@@ -686,7 +686,9 @@ impl Writer {
     /// same rows, so a retry of the epoch after a lost answer or a closed connection sends it as it is.
     async fn mark_copied(&self, keys: &[(i32, SystemTime)]) -> Result<(), Error> {
         let mut connection = self.pg.lock().await;
-        relay_state::mark_copied(connection.client().await?, keys).await?;
+        let marked = relay_state::mark_copied(connection.client().await?, keys).await;
+        // The backend can be gone before the client sees the end: the retry opens a new connection.
+        marked.inspect_err(|_| connection.reset())?;
         Ok(())
     }
 }

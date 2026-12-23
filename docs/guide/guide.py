@@ -440,7 +440,8 @@ def mdbook(src, out, title, mdbook_bin):
 
 
 def build_book(root, binary, out, label, commit, work, mdbook_bin):
-    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary."""
+    """One version of the documents: the pages of docs/guide/ of the tree, the references from its binary. A tag keeps
+    this function for good and every later build calls it (tag_book): its name and these arguments never change."""
     same_build(binary, root, commit)
     guide = root / "docs/guide"
     errors = check(guide, root, binary)
@@ -482,18 +483,39 @@ def git(root, *args):
 
 
 def tree_of(root, tag, dst):
-    """The files of a tag that the build reads: the guide, the design system, the example file, the held-out scripts
-    that its markers name and the workspace manifest, from the local repository (no network)."""
+    """The whole tree of a tag, from the local repository (no network): only the guide.py of the tag knows which files
+    it reads."""
     dst.mkdir(parents=True)
-    paths = ["Cargo.toml", "docs/guide", "design/study/system", "config", "tests/acceptance"]
-    archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", tag, *paths], capture_output=True,
+    archive = subprocess.run(["git", "-C", str(root), "archive", "--format=tar", tag], capture_output=True,
                              check=True).stdout
     subprocess.run(["tar", "-x", "-C", str(dst)], input=archive, check=True)
     return dst
 
 
+TAG_BOOK = """
+import sys
+from pathlib import Path
+root, binary, out, work = map(Path, sys.argv[1:5])
+label, commit, mdbook_bin = sys.argv[5:]
+sys.path.insert(0, str(root / "docs/guide"))
+import guide
+guide.build_book(root, binary, out, label, commit, work, mdbook_bin)
+"""
+
+
+def tag_book(tree, binary, out, label, commit, work, mdbook_bin):
+    """The documents of a tag, built by the guide.py of its own tree: the commands of the binary and what they print
+    change between versions, and that file is the one that fits the binary of the tag. A process of its own, so no
+    module of this tree takes the place of one of the tag, and without the environment of the caller: in the site
+    workflow it holds a token."""
+    r = subprocess.run([sys.executable, "-I", "-B", "-c", TAG_BOOK, *map(str, (tree, binary, out, work)), label, commit,
+                        mdbook_bin], stderr=subprocess.PIPE, text=True, env=clean_env())
+    if r.returncode != 0:
+        raise SystemExit("build: the guide.py of the tag failed for /docs/%s/:\n%s" % (label, r.stderr.strip()))
+
+
 def has_guide(root, tag):
-    """The tree of the tag has docs/guide/: the tags before the site (v0.1.0, v0.2.0) have no documents to build."""
+    """The tree of the tag has docs/guide/: a tag from before the site has no documents to build."""
     return subprocess.run(["git", "-C", str(root), "cat-file", "-e", tag + ":docs/guide"],
                           capture_output=True).returncode == 0
 
@@ -526,8 +548,8 @@ def build(out, binary, tags, mdbook_bin, root=ROOT):
                 continue
             tree = tree_of(root, tag, tmp / ("tree-" + version))
             tag_commit = git(root, "rev-parse", "--short=12", tag + "^{commit}").strip()
-            build_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
-                       mdbook_bin)
+            tag_book(tree, tag_binary, site / "docs" / version, version, tag_commit, tmp / ("book-" + version),
+                     mdbook_bin)
         shutil.copytree(root / "design", site / "design", ignore=shutil.ignore_patterns(".gitignore", "__pycache__"))
         if out.exists():
             shutil.rmtree(out)
