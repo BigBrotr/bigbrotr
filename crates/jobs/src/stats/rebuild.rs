@@ -498,19 +498,20 @@ impl Rebuild<'_> {
         let fold = format!("OPTIMIZE TABLE {name} FINAL");
         let kind = format!("{name}.optimize");
         run::statement(self.job, self.session, &fold, &[], &kind).await?;
-        self.end(name, self.last.into(), filled.canon_removed).await
+        let from = (self.last.into(), self.canon);
+        self.end(name, from, filled.canon_removed).await
     }
 
     /// Makes the table of `step` whole by the step itself: from every row of the tables that it reads, or from every
     /// session.
     async fn by_step(&self, step: &'static Step) -> Result<(), Error> {
-        let done = self.done(step.after).await?;
+        let from = self.holds(step.after).await?;
         let without = match self.removed {
             Removed::Keep => Vec::new(),
             Removed::Drop => self.gone().await?.events,
         };
         let rows = Rows {
-            days: (0, insert_day(done)?),
+            days: (0, insert_day(from.0)?),
             into: &format!("{}_next", step.table),
             without: &without,
         };
@@ -518,17 +519,20 @@ impl Rebuild<'_> {
         step::fill(self.job, self.session, step, rows).await?;
         self.session.prove().await?;
         place::exchange(self.job.store, next).await?;
-        self.end(step.table, done, None).await
+        self.end(step.table, from, None).await
     }
 
     /// Runs every month of `table` again, but the removed ones.
     async fn monthly(&self, table: monthly::Table, old: &Derived) -> Result<(), Error> {
-        let done = self.done(table.after()).await?;
+        let from = self.holds(table.after()).await?;
         if self.removed == Removed::Drop {
             for month in self.gone().await?.sightings {
+                let Some(partition) = table.partition(month) else {
+                    continue;
+                };
                 let none = place::next(self.job.store, table.name).await?;
                 self.session.prove().await?;
-                place::replace_partition(self.job.store, none, month).await?;
+                place::replace_partition(self.job.store, none, partition).await?;
             }
         }
         let ran = match monthly::all(self.job, self.session, table, self.k).await {
@@ -547,27 +551,41 @@ impl Rebuild<'_> {
             .filter(|(_, run)| matches!(run, monthly::Run::Kept { .. }))
             .map(|(month, _)| *month)
             .collect();
-        let canon_removed = self.canon_removed(old, table.name, "month", &kept).await?;
-        self.end(table.name, done, canon_removed).await
+        let canon_removed = self
+            .canon_removed(old, table.name, table.month(), &kept)
+            .await?;
+        self.end(table.name, from, canon_removed).await
     }
 
-    /// The last insert day that each table of `after` holds: a table made from them holds no later one. The day 0: the
-    /// first rebuild of the table did not end.
-    async fn done(&self, after: &[&str]) -> Result<Day, Error> {
-        let mut done = Day::from(self.last);
+    /// What the tables of `after` hold, so what a table made from them can hold: the last insert day, and the oldest relay
+    /// map that one was built with. Rebuilt alone after a reload, a table thus stays due beside those that it reads. The
+    /// day 0: the first rebuild of the table did not end.
+    async fn holds(&self, after: &[&str]) -> Result<(Day, i32), Error> {
+        let of_relays = tables()?.into_iter().filter(|table| table.relays());
+        let of_relays: Vec<&str> = of_relays.map(Table::name).collect();
+        let (mut done, mut canon) = (Day::from(self.last), self.canon);
         for &table in after {
             let row = derived::get(&self.session.pg, table).await?;
             let row = row.filter(|row| row.done_ins > 0);
-            done = done.min(row.ok_or_else(|| not_built(table))?.done_ins);
+            let row = row.ok_or_else(|| not_built(table))?;
+            done = done.min(row.done_ins);
+            if of_relays.contains(&table) {
+                canon = canon.min(row.canon);
+            }
         }
-        Ok(done)
+        Ok((done, canon))
     }
 
-    async fn end(&self, table: &str, done: Day, canon_removed: Option<i32>) -> Result<(), Error> {
+    async fn end(
+        &self,
+        table: &str,
+        (done, canon): (Day, i32),
+        canon_removed: Option<i32>,
+    ) -> Result<(), Error> {
         self.session
             .change(self.job, table, |row| {
                 row.done_ins = done;
-                row.canon = self.canon;
+                row.canon = canon;
                 row.canon_removed = canon_removed;
                 row.state = State::Ok;
             })

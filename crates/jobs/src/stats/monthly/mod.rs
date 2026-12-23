@@ -12,9 +12,10 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 use serde_json::Value;
 
 use crate::Error;
+use crate::stats::day::step::OF_DATE;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_SIGHTINGS, Job, Session, Sliced, count, removed, sliced, slices,
+    self, FROM_SIGHTINGS, Job, Params, Session, Sliced, count, removed, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -33,7 +34,7 @@ const OVERLAP: &str = "overlap";
 
 /// The monthly tables, each one below the monthly tables that its file reads: a caller that takes their due months in
 /// this order runs `overlap` of a month before its `replication_month`.
-pub fn tables() -> Result<[Table; 3], Error> {
+pub fn tables() -> Result<[Table; 4], Error> {
     let table = |name, reads| -> Result<Table, Error> {
         Ok(Table {
             name,
@@ -45,16 +46,17 @@ pub fn tables() -> Result<[Table; 3], Error> {
         table(OVERLAP, Reads::StoredSet)?,
         table("seen_only_here", Reads::Restricted)?,
         table("replication_month", Reads::Groups)?,
+        table("holder_month", Reads::Ranks)?,
     ])
 }
 
-/// One monthly table: a `MergeTree` with `PARTITION BY month`, the partition value of `created_at`.
+/// One monthly table: a `MergeTree` with `PARTITION BY month`.
 #[derive(Clone, Copy, Debug)]
 pub struct Table {
     pub name: &'static str,
     /// The `INSERT INTO <name>_slice … SELECT` of one slice (`Sliced::sql`) of the month `{m}`: only record rows with
-    /// `ins <= {d}`, and every row that it writes with the month `{m}` and `as_of` = `{d}`. The rows of one key from
-    /// two slices stay apart, and the read sums them.
+    /// `ins <= {d}`, and every row that it writes with the month `{m}` (`Table::partition`: a `{m:Date}` reads
+    /// `YYYYMMDD`) and `as_of` = `{d}`. The rows of one key from two slices stay apart, and the read sums them.
     pub sql: &'static str,
     pub reads: Option<Reads>,
 }
@@ -68,10 +70,31 @@ impl Table {
             _ => &["relay_day"],
         }
     }
+
+    /// Whether the column `month` is a `Date`, the first day of the month, and not the partition value of `created_at`.
+    /// Such a table has no row of the time before 2020 or from 2040.
+    fn dated(self) -> bool {
+        self.reads == Some(Reads::Ranks)
+    }
+
+    /// The id of the partition of `month`: the value of the column `month` as text, `YYYYMM` or `YYYYMMDD`
+    /// (docs/spec/statistics.md#month-replace). `None`: the table has no row of that month.
+    pub(super) fn partition(self, month: u32) -> Option<u32> {
+        match month {
+            _ if !self.dated() => Some(month),
+            0 | 1 => None,
+            _ => Some(month * 100 + 1),
+        }
+    }
+
+    /// The month of a row as a partition value of `created_at`, in SQL.
+    pub(super) fn month(self) -> &'static str {
+        if self.dated() { OF_DATE } else { "month" }
+    }
 }
 
 /// What the file of a table reads beside the record. A run reads it once, so every slice of a month has the same, and
-/// gives it to the file as parameters.
+/// gives it to the file as parameters or, a list of any length, as rows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Reads {
     /// `{top}`: the stored set of `overlap`.
@@ -80,34 +103,33 @@ pub enum Reads {
     Groups,
     /// `{restricted}`: the kinds that a relay serves only to a party.
     Restricted,
+    /// `{restricted}`, and the relays of the month in the order of their events: the `rank` rows in `holder_month_next`.
+    Ranks,
 }
 
 impl Reads {
-    /// The parameters of a run of `month` up to the insert day `d`.
+    /// The parameters of a run that has made its `<table>_next`; `of`: its month `{m}` and its last insert day `{d}`.
     async fn params(
         self,
         job: Job<'_>,
-        month: u32,
-        d: u16,
+        session: &Session,
+        of: Params<'_>,
     ) -> Result<Vec<(&'static str, Value)>, Error> {
+        let restricted = || vec![("restricted", RESTRICTED.map(|k| k.0).to_vec().into())];
         match self {
             Reads::StoredSet => {
                 const FILE: &str = "overlap_top";
-                let params = [
-                    ("m", month.into()),
-                    ("d", d.into()),
-                    ("top_relays", TOP_RELAYS.into()),
-                ];
+                let params = [of, &[("top_relays", TOP_RELAYS.into())]].concat();
                 let top: Vec<u32> = run::rows(job, sql::load(FILE)?, &params, FILE).await?;
                 Ok(vec![("top", top.into())])
             }
             Reads::Groups => {
                 const FILE: &str = "content_groups";
-                let params = [
-                    ("m", month.into()),
+                let groups = [
                     ("group_containment", GROUP_CONTAINMENT.into()),
                     ("group_min_shared", GROUP_MIN_SHARED.into()),
                 ];
+                let params = [of, &groups].concat();
                 let groups: Vec<(u32, u32)> =
                     run::rows(job, sql::load(FILE)?, &params, FILE).await?;
                 let (relays, groups): (Vec<u32>, Vec<u32>) = groups
@@ -116,10 +138,12 @@ impl Reads {
                     .unzip();
                 Ok(vec![("relays", relays.into()), ("groups", groups.into())])
             }
-            Reads::Restricted => Ok(vec![(
-                "restricted",
-                RESTRICTED.map(|k| k.0).to_vec().into(),
-            )]),
+            Reads::Restricted => Ok(restricted()),
+            Reads::Ranks => {
+                const FILE: &str = "holder_month_rank";
+                run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
+                Ok(restricted())
+            }
         }
     }
 }
@@ -139,8 +163,8 @@ type Runs = BTreeMap<u32, u16>;
 
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
 /// ended runs, and runs again 30 days after its last run when it got 1% more pairs since. A month that is kept is never
-/// due, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of
-/// `replication_month` before `overlap` ran for it.
+/// due, nor is one of which the table has no row, nor is any while the table is rebuilt or has no `derived` row, which a
+/// rebuild makes, nor one of `replication_month` before `overlap` ran for it.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let Some(row) = derived::get(&session.pg, table.name).await? else {
         return Ok(Vec::new());
@@ -161,7 +185,7 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
     for (month, pairs, at_run) in pairs(job, &runs, day).await? {
         let kept = i32::try_from(month).is_ok_and(|m| row.kept_months.contains(&m));
         let waits = overlap.as_ref().is_some_and(|o| !o.contains_key(&month));
-        if kept || waits || !ended(month, day)? {
+        if kept || waits || table.partition(month).is_none() || !ended(month, day)? {
             continue;
         }
         let last = runs.get(&month).copied();
@@ -217,7 +241,8 @@ pub async fn all(
     months.dedup();
     let mut done = Vec::new();
     for month in months {
-        if ended(month, day)?
+        if table.partition(month).is_some()
+            && ended(month, day)?
             && let Some(ran) = run(job, session, table, month, k).await?
         {
             done.push((month, ran));
@@ -233,6 +258,8 @@ async fn locked(
     month: u32,
     k: u64,
 ) -> Result<Run, Error> {
+    let range = seconds(month)?;
+    let partition = table.partition(month).ok_or(Error::NoMonth { month })?;
     if let Some(prune) = source_removed(job, month).await? {
         return keep(job, session, table, month, prune).await;
     }
@@ -245,11 +272,11 @@ async fn locked(
     {
         return Err(Error::NoOverlap { month });
     }
-    let mut params = vec![("m", month.into()), ("d", d.into())];
-    if let Some(reads) = table.reads {
-        params.extend(reads.params(job, month, d).await?);
-    }
     let next = place::next(job.store, table.name).await?;
+    let mut params = vec![("m", partition.into()), ("d", d.into())];
+    if let Some(reads) = table.reads {
+        params.extend(reads.params(job, session, &params).await?);
+    }
     let fill = Sliced {
         target: Target::Next(&next),
         sql: table.sql,
@@ -257,7 +284,7 @@ async fn locked(
         tables: &["events"],
         days: (0, d),
     };
-    let counts = count(job, fill.tables, fill.days, seconds(month)?, k).await?;
+    let counts = count(job, fill.tables, fill.days, range, k).await?;
     for slice in slices(&counts, k) {
         sliced(job, session, fill, slice).await?;
     }
@@ -267,7 +294,7 @@ async fn locked(
     }
     // The rows go in place only while the lock is held: a rebuild could fill the same `<table>_next`.
     session.prove().await?;
-    place::replace_partition(job.store, next, month).await?;
+    place::replace_partition(job.store, next, partition).await?;
     session
         .change(job, table.name, |row| {
             row.done_ins = row.done_ins.max(day);
@@ -380,7 +407,7 @@ pub(super) fn seconds(month: u32) -> Result<RangeInclusive<u64>, Error> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::{again, ended, seconds};
+    use super::{again, ended, seconds, tables};
 
     // Property: a month holds each of its seconds and no other, over a year end and a leap February; the two overflow
     // months meet the months beside them and hold the first and the last `created_at`; a number that is no month is an
@@ -402,6 +429,22 @@ mod tests {
         assert!(ended(202_612, 20_819).unwrap());
         assert!(ended(0, 20_819).unwrap());
         assert!(!ended(1, 65_535).unwrap());
+    }
+
+    // Property: the partition of a month is named by the value of the column `month`: the partition value of `created_at`,
+    // or the first day of the month as a `Date`, which has no partition for the time before 2020 and from 2040. Source of
+    // truth: docs/spec/statistics.md#month-replace.
+    #[test]
+    fn partition_of_a_month() {
+        for table in tables().unwrap() {
+            let of = [0, 1, 202_001, 203_912].map(|month| table.partition(month));
+            let expected = if table.name == "holder_month" {
+                [None, None, Some(20_200_101), Some(20_391_201)]
+            } else {
+                [Some(0), Some(1), Some(202_001), Some(203_912)]
+            };
+            assert_eq!(of, expected, "{}", table.name);
+        }
     }
 
     // Property: a month runs again at 30 days and 1% more pairs, both at their limit, and not below one of them; with

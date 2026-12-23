@@ -83,6 +83,9 @@ pub(in crate::stats) struct Rows<'a> {
 
 const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
 const OF_MONTH: &str = "multiIf(month < 202001, 0, month >= 204001, 1, month)";
+/// Of a `month` that is a `Date`.
+pub(in crate::stats) const OF_DATE: &str =
+    "multiIf(month < '2020-01-01', 0, month >= '2040-01-01', 1, toYYYYMM(month))";
 
 /// Every step, each one below the steps of `after`.
 pub(in crate::stats) const STEPS: &[Step] = &[
@@ -241,6 +244,24 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         after: &["relay_list", "author_relay"],
         place: Place::Whole,
         fill: Fill::File("relay_declared"),
+    },
+    Step {
+        table: "seen_day",
+        pass: &[PAIRS, NEW],
+        relays: true,
+        month: Some(OF_DATE),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("seen_day"),
+    },
+    Step {
+        table: "facet_month",
+        pass: &[NEW],
+        relays: false,
+        month: Some(OF_DATE),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("facet_month"),
     },
 ];
 
