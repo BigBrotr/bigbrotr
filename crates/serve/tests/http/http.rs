@@ -3,15 +3,16 @@ use std::io::Write;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use axum::Router;
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, ReadError};
-use bigbrotr_serve::http::{self, App, Asked, Document, Problem, Relay, Routes, link, params};
+use bigbrotr_serve::http::{
+    self, Asked, Caller, Document, Pages, Problem, Relay, Routes, link, params,
+};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
@@ -21,7 +22,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common::{Answer, app, bare, get, send, start};
+use crate::common::{Answer, OPS, app, bare, get, send, start};
 
 /// The insert day of the fixture: 2026-11-28.
 const INS: i32 = 20_785;
@@ -68,9 +69,9 @@ async fn events(db: &TempDb) {
 
 /// A list of the query core as `/v1/events` gives it: the ids, the next cursor, the time of the data.
 #[utoipa::path(method(get, post), path = "/v1/probe/events")]
-async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Value>, Problem> {
-    let page = app
-        .query
+async fn list(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
+    let page = caller
+        .query()
         .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
         .await?;
     Ok(Document(json!({
@@ -82,12 +83,13 @@ async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Valu
 
 #[utoipa::path(get, path = "/v1/probe/events/{id}")]
 async fn event(
-    State(app): State<Arc<App>>,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
     let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
     Ok(Document(
-        app.query
+        caller
+            .query()
             .event(&Input::Hex(id), None, Budget::OPERATOR)
             .await?,
     ))
@@ -180,15 +182,15 @@ async fn relay_path_vs_subresource() {
     assert_eq!(stored.len(), 6, "{stored:?}");
 
     let api = Routes::default()
-        .add(__path_relay, relay)
-        .add(__path_sessions, sessions)
-        .add(__path_checks, checks)
-        .add(__path_docs, docs)
-        .add(__path_version, version)
-        .add(__path_counts, counts)
-        .add(__path_stats, stats);
+        .public(__path_relay, relay)
+        .public(__path_sessions, sessions)
+        .public(__path_checks, checks)
+        .public(__path_docs, docs)
+        .public(__path_version, version)
+        .public(__path_counts, counts)
+        .public(__path_stats, stats);
     // the web form of a relay page: the same path, no sub-resource (docs/spec/web.md#pages)
-    let web = Router::new().route(
+    let web = Pages::default().public(
         "/relays/{relay}",
         axum::routing::get(async |Relay(relay): Relay| relay.as_str().to_owned()),
     );
@@ -287,25 +289,22 @@ async fn problem_types() {
         }
     }
     #[utoipa::path(get, path = "/v1/probe/broad")]
-    async fn broad(
-        State(app): State<Arc<App>>,
-        asked: Asked,
-    ) -> Result<Document<CountDoc>, Problem> {
+    async fn broad(caller: Caller, asked: Asked) -> Result<Document<CountDoc>, Problem> {
         let budget = Budget {
             max_rows_to_read: 1,
             ..ANSWER
         };
-        Ok(Document(app.query.count(&asked.filter, budget).await?))
+        Ok(Document(caller.query().count(&asked.filter, budget).await?))
     }
 
     let db = TempDb::new().await;
     events(&db).await;
     let api = Routes::default()
-        .add(__path_problem, problem)
-        .add(__path_broad, broad)
-        .add(__path_list, list)
-        .add(__path_event, event);
-    let addr = start(app(&db).await, api, Router::new()).await;
+        .public(__path_problem, problem)
+        .public(__path_broad, broad)
+        .public(__path_list, list)
+        .public(__path_event, event);
+    let addr = start(app(&db).await, api, Pages::default()).await;
 
     let long = "é".repeat(300);
     let next = get(addr, "/v1/probe/events?%23t=a,b&limit=1").await.ok()["next"]
@@ -426,8 +425,10 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().add(__path_doc, doc).add(__path_cut, cut);
-    let addr = start(bare(&db).await, api, Router::new()).await;
+    let api = Routes::default()
+        .public(__path_doc, doc)
+        .public(__path_cut, cut);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
     let later = get(addr, "/v1/probe/doc?fact=a&at=1796000009999").await;
@@ -515,7 +516,8 @@ fn log() -> Arc<Mutex<Vec<u8>>> {
 }
 
 // Property: a request leaves one line with its method, the template of its route, its status and its id, and no line
-// of any level holds a byte of its path, its query string or its headers. Source of truth: docs/spec/code.md#logs.
+// of any level holds a byte of its path, its query string or its headers: a token is its name. Source of truth:
+// docs/spec/code.md#logs.
 #[tokio::test]
 async fn log_has_route_template() {
     #[utoipa::path(get, path = "/v1/probe/events/{id}")]
@@ -525,13 +527,13 @@ async fn log_has_route_template() {
     let log = log();
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_missing, missing)
-        .add(__path_echo, echo);
-    let web = Router::new().route("/login", axum::routing::get(async || "a page"));
+        .public(__path_missing, missing)
+        .public(__path_echo, echo);
+    let web = Pages::default().public("/login", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
 
     let secret = "nsec1x";
-    let token = "tok3nabc";
+    let token = OPS;
     let bearer = format!("authorization: Bearer {token}");
     let id = format!("{MISSING}?token={token}&q={secret}");
     let cases = [
@@ -608,6 +610,7 @@ async fn log_has_route_template() {
         assert_eq!(fields["method"], word);
         assert_eq!(fields["status"], json!(status));
         assert!(fields["ms"].is_u64());
+        assert_eq!(fields["token"], "ops");
         assert_eq!(lines[0]["level"], "INFO");
     }
     let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
@@ -637,8 +640,8 @@ async fn get_and_post_ask_the_same() {
     events(&db).await;
     let addr = start(
         app(&db).await,
-        Routes::default().add(__path_list, list),
-        Router::new(),
+        Routes::default().public(__path_list, list),
+        Pages::default(),
     )
     .await;
     let id = |i: u8| format!("{i:064x}");
@@ -685,8 +688,8 @@ async fn hostile_requests() {
     let db = TempDb::unmigrated().await;
     let addr = start(
         bare(&db).await,
-        Routes::default().add(__path_echo, echo),
-        Router::new(),
+        Routes::default().public(__path_echo, echo),
+        Pages::default(),
     )
     .await;
     let blank = |answer: &Answer, status: u16| {
@@ -818,13 +821,14 @@ async fn errors_of_the_router() {
     async fn conflict() -> StatusCode {
         StatusCode::CONFLICT
     }
+    let log = log();
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_name, name)
-        .add(__path_number, number)
-        .add(__path_fault, fault)
-        .add(__path_conflict, conflict);
-    let addr = start(bare(&db).await, api, Router::new()).await;
+        .public(__path_name, name)
+        .public(__path_number, number)
+        .public(__path_fault, fault)
+        .public(__path_conflict, conflict);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
 
     assert_eq!(
         get(addr, "/v1/probe/name/%C3%A9").await.ok()["name"],
@@ -868,6 +872,12 @@ async fn errors_of_the_router() {
         for text in ["Invalid URL", "abc", "u32", "path arguments"] {
             assert!(!answer.text().contains(text), "{target}: {doc}");
         }
+        // `internal` sends the reader to the logs: the line of this request has the words of the library.
+        let id = answer.header("x-request-id").unwrap();
+        let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let mut lines = text.lines().filter(|l| l.contains(id));
+        let cause = lines.any(|l| l.contains("\"ERROR\"") && l.contains("path arguments"));
+        assert_eq!(cause, status == 500, "{target}");
     }
 }
 
@@ -888,10 +898,10 @@ async fn slow_clients_end() {
     }
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_large, large)
-        .add(__path_long, long)
-        .add(__path_echo, echo);
-    let addr = start(bare(&db).await, api, Router::new()).await;
+        .public(__path_large, large)
+        .public(__path_long, long)
+        .public(__path_echo, echo);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
     tokio::time::pause();
     let started = tokio::time::Instant::now();
     let took = move |from: Duration| (started.elapsed() - from).as_secs();
@@ -976,7 +986,7 @@ async fn stop_after_the_answers() {
     let (entered, asked) = tokio::sync::oneshot::channel::<()>();
     let (release, held) = tokio::sync::oneshot::channel::<()>();
     let once = Arc::new(Mutex::new(Some((entered, held))));
-    let web = Router::new().route(
+    let web = Pages::default().public(
         "/held",
         axum::routing::get(move || {
             let (entered, held) = once.lock().unwrap().take().unwrap();
@@ -1018,9 +1028,9 @@ async fn stop_after_the_answers() {
 async fn openapi_names_the_routes() {
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_event, event)
-        .add(__path_list, list);
-    let web = Router::new().route("/page", axum::routing::get(async || "a page"));
+        .public(__path_event, event)
+        .public(__path_list, list);
+    let web = Pages::default().public("/page", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
     let answer = get(addr, "/openapi.json").await;
     assert_eq!(answer.header("content-type"), Some("application/json"));

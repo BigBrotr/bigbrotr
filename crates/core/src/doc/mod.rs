@@ -41,6 +41,7 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod hidden;
 mod meta;
 mod page;
 mod presence;
@@ -72,6 +73,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use hidden::NamesRelays;
 pub use meta::{Nip85Surface, RankSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{

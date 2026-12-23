@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
 use std::process::Command;
 
-use axum::Router;
 use axum::routing::get as on_get;
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::{MissingWord, Window};
 use bigbrotr_core::session::Status;
-use bigbrotr_serve::http::Routes;
+use bigbrotr_serve::http::{Pages, Routes};
 use bigbrotr_serve::web::blocks::Source;
 use bigbrotr_serve::web::chart::{
     self, Arrival, Axis, Band, Compared, Cover, Curve, Day, Frame, Health, Part, Plot, Rank,
@@ -1665,7 +1664,7 @@ async fn tables_open() {
         })
     }
     let db = TempDb::unmigrated().await;
-    let web = Router::new().route("/probe/charts", on_get(page));
+    let web = Pages::default().public("/probe/charts", on_get(page));
     let addr = start(bare(&db).await, Routes::default(), web).await;
     for (query, open) in [
         ("", 0),

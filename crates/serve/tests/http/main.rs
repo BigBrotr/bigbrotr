@@ -5,5 +5,11 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../../../query/tests/common/mod.rs"]
+mod record;
+#[allow(dead_code)]
+#[path = "../../../store/tests/lookup/world.rs"]
+mod world;
 
+mod access;
 mod http;

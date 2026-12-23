@@ -4,30 +4,48 @@
 use std::net::SocketAddr;
 use std::sync::Arc;
 
-use axum::Router;
 use bigbrotr_core::Level;
 use bigbrotr_core::doc::Source;
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::{Collect, Query, Relays};
-use bigbrotr_serve::http::{self, App, Routes};
-use bigbrotr_store::Store;
+use bigbrotr_serve::access::Access;
+use bigbrotr_serve::http::{self, App, Pages, Routes};
+use bigbrotr_serve::tokens;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::testkit::TempDb;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
-/// The query core as the reader of `db`, as serve opens it.
+/// The secrets of the two tokens of `access`, one for each scope.
+pub(crate) const OPS: &str = "bbt_0b5";
+pub(crate) const READ: &str = "bbt_4ead";
+pub(crate) const COOKIE_KEY: [u8; 32] = [7; 32];
+
+pub(crate) fn access() -> Access {
+    let file = format!("ops {OPS} unlimited ops\nagent {READ} 200M read\n");
+    Access::new(tokens::parse(&file).unwrap(), COOKIE_KEY)
+}
+
+/// A serve in `public` mode over `db`, for a test that is not about access: a request needs no token, and it reads as
+/// `reader`, so the test chooses its budget.
 pub(crate) async fn app(db: &TempDb) -> Arc<App> {
     let reader = db.reader().await;
-    query(db, db.store_as(&reader).await).await
+    open_to_all(db, &reader).await
 }
 
-/// The query core of an empty pair of databases, for a test whose routes read no table.
+/// `app` on an empty pair of databases, for a test whose routes read no table.
 pub(crate) async fn bare(db: &TempDb) -> Arc<App> {
-    query(db, db.store_as("bigbrotr").await).await
+    open_to_all(db, "bigbrotr").await
 }
 
-async fn query(db: &TempDb, store: Store) -> Arc<App> {
+async fn open_to_all(db: &TempDb, user: &str) -> Arc<App> {
+    let (operator, visitor) = (query(db, user).await, query(db, user).await);
+    Arc::new(App::public(access(), operator, visitor))
+}
+
+/// The query core as the ClickHouse user `user`, as serve opens it.
+pub(crate) async fn query(db: &TempDb, user: &str) -> Query {
+    let store = db.store_as(user).await;
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
@@ -38,14 +56,13 @@ async fn query(db: &TempDb, store: Store) -> Arc<App> {
         name: None,
         npub: None,
     };
-    let query = Query::new(store, coordination, collect, kinds, source)
+    Query::new(store, coordination, collect, kinds, source)
         .await
-        .unwrap();
-    Arc::new(App { query })
+        .unwrap()
 }
 
 /// Serves `api` and `web` until the runtime of the test ends.
-pub(crate) async fn start(app: Arc<App>, api: Routes, web: Router<Arc<App>>) -> SocketAddr {
+pub(crate) async fn start(app: Arc<App>, api: Routes, web: Pages) -> SocketAddr {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let router = http::router(app, Some(api), web);

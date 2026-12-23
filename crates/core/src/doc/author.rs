@@ -252,6 +252,13 @@ pub struct DeclaredRelayFields {
 #[serde(try_from = "DeclaredRelayFields", into = "DeclaredRelayFields")]
 pub struct DeclaredRelay(DeclaredRelayFields);
 
+impl DeclaredRelay {
+    /// The URL is in no rule of the counts, so it can change alone.
+    pub(super) fn relay_mut(&mut self) -> &mut String {
+        &mut self.0.relay
+    }
+}
+
 impl Deref for DeclaredRelay {
     type Target = DeclaredRelayFields;
 

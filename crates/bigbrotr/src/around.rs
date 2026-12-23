@@ -15,7 +15,6 @@ use bigbrotr_store::{Store, disk};
 
 use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
 use crate::doc::KeepPlan;
-use crate::init::answers::shown;
 use crate::render::form::{disk_size, gb1};
 
 /// What the engines say to a valid file.
@@ -91,7 +90,7 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
                     };
                     warnings.push(format!(
                         "{} is {what} in the registry, so collect does not read it",
-                        shown(url)
+                        url.shown()
                     ));
                     false
                 })

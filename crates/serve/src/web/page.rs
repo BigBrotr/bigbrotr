@@ -6,7 +6,7 @@ use super::html::Html;
 /// Who reads a page. It decides what the bar offers: nothing that the reader cannot open (docs/spec/web.md#access).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Reader {
-    /// No token in `private` mode: only the login. Until the access rules have named a reader, everyone.
+    /// No token in `private` mode: only the login.
     #[default]
     Stranger,
     /// No token in `public` mode.

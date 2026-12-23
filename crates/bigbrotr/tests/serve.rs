@@ -239,8 +239,17 @@ fn clean(text: &str) {
     }
 }
 
-/// An installation with the table `[serve]` of `serve`, its tokens and its cookie key, and the environment of the role
-/// on the test pair of `db`, on free ports of this computer.
+/// The secret of the token `ops`, and that of `lab`, which has the scope `read`.
+fn ops() -> String {
+    format!("bbt_{}", SECRETS[0].repeat(6))
+}
+
+fn lab() -> String {
+    format!("bbt_{}", "0".repeat(48))
+}
+
+/// An installation with the table `[serve]` of `serve`, its secret files, and the environment of the role on the test
+/// pair of `db`, on free ports of this computer.
 async fn installed(db: &TempDb, serve: &str) -> (Folder, Vec<(&'static str, String)>) {
     let folder = Folder::new(db.name());
     folder.write(
@@ -249,15 +258,16 @@ async fn installed(db: &TempDb, serve: &str) -> (Folder, Vec<(&'static str, Stri
     );
     folder.write(
         "secrets/serve_tokens",
-        &format!(
-            "ops bbt_{} unlimited ops\nlab bbt_{} 5M read\n",
-            SECRETS[0].repeat(6),
-            "0".repeat(48)
-        ),
+        &format!("ops {} unlimited ops\nlab {} 5M read\n", ops(), lab()),
     );
     folder.write(
         "secrets/serve_cookie_key",
         &format!("{}\n", SECRETS[1].repeat(8)),
+    );
+    // The shared engine gives every user the password of its URL.
+    folder.write(
+        "secrets/ch_reader_public",
+        &format!("{}\n", db.clickhouse_password()),
     );
     let at = |name: &str| folder.0.join(name).display().to_string();
     let env = vec![
@@ -302,22 +312,33 @@ async fn serving(env: &[(&'static str, String)]) -> (Role, SocketAddr, Value) {
     (role, addr, line)
 }
 
-/// The status and the body of one GET of a surface.
-fn page(addr: SocketAddr, path: &str) -> (u16, String) {
+/// The status, the head and the body of one GET of a surface, with the lines `headers`.
+fn page(addr: SocketAddr, path: &str, headers: &[&str]) -> (u16, String, String) {
     let mut s = TcpStream::connect(addr).unwrap();
+    let headers: String = headers.iter().map(|line| format!("{line}\r\n")).collect();
     s.write_all(
-        format!("GET {path} HTTP/1.1\r\nHost: serve\r\nConnection: close\r\n\r\n").as_bytes(),
+        format!("GET {path} HTTP/1.1\r\nHost: serve\r\nConnection: close\r\n{headers}\r\n")
+            .as_bytes(),
     )
     .unwrap();
     let mut text = String::new();
     s.read_to_string(&mut text).unwrap();
     let (head, body) = text.split_once("\r\n\r\n").unwrap();
-    (head[9..12].parse().unwrap(), body.to_owned())
+    (
+        head[9..12].parse().unwrap(),
+        head.to_owned(),
+        body.to_owned(),
+    )
+}
+
+/// The status of one GET with the token `secret`.
+fn status_of(addr: SocketAddr, path: &str, secret: &str) -> u16 {
+    page(addr, path, &[&format!("Authorization: Bearer {secret}")]).0
 }
 
 /// Property: `serve` starts from the file, the tokens and the cookie key of an installation; its start line names the
-/// access mode and the tokens; it answers the API document on its address, and `/readyz` and `health serve` say that it
-/// is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it with exit 0 and SIGINT with
+/// access mode and the tokens; it answers the API document on its address to a token and to nobody else, and `/readyz`
+/// and `health serve` say that it is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it with exit 0 and SIGINT with
 /// 130, and no line of its log holds a secret. Source of truth: docs/spec/api.md#access (the session),
 /// docs/spec/deploy.md#monitoring (`/readyz`), docs/spec/config.md#serve (`surfaces`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -333,12 +354,14 @@ async fn serve_starts_and_stops() {
             (&line["access"], &line["tokens"]),
             (&"private".into(), &"2 (ops, lab)".into())
         );
-        let (status, body) = page(addr, "/openapi.json");
+        assert_eq!(page(addr, "/openapi.json", &[]).0, 401);
+        let bearer = format!("Authorization: Bearer {}", ops());
+        let (status, _, body) = page(addr, "/openapi.json", &[&bearer]);
         assert_eq!(status, document, "{body}");
         if document == 200 {
             assert!(serde_json::from_str::<Value>(&body).unwrap()["openapi"].is_string());
         }
-        assert_eq!(page(addr, "/v1/events").0, 404);
+        assert_eq!(status_of(addr, "/v1/nothing", &ops()), 404);
         assert_eq!(get(listening(&role).await, "/readyz").await.unwrap().0, 200);
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_eq!(
@@ -352,10 +375,10 @@ async fn serve_starts_and_stops() {
     }
 }
 
-/// Property: serve refuses, before it listens: with exit 2 a missing or empty tokens file, a cookie key that is
-/// missing, that others can read or that is not 64 hex characters, and a listen address that is none; with exit 1 an
-/// address that another process holds. The refusal names the file or the variable and what to do, and holds no byte of
-/// a secret. Source of truth: docs/spec/api.md#access, docs/spec/security.md#secrets (the file rules).
+/// Property: serve refuses, before it listens: with exit 2 a missing or empty tokens file, one with a line that does
+/// not parse, by its number, and a listen address that is none; with exit 1 an address that another process holds. The
+/// refusal names the file or the variable and what to do, and holds no byte of a secret. Source of truth:
+/// docs/spec/api.md#access ("refuses to start if a line does not parse").
 #[tokio::test]
 async fn serve_refuses_to_start() {
     let db = TempDb::new().await;
@@ -386,30 +409,191 @@ async fn serve_refuses_to_start() {
         ],
     );
 
-    let key = folder.0.join("secrets/serve_cookie_key");
-    fs::set_permissions(&key, Permissions::from_mode(0o644)).unwrap();
-    refused(&[], 2, &["the key of the session cookie", "chmod 600"]);
-    folder.write("secrets/serve_cookie_key", &SECRETS[1].repeat(7));
-    refused(
-        &[],
-        2,
-        &[
-            "it is not one line of 64 hex characters",
-            "bigbrotr init --secrets",
-        ],
-    );
-    fs::remove_file(&key).unwrap();
-    refused(
-        &[],
-        2,
-        &["serve_cookie_key", "missing", "bigbrotr init --secrets"],
-    );
-
+    for (line, why) in [
+        (format!("lab {} read", lab()), "a line has four fields"),
+        (format!("lab {} 5M admin", lab()), "a scope is"),
+    ] {
+        folder.write(
+            "secrets/serve_tokens",
+            &format!(
+                "# name secret quota scope\nops {} unlimited ops\n{line}\n",
+                ops()
+            ),
+        );
+        refused(&[], 2, &["secrets/serve_tokens", "line 3", why]);
+    }
     folder.write("secrets/serve_tokens", "# none\n");
     let none = "serve needs a tokens file with at least one token";
     refused(&[], 2, &[none, "printf"]);
     fs::remove_file(folder.0.join("secrets/serve_tokens")).unwrap();
     refused(&[], 2, &[none]);
+}
+
+/// `key_file_rules` for the secret files of serve. Property: with a tokens file, a cookie key or a password of
+/// `reader_public` that is missing, that others can read, that is a FIFO or larger than 4 KiB, or whose text is not what
+/// it has to hold, serve exits 2 with the file, the reason and what to do, and prints no byte of the file; in `private`
+/// mode it does not ask for the password of `reader_public`. Source of truth: docs/spec/security.md#secrets ("File
+/// rules"), and the files written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn key_file_rules() {
+    let db = TempDb::new().await;
+    let (folder, env) = installed(&db, "access = \"public\"").await;
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let refused = |name: &str, why: &str| {
+        let (exit, stdout, stderr) = folder.run(&["serve"], &env);
+        assert_eq!((exit, stdout.as_str()), (Some(2), ""), "{name}: {stderr}");
+        assert!(
+            stderr.contains(&format!("secrets/{name}")),
+            "{name}: {stderr}"
+        );
+        assert!(stderr.contains(why), "{name}: {why}: {stderr}");
+        clean(&stderr);
+    };
+    let (key, secret) = (SECRETS[1], SECRETS[0]);
+    for (name, bad, why) in [
+        ("serve_tokens", format!("ops bbt_{secret} ops\n"), "line 1"),
+        ("serve_cookie_key", key.repeat(7), "64 hex characters"),
+        (
+            "ch_reader_public",
+            format!("{secret}\n{secret}\n"),
+            "one line",
+        ),
+    ] {
+        let path = folder.0.join("secrets").join(name);
+        let good = fs::read_to_string(&path).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        refused(name, "chmod 600");
+        folder.write(&format!("secrets/{name}"), &secret.repeat(513));
+        refused(name, "more than 4096 bytes");
+        folder.write(&format!("secrets/{name}"), &bad);
+        refused(name, why);
+        fs::remove_file(&path).unwrap();
+        refused(name, "missing");
+        let fifo = Command::new("mkfifo").arg("-m600").arg(&path).status();
+        assert!(fifo.unwrap().success());
+        refused(name, "a FIFO, not a regular file");
+        fs::remove_file(&path).unwrap();
+        folder.write(&format!("secrets/{name}"), &good);
+    }
+
+    fs::remove_file(folder.0.join("secrets/ch_reader_public")).unwrap();
+    let toml = folder.0.join("bigbrotr.toml");
+    let private = fs::read_to_string(&toml)
+        .unwrap()
+        .replace("public", "private");
+    fs::write(&toml, private).unwrap();
+    let env: Vec<(&str, String)> = env.iter().map(|(k, v)| (*k, (*v).to_owned())).collect();
+    let (role, ..) = serving(&env).await;
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+}
+
+/// Property: SIGHUP puts the tokens of the file in force for the next request, without a stop: a new token opens, one
+/// whose line is gone does not, and a session of it neither. A file that a start refuses changes nothing: the tokens in
+/// force stay, and one line of the log names the file, the line and the reason. Source of truth:
+/// docs/spec/api.md#access ("SIGHUP reads it again") and docs/spec/security.md#public-mode (the end of a session).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sighup_reads_the_tokens_again() {
+    let db = TempDb::new().await;
+    let (folder, env) = installed(&db, "").await;
+    let (role, addr, _) = serving(&env).await;
+    let link = format!("/login?token={}", ops());
+    let (status, head, _) = page(addr, &link, &[]);
+    assert_eq!(status, 303, "{head}");
+    let set = head
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .unwrap();
+    let cookie = format!("Cookie: {}", set.split(';').next().unwrap());
+    let session = || page(addr, "/openapi.json", &[&cookie]).0;
+    let open = |secret: &str| status_of(addr, "/openapi.json", secret);
+    let phone = format!("bbt_{}", "7e".repeat(24));
+    assert_eq!((open(&ops()), open(&phone), session()), (200, 401, 200));
+
+    let hangup = async |text: &str, says: &str, times: usize| {
+        folder.write("secrets/serve_tokens", text);
+        let pid = role.pid().to_string();
+        let sent = Command::new("kill").args(["-HUP", &pid]).status().unwrap();
+        assert!(sent.success());
+        wait_until(says, &role, || async { role.count(says) == times }).await;
+    };
+    let again = "the tokens file is read again";
+    hangup(&format!("phone {phone} 5M read\n"), again, 1).await;
+    assert_eq!((open(&ops()), open(&phone), session()), (401, 200, 401));
+
+    let refused = "the tokens in force stay";
+    hangup(
+        &format!("ops {} unlimited ops\nlab {}\n", ops(), lab()),
+        refused,
+        1,
+    )
+    .await;
+    hangup("# none\n", refused, 2).await;
+    assert_eq!((open(&ops()), open(&phone), session()), (401, 200, 401));
+
+    hangup(&format!("ops {} unlimited ops\n", ops()), again, 2).await;
+    assert_eq!((open(&ops()), open(&phone), session()), (200, 401, 200));
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    let bad = log.lines().find(|l| l.contains(refused)).unwrap();
+    assert!(
+        bad.contains("serve_tokens") && bad.contains("line 2"),
+        "{bad}"
+    );
+    clean(&log);
+    assert!(!log.contains(&phone), "{log}");
+}
+
+/// `secrets_not_logged` for serve. Property: at the most detail of the log no line holds a token, the cookie key, a
+/// session cookie or a password, whatever a request sends: a good and a wrong token in the header, in the login link and
+/// in a form, and the cookie. A token is in the log by its name. Source of truth: docs/spec/security.md#secrets, and the
+/// secrets written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secrets_not_logged() {
+    let db = TempDb::new().await;
+    let (folder, env) = installed(&db, "access = \"public\"").await;
+    // Not the password of the engines, a word that every log holds: serve cannot log in with it, and says so.
+    let password = "9a55".repeat(8);
+    let role = Role::role("serve", &env, &["-vvv"], Stdio::null());
+    wait_until("serve listens", &role, || async {
+        role.count("\"access\"") > 0
+    })
+    .await;
+    let start = role.log();
+    let line = start.lines().find(|l| l.contains("\"access\"")).unwrap();
+    let line: Value = serde_json::from_str(line).unwrap();
+    let addr: SocketAddr = line["addr"].as_str().unwrap().parse().unwrap();
+    let wrong = "bbt_5ec4e75ec4e7";
+    let link = format!("/login?token={}", ops());
+    let (_, head, _) = page(addr, &link, &[]);
+    let set = head
+        .lines()
+        .find_map(|l| l.strip_prefix("set-cookie: "))
+        .unwrap();
+    let session = set.split(';').next().unwrap().to_owned();
+    assert_eq!(status_of(addr, "/openapi.json", &ops()), 200);
+    assert_eq!(status_of(addr, "/openapi.json", wrong), 401);
+    assert_eq!(page(addr, &format!("/login?token={wrong}"), &[]).0, 401);
+    let cookie = format!("Cookie: {session}");
+    assert_eq!(page(addr, "/openapi.json", &[&cookie]).0, 200);
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    clean(&log);
+    let mac = session.rsplit('.').next().unwrap();
+    for hidden in [&lab(), wrong, mac] {
+        assert!(!log.contains(hidden), "{log}");
+    }
+    assert!(log.contains("\"token\":\"ops\""), "{log}");
+
+    folder.write("secrets/ch_reader_public", &format!("{password}\n"));
+    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let (code, _, stderr) = folder.run(&["-vvv", "serve"], &env);
+    assert_eq!(code, Some(2), "{stderr}");
+    assert!(
+        stderr.contains("ClickHouse refused the login of reader_public"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains(&password), "{stderr}");
 }
 
 /// Property: serve logs `public mode without a proxy` at its start for `access = "public"` with neither the profile
@@ -496,7 +680,7 @@ async fn serve_and_the_schema() {
         held().await == 0
     })
     .await;
-    assert_eq!(page(addr, "/openapi.json").0, 200);
+    assert_eq!(status_of(addr, "/openapi.json", &ops()), 200);
     db.postgres()
         .batch_execute("DELETE FROM migration_announce")
         .await

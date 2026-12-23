@@ -67,7 +67,11 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
 pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
-    let store = Store::connect(ch, pg).await?;
+    on(Store::connect(ch, pg).await?, pg, config).await
+}
+
+/// The query core on `store`, whose PostgreSQL is `pg`.
+pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query, ReadError> {
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(config);
     // No page of events, no count of them and no route of serve names the installation.
