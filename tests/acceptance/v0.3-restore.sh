@@ -38,6 +38,7 @@
 #   read_rows less rows) are added back to their table and partition, as the row says. `events` is exact: in each
 #   partition the rows on disk (count() with `apply_deleted_mask = 0`, the rows that the orphan DELETE masked
 #   included) equal `rows`, and over the table `orphans_removed` equals the rows on disk less the visible rows;
+#   `transitions` too: the rows on disk equal `rows`, and the masked ones are exactly those of the masked events;
 # - the removed rows are the orphans of docs/spec/data.md "After a restore", by the script's own SQL on B: no visible
 #   event with `ins` at or after the cut (BACKUP.json `epoch.insert_day`) lacks a restored sighting with `ins` at or after
 #   the cut, and every masked row (`_row_exists` 0, read with `apply_deleted_mask = 0`) has `ins` at or after the cut
@@ -182,6 +183,10 @@ while read -r t p want; do
     continue
   fi
   [ "$m" = 0 ] || echo "$ACC_NAME: merges on B collapsed $m rows of $t partition '$p' before the counts"
+  if [ "$t" = transitions ]; then  # restore hides those of the events it removes: judged below
+    got=$(ch "$b" "SELECT count() FROM bigbrotr.transitions WHERE _partition_id = '$p' SETTINGS apply_deleted_mask = 0") \
+      || acc_fail "count of transitions partition $p with the masked rows on B failed"
+  fi
   got=$((got + m))
   case $t in
     relays|hosts) [ "$got" -ge "$want" ] || acc_fail "restored $t partition '$p' has $got rows, fewer than the $want of BACKUP.json" ;;
@@ -204,6 +209,10 @@ odd=$(ch "$b" "SELECT count(), countIf(ins < $cut OR (created_at, id) IN (SELECT
 [ "$(echo "$odd" | cut -f1)" = $((phys - vis)) ] || acc_fail "masked events on B: $(echo "$odd" | cut -f1) with _row_exists 0, $((phys - vis)) by the counts"
 [ "$(echo "$odd" | cut -f2)" = 0 ] \
   || acc_fail "$(echo "$odd" | cut -f2) masked events on B are no orphans (ins before the cut $cut, or a restored sighting)"
+tr=$(ch "$b" "SELECT countIf(NOT _row_exists AND NOT o), countIf(_row_exists AND o)
+                FROM (SELECT _row_exists, (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events WHERE NOT _row_exists) AS o
+                      FROM bigbrotr.transitions) SETTINGS apply_deleted_mask = 0") || acc_fail "the masked transitions on B cannot be read"
+[ "$tr" = "$(printf '0\t0')" ] || acc_fail "transitions on B (masked with an event that stays, left with a removed event): $tr, want 0 and 0"
 jq -r '.postgres[] | "\(.table | sub("^[^.]*[.]"; "")) \(.rows)"' "$manifest" > "$b/manifest-pg.txt"
 while read -r t want; do
   got=$(pg "$b" "SELECT count(*) FROM \"$t\"") || acc_fail "count of PostgreSQL $t on B failed"

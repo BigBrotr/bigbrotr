@@ -36,7 +36,7 @@
 #   the number of made follower keys; A07 returns, on both, every made key with nsec1 with the id of its made kind 0;
 #   S (the authors that A02 or A03 find) holds every made key with nsec1, on both; the script prints the size of S;
 # - every address of A's relays file is one relay of B, each with its own id (no address merged into another);
-# - an address new to B (docs/spec/data.md#import), with discovered_source = 'import:<N>' (N the `import` of the
+# - an address new to B (docs/spec/data.md#import), with discovered_source = 'import:<N>' (N the `import_id` of the
 #   report): an alias in the folder (state alias) is an alias in B, alias_of naming the relay of its alias_of and
 #   alias_method = 'import'; any other address is `active` when the folder's checks hold an `open` with status ok for
 #   it, else `dormant` (A was installed by this script, so every check of the folder is in the last 30 days of the cut);
@@ -280,7 +280,7 @@ def canon(reg, u):  # alias_of followed, at most 8 steps; a longer chain maps th
             return c
         c = reg[c]
     return c if not reg.get(c) else u
-source = "import:%s" % report.get("import")
+source = "import:%s" % report["import_id"]
 ids = [after[u][0] for u in folder if u in after]
 if len(ids) != len(folder):
     bad.append("%d addresses of the folder are not relays of B" % (len(folder) - len(ids)))

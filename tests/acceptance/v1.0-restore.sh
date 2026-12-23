@@ -15,7 +15,7 @@
 # - the rows of each table and partition that BACKUP.json names (`tables[].rows`, count() at backup time) equal the
 #   restored rows (count() of that partition, before any role starts); the ClickHouse identity copies `relays` and
 #   `hosts` hold at least their rows (reconcile copies missing rows both ways, docs/spec/deploy.md#restore step 6);
-#   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor`, `relay`,
+#   those of `events` less `orphans_removed`, those of `transitions` less the rows of these events; each PostgreSQL table of `postgres[]` other than `cursor`, `relay`,
 #   `host`, `marked_day`, `derived` and `job` equals its `rows`, these five hold at least their `rows`, and `cursor`
 #   is not compared (restore's reconcile rebuilds `cursor` from the sessions and copies missing relays and hosts,
 #   and restore marks the insert days at and after the cut and writes rows of its own in `derived` and `job`; v0.3
@@ -222,6 +222,10 @@ while read -r t p want; do
   fi
   m=$(merged "$t" "$p")
   [ "$m" = 0 ] || echo "$name: merges collapsed $m rows of $t partition '$p' before the counts"
+  if [ "$t" = transitions ]; then  # restore hides those of the events it removes: judged below
+    got=$(ch "$dir" "SELECT count() FROM bigbrotr.transitions $where SETTINGS apply_deleted_mask = 0") \
+      || fail "count of transitions partition $p with the hidden rows failed"
+  fi
   got=$((got + m))
   case $t in
     relays|hosts) [ "$got" -ge "$want" ] || fail "restored $t partition '$p' has $got rows (merges added back), fewer than the $want of BACKUP.json" ;;
@@ -245,6 +249,10 @@ left=$(ch "$dir" "$ORPH") || fail "the visible events without a restored sightin
 orph=$(ch "$dir" "$ORPH SETTINGS apply_deleted_mask = 0") || fail "the hidden events without a restored sighting cannot be counted"
 [ "$orph" = "$hidden" ] \
   || fail "of the $hidden hidden events, $orph match the rule of data.md (ins >= $cut_day, no restored sighting): restore hid other rows"
+tr=$(ch "$dir" "SELECT countIf(NOT _row_exists AND NOT o), countIf(_row_exists AND o)
+                  FROM (SELECT _row_exists, (created_at, id) IN (SELECT created_at, id FROM bigbrotr.events WHERE NOT _row_exists) AS o
+                        FROM bigbrotr.transitions) SETTINGS apply_deleted_mask = 0") || fail "the hidden transitions cannot be read"
+[ "$tr" = "$(printf '0\t0')" ] || fail "transitions (hidden with an event that stays, left with a removed event): $tr, want 0 and 0"
 jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
