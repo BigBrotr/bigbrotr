@@ -448,8 +448,13 @@ impl Hub {
         self.state().tallies.open_in(session, id)
     }
 
-    /// The third attempt of each of `ids` failed: it fails in every open NEG session that holds it open.
-    pub(super) fn failed(&self, ids: &[EventId]) {
+    /// Each open NEG session that holds one of `ids` open, with its relay and that id.
+    pub(super) fn holding(&self, ids: &[EventId]) -> Vec<(SessionId, RelayId, EventId)> {
+        self.state().tallies.holding(ids)
+    }
+
+    /// The last attempt of each id failed for its NEG session.
+    pub(super) fn failed(&self, ids: &[(SessionId, EventId)]) {
         if !ids.is_empty() {
             self.state().tallies.failed(ids);
         }

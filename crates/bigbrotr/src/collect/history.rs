@@ -2540,10 +2540,9 @@ impl Runner {
         let most = self.beside_late(FETCH_SLOTS.max(self.half_pool()));
         let slots = most.saturating_sub(out);
         let step = self.fetch.step(&self.served, &mut ways, slots);
-        // Fetch fails an id also without a count of the store: a row at the last attempt when its session came, or
-        // a count that the store did not write. `fetched` gives the hub the failures that the store counted.
-        let failed: Vec<EventId> = step.failed.iter().map(|(_, id)| *id).collect();
-        self.parts.hub.failed(&failed);
+        // Fetch fails an id also when the store did not write its count. `fetched` gives the hub the failures that the
+        // store counted.
+        self.parts.hub.failed(&step.failed);
         for req in step.requests {
             if let Some(h) = read_actors(&self.parts.actors).get(&req.relay) {
                 h.fetch(req.ids.clone(), req.session);
@@ -2854,6 +2853,13 @@ impl Runner {
             (false, true) => fetch::End::NoCredit,
             (false, false) => fetch::End::Interrupted,
         };
+        // The sessions that wait for a missed id, and whether their relay was asked for it: `report` can forget that.
+        let (asked, unasked): (Vec<_>, Vec<_>) = self
+            .parts
+            .hub
+            .holding(&missed)
+            .into_iter()
+            .partition(|(_, of, id)| *of == relay || self.fetch.asked(id, *of));
         self.fetch.report(req.no, &missed, unsent, why);
         self.parts
             .tally
@@ -2871,10 +2877,17 @@ impl Runner {
             .filter(|id| !self.fetch.sent(id))
             .collect();
         if !missed.is_empty() {
-            match self.parts.store.fetch_failed(&missed).await {
-                // The third failure deleted every row of these ids: it fails in each session that holds one open,
-                // also one whose actor still reconciles (docs/spec/collect.md#nip77, "Unserved ids").
-                Ok(gone) => self.parts.hub.failed(&gone),
+            let keep: Vec<(EventId, RelayId)> =
+                unasked.iter().map(|(_, of, id)| (*id, *of)).collect();
+            match self.parts.store.fetch_failed(&missed, &keep).await {
+                // Their third failure: each fails in the sessions of the relays that were asked for it, also in one
+                // whose actor still reconciles (docs/spec/collect.md#nip77, "Unserved ids").
+                Ok(gone) => {
+                    let gone: HashSet<EventId> = gone.into_iter().collect();
+                    let failed = asked.iter().filter(|(.., id)| gone.contains(id));
+                    let failed: Vec<_> = failed.map(|(session, _, id)| (*session, *id)).collect();
+                    self.parts.hub.failed(&failed);
+                }
                 Err(e) => {
                     tracing::warn!(error = %e, ids = missed.len(), "failed fetches not counted in the wanted rows")
                 }
@@ -3160,7 +3173,7 @@ impl Runner {
                     s
                 }
             };
-            self.fetch.add(session, relay, &wanted);
+            self.fetch.sweep(session, relay, &wanted);
         }
         Some(lacks)
     }
@@ -3213,14 +3226,11 @@ impl Runner {
                 continue;
             }
             if self.fetch.free(&id, SWEEP_ROOM) {
-                // A row past its last attempt, which no failure deleted, is asked once more: its next failure deletes
-                // it.
                 let attempts = rows.iter().map(|w| w.attempts).max().unwrap_or(0);
-                let most = i16::from(fetch::ATTEMPTS) - 1;
                 asks.push(Wanted {
                     id,
                     holders,
-                    attempts: u8::try_from(attempts.clamp(0, most)).unwrap_or(0),
+                    attempts: u8::try_from(attempts.max(0)).unwrap_or(fetch::ATTEMPTS),
                 });
             }
         }
@@ -3532,7 +3542,7 @@ async fn session_wanted(
             }
             let attempts = match attempts.get(id) {
                 Some(&a) => u8::try_from(a).unwrap_or(fetch::ATTEMPTS),
-                // Its third failure in another session deleted its rows: it failed here too.
+                // A failure deleted its row, and the id did not fail here: this relay is asked once.
                 None => fetch::ATTEMPTS,
             };
             Some(Wanted {

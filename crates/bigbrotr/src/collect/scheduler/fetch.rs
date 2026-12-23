@@ -3,10 +3,10 @@
 //! and no clock: the role sends each `Request` with `Handle::fetch`, gives its end to `report`, and writes the counts
 //! that `report` returns into the `wanted` rows.
 //!
-//! One count per id, shared by every session that holds the id: the third failure is a fact of the id, not of the
-//! session that asked, so it fails in every session that holds it. Only a `missed` id is a failed attempt. An
-//! `unsent` id counts nothing and ends its session (docs/spec/collect.md#backoff, rule 3): no new request goes out,
-//! so no id waits for a relay that cannot be asked.
+//! One count per id, shared by every session that holds the id: at the third failure it fails in each of them whose
+//! relay was asked for it. A session whose relay was not keeps it for one attempt more, at that relay only; a turn of
+//! the sweep does not. Only a `missed` id is a failed attempt. An `unsent` id counts nothing and ends its session
+//! (docs/spec/collect.md#backoff, rule 3): no new request goes out, so no id waits for a relay that cannot be asked.
 //!
 //! The connections are shared: a relay has at most one open request, and the free connections go round the relays in
 //! turn, and round the sessions of a relay in turn. So a relay with a backlog of 1,000,000 ids holds one connection
@@ -117,6 +117,8 @@ struct Session {
     /// A late request to its own relay is out: the session ends `Done` only after it, as only its `report` says what
     /// the relay does not serve.
     late: bool,
+    /// The turn of its relay in the sweep, no open NIP-77 session.
+    sweep: bool,
 }
 
 #[derive(Debug, Default)]
@@ -130,7 +132,7 @@ struct Queue {
 struct Id {
     holders: BTreeSet<RelayId>,
     attempts: u8,
-    /// Failed attempts by relay, in RAM only.
+    /// How often each relay did not serve it, in RAM only.
     asked: BTreeMap<RelayId, u32>,
     /// The running sessions that hold it.
     sessions: BTreeSet<SessionId>,
@@ -158,8 +160,9 @@ enum Place {
 }
 
 impl Fetch {
-    /// A NEG session of `relay` starts to wait on `wanted`. An id at `ATTEMPTS` already has failed: it is reported at
-    /// the next `step` and not asked. An id that waits for a relay takes its relay again, with this session too.
+    /// A NEG session of `relay` starts to wait on `wanted`. An id past its last attempt is asked once more, as this
+    /// relay may never have been asked for it. An id that waits for a relay takes its relay again, with this session
+    /// too.
     pub(crate) fn add(&mut self, session: SessionId, relay: RelayId, wanted: &[Wanted]) {
         let s = self.sessions.entry(session).or_insert_with(|| Session {
             relay,
@@ -167,17 +170,14 @@ impl Fetch {
             stop: None,
             requests: 0,
             late: false,
+            sweep: false,
         });
         let mut taken = Vec::new();
         for w in wanted {
-            if w.attempts >= ATTEMPTS {
-                self.failed.push((session, w.id));
-                continue;
-            }
             let id = self.ids.entry(w.id).or_default();
             id.holders.extend(w.holders.iter().copied());
             id.holders.insert(s.relay);
-            id.attempts = id.attempts.max(w.attempts);
+            id.attempts = id.attempts.max(w.attempts.min(ATTEMPTS - 1));
             id.sessions.insert(session);
             s.ids.insert(w.id);
             if id.place != Place::Sent {
@@ -187,6 +187,14 @@ impl Fetch {
         for id in taken {
             self.unqueue(&id);
             self.release(id);
+        }
+    }
+
+    /// `add` for the turn of `relay` in the sweep.
+    pub(crate) fn sweep(&mut self, session: SessionId, relay: RelayId, wanted: &[Wanted]) {
+        self.add(session, relay, wanted);
+        if let Some(s) = self.sessions.get_mut(&session) {
+            s.sweep = true;
         }
     }
 
@@ -260,6 +268,13 @@ impl Fetch {
     /// An open request that is not late carries `id`.
     pub(crate) fn sent(&self, id: &EventId) -> bool {
         self.ids.get(id).is_some_and(|e| e.place == Place::Sent)
+    }
+
+    /// `relay` was asked for `id` and did not serve it, as far as the sessions that hold `id` now know.
+    pub(crate) fn asked(&self, id: &EventId, relay: RelayId) -> bool {
+        self.ids
+            .get(id)
+            .is_some_and(|e| e.asked.contains_key(&relay))
     }
 
     /// A running session holds `id`.
@@ -376,20 +391,20 @@ impl Fetch {
                     self.release(*id);
                 }
             } else if missed.contains(id) {
-                // The late request gave the id back, and another one that carries it says whether it comes.
-                if !own && self.sent(id) {
-                    continue;
-                }
                 let Some(e) = self.ids.get_mut(id) else {
                     continue;
                 };
-                e.attempts = e.attempts.saturating_add(1);
                 *e.asked.entry(req.relay).or_default() += 1;
+                // The late request gave the id back, and another one that carries it says whether it comes.
+                if !own && e.place == Place::Sent {
+                    continue;
+                }
+                e.attempts = e.attempts.saturating_add(1);
                 counted.push((*id, e.attempts));
                 let failed = e.attempts >= ATTEMPTS;
                 self.unqueue(id);
                 if failed {
-                    self.close(id, true);
+                    self.fail(id);
                 } else {
                     self.release(*id);
                 }
@@ -693,6 +708,37 @@ impl Fetch {
         ids
     }
 
+    /// The third failure of the id (docs/spec/collect.md#nip77, "Unserved ids"). It leaves each session that holds it,
+    /// but not one whose relay was never asked for it: only those relays are asked now, once each.
+    fn fail(&mut self, id: &EventId) {
+        let sessions = &self.sessions;
+        let Some(e) = self.ids.get_mut(id) else {
+            return;
+        };
+        let asked = &e.asked;
+        let unasked = |n: &SessionId| {
+            let s = sessions.get(n);
+            s.is_some_and(|s| !s.sweep && !asked.contains_key(&s.relay))
+        };
+        let left: BTreeSet<SessionId> = e.sessions.iter().copied().filter(unasked).collect();
+        if left.is_empty() {
+            self.close(id, true);
+            return;
+        }
+        let relays = left.iter().filter_map(|n| sessions.get(n));
+        e.holders = relays.map(|s| s.relay).collect();
+        e.attempts = ATTEMPTS - 1;
+        let failed: Vec<SessionId> = e.sessions.difference(&left).copied().collect();
+        e.sessions = left;
+        for n in failed {
+            if let Some(s) = self.sessions.get_mut(&n) {
+                s.ids.remove(id);
+            }
+            self.failed.push((n, *id));
+        }
+        self.release(*id);
+    }
+
     /// The id arrived or failed: it leaves every session that holds it.
     fn close(&mut self, id: &EventId, failed: bool) {
         let Some(e) = self.ids.remove(id) else {
@@ -750,6 +796,7 @@ mod tests {
     const B: RelayId = RelayId(2);
     const C: RelayId = RelayId(3);
     const D: RelayId = RelayId(4);
+    const E: RelayId = RelayId(5);
     const S1: SessionId = SessionId(10);
     const S2: SessionId = SessionId(11);
     const S3: SessionId = SessionId(12);
@@ -1370,7 +1417,7 @@ mod tests {
         }
     }
 
-    /// Odd wanted entries: a row at 3 attempts fails at once and is never asked; an id twice keeps one count; a list
+    /// Odd wanted entries: a row at 3 attempts is asked once, of its own relay; an id twice keeps one count; a list
     /// without the own relay still asks it first; two sessions of one id share its count and both see it fail.
     #[test]
     fn odd_entries() {
@@ -1387,15 +1434,18 @@ mod tests {
         );
         fetch.add(S2, B, &[wanted(2, &[A, B], 1)]);
         let step = step_of(&mut fetch, &served, &actors, 16);
-        assert_eq!(step.failed, vec![(S1, id(1))]);
         let r = only(&step.requests).clone();
-        assert_eq!((r.session, r.relay, r.ids.clone()), (S1, A, vec![id(2)]));
+        assert_eq!(
+            (r.session, r.relay, &r.ids[..]),
+            (S1, A, &[id(1), id(2)][..])
+        );
         assert_eq!(
             fetch.report(r.no, &r.ids, &[], End::Interrupted),
-            vec![(id(2), 2)]
+            vec![(id(1), 3), (id(2), 2)]
         );
         // The second attempt goes to B, the own relay of S2, not yet asked.
         let step = step_of(&mut fetch, &served, &actors, 16);
+        assert_eq!(step.failed, vec![(S1, id(1))]);
         let r = only(&step.requests).clone();
         assert_eq!((r.session, r.relay), (S2, B));
         assert_eq!(
@@ -1772,11 +1822,11 @@ mod tests {
         }
     }
 
-    // Property: a session does not end `Done` while a late request to its own relay is out, also when each of its ids
-    // is done, and ends `Interrupted` when that request never went out: else its final row says of an id that its relay
-    // does not serve it, and covers the window, though the relay was never asked. The session of another relay with the
-    // same id ends at once. Source of truth: docs/spec/collect.md#slow-request. Race: the third failure of the id comes
-    // from the other relay before the late end.
+    // Property: the third failure of an id at another relay fails it there and not in the session of a relay that has
+    // not answered for it yet, here in a late request. When that end says that the relay does not serve the id, the id
+    // has failed there too and the session ends `Done`; when the request never went out, the session ends
+    // `Interrupted`. The session of the other relay ends at once. Source of truth: docs/spec/collect.md#slow-request and
+    // #nip77 ("Unserved ids"). Race: the third failure comes before the late end.
     #[test]
     fn a_session_waits_for_its_own_late_request() {
         let actors = actors(&[A, B]);
@@ -1796,14 +1846,118 @@ mod tests {
                 );
             }
             let step = step_of(&mut fetch, &none(), &actors, 16);
-            assert_eq!(step.failed, [(S1, id(1)), (S2, id(1))]);
+            assert_eq!(step.failed, [(S2, id(1))]);
             assert_eq!((step.requests, step.ended), (vec![], vec![(S2, End::Done)]));
-            let not: &[EventId] = if unsent { &a.ids } else { &[] };
-            assert_eq!(fetch.report(a.no, &[], not, End::Interrupted), []);
+            let (missed, not) = if unsent {
+                (&[][..], &a.ids[..])
+            } else {
+                (&a.ids[..], &[][..])
+            };
+            let counted: &[_] = if unsent { &[] } else { &[(id(1), 3)] };
+            assert_eq!(fetch.report(a.no, missed, not, End::Interrupted), counted);
             let step = step_of(&mut fetch, &none(), &actors, 16);
+            assert_eq!(step.failed.len(), counted.len());
             assert_eq!(step.ended, [(S1, end)]);
             assert!(fetch.ids.is_empty() && fetch.sessions.is_empty() && fetch.late.is_empty());
         }
+    }
+
+    // Property: no relay that announces ids and serves none makes another relay lose them. A wants 1,000 ids and its
+    // request of the first 500 is late; B announced some of the others and is asked for them three times. A is asked
+    // for each of those once then, serves them all, and no id fails in its session: with 9 of them its window was
+    // covered without those events, with 500 an honest A ended `violation`. Source of truth: docs/spec/collect.md#nip77
+    // ("Unserved ids"). Hostile: B serves nothing. Race: the third failure comes while the request of A is out.
+    #[test]
+    fn an_id_fails_only_at_a_relay_that_was_asked() {
+        let actors = actors(&[A, B]);
+        for both in [1u32, 9, 500] {
+            let mut fetch = Fetch::default();
+            let holders = |n: u32| {
+                if n < 1_000 - both {
+                    &[A][..]
+                } else {
+                    &[A, B][..]
+                }
+            };
+            let ids: Vec<Wanted> = (0..1_000).map(|n| wanted(n, holders(n), 0)).collect();
+            fetch.add(S1, A, &ids);
+            let late = only(&step_of(&mut fetch, &none(), &actors, 16).requests).clone();
+            assert_eq!((late.relay, late.ids.len()), (A, 500));
+            fetch.late(late.no, &HashSet::new());
+            fetch.add(S2, B, &ids[1_000 - usize::try_from(both).unwrap()..]);
+            let mut asked: BTreeMap<RelayId, usize> = BTreeMap::new();
+            let mut failed = Vec::new();
+            loop {
+                let step = step_of(&mut fetch, &none(), &actors, 16);
+                failed.extend(step.failed);
+                let Some(r) = step.requests.first() else {
+                    break;
+                };
+                assert_eq!(r.relay, B);
+                *asked.entry(B).or_default() += r.ids.len();
+                fetch.report(r.no, &r.ids, &[], End::Interrupted);
+            }
+            let of_b = usize::try_from(both).unwrap();
+            assert_eq!(asked, BTreeMap::from([(B, 3 * of_b)]));
+            assert!(failed.len() == of_b && failed.iter().all(|(n, _)| *n == S2));
+            fetch.report(late.no, &[], &[], End::Interrupted);
+            let mut of_a = Vec::new();
+            loop {
+                let step = step_of(&mut fetch, &none(), &actors, 16);
+                assert_eq!(step.failed, []);
+                if !step.ended.is_empty() {
+                    assert_eq!(step.ended, [(S1, End::Done)]);
+                    break;
+                }
+                let r = only(&step.requests);
+                assert_eq!(r.relay, A);
+                of_a.extend(r.ids.iter().copied());
+                fetch.report(r.no, &[], &[], End::Interrupted);
+            }
+            of_a.sort_unstable();
+            assert_eq!(of_a, (500..1_000).map(id).collect::<Vec<_>>());
+        }
+    }
+
+    // Property: the bound of an id that nobody serves: three requests, and one more to each relay with an open session
+    // that was not asked in them; a turn of the sweep gives none. The sessions of A, C and D want the id with two
+    // attempts behind it, so A's failure is the third: C and D are asked once each, B, which has only a row, and E, in
+    // the sweep, are not. Source of truth: docs/spec/collect.md#nip77 ("Unserved ids"), counted by hand.
+    #[test]
+    fn each_relay_with_a_session_is_asked_once_more() {
+        let actors = all();
+        let mut fetch = Fetch::default();
+        let of = |attempts| [wanted(1, &[A, B, C, D, E], attempts)];
+        fetch.add(S1, A, &of(2));
+        fetch.sweep(SessionId(9), E, &of(0));
+        let a = only(&step_beside(&mut fetch, &actors, &[E]).requests).clone();
+        fetch.add(S2, C, &of(0));
+        fetch.add(S3, D, &of(0));
+        assert_eq!(
+            fetch.report(a.no, &a.ids, &[], End::Interrupted),
+            [(id(1), 3)]
+        );
+        let mut relays = vec![a.relay];
+        let mut failed = Vec::new();
+        loop {
+            let step = step_of(&mut fetch, &none(), &actors, 16);
+            failed.extend(step.failed);
+            let Some(r) = step.requests.first() else {
+                break;
+            };
+            relays.push(r.relay);
+            assert_eq!(
+                fetch.report(r.no, &r.ids, &[], End::Interrupted),
+                [(id(1), 3)]
+            );
+        }
+        assert_eq!(relays, [A, C, D]);
+        let of_first = [(S1, id(1)), (SessionId(9), id(1))];
+        assert_eq!(
+            failed,
+            [&of_first[..], &[(S2, id(1)), (S3, id(1))]].concat()
+        );
+        assert!(fetch.ids.is_empty() && fetch.sessions.is_empty());
     }
 
     // Property: what stops a request ends its session by one rule, late or not: a late request to the session's own relay

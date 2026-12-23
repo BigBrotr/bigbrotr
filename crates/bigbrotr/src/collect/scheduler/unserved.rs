@@ -171,9 +171,9 @@ impl Tally {
     }
 }
 
-/// The Tally of each open NEG session, with its relay. The third failure of an id deletes every `wanted` row of the
-/// id, so it fails in every Tally that holds the id open, whatever its relay; a sighting reaches only the Tallies of
-/// its relay (docs/spec/collect.md#nip77, "Unserved ids").
+/// The Tally of each open NEG session, with its relay. The third failure of an id is one for each session that holds
+/// the id open and whose relay was asked for it; a sighting reaches only the Tallies of its relay
+/// (docs/spec/collect.md#nip77, "Unserved ids").
 #[derive(Debug, Default)]
 pub(crate) struct Tallies {
     of: HashMap<SessionId, (RelayId, Tally)>,
@@ -205,7 +205,8 @@ impl Tallies {
         }
     }
 
-    /// Need ids of `session` without a body: its `Store::want` comes after this, so no failure misses them.
+    /// Need ids of `session` without a body. Its `Store::want` comes after this, so a failure that finds a row of them
+    /// finds the session too (`holding`).
     pub(crate) fn wanted(&mut self, session: SessionId, ids: &[EventId]) {
         if let Some((_, t)) = self.of.get_mut(&session) {
             for id in ids {
@@ -227,13 +228,23 @@ impl Tallies {
         self.of.get(&session).is_some_and(|(_, t)| t.cut)
     }
 
-    /// The third attempt of each of `ids` failed: it fails in every Tally that holds it open.
-    pub(crate) fn failed(&mut self, ids: &[EventId]) {
-        for (_, t) in self.of.values_mut() {
-            for id in ids {
+    /// Each session that holds one of `ids` open, with its relay and that id.
+    pub(crate) fn holding(&self, ids: &[EventId]) -> Vec<(SessionId, RelayId, EventId)> {
+        let of = self.of.iter();
+        of.flat_map(|(n, (relay, t))| {
+            let open = ids.iter().filter(|id| t.is_open(id));
+            open.map(|id| (*n, *relay, *id))
+        })
+        .collect()
+    }
+
+    /// The last attempt of each id failed for its session.
+    pub(crate) fn failed(&mut self, ids: &[(SessionId, EventId)]) {
+        for (session, id) in ids {
+            if let Some((_, t)) = self.of.get_mut(session) {
                 t.failed(*id);
+                t.weigh();
             }
-            t.weigh();
         }
     }
 
@@ -447,11 +458,12 @@ mod tests {
         }
     }
 
-    /// One call to `Tallies`, over 6 sessions of 3 relays (session `s` is of relay `s % 3`) and 40 ids.
+    /// One call to `Tallies`, over 6 sessions of 3 relays (session `s` is of relay `s % 3`) and 40 ids. `Failed`: the
+    /// last attempt of an id, for the sessions of one relay or of all but it.
     #[derive(Clone, Copy, Debug)]
     enum Routed {
         Wanted(u64, u32),
-        Failed(u32),
+        Failed(u32, u32, bool),
         Sighted(u32, u32),
         Take(u64),
     }
@@ -459,7 +471,7 @@ mod tests {
     fn routed() -> impl Strategy<Value = Routed> {
         prop_oneof![
             (0..6u64, 0..40u32).prop_map(|(s, i)| Routed::Wanted(s, i)),
-            (0..40u32).prop_map(Routed::Failed),
+            (0..40u32, 0..3u32, any::<bool>()).prop_map(|(i, r, of)| Routed::Failed(i, r, of)),
             (0..3u32, 0..40u32).prop_map(|(r, i)| Routed::Sighted(r, i)),
             (0..6u64).prop_map(Routed::Take),
         ]
@@ -472,12 +484,13 @@ mod tests {
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        /// unserved::tallies_route. Race: the third failure of an id, a sighting and the end of a session come in any
-        /// order, also for ids that no session wants and for sessions that ended. The third failure reaches every open
-        /// session that holds the id, whatever its relay; a sighting only the open sessions of its relay; a session
-        /// that ended gets nothing more, and a second end of it finds nothing. Source of truth: that rule of
-        /// docs/spec/collect.md#nip77 ("the id has failed in every open NEG session that has it open, on each relay
-        /// that announced it"; "no acked sighting on the session's relay"), applied here to one `Tally` per session.
+        /// unserved::tallies_route. Race: the last failure of an id, a sighting and the end of a session come in any
+        /// order, also for ids that no session wants and for sessions that ended. A failure finds every open session
+        /// that holds the id open, whatever its relay, and reaches those that it names; a sighting only the open
+        /// sessions of its relay; a session that ended gets nothing more, and a second end of it finds nothing. Source
+        /// of truth: that rule of docs/spec/collect.md#nip77 ("the id has failed in every open NEG session that has it
+        /// open and whose relay was asked for it"; "no acked sighting on the session's relay"), applied here to one
+        /// `Tally` per session.
         #[test]
         fn tallies_route(calls in prop::collection::vec(routed(), 0..1_500)) {
             let mut all = Tallies::default();
@@ -495,10 +508,19 @@ mod tests {
                             t.wanted(id(i));
                         }
                     }
-                    Routed::Failed(i) => {
-                        all.failed(&[id(i)]);
-                        for t in own.values_mut() {
-                            t.failed(id(i));
+                    Routed::Failed(i, r, of) => {
+                        let mut holding = all.holding(&[id(i)]);
+                        holding.sort_unstable();
+                        let open = own.iter().filter(|(_, t)| t.is_open(&id(i)));
+                        let open: Vec<_> = open.map(|(s, _)| (*s, relay_of(s.0), id(i))).collect();
+                        prop_assert_eq!(&holding, &open);
+                        let named = |relay| (relay == RelayId(r)) == of;
+                        let failed = holding.iter().filter(|(_, relay, _)| named(*relay));
+                        all.failed(&failed.map(|(s, _, id)| (*s, *id)).collect::<Vec<_>>());
+                        for (s, t) in &mut own {
+                            if named(relay_of(s.0)) {
+                                t.failed(id(i));
+                            }
                         }
                     }
                     Routed::Sighted(r, i) => {

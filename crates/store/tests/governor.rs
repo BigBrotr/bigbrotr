@@ -1321,7 +1321,7 @@ async fn wanted_counts_are_the_committed_rows() {
 
     // Number 15 is a row of the first two relays: its third failure takes both.
     for _ in 0..wanted::ATTEMPTS {
-        db.store().fetch_failed(&ids(15..16)).await.unwrap();
+        db.store().fetch_failed(&ids(15..16), &[]).await.unwrap();
     }
     assert_eq!(check(&mut g, 140).await, 30);
     delete(1, 10..20).await;
