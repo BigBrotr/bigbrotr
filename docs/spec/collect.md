@@ -1060,7 +1060,7 @@ Shared CDN addresses are exempt from the socket caps, not from the open rate, be
 | Sockets | 1 live + 1 history; at most one connection for an open body request when the fetcher asks there ([#nip77](#nip77), "Wanted rows and the body fetch") | history waits its turn; the next body request waits |
 | History subscriptions | 1, at most one request in flight | the next page waits |
 | Live rate | 500 events/s, burst 5,000 | the socket is not read until tokens return; a pause over 10 s in 60 s ends the live session ([#live](#live)) |
-| Message | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap of the session |
+| Message | `max_event_size` + 1 KiB (513 KiB at the default); 2 MiB inside a NIP-77 session | request closed, message-limit gap of the session; a body fetch reads past it ([config.md#event-size](config.md#event-size)) |
 | Silence inside a request | 30 s without bytes (90 s on Tor) | request closed `interrupted`, named gap |
 | Keepalive | ping every 60 s; 2 missed pongs | socket closed, session `interrupted` |
 | Invalid ids or signatures | > 1% of copies and ≥ 10, per session | close, `violation`, violation wait |

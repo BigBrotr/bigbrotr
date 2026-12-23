@@ -489,6 +489,59 @@ mod fetch {
         assert_eq!(history_reqs(&net)[2], absent);
     }
 
+    /// Property: an event above the message limit costs a body fetch its own id and nothing else: the other bodies of
+    /// the request come in the same answer, the socket stays for the next fetch, and only the large ones are `missed`
+    /// (docs/spec/flow.md#path, step 2). The large ones are the first, one in the middle and the last of the answer.
+    /// Hostile: a relay that sends more large messages than the request has ids is not read on: the socket ends and
+    /// the id is `missed`. Source of truth: the corpus and the sizes made here, and the upgrades and the filters that
+    /// the relay got.
+    #[tokio::test(start_paused = true)]
+    async fn large_event_costs_its_own_id() {
+        const LARGE: usize = 600 << 10;
+        let small = fixtures::synthetic(20);
+        let mut times: Vec<u64> = small.iter().map(|e| e.created_at).collect();
+        times.sort_unstable();
+        let large: Vec<Event> = [times[0] - 1, times[10], times[19] + 1]
+            .iter()
+            .map(|at| fixtures::sized_at(LARGE, *at))
+            .collect();
+        let corpus: Vec<Event> = small.iter().chain(&large).cloned().collect();
+        let net = replay(config(corpus.clone(), 1, Vec::new())).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.fetch(ids(&corpus), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!(sorted(copies), sorted(ids(&small)));
+        let want = Fetched {
+            missed: ids(&large),
+            ..Fetched::default()
+        };
+        assert_eq!(got, want);
+        // No second request for the ids left: the large messages say why they did not come.
+        assert_eq!(history_reqs(&net).len(), 1);
+        run.actor.fetch(ids(&small[..1]), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        assert_eq!((copies, got), (ids(&small[..1]), Fetched::default()));
+        // The live socket and the history socket.
+        assert_eq!(net.counters(0).upgrades.len(), 2);
+
+        // It answers each `REQ` first with a large message that nothing asked: with the one asked, two for one id.
+        let hostile = vec![Hostile::Huge { bytes: LARGE }];
+        let net = replay(config(corpus.clone(), 0, hostile)).await;
+        let mut run = spawn(Some((&net, 0)), None);
+        run.actor.fetch(ids(&large[..1]), SESSION);
+        let (copies, got) = fetched(&mut run).await;
+        let want = Fetched {
+            missed: ids(&large[..1]),
+            ..Fetched::default()
+        };
+        assert_eq!((copies, got), (Vec::new(), want));
+        run.actor.fetch(ids(&small[..1]), SESSION);
+        let (copies, _) = fetched(&mut run).await;
+        assert_eq!(copies, ids(&small[..1]));
+        assert_eq!(net.counters(0).upgrades.len(), 3);
+    }
+
     /// Property: ids that the relay does not hold are no cut. A relay announces 500 ids and holds 499: the first fetch
     /// names the id left `missed`, and so does each of the two that collect sends after it, one request each: 3
     /// attempts. The ids of the check of a walk are asked once, though the relay holds one of the two; and no request

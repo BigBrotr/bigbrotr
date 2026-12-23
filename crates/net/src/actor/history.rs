@@ -222,6 +222,20 @@ impl Outcomes {
     }
 }
 
+/// What `mark` costs `s` when its request reads past the message (`Running::past`): each message takes one of them
+/// with its first mark, and its end takes none. `None`: the message ends the request.
+fn past(s: &mut Running, mark: Option<&Mark>) -> Option<Cost> {
+    match mark? {
+        Mark::Head { bytes, .. } => {
+            s.past = s.past.checked_sub(1)?;
+            Some(Cost::dropped(1, *bytes))
+        }
+        // Its first mark ended no request, so this one ends none.
+        Mark::Tail { bytes } => Some(Cost::dropped(0, *bytes)),
+        Mark::Large { .. } => None,
+    }
+}
+
 /// The permit of one message read, out of `Ctx::carve`, or of a take (`Ctx::take`). No history wait for room outlasts
 /// the credit: when the governor removes it, a history session closes `no_credit` at the point reached
 /// (docs/spec/collect.md#scheduler, "Budget").
@@ -801,6 +815,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 Err(_) => return,
             };
             let ids = chunk.clone();
+            s.past = chunk.len();
             // The ids that nothing came for, and those that came as a kind at `skip`: collect says whether they came.
             let (mut left, mut skipped) = (chunk.clone(), Vec::new());
             let answer = self
@@ -824,9 +839,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     },
                 )
                 .await;
-            if matches!(answer, Answer::Eose) && (1..chunk.len()).contains(&left.len()) {
-                // Some of its ids and not all: the relay can have cut the answer at its own limit. Each such answer
-                // leaves fewer ids, so the requests end.
+            let large = chunk.len() - s.past;
+            if matches!(answer, Answer::Eose)
+                && (1..chunk.len()).contains(&left.len())
+                && left.len() > large
+            {
+                // Some of its ids and not all, and more are left than came too large: the relay can have cut the
+                // answer at its own limit. Each such answer leaves fewer ids, so the requests end.
                 missed.extend(skipped);
                 requests.push_front(left);
                 continue;
@@ -1318,10 +1337,21 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 let limit = socket.ws.get_mut();
                 let mark = limit.mark();
                 let unmarked = limit.unmarked();
-                if let Some(Mark::Head { head, bytes }) = mark {
+                let past = s.as_deref_mut().and_then(|s| past(s, mark.as_ref()));
+                if let Some(Mark::Head { head, .. }) = &mark {
+                    self.deliver(Some(head), at, deadline).await;
+                }
+                if let Some(cost) = past {
+                    self.ctx.served(cost.bytes);
+                    self.received(s, cost);
+                    self.unheard = None;
+                    // The answer goes on: no silence.
+                    *deadline = self.deadline();
+                    return Ok(None);
+                }
+                if let Some(Mark::Head { bytes, .. }) = mark {
                     let read = bytes.saturating_add(unmarked);
                     self.ctx.served(read);
-                    self.deliver(Some(&head), at, deadline).await;
                     self.received(s.as_deref_mut(), Cost::dropped(1, read));
                 }
                 if let Some(s) = s {

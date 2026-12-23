@@ -1068,6 +1068,9 @@ struct Running {
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
     /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
     within: Option<Duration>,
+    /// A body fetch: how many messages above the message limit its request reads past, one for each id asked. Such a
+    /// message holds an event that the record does not keep, and the other ids of the request come after it.
+    past: usize,
     /// A history session with no request out yet (`Report::Asked`).
     unasked: bool,
     span: Span,
@@ -1245,6 +1248,7 @@ impl<R> Ctx<R> {
             skips_stored: self.skips_stored,
             skip: None,
             bad: None,
+            past: 0,
             sent: None,
             sent_ms: 0,
             within: None,
