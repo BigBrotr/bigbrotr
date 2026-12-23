@@ -18,7 +18,7 @@ fn name_at(unix: u64) -> String {
 }
 
 /// The admin connections of a test, as the drop of a `TempDb` opens them, and its clock. Every test on these engines
-/// removes leftovers at its end, so a leftover of a test here is old by the clock of that test only, two days ahead:
+/// removes leftovers at its end, so a leftover of a test here is old by the clock of that test only, twice `LEFT_AFTER_S` ahead:
 /// for every other process it is new.
 struct Admin {
     ch: clickhouse::Client,

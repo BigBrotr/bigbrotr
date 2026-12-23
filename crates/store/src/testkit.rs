@@ -966,11 +966,13 @@ async fn in_use(ch: &clickhouse::Client, pair: &str, since: u64) -> Result<bool,
     ch.query(
         "SELECT count() > 0 FROM (SELECT 1 FROM system.processes WHERE startsWith(current_database, ?) \
          UNION ALL SELECT 1 FROM system.parts WHERE startsWith(database, ?) \
-         AND toUnixTimestamp(modification_time) > ?)",
+         AND toUnixTimestamp(modification_time) > ? \
+         UNION ALL SELECT 1 FROM system.merges WHERE startsWith(database, ?))",
     )
     .bind(pair)
     .bind(pair)
     .bind(since)
+    .bind(pair)
     .fetch_one::<bool>()
     .await
     .map_err(|e| e.to_string())

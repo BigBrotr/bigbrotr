@@ -37,7 +37,8 @@ services:
     # In memory, as PostgreSQL: the databases of tests live for minutes, and the disk was most of the time of a test.
     # A stop of the container empties it; every test makes its own database.
     # The size is a ceiling, no memory is set aside: the product stops collection below 13.3 GB free, so the ceiling is
-    # far above that. mem_limit is the real bound: it counts what the files hold.
+    # far above that. mem_limit is the real bound: it counts what the files hold. The shared engine of a host with many
+    # agents needs more than the 10 GB below (12.7 GB at the peak): docker update --memory 20g --memory-swap 20g.
     tmpfs: ["/var/lib/clickhouse:size=64g", "/var/log/clickhouse-server:size=256m"]
     configs:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
@@ -69,8 +70,7 @@ services:
     # failed tests at the 5 s epoch transaction limit. The durability of PostgreSQL is proven on staging and in the
     # crash drill, which run the release settings (deploy/), never this file.
     command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
-    # For the server and the data in memory.
-    mem_limit: 4g
+    mem_limit: 2g
     # Healthy when the server takes TCP connections, as migrate and collect reach it. On a new volume the entrypoint
     # first runs a server on its socket only, stops it, then starts the real one; a check on the socket passes on that
     # first server, so up --wait could return before the real one listens. As bigbrotr: a check as root logs a failed
@@ -186,11 +186,7 @@ configs:
   # The admin user writes the named collection bb_backup of an s3:// target (docs/spec/deploy.md#backup).
   clickhouse-collections:
     content: |
-      <clickhouse>
-        <users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users>
-        <!-- No test proves here that a table definition survives a power cut: the crash drill does, on the release settings. -->
-        <profiles><default><fsync_metadata>0</fsync_metadata></default></profiles>
-      </clickhouse>
+      <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
   # The logs of this test server. The tests read query_log, part_log and text_log (every level, for leaked secrets), each
   # the rows of its own minutes: they stay 3 hours by event_time. A read of a day of query_log cost the tests 21 GB of
   # disk reads an hour (2026-12-23). The logs no test reads are off, and the server log has warnings only. Staging and
