@@ -78,9 +78,9 @@ pub async fn upsert(c: &impl GenericClient, r: &RoleStatus) -> Result<(), Error>
     Ok(())
 }
 
-/// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run, so
-/// the row of a start that fails grows old and `RoleDown` judges it. Any other row stays as it is: of starts that fail
-/// one after the other, only the first writes, and the row keeps its age.
+/// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run,
+/// so the row of a start that fails grows old and `RoleDown` judges it. Any other row stays as it is: of starts that
+/// fail one after the other, only the first writes, and the row keeps its age.
 pub async fn start(c: &impl GenericClient, role: Role, at: SystemTime) -> Result<(), Error> {
     c.execute(
         "UPDATE role_status SET at = $2, state = 'running', since = $2 WHERE role = $1 AND state = 'stopped'",

@@ -2616,8 +2616,8 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
     assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
 }
 
-/// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with a
-/// file that `config check` refuses (exit 2) and with a ClickHouse that does not answer (exit 1) the row says
+/// Property: a start of census or maintain that fails ends the word `stopped` of its row, so `RoleDown` judges it: with
+/// a file that `config check` refuses (exit 2) and with a ClickHouse that does not answer (exit 1) the row says
 /// `running`, `at` and `since` are of this start and `fields` are those of the last run; the next start that fails
 /// leaves the row as it is, so it grows old. A role that never ran gets no row; a PostgreSQL that does not answer, or
 /// has no URL, changes no answer. Source of truth: docs/spec/data.md#postgresql (`role_status`), the rows written and

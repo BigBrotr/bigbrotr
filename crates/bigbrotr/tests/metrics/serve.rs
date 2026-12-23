@@ -244,9 +244,9 @@ fn listen_address() {
     const { assert!(COLLECT_PORT > 1023) };
 }
 
-// Property: `/readyz` follows the engine: ready with a W that is not old; not ready, naming PostgreSQL, while PostgreSQL
-// does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the engine
-// client; ready again when it is back; not ready with the age when the `batch` row is 31 s old or older.
+// Property: `/readyz` follows the engine: ready with a W that is not old; not ready, naming PostgreSQL, while
+// PostgreSQL does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the
+// engine client; ready again when it is back; not ready with the age when the `batch` row is 31 s old or older.
 // Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
 // last 30 s; else 503 with the reason); the owner's choice of 2026-12-18 on #1671 (`/readyz` uses the check of
 // `health collect` with its cause text); the error of `Store::connect` on the same URL, read here; `batch` rows

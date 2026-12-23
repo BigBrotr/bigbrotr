@@ -336,10 +336,12 @@ async fn repair_after_unclean_stop() {
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
 // completion (ClickHouse refuses the close of the `open` sessions to the user `collect`): the next start writes the
 // same sightings again, deletes the row and logs the epoch, moves the cursors, and exits 2, as for every missing grant,
-// with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the `open` row.
+// with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the
+// `open` row.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3: an `open` row is the sign; each step is idempotent;
-// step 3.0 goes first; the exit of an engine that refuses a statement, 1, and of `store-privilege`, 2, docs/spec/api.md#errors); the seeded rows and the journal
-// row written here with SQL; the trigger and the grants that the engines enforce.
+// step 3.0 goes first; the exit of an engine that refuses a statement, 1, and of `store-privilege`, 2,
+// docs/spec/api.md#errors); the seeded rows and the journal row written here with SQL; the trigger and the grants that
+// the engines enforce.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_stopped_midway_runs_again() {
     let db = TempDb::new().await;

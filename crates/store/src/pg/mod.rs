@@ -1158,15 +1158,16 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
-/// day of each locator in `skipped`, marked since the seal of the epoch, the counts of `seen`, and the deletes of the `epoch_journal` and
-/// `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
+/// day of each locator in `skipped`, marked since the seal of the epoch, the counts of `seen`, and the deletes of the
+/// `epoch_journal` and `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
 /// `WANTED_STATEMENT_KEYS`, the first one always and the next ones while the transaction is younger than
-/// `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
-/// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
-/// the keys that it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the
-/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did not
-/// write is `CollectLocked` (`end_journal`), and the transaction is not committed. `limit` is a whole number of
-/// milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the server gets the limit of the writer.
+/// `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this
+/// epoch and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a
+/// send after the ack wrote again, is deleted, and the keys that it deleted are returned. Any other `batch` row of this
+/// epoch number, of another writer, makes the INSERT fail: it never confirms this epoch. On both paths a journal row of
+/// this epoch number that this writer did not write is `CollectLocked` (`end_journal`), and the transaction is not
+/// committed. `limit` is a whole number of milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the
+/// server gets the limit of the writer.
 #[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,

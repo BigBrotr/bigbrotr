@@ -111,7 +111,8 @@ impl Coordination {
     }
 
     /// The governor row, the newest `n` epochs of collect, the marked days, the role rows and what collect has
-    /// seen, from one snapshot: a tick that commits while the read runs is in all or in none (docs/spec/data.md#postgresql, `role_status`).
+    /// seen, from one snapshot: a tick that commits while the read runs is in all or in none
+    /// (docs/spec/data.md#postgresql, `role_status`).
     pub async fn snapshot(&mut self, n: u32) -> Result<Snapshot, Error> {
         self.run(Again::Always, |mut c| async move {
             let snapshot = snapshot(&mut c, n).await;

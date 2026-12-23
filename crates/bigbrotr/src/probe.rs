@@ -668,8 +668,9 @@ impl Ids for LocalIds {
     }
 }
 
-/// The failure of a probe with no class: a refused address fails again without a change, the rest can pass later; `counted`: `admitted` counted its dials. No byte of it comes from
-/// the relay: the refusal is its class and its wait, never its text.
+/// The failure of a probe with no class: a refused address fails again without a change, the rest can pass later;
+/// `counted`: `admitted` counted its dials. No byte of it comes from the relay: the refusal is its class and its wait,
+/// never its text.
 fn failure(url: &RelayUrl, no: &NoClass, counted: bool) -> Failure {
     let nothing = "nothing was written".to_owned();
     // After a dial: its counts in the shared budget, when its host has a row to count in.
