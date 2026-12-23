@@ -3107,6 +3107,22 @@ LEFT JOIN by_id ON by_id.target = substring(g.id, 1, 32) AND by_id.author = ev.p
 LEFT JOIN by_coord ON by_coord.target = ev.coord AND by_coord.author = ev.pubkey
 LEFT JOIN vanish ON vanish.author = ev.pubkey AND vanish.relay = g.relay;
 
+-- Not a view of bb: what the month tables of v0.8 share. The ok history sessions that ended by the insert day {d} with a
+-- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay. `skipped`: the runs of kinds that
+-- the session did not ask, so it says nothing of them. `audit`: it compared the ids of the relay with a local set.
+CREATE OR REPLACE VIEW ok_windows AS
+WITH JSONExtract(filter, 'kept', 'Array(Tuple(UInt16, UInt16))') AS kept
+SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay,
+       method = 'neg' AND compared > 0 AS audit, ended, t_from, t_to,
+       -- with a list of kept kinds, the skipped ones are the kinds between its runs
+       if(JSONHas(filter, 'kept'),
+          arrayFilter(r -> r.1 <= r.2, arrayZip(arrayPushFront(arrayMap(r -> r.2 + 1, kept), 0),
+                                                arrayPushBack(arrayMap(r -> r.1 - 1, kept), 65535))),
+          JSONExtract(filter, 'skipped', 'Array(Tuple(UInt16, UInt16))')) AS skipped
+FROM bigbrotr.sessions FINAL
+WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND t_from <= {b:UInt64} AND t_to > {a:UInt64}
+  AND ended < toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC');
+
 -- Not a view of bb: what the month tables that count after the removals share. The pairs of an event and a canonical
 -- relay, in a range of the key of `sightings`, with a removal in force at the end of the insert day {d}
 -- (docs/spec/data.md#presence): the newest `gone` row, or horizon above created_at, with no `back` after it and no

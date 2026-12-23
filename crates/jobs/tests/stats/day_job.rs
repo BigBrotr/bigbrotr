@@ -207,7 +207,8 @@ async fn second_run_changes_nothing() {
     assert_eq!(steps(&report), []);
     assert_eq!(content(&rig).await, before);
     let after = sent(&rig, sent_before.len() + 1).await;
-    assert_eq!(after[sent_before.len()..], ["config_levels"]);
+    // Two reads say that there is no work: one of the levels, one of the days that the census ended.
+    assert_eq!(after[sent_before.len()..], ["config_levels", "census_days"]);
     assert_eq!(rig.checkpoints().await, all_at(D));
 }
 

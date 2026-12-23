@@ -1,0 +1,129 @@
+-- What each relay did with the targets of the deletion requests that it has, for the targets of one slice {a} to {b} of
+-- the month {m} with the ids {i} to {j} (docs/spec/statistics.md#deletion-compliance). A target of the kinds {restricted}
+-- stays unknown: no check samples it and no audit marks it gone.
+INSERT INTO deletion_compliance_slice
+WITH
+  toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
+  '^[0-9a-f]{64}$' AS id_form,
+  -- what a request can name of each event: its id, its coordinate, its author, and for a gift wrap who gets it. A kind 5
+  -- has no effect on a request
+  refs AS (
+    SELECT created_at, id, kind, ref.1 AS tk, ref.2 AS target, ref.3 AS author
+    FROM (SELECT created_at, id, any(kind) AS kind, any(pubkey) AS pubkey, argMax(t, ver) AS tags
+          FROM (SELECT created_at, id, kind, pubkey, [] :: Array(Array(String)) AS t, ver FROM events
+                WHERE NOT (kind = 1059 OR kind BETWEEN 30000 AND 39999)
+                  AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+                  AND ins <= {d:UInt16}
+                UNION ALL
+                SELECT created_at, id, kind, pubkey, tags, ver FROM events
+                WHERE (kind = 1059 OR kind BETWEEN 30000 AND 39999)
+                  AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+                  AND ins <= {d:UInt16})
+          GROUP BY created_at, id)
+    ARRAY JOIN arrayConcat(
+      [('v', substring(pubkey, 1, 32), pubkey)],
+      if(kind IN (5, 62), [], [('e', substring(id, 1, 32), pubkey)]),
+      if(kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999,
+         [('a', concat(toString(kind), ':', lower(hex(pubkey)), ':', arrayFirst(t -> t[1] = 'd', tags)[2]), pubkey)], []),
+      if(kind = 1059, arrayMap(p -> ('v', unhex(p), toFixedString(unhex(p), 32)), arrayDistinct(arrayMap(
+           t -> t[2], arrayFilter(t -> t[1] = 'p' AND match(t[2], id_form), tags)))), [])) AS ref),
+  -- the targets, each with its requests: of the requests of one author that name it, the last one
+  hit AS (
+    SELECT t.created_at AS created_at, t.id AS id, t.kind AS kind, t.tk AS tk, t.target AS target, t.author AS author,
+           d.scope AS scope, d.until_ca AS until_ca
+    FROM refs AS t
+    INNER JOIN (SELECT toString(tk) AS tk, target, author, scope, max(del_ca) AS until_ca FROM deletion
+                WHERE (tk, target) IN (SELECT tk, target FROM refs) GROUP BY tk, target, author, scope) AS d
+      ON d.tk = t.tk AND d.target = t.target AND d.author = t.author
+    WHERE t.tk = 'e' OR d.until_ca >= t.created_at),
+  -- those requests, a row for each target that one names
+  requests AS (
+    SELECT pubkey, created_at, id, ref.1 AS tk, ref.2 AS target, has(tags, ['relay', 'ALL_RELAYS']) AS every
+    FROM (SELECT pubkey, created_at, id, any(e.kind) AS kind, argMax(e.tags, e.ver) AS tags
+          FROM events AS e
+          WHERE e.kind IN (5, 62) AND (pubkey, created_at) IN (SELECT author, until_ca FROM hit) AND ins <= {d:UInt16}
+          GROUP BY pubkey, created_at, id)
+    ARRAY JOIN if(kind = 62, [('v', substring(pubkey, 1, 32))],
+                  arrayMap(t -> if(t[1] = 'e', ('e', unhex(t[2])), ('a', t[2])),
+                           arrayFilter(t -> t[1] = 'a' OR t[1] = 'e' AND match(t[2], id_form), tags))) AS ref),
+  -- the relays that a scope names: one that names any address of a relay names the relay
+  scopes AS (
+    SELECT s.author AS author, s.scope AS scope, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay
+    FROM (SELECT DISTINCT author, scope, arrayJoin(splitByChar(' ', scope)) AS url FROM deletion
+          WHERE tk = 'v' AND scope NOT IN ('', 'none')) AS s
+    INNER JOIN relays AS r ON r.url = s.url),
+  -- the first time that each relay gave a request of the target
+  asked AS (
+    SELECT h.created_at AS created_at, h.id AS id, any(h.kind) AS kind, s.r AS r, min(s.at) AS t_req
+    FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS at
+          FROM sightings
+          WHERE (created_at, id) IN (SELECT created_at, id FROM requests) AND src = 0 AND ins <= {d:UInt16}
+          GROUP BY created_at, id, r) AS s
+    INNER JOIN requests AS q ON q.created_at = s.created_at AND q.id = s.id
+    INNER JOIN hit AS h ON h.author = q.pubkey AND h.until_ca = q.created_at AND h.tk = q.tk AND h.target = q.target
+    WHERE h.tk != 'v' OR if(h.scope = '', q.every, (h.author, h.scope, s.r) IN (SELECT author, scope, relay FROM scopes))
+    GROUP BY created_at, id, r),
+  -- the first time of each method that gave the target; the request came after one of them
+  held AS (
+    SELECT s.created_at AS created_at, s.id AS id, any(q.kind) AS kind, s.r AS r, any(q.t_req) AS t_req, groupArray(s.at) AS seen
+    FROM (SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, min(first_seen) AS at
+          FROM sightings
+          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+            AND src = 0 AND ins <= {d:UInt16}
+          GROUP BY created_at, id, relay, method) AS s
+    INNER JOIN asked AS q ON q.created_at = s.created_at AND q.id = s.id AND q.r = s.r
+    GROUP BY created_at, id, r
+    HAVING arrayMin(seen) < t_req),
+  -- walk: the relay gave the event to a session that walked its pages
+  moves AS (
+    SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
+           groupArray((at, toString(state), (relay, session) IN (
+             SELECT relay, id FROM sessions
+             WHERE method = 'req' AND (relay, id) IN (
+               SELECT relay, session FROM transitions
+               WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+                 AND state = 'back')))) AS rows
+    FROM transitions
+    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND at < cut
+    GROUP BY created_at, id, r),
+  checks AS (
+    SELECT created_at, id, dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
+           groupArray((asked_at, outcome = 'served')) AS rows
+    FROM samples FINAL
+    WHERE claim = 'deleted_target' AND outcome != 'not_checkable' AND asked_at < cut
+      AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    GROUP BY created_at, id, r),
+  horizons AS (
+    SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, groupArray((at, t_from, t_min)) AS rows
+    FROM retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND at < cut GROUP BY r),
+  audits AS (
+    SELECT relay AS r, groupArray((ended, t_from, t_to, skipped)) AS rows
+    FROM ok_windows(a = {a:UInt64}, b = {b:UInt64}, d = {d:UInt16}) WHERE audit GROUP BY r)
+SELECT {m:UInt32}, r, kind, count(), countIf(class = 1), countIf(class = 2), countIf(class = 3), {d:UInt16}
+FROM (
+  WITH at -> arrayLast(k -> k.1 <= at, marks).2 = 1 AS in_force
+  SELECT h.r AS r, h.kind AS kind, h.t_req AS t_req, h.created_at AS ca,
+         has({restricted:Array(UInt16)}, kind) AS unknown,
+         arrayMap(z -> z.1, arrayFilter(z -> z.2 <= ca AND ca < z.3, horizons.rows)) AS below,
+         -- 2 a sighting, 1 a removal, 0 a back: a removal is in force at a time when the last mark up to it is 1
+         arraySort(arrayConcat(arrayMap(t -> (t, 2), h.seen), arrayMap(t -> (t.1, if(t.2 = 'gone', 1, 0)), moves.rows),
+                               arrayMap(t -> (t, 1), below))) AS marks,
+         -- 1 served, 2 announced, 3 removed
+         arrayConcat(
+           arrayMap(c -> (c.1, if(c.2, 1, 3)), checks.rows),
+           arrayMap(t -> (t.1, multiIf(t.2 = 'gone', 3, t.3, 1, 2)), moves.rows),
+           arrayMap(t -> (t, 3), below),
+           arrayMap(w -> (w.1, if(in_force(w.1), 3, 2)),
+                    arrayFilter(w -> w.2 <= ca AND ca < w.3 AND NOT arrayExists(k -> k.1 <= kind AND kind <= k.2, w.4),
+                                audits.rows))) AS said,
+         -- what the relay said an hour after the request or later, and no removal that a sighting came after
+         if(unknown, 0, arrayLast(e -> 1, arraySort(arrayFilter(
+           e -> e.1 > t_req + toIntervalHour(1) AND (e.2 != 3 OR e.1 > arrayMax(h.seen)), said))).2) AS class
+  FROM held AS h
+  LEFT JOIN moves ON moves.created_at = h.created_at AND moves.id = h.id AND moves.r = h.r
+  LEFT JOIN checks ON checks.created_at = h.created_at AND checks.id = h.id AND checks.r = h.r
+  LEFT JOIN horizons ON horizons.r = h.r
+  LEFT JOIN audits ON audits.r = h.r
+  -- a target that was gone when the request came is not one that the relay held
+  WHERE unknown OR NOT in_force(t_req))
+GROUP BY r, kind

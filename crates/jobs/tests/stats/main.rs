@@ -12,6 +12,7 @@ mod authors;
 mod coverage;
 mod current;
 mod day_job;
+mod deletions;
 mod facets;
 mod graph;
 mod holder_month;
