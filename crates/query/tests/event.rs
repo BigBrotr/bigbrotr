@@ -106,12 +106,13 @@ async fn get(q: &Query, n: u8) -> EventDoc {
 }
 
 // Property: a deleted, a vanished, an expired and a replaced event have their mark and no other, by id and, for the
-// current version, by address; an event with none has four times false. `references` counts each stored note, reaction,
-// repost of either kind and zap that cites the event with an `e` tag once: not twice for two such tags or for rows
-// that the engine did not merge, and never an event of another kind, with another tag or that cites another event.
-// Cited by none is four times 0. A reader with a budget that holds the document and not the rows of a popular event
-// gets the document with `references` null. Source of truth: the events and the requests written here by the rules of
-// docs/spec/data.md#current-state, the counts by hand, and `direct`.
+// current version, by address; an event with none has four times false, also when its author asked one relay alone to
+// forget him. `references` counts each stored note, reaction, repost of either kind and zap that cites the event with
+// an `e` tag once: not twice for two such tags or for rows that the engine did not merge, and never an event of another
+// kind, with another tag or that cites another event. Cited by none is four times 0. A reader with a budget that holds
+// the document and not the rows of a popular event gets the document with `references` null. Source of truth: the
+// events and the requests written here by the rules of docs/spec/data.md#current-state, the counts by hand, and
+// `direct`.
 #[tokio::test]
 async fn marks_and_references() {
     let db = database().await;
@@ -166,7 +167,8 @@ async fn marks_and_references() {
         &db,
         &format!(
             "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{A1}'), '', {AT}), \
-             ('e', unhex('{}'), unhex('{A2}'), '', {AT}), ('v', unhex('{A2}'), unhex('{A2}'), '', {AT})",
+             ('e', unhex('{}'), unhex('{A2}'), '', {AT}), ('v', unhex('{A2}'), unhex('{A2}'), '', {AT}), \
+             ('v', unhex('{A1}'), unhex('{A1}'), 'wss://r1.example.com', {AT})",
             id(1),
             id(6)
         ),
