@@ -564,9 +564,9 @@ async fn needed(
             Table::Day(step) => step.lists(),
             _ => None,
         };
-        let is_pruned = match lists {
-            Some(kinds) => last_prune(job, kinds).await? > pruned(session, name).await?,
-            None => false,
+        let is_pruned = match table {
+            Table::Day(step) => is_pruned(job, session, step).await?,
+            _ => false,
         };
         let tags_of = lists.or((name == "deletion").then_some(OF_DELETION));
         let is_asked = asked.contains(&lock_of(name))
@@ -584,6 +584,14 @@ async fn needed(
 
 /// The kinds whose tags `deletion` reads.
 const OF_DELETION: &[u16] = &[5, 62];
+
+/// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
+pub(super) async fn is_pruned(job: Job<'_>, session: &Session, step: &Step) -> Result<bool, Error> {
+    let Some(kinds) = step.lists() else {
+        return Ok(false);
+    };
+    Ok(last_prune(job, kinds).await? > pruned(session, step.table).await?)
+}
 
 /// The last prune action that took events or sightings of `kinds`: a day writes only the authors with a new version, so the versions
 /// that a prune took stay in a table of lists until its rebuild (docs/spec/statistics.md#lists).

@@ -681,6 +681,7 @@ async fn a_removed_month() {
     prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
         .await
         .unwrap();
+    rebuilt(&rig, &["write_relay_span"], D).await;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - 30 * DAY, D + 1, &[(A, "")]);
     rows.event(1, 1, october, D + 1, &[]);
@@ -753,6 +754,7 @@ async fn the_list_before_a_removed_one_holds_again() {
         .unwrap();
     let months = "SELECT toYYYYMM(toDateTime(created_at)) FROM events WHERE kind = 10002";
     assert_eq!(rig.read(months).await, ["202606"]);
+    rebuilt(&rig, &["write_relay_span"], D).await;
     let mut next = Rows::default();
     let y = x + DAY * 1_000;
     next.event(1, 1, T + 1, D + 1, &[(1, "live", y), (5, "live", y + 64)]);

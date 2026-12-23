@@ -558,8 +558,8 @@ async fn sum_table_fails_before_and_after_its_mark() {
     assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["4"]);
 }
 
-// Property: with the step of `write_relay_span` failed, `relay_lag` alone waits a day behind the others, and a folder
-// ends at the day before; when the next run of the job has ended both, it holds that day too. Source of truth: the
+// Property: with the step of `write_relay_span` failed, the tables that read it alone wait a day behind the others, and a
+// folder ends at the day before; when the next run of the job has ended them all, it holds that day too. Source of truth: the
 // checkpoints, and "whose statistics job has ended" of docs/spec/data.md#export.
 #[tokio::test]
 async fn a_table_that_waits_holds_the_export() {
@@ -599,7 +599,12 @@ async fn a_table_that_waits_holds_the_export() {
         .await;
     let report = rig.run_k(D + 1, ONE).await;
     assert_eq!(failed(&report), [("write_relay_span", D + 1)]);
-    let waits = [("write_relay_span", D, "failed"), ("relay_lag", D, "ok")];
+    let waits = [
+        ("write_relay_span", D, "failed"),
+        ("relay_lag", D, "ok"),
+        ("relay_list_stats", D, "ok"),
+        ("relay_declared", D, "ok"),
+    ];
     assert_eq!(rig.checkpoints().await, all_but(D + 1, &waits));
     assert_eq!(cut().await, "2026-12-09");
 
@@ -695,10 +700,10 @@ async fn locks_keep_a_second_run_out() {
         "author_day",
         "active_authors",
         "deletion",
-        "relay_list_stats",
         "author_relay",
-        "relay_declared",
         "relay_removal_month",
+        "relay_list_stats",
+        "relay_declared",
     ];
     assert_eq!(steps(&report), [(D, rest)]);
     assert_eq!(rig.checkpoints().await, all_at(D));
