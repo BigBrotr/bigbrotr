@@ -993,8 +993,9 @@ Release: v0.3
 
 Everything of an installation on the host is in two folders, and nothing of it is under `/var/lib/docker` but the images:
 
-1. `docker compose down --rmi all` in the install folder: the containers, the networks and the images that this installation uses go, and no image of another project.
-2. Delete the install folder, and the data folder when `BIGBROTR_DATA` is outside it. The files belong to the operator, so no `sudo` is needed.
+1. `docker compose down --rmi all` in the install folder: the containers, the networks and the image names of this installation go. The name of an engine image goes also when another project of the host uses it: a container that runs keeps its image, and the next start of that project downloads the image again when no other name holds it.
+2. `docker rmi` with the image that ran `init`: the services run another one, so Compose does not know it.
+3. Delete the install folder, and the data folder when `BIGBROTR_DATA` is outside it. The files belong to the operator, so `sudo` is needed only for a data folder in a folder of root, such as a mount point.
 
 What stays outside the host: the backups at the backup target, until the operator deletes them there; the off-host copy of the keys; the checks at the receivers of `notify_url` and `heartbeat_url` (a dead-man service alarms when the requests stop: remove the check there first). The events that an installation published stay on the relays that took them; no command of BigBrotr removes them.
 

@@ -1008,7 +1008,7 @@ No name is ever invented for the user (P12): without `[identity] name`, the kind
 Release: v0.3 (`User-Agent` without contact), v0.5 (the contact)
 
 <a id="operators"></a>
-**The operators page** (`https://bigbrotr.com/operators`, a page of the documentation site, one constant in the binary). It is written for a relay operator, not for a user. Its numbers are those of the constants of the code, which a test compares, and it ends with a dated list of the changes of this behaviour. It says, in this order:
+**The operators page** (`https://bigbrotr.com/operators`, a page of the documentation site, one constant in the binary). It is written for a relay operator, not for a user. A test compares its limits and its days with the constants of the code, and it ends with a dated list of the changes of this behaviour. It says, in this order:
 
 1. **What this is.** Software that a person installs; each installation has its own operator. The project runs one test installation (staging, [deploy.md#staging](deploy.md#staging)): the page names it and its contact.
 2. **How to recognise it.** The `User-Agent` form, with the commit of a build that is not a release ([collect.md#user-agent](collect.md#user-agent)). No list of addresses exists, and anyone can send the same header: the page says so. The identity npub, when AUTH or NIP-66 is on.

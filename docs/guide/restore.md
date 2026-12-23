@@ -70,7 +70,8 @@ An upgrade keeps the old `compose.yaml` and makes a backup with the tag `pre-<ve
 into a new folder on the same host. The data of now stays where it is until you delete it.
 
 1. `docker compose down`
-2. `mv compose.yaml.0.1.0 compose.yaml`, with the version that you had.
+2. `mv compose.yaml.0.1.0 compose.yaml`, with the version that you had. Take back what you changed in `bigbrotr.toml` after
+   the upgrade: the old version refuses a key that it does not know.
 3. In a new data folder, start the two databases and restore. Here for a backup with the tag `before-change`; after an
    upgrade the tag is `pre-` and the new version:
 

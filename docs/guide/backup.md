@@ -1,7 +1,8 @@
 # Backup
 
 With a [backup target](setup.md#backup), BigBrotr makes a backup every day and proves a part of the newest one every day.
-You do nothing. `./bigbrotr status` says how old the newest is, and the alert `BackupLate` comes after 26 hours without one.
+You do nothing. The hour is `quiet_hour` in `bigbrotr.toml`, 03:00 when you did not change it. `./bigbrotr status` says how
+old the newest is, and the alert `BackupLate` comes after 26 hours without one.
 
 ## Look at the backups
 

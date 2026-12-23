@@ -68,5 +68,9 @@ A file is generated or yours, never both.
 | `compose.override.yaml` | your own changes of a service, when you make them | yes |
 | `README` | what this folder is, for the next person | no |
 
+**Two installations on one host** need two names and two ports. Give the second folder another name than the first: Docker
+knows an installation by it. Before the first start, write another port into `BIGBROTR_SQL_PORT` in its `.env`, then
+`./bigbrotr config env`.
+
 Next: [First answers](answers.md), then [Set up backup and alerts](setup.md). An installation with no backup target and no
 alerts works, and nobody hears it when it stops.

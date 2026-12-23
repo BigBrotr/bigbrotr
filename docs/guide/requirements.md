@@ -8,7 +8,8 @@ and the traffic are the cost.
 - Linux on x86_64, with 4 cores, 8 GB of memory and an SSD of 250 GB or more. A laptop is good enough to try it.
 - Docker Engine 27 or newer, with the Compose plugin. Some distributions have an older one (Debian 13 has 26.1): take
   the packages of [Docker itself](https://docs.docker.com/engine/install/).
-- Your user can run `docker` without `sudo`. BigBrotr runs as that user, and every file of it is yours.
+- Your user can run `docker` without `sudo`. Docker gives such a user the rights of root, so take one that you trust with
+  them. BigBrotr runs as that user, and every file of it is yours.
 - Outgoing connections to relays, mostly on port 443. No port has to be open to the internet.
 - A clock that is right (`chrony` or `systemd-timesyncd`): the first sighting of an event is a time of your host.
 

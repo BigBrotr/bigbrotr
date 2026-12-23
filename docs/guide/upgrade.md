@@ -30,7 +30,12 @@ With no [backup target](setup.md#backup) there is no way back, and `upgrade` ask
 
 - `docker compose up -d` stops at `migrate`, with roles that still hold the schema: a long backup was running. The old
   roles go on. Type the same command again some minutes later.
-- `migrate` says that another build made this database: the data is of a version from which no way leads here. Nothing was
-  written. [Go back](restore.md#rollback), or start with an empty data folder.
+- `migrate` says that another build made this database: no way leads from your data to this version. Nothing was written, so
+  the old version can go on with the same data folder. Compare the lines `image:` of `clickhouse` and `postgres` in
+  `compose.yaml.0.1.0` and `compose.yaml`:
+  - Both are the same: `mv compose.yaml.0.1.0 compose.yaml`, then `./bigbrotr config env && docker compose up -d`.
+  - One is not: the newer database has opened your data, so [go back with the backup](restore.md#rollback).
+
+  To run the new version all the same, give it an empty data folder. It cannot read the old one.
 - Anything else: [back to the version before](restore.md#rollback). The data of the old version is in the backup, and the
   data folder of the new one stays until you delete it.

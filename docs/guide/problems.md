@@ -12,7 +12,7 @@ Do not delete data to repair something. No step on this page needs it.
 |---|---|---|
 | `could not find an available, non-overlapping IPv6 address pool` | Docker is older than 27 | Docker 27 or newer, from the packages of [Docker itself](https://docs.docker.com/engine/install/) |
 | `Cannot read IPv6 setup for bridge` | the kernel has no IPv6, or `BIGBROTR_MTU` is below 1280 | in `.env`: `BIGBROTR_IPV6=false`, or a larger `BIGBROTR_MTU`; then apply |
-| `port is already allocated` | another program has the port 8123 of this host | stop the other program |
+| `port is already allocated` | another program, or a second installation, has the port 8123 of this host | give this installation another one: `BIGBROTR_SQL_PORT` in `.env`, then apply |
 | `bind source path does not exist` | a file of `deploy/` was deleted | apply |
 | `compose file "deploy/compose.yaml" … is invalid` | the folder `deploy/` was deleted | `COMPOSE_FILE=compose.yaml ./bigbrotr config env`, then `docker compose up -d` |
 | `required variable BIGBROTR_MEM_… is missing a value` | the marked block of `.env` was deleted or cut | [Write the block again](#env-block) |
@@ -78,3 +78,6 @@ docker compose up -d
 The file has the state of the installation with no secret, no key and no address of yours in it. Read it, then open an
 [issue](https://github.com/BigBrotr/bigbrotr/issues) and attach it. The project cannot see your installation in any other
 way.
+
+The command also names one for the logs. The logs hold the URLs of the relays that you collect: attach them when a role ends
+by itself, or when you are asked.

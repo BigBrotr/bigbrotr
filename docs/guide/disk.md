@@ -41,7 +41,8 @@ does this by itself, by age or by size.
 
 ## Move the data to another disk { #move }
 
-The data is one folder, `BIGBROTR_DATA` in `.env`. Stop everything, copy, and copy once more to see that nothing is left:
+The data is one folder, `BIGBROTR_DATA` in `.env`. Stop everything, copy, and copy once more to see that nothing is left. A
+small system can lack `rsync`: `sudo apt install rsync`.
 
 <!-- test: run:install -->
 ```sh
