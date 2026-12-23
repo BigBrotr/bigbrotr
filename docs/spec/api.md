@@ -373,7 +373,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 | the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | #2402 |
 | `GET /v1/count`; `…/-/docs`, `links.docs` | `GET /v1/events/count`; `…/-/nip11`, `links.nip11` | the example of [Counts](#counts); `bigbrotr.relay/1` and the example of [census.md#reading](census.md#reading) | #787; #2324 |
 | `bigbrotr.rank/1` for the estimate from one key; its `method` and `error` as sentences | `bigbrotr.rank_estimate/1`, with `walks` as a number; the sentence on the error is its `meaning` | [Rank](#res-rank) (v0.10) | #893 |
-| `follows(dst, src)` in an export | `follows(followed, follower)` | [Export files](#export) (v0.10) | #898 |
+| `follows(dst, src)`, and `target`, `author`, `list`, `ins` of `follow_span`, in an export | `follows(followed, follower)`; `followed`, `follower`, `list_id`, `insert_day` | [Export files](#export) (v0.10) | #898 |
 
 The names of `bigbrotr.status/1` and of the texts of the commands are in [cli.md](cli.md). A built name that the vocabulary refuses and that this table does not hold is a defect of the table: its fix adds the row with its issue.
 
@@ -1913,7 +1913,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
-| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | ms | v0.10 |
+| Zap receipt amounts (unverified); the follow history; counts per key; the ranking and its runs | `bb.zap_month`, `bb.zap_signer_month`, `bb.follow_span`, `bb.mutes`, `bb.author_counts`, `bb.rank`, `bb.rank_runs` | under 1 s; seconds for `bb.follow_span` and `bb.author_counts`, which read every row: one key is `bigbrotr.follow_span` by `target`, `bigbrotr.author_counts` by `pubkey` | v0.10 |
 | Checks of one relay over time | `bb.relay_check_latest` (latest); the `checks` rows through `bigbrotr relay show <url> --checks` | ms | v0.3 |
 | One event by id | `bb.event_by_id(id)` | ms | v0.3 |
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |

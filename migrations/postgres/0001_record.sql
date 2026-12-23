@@ -69,6 +69,7 @@ CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one que
 
 CREATE SEQUENCE session_id;              -- taken in blocks of 1,000 per process
 CREATE SEQUENCE import_id MAXVALUE 65535; -- imports.id and the src of its sightings; never reused
+CREATE SEQUENCE rank_run;                -- rank_runs.run, one per ranking computation; never reused (v0.10)
 
 CREATE TABLE wanted (                    -- NIP-77 ids announced without a body
   id       bytea,
