@@ -1,6 +1,6 @@
 //! The query core (docs/spec/api.md#query-core): every read surface turns its question into one `Filter`, and the
-//! core picks the read path, estimates its cost against the `Budget` before it reads, and gives one `Page` with a
-//! cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
+//! core picks the read path, estimates its cost against the `Budget` before it reads, and gives the document of the
+//! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 pub mod cursor;
 mod doors;
@@ -12,8 +12,13 @@ mod walk;
 
 use std::time::Duration;
 
-use bigbrotr_core::doc::{EventBody, EventDoc, ProblemField, Sought, Stored};
+use bigbrotr_core::doc::{
+    CountBasis, CountDoc, CountFormat, EventDoc, EventsDoc, EventsFormat, Missing, MissingWord,
+    Page, ProblemField, Sought,
+};
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coordination::Coordination;
@@ -49,32 +54,6 @@ impl Budget {
     };
 }
 
-/// One page of a list (docs/spec/api.md#pagination).
-#[derive(Clone, Debug, PartialEq)]
-pub struct Page<T> {
-    pub items: Vec<T>,
-    /// The cursor of the next page; `None` on the last page of a walk by `created_at`.
-    pub next: Option<Cursor>,
-    pub plan: Plan,
-    /// W of collect: every row received before it is in the answer.
-    pub as_of_ms: i64,
-}
-
-/// One event of a page as the record holds it.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Event {
-    pub event: EventBody,
-    pub level: Stored,
-}
-
-/// An exact count of the distinct events of a filter (docs/spec/api.md#counts).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Count {
-    pub count: u64,
-    pub plan: Plan,
-    pub as_of_ms: i64,
-}
-
 /// The reads of one installation as one ClickHouse user, `reader` for the operator.
 pub struct Query {
     store: Store,
@@ -82,19 +61,23 @@ pub struct Query {
     target: Target,
     /// What `[collect]` says of the relays.
     collect: Collect,
-    /// The looks at the locators; one connection for every request.
+    /// The storage level of each kind (`[collect.kinds]`).
+    kinds: KindPolicy,
+    /// The looks at the locators and the end of the walk by arrival; one connection for every request.
     coordination: Mutex<Coordination>,
 }
 
 impl Query {
     /// `store` and `reader` are the same user in the same database: `store` runs the key reads of `store::lookup`,
     /// `reader` the other paths, until the store opens a read door of its own to this crate (the finding on #2113).
-    /// `coordination` says which locators are complete; `collect` says which relays the installation collects.
+    /// `coordination` says which locators are complete and where the walk by arrival ends; `collect` says which relays
+    /// the installation collects, `kinds` which kinds it never stores.
     pub async fn new(
         store: Store,
         reader: clickhouse::Client,
         coordination: Coordination,
         collect: Collect,
+        kinds: KindPolicy,
     ) -> Result<Query, ReadError> {
         let target = Target::of(&reader).await?;
         Ok(Query {
@@ -102,54 +85,72 @@ impl Query {
             reader,
             target,
             collect,
+            kinds,
             coordination: Mutex::new(coordination),
         })
     }
 
-    /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows, refused with
-    /// `422 query-too-broad` when its estimate is over `budget`.
+    /// The page of the events of `f` after the cursor `after`, by the first path that `f` allows
+    /// (docs/spec/api.md#res-events), refused with `422 query-too-broad` when its estimate is over `budget`. A page by
+    /// arrival with `items` always has a `next` (docs/spec/api.md#arrival).
     pub async fn events(
         &self,
         f: &Filter,
         after: Option<&Cursor>,
         budget: Budget,
-    ) -> Result<Page<Event>, ReadError> {
+    ) -> Result<EventsDoc, ReadError> {
         let (plan, page) = self.admit(f, after, budget)?;
-        let as_of_ms = self.as_of().await?;
-        let limit = usize::from(f.limit);
-        let mut items: Vec<walk::Body> = Vec::new();
-        if limit > 0 {
-            // one row more than the page shows whether a next page is there
-            items = walk::Reads::new(self, plan, budget)
-                .page(f, page, limit + 1)
-                .await?;
-        }
-        let next = match items.get(limit.wrapping_sub(1)) {
-            Some(last) if items.len() > limit => Some(Cursor::after(f, last.key()?)),
-            _ => None,
+        let mut doc = EventsDoc {
+            format: EventsFormat::V1,
+            items: None,
+            skipped_kinds: self.skipped(f),
+            missing: Missing::default(),
+            page: Page {
+                next: None,
+                plan: plan.as_str().to_owned(),
+                as_of_ms: self.as_of().await?,
+            },
         };
-        items.truncate(limit);
-        Ok(Page {
-            items: items
-                .into_iter()
-                .map(walk::Body::event)
-                .collect::<Result<_, _>>()?,
-            next,
-            plan,
-            as_of_ms,
-        })
+        if is_never_stored(f, &doc.skipped_kinds) {
+            doc.missing = not_collected("items");
+            return Ok(doc);
+        }
+        let reads = walk::Reads::new(self, plan, budget);
+        let (items, next) = match plan {
+            Plan::Arrival => reads.by_arrival(f, page).await?,
+            _ => reads.by_created_at(f, page).await?,
+        };
+        doc.items = Some(items);
+        doc.page.next = next.map(|key| Cursor::after(f, key).to_string());
+        Ok(doc)
     }
 
-    /// The exact count of the distinct events of `f`, by the path of `events`; refused with `422 query-too-broad`
-    /// when it cannot be exact inside `budget`.
-    pub async fn count(&self, f: &Filter, budget: Budget) -> Result<Count, ReadError> {
+    /// The exact count of the distinct events of `f` (docs/spec/api.md#counts), by the path of `events`; refused with
+    /// `422 query-too-broad` when it cannot be exact inside `budget`. A count has no order: `order` and `limit` say
+    /// nothing here.
+    pub async fn count(&self, f: &Filter, budget: Budget) -> Result<CountDoc, ReadError> {
+        let f = &Filter {
+            order: Order::Created,
+            ..f.clone()
+        };
         let (plan, _) = self.admit(f, None, budget)?;
-        let as_of_ms = self.as_of().await?;
-        Ok(Count {
-            count: walk::Reads::new(self, plan, budget).count(f).await?,
-            plan,
-            as_of_ms,
-        })
+        let mut doc = CountDoc {
+            format: CountFormat::V1,
+            count: None,
+            basis: CountBasis::DistinctIds,
+            complete_to: None,
+            cut: None,
+            skipped_kinds: self.skipped(f),
+            missing: Missing::default(),
+            plan: plan.as_str().to_owned(),
+            as_of_ms: self.as_of().await?,
+        };
+        if is_never_stored(f, &doc.skipped_kinds) {
+            doc.missing = not_collected("count");
+        } else {
+            doc.count = Some(walk::Reads::new(self, plan, budget).count(f).await?);
+        }
+        Ok(doc)
     }
 
     /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`; docs/spec/api.md#res-event). An id that is
@@ -183,9 +184,20 @@ impl Query {
         }
     }
 
+    /// The kinds of `f` that the installation stores at `skip`.
+    fn skipped(&self, f: &Filter) -> Vec<u16> {
+        let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
+        f.kinds.iter().copied().filter(is_skipped).collect()
+    }
+
     /// W of collect, 0 before its first epoch.
     async fn as_of(&self) -> Result<i64, ReadError> {
         Ok(self.store.w_ms().await?.unwrap_or(0))
+    }
+
+    /// The last epoch that a walk by arrival reads now; `None` before the first acknowledged one.
+    async fn end_of_walk(&self) -> Result<Option<u64>, ReadError> {
+        Ok(self.coordination.lock().await.end_of_walk().await?)
     }
 
     /// The look at `locator` before a read of it.
@@ -197,6 +209,15 @@ impl Query {
     async fn missed(&self, before: &Look) -> Result<(), ReadError> {
         Ok(before.proves_miss(&self.look(before.locator).await?)?)
     }
+}
+
+/// Whether every kind that `f` asks for is `skipped`: an empty answer would read as "none exist".
+fn is_never_stored(f: &Filter, skipped: &[u16]) -> bool {
+    !f.kinds.is_empty() && f.kinds.len() == skipped.len()
+}
+
+fn not_collected(field: &str) -> Missing {
+    Missing(vec![(field.to_owned(), MissingWord::NotCollected)])
 }
 
 /// The answer of a lookup of `what` as an error of the core.

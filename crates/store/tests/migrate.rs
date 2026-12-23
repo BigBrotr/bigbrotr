@@ -588,10 +588,10 @@ async fn half_built_by_another_file_is_refused() {
     }
 }
 
-// Property: migrate writes one row into each table that holds one, the mark of `collect_stop` false, and neither a
-// second migrate nor the insert of its file run again changes a row: a token stays, and so does the mark that a writer
-// set. Source of truth: docs/spec/data.md#postgresql (`collect_fence`, `collect_stop`, `chain_token`), the rows read by
-// SQL.
+// Property: migrate writes one row into each table that holds one, the mark of `collect_stop` true on a new database,
+// and neither a second migrate nor the insert of its file run again changes a row: a token stays, and so does the mark
+// that a writer with a `batch` row cleared. Source of truth: docs/spec/data.md#postgresql (`collect_fence`,
+// `collect_stop`, `chain_token`), the rows read by SQL.
 #[tokio::test]
 async fn one_row_tables_once() {
     const TABLES: [(&str, &str); 3] = [
@@ -612,10 +612,10 @@ async fn one_row_tables_once() {
     };
     let made = rows().await;
     assert!(made.iter().all(|(_, rows)| rows.len() == 1), "{made:?}");
-    assert!(made.contains(&("collect_stop", vec!["false".to_owned()])));
-    pg.execute("UPDATE collect_stop SET clean = true", &[])
-        .await
-        .unwrap();
+    assert!(made.contains(&("collect_stop", vec!["true".to_owned()])));
+    assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
+    assert_eq!(rows().await, made, "a second migrate of a new database");
+    pg.batch_execute(COLLECT_RAN).await.unwrap();
     let set = rows().await;
     assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
     assert_eq!(rows().await, set, "a second migrate");
@@ -629,6 +629,194 @@ async fn one_row_tables_once() {
         pg.batch_execute(insert[0]).await.unwrap();
     }
     assert_eq!(rows().await, set, "the inserts again");
+}
+
+/// What a writer of collect leaves after a first epoch and no clean end: its `batch` row and the mark cleared.
+const COLLECT_RAN: &str = "UPDATE collect_stop SET clean = false; \
+    INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 20796, 1, 1)";
+
+/// The clean-stop mark and the token of the collect fence, by SQL.
+async fn mark_and_token(db: &TempDb) -> (bool, String) {
+    let r = db
+        .postgres()
+        .query_one(
+            "SELECT (SELECT clean FROM collect_stop), (SELECT token::text FROM collect_fence)",
+            &[],
+        )
+        .await
+        .unwrap();
+    (r.get(0), r.get(1))
+}
+
+async fn migrate_again(db: &TempDb) {
+    assert!(migrate(db.store(), Mode::Apply).await.unwrap().is_empty());
+}
+
+// Property: every run of migrate that applies, also with nothing pending, sets the clean-stop mark and writes a new
+// fence token where nothing of collect is in the database: on a new one, on one with only the rows of a census and of
+// an import, and where the first collect ended with nothing written. It keeps the mark false and the token where
+// collect ran: with its `batch` row, with a journal row of a cut first epoch, and while a session holds its lock,
+// before it wrote a row. A run that finds the mark set writes no token; `--dry-run` and `Check` write nothing. Source of
+// truth: docs/spec/data.md#postgresql ("Clean stop"), the rows written here and the two rows read by SQL.
+#[tokio::test]
+async fn collect_never_ran_sets_the_mark() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let new = mark_and_token(&db).await;
+    assert!(new.0, "a new database");
+    migrate_again(&db).await;
+    assert_eq!(mark_and_token(&db).await, new, "a second migrate");
+
+    // A census and an import, and no collect: an installation of an earlier build has the mark false.
+    pg.batch_execute(
+        "INSERT INTO role_status (role, at, state, since, fields) VALUES ('census', now(), 'running', now(), '{}'); \
+         INSERT INTO job (name, state) VALUES ('import:1', 'done'); \
+         INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'import:1', now(), 20796, 1, 1); \
+         UPDATE collect_stop SET clean = false",
+    )
+    .await
+    .unwrap();
+    assert!(migrate(db.store(), Mode::Check).await.unwrap().is_empty());
+    let dry = Options {
+        dry_run: true,
+        ..Options::new()
+    };
+    migrations::run(db.store(), &dry).await.unwrap();
+    assert_eq!(
+        mark_and_token(&db).await,
+        (false, new.1.clone()),
+        "a run that only reads"
+    );
+    migrate_again(&db).await;
+    let other = mark_and_token(&db).await;
+    assert!(other.0, "a census and an import");
+    assert_ne!(other.1, new.1, "a new token with the mark");
+
+    // The first start of collect: its take clears the mark and writes a token, and while it holds the lock it stays so.
+    let lock = db.store().collect_lock().await.unwrap();
+    let taken = mark_and_token(&db).await;
+    assert!(!taken.0 && taken.1 != other.1);
+    migrate_again(&db).await;
+    assert_eq!(
+        mark_and_token(&db).await,
+        taken,
+        "a session on the collect lock"
+    );
+    drop(lock);
+    collect_lock_free(&db).await;
+
+    // A crash inside its first epoch, after the journal row; then after the `batch` row of that epoch.
+    pg.batch_execute("INSERT INTO epoch_journal (epoch, ins, n, rows) VALUES (2, 20796, 0, '')")
+        .await
+        .unwrap();
+    migrate_again(&db).await;
+    assert_eq!(mark_and_token(&db).await, taken, "a journal row");
+    pg.batch_execute(
+        "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (2, 'collect', now(), 20796, 1, 1); \
+         DELETE FROM epoch_journal",
+    )
+    .await
+    .unwrap();
+    migrate_again(&db).await;
+    assert_eq!(mark_and_token(&db).await, taken, "a batch row of collect");
+
+    // With neither row, nothing of collect is there: the first start ended before it wrote one.
+    pg.execute("DELETE FROM batch WHERE writer = 'collect'", &[])
+        .await
+        .unwrap();
+    migrate_again(&db).await;
+    let empty = mark_and_token(&db).await;
+    assert!(
+        empty.0 && empty.1 != taken.1,
+        "a first start that wrote nothing"
+    );
+}
+
+/// Waits for the end of the session that held the collect lock, in PostgreSQL.
+async fn collect_lock_free(db: &TempDb) {
+    db.postgres()
+        .batch_execute(
+            "SELECT pg_advisory_lock(x'6262636f6c6c6563'::bigint); \
+             SELECT pg_advisory_unlock(x'6262636f6c6c6563'::bigint)",
+        )
+        .await
+        .unwrap();
+}
+
+// Property (race): the first writer of collect loses its lock session before its first epoch, and a migrate runs in
+// that gap: it sets the mark, and the writer finds another token at its next take, so its commit is `CollectFenced`,
+// it writes no `batch` row, and the mark stays true for the day closure. Source of truth: docs/spec/data.md#postgresql
+// ("Clean stop"), `pg_terminate_backend`, the rows read by SQL.
+#[tokio::test]
+async fn mark_fences_a_writer_with_no_session() {
+    let db = TempDb::new().await;
+    let lock = db.store().collect_lock().await.unwrap();
+    let mut writer = db.store().collect_writer(lock).await.unwrap();
+    let ended: i64 = db
+        .postgres()
+        .query_one(
+            "SELECT count(pg_terminate_backend(pid)) FROM pg_locks WHERE locktype = 'advisory' AND granted \
+               AND objsubid = 1 AND classid = x'6262636f'::bigint::oid AND objid = x'6c6c6563'::bigint::oid \
+               AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(ended, 1);
+    collect_lock_free(&db).await;
+    migrate_again(&db).await;
+    let set = mark_and_token(&db).await;
+    assert!(set.0);
+    // The first commit can still find the ended session; the take of the next one reads the token.
+    let mut epoch = bigbrotr_store::testkit::epoch(1);
+    bigbrotr_store::testkit::seal(&mut epoch, 1_796_774_401_000, 1_796_774_400_000);
+    let e = loop {
+        match writer.commit(&epoch).await.unwrap_err() {
+            Error::Postgres { .. } => {}
+            e => break e,
+        }
+    };
+    assert!(matches!(e, Error::CollectFenced), "{e}");
+    assert_eq!(mark_and_token(&db).await, set);
+    let batches: i64 = db
+        .postgres()
+        .query_one("SELECT count(*) FROM batch", &[])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(batches, 0);
+}
+
+// Property: a file takes no advisory lock, so step 3 of `backup verify` holds none on the live database: every
+// PostgreSQL file runs in a scratch schema inside one open transaction, as that step runs them, and before the rollback
+// its session holds no advisory lock, collect takes its lock, and the live mark and token are as they were. Source of
+// truth: docs/spec/data.md#migrations ("Search path only"), `pg_locks` read on the session of the transaction.
+#[tokio::test]
+async fn replay_takes_no_lock() {
+    let db = TempDb::new().await;
+    let live = mark_and_token(&db).await;
+    let replay = new_session(&db).await;
+    replay
+        .batch_execute("BEGIN; CREATE SCHEMA scratch; SET LOCAL search_path TO scratch")
+        .await
+        .unwrap();
+    for m in POSTGRES {
+        replay.batch_execute(m.parts().0).await.unwrap();
+    }
+    let r = replay
+        .query_one(
+            "SELECT to_regclass('scratch.collect_stop') IS NOT NULL, \
+               (SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid())",
+            &[],
+        )
+        .await
+        .unwrap();
+    assert_eq!((r.get::<_, bool>(0), r.get::<_, i64>(1)), (true, 0));
+    assert_eq!(mark_and_token(&db).await, live);
+    let lock = db.store().collect_lock().await.unwrap();
+    replay.batch_execute("ROLLBACK").await.unwrap();
+    drop(lock);
 }
 
 // Property: `collect` reads the column `query_id` of `system.processes` and nothing else of it (its `user` and

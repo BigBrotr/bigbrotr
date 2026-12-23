@@ -2,7 +2,7 @@
 # v1.0 exit, row 12 of docs/EXIT.md#v1.0: upgrade during a backup, at size (docs/spec/deploy.md#upgrade, "Two versions
 # never write at the same time"). The upgrade of row 11 (v1.0-upgrade.sh) while `backup run` copies a base of its
 # record. Two modes:
-#   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the build of the v0.10 tag as row 11 does, in
+#   sh tests/acceptance/v1.0-upgrade-busy.sh start   installs the build of the tag 0.1.0 as row 11 does, in
 #                                                    $ACC_WORK/upgrade-busy-v1.0, and writes RUN_START (Unix ms)
 #   sh tests/acceptance/v1.0-upgrade-busy.sh         the check, at least 24 h (86,400 s) after RUN_START
 # The check:
@@ -16,7 +16,7 @@
 #    has no row with its sha256;
 # 2. the script sets `chain_bad` in `backup_proof` for each partition of `events` (the active partitions of
 #    system.parts) with its own SQL, so the next backup copies bases (docs/spec/deploy.md#backup);
-# 3. `backup run` starts in the running maintain container of v0.10 (its image entrypoint, the binary, by the absolute
+# 3. `backup run` starts in the running maintain container of 0.1.0 (its image entrypoint, the binary, by the absolute
 #    name that the container gives), and the script waits until ClickHouse runs a
 #    BACKUP statement of it that copies a base of `events` (a `BACKUP TABLE bigbrotr.events` with no `base_backup`
 #    setting, system.processes; the partitions of events are the ones that step 2 marks chain_bad); a
@@ -44,7 +44,7 @@ ACC_NAME=v1.0-upgrade-busy
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need docker "docker compose" gh git jq sha256sum python3
-PREV_TAG=v0.10.0
+PREV_TAG=v0.1.0
 COLLECT_S=86400
 RESUME_S=300
 BACKUP_DIR=/var/tmp/bigbrotr-acceptance/upgrade-busy-v1.0

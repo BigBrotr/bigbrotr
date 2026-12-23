@@ -251,6 +251,7 @@ dependencies = [
  "toml",
  "tracing",
  "tracing-subscriber",
+ "zstd",
 ]
 
 [[package]]
@@ -300,10 +301,13 @@ dependencies = [
  "clap",
  "clickhouse",
  "hex",
+ "nostr",
  "serde",
  "serde_json",
+ "sha2",
  "tokio",
  "tokio-postgres",
+ "zstd",
 ]
 
 [[package]]

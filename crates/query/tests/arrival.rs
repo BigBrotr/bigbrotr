@@ -1,0 +1,751 @@
+//! The walk by arrival (docs/spec/api.md#arrival) on the engines of compose.yaml: which rows a client gets, in what
+//! order, where each page ends, and what each request reads. The epochs are written as SQL rows, and in one test by the
+//! writer of collect.
+
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+
+use std::time::Duration;
+
+use bigbrotr_core::doc::EventsDoc;
+use bigbrotr_core::permit::{Pool, PoolKind};
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{Event, EventId, Kind, Level, Method, PubKey, Received, RelayId, SessionId};
+use bigbrotr_query::{Budget, Cursor, Filter, Query};
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
+use bigbrotr_store::testkit::{self, TempDb};
+use common::{
+    A1, ALL, ANSWER, INS, Reads, T0, acknowledge, arrive, bodies, budget, database, direct, filter,
+    ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
+};
+use serde_json::{Value, json};
+
+/// The number of the first epoch of a fixture, and the distance of two epochs of collect.
+const E0: u64 = 1_796_100_000_000;
+const STEP: u64 = 2_000;
+/// The 250th epoch of `rising`, the first of the two with the tag.
+const MIDDLE: u64 = E0 + 249 * STEP;
+
+/// An item of a walk: the number of its epoch and its id.
+type Arrived = (u64, String);
+
+fn arrived(page: &EventsDoc) -> Vec<Arrived> {
+    let items = page.items.as_ref().unwrap();
+    let epoch = |ms: Option<i64>| u64::try_from(ms.unwrap()).unwrap();
+    let of = |e: &bigbrotr_core::doc::EventItem| (epoch(e.arrived_ms), e.event.id.clone());
+    items.iter().map(of).collect()
+}
+
+/// What a client got from its cursor to the end of the data.
+struct Walk {
+    items: Vec<Arrived>,
+    /// The items of each page before the end.
+    pages: Vec<usize>,
+    /// The cursor to poll with.
+    next: Cursor,
+}
+
+/// Every page of `f` from `after` to the end of the data, which is the empty page that gives the cursor sent back. Each
+/// request reads at most `max` rows, and each page before the end moves `next`.
+async fn walk(db: &TempDb, q: &Query, f: &Filter, after: Option<Cursor>, max: u64) -> Walk {
+    let (mut items, mut pages, mut starts) = (Vec::new(), Vec::new(), Vec::new());
+    let mut after = after;
+    let all = Reads::from_now(db).await;
+    let next = loop {
+        starts.push(Reads::from_now(db).await);
+        let page = q
+            .events(f, after.as_ref(), budget(max))
+            .await
+            .unwrap_or_else(|e| panic!("{}, page {}: {e}", f.canonical(), pages.len()));
+        let next = next_of(&page).unwrap();
+        let of_page = arrived(&page);
+        assert_eq!(page.page.plan, "arrival");
+        assert!(of_page.len() <= usize::from(f.limit));
+        if after.as_ref() == Some(&next) {
+            assert!(of_page.is_empty());
+            break next;
+        }
+        pages.push(of_page.len());
+        items.extend(of_page);
+        after = Some(next);
+        assert!(pages.len() < 1_000, "no end: {}", f.canonical());
+    };
+    for (i, reads) in all.of_each(db, &starts).await.iter().enumerate() {
+        assert!(rows(reads) <= max, "{}, page {i}: {reads:?}", f.canonical());
+    }
+    Walk { items, pages, next }
+}
+
+/// The rows of `by_arrival` whose stored body has `cond`, in the order of the walk, read by SQL from both tables.
+async fn stored(db: &TempDb, cond: &str) -> Vec<Arrived> {
+    db.clickhouse()
+        .query(&format!(
+            "SELECT DISTINCT a.epoch AS epoch, lower(hex(e.id)) AS id FROM by_arrival AS a \
+             INNER JOIN (SELECT * FROM events FINAL) AS e ON hex(a.id8) = hex(substring(e.id, 1, 8)) AND a.kind = e.kind \
+             AND a.created_at = e.created_at AND hex(a.pk4) = hex(substring(e.pubkey, 1, 4)) WHERE {cond} ORDER BY epoch, id"
+        ))
+        .fetch_all()
+        .await
+        .unwrap_or_else(|e| panic!("{cond}: {e}"))
+}
+
+/// The JSON of a cursor, and the cursor of a JSON. The engine does the base64url.
+async fn opened(db: &TempDb, cursor: &Cursor) -> Value {
+    let sql = format!("SELECT base64URLDecode('{cursor}')");
+    let text: String = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+/// `cursor` at another position.
+async fn moved(db: &TempDb, cursor: &Cursor, epoch: u64, id: &str) -> Cursor {
+    let mut wire = opened(db, cursor).await;
+    wire["k"] = json!([epoch, id]);
+    let sql = format!("SELECT base64URLEncode('{wire}')");
+    let text: String = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+    Cursor::parse(text.trim_end_matches('=')).unwrap()
+}
+
+/// 50,000 events of one author in 500 epochs of 100, `created_at` rising by a second, one part a table: kind 7 in the
+/// first and the last epoch, kind 1 in the others; the tag `t` = `x` in the 250th and the last epoch.
+async fn rising() -> TempDb {
+    let db = database().await;
+    fill_rising(&db).await;
+    db
+}
+
+async fn fill_rising(db: &TempDb) {
+    let kind = "if(intDiv(number, 100) IN (0, 499), 7, 1)";
+    let author = format!("unhex('{A1}')");
+    let at = format!("{T0} + number");
+    let tags = "if(intDiv(number, 100) IN (249, 499), [['t', 'x']], [])";
+    bodies(db, "a", 50_000, [kind, &author, &at, tags]).await;
+    let epoch = format!("{E0} + intDiv(created_at - {T0}, 100) * {STEP}");
+    arrive(db, &epoch, "1").await;
+    merge(db, &["events", "by_arrival"]).await;
+}
+
+fn by_arrival(fields: &str, limit: usize) -> Filter {
+    let comma = if fields.is_empty() { "" } else { ", " };
+    filter(&format!(
+        r#"{{{fields}{comma}"order": "arrival", "limit": {limit}}}"#
+    ))
+}
+
+// Property: a walk from no cursor over a `by_arrival` larger than the budget gives every id once, in the order (epoch,
+// id), each item with the number of its epoch, and each request reads at most its budget. Source of truth: a direct
+// query over `events` with the epoch computed from `created_at`, and `system.query_log`, as admin.
+#[tokio::test]
+async fn sliced_from_start() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let expected: Vec<Arrived> = db
+        .clickhouse()
+        .query(&format!(
+            "SELECT toUInt64({E0} + intDiv(created_at - {T0}, 100) * {STEP}) AS epoch, lower(hex(id)) FROM events ORDER BY epoch, id"
+        ))
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(expected.len(), 50_000);
+    let got = walk(&db, &q, &by_arrival("", 500), None, 20_000).await;
+    assert_eq!(got.items, expected);
+}
+
+// Property: a kind that only the first and the last epoch hold gives its 200 rows once, in order, with no `422`,
+// although the way between them costs more than one budget: a page before the end can be empty, and moves `next` (the
+// walk checks it). Source of truth: a direct query over `events` and `by_arrival`.
+#[tokio::test]
+async fn quiet_kind_never_stops() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let expected = stored(&db, "kind = 7").await;
+    assert_eq!(expected.len(), 200);
+    for limit in [30, 500] {
+        let got = walk(&db, &q, &by_arrival(r#""kinds": [7]"#, limit), None, 20_000).await;
+        assert_eq!(got.items, expected, "limit {limit}");
+        assert!(got.pages.contains(&0), "{:?}", got.pages);
+    }
+}
+
+/// A walk by a tag reads the body of all 50,000 rows, too long for one test: `body_filter_moves` walks up to the end of
+/// the middle epoch, `body_filter_moves_from_middle` from there. Gives the filter and its 200 rows, 100 for each.
+async fn tagged(db: &TempDb) -> (Filter, Vec<Arrived>) {
+    let expected = stored(db, "tags = [['t', 'x']]").await;
+    assert_eq!(expected.len(), 200);
+    assert!(expected[99].0 == MIDDLE && expected[100].0 > MIDDLE);
+    (by_arrival(r##""#t": ["x"]"##, 500), expected)
+}
+
+// Property: a tag, which only the body holds, gives its rows once, in order, with no `422`, each request moving `next`
+// over the rows whose body it read. An open number above the middle epoch ends this walk there, at the cursor from which
+// the next test goes on. A request with no time decides nothing: `422`, and never a page that reads as the end. Source
+// of truth: a direct query over `events` and `by_arrival`, and docs/spec/api.md#arrival ("A page can be short").
+#[tokio::test]
+async fn body_filter_moves() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let (f, expected) = tagged(&db).await;
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO open_epoch VALUES ({}, 'import:1')",
+            MIDDLE + 1
+        ))
+        .await
+        .unwrap();
+    let got = walk(&db, &q, &f, None, 20_000).await;
+    assert_eq!(got.items, expected[..100]);
+    let end = moved(&db, &got.next, MIDDLE, &"ff".repeat(32)).await;
+    assert_eq!(got.next, end);
+
+    let late = Budget {
+        max_time: Duration::ZERO,
+        ..ANSWER
+    };
+    let after = moved(&db, &got.next, E0, &"00".repeat(32)).await;
+    for after in [None, Some(&after)] {
+        let (_, fix) = too_broad(&q.events(&f, after, late).await.unwrap_err());
+        assert_eq!(fix, ["send the same request again", "use SQL for scans"]);
+    }
+}
+
+// Property and source of truth: those of `body_filter_moves`, from its last cursor to the end of the data.
+#[tokio::test]
+async fn body_filter_moves_from_middle() {
+    let db = rising().await;
+    let q = query(&db).await;
+    let (f, expected) = tagged(&db).await;
+    let first = q.events(&f, None, budget(20_000)).await.unwrap();
+    let middle = moved(&db, &next_of(&first).unwrap(), MIDDLE, &"ff".repeat(32)).await;
+    let got = walk(&db, &q, &f, Some(middle), 20_000).await;
+    assert_eq!(got.items, expected[100..]);
+}
+
+// Property: the end of the data is the empty page that gives the cursor sent; the same cursor gives the rows of the next
+// epoch once it is acknowledged, with its number as `arrived_ms`, and none before. A record with no epoch gives a cursor
+// from which the whole record comes later. A cursor above the end, as after a restore of an older backup or made by
+// hand, comes back as it was, and the epochs above it are given. An open number holds back every epoch above it, also
+// an acknowledged one, until its writer acknowledges it: a client that polls across the seals of two writers gets each
+// row once, in the order of the numbers. Source of truth: the epochs written here, and docs/spec/api.md#arrival.
+#[tokio::test]
+async fn end_of_data() {
+    let db = database().await;
+    let q = query(&db).await;
+    let f = by_arrival(r#""kinds": [7]"#, 500);
+    let first = walk(&db, &q, &f, None, 20_000).await;
+    assert!(first.items.is_empty());
+
+    fill_rising(&db).await;
+    let last = E0 + 499 * STEP;
+    let got = walk(&db, &q, &f, Some(first.next), 20_000).await;
+    assert_eq!(got.items, stored(&db, "kind = 7").await);
+    assert_eq!(got.items[199].0, last);
+
+    // Epochs of one row each: one of an import that stays open, two of collect above it.
+    let add = async |salt: &'static str, epoch: u64| {
+        let at = format!("{T0} - 90000000");
+        bodies(&db, salt, 1, ["7", &format!("unhex('{A1}')"), &at, "[]"]).await;
+        let id = format!("SHA256('{salt}0')");
+        run(
+            &db,
+            &format!(
+                "INSERT INTO by_arrival SELECT {epoch}, substring({id}, 1, 8), 7, {at}, substring(unhex('{A1}'), 1, 4)"
+            ),
+        )
+        .await;
+        db.postgres()
+            .batch_execute(&format!(
+                "INSERT INTO open_epoch VALUES ({epoch}, 'import:1')"
+            ))
+            .await
+            .unwrap();
+        let mut id: Vec<String> = db
+            .clickhouse()
+            .query(&format!("SELECT lower(hex({id}))"))
+            .fetch_all()
+            .await
+            .unwrap();
+        (epoch, id.remove(0))
+    };
+    let import = add("i", last + 10_000).await;
+    let collect = [add("j", last + 12_000).await, add("k", last + 14_000).await];
+    let wait = walk(&db, &q, &f, Some(got.next.clone()), 20_000).await;
+    assert!(wait.items.is_empty());
+    acknowledge(&db, &[collect[0].0, collect[1].0]).await;
+    let wait = walk(&db, &q, &f, Some(wait.next), 20_000).await;
+    assert!(wait.items.is_empty());
+    acknowledge(&db, &[import.0]).await;
+    let after = walk(&db, &q, &f, Some(wait.next), 20_000).await;
+    let [one, two] = collect;
+    assert_eq!(after.items, [import, one, two.clone()]);
+
+    // A cursor above the end: the backup lost the last epoch, whose number no new epoch takes again.
+    db.postgres()
+        .execute(
+            "DELETE FROM batch WHERE epoch = $1",
+            &[&i64::try_from(two.0).unwrap()],
+        )
+        .await
+        .unwrap();
+    let hostile = moved(&db, &after.next, u64::MAX, &"ff".repeat(32)).await;
+    let reads = Reads::from_now(&db).await;
+    for cursor in [&after.next, &hostile] {
+        let page = q.events(&f, Some(cursor), budget(1)).await.unwrap();
+        assert_eq!(
+            (ids_of(&page).len(), next_of(&page).as_ref()),
+            (0, Some(cursor))
+        );
+    }
+    assert_eq!(reads.statements(&db).await, 0);
+    let new = add("l", two.0 + 1).await;
+    acknowledge(&db, &[new.0]).await;
+    let got = walk(&db, &q, &f, Some(after.next), 20_000).await;
+    assert_eq!(got.items, [new]);
+}
+
+// Property: an epoch larger than the budget is read in slices of its ids: the 50 rows of a rare kind among 50,000 come
+// once, in order, each request inside the budget. Source of truth: a direct query over `events` and `by_arrival`, and
+// `system.query_log`, as admin.
+#[tokio::test]
+async fn one_large_epoch() {
+    let db = database().await;
+    let author = format!("unhex('{A1}')");
+    let kind = "if(number % 1000 = 5, 7, 1)";
+    let at = format!("{T0} + number");
+    bodies(&db, "o", 50_000, [kind, &author, &at, "[]"]).await;
+    arrive(&db, &E0.to_string(), "1").await;
+    merge(&db, &["events", "by_arrival"]).await;
+    let q = query(&db).await;
+    let expected = stored(&db, "kind = 7").await;
+    assert_eq!(expected.len(), 50);
+    let got = walk(&db, &q, &by_arrival(r#""kinds": [7]"#, 5), None, 20_000).await;
+    assert_eq!(got.items, expected);
+}
+
+// Property: where the bodies of a page do not fit the rest of the budget, the page is short and the next one goes on
+// after its last item with no gap; no request is refused. Source of truth: a direct query over `events` and
+// `by_arrival`, and docs/spec/api.md#read-paths: about 0.6 M rows for the bodies of 1,000 authors, so 100 of them do
+// not fit 50,000.
+#[tokio::test]
+async fn bodies_are_halved() {
+    let db = database().await;
+    let at = format!("{T0} + intDiv(number * 36000, 98000)");
+    let author = "SHA256(toString(number % 20000))";
+    bodies(&db, "s", 98_000, ["1", author, &at, "[]"]).await;
+    let epoch = format!("{E0} + intDiv(cityHash64(id) % 98000, 100) * {STEP}");
+    arrive(&db, &epoch, "1").await;
+    merge(&db, &["events", "by_arrival"]).await;
+    let q = query(&db).await;
+    let expected = stored(&db, "1").await;
+    let f = by_arrival("", 100);
+    let mut got = Vec::new();
+    let mut after = None;
+    for _ in 0..10 {
+        let reads = Reads::from_now(&db).await;
+        let page = q.events(&f, after.as_ref(), budget(50_000)).await.unwrap();
+        let of_page = arrived(&page);
+        assert!((1..100).contains(&of_page.len()), "{}", of_page.len());
+        let reads = reads.so_far(&db).await;
+        assert!(rows(&reads) <= 50_000, "{reads:?}");
+        got.extend(of_page);
+        after = next_of(&page);
+    }
+    assert_eq!(got, expected[..got.len()]);
+}
+
+// Property: with a `relay`, whose sightings cost more than the bodies, each matching row comes once, in order, with no
+// `422`, and a request reads the bodies of exactly the rows that its position moved over: none for a row that it did
+// not decide. Source of truth: a direct query over `events`, `by_arrival` and `sightings`, and the statements of
+// `system.query_log`, as admin.
+#[tokio::test]
+async fn relay_condition_moves() {
+    let db = relay_month().await;
+    // 2,000 events of the whole month, 21 minutes apart, in turn in one of 4 epochs
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_arrival SELECT {E0} + intDiv(n, 97) % 4, substring(id, 1, 8), kind, created_at, \
+             substring(pubkey, 1, 4) FROM (SELECT *, row_number() OVER (ORDER BY created_at, id) - 1 AS n FROM events) \
+             WHERE n % 97 = 0 AND n < 194000"
+        ),
+    )
+    .await;
+    acknowledge(&db, &[E0, E0 + 1, E0 + 2, E0 + 3]).await;
+    let q = query(&db).await;
+    let expected = stored(&db, "e.id IN (SELECT id FROM sightings WHERE relay = 1)").await;
+    assert!((800..1_200).contains(&expected.len()), "{}", expected.len());
+    let f = by_arrival(r#""relay": "wss://r1.example.com""#, 500);
+    let got = walk(&db, &q, &f, None, 1_000_000).await;
+    assert_eq!(got.items, expected);
+
+    let mut after = moved(&db, &got.next, E0, &"00".repeat(32)).await;
+    for _ in 0..3 {
+        let reads = Reads::from_now(&db).await;
+        let page = q.events(&f, Some(&after), budget(1_000_000)).await.unwrap();
+        let next = next_of(&page).unwrap();
+        let of_events = reads.of(&db, "events").await;
+        let bodies: usize = of_events
+            .iter()
+            .map(|r| r.sql.matches("e.created_at = ").count())
+            .sum();
+        let mut at = Vec::new();
+        for cursor in [&after, &next] {
+            let k = opened(&db, cursor).await["k"].clone();
+            at.push(format!(
+                "({}, unhex('{}'))",
+                k[0],
+                k[1].as_str().unwrap().split_at(16).0
+            ));
+        }
+        let decided: u64 = db
+            .clickhouse()
+            .query(&format!(
+                "SELECT uniqExact(epoch, id8) FROM by_arrival WHERE (epoch, id8) > {} AND (epoch, id8) <= {}",
+                at[0], at[1]
+            ))
+            .fetch_one()
+            .await
+            .unwrap();
+        assert!(decided > 0);
+        assert_eq!(u64::try_from(bodies).unwrap(), decided);
+        after = next;
+    }
+}
+
+// Property: a row of `by_arrival` gives the items of its body and nothing else: two ids with one 8-byte prefix in one
+// epoch are two items, also when a page ends between them; an id that two epochs hold is an item in each; a row whose
+// body is not stored, of an epoch that a crash cut or of an event that a prune removed, is no item and stops no walk.
+// Each other field of the filter applies, on both columns that the locator holds and those that it does not. Source
+// of truth: the rows written here, and a direct query over `events` for each filter.
+#[tokio::test]
+async fn an_item_for_each_body() {
+    let db = database().await;
+    let twin = |n: u8| format!("{}{n:048x}", "ab".repeat(8));
+    let author = format!("unhex('{A1}')");
+    // the first two differ in the end of the id alone, so they share one row of `by_arrival`
+    for (n, at) in [(1, T0), (2, T0), (3, T0 + 1)] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 VALUES (1, {author}, {at}, unhex('{}'), unhex(repeat('00', 64)), [], 'x', 1, 'full', {INS})",
+                twin(n)
+            ),
+        )
+        .await;
+    }
+    let other = "SHA256(toString(number % 3))";
+    let tags = "[['t', if(number % 2 = 0, 'x', 'y')]]";
+    let at = format!("{T0} + number");
+    bodies(
+        &db,
+        "e",
+        40,
+        ["if(number < 20, 1, 30023)", other, &at, tags],
+    )
+    .await;
+    arrive(&db, &E0.to_string(), "1").await;
+    arrive(
+        &db,
+        &(E0 + 1).to_string(),
+        &format!("id = unhex('{}')", twin(3)),
+    )
+    .await;
+    // a version competes for its coordinate when it was seen at most a day before its `created_at`
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind \
+             FROM events"
+        ),
+    )
+    .await;
+    // two rows with no body
+    run(
+        &db,
+        &format!("INSERT INTO by_arrival SELECT {E0} + number, unhex(repeat('00', 8)), 1, {T0}, 'none' FROM numbers(2)"),
+    )
+    .await;
+    let q = query(&db).await;
+    let all = stored(&db, "1").await;
+    assert_eq!(all.len(), 44);
+    for limit in [1, 2, 7, 500] {
+        let got = walk(&db, &q, &by_arrival("", limit), None, 1_000_000).await;
+        assert_eq!(got.items, all, "limit {limit}");
+        assert!(limit == 500 || got.pages.contains(&limit));
+    }
+
+    let hash = |n: u8| format!("lower(hex(SHA256('{n}')))");
+    let sql = format!("SELECT {}", hash(1));
+    let author: String = db.clickhouse().query(&sql).fetch_one().await.unwrap();
+    let ids: Vec<String> = direct(&db, "kind = 30023").await;
+    for (fields, cond) in [
+        (r#""kinds": [30023]"#.to_owned(), "kind = 30023".to_owned()),
+        (
+            format!(r#""authors": ["{author}", "{A1}"]"#),
+            format!("pubkey IN (unhex('{author}'), unhex('{A1}'))"),
+        ),
+        (
+            r##""#t": ["y"], "kinds": [1]"##.to_owned(),
+            "kind = 1 AND tags = [['t', 'y']]".to_owned(),
+        ),
+        (
+            format!(r#""since": {}, "until": {}"#, T0 + 5, T0 + 9),
+            format!("created_at BETWEEN {} AND {}", T0 + 5, T0 + 9),
+        ),
+        (
+            format!(r#""ids": ["{}", "{}"]"#, twin(3), ids[3]),
+            format!("e.id IN (unhex('{}'), unhex('{}'))", twin(3), ids[3]),
+        ),
+    ] {
+        let expected = stored(&db, &cond).await;
+        assert!(!expected.is_empty(), "{fields}");
+        for limit in [3, 500] {
+            let got = walk(&db, &q, &by_arrival(&fields, limit), None, 1_000_000).await;
+            assert_eq!(got.items, expected, "{fields}, limit {limit}");
+        }
+    }
+    // the current version of a coordinate alone, and none of one that is not stored
+    let address = |d: &str| format!(r#""addresses": ["30023:{author}:{d}"]"#);
+    let current = direct(&db, &format!("kind = 30023 AND pubkey = unhex('{author}')")).await;
+    let got = walk(&db, &q, &by_arrival(&address(""), 500), None, 1_000_000).await;
+    assert_eq!(got.items, [(E0, current[0].clone())]);
+    let got = walk(&db, &q, &by_arrival(&address("none"), 500), None, 1_000_000).await;
+    assert!(got.items.is_empty());
+}
+
+// Property: a request whose addresses do not fit names what makes it pass, and that passes: a client that halves its list
+// at each refusal gets the current version of every address once, each request inside the budget. The same request
+// again, or fewer addresses with the same cursor, does not pass. The longest list that the first request takes is taken
+// at every cursor up to the end. A page by `created_at`, a count, and too many ids name what passes in the same way.
+// Only a request that its time ended is worth sending again, and one address or id has no fewer. Source of truth: a
+// direct query over `events` for the newest version of each author, and docs/spec/api.md#errors (`query-too-broad`).
+#[tokio::test]
+async fn too_many_addresses() {
+    let db = database().await;
+    // three versions of 10,000 authors, on the insert day of their rows: none is from the future
+    let author = "SHA256(toString(number % 10000))";
+    let at = format!("{INS} * 86400 + number");
+    bodies(&db, "v", 30_000, ["30023", author, &at, "[]"]).await;
+    rebuild(&db, &ALL).await;
+    let epoch = format!("{E0} + intDiv(created_at - {INS} * 86400, 1000) * {STEP}");
+    arrive(&db, &epoch, "1").await;
+    merge(&db, &["events", "by_arrival", "id_index"]).await;
+    let q = query(&db).await;
+    let max = 20_000;
+    let newest: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT lower(hex(pubkey)) AS pk, argMax(lower(hex(id)), created_at) FROM events \
+             WHERE pubkey IN (SELECT SHA256(toString(number)) FROM numbers(40)) GROUP BY pubkey ORDER BY pk",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(newest.len(), 40);
+    let addresses = |of: &[(String, String)]| {
+        let of: Vec<String> = of
+            .iter()
+            .map(|(pk, _)| format!("\"30023:{pk}:\""))
+            .collect();
+        format!(r#""addresses": [{}]"#, of.join(", "))
+    };
+    let ids = |of: &[(String, String)]| {
+        let of: Vec<String> = of.iter().map(|(_, id)| format!("\"{id}\"")).collect();
+        format!(r#""ids": [{}]"#, of.join(", "))
+    };
+    let versions = |of: &[(String, String)]| {
+        let of: Vec<String> = of.iter().map(|(_, id)| format!("unhex('{id}')")).collect();
+        format!("e.id IN ({})", of.join(", "))
+    };
+    let (sql, fewer) = ("use SQL for scans", "fewer addresses");
+
+    let all = by_arrival(&addresses(&newest), 500);
+    let whole = q.events(&all, None, ANSWER).await.unwrap();
+    let start = moved(&db, &next_of(&whole).unwrap(), E0, &"00".repeat(32)).await;
+    for _ in 0..2 {
+        let (_, fix) = too_broad(&q.events(&all, None, budget(max)).await.unwrap_err());
+        assert_eq!(fix, [fewer, sql]);
+        let refused = q.events(&all, Some(&start), budget(max)).await.unwrap_err();
+        let without = "fewer addresses, without the cursor";
+        assert_eq!(too_broad(&refused).1, [without, sql]);
+    }
+    // a list between the half that addresses may take and the whole budget: the answer says why, with the rows of its read
+    let pks: Vec<String> = newest[..20]
+        .iter()
+        .map(|(pk, _)| format!("unhex('{pk}')"))
+        .collect();
+    let (.., rows, _): (String, String, u64, u64, u64) = db
+        .clickhouse()
+        .query(&format!(
+            "EXPLAIN ESTIMATE SELECT id FROM events WHERE kind = 30023 AND pubkey IN ({})",
+            pks.join(", ")
+        ))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert!(max / 2 < rows && rows < max, "{rows}");
+    let f = by_arrival(&addresses(&newest[..20]), 500);
+    let refused = q.events(&f, None, budget(max)).await.unwrap_err();
+    assert_eq!(too_broad(&refused).0, Some(rows));
+    assert_eq!(
+        refused.problem().detail,
+        format!(
+            "the next read of the plan arrival takes about {rows} rows, more than this request has left for it (all \
+             the reads of a request share its budget); the budget is {max} rows or {} s",
+            ANSWER.max_time.as_secs()
+        )
+    );
+    let some = by_arrival(&addresses(&newest[..5]), 500);
+    let other = q
+        .events(&some, Some(&start), budget(max))
+        .await
+        .unwrap_err();
+    assert_eq!(other.problem().status, 400);
+
+    // as the fix says, without the cursor
+    let (mut left, mut got) = (vec![&newest[..]], Vec::new());
+    while let Some(part) = left.pop() {
+        let f = by_arrival(&addresses(part), 500);
+        match q.events(&f, None, budget(max)).await {
+            Ok(_) => got.extend(walk(&db, &q, &f, None, max).await.items),
+            Err(e) => {
+                assert_eq!(too_broad(&e).1, [fewer, sql]);
+                let (a, b) = part.split_at(part.len() / 2);
+                left.extend([a, b]);
+            }
+        }
+    }
+    got.sort();
+    assert_eq!(got, stored(&db, &versions(&newest)).await);
+
+    let mut longest = 0;
+    while q
+        .events(
+            &by_arrival(&addresses(&newest[..=longest]), 500),
+            None,
+            budget(max),
+        )
+        .await
+        .is_ok()
+    {
+        longest += 1;
+    }
+    assert!((2..40).contains(&longest), "{longest}");
+    let part = &newest[..longest];
+    let to_the_end = walk(&db, &q, &by_arrival(&addresses(part), 500), None, max).await;
+    assert_eq!(to_the_end.items, stored(&db, &versions(part)).await);
+
+    let late = Budget {
+        max_time: Duration::ZERO,
+        ..ANSWER
+    };
+    let (_, fix) = too_broad(&q.events(&all, None, late).await.unwrap_err());
+    assert_eq!(fix, ["send the same request again", fewer, sql]);
+
+    // the other paths that look up each value of a list
+    type Fields<'f> = &'f dyn Fn(&[(String, String)]) -> String;
+    let paths: [(Fields<'_>, &str); 2] = [(&addresses, fewer), (&ids, "fewer ids")];
+    for (fields, fewer) in paths {
+        let f = |of: &[(String, String)]| filter(&format!("{{{}}}", fields(of)));
+        let page = q.events(&f(&newest), None, budget(max)).await.unwrap_err();
+        assert_eq!(too_broad(&page).1, [fewer, sql]);
+        let count = q.count(&f(&newest), budget(max)).await.unwrap_err();
+        assert_eq!(too_broad(&count).1, [fewer, sql]);
+        let mut got = Vec::new();
+        for part in newest.chunks(5) {
+            got.extend(ids_of(
+                &q.events(&f(part), None, budget(max)).await.unwrap(),
+            ));
+            assert_eq!(q.count(&f(part), budget(max)).await.unwrap().count, Some(5));
+        }
+        got.sort();
+        let mut expected: Vec<String> = newest.iter().map(|(_, id)| id.clone()).collect();
+        expected.sort();
+        assert_eq!(got, expected);
+        let one = q
+            .events(&f(&newest[..1]), None, budget(100))
+            .await
+            .unwrap_err();
+        assert_eq!(too_broad(&one).1, [sql]);
+    }
+}
+
+/// An event of the first test key; its signature is 64 zero bytes, which no part of this test checks.
+fn event(created_at: u64, content: &str) -> Event {
+    let mut e = Event {
+        id: EventId([0; 32]),
+        pubkey: PubKey([0x11; 32]),
+        created_at,
+        kind: Kind(1),
+        tags: Vec::new(),
+        content: content.to_owned(),
+        sig: [0; 64],
+    };
+    e.id = e.computed_id();
+    e
+}
+
+// Property: a client that keeps its last cursor gets, on its next poll, an event that history wrote after it, although
+// its `created_at` is two years older than every event that the client has; a poll by `created_at` from the newest event
+// that it has misses it. The epochs are those of the writer of collect. Source of truth: the events committed here.
+#[tokio::test]
+async fn history_rows_after_cursor() {
+    let db = database().await;
+    let relay = canonical("wss://history.example.com").unwrap();
+    let relay = db.store().relay_id(&relay, "operator").await.unwrap();
+    let mut writer = db.writer().await;
+    let mut commit = async |sealed: i64, events: &[Event]| {
+        let number = open_epoch::take(db.postgres(), BodyWriter::Collect, sealed)
+            .await
+            .unwrap();
+        let mut epoch = testkit::epoch(number);
+        for e in events {
+            epoch.push(admitted(e, relay), Seen::New);
+        }
+        testkit::seal(&mut epoch, sealed, sealed);
+        writer.commit(&epoch).await.unwrap();
+        number
+    };
+    let sealed = i64::try_from(T0).unwrap() * 1_000;
+    let live = [event(T0 - 20, "live 1"), event(T0 - 10, "live 2")];
+    let one = commit(sealed, &live).await;
+    let q = query(&db).await;
+    let f = by_arrival("", 100);
+    let got = walk(&db, &q, &f, None, 1_000_000).await;
+    let mut expected: Vec<Arrived> = live.iter().map(|e| (one, hex::encode(e.id.0))).collect();
+    expected.sort();
+    assert_eq!(got.items, expected);
+
+    let old = event(T0 - 2 * 365 * 86_400, "found by history");
+    let two = commit(sealed + 2_000, std::slice::from_ref(&old)).await;
+    let got = walk(&db, &q, &f, Some(got.next), 1_000_000).await;
+    assert_eq!(got.items, [(two, hex::encode(old.id.0))]);
+    let by_time = filter(&format!(r#"{{"since": {}}}"#, T0 - 10));
+    let missed = q.events(&by_time, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&missed), [hex::encode(live[1].id.0)]);
+}
+
+/// The copy of `e` that `relay` sent, admitted as a known id: its signature is not checked.
+fn admitted(e: &Event, relay: RelayId) -> bigbrotr_core::verify::Admitted {
+    // the first 8 bytes of SHA-256 over 64 zero bytes
+    const OF_ZEROS: [u8; 8] = [0xf5, 0xa5, 0xfd, 0x42, 0xd1, 0x6a, 0x20, 0x30];
+    let raw = e.to_json();
+    let len = u64::try_from(raw.len()).unwrap();
+    let received = Received {
+        relay,
+        session: SessionId(1),
+        method: Method::Req,
+        raw: raw.into(),
+        recv_ms: i64::try_from(T0).unwrap() * 1_000,
+        permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+    };
+    admit(&received, &KindPolicy::all(Level::Full), 1 << 20, |_| {
+        Some(OF_ZEROS)
+    })
+    .unwrap()
+}

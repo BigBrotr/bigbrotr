@@ -30,7 +30,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    Control, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
+    Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
     request, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
@@ -102,6 +102,8 @@ pub(super) struct History<R> {
     delivered: Arc<watch::Sender<Deliveries>>,
     /// The NIP-42 state of the history socket: new with each dial.
     nip42: Nip42,
+    /// The messages read while no session of the socket ran (`authenticate`): the next one counts them.
+    held: Cost,
 }
 
 /// The history subscription of a walk, a fetch or a probe step: its id, whether a request went out on it, and
@@ -125,8 +127,8 @@ enum Read {
     Closed,
     /// A message above the limit, or one larger than the whole history pool.
     Limit,
-    /// At credit 0 the rest of the reservation does not cover the message of these bytes.
-    NoCredit(usize),
+    /// At credit 0 the rest of the reservation does not cover the message.
+    NoCredit,
     Stopped,
 }
 
@@ -205,6 +207,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             local: None,
             delivered: Arc::default(),
             nip42: Nip42::default(),
+            held: Cost::default(),
         }
     }
 
@@ -329,12 +332,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             return false;
         }
         let mut deadline = self.ctx.shared.clock.now() + auth::OK_WAIT;
-        // The frames read here count for no session; at credit 0 the `OK` is not read, so the relay accepted nothing.
+        // At credit 0 the `OK` is not read, so the relay accepted nothing.
         while self.nip42.waits() {
             match self.read(&mut socket, None, &mut None, &mut deadline).await {
                 Read::Text(..) => {}
                 Read::Silent => break,
-                Read::Closed | Read::Limit | Read::NoCredit(_) | Read::Stopped => return false,
+                Read::Closed | Read::Limit | Read::NoCredit | Read::Stopped => return false,
             }
         }
         self.keep(socket);
@@ -462,7 +465,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// `[t_from, t_to)` ends at `t_to` − 1, with the `kinds` asked, `None` for every kind; its row notes the history
     /// kinds (`Kinds::history`). Its own window covers nothing until its end writes one.
     pub(super) async fn open_window(
-        &self,
+        &mut self,
         w: Window,
         session: SessionId,
         retries: Option<SessionId>,
@@ -482,6 +485,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         let mut s = self.ctx.running(session, access, method, asked, at);
         s.retries = retries;
+        s.cost = std::mem::take(&mut self.held);
         s.window = Window {
             t_from: w.t_to,
             t_to: w.t_to,
@@ -568,13 +572,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// with `EOSE` left, when it gave some of its ids, are asked again in a request of their own, until an answer gives
     /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The copies
     /// are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the sweep has
-    /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`. The fetch
-    /// ends with that report: the ids that did not come, those of a request that went out apart from the others. A
-    /// request that does not go out or is refused ends the fetch: the requests after it are unsent too. So does the
-    /// credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed no attempt,
-    /// so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77). So does the
-    /// 1% rule, over the copies of the fetch that it counts (docs/spec/collect.md#verification, "The 1% rule"): the
-    /// report says `violation`. `stop` ends it with no report.
+    /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`; its bytes
+    /// count in no session (docs/spec/data.md#fetch-bytes). The fetch ends with that report: the ids that did not
+    /// come, those of a request that went out apart from the others. A request that does not go out or is refused ends
+    /// the fetch: the requests after it are unsent too. So does the credit 0: a request does not go out, and an answer
+    /// past its reservation ends there; the relay failed no attempt, so the ids that did not come are unsent, and the
+    /// report says `budget` (docs/spec/collect.md#nip77). So does the 1% rule, over the copies of the fetch that it
+    /// counts (docs/spec/collect.md#verification, "The 1% rule"): the report says `violation`. `stop` ends it with no
+    /// report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self
@@ -848,12 +853,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 // A message above the limit ends the request with the gap (`read` names it in `s`); a close, a
                 // socket error or `stop` ends it where it got to.
                 Read::Closed | Read::Limit | Read::Stopped => return Answer::Lost,
-                Read::NoCredit(len) => {
-                    s.frame(len);
-                    return Answer::Budget;
-                }
+                Read::NoCredit => return Answer::Budget,
             };
-            s.frame(text.len());
             match RelayMsg::parse(&text) {
                 Ok(RelayMsg::Event { sub: of, event }) if of == sub => {
                     // A busy relay gives the read no silent moment.
@@ -904,7 +905,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     }
                 }
                 Ok(RelayMsg::Eose { sub: of }) if of == sub => {
-                    s.pages += 1;
+                    s.cost.pages += 1;
                     self.keep(socket);
                     self.ctx.shared.table.on_success(&self.ctx.url);
                     return Answer::Eose;
@@ -936,7 +937,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         return Answer::Refused { open: true };
                     }
                 }
-                // A frame of an earlier subscription or of none of ours, or no NIP-01 message: counted, then dropped.
+                // A frame of an earlier subscription or of none of ours, or no NIP-01 message: dropped.
                 _ => {}
             }
         }
@@ -950,8 +951,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The next text frame before `deadline`, with the permit of its bytes out of `reserve` (`Ctx::carve`), for a REQ
-    /// walk, a body fetch, a probe step and a NIP-77 session alike. A dropped message above the limit counts in `s`,
-    /// when given, as the gap of its session. A wait for the budget or for the permit of a frame is not silence
+    /// walk, a body fetch, a probe step and a NIP-77 session alike. Each message counts in `s`, whatever it holds, also
+    /// one of an earlier request; with no `s`, in the next session. A dropped message above the limit is the gap of
+    /// `s`, and the bytes read of it count. A wait for the budget or for the permit of a frame is not silence
     /// (docs/spec/collect.md#req-walk, rules 6 and 7): it moves `deadline` for the caller too, so the read after a
     /// frame that is no answer does not start past it. At credit 0 a frame past the reservation is `NoCredit`.
     async fn read(
@@ -980,6 +982,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             }
             match frame {
                 Some(Some(Ok(Message::Text(text)))) => {
+                    self.received(s.as_deref_mut(), Cost::message(text.len()));
                     self.ctx
                         .served(u64::try_from(text.len()).unwrap_or(u64::MAX));
                     // A challenge of the relay holds for the socket, whatever request it came in; the `OK` of the
@@ -990,7 +993,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     break (Bytes::from(text), at);
                 }
                 // A mark of `limit::Limit`, which drops every binary message of the relay: the `Head` of a message
-                // above the limit, the first mark of the socket. The bytes read of the message count.
+                // above the limit, the first mark of the socket.
                 Some(Some(Ok(Message::Binary(_)))) => {
                     let limit = socket.ws.get_mut();
                     let mark = limit.mark();
@@ -999,10 +1002,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         let read = bytes.saturating_add(unmarked);
                         self.ctx.served(read);
                         self.deliver(Some(&head), clock.unix_ms(), deadline).await;
-                        if let Some(s) = s.as_mut() {
-                            s.messages += 1;
-                            s.bytes = s.bytes.saturating_add(read);
-                        }
+                        self.received(s.as_deref_mut(), Cost::dropped(1, read));
                     }
                     if let Some(s) = s.as_mut() {
                         s.message_limit = true;
@@ -1042,7 +1042,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 Read::Limit
             }
-            Carved::NoCredit => Read::NoCredit(text.len()),
+            Carved::NoCredit => Read::NoCredit,
+        }
+    }
+
+    /// `cost` counts in `s`; with no session, in the next one.
+    fn received(&mut self, s: Option<&mut Running>, cost: Cost) {
+        match s {
+            Some(s) => s.cost += cost,
+            None => self.held += cost,
         }
     }
 

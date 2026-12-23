@@ -1,17 +1,22 @@
-//! The reader limits of docs/spec/flow.md#reader-limits: the memory of one reader query, the memory of all queries of
+//! The reader limits of docs/spec/flow.md#reader-limits: the memory of one query, the memory of all queries of
 //! one reader user, the reader concurrency and the CPU share of reads follow the ClickHouse share of `memory` and the
-//! cores. The user step of `migrate` writes them into the profile `bb_reader` and the workload `reads` at each start,
-//! after it made the users again (`users::set_users`), so a resize or a restore takes the new values at the next start.
+//! cores. The user step of `migrate` writes them into the profiles `bb_reader` and `bb_public` and the workloads
+//! `reads` and `reads_public` at each start, after it made the users again (`users::set_users`), so a resize or a
+//! restore takes the new values at the next start.
 //!
-//! The profile and the workload are global on the engine. A start with no share from the binary writes no limit: the
-//! profile and the workload are those of the schema file again. `TempDb` runs no user step, so
+//! The profiles and the workloads are global on the engine. A start with no share from the binary writes no limit: they
+//! are those of the schema file again. `TempDb` runs no user step, so
 //! the test databases that migrate at once on the shared engine never write other values
 //! (docs/spec/code.md#isolation).
 
+use super::public_threads;
 use crate::{Error, ch_error};
 
-/// The memory cap of one reader query, the start value of the schema file.
+/// The memory cap of one query of `reader`, the start value of the schema file.
 const QUERY_CAP: u64 = 4_000_000_000;
+
+/// The memory cap of one query of `reader_public`, the start value of the schema file.
+const PUBLIC_QUERY_CAP: u64 = 1_000_000_000;
 
 /// The memory of one small read, 256 MiB (start value): the least memory of one query, and the memory of all reader
 /// queries over this is the concurrency.
@@ -42,20 +47,27 @@ pub(super) struct ReaderLimits {
     queries: u64,
     /// `max_concurrent_threads` of the workload `reads`.
     threads: u64,
+    /// `max_memory_usage` of `bb_public`: one anonymous query.
+    public_query_bytes: u64,
+    /// `max_memory_usage_for_user` of `bb_public`: all anonymous queries at once.
+    public_bytes: u64,
 }
 
 impl ReaderLimits {
     /// The formulas of docs/spec/flow.md#reader-limits: per query min(4 GB, share / 4), at least 256 MiB; all queries
     /// share / 2, at least one query; the concurrency all queries / 256 MiB, from 4 to 16; the threads cores / 2, at
-    /// least 1.
+    /// least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of them share / 8, at least one query.
     pub(super) fn of(m: Machine) -> ReaderLimits {
         let query_bytes = (m.clickhouse_share / 4).clamp(SMALL_READ, QUERY_CAP);
         let user_bytes = (m.clickhouse_share / 2).max(query_bytes);
+        let public_query_bytes = (m.clickhouse_share / 8).clamp(SMALL_READ, PUBLIC_QUERY_CAP);
         ReaderLimits {
             query_bytes,
             user_bytes,
             queries: (user_bytes / SMALL_READ).clamp(MIN_QUERIES, MAX_QUERIES),
             threads: (m.cores / 2).max(1),
+            public_query_bytes,
+            public_bytes: (m.clickhouse_share / 8).max(public_query_bytes),
         }
     }
 
@@ -81,13 +93,35 @@ impl ReaderLimits {
             self.threads
         )
     }
+
+    /// The two memory limits of `bb_public`; every other setting stays as the file has just set it.
+    fn public_profile(&self) -> String {
+        format!(
+            "ALTER SETTINGS PROFILE bb_public MODIFY SETTINGS max_memory_usage = {} CONST, \
+             max_memory_usage_for_user = {} CONST",
+            self.public_query_bytes, self.public_bytes
+        )
+    }
+
+    /// The statement of the schema file that makes the workload `reads_public`, with half of this CPU share.
+    fn public_workload(&self) -> String {
+        format!(
+            "CREATE OR REPLACE WORKLOAD reads_public IN reads SETTINGS weight = 0.5, max_concurrent_threads = {}",
+            public_threads(self.threads)
+        )
+    }
 }
 
-/// Writes `limits` into the profile `bb_reader` and the workload `reads`, at each start: the user step has just set
-/// the profile and the workload of the file again, so each holds the values of the file. The workload is replaced, not dropped: a query that runs in `reads_operator`
-/// meanwhile ends as it would (measured on 26.8.59).
+/// Writes `limits` into the profiles and the workloads, at each start: the user step has just set those of the file
+/// again. A workload is replaced, not dropped: a query that runs in it or in a child meanwhile ends as it would
+/// (measured on 26.8.59).
 pub(super) async fn set(ch: &clickhouse::Client, limits: &ReaderLimits) -> Result<(), Error> {
-    for statement in [limits.profile(), limits.workload()] {
+    for statement in [
+        limits.profile(),
+        limits.workload(),
+        limits.public_profile(),
+        limits.public_workload(),
+    ] {
         ch.query(&statement)
             .execute()
             .await
@@ -111,46 +145,78 @@ mod tests {
     // Property: each limit follows the share and the cores by the formulas of docs/spec/flow.md#reader-limits, with
     // its bounds: the shares of `memory = "6GB"` (2.39 GB, the table of docs/spec/config.md#shares) and `"24GB"`, at
     // 4 and 28 cores; a share so small that share / 4 is below one small read (256 MiB) keeps 256 MiB per query and all
-    // queries at least one query; one core keeps one thread; the start share gives the values of the schema file.
+    // queries at least one query; one core keeps one thread; the start share gives the values of the schema file. The
+    // anonymous queries take an eighth of the share, one of them at most 1 GB, and at least 256 MiB each and together.
     // Source of truth: the formulas worked by hand.
     #[test]
     fn limits_follow_the_share_and_the_cores() {
         assert_eq!(share(6_000_000_000), 2_388_560_138);
         let cases = [
             // 597,140,034 per query; 1,194,280,069 / 268,435,456 = 4.4 queries.
-            (share(6_000_000_000), 4, (597_140_034, 1_194_280_069, 4, 2)),
+            (
+                share(6_000_000_000),
+                4,
+                (597_140_034, 1_194_280_069, 4, 2),
+                (298_570_017, 298_570_017),
+            ),
             (
                 share(6_000_000_000),
                 28,
                 (597_140_034, 1_194_280_069, 4, 14),
+                (298_570_017, 298_570_017),
             ),
             // 3,387,140,034 per query; 6,774,280,069 / 268,435,456 = 25.2, so 16.
             (
                 share(24_000_000_000),
                 4,
                 (3_387_140_034, 6_774_280_069, 16, 2),
+                (1_000_000_000, 1_693_570_017),
             ),
             (
                 share(24_000_000_000),
                 28,
                 (3_387_140_034, 6_774_280_069, 16, 14),
+                (1_000_000_000, 1_693_570_017),
             ),
             // 2,744,280,069 / 268,435,456 = 10.2 queries.
             (
                 share(11_000_000_000),
                 3,
                 (1_372_140_034, 2_744_280_069, 10, 1),
+                (686_070_017, 686_070_017),
             ),
-            (START_SHARE, 28, (4_000_000_000, 8_000_000_000, 16, 14)),
-            (600_000_000, 1, (268_435_456, 300_000_000, 4, 1)),
-            (0, 0, (268_435_456, 268_435_456, 4, 1)),
+            (
+                START_SHARE,
+                28,
+                (4_000_000_000, 8_000_000_000, 16, 14),
+                (1_000_000_000, 2_000_000_000),
+            ),
+            (
+                600_000_000,
+                1,
+                (268_435_456, 300_000_000, 4, 1),
+                (268_435_456, 268_435_456),
+            ),
+            (
+                0,
+                0,
+                (268_435_456, 268_435_456, 4, 1),
+                (268_435_456, 268_435_456),
+            ),
             (
                 u64::MAX,
                 u64::MAX,
                 (4_000_000_000, u64::MAX / 2, 16, u64::MAX / 2),
+                (1_000_000_000, u64::MAX / 8),
             ),
         ];
-        for (clickhouse_share, cores, (query_bytes, user_bytes, queries, threads)) in cases {
+        for (
+            clickhouse_share,
+            cores,
+            (query_bytes, user_bytes, queries, threads),
+            (public_query_bytes, public_bytes),
+        ) in cases
+        {
             assert_eq!(
                 ReaderLimits::of(Machine {
                     clickhouse_share,
@@ -160,7 +226,9 @@ mod tests {
                     query_bytes,
                     user_bytes,
                     queries,
-                    threads
+                    threads,
+                    public_query_bytes,
+                    public_bytes
                 },
                 "share {clickhouse_share}, cores {cores}"
             );
@@ -169,8 +237,9 @@ mod tests {
 
     // Property: the profile that the user step writes at each start is the statement of the schema file that sets
     // `bb_reader` whole, with the derived values in place of its memory and concurrency and the memory of all queries
-    // after the memory of one, so a start sets no setting of the file to another value and drops none; the workload
-    // is the statement of the file that makes `reads`, with the CPU share in place of its parameter.
+    // after the memory of one, so a start sets no setting of the file to another value and drops none; each workload
+    // is the statement of the file that makes it, with the CPU share in place of its parameter; and the memory of one
+    // anonymous query at the start share is the one of the file.
     // Source of truth: the text of the file.
     #[test]
     fn statements_are_the_file_with_the_derived_values() {
@@ -199,6 +268,18 @@ mod tests {
             words(find("CREATE OR REPLACE WORKLOAD reads IN"))
                 .join(" ")
                 .replace("{reads_threads:UInt64}", "1")
+        );
+        assert_eq!(
+            words(&start.public_workload()).join(" "),
+            words(find("CREATE OR REPLACE WORKLOAD reads_public IN"))
+                .join(" ")
+                .replace("{public_threads:UInt64}", "1")
+        );
+        assert!(
+            find("ALTER SETTINGS PROFILE bb_public SETTINGS").contains(&format!(
+                "max_memory_usage = {} CONST",
+                start.public_query_bytes
+            ))
         );
     }
 }

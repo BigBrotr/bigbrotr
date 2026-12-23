@@ -5,6 +5,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Send, Try};
 use bigbrotr_store::pg::rows::relay_status::{self, Class, Outcome, Refusal, Socket, Tick};
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
@@ -538,6 +539,227 @@ async fn tick_writes_only_changed_rows() {
     );
     let s = relay_status::read(pg, r[1]).await.unwrap().unwrap();
     assert_eq!((s.at, &s.tick), (t(DAY_START + 30), &changed[1]));
+}
+
+/// The event `b` of the test key at address `addr`, signed at `created_at`; its bytes say which one it is.
+fn own(b: u8, addr: &str, created_at: i64) -> OwnEvent {
+    OwnEvent {
+        pubkey: id(0xaa),
+        addr: addr.to_owned(),
+        id: id(b),
+        kind: 30_166,
+        created_at,
+        event: format!("event {b}").into_bytes(),
+        send_until: Some(t(DAY_START + 28_800)),
+    }
+}
+
+/// `event id: relay` of each send, by SQL.
+async fn sends(pg: &tokio_postgres::Client) -> Vec<String> {
+    pg.query(
+        "SELECT concat(get_byte(event, 0), ': ', relay_url) FROM own_event_send ORDER BY 1",
+        &[],
+    )
+    .await
+    .unwrap()
+    .iter()
+    .map(|r| r.get(0))
+    .collect()
+}
+
+// Property: the sends of an event go with it: a DELETE of the own_events row deletes its own_event_send rows and no
+// other; the table refuses a second row with the same event id, and a second row with the same pubkey and addr, and
+// a send of an event that is not there. Source of truth: the keys of docs/spec/data.md#postgresql, and the rows that
+// SQL written here inserts and reads.
+#[tokio::test]
+async fn own_event_send_cascades() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let insert = async |b: u8, key: u8, addr: &str| {
+        pg.execute(
+            "INSERT INTO own_events (pubkey, addr, id, kind, created_at, event) VALUES ($1, $2, $3, 30166, 1, 'x')",
+            &[&&id(key)[..], &addr, &&id(b)[..]],
+        )
+        .await
+        .map_err(|e| e.code().unwrap().code().to_owned())
+    };
+    let send = async |b: u8, relay: &str| {
+        pg.execute(
+            "INSERT INTO own_event_send (event, relay_url) VALUES ($1, $2)",
+            &[&&id(b)[..], &relay],
+        )
+        .await
+        .map_err(|e| e.code().unwrap().code().to_owned())
+    };
+    assert_eq!(insert(1, 0xaa, "30166:wss://a/").await, Ok(1));
+    assert_eq!(insert(2, 0xaa, "30166:wss://b/").await, Ok(1));
+    for (b, relay) in [(1, "wss://x/"), (1, "wss://y/"), (2, "wss://x/")] {
+        assert_eq!(send(b, relay).await, Ok(1));
+    }
+    let unique = Err("23505".to_owned());
+    assert_eq!(insert(1, 0xaa, "30166:wss://c/").await, unique);
+    assert_eq!(insert(3, 0xaa, "30166:wss://a/").await, unique);
+    assert_eq!(
+        insert(3, 0xbb, "30166:wss://a/").await,
+        Ok(1),
+        "another key"
+    );
+    assert_eq!(send(1, "wss://x/").await, unique);
+    assert_eq!(send(9, "wss://x/").await, Err("23503".to_owned()));
+
+    pg.execute("DELETE FROM own_events WHERE id = $1", &[&&id(1)[..]])
+        .await
+        .unwrap();
+    assert_eq!(sends(pg).await, ["2: wss://x/"]);
+}
+
+// Property: put keeps one event per key and address, the newest: a newer one takes the place of the older with new
+// sends; an older one, the same one again, and of two with one created_at the higher id change nothing. A list with
+// a relay twice gives one send, an empty list none. expire removes the events of a key and kind below a time, with
+// their sends, and leaves the one at that time. Source of truth: docs/spec/nip66.md#own-events ("One event per
+// address"), the order of NIP-01, and the rows read by SQL.
+#[tokio::test]
+async fn own_events_keep_the_newest() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let list = ["wss://x/", "wss://y/", "wss://x/"].map(str::to_owned);
+    let a = "30166:wss://a/";
+    let put = async |b, at| own_events::put(pg, &own(b, a, at), &list).await.unwrap();
+    assert_eq!(own_events::read(pg, &id(0xaa), a).await.unwrap(), None);
+    assert!(put(5, 100).await);
+    assert_eq!(sends(pg).await, ["5: wss://x/", "5: wss://y/"]);
+    assert!(
+        own_events::tried(pg, &id(5), "wss://x/", "ok", Try::Sent(t(DAY_START)))
+            .await
+            .unwrap()
+    );
+    for (b, at, what) in [
+        (5, 100, "the same event"),
+        (6, 99, "an older one"),
+        (6, 100, "the same time, a higher id"),
+    ] {
+        assert!(!put(b, at).await, "{what}");
+        let stored = own_events::read(pg, &id(0xaa), a).await.unwrap();
+        assert_eq!(stored, Some(own(5, a, 100)), "{what}");
+        assert_eq!(sends(pg).await, ["5: wss://x/", "5: wss://y/"], "{what}");
+    }
+    let sent: i64 = pg
+        .query_one(
+            "SELECT count(*) FROM own_event_send WHERE sent_at IS NOT NULL",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(sent, 1, "a refused put keeps what was sent");
+    assert!(put(4, 100).await, "the same time, a lower id");
+    assert!(put(7, 101).await, "a newer one");
+    assert_eq!(sends(pg).await, ["7: wss://x/", "7: wss://y/"]);
+    assert_eq!(
+        own_events::read(pg, &id(0xaa), a).await.unwrap(),
+        Some(own(7, a, 101))
+    );
+
+    let late = own_events::tried(pg, &id(5), "wss://x/", "ok", Try::Sent(t(DAY_START)))
+        .await
+        .unwrap();
+    assert!(!late, "the answer of an event that went");
+
+    let b = own(8, "30166:wss://b/", 100);
+    assert!(own_events::put(pg, &b, &[]).await.unwrap());
+    assert_eq!(sends(pg).await, ["7: wss://x/", "7: wss://y/"]);
+    let expired = async |key, kind, before| {
+        own_events::expire(pg, &id(key), kind, before)
+            .await
+            .unwrap()
+    };
+    assert_eq!(expired(0xbb, 30_166, 200).await, 0, "another key");
+    assert_eq!(expired(0xaa, 10_166, 200).await, 0, "another kind");
+    assert_eq!(expired(0xaa, 30_166, 101).await, 1);
+    assert_eq!(
+        own_events::read(pg, &id(0xaa), &b.addr).await.unwrap(),
+        None
+    );
+    assert_eq!(expired(0xaa, 30_166, 102).await, 1);
+    assert_eq!(sends(pg).await, Vec::<String>::new());
+}
+
+// Property: a send is due from its put until its OK, at each next try, and until the end of its event, each bound as
+// the caller gives it: due at the time of the next try and not one second before, given up at send_until, never for an
+// event with no end; at most per_relay of each relay, the longest due first. The count of tries stops at 32,767. Source
+// of truth: the delivery rules of docs/spec/nip66.md#own-events and the times written here.
+#[tokio::test]
+async fn own_event_sends_are_due() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let relays = ["wss://x/", "wss://y/"].map(str::to_owned);
+    let mut endless = own(3, "30166:wss://c/", 100);
+    endless.send_until = None;
+    for e in [own(1, "30166:wss://a/", 100), own(2, "30166:wss://b/", 101)] {
+        assert!(own_events::put(pg, &e, &relays).await.unwrap());
+    }
+    assert!(own_events::put(pg, &endless, &relays[..1]).await.unwrap());
+    let due = async |at: u64, per_relay: i64| {
+        let due = own_events::due(pg, t(at), per_relay).await.unwrap();
+        due.iter()
+            .map(|s| format!("{} {} {}", s.id[0], s.relay_url, s.attempts))
+            .collect::<Vec<_>>()
+    };
+    let tried = async |b, relay: &str, outcome| {
+        assert!(
+            own_events::tried(pg, &id(b), relay, "timeout", outcome)
+                .await
+                .unwrap()
+        );
+    };
+    let now = DAY_START;
+    assert_eq!(
+        due(now, 9).await,
+        [
+            "1 wss://x/ 0",
+            "3 wss://x/ 0",
+            "2 wss://x/ 0",
+            "1 wss://y/ 0",
+            "2 wss://y/ 0"
+        ]
+    );
+    assert_eq!(due(now, 1).await, ["1 wss://x/ 0", "1 wss://y/ 0"]);
+    assert_eq!(due(now, 0).await, Vec::<String>::new());
+    assert_eq!(
+        own_events::due(pg, t(now), 1).await.unwrap()[0],
+        Send {
+            id: id(1),
+            relay_url: "wss://x/".to_owned(),
+            event: b"event 1".to_vec(),
+            attempts: 0,
+        }
+    );
+
+    tried(1, "wss://y/", Try::Sent(t(now))).await;
+    tried(1, "wss://x/", Try::Again(t(now + 60))).await;
+    tried(2, "wss://x/", Try::Again(t(now + 30))).await;
+    assert_eq!(due(now + 29, 9).await, ["3 wss://x/ 0", "2 wss://y/ 0"]);
+    assert_eq!(
+        due(now + 60, 9).await,
+        [
+            "3 wss://x/ 0",
+            "2 wss://x/ 1",
+            "1 wss://x/ 1",
+            "2 wss://y/ 0"
+        ]
+    );
+    assert_eq!(due(now + 28_800, 9).await, ["3 wss://x/ 0"]);
+
+    pg.execute(
+        "UPDATE own_event_send SET attempts = 32766 WHERE event = $1",
+        &[&&id(3)[..]],
+    )
+    .await
+    .unwrap();
+    for _ in 0..2 {
+        tried(3, "wss://x/", Try::Again(t(now))).await;
+    }
+    assert_eq!(due(now + 28_800, 9).await, ["3 wss://x/ 32767"]);
 }
 
 // Property: what collect writes reaches both engines: the four PostgreSQL tables through the row functions, as the

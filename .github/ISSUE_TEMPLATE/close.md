@@ -27,6 +27,6 @@ The PRs of the close say `Refs #<this issue>`. The run never tags.
       `main` to tag (`tools/promote`), whose hosted run is green and whose
       artefact installs on a clean target; and the owner's exact commands.
 - [ ] The owner read the report and
-      `git diff --stat <the tag of 0.10.0>..<that commit> -- tests/acceptance .claude tools .github`,
+      `git diff --stat <the tag of 0.1.0>..<that commit> -- tests/acceptance .claude tools .github`,
       then ran its commands: the tag on that commit, pushed; the milestone and
       this issue closed.

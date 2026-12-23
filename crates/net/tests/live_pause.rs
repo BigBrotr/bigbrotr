@@ -99,6 +99,22 @@ mod live {
             .collect()
     }
 
+    /// The live rows of `seen`: those of the sessions that started, and those of the sessions that ended while they
+    /// waited for their start. Each of the latter covers nothing and counts the copies that carry its id
+    /// (docs/spec/collect.md#live, rule 2).
+    fn live_rows(seen: &[Seen]) -> (Vec<&SessionEnd>, Vec<&SessionEnd>) {
+        let (started, waited): (Vec<_>, Vec<_>) = ends(seen, Method::Live)
+            .into_iter()
+            .partition(|e| e.filter.contains(r#""start":"#));
+        for e in &waited {
+            assert_eq!(e.started_ms, e.ended_ms);
+            let copies = copies_of(seen, e.session).len();
+            assert!(copies > 0);
+            assert_eq!(e.found, u64::try_from(copies).unwrap());
+        }
+        (started, waited)
+    }
+
     /// The copies of `session`: their ids, and the receive time of each.
     fn copies_of(seen: &[Seen], of: SessionId) -> Vec<(EventId, Method, i64)> {
         seen.iter()
@@ -309,7 +325,8 @@ mod live {
         )
         .await;
 
-        let ended = ends(&seen, Method::Live);
+        let (ended, waited) = live_rows(&seen);
+        assert_eq!(waited.len(), 1, "the session that the `CLOSE` ended");
         assert!(
             (1..=3).contains(&ended.len()),
             "{} live sessions ended",
@@ -551,10 +568,11 @@ mod live {
             drain_to(&mut run, &mut got, |s| matches!(s, Seen::Copy { .. })).await;
             let rest = run.stop(Stop::Clean).await;
             got.extend(rest.into_iter().map(seen));
-            let ended = ends(&got, Method::Live);
+            let (ended, waited) = live_rows(&got);
             let [ended] = ended.as_slice() else {
                 panic!("want one live end: {ended:?}");
             };
+            assert_eq!(waited.len(), usize::from(ends_at_stall));
             assert_eq!(ended.session, live.session);
             if ends_at_stall {
                 assert_eq!(
@@ -980,10 +998,11 @@ mod live {
             drain(&mut run, Instant::now() + 20 * SECOND, &mut after).await;
             let rest = run.metrics.clone();
             after.extend(run.stop(Stop::Clean).await.into_iter().map(self::seen));
-            let ended = ends(&after, Method::Live);
+            let (ended, waited) = live_rows(&after);
             let [ended] = ended.as_slice() else {
                 panic!("want one end after the restart: {ended:?}");
             };
+            assert_eq!(waited.len(), usize::from(!stays), "room after {wait:?}");
             let (status, ends) = if stays {
                 (Status::Ok, 1)
             } else {
@@ -1076,10 +1095,11 @@ mod live {
         // The reader takes again: the bucket alone holds the reads, and its passes in the restart wait count.
         drain(&mut run, Instant::now() + 40 * SECOND, &mut seen).await;
 
-        let ended = ends(&seen, Method::Live);
+        let (ended, waited) = live_rows(&seen);
         let [ended] = ended.as_slice() else {
             panic!("want one live end: {ended:?}");
         };
+        assert_eq!(waited.len(), 1, "the session that the `CLOSE` ended");
         assert_eq!(
             (ended.session, ended.status),
             (live.session, Status::Interrupted)

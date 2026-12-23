@@ -41,6 +41,10 @@ pub enum Error {
     NotBuilt {
         table: String,
     },
+    /// A table that `table` reads is `failed`, is rebuilt or is worked on now, so `table` was not made.
+    Waits {
+        table: String,
+    },
     /// The name is of no statistics table.
     NoTable {
         name: String,
@@ -63,6 +67,12 @@ impl std::fmt::Display for Error {
             Error::NoOverlap { month } => write!(f, "overlap has no run of the month {month}"),
             Error::NoSql { name } => write!(f, "no job SQL file is named {name:?}"),
             Error::NotBuilt { table } => write!(f, "it reads {table}, whose rebuild did not end"),
+            Error::Waits { table } => {
+                write!(
+                    f,
+                    "a table that {table} reads is failed, rebuilt or worked on now"
+                )
+            }
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
@@ -82,6 +92,7 @@ impl std::error::Error for Error {
             | Error::NoOverlap { .. }
             | Error::NoSql { .. }
             | Error::NotBuilt { .. }
+            | Error::Waits { .. }
             | Error::NoTable { .. }
             | Error::LostLock { .. } => None,
         }

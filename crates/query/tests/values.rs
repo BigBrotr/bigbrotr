@@ -9,14 +9,9 @@ mod common;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    INS, Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, query, rebuild,
-    rows, run, too_broad,
+    Reads, bodies, budget, database, direct, estimated, filter, ids_of, now, query, quiet, rebuild,
+    relay_month, rows, run, too_broad,
 };
-
-/// The quiet author `i` of 0 to 9.
-fn quiet(i: usize) -> String {
-    format!("{:02x}", i * 25 + 3).repeat(32)
-}
 
 fn quoted(authors: &[String]) -> String {
     let quoted: Vec<String> = authors.iter().map(|a| format!("\"{a}\"")).collect();
@@ -65,8 +60,8 @@ async fn quiet_take_the_rest() {
     assert_eq!(expected.len(), 80);
     let reads = Reads::from_now(&db).await;
     let page = q.events(&f, None, budget(340_000)).await.unwrap();
-    assert!(page.next.is_none());
-    assert_eq!(ids_of(page), expected);
+    assert!(page.page.next.is_none());
+    assert_eq!(ids_of(&page), expected);
     let reads = reads.so_far(&db).await;
     let locator = reads.iter().filter(|r| r.reads("by_author")).count();
     assert!(locator <= 2, "{reads:?}");
@@ -111,45 +106,8 @@ async fn refusal_names_fewer() {
         let page = q.events(&f, None, budget(200_000)).await.unwrap();
         let expected = direct(&db, &format!("pubkey IN ({})", unhexed(half))).await;
         assert_eq!(expected.len(), 40);
-        assert_eq!(ids_of(page), expected);
+        assert_eq!(ids_of(&page), expected);
     }
-}
-
-/// 200,000 kind 1 events of one month, 600 of them of one author; 8 sightings an event, one of them on relay 1 for
-/// each second event; 2 parts a table.
-async fn relay_month() -> TempDb {
-    let db = database().await;
-    for table in ["events", "sightings"] {
-        run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
-    }
-    run(
-        &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
-         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
-    )
-    .await;
-    for part in 0..2 {
-        let row = format!("(number * 2 + {part})");
-        // 2026-11-01 00:00:00 UTC, and an event each 12.96 s
-        let at = format!("1793491200 + intDiv({row} * 1296, 100)");
-        let author = format!(
-            "if({row} % 333 = 5 AND {row} < 199800, unhex('{}'), SHA256(toString({row} % 5000)))",
-            quiet(0)
-        );
-        bodies(&db, &part.to_string(), 100_000, ["1", &author, &at, "[]"]).await;
-        run(
-            &db,
-            &format!(
-                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-                 SELECT created_at, id, \
-                 arrayJoin(arrayConcat([if(intDiv(created_at, 2) % 2 = 0, 1, 9)], range(2, 9))), 'live', 0, \
-                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events \
-                 WHERE id IN (SELECT SHA256(concat('{part}', toString(number))) FROM numbers(100000))"
-            ),
-        )
-        .await;
-    }
-    db
 }
 
 // Property: a small page whose match is rare takes no more statements than a large one: the first statement takes the
@@ -170,8 +128,8 @@ async fn rare_match_small_page() {
         ));
         let reads = Reads::from_now(&db).await;
         let page = q.events(&f, None, budget(340_000)).await.unwrap();
-        assert!(page.next.is_none());
-        assert_eq!(ids_of(page), expected, "limit {n}");
+        assert!(page.page.next.is_none());
+        assert_eq!(ids_of(&page), expected, "limit {n}");
         let reads = reads.of(&db, "by_author").await;
         assert_eq!(reads.len(), 2, "limit {n}: {reads:?}");
     }
@@ -191,8 +149,8 @@ async fn rare_match_small_page() {
         ));
         let reads = Reads::from_now(&db).await;
         let page = q.events(&f, None, budget(1_000_000)).await.unwrap();
-        assert!(page.next.is_some());
-        assert_eq!(ids_of(page), expected[..n], "limit {n}");
+        assert!(page.page.next.is_some());
+        assert_eq!(ids_of(&page), expected[..n], "limit {n}");
         let reads = reads.so_far(&db).await;
         assert!(rows(&reads) <= 1_000_000, "limit {n}: {reads:?}");
     }

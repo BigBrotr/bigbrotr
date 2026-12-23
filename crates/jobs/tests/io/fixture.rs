@@ -1,0 +1,700 @@
+//! One small record with every kind of row that an export writes, and the readers of a folder. The values are chosen
+//! here; the tests state their expected rows from them and from the rules of docs/spec/data.md, never from an export.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::SystemTime;
+
+use bigbrotr_core::Kind;
+use bigbrotr_core::sign::{Signer, Template};
+use bigbrotr_jobs::io::Error;
+use bigbrotr_jobs::io::export::{ExportCmd, Run};
+use bigbrotr_jobs::io::folder::{Form, Manifest};
+use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::disk::DiskFreeMin;
+use bigbrotr_store::pg::rows::derived::{self, Derived, State};
+use bigbrotr_store::testkit::TempDb;
+
+const DAY_S: u64 = 86_400;
+/// The insert days: 2026-12-09, the cut of the fixture, which is closed; a day before it; and the running day.
+pub(crate) const CUT: u16 = 20_796;
+pub(crate) const OLD: u16 = 20_700;
+pub(crate) const TODAY: u16 = CUT + 1;
+/// Noon of the running day, ms.
+pub(crate) const NOON: i64 = (20_797 * 86_400 + 43_200) * 1000;
+/// The last second of the cut: a tag `expiration` with it has expired in the folder.
+pub(crate) const CUT_END: u64 = 20_797 * DAY_S - 1;
+/// 2026-11-01 02:26:40 and 2026-10-03 04:00:00 UTC: two months of the record.
+pub(crate) const NOV: u64 = 1_793_500_000;
+pub(crate) const OCT: u64 = 1_791_000_000;
+
+/// The secret of a relay URL: a path that gives access.
+pub(crate) const SECRET: &str = "wss://b.example/7f3a9c51d2e84b06a1c5f09e3d7b2846";
+/// The relay URLs by id. 2 is an alias of 1; 4 stands for the source of an import; 5 enters after the cut.
+pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
+    (1, "wss://a.example", "clearnet"),
+    (2, "ws://a.example", "clearnet"),
+    (3, SECRET, "clearnet"),
+    (4, "import://corpus", "import"),
+    (5, "wss://late.example", "clearnet"),
+];
+
+/// An event of the record with what an export must say of it at the cut `CUT`.
+#[derive(Clone, Debug)]
+pub(crate) struct Stored {
+    pub(crate) event: bigbrotr_core::Event,
+    pub(crate) level: &'static str,
+    /// The tags of the row: those of the event, but at `meta`.
+    pub(crate) tags: Vec<Vec<String>>,
+    pub(crate) ins: u16,
+    pub(crate) deletion_requested: bool,
+    pub(crate) expired: bool,
+    pub(crate) vanish_requested: bool,
+}
+
+impl Stored {
+    pub(crate) fn id(&self) -> String {
+        hex::encode(self.event.id.0)
+    }
+
+    /// The row at `meta`, with the tags that stay there (docs/spec/data.md#levels).
+    pub(crate) fn at_meta(mut self, tags: &[&[&str]]) -> Stored {
+        self.level = "meta";
+        self.tags = owned(tags);
+        self
+    }
+
+    pub(crate) fn deleted(mut self) -> Stored {
+        self.deletion_requested = true;
+        self
+    }
+
+    pub(crate) fn expired(mut self) -> Stored {
+        self.expired = true;
+        self
+    }
+
+    fn vanished(mut self) -> Stored {
+        self.vanish_requested = true;
+        self
+    }
+
+    /// The row as `EVENT_LINE` writes it.
+    pub(crate) fn line(&self) -> String {
+        let e = &self.event;
+        let meta = self.level == "meta";
+        let tags: Vec<String> = self.tags.iter().map(|t| t.join("\u{1f}")).collect();
+        [
+            hex::encode(e.id.0),
+            hex::encode(e.pubkey.0),
+            e.kind.0.to_string(),
+            e.created_at.to_string(),
+            hex::encode_upper(tags.join("\u{1e}")),
+            if self.level == "full" {
+                hex::encode_upper(&e.content)
+            } else {
+                "-".to_owned()
+            },
+            if meta {
+                "-".to_owned()
+            } else {
+                hex::encode(e.sig)
+            },
+            self.level.to_owned(),
+            e.content.len().to_string(),
+            day(self.ins),
+            self.deletion_requested.to_string(),
+            self.expired.to_string(),
+            self.vanish_requested.to_string(),
+        ]
+        .join("|")
+    }
+}
+
+/// `bb.event` of DuckDB as the lines of `Stored::line`.
+pub(crate) const EVENT_LINE: &str = "concat_ws('|', id, pubkey, kind, created_at, \
+     hex(array_to_string(list_transform(tags, lambda t: array_to_string(t, chr(31))), chr(30))), \
+     coalesce(hex(content), '-'), coalesce(sig, '-'), level, content_bytes, insert_day, deletion_requested, expired, \
+     vanish_requested)";
+
+/// `YYYY-MM-DD` of an insert day, by coreutils.
+pub(crate) fn day(ins: u16) -> String {
+    let out = Command::new("date")
+        .args(["-u", "-d", &format!("@{}", u64::from(ins) * DAY_S), "+%F"])
+        .output()
+        .unwrap();
+    String::from_utf8(out.stdout).unwrap().trim().to_owned()
+}
+
+fn owned(tags: &[&[&str]]) -> Vec<Vec<String>> {
+    tags.iter()
+        .map(|t| t.iter().map(|v| (*v).to_owned()).collect())
+        .collect()
+}
+
+/// An event signed by the key of 32 bytes `key`, at level full.
+pub(crate) fn stored(
+    key: u8,
+    created_at: u64,
+    kind: u16,
+    tags: &[&[&str]],
+    content: &str,
+    ins: u16,
+) -> Stored {
+    let template = Template {
+        created_at,
+        kind: Kind(kind),
+        tags: owned(tags),
+        content: content.to_owned(),
+    };
+    Stored {
+        event: Signer::from_secret([key; 32])
+            .unwrap()
+            .sign(template, [0; 32]),
+        level: "full",
+        tags: owned(tags),
+        ins,
+        deletion_requested: false,
+        expired: false,
+        vanish_requested: false,
+    }
+}
+
+/// The events of the record: each up to `CUT` is in the folder of that cut, the last ones entered after it.
+pub(crate) fn events() -> Vec<Stored> {
+    let of = |key, at, kind, tags: &[&[&str]], content| stored(key, at, kind, tags, content, CUT);
+    let note = of(
+        1,
+        NOV,
+        1,
+        &[&["t", "nostr"], &["p", &"b2".repeat(32), "wss://a.example"]],
+        "hello \"nostr\" / \\ \n\té ✓",
+    );
+    let deleted = of(1, NOV + 1, 1, &[], "taken back").deleted();
+    let of_another = of(2, NOV + 2, 1, &[], "still here");
+    let article = of(1, NOV + 3, 30_023, &[&["d", "a:1"]], "first version").deleted();
+    let request = of(
+        1,
+        NOV + 10,
+        5,
+        &[
+            &["e", &deleted.id()],
+            &["e", &of_another.id()], // of another author: no mark
+            &["e", "not an id"],
+            &[
+                "a",
+                &format!("30023:{}:a:1", hex::encode(article.event.pubkey.0)),
+            ],
+            &["a", &format!("0:{}:", hex::encode(article.event.pubkey.0))],
+        ],
+        "",
+    );
+    let of_a_request = of(1, NOV + 11, 5, &[&["e", &request.id()]], "");
+    let late = of(2, NOV + 20, 1, &[], "deleted after the cut");
+    let late_request = stored(2, NOV + 21, 5, &[&["e", &late.id()]], "", TODAY);
+    vec![
+        // text: an empty content and no tag, a zero byte in a tag, an empty tag
+        of(2, NOV + 30, 1, &[], ""),
+        of(2, NOV + 31, 1, &[&["t", "a\0b"], &[], &[""]], "\0"),
+        // the versions of a profile and of an article: the later one is after the request
+        of(1, OCT, 0, &[], "{\"name\":\"one\"}").deleted(),
+        of(1, NOV + 12, 0, &[], "{\"name\":\"two\"}"),
+        of(1, NOV + 13, 30_023, &[&["d", "a:1"]], "second version"),
+        of(1, NOV + 3, 30_023, &[&["d", "b"]], "another article"),
+        // the levels
+        Stored {
+            level: "lean",
+            ..of(2, NOV + 40, 7, &[&["e", &note.id()]], "+")
+        },
+        of(2, NOV + 41, 1984, &[&["p", &"aa".repeat(32)]], "report").at_meta(&[]),
+        // expiration: at the last second of the cut, one second later, past 2^64, no number, and 0, which is none
+        of(
+            2,
+            OCT + 1,
+            1,
+            &[&["expiration", &CUT_END.to_string()]],
+            "gone",
+        )
+        .expired(),
+        of(
+            2,
+            OCT + 2,
+            1,
+            &[&["expiration", &(CUT_END + 1).to_string()]],
+            "one second left",
+        ),
+        of(
+            2,
+            OCT + 3,
+            1,
+            &[&["expiration", "184467440737095516160000"]],
+            "never",
+        ),
+        of(2, OCT + 4, 1, &[&["expiration", "tomorrow"]], "no number"),
+        of(2, OCT + 13, 1, &[&["expiration", "0"]], "no expiration"),
+        // a vanish request to every relay, one to a list and one with no relay
+        of(3, OCT + 5, 1, &[], "before").vanished(),
+        of(3, OCT + 6, 62, &[&["relay", "ALL_RELAYS"]], "").vanished(),
+        of(3, OCT + 7, 1, &[], "after"),
+        of(4, OCT + 8, 1, &[], "asked of one relay"),
+        of(4, OCT + 9, 62, &[&["relay", "wss://a.example"]], ""),
+        of(4, OCT + 10, 62, &[], ""),
+        // the ends of created_at, outside every month
+        of(4, 1, 1, &[], "1970"),
+        of(4, u64::MAX, 1, &[], "the largest created_at"),
+        stored(4, OCT + 11, 1, &[], "an earlier day", OLD),
+        note,
+        deleted,
+        of_another,
+        article,
+        request,
+        of_a_request,
+        late,
+        late_request,
+        stored(4, OCT + 12, 1, &[], "an old event that entered late", TODAY),
+    ]
+}
+
+/// A copy of an event: relay id, method, import run, first seen in ms, insert day.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Seen {
+    pub(crate) relay: u32,
+    pub(crate) method: &'static str,
+    pub(crate) src: u16,
+    pub(crate) at: i64,
+    pub(crate) ins: u16,
+}
+
+/// The copies of the event number `n` of `events`: each came live from relay 1; some came from the alias of that relay
+/// too, a little earlier, from the relay with the secret path after AUTH, or with an import.
+pub(crate) fn sightings(n: usize, event: &Stored) -> Vec<Seen> {
+    let at = i64::from(event.ins) * 86_400_000 + i64::try_from(n).unwrap() * 1000 + 250;
+    let seen = |relay, method, src, at| Seen {
+        relay,
+        method,
+        src,
+        at,
+        ins: event.ins,
+    };
+    let mut out = vec![seen(1, "live", 0, at)];
+    if n.is_multiple_of(3) {
+        out.push(seen(2, "live", 0, at - 100));
+    }
+    if n.is_multiple_of(4) {
+        out.push(seen(3, "req_auth", 0, at + 5));
+    }
+    if n.is_multiple_of(5) {
+        out.push(seen(4, "import", 7, at + 9));
+    }
+    out
+}
+
+/// The URL of a relay and its canonical relay by the map of the fixture.
+pub(crate) fn urls(relay: u32) -> (&'static str, &'static str) {
+    let url = |id| RELAYS.iter().find(|r| r.0 == id).unwrap().1;
+    (url(relay), url(if relay == 2 { 1 } else { relay }))
+}
+
+/// The base method and the access of a method of the record.
+pub(crate) fn access(method: &str) -> (&str, &'static str) {
+    match method.strip_suffix("_auth") {
+        Some(base) => (base, "auth"),
+        None => (method, "anon"),
+    }
+}
+
+pub(crate) async fn exec(db: &TempDb, sql: &str) {
+    if let Err(e) = db.clickhouse().query_raw(sql).execute().await {
+        panic!("{}: {e}", &sql[..sql.len().min(200)]);
+    }
+}
+
+fn text(value: &str) -> String {
+    let long = value.len() > 10_000;
+    match value
+        .chars()
+        .next()
+        .filter(|c| long && value.chars().all(|x| x == *c))
+    {
+        // One value of the largest size is too long for a literal.
+        Some(c) => format!(
+            "repeat(unhex('{}'), {})",
+            hex::encode(c.to_string()),
+            value.chars().count()
+        ),
+        None => format!("unhex('{}')", hex::encode(value)),
+    }
+}
+
+/// Writes events as the writer of collect stores them at their level.
+pub(crate) async fn put_events(db: &TempDb, events: &[Stored]) {
+    let rows: Vec<String> = events
+        .iter()
+        .map(|s| {
+            let e = &s.event;
+            let tags: Vec<String> = s
+                .tags
+                .iter()
+                .map(|t| {
+                    format!(
+                        "[{}]",
+                        t.iter().map(|v| text(v)).collect::<Vec<_>>().join(", ")
+                    )
+                })
+                .collect();
+            format!(
+                "({}, unhex('{}'), {}, unhex('{}'), unhex('{}'), [{}], {}, {}, '{}', {})",
+                e.kind.0,
+                hex::encode(e.pubkey.0),
+                e.created_at,
+                hex::encode(e.id.0),
+                if s.level == "meta" {
+                    "00".repeat(64)
+                } else {
+                    hex::encode(e.sig)
+                },
+                tags.join(", "),
+                if s.level == "full" {
+                    text(&e.content)
+                } else {
+                    "''".to_owned()
+                },
+                e.content.len(),
+                s.level,
+                s.ins,
+            )
+        })
+        .collect();
+    exec(
+        db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
+            rows.join(", ")
+        ),
+    )
+    .await;
+}
+
+pub(crate) async fn put_sightings(db: &TempDb, rows: &[(&Stored, Seen)]) {
+    let rows: Vec<String> = rows
+        .iter()
+        .map(|(s, x)| {
+            format!(
+                "({}, unhex('{}'), {}, '{}', {}, fromUnixTimestamp64Milli({}), {}, {})",
+                s.event.created_at,
+                s.id(),
+                x.relay,
+                x.method,
+                x.src,
+                x.at,
+                x.ins,
+                s.event.kind.0
+            )
+        })
+        .collect();
+    exec(
+        db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
+            rows.join(", ")
+        ),
+    )
+    .await;
+}
+
+/// Closes the insert day `day` as the statistics job does: the checkpoint of each table of insert days in PostgreSQL
+/// with its copy in ClickHouse. The rows of a locator and of `relay_health_day` say a day that no cut may take.
+pub(crate) async fn close_day(db: &TempDb, day: u16) {
+    for (tbl, done) in [
+        ("kind_day", day),
+        ("replication", day + 1),
+        ("relay_day", day),
+        ("tags", 0),
+        ("relay_health_day", 1),
+    ] {
+        let row = Derived {
+            tbl: tbl.to_owned(),
+            done_ins: i32::from(done),
+            epoch: 1,
+            canon: 1,
+            canon_removed: None,
+            kept_months: Vec::new(),
+            rolled: 0,
+            state: State::Ok,
+            updated: SystemTime::now(),
+        };
+        derived::put(db.postgres(), &row).await.unwrap();
+        exec(
+            db,
+            &format!(
+                "INSERT INTO derived_state VALUES ('{tbl}', {done}, 1, 1, NULL, [], 'ok', now64(3))"
+            ),
+        )
+        .await;
+    }
+}
+
+/// A database with the relay map of the fixture and no event.
+pub(crate) async fn empty() -> TempDb {
+    let db = TempDb::without_fsync().await;
+    let at = |day: u16, ms: i64| {
+        format!(
+            "fromUnixTimestamp64Milli({})",
+            i64::from(day) * 86_400_000 + ms
+        )
+    };
+    let relays: Vec<String> = RELAYS
+        .iter()
+        .map(|(id, url, network)| {
+            format!(
+                "({id}, '{url}', '{network}', {}, 1, {}, {}, 'seed')",
+                [1, 1, 2, 0, 3][usize::try_from(*id).unwrap() - 1],
+                u8::from(*url == SECRET),
+                at(if *id == 5 { TODAY } else { OLD }, 1000 * i64::from(*id))
+            )
+        })
+        .collect();
+    for sql in [
+        "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
+        format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
+        format!("INSERT INTO relays VALUES {}", relays.join(", ")),
+        "INSERT INTO hosts VALUES (1, 'a.example', 'clearnet'), (2, 'b.example', 'clearnet')".to_owned(),
+        format!("INSERT INTO relay_canon VALUES (2, 1, 1, {}, 'alias-test')", at(OLD, 5000)),
+        // relay 1 is active and goes down after the cut; 2 is an alias; the others have no state
+        format!(
+            "INSERT INTO relay_state_log VALUES \
+             (1, {}, '', 'active', 'up', 'answered', 0, 'validated', 3), \
+             (1, {}, 'active', 'dormant', 'down', 'failed', 0, 'down-7d', 9), \
+             (2, {}, 'active', 'alias', 'unknown', '', 1, 'alias-test', 0)",
+            at(OLD, 1), at(TODAY, 1), at(OLD, 5000)
+        ),
+        // three starts of collect up to the cut, two with one configuration, and one after it
+        format!(
+            "INSERT INTO config_log (at, config_hash, provenance, levels) VALUES \
+             ({}, unhex(repeat('a1', 32)), 'all', '{{\"default\":\"full\"}}'), \
+             ({}, unhex(repeat('a1', 32)), 'all', '{{\"default\":\"full\"}}'), \
+             ({}, unhex(repeat('b2', 32)), 'all', '{{\"default\":\"full\",\"7\":\"lean\",\"1984\":\"meta\"}}'), \
+             ({}, unhex(repeat('c3', 32)), 'off', '{{\"default\":\"meta\"}}')",
+            at(OLD, 0), at(OLD, 60_000), at(CUT, 0), at(TODAY, 0)
+        ),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    ] {
+        exec(&db, &sql).await;
+    }
+    db
+}
+
+/// The record of the fixture, with the day `CUT` closed.
+pub(crate) async fn record() -> TempDb {
+    let db = empty().await;
+    let events = events();
+    put_events(&db, &events).await;
+    let seen: Vec<(&Stored, Seen)> = events
+        .iter()
+        .enumerate()
+        .flat_map(|(n, e)| sightings(n, e).into_iter().map(move |s| (e, s)))
+        .collect();
+    put_sightings(&db, &seen).await;
+    let at = |day: u16, ms: i64| {
+        format!(
+            "fromUnixTimestamp64Milli({})",
+            i64::from(day) * 86_400_000 + ms
+        )
+    };
+    let id = events[0].id();
+    for sql in [
+        // sessions: a live one, a walk of November, a refusal, a NIP-77 round with what it did not serve; one that is
+        // open, and one that ended after the cut
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, \
+             remote_ids, bytes, messages, pages, rejected, unserved, tls, status, missing_known) VALUES \
+             (1, 1, 'anon', 'live', '{{}}', 0, 0, {d}, {e}, 9, 0, 0, 1000, 12, 0, map('duplicate', 2), [], 'verified', 'ok', 0), \
+             (2, 2, 'anon', 'req', '{{\"since\":{NOV},\"until\":{until}}}', {NOV}, {until}, {d}, {e}, 5, 0, 0, 500, 7, 2, map(), [], 'none', 'ok', 1), \
+             (3, 3, 'auth', 'req', '{{}}', {OCT}, {OCT}, {d}, {e}, 0, 0, 0, 50, 2, 1, map(), [], 'verified', 'refused_auth', 0), \
+             (4, 1, 'anon', 'neg', '{{}}', {OCT}, {NOV}, {d}, {e}, 3, 1, 4, 700, 9, 3, map('invalid', 1, 'too_large:1', 2), [unhex('{id}')], 'verified', 'inconsistent', 0), \
+             (5, 1, 'anon', 'req', '{{}}', {OCT}, {OCT}, {d}, fromUnixTimestamp64Milli(0), 0, 0, 0, 0, 0, 0, map(), [], 'verified', 'open', 0), \
+             (6, 1, 'anon', 'req', '{{}}', {OCT}, {NOV}, {d}, {l}, 1, 0, 0, 10, 1, 1, map(), [], 'verified', 'ok', 0)",
+            d = at(CUT, 0),
+            e = at(CUT, 3_600_123),
+            l = at(TODAY, 1),
+            until = NOV + 86_400,
+        ),
+        format!(
+            "INSERT INTO samples VALUES \
+             (2, 2, unhex('{id}'), {NOV}, 1, 'known', 'served', {}, {CUT}), \
+             (1, 6, unhex('{id}'), {NOV}, 1, 'elsewhere', 'not_served', {}, {TODAY})",
+            at(CUT, 7),
+            at(TODAY, 7)
+        ),
+        // an open check of each URL, one of them written twice, a check of the host, a live bucket, one after the cut written twice
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, ms, family, ip, tcp_v4) VALUES \
+             ('open', 1, 1, {a}, 3, 1, 1, 'ok', '', 40, 'v4', toIPv6('::ffff:192.0.2.1'), 'ok'), \
+             ('open', 1, 1, {a}, 3, 1, 1, 'ok', '', 40, 'v4', toIPv6('::ffff:192.0.2.1'), 'ok'), \
+             ('open', 2, 3, {a}, 3, 1, 1, 'fail', 'timeout', NULL, 'v6', toIPv6('2001:db8::1'), 'timeout'), \
+             ('live', 1, 1, {b}, 0, 1, 128, 'ok', '', NULL, NULL, NULL, ''), \
+             ('open', 1, 1, {c}, 9, 1, 1, 'fail', 'dns', NULL, NULL, NULL, ''), \
+             ('open', 1, 1, {c}, 9, 1, 1, 'fail', 'dns', NULL, NULL, NULL, '')",
+            a = at(CUT, 1),
+            b = at(CUT, 2),
+            c = at(TODAY, 3)
+        ),
+        format!(
+            "INSERT INTO checks (type, host, at, round, monitor, method, status, a, aaaa, ns) VALUES \
+             ('dns', 1, {}, 3, 1, 1, 'ok', ['192.0.2.1', '192.0.2.2'], ['2001:db8::1'], ['ns1.example'])",
+            at(CUT, 4)
+        ),
+    ] {
+        exec(&db, &sql).await;
+    }
+    close_day(&db, CUT).await;
+    db
+}
+
+/// A new folder of this test on the big disk, removed when the test passes; a failed test keeps it.
+pub(crate) struct Dir(PathBuf);
+
+impl Dir {
+    pub(crate) fn new(db: &TempDb) -> Dir {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
+        std::fs::create_dir_all(&path).unwrap();
+        Dir(path)
+    }
+
+    pub(crate) fn join(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        if !std::thread::panicking() {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+/// `bigbrotr export --out <out>` with no filter.
+pub(crate) fn command(out: &Path) -> ExportCmd {
+    ExportCmd {
+        out: out.to_owned(),
+        kinds: Vec::new(),
+        since: None,
+        until: None,
+        relay: None,
+        format: Form::Parquet,
+        after: None,
+        dry_run: false,
+    }
+}
+
+/// Runs an export at `NOON`: its manifest, `None` after a plan, and the text that it said.
+pub(crate) async fn export(
+    db: &TempDb,
+    cmd: ExportCmd,
+) -> Result<(Option<Manifest>, String), Error> {
+    let mut said = String::new();
+    let run = Run {
+        // No disk is that full: with no collect, the go-ahead is there at once.
+        job: Job {
+            store: db.store(),
+            postgres_url: &db.postgres_url(),
+            disk_free_min: DiskFreeMin::Bytes(1),
+        },
+        version: "0.4.0",
+        commit: "3f9c2ab",
+        now_ms: NOON,
+    };
+    let manifest = cmd
+        .run(run, &mut |line| said.push_str(&line.to_string()))
+        .await?;
+    Ok((manifest, said))
+}
+
+/// The files below a folder with `/`, sorted.
+pub(crate) fn files(root: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut todo = vec![root.to_owned()];
+    while let Some(dir) = todo.pop() {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                todo.push(path);
+            } else {
+                out.push(
+                    path.strip_prefix(root)
+                        .unwrap()
+                        .to_str()
+                        .unwrap()
+                        .to_owned(),
+                );
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Whether DuckDB is there. Hosted CI has none: a test that needs it says so and passes.
+pub(crate) fn has_duckdb() -> bool {
+    if Command::new("duckdb").arg("--version").output().is_ok() {
+        return true;
+    }
+    assert!(std::env::var_os("CI").is_some(), "duckdb is missing");
+    eprintln!("duckdb is missing on hosted CI: the folder is not read by DuckDB here");
+    false
+}
+
+/// The rows of `sql` in DuckDB, started in the folder `dir` as its reader starts it, after `views.sql`: one line per
+/// row, the cells joined by a comma, in the order in which DuckDB gives them.
+pub(crate) fn duckdb(dir: &Path, sql: &str) -> Vec<String> {
+    let out = Command::new("duckdb")
+        .current_dir(dir)
+        .args([
+            "-no-agent",
+            "-csv",
+            "-noheader",
+            "-init",
+            "views.sql",
+            "-c",
+            "SET TimeZone = 'UTC'",
+            "-c",
+            sql,
+        ])
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        out.status.success() && !err.contains("Error"),
+        "{sql}: {err}"
+    );
+    String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+}
+
+/// The rows of `sql`, whose order says nothing, sorted.
+pub(crate) fn rows(dir: &Path, sql: &str) -> Vec<String> {
+    sorted(duckdb(dir, sql))
+}
+
+pub(crate) fn sorted(mut lines: Vec<String>) -> Vec<String> {
+    lines.sort();
+    lines
+}
+
+/// `sha256sum -c SHA256SUMS` in the folder.
+pub(crate) fn sums_hold(dir: &Path) {
+    let out = Command::new("sha256sum")
+        .current_dir(dir)
+        .args(["-c", "--quiet", "SHA256SUMS"])
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+}

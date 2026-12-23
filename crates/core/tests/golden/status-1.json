@@ -22,6 +22,7 @@
       "state": "off",
       "fix": [
         "write the secret file heartbeat_url (deploy.md#monitoring)",
+        "bigbrotr config env",
         "docker compose up -d"
       ]
     }

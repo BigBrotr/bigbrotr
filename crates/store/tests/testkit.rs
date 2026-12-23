@@ -365,38 +365,48 @@ async fn users_named(db: &TempDb, name: &str) -> u64 {
         .unwrap()
 }
 
-// Property: the reader of a test has what `reader` has in the test database and nothing more: the same grants, each on
-// this database; the same roles; the same settings profiles, in their order; the same login (storage, the kind of
-// password, the hosts, the default roles); and it logs in with the password of the engine URL, as the current user of
-// its queries, and reads the record. Two calls at once give the same user. Source of truth: system.grants,
-// system.role_grants, system.settings_profile_elements and system.users for `reader`, which migrate made in this
-// database (docs/spec/api.md#sql-limits, docs/spec/code.md#isolation).
+// Property: the two readers of a test have what `reader` and `reader_public` have in the test database and nothing
+// more: the same grants, each on this database; the same roles; the same settings profiles, in their order; the same
+// login (storage, the kind of password, the hosts, the default roles). Each logs in with the password of the engine
+// URL, as the current user of its queries, and reads the record. Two calls at once give the same user. Source of truth:
+// system.grants, system.role_grants, system.settings_profile_elements and system.users for the shared users, which
+// migrate made in this database (docs/spec/api.md#sql-limits, docs/spec/code.md#isolation).
 #[tokio::test]
 async fn reader_has_what_reader_has() {
     let db = TempDb::new().await;
     // Race: two calls at once.
     let (user, again) = tokio::join!(db.reader(), db.reader());
-    assert_eq!(user, format!("{}_reader", db.name()));
     assert_eq!(again, user);
+    has_what(&db, &user, "reader").await;
+    let (user, again) = tokio::join!(db.reader_public(), db.reader_public());
+    assert_eq!(again, user);
+    has_what(&db, &user, "reader_public").await;
+}
+
+/// Asserts that `user` has in the database of `db`, and only there, what the shared user `role` has in it, and reads
+/// the record with the password of the engine URL.
+async fn has_what(db: &TempDb, user: &str, role: &str) {
+    assert_eq!(user, format!("{}_{role}", db.name()));
 
     let grants = "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
                   FROM system.grants WHERE user_name = ? ORDER BY 1";
-    let mine = access(&db, grants, &user).await;
-    let of_reader: Vec<String> = db
+    let mine = access(db, grants, user).await;
+    let of_role: Vec<String> = db
         .clickhouse()
         .query(
             "SELECT toString(tuple(access_type, database, table, column, is_partial_revoke, grant_option)) \
-             FROM system.grants WHERE user_name = 'reader' AND database = ? ORDER BY 1",
+             FROM system.grants WHERE user_name = ? AND database = ? ORDER BY 1",
         )
+        .bind(role)
         .bind(db.name())
         .fetch_all()
         .await
         .unwrap();
     assert!(!mine.is_empty());
-    assert_eq!(mine, of_reader, "grants");
-    same_but_grants(&db, &user, "reader").await;
+    assert_eq!(mine, of_role, "grants");
+    same_but_grants(db, user, role).await;
 
-    let reader = db.clickhouse_as(&user);
+    let reader = db.clickhouse_as(user);
     let me: String = reader
         .query("SELECT currentUser()")
         .fetch_one()
@@ -433,7 +443,7 @@ async fn same_but_grants(db: &TempDb, user: &str, shared: &str) {
     ] {
         let mine = access(db, sql, user).await;
         assert_eq!(mine, access(db, sql, shared).await, "{user}: {what}");
-        let none = what == "roles" || (what == "profiles" && shared != "reader");
+        let none = what == "roles" || (what == "profiles" && !shared.starts_with("reader"));
         assert_eq!(mine.is_empty(), none, "{user}: {what}");
     }
 }
@@ -521,6 +531,7 @@ async fn drop_leaves_nothing_of_its_name() {
     let (beside, db) = tokio::join!(TempDb::new(), TempDb::new());
     let name = db.name().to_owned();
     db.reader().await;
+    db.reader_public().await;
     for companion in [format!("{name}_verify"), format!("{name}_piece")] {
         for sql in [
             format!("CREATE DATABASE {companion}"),
@@ -533,6 +544,7 @@ async fn drop_leaves_nothing_of_its_name() {
         beside.postgres().batch_execute(&sql).await.unwrap();
     }
     let before = named(&beside, beside.name()).await;
+    let users = ["collect", "census", "reader", "reader_public"];
     let mut made: Vec<String> = ["", "_verify", "_piece"]
         .iter()
         .flat_map(|s| {
@@ -541,10 +553,11 @@ async fn drop_leaves_nothing_of_its_name() {
                 format!("postgres {name}{s}"),
             ]
         })
-        .chain(["collect", "census", "reader"].map(|role| format!("user {name}_{role}")))
-        .chain(["collect", "census", "reader"].map(|r| format!("grant on {name} to {name}_{r}")))
+        .chain(users.map(|role| format!("user {name}_{role}")))
+        .chain(users.map(|r| format!("grant on {name} to {name}_{r}")))
         .chain([
             format!("grant on {name} to reader"),
+            format!("grant on {name} to reader_public"),
             format!("grant on {name}_verify to census"),
             format!("grant on {name}_piece to census"),
         ])

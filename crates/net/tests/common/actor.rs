@@ -414,6 +414,27 @@ pub(crate) fn spawn_sampling(at: SocketAddr, limits: Limits) -> Run {
     )
 }
 
+/// `spawn_sampling`, with the start of the live gap and the levels of `policy`: an actor with every kind of session.
+pub(crate) fn spawn_every_session(
+    at: SocketAddr,
+    gap_from_ms: Option<i64>,
+    policy: KindPolicy,
+) -> Run {
+    spawn_shared(
+        Some(at),
+        Parts::Both(gap_from_ms),
+        limits(),
+        "ws://replay.test",
+        Guard::default(),
+        roomy(),
+        (Arc::new(policy), Arc::new(|_| None)),
+        Asks {
+            samples: true,
+            ..Asks::default()
+        },
+    )
+}
+
 /// The actor of the relay at `at` (both parts, no live gap) that reports its dials, the first answer of each live
 /// `REQ` and the deliveries of its sockets (`Shared::evidence`); so does each actor `beside` it.
 pub(crate) fn spawn_evidence(at: SocketAddr) -> Run {

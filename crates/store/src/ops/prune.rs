@@ -405,7 +405,7 @@ pub enum PruneFormat {
 }
 
 /// The tables that `--before` drops from, in the order of the steps: the rows that point to an event (step 2), then the
-/// events (step 3). `transitions` joins step 2 when its table exists (#727).
+/// events (step 3). `transitions` joins step 2 with #2178.
 const TABLES: [&str; 3] = ["sightings", "samples", "events"];
 /// Every statement that removes a partition passes the engine's drop limits (docs/spec/data.md#drop-limits).
 const NO_DROP_LIMIT: &str = "SETTINGS max_partition_size_to_drop = 0, max_table_size_to_drop = 0";
