@@ -65,8 +65,7 @@ use tokio::time::Instant;
 
 use crate::cli::{Failure, Out};
 use crate::config::kinds::{self, Kinds, Left};
-use crate::config::{self, Config, Relays, seeds::Seeds};
-use crate::date::Date;
+use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
 use crate::metrics::Handles;
 
 pub(crate) use health::{cause, health, readiness};
@@ -128,20 +127,19 @@ impl From<Error> for Ended {
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     let seeds = Seeds::load();
-    let checked = config::check(path, Date::today(), seeds.clone());
-    let Some((config, derived)) = checked.valid else {
-        let detail: Vec<String> = checked.errors.iter().map(|f| f.message.clone()).collect();
-        return Failure::config(
-            format!("{} is not valid", path.display()),
-            detail.join("; "),
-            vec![format!("bigbrotr config check {}", path.display())],
+    let Start { config, derived } =
+        match config::start(path, Service::Collect, seeds.clone(), out) {
+            Ok(start) => start,
+            Err(code) => return code,
+        };
+    // The start refuses every rule set that core's resolver refuses, and collect reads `relays` and `memory`, so the
+    // `else` never runs.
+    let (Ok(policy), Some(derived)) = (policy(&config.kinds), derived) else {
+        return Failure::internal(
+            "a valid file gives no kind policy or shares".into(),
+            String::new(),
         )
         .print(out);
-    };
-    // `config check` refuses every rule set that core's resolver refuses, so the `else` never runs.
-    let Ok(policy) = policy(&config.kinds) else {
-        return Failure::internal("a valid file gives no kind policy".into(), String::new())
-            .print(out);
     };
     let urls: Vec<RelayUrl> = match &config.relays {
         Relays::Discovered => Vec::new(),
@@ -181,7 +179,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
-        &stages::since_text(config.since),
+        &config.since.to_string(),
         derived.split.collect,
     );
     match runtime.block_on(run(
@@ -1159,7 +1157,7 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
         ("networks", networks.into()),
         ("provenance", serde_json::json!(provenance)),
         ("relays", relays),
-        ("since", stages::since_text(config.since).into()),
+        ("since", config.since.to_string().into()),
     ]
     .into();
     ConfigStart {
@@ -1617,7 +1615,7 @@ mod tests {
         std::fs::write(&path, text).unwrap();
         let checked = config::check(
             &path,
-            Date::parse_day("2027-01-21").unwrap(),
+            crate::date::Date::parse_day("2027-01-21").unwrap(),
             Some(Ok(seeds)),
         );
         std::fs::remove_file(&path).unwrap();

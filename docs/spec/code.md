@@ -436,7 +436,7 @@ pub async fn run(cfg: &Derived, store: Store) -> Result<(), Error> {
 
 A sketch, not the signatures: the governor reads the chain times and the chain in flight, and sets the epoch length that the stage seals by (from 2 s up to 10 s, [flow.md#governor](flow.md#governor)). The byte permit travels with the copy from the socket to the acknowledged epoch. It is the flow-control mechanism, which is why `Permit` is in `core` ([flow.md](flow.md)).
 
-The read doors. At v0.3 the commands `event`, `relay show` and `relay list` call `store::lookup`, which runs the `bb.*` lookup views as `reader` and fills a `core::doc` type; `bigbrotr sql` calls `store::sql::run`. From v0.4 `query::Query` calls the same `store::lookup` functions for those reads and adds the other read paths, budgets and cursors; the CLI commands then call `Query`. A read is written once.
+The read doors. At v0.3 the commands `event`, `relay show` and `relay list` call `store::lookup`, which runs the `bb.*` lookup views as `reader` and fills a `core::doc` type; `bigbrotr sql` calls `store::sql::run`. From v0.4 `query::Query` calls the same `store::lookup` functions for those reads (`event`, `event_scan`, `relay`, `relays`, `checks`, `sessions`) and gives them the limits of the request, which the lookup sends with each statement ([api.md#budget](api.md#budget)); it adds the other read paths, budgets and cursors. The CLI commands then call `Query`. A read is written once.
 
 Release: v0.1 (core, net, store doors); v0.3 (the read doors through `store::lookup`); v0.4 (the query core).
 

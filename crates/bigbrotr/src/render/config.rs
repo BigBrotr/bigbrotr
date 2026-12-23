@@ -1,0 +1,511 @@
+//! The text of `bigbrotr.config.check/1` (docs/spec/config.md#config-check): on a terminal the values under the tables
+//! of the file, then what they give, in 80 columns; in a pipe one tab-separated row per value, never cut.
+
+use std::fmt::Write;
+
+use serde_json::Value;
+
+use super::form::{
+    DOT, WIDTH, about, about_bytes, first_items, gb, gb_short, gb1, table, thousands, wrap,
+};
+use super::plural;
+use crate::cli::Style;
+use crate::config::{Finding, GIB, NO_FILE, Setting, kinds};
+use crate::doc::{ConfigCheckDoc, FilterPlan, Threshold};
+
+/// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
+const VALUE: usize = 16;
+const ORIGIN: usize = 58;
+/// The column of the text of a summary line, after its label.
+const SUMMARY: usize = 12;
+/// The most characters of an origin in the table of `--kinds`: `bigbrotr.toml:999`.
+const KIND_ORIGIN: usize = 17;
+
+/// A file that is refused prints its findings and their count, and nothing that it would have decided.
+pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
+    let mut s = String::new();
+    let refused = !doc.errors.is_empty();
+    if !style.quiet && !refused {
+        header(&mut s, doc, style);
+        if doc.kinds.is_empty() {
+            values(&mut s, doc, style);
+            effects(&mut s, doc, style);
+        } else {
+            kind_table(&mut s, doc, style);
+        }
+    }
+    for f in &doc.errors {
+        finding(&mut s, style, &style.error(), "error:", doc, f);
+    }
+    for f in &doc.warnings {
+        finding(&mut s, style, &style.warning(), "warning:", doc, f);
+    }
+    if !style.quiet && !doc.errors.iter().any(|f| f.rule == NO_FILE) {
+        let mut count = format!(
+            "{}, {}",
+            plural(doc.errors.len(), "error"),
+            plural(doc.warnings.len(), "warning")
+        );
+        if refused {
+            let _ = write!(count, " in {}.", file(doc, style));
+            // The checks across keys give `collect-share`, and `secret-file` is no error of the file: with these alone
+            // they ran.
+            let ran = ["collect-share", "secret-file"];
+            if doc.errors.iter().any(|f| !ran.contains(&f.rule.as_str())) {
+                count.push_str(" Checks across keys did not run.");
+            }
+            count.push_str(" Nothing was started.");
+        }
+        paragraph(&mut s, style, "", 0, &count);
+    }
+    s
+}
+
+/// The file as its origins name it on a terminal, as the command line names it in a pipe.
+fn file<'a>(doc: &'a ConfigCheckDoc, style: &Style) -> &'a str {
+    if !style.tty {
+        return &doc.file;
+    }
+    let name = std::path::Path::new(&doc.file).file_name();
+    name.and_then(|n| n.to_str()).unwrap_or(&doc.file)
+}
+
+/// `text` after `head`: on a terminal in lines of 80 columns, the ones after the first at `indent`; in a pipe one line.
+fn paragraph(s: &mut String, style: &Style, head: &str, indent: usize, text: &str) {
+    if !style.tty {
+        let _ = writeln!(s, "{head}{text}");
+        return;
+    }
+    for (i, line) in wrap(text, WIDTH - indent).iter().enumerate() {
+        let _ = match i {
+            0 => writeln!(s, "{head}{line}"),
+            _ => writeln!(s, "{:indent$}{line}", ""),
+        };
+    }
+}
+
+fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let set = doc.values.iter().filter(|v| v.set).count();
+    let hash = doc.hash.as_deref().unwrap_or_default();
+    if style.tty {
+        let text = format!(
+            "{}{DOT}hash {hash}{DOT}{} set, every other one a default",
+            file(doc, style),
+            plural(set, "key"),
+        );
+        paragraph(s, style, &format!("{} ", style.ok()), 2, &text);
+    } else {
+        let _ = writeln!(
+            s,
+            "{}\t{}\thash {hash}\t{} set",
+            style.ok(),
+            doc.file,
+            plural(set, "key")
+        );
+    }
+}
+
+/// Every value under the table that holds its key.
+fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let relays = doc.collect.as_ref().map_or(0, |c| c.relays);
+    let mut table = "";
+    for v in &doc.values {
+        let (value, below) = value_text(v, relays, style);
+        if !style.tty {
+            let value = std::iter::once(value).chain(below).collect::<Vec<_>>();
+            let _ = write!(s, "{}\t{}\t{}", v.key, value.join(" "), v.origin);
+            let _ = match &v.not_applied {
+                Some(why) => writeln!(s, "{DOT}not applied in this build: {why}"),
+                None => writeln!(s),
+            };
+            continue;
+        }
+        // A rule of `[collect.kinds]` has its left side as the key; the ephemeral rule stands with them.
+        let (of, key) = match v.key.strip_prefix("collect.kinds.") {
+            Some(rule) => ("collect.kinds", rule),
+            None if v.key == "ephemeral kinds" => ("collect.kinds", "ephemeral"),
+            None => v.key.split_once('.').unwrap_or(("", &v.key)),
+        };
+        if of != table {
+            table = of;
+            let _ = writeln!(s, "[{table}]");
+        }
+        // `computed: <inputs>`: the inputs are a line of their own.
+        let (origin, inputs) = match v.origin.split_once(": ") {
+            Some((origin, inputs)) => (origin, Some(inputs)),
+            None => (v.origin.as_str(), None),
+        };
+        let mut below = below;
+        below.extend(inputs.map(|inputs| format!("from: {inputs}")));
+        below.extend(
+            v.not_applied
+                .iter()
+                .map(|why| format!("not applied in this build: {why}")),
+        );
+        row(s, key, &value, origin, &below);
+    }
+}
+
+/// One value on a terminal. A key that is wider than its column stands on a line of its own.
+fn row(s: &mut String, key: &str, value: &str, origin: &str, below: &[String]) {
+    let mut key = format!("  {key}");
+    if key.chars().count() >= VALUE {
+        let _ = writeln!(s, "{key}");
+        key.clear();
+    }
+    let width = ORIGIN - VALUE;
+    let origin = end_of(origin, WIDTH - ORIGIN);
+    for (i, line) in wrap(value, width - 2).iter().enumerate() {
+        let _ = match i {
+            0 => writeln!(s, "{key:<VALUE$}{line:<width$}{origin}"),
+            _ => writeln!(s, "{:VALUE$}{line}", ""),
+        };
+    }
+    for line in below.iter().flat_map(|b| wrap(b, WIDTH - VALUE)) {
+        let _ = writeln!(s, "{:VALUE$}{line}", "");
+    }
+}
+
+/// The last `width` characters of an origin: a long file name loses its start, never the number of the line.
+fn end_of(origin: &str, width: usize) -> String {
+    let n = origin.chars().count();
+    if n <= width {
+        return origin.to_owned();
+    }
+    let end: String = origin.chars().skip(n - width + 1).collect();
+    format!("…{end}")
+}
+
+/// A value in the unit that the file writes for it, and the lines under it; `relays`: the relays that `"discovered"`
+/// gives now. A list is its count and its first three items on a terminal, whole in a pipe.
+fn value_text(v: &Setting, relays: u64, style: &Style) -> (String, Vec<String>) {
+    let n = |k: &str| thousands(v.value.get(k).and_then(Value::as_u64).unwrap_or(0));
+    let text = match (v.key.as_str(), &v.value) {
+        ("collect.relays", Value::String(d)) => {
+            format!("{d} → {} active relays", thousands(relays))
+        }
+        ("collect.relays", Value::Array(list)) if style.tty => first_items("relay", &texts(list)),
+        ("census.canary", Value::Array(list)) if list.is_empty() => {
+            "none → a pool of 9 active relays, 3 per probe".to_owned()
+        }
+        ("census.canary", Value::Array(list)) if style.tty => first_items("relay", &texts(list)),
+        (_, Value::Array(list)) => texts(list).join(if style.tty { ", " } else { "," }),
+        // The day that a duration means today.
+        ("collect.since", Value::String(day)) if *day != v.written => {
+            format!("{} → from {day}", v.written)
+        }
+        ("collect.kinds.encrypted", _) => {
+            let kinds = format!("→ {}", kinds::runs(kinds::ENCRYPTED));
+            return (v.written.clone(), vec![kinds]);
+        }
+        ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999"),
+        ("resources.connections", _) => format!(
+            "{} → {} live + {} history",
+            n("sockets"),
+            n("live"),
+            n("history")
+        ),
+        ("resources.new_connections_per_second", _) => format!(
+            "{} → collect {} ms{DOT}census {} ms between opens",
+            n("per_second"),
+            n("collect_gap_ms"),
+            n("census_gap_ms")
+        ),
+        ("resources.disk_free_min", Value::Number(bytes)) if v.written == "auto" => {
+            format!("{}GB", gb_short(bytes.as_u64().unwrap_or(0)))
+        }
+        ("resources.bandwidth" | "resources.transfer_per_month", Value::Number(limit))
+            if limit.as_u64() == Some(0) =>
+        {
+            "no limit".to_owned()
+        }
+        _ => v.written.clone(),
+    };
+    (text, Vec::new())
+}
+
+fn texts(list: &[Value]) -> Vec<&str> {
+    list.iter().filter_map(Value::as_str).collect()
+}
+
+/// What the values give: the filters, what relays see, the shares, then the notes and the open setup gaps.
+fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    if !style.tty {
+        computed(s, doc);
+    }
+    if let Some(f) = &doc.filters {
+        summary(s, style, "filters", &filter_lines(f));
+    }
+    let see = doc.relays_see.replacen(", ", ",\n", 1);
+    summary(s, style, "relays see", &lines(&see));
+    if style.tty {
+        shares(s, doc, style);
+    }
+    for note in &doc.notes {
+        summary(s, style, "note", &lines(&note.replacen("; ", ";\n", 1)));
+    }
+    if !doc.setup.is_empty() {
+        let how = format!("how: https://bigbrotr.com/docs/{}/setup", release());
+        let gaps = doc.setup.join(DOT);
+        if style.tty {
+            summary(s, style, "setup", &[gaps, how]);
+        } else {
+            summary(s, style, "setup", &[format!("{gaps}{DOT}{how}")]);
+        }
+    }
+}
+
+fn lines(text: &str) -> Vec<String> {
+    text.lines().map(str::to_owned).collect()
+}
+
+/// `<major>.<minor>` of this binary, the version of its documentation.
+fn release() -> &'static str {
+    let version = env!("CARGO_PKG_VERSION");
+    version.rsplit_once('.').map_or(version, |(minor, _)| minor)
+}
+
+/// A label and its lines, which start in one column; in a pipe one row.
+fn summary(s: &mut String, style: &Style, label: &str, lines: &[String]) {
+    if !style.tty {
+        let _ = writeln!(s, "{label}\t{}", lines.join(" "));
+        return;
+    }
+    let lines = lines.iter().flat_map(|l| wrap(l, WIDTH - SUMMARY));
+    for (i, line) in lines.enumerate() {
+        let label = if i == 0 { label } else { "" };
+        let _ = writeln!(s, "{label:<SUMMARY$}{line}");
+    }
+}
+
+/// What the filters of live and of history ask for, in the words of docs/spec/config.md#filters.
+fn filter_lines(f: &FilterPlan) -> Vec<String> {
+    let who = match &f.history_kinds {
+        Some(kinds) if kinds.is_empty() => "live asks",
+        _ => "live and history ask",
+    };
+    let mut text = match &f.live_kinds {
+        None => vec![
+            format!("{who} for all kinds;"),
+            "skipped kinds are dropped at admission".to_owned(),
+        ],
+        Some(kinds) => vec![format!(
+            "{who} for kinds {} only",
+            kinds::runs(kinds.iter().copied())
+        )],
+    };
+    if f.live_only.is_empty() {
+        return text;
+    }
+    let live = kinds::runs(f.live_only.iter().copied());
+    let (be, they) = if f.live_only.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    text.push(format!(
+        "{live} {be} ephemeral: only live asks for {they}, history does not"
+    ));
+    text
+}
+
+/// The memory split, what the collect share holds, the disk thresholds and the traffic.
+fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let (Some(m), Some(c), Some(d), Some(t)) = (&doc.memory, &doc.collect, &doc.disk, &doc.traffic)
+    else {
+        return;
+    };
+    let written = |key: &str| {
+        let value = doc.values.iter().find(|v| v.key == key);
+        value.map_or("", |v| v.written.as_str())
+    };
+    let memory = [
+        format!(
+            "{} → clickhouse {} GB{DOT}collect {}{DOT}serve {}",
+            written("resources.memory"),
+            gb(m.clickhouse_bytes),
+            gb(m.collect_bytes),
+            gb(m.serve_bytes),
+        ),
+        format!(
+            "postgres {}{DOT}fixed first: census {}{DOT}maintain {}",
+            gb(m.postgres_bytes),
+            gb(GIB),
+            gb(m.fixed_bytes - GIB),
+        ),
+    ];
+    summary(s, style, "memory", &memory);
+
+    let reserve = c.sockets.saturating_mul(c.socket_bytes);
+    let parts = [
+        c.message_pool_bytes,
+        c.dedupe_map_bytes,
+        c.working_memory_bytes,
+        c.pool_floor_bytes,
+    ];
+    let needs = parts.iter().fold(reserve, |a, b| a.saturating_add(*b));
+    let what = if c.discovered { "active" } else { "listed" };
+    let live = match c.relays - c.live {
+        0 => format!("every {what} relay has a live socket;"),
+        1 => format!("1 {what} relay has no live socket (daily req revisit);"),
+        n => format!(
+            "{} {what} relays have no live socket (daily req revisit);",
+            thousands(n)
+        ),
+    };
+    let collect = [
+        format!("needs {} of its {} GB", gb(needs), gb(m.collect_bytes)),
+        format!(
+            "sockets {} × 576 KiB = {} GB{DOT}message pool {}",
+            thousands(c.sockets),
+            gb(reserve),
+            gb(c.message_pool_bytes)
+        ),
+        format!(
+            "dedupe map {} ({} events a day){DOT}work {}",
+            gb(c.dedupe_map_bytes),
+            about(c.events_per_day),
+            gb(c.working_memory_bytes)
+        ),
+        format!("pool floor {}", gb(c.pool_floor_bytes)),
+        live,
+        format!(
+            "history pool {} (room for {} sockets)",
+            thousands(c.history_pool),
+            thousands(c.socket_room)
+        ),
+    ];
+    summary(s, style, "collect", &collect);
+
+    let disk = [
+        format!(
+            "inserts refused at {} free{DOT}live stops at {}",
+            free(&d.refuse),
+            free(&d.collection_stop)
+        ),
+        format!("history stops at {}", free(&d.history_stop)),
+    ];
+    summary(s, style, "disk", &disk);
+
+    let mut history = match t.bandwidth_bytes_per_s {
+        Some(_) => format!("history at most {}", written("resources.bandwidth")),
+        None => "history with no limit of bandwidth".to_owned(),
+    };
+    if t.transfer_per_month_bytes.is_some() {
+        let cap = written("resources.transfer_per_month");
+        let _ = write!(history, ", in what live leaves of {cap} a month");
+    }
+    let live = format!(
+        "live about {} a month (estimate)",
+        about_bytes(t.live_month_bytes)
+    );
+    summary(s, style, "traffic", &[live, history]);
+}
+
+/// The computed numbers of a pipe: whole bytes and sockets, by the names of the document.
+fn computed(s: &mut String, doc: &ConfigCheckDoc) {
+    let (Some(m), Some(c), Some(d), Some(t)) = (&doc.memory, &doc.collect, &doc.disk, &doc.traffic)
+    else {
+        return;
+    };
+    for (k, v) in [
+        ("memory.fixed_bytes", m.fixed_bytes),
+        ("memory.clickhouse_bytes", m.clickhouse_bytes),
+        ("memory.collect_bytes", m.collect_bytes),
+        ("memory.serve_bytes", m.serve_bytes),
+        ("memory.postgres_bytes", m.postgres_bytes),
+        ("collect.dedupe_map_bytes", c.dedupe_map_bytes),
+        ("collect.socket_room", c.socket_room),
+        ("collect.live", c.live),
+        ("collect.history_pool", c.history_pool),
+        ("collect.live_pool_bytes", c.live_pool_bytes),
+        ("collect.history_cap_bytes", c.history_cap_bytes),
+        ("collect.cold_total_bytes", c.cold_total_bytes),
+        ("collect.message_limit_bytes", c.message_limit_bytes),
+        ("collect.need_bytes", c.need_bytes),
+        ("traffic.live_month_bytes", t.live_month_bytes),
+    ] {
+        let _ = writeln!(s, "{k}\t{v}\tcomputed");
+    }
+    for (k, v) in [
+        ("disk.refuse", &d.refuse),
+        ("disk.collection_stop", &d.collection_stop),
+        ("disk.history_stop", &d.history_stop),
+        ("disk.alert", &d.alert),
+    ] {
+        let _ = writeln!(s, "{k}\t{}\tcomputed", free(v));
+    }
+}
+
+/// `--kinds`: the level of each kind asked, its rule, origin and class, then what the filters ask for.
+fn kind_table(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let rows: Vec<Vec<String>> = doc
+        .kinds
+        .iter()
+        .map(|k| {
+            let origin = if style.tty {
+                end_of(&k.origin, KIND_ORIGIN)
+            } else {
+                k.origin.clone()
+            };
+            vec![
+                k.kind.to_string(),
+                k.level.clone(),
+                k.rule.clone(),
+                origin,
+                k.class.clone(),
+            ]
+        })
+        .collect();
+    let head = ["kind", "level", "rule", "origin", "class"];
+    table(s, style, "", &head, &[], &rows);
+    if let Some(f) = &doc.filters {
+        summary(s, style, "filters", &filter_lines(f));
+    }
+}
+
+/// A finding with its place. The path that holds no file has the two ways to name one in place of a place.
+fn finding(
+    s: &mut String,
+    style: &Style,
+    mark: &str,
+    word: &str,
+    doc: &ConfigCheckDoc,
+    f: &Finding,
+) {
+    let no_file = f.rule == NO_FILE;
+    let file = file(doc, style);
+    let place = match (f.line, f.column) {
+        _ if no_file => String::new(),
+        (Some(l), Some(c)) => format!("{file}:{l}:{c}: "),
+        _ => format!("{file}: "),
+    };
+    // The first line holds the mark too, whose color codes take no column.
+    let text = format!("{word} {place}{}", f.message);
+    let lines = if style.tty {
+        wrap(&text, WIDTH - 2)
+    } else {
+        vec![text]
+    };
+    for (i, line) in lines.iter().enumerate() {
+        let _ = match line.strip_prefix(word).filter(|_| i == 0) {
+            Some(rest) => writeln!(s, "{mark}{rest}"),
+            None => writeln!(s, "  {line}"),
+        };
+    }
+    if no_file {
+        s.push_str("  in an install folder: ./bigbrotr config check\n");
+        s.push_str("  another file:         bigbrotr config check <FILE>\n");
+    }
+}
+
+/// A free-space threshold: whole GB, or one decimal; or a percent of the volume.
+fn free(t: &Threshold) -> String {
+    match t {
+        Threshold::Bytes(b) if b.is_multiple_of(crate::config::GB) => {
+            format!("{} GB", gb_short(*b))
+        }
+        Threshold::Bytes(b) => format!("{} GB", gb1(*b)),
+        Threshold::Percent(p) => format!("{p:.2}% of the volume"),
+    }
+}

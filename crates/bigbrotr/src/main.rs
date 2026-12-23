@@ -31,6 +31,7 @@ use std::process::ExitCode;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
@@ -41,6 +42,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
 
 use cli::{Class, Cli, Command, ConfigCmd, Failure, Global, Out, RelayCmd, Role, SchemaCmd};
+use config::Service;
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
@@ -100,10 +102,15 @@ fn suggest_command(e: &mut clap::Error) {
 
 fn run(command: Command, global: &Global, out: &Out) -> u8 {
     match command {
-        Command::Config(ConfigCmd::Check { file, strict, kind }) => {
+        Command::Config(ConfigCmd::Check {
+            file,
+            strict,
+            kinds,
+        }) => {
             let path = file.unwrap_or_else(|| global.config.clone());
             let seeds = config::seeds::Seeds::load();
-            let doc = config_check(&path, seeds, |name| std::env::var(name).ok(), strict, &kind);
+            let env = |name: &str| std::env::var(name).ok();
+            let doc = config_check(&path, seeds, env, strict, &kinds);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
                 failed => failed,
@@ -120,6 +127,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         }
         Command::Store(cmd) => store(
             with_disk_free_min(cmd, global, config::seeds::Seeds::load),
+            global,
             out,
         ),
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
@@ -162,18 +170,21 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
 }
 
 /// The document of `config check` for the file at `path`, with the seed list `seeds` (`Seeds::load`) and the setup
-/// variables that `env` gives; `strict` and `kind` are its flags.
+/// variables that `env` gives; `strict` and `kinds` are its flags. With no file at `path` that is the one error: the
+/// secret files belong to an installation that is not there.
 fn config_check(
     path: &std::path::Path,
     seeds: Option<Result<config::seeds::Seeds, String>>,
     env: impl Fn(&str) -> Option<String>,
     strict: bool,
-    kind: &[u16],
+    kinds: &[u16],
 ) -> ConfigCheckDoc {
     let mut checked = config::check(path, date::Date::today(), seeds);
     let (setup, secret_files) = config::setup_gaps(env);
-    checked.errors.extend(secret_files);
-    ConfigCheckDoc::new(path.display().to_string(), checked, strict, kind, setup)
+    if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
+        checked.errors.extend(secret_files);
+    }
+    ConfigCheckDoc::new(path.display().to_string(), checked, strict, kinds, setup)
 }
 
 fn unbuilt(command: &str) -> Result<u8, Failure> {
@@ -268,11 +279,42 @@ fn file_of_store(
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
     let checked = config::check(&global.config, date::Date::today(), seeds);
-    checked.valid.map(|(c, _)| bigbrotr_store::ops::Checked {
-        path: global.config.clone(),
-        disk_free_min: c.disk_free_min.of_store(),
-        clickhouse_share: config::Split::of(c.memory).clickhouse,
-    })
+    checked
+        .valid
+        .map(|(c, d)| bigbrotr_store::ops::Checked {
+            path: global.config.clone(),
+            disk_free_min: c.disk_free_min.of_store(),
+            clickhouse_share: d.split.clickhouse,
+        })
+}
+
+/// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
+/// of the file of `-c`, read as every service reads its keys, and the cores of this process. `None` with no file (the
+/// development stack gives `migrate` none) and with one that has an error: the step then keeps the limits of the schema
+/// file, because the record needs its schema also when `bigbrotr.toml` is wrong. `None` for every other command.
+fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
+    if !matches!(cmd, StoreCmd::Migrate(m) if !m.dry_run) {
+        return None;
+    }
+    let path = &global.config;
+    let errors = match config::for_role(path, Service::Migrate, date::Date::today(), None) {
+        Ok(start) => {
+            return start.config.memory.map(|memory| Machine {
+                clickhouse_share: config::Split::of(memory).clickhouse,
+                cores: std::thread::available_parallelism()
+                    .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
+            });
+        }
+        Err(errors) => errors,
+    };
+    for error in errors.iter().filter(|f| f.rule != config::NO_FILE) {
+        tracing::warn!(
+            file = %path.display(),
+            "the reader limits stay those of the schema file: {}",
+            error.message
+        );
+    }
+    None
 }
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
@@ -280,8 +322,9 @@ fn file_of_store(
 /// each SQL user of `USERS` takes its password from `ch_<user>` of `BIGBROTR_SECRETS_DIR`, at every start but
 /// `--dry-run`, which writes nothing. The step is here, not in `migrations::migrate`: the test kit runs that for every
 /// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
-fn store(cmd: StoreCmd, out: &Out) -> u8 {
+fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
+    let machine = machine(&cmd, global);
     let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -291,7 +334,7 @@ fn store(cmd: StoreCmd, out: &Out) -> u8 {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
         let report = cmd.run(&store).await.map_err(UserError::Engine)?;
         if users {
-            set_users(&store, &Facts::default().secrets, &USERS, None).await?;
+            set_users(&store, &Facts::default().secrets, &USERS, machine).await?;
         }
         Ok(report)
     });
@@ -379,17 +422,16 @@ fn schema_docs(out: &Out) -> u8 {
 /// What the file of `-c` gives, checked as `config check` checks it. `Err` is the exit code after the problem, whose
 /// title ends with `without`: what the command cannot do without the file.
 fn derived(global: &Global, out: &Out, without: &str) -> Result<config::Derived, u8> {
-    checked_file(global, config::seeds::Seeds::load(), out, without).map(|(_, derived)| derived)
+    checked_file(global, out, without).map(|(_, derived)| derived)
 }
 
-/// `derived` with the seed list `seeds` (`Seeds::load`), and the file itself: a role that also reads the list reads
-/// it once, so the list it enters is the list that was checked.
+/// `derived`, and the file itself.
 fn checked_file(
     global: &Global,
-    seeds: Option<Result<config::seeds::Seeds, String>>,
     out: &Out,
     without: &str,
 ) -> Result<(config::Config, config::Derived), u8> {
+    let seeds = config::seeds::Seeds::load();
     let checked = config::check(&global.config, date::Date::today(), seeds);
     match checked.valid {
         Some(file) => Ok(file),
@@ -800,5 +842,71 @@ mod tests {
         }
         std::fs::remove_file(sized).unwrap();
         std::fs::remove_file(bare).unwrap();
+    }
+
+    // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores of
+    // this process; with a file that has an error, with no file and for `--dry-run`, which writes nothing, it gives none. A
+    // key of another service is not its business, so a wrong one changes nothing. Source of truth: the shares of
+    // docs/spec/config.md#shares, 62 % of memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and
+    // 13,548,560,138 for 24 GB, by hand; the files written here.
+    #[test]
+    fn migrate_takes_the_clickhouse_share_of_the_file() {
+        let file = |case: &str, text: &str| {
+            let name = format!("bigbrotr-share-{}-{case}.toml", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let share = |path: &std::path::Path, args: &[&str]| {
+            let command = ["bigbrotr", "-c", path.to_str().unwrap(), "migrate"];
+            let cli = Cli::try_parse_from(command.iter().chain(args)).unwrap();
+            let Command::Store(cmd) = cli.command else {
+                panic!("migrate is not a store command");
+            };
+            machine(&cmd, &cli.global)
+        };
+        let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
+        let cores = u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+        for (case, text, want) in [
+            (
+                "6gb",
+                format!("{relays}[resources]\nmemory = \"6GB\"\n"),
+                Some(2_388_560_138),
+            ),
+            (
+                "24gb",
+                format!("{relays}[resources]\nmemory = \"24GB\"\n"),
+                Some(13_548_560_138),
+            ),
+            (
+                "own",
+                "[resources]\nmemory = \"6GB\"\n".to_owned(),
+                Some(2_388_560_138),
+            ),
+            ("small", "[resources]\nmemory = \"5GB\"\n".to_owned(), None),
+            ("none", relays.to_owned(), None),
+            (
+                "unknown",
+                format!("{relays}relay = 1\n[resources]\nmemory = \"6GB\"\n"),
+                None,
+            ),
+            ("syntax", "[resources\nmemory = \"6GB\"\n".to_owned(), None),
+            (
+                "since",
+                "[collect]\nsince = 5\n[resources]\nmemory = \"6GB\"\n".to_owned(),
+                Some(2_388_560_138),
+            ),
+        ] {
+            let path = file(case, &text);
+            let want = want.map(|clickhouse_share| Machine {
+                clickhouse_share,
+                cores,
+            });
+            assert_eq!(share(&path, &[]), want, "{case}");
+            assert_eq!(share(&path, &["--dry-run"]), None, "{case} --dry-run");
+            std::fs::remove_file(path).unwrap();
+        }
+        let missing = std::env::temp_dir().join("bigbrotr-share-missing.toml");
+        assert_eq!(share(&missing, &[]), None);
     }
 }
