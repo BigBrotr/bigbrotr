@@ -26,6 +26,9 @@ pub(crate) struct Collect {
     /// The start after such a stop, Unix ms, until the first tick of that run (`governor::start_collect`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) started_ms: Option<i64>,
+    /// The hash of what it runs (`bigbrotr_store::applied`, which reads it).
+    #[serde(default)]
+    pub(crate) config_loaded: String,
     #[serde(default)]
     pub(crate) maintain: MaintainSeen,
     /// The sample of the seen-on-no-other shares; `None` in a part that does not say it.

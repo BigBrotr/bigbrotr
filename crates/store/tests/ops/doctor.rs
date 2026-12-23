@@ -2573,7 +2573,7 @@ async fn a_sample_keeps_the_rule_of_the_checks() {
     assert_eq!(
         cut_warnings(&OpsReport::Doctor(Box::new(doc))),
         [format!(
-            "collect stopped in epoch {} after its bodies; its next start writes their at most 4 sightings",
+            "collect stopped in the middle of the write {}; its next start writes the at most 4 sightings that are missing",
             epoch_at(1_000)
         )]
     );
@@ -2641,7 +2641,7 @@ async fn full_reads_in_the_room_of_the_governor() {
 /// The `epoch-cut` text of docs/spec/cli.md#doctor for epoch `epoch` and `k` sightings.
 fn cut_text(epoch: i64, k: u64) -> String {
     format!(
-        "collect stopped in epoch {epoch} after its bodies; its next start writes their {k} sightings"
+        "collect stopped in the middle of the write {epoch}; its next start writes the {k} sightings that are missing"
     )
 }
 

@@ -404,7 +404,7 @@ async fn provenance_off() {
     live_open(&db, &off, 3).await;
     wait_until("history wrote the 250 bodies and ended", &off, || async {
         count(&db, "SELECT count() FROM events FINAL").await == 250
-            && history_done(&db, &relays).await
+            && history_done(&db, &off, &relays).await
     })
     .await;
     publish();

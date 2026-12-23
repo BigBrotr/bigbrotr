@@ -652,9 +652,14 @@ pub(crate) fn first_line(table: &str, statistics: Option<(u32, &str, Option<usiz
         Some(n) => format!("{n} months"),
     };
     format!(
-        "{table}{DOT}epoch {} → {epoch}{DOT}up to insert day {day}{DOT}{months}\n",
+        "{table}{DOT}version {} → {epoch}{DOT}up to insert day {day}{DOT}{months}\n",
         epoch.saturating_sub(1)
     )
+}
+
+/// `before 2020 → 2020-03, 2024-11`: the partitions `months`, those in a row as one run.
+pub(crate) fn month_runs(months: &[u32]) -> String {
+    runs(&labels(months.to_vec()))
 }
 
 /// The line of one month: on a terminal `  ✓ 2023-01      1.2 s`, as wide as `before 2020`; in a pipe

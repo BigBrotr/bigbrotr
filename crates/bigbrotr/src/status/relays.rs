@@ -11,6 +11,7 @@ use bigbrotr_store::pg::rows::relay_status::{Listed, Outcome, RelayStatus, Socke
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::CollectNow;
 use crate::date::unix_ms;
 
 /// `bigbrotr.status.relays/1`: the relays that collect does not read live now, and why.
@@ -26,6 +27,8 @@ pub(crate) struct RelaysDoc {
     pub(crate) collect: Option<RoleState>,
     /// The age of that tick.
     pub(crate) heartbeat_age_s: Option<u64>,
+    /// What holds a collect that is late or waits, when it is known (`held_by` of `bigbrotr.status/1`).
+    pub(crate) held_by: Option<String>,
     /// The relays without a live socket: the daily `req` revisit reads them.
     pub(crate) revisit: Vec<Revisit>,
     /// The hosts whose pause has not ended, the first to end first. Their relays are in no other list.
@@ -85,12 +88,12 @@ pub(crate) struct Backoff {
 
 /// The document of `rows` (`Coordination::out_of_live`) at `now_ms`. `only`: the URLs of an explicit `[collect] relays`
 /// list, because the row of a relay that left the list keeps its last state, as each row does where no collect runs
-/// (`collects`). `collect`: its state and the age of its tick.
+/// (`collects`). `collect`: how it is now.
 pub(crate) fn document(
     rows: &[Listed],
     only: Option<&BTreeSet<String>>,
     collects: bool,
-    collect: Option<(RoleState, u64)>,
+    collect: Option<CollectNow>,
     now_ms: i64,
 ) -> RelaysDoc {
     let pauses = pauses(rows, now_ms);
@@ -117,8 +120,9 @@ pub(crate) fn document(
         ok: true,
         as_of_ms: now_ms,
         collects,
-        collect: collect.map(|(state, _)| state),
-        heartbeat_age_s: collect.map(|(_, age_s)| age_s),
+        collect: collect.as_ref().map(|c| c.state),
+        heartbeat_age_s: collect.as_ref().map(|c| c.heartbeat_age_s),
+        held_by: collect.and_then(|c| c.held_by),
         revisit: of(Socket::Revisit)
             .map(|l| Revisit {
                 url: l.url.clone(),

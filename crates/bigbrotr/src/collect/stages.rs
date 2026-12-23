@@ -165,6 +165,7 @@ pub(super) struct Tally(Arc<Mutex<Inner>>);
 
 struct Inner {
     since_ms: i64,
+    loaded: String,
     /// `since` as the file writes it.
     since: String,
     share: u64,
@@ -339,10 +340,11 @@ impl Lags {
 
 impl Tally {
     /// The tally of a collect that started at `since_ms`, with `since` as the file writes it and the collect share of
-    /// the memory, the limit when the cgroup has none.
-    pub(super) fn new(since_ms: i64, since: &str, share: u64) -> Tally {
+    /// the memory, the limit when the cgroup has none; `loaded` is the hash of what it runs (`config::Start`).
+    pub(super) fn new(since_ms: i64, since: &str, share: u64, loaded: String) -> Tally {
         Tally(Arc::new(Mutex::new(Inner {
             since_ms,
+            loaded,
             since: since.to_owned(),
             share,
             copies_total: 0,
@@ -538,6 +540,7 @@ impl Tally {
             since_ms: t.since_ms,
             stopped: false,
             started_ms: None,
+            config_loaded: t.loaded.clone(),
             maintain: reading.seen.maintain.clone(),
             no_other: reading.seen.no_other,
             relays: CollectRelays {
@@ -661,7 +664,7 @@ impl Tally {
 #[cfg(test)]
 impl Default for Tally {
     fn default() -> Tally {
-        Tally::new(crate::date::now_ms(), "all", 0)
+        Tally::new(crate::date::now_ms(), "all", 0, String::new())
     }
 }
 
@@ -724,7 +727,7 @@ mod tests {
     use super::*;
 
     fn tally() -> Tally {
-        Tally::new(1_700_000_000_000, "all", 1 << 30)
+        Tally::new(1_700_000_000_000, "all", 1 << 30, String::new())
     }
 
     /// An epoch with this W, a slowest locator step of 40 ms and no repeated body.
@@ -1032,7 +1035,7 @@ mod tests {
     // reading is at or before it (the review of #1893: 5,600 B, read as 93%).
     #[test]
     fn windows_exact_under_jittered_ticks() {
-        let t = Tally::new(0, "all", 0);
+        let t = Tally::new(0, "all", 0, String::new());
         let reading = |at: i64| Reading {
             received_other: u64::try_from(at * 80 / 1000).unwrap(),
             read_pause_s: f64::from(u32::try_from(at).unwrap()) / 100_000.0,
@@ -1052,7 +1055,7 @@ mod tests {
             "{c:?}"
         );
         // Ticks 0 to 6 ms late for 12 minutes: the edges 60 s and 600 s back fall between two readings.
-        let t = Tally::new(0, "all", 0);
+        let t = Tally::new(0, "all", 0, String::new());
         for k in 1..=72 {
             let at = k * 10_000 + k % 7;
             c = t.collect(at, &reading(at));
@@ -1107,7 +1110,7 @@ mod tests {
             (1_700_000_000_000, 120, -3_600_000),
             (0, 720, 100_000),
         ] {
-            let t = Tally::new(since, "all", 0);
+            let t = Tally::new(since, "all", 0, String::new());
             for k in 1..stepped {
                 tick(&t, since, k, 0, 5);
             }

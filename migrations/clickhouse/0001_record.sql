@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   ended   DateTime64(3) CODEC(LZ4),
   found   UInt64 CODEC(LZ4),                        -- copies or ids found
   missing UInt64 CODEC(LZ4),                        -- ids announced and never served
-  remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the window; 0 for req and live
+  remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the finished pieces; 0 for req and live
   bytes    UInt64 CODEC(LZ4),                       -- bytes received in the session
   messages UInt64 CODEC(LZ4),                       -- relay messages received
   pages    UInt32 CODEC(LZ4),                       -- REQ pages or NEG-MSG rounds
@@ -1459,6 +1459,8 @@ ALTER SETTINGS PROFILE bb_public SETTINGS
     use_skip_indexes_if_final_exact_mode = 1 CONST,   -- 0 finds a marked event by the content it no longer keeps
     http_wait_end_of_query = 1 CONST,          -- else a client that does not read holds a CPU slot of the others
     cancel_http_readonly_queries_on_client_close = 1 CONST,   -- a query ends with its client
+    read_in_order_use_buffering = 0 CONST,     -- as `bb.feed`: a page of the newest rows stops near its last row
+    max_block_size = 1024 CONST,
     memory_usage_overcommit_max_wait_microseconds = 0 CONST,   -- a wait for memory keeps a CPU slot: refuse at once
     workload = 'reads_public' CONST;
 CREATE USER IF NOT EXISTS reader_public IDENTIFIED WITH sha256_password BY {password:String};
@@ -1599,7 +1601,7 @@ CREATE OR REPLACE VIEW bb.session (
   ended         Nullable(DateTime64(3))         COMMENT 'When the session ended; NULL while it is open.',
   found         UInt64                          COMMENT 'Copies or ids found.',
   missing       UInt64                          COMMENT 'neg: ids unserved by the relay (docs/spec/collect.md#nip77).',
-  remote_ids    Nullable(UInt64)                COMMENT 'neg: size of the set of the relay for the window; NULL for req and live.',
+  remote_ids    Nullable(UInt64)                COMMENT 'neg: size of the set of the relay for the finished pieces; NULL for req and live.',
   bytes         UInt64                          COMMENT 'Bytes received in the session.',
   messages      UInt64                          COMMENT 'Relay messages received.',
   pages         UInt32                          COMMENT 'REQ pages or NEG-MSG rounds.',

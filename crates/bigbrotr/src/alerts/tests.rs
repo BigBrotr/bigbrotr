@@ -470,7 +470,7 @@ fn conditions_at_start_values() {
             "HistoryCreditZero",
             |i| i.credit = Some(0),
             |i| i.credit = Some(1),
-            "credit 0",
+            "history speed 0 %",
         ),
         (
             "InsertRejected",
@@ -858,7 +858,7 @@ async fn monitor_only_no_collect() {
 fn rules_of_collect_end_with_it() {
     let fired = [
         ("LiveLagHigh", "live lag 9.00 s"),
-        ("HistoryCreditZero", "credit 0"),
+        ("HistoryCreditZero", "history speed 0 %"),
         ("RepeatedBodies", "repeated bodies 2.00%"),
         ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
     ];

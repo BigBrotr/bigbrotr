@@ -1,12 +1,13 @@
 //! What every request meets before the router, and every answer after it: the request id, the limits of the head, the
-//! relay of the path, the shared headers, the body of a problem, and the line of the request log. It is one layer, so
-//! no route can miss a part of it.
+//! access check, the body of the request, the relay of the path, the shared headers, the body of a problem, the
+//! compression, and the line of the request log. It is one layer, so no route can miss a part of it.
 
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use axum::body::Body;
-use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request};
+use axum::body::{Body, Bytes, to_bytes};
+use axum::extract::{ConnectInfo, FromRequestParts, MatchedPath, Request, State};
 use axum::http::request::Parts;
 use axum::http::uri::PathAndQuery;
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
@@ -15,15 +16,24 @@ use axum::response::{IntoResponse, Response};
 use bigbrotr_core::url::RelayUrl;
 use tracing::Instrument;
 
+use super::caller::App;
 use super::conn::Peer;
 use super::document;
+use super::origins::{Crossing, Operator, is_preflight};
+use super::params;
 use super::problem::Problem;
 use super::relay_path;
-use crate::web;
+use super::share::{Open, Standing};
+use crate::web::{self, Reader};
 
 /// The largest request target and the largest header block (docs/spec/security.md#input-limits).
 const MAX_TARGET: usize = 8 * 1024;
 const MAX_HEADERS: usize = 16 * 1024;
+/// The most bytes of the text of a library in the log.
+const MAX_CAUSE: usize = 1024;
+
+/// The smallest body that is compressed.
+const MIN_PACKED: usize = 1024;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 /// The time of the data of an answer, from its `as_of_ms`.
@@ -54,6 +64,10 @@ impl<S: Sync> FromRequestParts<S> for Relay {
     }
 }
 
+/// On an answer with an error status whose page a handler wrote itself (`web::answer`).
+#[derive(Clone)]
+pub(crate) struct OwnPage;
+
 /// The template of the route that a request met, `/v1/relays/{relay}`, on its way back to the log.
 #[derive(Clone)]
 struct Template(MatchedPath);
@@ -66,7 +80,11 @@ pub(super) async fn template(route: MatchedPath, request: Request, next: Next) -
 }
 
 /// The one layer around the router.
-pub(super) async fn front(mut request: Request, next: Next) -> Response {
+pub(super) async fn front(
+    State(app): State<Arc<App>>,
+    mut request: Request,
+    next: Next,
+) -> Response {
     let started = Instant::now();
     let peer = request
         .extensions_mut()
@@ -76,30 +94,99 @@ pub(super) async fn front(mut request: Request, next: Next) -> Response {
     let _answering = peer.as_ref().map(Peer::answering);
     let id = request_id();
     let span = tracing::info_span!("request", id = %id);
-    let caller = Caller {
+    let address = peer
+        .as_ref()
+        .map_or(IpAddr::V4(Ipv4Addr::UNSPECIFIED), |p| p.addr().ip());
+    let client = app.client(address, request.headers());
+    let api = is_api(request.uri().path());
+    let is_preflight = api && is_preflight(request.method(), request.headers());
+    // The head first: its limits bound the work of the check. The check comes before the path is read, so in `private`
+    // mode a stranger learns nothing of which paths exist.
+    let admitted = refused(&request).map_or_else(
+        || {
+            // A browser sends no credential with a preflight. It meets the routes without a caller, so none answers it.
+            if is_preflight {
+                return Ok(None);
+            }
+            let (headers, path) = (request.headers(), request.uri().path());
+            app.admit(headers, path, client.address, now_ms() / 1000)
+        },
+        Err,
+    );
+    let answers_preflight = is_preflight && admitted.is_ok();
+    let caller = admitted.as_ref().ok().cloned().flatten();
+    let token = caller.as_ref().and_then(|c| c.name()).map(str::to_owned);
+    let reader = caller.as_ref().map_or_else(|| app.nobody(), |c| c.reader());
+    let head = Head {
         method: request.method().clone(),
-        api: is_api(request.uri().path()),
+        api,
         headers: conditional(request.headers()),
+        reader,
+        cache: match (&caller, reader) {
+            (Some(_), Reader::Token { .. }) if api => "private, no-cache",
+            (Some(_), Reader::Visitor) => "public, max-age=60",
+            _ => "no-store",
+        },
+        takes_zstd: takes_zstd(request.headers()),
+        crossing: if api {
+            Crossing::of(&app, request.headers(), is_preflight)
+        } else {
+            Crossing::Nobody
+        },
     };
     if let Some(peer) = &peer {
         tracing::debug!(parent: &span, client = %peer.addr(), "request");
     }
+    // A route answers `GET`; the last step drops the body, so the headers are the ones of the `GET`.
+    if head.method == Method::HEAD {
+        *request.method_mut() = Method::GET;
+    }
 
-    let response = match refused(&request).or_else(|| take_relay(&mut request)) {
-        Some(problem) => problem.into_response(),
-        None => next.run(request).instrument(span.clone()).await,
+    let admitted = admitted.and_then(|_| take_relay(&mut request).map_or(Ok(()), Err));
+    // The body is here before a handler takes a slot to read: a client that sends slowly holds none.
+    let taken = match admitted {
+        Ok(()) => take_body(request).await,
+        Err(problem) => Err(problem),
     };
-    let response = caller.finish(response, &id);
+    let response = match (taken, &caller) {
+        (Err(problem), _) => problem.into_response(),
+        (Ok(mut request), caller) => {
+            let extensions = request.extensions_mut();
+            extensions.insert(reader);
+            extensions.insert(client);
+            let answer = async |request| next.run(request).instrument(span.clone()).await;
+            match caller {
+                Some(caller) => {
+                    extensions.insert(caller.clone());
+                    caller.rows().over(answer(request)).await
+                }
+                None => answer(request).await,
+            }
+        }
+    };
+    let response = if answers_preflight {
+        // The routes said of which kind the path is.
+        head.crossing.preflight(is_operators(&response))
+    } else {
+        response
+    };
+    let (standing, open) = caller.map_or((None, None), |c| c.leave());
+    let response = head
+        .finish(response, &id, standing, open)
+        .instrument(span.clone())
+        .await;
 
-    // The template and never the path, the query string or a header: they hold tokens and the bytes of strangers.
+    // The template and never the path, the query string or a header: they hold tokens and the bytes of strangers. A
+    // token is its name.
     let route = response
         .extensions()
         .get::<Template>()
         .map_or("none", |t| t.0.as_str());
     tracing::info!(
         parent: &span,
-        method = known(&caller.method),
+        method = known(&head.method),
         route,
+        token,
         status = response.status().as_u16(),
         ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
         "answered"
@@ -107,21 +194,44 @@ pub(super) async fn front(mut request: Request, next: Next) -> Response {
     response
 }
 
-/// What the answer needs of its request, which the router takes.
-struct Caller {
+/// What the answer needs of the head of its request, which the router takes.
+struct Head {
     method: Method,
     /// The API answers with a problem document; a page of the web interface with a page.
     api: bool,
     headers: HeaderMap,
+    reader: Reader,
+    /// `cache-control` of an answer that states what a resource is.
+    cache: &'static str,
+    takes_zstd: bool,
+    crossing: Crossing,
 }
 
-impl Caller {
-    /// The body of a problem, `304`, and the headers of every answer (docs/spec/api.md#conventions).
-    fn finish(&self, response: Response, id: &str) -> Response {
+impl Head {
+    /// The body of a problem, `304`, the headers of every answer (docs/spec/api.md#conventions) and its compression.
+    /// `standing`: the quota of the token of the request. `open`: its place among the requests of its address.
+    async fn finish(
+        &self,
+        response: Response,
+        id: &str,
+        standing: Option<Standing>,
+        open: Option<Open>,
+    ) -> Response {
+        let is_ops = is_operators(&response);
         let status = response.status();
-        let problem = response.extensions().get::<Arc<Problem>>().cloned();
         let failed = status.is_client_error() || status.is_server_error();
-        let problem = problem.or_else(|| failed.then(|| Problem::of_status(status).into()));
+        let (response, problem) = match response.extensions().get::<Arc<Problem>>().cloned() {
+            Some(problem) => (response, Some(problem)),
+            None if failed && response.extensions().get::<OwnPage>().is_none() => {
+                let response = if status.is_server_error() {
+                    log_cause(response).await
+                } else {
+                    response
+                };
+                (response, Some(Problem::of_status(status).into()))
+            }
+            None => (response, None),
+        };
         let mut response = match problem {
             Some(problem) => self.explain(response, &problem, id),
             None if matches!(self.method, Method::GET | Method::HEAD) => {
@@ -130,7 +240,15 @@ impl Caller {
             None => response,
         };
         let of_a_cut = response.extensions().get::<OfACut>().is_some();
+        let cache = match response.status() {
+            StatusCode::OK | StatusCode::NOT_MODIFIED => self.cache,
+            _ => "no-store",
+        };
         let headers = response.headers_mut();
+        if let Some(standing) = standing {
+            standing.tell(headers);
+        }
+        self.crossing.write(is_ops, headers);
         headers.extend(HeaderValue::from_str(id).ok().map(|v| (REQUEST_ID, v)));
         headers.insert(
             header::X_CONTENT_TYPE_OPTIONS,
@@ -143,7 +261,7 @@ impl Caller {
         );
         headers
             .entry(header::CACHE_CONTROL)
-            .or_insert(HeaderValue::from_static("no-store"));
+            .or_insert(HeaderValue::from_static(cache));
         let html = headers
             .get(header::CONTENT_TYPE)
             .is_some_and(|t| t.as_bytes().starts_with(b"text/html"));
@@ -155,7 +273,37 @@ impl Caller {
         if self.api && !of_a_cut {
             headers.entry(AS_OF).or_insert_with(|| now_ms().into());
         }
-        response
+        self.pack(response, open).await
+    }
+
+    /// The body in the encoding that the client takes, and no body for a `HEAD`, whose headers are the ones of the
+    /// `GET`.
+    async fn pack(&self, response: Response, open: Option<Open>) -> Response {
+        let status = response.status();
+        if status == StatusCode::NOT_MODIFIED || status == StatusCode::NO_CONTENT {
+            return response;
+        }
+        let (mut parts, body) = response.into_parts();
+        // Every body of serve is whole in memory.
+        let mut body = to_bytes(body, usize::MAX).await.unwrap_or_default();
+        if self.takes_zstd && body.len() >= MIN_PACKED && is_text(&parts.headers) {
+            // A fault of the encoder: the plain body is as right.
+            if let Ok(packed) = zstd::bulk::compress(&body, zstd::DEFAULT_COMPRESSION_LEVEL) {
+                body = packed.into();
+                parts
+                    .headers
+                    .insert(header::CONTENT_ENCODING, HeaderValue::from_static("zstd"));
+            }
+        }
+        parts
+            .headers
+            .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
+        let body = if self.method == Method::HEAD {
+            Body::empty()
+        } else {
+            Body::from(Bytes::from_owner(Held { body, _open: open }))
+        };
+        Response::from_parts(parts, body)
     }
 
     /// The problem as the status and the body of `response`, which has its headers: a document for the API, a page for
@@ -168,23 +316,84 @@ impl Caller {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)
         } else {
-            // Until the access rules name the reader of a request, the page offers what everyone may open.
-            let page = web::error::page(&doc, problem.retry_after_s(), web::Reader::default());
+            let page = web::error::page(&doc, self.reader);
             (web::HTML, page.as_str().as_bytes().to_vec())
         };
         parts
             .headers
             .insert(header::CONTENT_TYPE, HeaderValue::from_static(kind));
-        parts
-            .headers
-            .insert(header::CONTENT_LENGTH, HeaderValue::from(body.len()));
-        let body = if self.method == Method::HEAD {
-            Body::empty()
-        } else {
-            Body::from(body)
-        };
-        Response::from_parts(parts, body)
+        // The length is the one of the body that this replaces.
+        parts.headers.remove(header::CONTENT_LENGTH);
+        Response::from_parts(parts, Body::from(body))
     }
+}
+
+/// The bytes of an answer. The connection drops them when it has written the last one, and with them the place of the
+/// request.
+struct Held {
+    body: Bytes,
+    _open: Option<Open>,
+}
+
+impl AsRef<[u8]> for Held {
+    fn as_ref(&self) -> &[u8] {
+        &self.body
+    }
+}
+
+/// Whether an operator route gave `response`, or refused it.
+fn is_operators(response: &Response) -> bool {
+    response.extensions().get::<Operator>().is_some()
+}
+
+/// The request with its whole body in memory. A `GET` has none that a route reads.
+async fn take_body(request: Request) -> Result<Request, Problem> {
+    if request.method() == Method::GET {
+        return Ok(request);
+    }
+    let (parts, body) = request.into_parts();
+    let body = params::read(&parts.headers, body).await?;
+    Ok(Request::from_parts(parts, Body::from(body)))
+}
+
+/// Whether `accept-encoding` names `zstd`, with a weight that is not 0 (RFC 9110, 12.5.3).
+fn takes_zstd(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(header::ACCEPT_ENCODING)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|coding| {
+            let mut parts = coding.split(';').map(str::trim);
+            let is_zstd = parts.next().is_some_and(|c| c.eq_ignore_ascii_case("zstd"));
+            let weight = parts.find_map(|p| p.strip_prefix("q=").or_else(|| p.strip_prefix("Q=")));
+            is_zstd && weight.is_none_or(|q| q.parse::<f32>().is_ok_and(|q| q > 0.0))
+        })
+}
+
+/// Whether a body is text: the fonts and the images are packed already.
+fn is_text(headers: &HeaderMap) -> bool {
+    let media = headers.get(header::CONTENT_TYPE);
+    media.and_then(|m| m.to_str().ok()).is_some_and(|m| {
+        [
+            "text/",
+            "application/json",
+            "application/problem+json",
+            "image/svg+xml",
+        ]
+        .iter()
+        .any(|text| m.starts_with(text))
+    })
+}
+
+/// The text of a library that failed, in the log: the problem sends the reader there. Escaped, for it can hold bytes of
+/// the request. The answer goes on without it.
+async fn log_cause(response: Response) -> Response {
+    let (parts, body) = response.into_parts();
+    let cause = to_bytes(body, MAX_CAUSE).await;
+    let cause = cause.as_deref().map(String::from_utf8_lossy);
+    tracing::error!(cause = ?cause.unwrap_or_default(), "a request failed outside its handler");
+    Response::from_parts(parts, Body::empty())
 }
 
 /// Whether a path belongs to the API; every other path is a page.

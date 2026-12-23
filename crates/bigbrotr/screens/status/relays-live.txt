@@ -1,0 +1,6 @@
+$ bigbrotr status relays
+Every relay is read live. Nothing to do.
+daily     none
+waiting   none
+down      none
+more      bigbrotr relay show <relay>

@@ -434,53 +434,41 @@ on your own machine.
 <b>Usage:</b> bigbrotr [OPTIONS] &lt;COMMAND&gt;
 
 <b>Start:</b>
-  init         Ask four questions, then write the install folder
-  status       The verdict, then roles, record, history, disk, backup, alerts
-               collect | history | relays | relay | census | disk | backup
-  doctor       Check engines, schema, data, disk, clock, backup, keys, alerts
-  health       Exit 0 when the installation, or one role, is ready
+  init          Ask four questions, then write the install folder
+  status        Now: what each role does, and whether something is wrong
+                collect | history | relays | census | disk | backup
+  doctor        The record: a full check that it is whole and backed up
+  config check  The file: what is wrong in it, then each value and its effects
 <b>Configure:</b>
-  config       check | env
-  key          show | new | import
-  open         Print the login link of the web interface
-  notify       test
-  completions  Print shell completions (bash, zsh, fish)
+  config env    Write deploy/ and the marked block of .env from bigbrotr.toml
+  key           show | new | import
+  token         new | list | remove
+  notify        test
+  open          Print the login link of the pages; it holds a secret
+  completions   Print shell completions (bash, zsh, fish)
 <b>Relays:</b>
-  relay        list | show | add | alias | block | unblock | check | sync
-               normalize
-  census       discover
+  relay         list | show | add | alias | block | unblock | normalize |
+                discover
 <b>Read</b> (read-only ClickHouse user):
-  event        One event with its provenance (hex, note, nevent, naddr)
-  author       An author's summary (hex, npub, nprofile)
-  query        Run a NIP-01 filter through the query core
-  coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | active-authors | delay | deletions
-               overlap | relay | arrival-spread | id-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
-  rank         The newest ranking run, one key in it, or --from a key
-  sql          Run SQL, or open the ClickHouse client, as the reader user
+  event         One event with its provenance (hex, note, nevent, naddr)
+  query         Run a NIP-01 filter through the query core
+  sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
-  export       Write Parquet or JSONL into a folder, with a manifest
-  import       Import an export folder, or a JSONL file with --source
+  export        Write Parquet or JSONL into a folder, with a manifest
+  import        Import an export folder, or a JSONL file with --source
 <b>Care:</b>
-  backup       run | list | verify
-  restore      Restore a backup into empty engines
-  upgrade      Show the next release, or move this installation to it
-  migrate      Apply pending schema migrations; --dry-run prints the plan
-  prune        Delete data: by month, import, provenance, kind, mark, author or
-               id
-  refetch      Fetch richer bodies of a kind after a level raise
-  rebuild      Rebuild one derived table from the record
-  reconcile    Rebuild cursors and identities from the record
-  scrub        Compute ids and verify signatures of stored events again
+  backup        run | list | verify
+  restore       Restore a backup into empty engines
+  upgrade       Show the next release, or move this installation to it
+  prune         Delete data by month, import, provenance, kinds, author, id
+  scrub         Compute ids and verify signatures of stored events again
 <b>Reference:</b>
-  schema       json | config | alerts | metrics | docs | openapi
+  schema        json | metrics | docs | config | alerts
 <b>Roles</b> (Compose runs them, one per service):
-  collect      Read the relays and write the record
-  census       Keep the relay registry: checks, health, discovery, NIP-66
-  maintain     Compaction, backups, verify, alerts, statistics, repairs
-  serve        HTTP API and web interface on 127.0.0.1:7070
+  collect       Read the relays and write the record
+  census        Keep the relay registry: checks, health, discovery, NIP-66
+  serve         HTTP API and web interface
+  maintain      Compaction, backups, verify, alerts, statistics, repairs
 
 <b>Global options:</b>
   -c, --config &lt;FILE&gt;  The configuration file [env: BIGBROTR_CONFIG]
@@ -493,7 +481,7 @@ on your own machine.
 
 <b>Exit codes:</b> 0 ok <span class="dim">·</span> 1 runtime error <span class="dim">·</span> 2 usage or configuration
             3 a check found a problem <span class="dim">·</span> 4 not found <span class="dim">·</span> 130 interrupted
-Docs: https://bigbrotr.com/docs/0.6/</pre><!-- /term -->
+Docs: https://bigbrotr.com/docs/0.5/</pre><!-- /term -->
 <p><span class="tag mock">mockup</span> The help text comes from the doc comments of the clap types, so it cannot drift from the code.</p>
 
 <h3>Flags</h3>
@@ -1252,7 +1240,7 @@ memory = "11GB"                      # the whole installation; computed need for
 <tr><td><code>DerivedLag</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">read indexes or statistics &gt; 24 h behind</td><td data-label="Fix"><code>bigbrotr status</code> (derived line); check that maintain runs: <code>docker compose ps maintain</code></td></tr>
 <tr><td><code>DiskLow</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">the 7-day growth reaches the history guard in less than 14 days, or free below 2 × <code>disk_free_min</code> for 10 min</td><td data-label="Fix"><code>bigbrotr status disk</code></td></tr>
 <tr><td><code>ClockOffset</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">absolute offset &gt; 100 ms</td><td data-label="Fix">check time synchronisation on the host (<code>timedatectl status</code>)</td></tr>
-<tr><td><code>SeenOnNoOtherHigh</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">one relay gives more than 25% of the day's new bodies</td><td data-label="Fix"><code>bigbrotr status relay &lt;url&gt;</code> shows its kinds; <code>bigbrotr relay block &lt;url&gt;</code> if the person decides so</td></tr>
+<tr><td><code>SeenOnNoOtherHigh</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">one relay gives more than 25% of the day's new bodies</td><td data-label="Fix"><code>bigbrotr relay show &lt;url&gt;</code> shows what it sends; <code>bigbrotr relay block &lt;url&gt;</code> if the person decides so</td></tr>
 <tr><td><code>RefusedHigh</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">more than 5% of active hosts refused this installation more than once in the last 24 h</td><td data-label="Fix"><code>bigbrotr relay list --socket refused</code>; the operators page says what relays see</td></tr>
 <tr><td><code>BackupLate</code></td><td data-label="Severity"><code>warn</code></td><td data-label="Condition (start value)">a backup target is set, and the last successful backup is more than 26 h old (or, with no backup yet, the target was set more than 26 h ago); without a target the rule does not exist. The rule reads the <code>job</code> rows <code>backup</code> (data.md#postgresql): the <code>ended</code> of the newest one in state <code>done</code>, else the <code>started</code> of the row in state <code>queued</code> that maintain writes when it first sees the target</td><td data-label="Fix"><code>bigbrotr backup run</code> shows the error; <code>bigbrotr backup list</code></td></tr>
 <tr><td><code>RoleDown</code></td><td data-label="Severity"><code>critical</code></td><td data-label="Condition (start value)">a role's status row is older than 3 ticks (30 s), or a role restarted more than 3 times in 10 min</td><td data-label="Fix"><code>docker compose ps</code>; <code>docker compose logs &lt;role&gt;</code></td></tr>

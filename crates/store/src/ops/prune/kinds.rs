@@ -72,14 +72,14 @@ pub(super) fn runs(kinds: &[u16]) -> String {
 }
 
 /// `kind 4` or `kinds 4, 1059`.
-pub(super) fn named(kinds: &[u16]) -> String {
+pub fn named_kinds(kinds: &[u16]) -> String {
     let noun = if kinds.len() == 1 { "kind" } else { "kinds" };
     format!("{noun} {}", runs(kinds))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{KindList, named, runs};
+    use super::{KindList, named_kinds, runs};
 
     // Property: a list gives each kind once, in the order typed, a range with both ends, and keeps the text as typed.
     // Source of truth: docs/spec/cli.md#grammar (numbers and closed ranges), the kinds written out here.
@@ -120,7 +120,7 @@ mod tests {
         assert_eq!(runs(&[4, 1059]), "4, 1059");
         assert_eq!(runs(&[30_000, 30_001, 30_002, 7]), "30000-30002, 7");
         assert_eq!(runs(&[65_535, 0]), "65535, 0");
-        assert_eq!(named(&[4]), "kind 4");
-        assert_eq!(named(&[4, 5]), "kinds 4-5");
+        assert_eq!(named_kinds(&[4]), "kind 4");
+        assert_eq!(named_kinds(&[4, 5]), "kinds 4-5");
     }
 }

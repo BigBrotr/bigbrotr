@@ -1,0 +1,4 @@
+$ bigbrotr scrub --sample 100000
+✗ 9,999,999,999,999 events checked: 1 wrong id, 9,999,999,999,999 wrong
+  signatures
+  ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff

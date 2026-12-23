@@ -84,21 +84,21 @@ install() {
     rm -rf "$dir"
   fi
   mkdir -p "$dir"
-  cp "$CANDIDATE/compose.yaml" "$dir/compose.yaml"
   sub=$(edge_subnet) || exit 1
   ACC_SUBNETS="$ACC_SUBNETS $sub"
   {
     echo "services:"
     echo "  clickhouse: {ports: !reset []}"
-    if grep -q '^  serve:' "$dir/compose.yaml"; then
+    if grep -q '^  serve:' "$CANDIDATE/compose.yaml"; then
       echo "  serve: {ports: !reset [], environment: {BIGBROTR_EDGE_SUBNET: \"$sub\"}}"
     fi
-    if grep -q '^  edge:' "$dir/compose.yaml"; then
+    if grep -q '^  edge:' "$CANDIDATE/compose.yaml"; then
       echo "networks:"
       echo "  edge: {ipam: {config: !override [{subnet: \"$sub\"}]}}"
     fi
   } > "$dir/compose.override.yaml"
-  docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$IMAGE" init --yes "$@" > "$dir/init.out" 2>&1 \
+  docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work \
+    -v "$CANDIDATE/compose.yaml:/usr/share/bigbrotr/compose.yaml:ro" "$IMAGE" init --yes "$@" > "$dir/init.out" 2>&1 \
     || { tail -n 20 "$dir/init.out" >&2; acc_fail "init --yes in $dir failed"; }
   echo "COMPOSE_PROJECT_NAME=acc-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-')" >> "$dir/.env"
   ACC_DIRS="$ACC_DIRS $dir"

@@ -1,20 +1,24 @@
 //! The serve role and `health serve` (docs/spec/config.md#access-modes, docs/spec/api.md#access): the file of `-c`, the
-//! secret files, the listen address, the engines and the exit codes. The surfaces are `bigbrotr_serve::router`.
+//! secret files, the listen address, the engines, the signals and the exit codes. The surfaces are
+//! `bigbrotr_serve::router`.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
-use bigbrotr_serve::http::{self, App};
+use bigbrotr_serve::access::Access;
+use bigbrotr_serve::http::{self, App, Trust};
+use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::governor::TICK;
-use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::{Error, Store};
 use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 
 use crate::cli::{Class, Failure, Global, Out, Role};
@@ -34,12 +38,14 @@ const LISTEN: &str = "BIGBROTR_LISTEN";
 const EDGE: &str = "BIGBROTR_EDGE_SUBNET";
 /// The file of `init` with the MAC key of the session cookie (docs/spec/security.md#secrets).
 const COOKIE_KEY: &str = "serve_cookie_key";
+/// The ClickHouse user of the requests without a token, whose password is the file `ch_reader_public`.
+const PUBLIC_USER: &str = "reader_public";
 /// At the stop, the answers in flight get this long: under the 10 s after which Compose kills the process.
 const STOP_WAIT: Duration = Duration::from_secs(8);
 
 /// `bigbrotr serve`: exit 0 after SIGTERM once the open answers are written, 130 after SIGINT; 2 with a file that
-/// `config check` refuses, with no tokens file, no cookie key or one that breaks a file rule, and with a listen address
-/// that is none, before any engine is reached; 1 when an engine does not answer or the address is taken.
+/// `config check` refuses, with a secret file that is missing or breaks a rule, and with a listen address that is none,
+/// before any engine is reached; 1 when an engine does not answer or the address is taken.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     let config = match config::start(&global.config, Service::Serve, seeds, out) {
@@ -48,11 +54,14 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let env = |name: &str| std::env::var(name).ok();
     let ready = || {
-        let tokens = open::read(&open::file(env))?;
-        cookie_key(&open::secret(env, COOKIE_KEY))?;
-        Ok((tokens, listen_addr(env(LISTEN).as_deref())?))
+        let secrets = Secrets::read(env, config.serve.access)?;
+        let trust = Trust {
+            edge: edge(env(EDGE).as_deref())?,
+            proxies: config.serve.trusted_proxies.clone(),
+        };
+        Ok((secrets, trust, listen_addr(env(LISTEN).as_deref())?))
     };
-    let (tokens, addr) = match ready() {
+    let (secrets, trust, addr) = match ready() {
         Ok(ready) => ready,
         Err(failure) => return Failure::print(failure, out),
     };
@@ -61,7 +70,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Role::Serve, out, |_| {
-        match runtime.block_on(run(&config, &tokens, addr, (&ch, &pg))) {
+        match runtime.block_on(run(&config, secrets, trust, addr, (&ch, &pg))) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(failure) => failure.print(out),
@@ -69,14 +78,46 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     })
 }
 
+/// What serve holds of its secret files.
+struct Secrets {
+    tokens_file: PathBuf,
+    tokens: Vec<Token>,
+    cookie_key: [u8; 32],
+    /// The password of `reader_public`, in `public` mode alone: in `private` mode nothing reads as that user.
+    public: Option<String>,
+}
+
+impl Secrets {
+    fn read(
+        env: impl Fn(&str) -> Option<String> + Copy,
+        access: settings::Access,
+    ) -> Result<Secrets, Failure> {
+        let tokens_file = open::file(env);
+        let public = match access {
+            settings::Access::Public => {
+                Some(password(&open::secret(env, &format!("ch_{PUBLIC_USER}")))?)
+            }
+            settings::Access::Private => None,
+        };
+        Ok(Secrets {
+            tokens: open::read(&tokens_file)?,
+            tokens_file,
+            cookie_key: cookie_key(&open::secret(env, COOKIE_KEY))?,
+            public,
+        })
+    }
+}
+
 /// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
     config: &Config,
-    tokens: &[Token],
+    secrets: Secrets,
+    trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
 ) -> Result<Stopped, Failure> {
-    let mut signals = Signals::new()
+    let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
+    let (mut signals, mut again) = signals
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
     let store = Store::connect(ch, pg)
         .await
@@ -85,11 +126,23 @@ async fn run(
         lock = schema(&store, ROLE) => lock.map_err(|e| Failure::store(&e))?,
         how = signals.next() => return Ok(how),
     };
-    let app = App {
-        query: read::open(ch, pg, config)
-            .await
-            .map_err(|e| Failure::read(&e))?,
+    let names = names(&secrets.tokens);
+    let access = Access::new(secrets.tokens, secrets.cookie_key);
+    let operator = read::open(ch, pg, config)
+        .await
+        .map_err(|e| Failure::read(&e))?;
+    let edge = trust.edge.is_some();
+    let app = match &secrets.public {
+        None => App::private(access, operator),
+        Some(password) => {
+            let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
+            let store = store.map_err(|e| public_user(&e))?;
+            let anonymous = read::on(store, pg, config).await;
+            App::public(access, operator, anonymous.map_err(|e| Failure::read(&e))?)
+        }
     };
+    let origins = config.serve.allowed_origins.clone();
+    let app = Arc::new(app.trusting(trust).allowing(origins));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(
             Class::Runtime,
@@ -100,23 +153,27 @@ async fn run(
         )
     })?;
     let addr = listener.local_addr().unwrap_or(addr);
-    say(config, tokens, addr);
+    say(config, &names, addr, edge);
     let (stop, stopped) = oneshot::channel::<()>();
-    let router = bigbrotr_serve::router(Arc::new(app), &config.serve.surfaces);
+    let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.surfaces);
     let mut served = tokio::spawn(http::serve(listener, router, async {
         let _ = stopped.await;
     }));
-    let how = tokio::select! {
-        how = signals.next() => how,
-        e = hold(&store, lock) => return Err(Failure::store(&e)),
-        // The listener answers until the stop, so its end here is a fault.
-        ended = &mut served => {
-            let why = match ended {
-                Ok(Ok(())) => "it ended by itself".to_owned(),
-                Ok(Err(e)) => e.to_string(),
-                Err(e) => e.to_string(),
-            };
-            return Err(Failure::internal("the listener ended".into(), why));
+    let mut held = std::pin::pin!(hold(&store, lock));
+    let how = loop {
+        tokio::select! {
+            how = signals.next() => break how,
+            _ = again.recv() => read_again(&app.access, &secrets.tokens_file),
+            e = &mut held => return Err(Failure::store(&e)),
+            // The listener answers until the stop, so its end here is a fault.
+            ended = &mut served => {
+                let why = match ended {
+                    Ok(Ok(())) => "it ended by itself".to_owned(),
+                    Ok(Err(e)) => e.to_string(),
+                    Err(e) => e.to_string(),
+                };
+                return Err(Failure::internal("the listener ended".into(), why));
+            }
         }
     };
     let _ = stop.send(());
@@ -127,17 +184,46 @@ async fn run(
     Ok(how)
 }
 
-/// What serves, for whom, and what stands open. A name of a token is no secret; its secret is in no line.
-fn say(config: &Config, tokens: &[Token], addr: SocketAddr) {
+/// The number and the names of `tokens`, for a log line: a name is no secret, and a secret is in no line.
+fn names(tokens: &[Token]) -> String {
     let names: Vec<&str> = tokens.iter().map(|t| t.name.as_str()).collect();
+    format!("{} ({})", names.len(), names.join(", "))
+}
+
+/// At SIGHUP: the tokens of the file in place of those in force. A file that a start would refuse changes nothing, so
+/// a slip of the pen closes no door.
+fn read_again(access: &Access, file: &Path) {
+    match open::read(file) {
+        Ok(tokens) => {
+            let names = names(&tokens);
+            access.replace(tokens);
+            tracing::info!(tokens = %names, "the tokens file is read again");
+        }
+        Err(failure) => {
+            let why = format!("{}: {}", failure.problem.title, failure.problem.detail);
+            tracing::error!(%why, "the tokens file is refused: the tokens in force stay");
+        }
+    }
+}
+
+/// The refusal of the second engine user, whose password comes from a file and not from the URL.
+fn public_user(e: &Error) -> Failure {
+    let mut failure = Failure::store(e);
+    if e.refuses_login() {
+        failure.problem.title = format!("ClickHouse refused the login of {PUBLIC_USER}");
+        failure.problem.fix = vec![SETS_PASSWORDS.to_owned()];
+    }
+    failure
+}
+
+/// What serves, for whom, and what stands open. `edge`: the environment names the network of the proxy service.
+fn say(config: &Config, tokens: &str, addr: SocketAddr, edge: bool) {
     let access = config.serve.access.as_str();
-    let tokens = format!("{} ({})", names.len(), names.join(", "));
     tracing::info!(%addr, access, %tokens, "listening");
     let proxied = env::proxied();
     if public_without_proxy(&config.serve, proxied) {
         tracing::warn!("{NO_PROXY}");
     }
-    let edge = std::env::var_os(EDGE).is_some_and(|v| !v.is_empty());
     let behind = proxied || edge || !config.serve.trusted_proxies.is_empty();
     if !addr.ip().is_loopback() && !behind {
         tracing::warn!("plain HTTP on a non-loopback address; turn on the proxy profile for TLS");
@@ -186,24 +272,68 @@ fn listen_addr(text: Option<&str>) -> Result<SocketAddr, Failure> {
     })
 }
 
-/// Refuses a cookie key that is missing, breaks a file rule or is not 64 hex characters on one line. The refusal holds
-/// no byte of the file.
-fn cookie_key(path: &Path) -> Result<(), Failure> {
-    let what = "the key of the session cookie";
-    let again = "bigbrotr init --secrets".to_owned();
-    let secret = read_secret(path).map_err(|why| match why {
-        Refused::Missing => open::unusable(what, path, why.to_string(), vec![again.clone()]),
+/// The network of `BIGBROTR_EDGE_SUBNET`, whose peers but the gateway are trusted to name their client.
+fn edge(text: Option<&str>) -> Result<Option<Block>, Failure> {
+    let text = text.map(str::trim).filter(|t| !t.is_empty());
+    text.map(str::parse).transpose().map_err(|_| {
+        Failure::usage(
+            format!("{EDGE} is not a network"),
+            format!("{EDGE} takes the form 172.31.255.0/28, with no bit set after the prefix"),
+            vec![format!("unset {EDGE}")],
+        )
+    })
+}
+
+/// Writes each missing secret file.
+const WRITES_SECRETS: &str = "bigbrotr init --secrets";
+/// Starts `migrate`, which sets the password of each ClickHouse user from its file (docs/spec/deploy.md#secrets).
+const SETS_PASSWORDS: &str = "docker compose up -d";
+
+/// The secret file `what` at `path`, under the file rules. A refusal holds no byte of it.
+fn secret(what: &str, path: &Path) -> Result<Secret, Failure> {
+    read_secret(path).map_err(|why| match why {
+        Refused::Missing => {
+            open::unusable(what, path, why.to_string(), vec![WRITES_SECRETS.to_owned()])
+        }
         _ => open::refused(what, path, &why),
-    })?;
-    let bytes = secret.bytes();
-    let line = bytes.strip_suffix(b"\n").unwrap_or(bytes);
-    if line.len() == 64 && line.iter().all(u8::is_ascii_hexdigit) {
-        return Ok(());
+    })
+}
+
+/// The cookie key: 64 hex characters on one line.
+fn cookie_key(path: &Path) -> Result<[u8; 32], Failure> {
+    let what = "the key of the session cookie";
+    let secret = secret(what, path)?;
+    let mut key = [0; 32];
+    if secret
+        .line()
+        .is_ok_and(|line| hex::decode_to_slice(line, &mut key).is_ok())
+    {
+        return Ok(key);
     }
     // A new key ends the open sessions and nothing else.
     let gone = format!("rm {}", shell_word(&crate::key::shown(path)));
     let why = "it is not one line of 64 hex characters".to_owned();
-    Err(open::unusable(what, path, why, vec![gone, again]))
+    Err(open::unusable(
+        what,
+        path,
+        why,
+        vec![gone, WRITES_SECRETS.to_owned()],
+    ))
+}
+
+/// The password of `reader_public`.
+fn password(path: &Path) -> Result<String, Failure> {
+    let what = "the password of reader_public";
+    let secret = secret(what, path)?;
+    let line = secret.line().map_err(|rule| {
+        let fix = vec![
+            format!("rm {}", shell_word(&crate::key::shown(path))),
+            WRITES_SECRETS.to_owned(),
+            SETS_PASSWORDS.to_owned(),
+        ];
+        open::unusable(what, path, rule.to_owned(), fix)
+    })?;
+    Ok(line.to_owned())
 }
 
 /// The check of `/readyz` and `bigbrotr health serve`: both engines answer and hold the schema of this binary. `Err` is

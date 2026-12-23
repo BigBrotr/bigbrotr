@@ -8,15 +8,14 @@ use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
 use serde_json::{Value, json};
 
-use crate::init::answers::shown;
 use crate::key::npub_text;
 use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
 use super::kinds::{Left, Rule};
 use super::{
-    Collect, Config, Connections, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR, Load,
-    MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window, build,
-    census, derived, keys, kinds, serve,
+    Collect, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
+    Load, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window,
+    build, census, derived, keys, kinds, serve,
 };
 
 impl File {
@@ -401,7 +400,7 @@ impl File {
         };
         // A value that is the same in the file, in the document and in the text.
         let plain = |key: &str, value: Value| setting(key, value, origin(key));
-        let urls = |list: &[RelayUrl]| json!(list.iter().map(shown).collect::<Vec<_>>());
+        let urls = |list: &[RelayUrl]| json!(list.iter().map(RelayUrl::shown).collect::<Vec<_>>());
         let (relays, inputs) = match &config.relays {
             Relays::Discovered => (json!("discovered"), "active relays"),
             Relays::Listed(list) => (urls(list), "listed relays"),
@@ -506,6 +505,13 @@ impl File {
         }
         values.extend([
             plain("resources.memory", json!(derived.memory)),
+            plain(
+                "resources.cores",
+                match config.cores {
+                    Cores::Auto => json!("auto"),
+                    Cores::Fixed(n) => json!(n),
+                },
+            ),
             setting(
                 "resources.connections",
                 json!({"sockets": c.sockets(), "live": c.live, "history": c.history_pool}),
@@ -525,6 +531,7 @@ impl File {
                     "census_gap_ms": derived.census_gap.as_millis(),
                 }),
             ),
+            plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
         for (key, value) in serve::shown(&config.serve) {

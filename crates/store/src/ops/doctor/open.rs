@@ -6,7 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use schemars::JsonSchema;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, timeout_at};
 
 use super::day::{Day, Limits, ROWS, over};
@@ -26,7 +26,7 @@ const NEAR: usize = 4_096;
 pub(super) const TIME: Duration = Duration::from_secs(5);
 
 /// The part of the open insert days that this run checked.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct InvariantsPart {
     /// The acknowledged epochs of the open insert days.
     pub epochs: u64,

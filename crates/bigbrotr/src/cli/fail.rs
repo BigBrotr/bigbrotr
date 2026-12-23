@@ -2,9 +2,10 @@
 //! (docs/spec/cli.md#exit-codes, docs/spec/code.md#errors).
 
 use std::io::IsTerminal;
+use std::path::Path;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, typed};
 use bigbrotr_query::ReadError;
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
@@ -98,9 +99,9 @@ impl Failure {
         Failure::new(
             Class::Usage,
             ProblemType::Unbuilt,
-            format!("bigbrotr {command} is not in this build"),
+            format!("bigbrotr {command} does not run yet"),
             format!(
-                "this build reads the arguments of {command} but does not run it yet; nothing was done"
+                "a later version runs it; this one reads the arguments of {command} and does nothing"
             ),
             Vec::new(),
         )
@@ -161,12 +162,26 @@ impl Failure {
     }
 }
 
+/// The way forward for what is on the host and not in the install folder: a file, one that a command also reads as
+/// `-`, and a folder.
+pub(crate) const COPY_FILE: &str = "copy the file into it";
+pub(crate) const COPY_OR_GIVE: &str = "copy the file into it, or give it on standard input (-)";
+pub(crate) const COPY_FOLDER: &str = "copy the folder into it";
+
+/// Why `path` is not found when it is on the host: the `cli` service sees the install folder alone
+/// (docs/spec/cli.md#rules). `None` for a path that is there, and outside the service, where every path is in sight.
+pub(crate) fn out_of_sight(in_service: bool, path: &Path, forward: &str) -> Option<String> {
+    (in_service && !path.exists()).then(|| {
+        format!("this command runs in a container that sees only the install folder: {forward}")
+    })
+}
+
 /// A relay URL under URL rules v1, or a usage failure that names the rule, never the input.
 pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
-    canonical(input).map_err(|e| {
+    typed(input).map_err(|e| {
         bad_url(
             &e.to_string(),
-            "write the URL as ws://host or wss://host of a public host",
+            "write the host of the relay, as nos.lol, or its whole URL, as wss://nos.lol",
         )
     })
 }
@@ -262,6 +277,26 @@ impl Action<'_> {
             bigbrotr_core::shell_word(self.name)
         );
         Failure::usage(title, detail, vec![command])
+    }
+}
+
+#[cfg(test)]
+mod texts {
+    use super::*;
+
+    // Property: a path that is not found in the `cli` service gets the line that says why, with standard input as a way
+    // where a command reads it; a path that is there and a run outside the service get none. Source of truth:
+    // docs/spec/cli.md#rules. (In the service itself: `deploy::cli`.)
+    #[test]
+    fn path_outside_the_install_folder() {
+        let line = "this command runs in a container that sees only the install folder: copy the file into it";
+        let gone = Path::new("/nonexistent");
+        let said = |in_service, path, forward| out_of_sight(in_service, path, forward);
+        assert_eq!(said(true, gone, COPY_FILE).as_deref(), Some(line));
+        let or = format!("{line}, or give it on standard input (-)");
+        assert_eq!(said(true, gone, COPY_OR_GIVE), Some(or));
+        assert_eq!(said(true, Path::new("/"), COPY_FILE), None);
+        assert_eq!(said(false, gone, COPY_FILE), None);
     }
 }
 

@@ -3,8 +3,9 @@
 
 use std::collections::HashMap;
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::Level;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
@@ -12,14 +13,17 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
+use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
-use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
+use crate::config::edit::{Change, Lowered, Stored, changes};
+use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
+use crate::date::now_ms;
 use crate::doc::{KeepPlan, RankPlan, RankPublishPlan};
-use crate::init::answers::shown;
 use crate::key::{identity, npub_text, secret_mode};
 use crate::login::{self, User};
 use crate::render::form::{disk_size, gb1, thousands};
@@ -56,6 +60,105 @@ pub(crate) fn compare(
     let rank = rank(checked, urls, env);
     memory(checked, root);
     Around { relays, keep, rank }
+}
+
+/// The time in which `changed` counts the stored rows (start value): a large kind of the whole network takes minutes,
+/// and the check of a file answers at once.
+const COUNT: Duration = Duration::from_secs(15);
+
+/// What the file changes against `old`, the file of the last `config env`, with the stored rows that a `prune` of each
+/// kind that goes down would take: the plan of its `--dry-run`, from the engines that `env` names.
+pub(crate) fn changed(
+    checked: &mut Checked,
+    old: Result<Checked, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Vec<Change> {
+    let old = match old {
+        Ok(old) => old,
+        Err(why) => {
+            checked.notes.push(format!(
+                "{why}; the keys that change against it are not named here"
+            ));
+            return Vec::new();
+        }
+    };
+    let clickhouse = login::clickhouse(User::Admin, &env).ok().flatten();
+    let urls = clickhouse.zip(login::postgres(&env).ok().flatten());
+    let mut left = COUNT;
+    let mut unread = None;
+    let count = |lowered: &Lowered<'_>| {
+        let (clickhouse, postgres) = urls.as_ref()?;
+        if unread.is_some() {
+            return None;
+        }
+        let start = std::time::Instant::now();
+        let stored = read(async {
+            let stored = stored(clickhouse, postgres, lowered);
+            let late = |_| format!("no answer in {} s", COUNT.as_secs());
+            tokio::time::timeout(left, stored).await.map_err(late)?
+        });
+        left = left.saturating_sub(start.elapsed());
+        stored.map_err(|why| unread = Some(why)).ok()
+    };
+    let changes = changes(checked, &old, count);
+    if let Some(why) = unread {
+        checked.notes.push(format!(
+            "the stored rows of the kinds that go down are not counted: {why}; bigbrotr prune --dry-run counts them"
+        ));
+    }
+    changes
+}
+
+/// The dry run of the `prune` that lowers or removes the stored rows of `lowered`.
+async fn stored(clickhouse: &str, postgres: &str, lowered: &Lowered<'_>) -> Result<Stored, String> {
+    let list = KindList::parse(lowered.kinds)?;
+    let action = Action::Kinds {
+        to: match lowered.to {
+            Level::Lean => Some(Poorer::Lean),
+            Level::Meta => Some(Poorer::Meta),
+            Level::Full | Level::Skip => None,
+        },
+        before: None,
+        stores: vec![lowered.to; list.kinds().len()],
+        list,
+    };
+    let problem = |e: bigbrotr_store::Error| e.problem().title;
+    let store = Store::connect_once(clickhouse, postgres)
+        .await
+        .map_err(problem)?
+        .ending_dropped_reads();
+    let plan = prune::apply(&store, action, None, true)
+        .await
+        .map_err(problem)?;
+    let kinds = plan.kinds.iter().filter(|k| k.events > 0).map(|k| k.kind);
+    Ok(Stored {
+        kinds: kinds::runs(kinds).replace(", ", ","),
+        events: plan.kinds.iter().map(|k| k.events).sum(),
+        bytes: plan.bytes,
+    })
+}
+
+/// Whether each role runs what the install folder gives it `now`, from the status rows of the PostgreSQL that `env`
+/// names, and since when collect has run. No role is compared when it does not answer, which is a note.
+pub(crate) fn applied(
+    now: &Installed,
+    env: impl Fn(&str) -> Option<String>,
+    notes: &mut Vec<String>,
+) -> Applied {
+    let Ok(Some(url)) = login::postgres(&env) else {
+        return Applied::default();
+    };
+    let rows = read(async {
+        let rows = async { Coordination::connect_once(&url).await?.snapshot(1).await };
+        rows.await.map_err(|e| e.to_string())
+    });
+    match rows {
+        Ok(rows) => Applied::of(now, rows.governor.as_ref(), &rows.roles, now_ms()),
+        Err(_) => {
+            notes.push("the status rows are not read, so no role is compared".to_owned());
+            Applied::default()
+        }
+    }
 }
 
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a
@@ -104,7 +207,7 @@ fn read_by(config: &Config, registry: &[Registered]) -> (u64, Vec<String>) {
                     };
                     warnings.push(format!(
                         "{} is {what} in the registry, so collect does not read it",
-                        shown(url)
+                        url.shown()
                     ));
                     false
                 })
@@ -302,7 +405,7 @@ fn rank(
                 };
                 let message = format!(
                     "[rank.publish] relays[{i}] = \"{}\" {why}: {first}; ask its operator first",
-                    shown(relay)
+                    relay.shown()
                 );
                 warnings.push(("rank.publish.relays", "not-own-relay", message));
             }
@@ -311,7 +414,7 @@ fn rank(
                 secret_mode: secret_mode(&env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
-                relays: publish.relays.iter().map(shown).collect(),
+                relays: publish.relays.iter().map(RelayUrl::shown).collect(),
                 first_push_events: pushed,
                 first_push_bytes: pushed.map(|events| events * ASSERTION),
             })
@@ -393,7 +496,8 @@ fn contact_key(config: &Config) -> Option<PubKey> {
     }
 }
 
-/// Warns when `memory` is above what the machine whose `/proc` and `/sys` are under `root` has available.
+/// Warns when `memory` is above the RAM of the machine whose `/proc` is under `root`: all of it, because an installation
+/// that runs here has its part already.
 fn memory(checked: &mut Checked, root: &Path) {
     let Some((_, derived)) = &checked.valid else {
         return;
@@ -403,14 +507,13 @@ fn memory(checked: &mut Checked, root: &Path) {
         None => checked.notes.push(
             "the memory of this machine is not known: /proc/meminfo cannot be read".to_owned(),
         ),
-        Some(host) if memory > host.available => {
+        Some(host) if memory > host.total => {
             let message = format!(
-                "memory = \"{}\" is above the {} GB of RAM available here (the smaller of MemAvailable and the \
-                 container limit; an installation that runs here uses a part of it)",
+                "memory = \"{}\" is above the {} GB of RAM of this machine",
                 crate::config::size::text(memory),
-                gb1(host.available)
+                gb1(host.total)
             );
-            warn(checked, "resources.memory", "available-memory", message);
+            warn(checked, "resources.memory", "machine-memory", message);
         }
         Some(_) => {}
     }

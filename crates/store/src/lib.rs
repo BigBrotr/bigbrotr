@@ -4,6 +4,7 @@
 //! store-schema), `ops` with `OpsCmd` (lane store-ops) (docs/spec/code.md#lanes).
 
 pub mod alias;
+pub mod applied;
 pub mod calendar;
 pub mod canon;
 pub mod census;
@@ -28,6 +29,7 @@ pub mod pg;
 mod problem;
 pub mod rank;
 mod reach;
+pub mod reading;
 pub mod registry;
 pub mod sql;
 #[cfg(feature = "testkit")]
@@ -147,7 +149,7 @@ pub enum Error {
     /// (docs/spec/cli.md#exit-codes). `detail` names both, `fix` the list of the backups.
     BackupNotFound { detail: String, fix: String },
     /// `prune` refused before it changed anything: the file still collects the months, the confirmation is not the
-    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on.
+    /// month, or the user may not drop (docs/spec/config.md#prune). `fix` is the way on, one step a line.
     PruneRefused { reason: String, fix: String },
     /// A prune action holds the advisory lock `prune` in another process (docs/spec/data.md#prune-restart).
     PruneRunning { detail: String },
@@ -202,6 +204,14 @@ pub enum Error {
     SqlRefused { reason: String, fix: String },
 }
 
+impl Error {
+    /// ClickHouse refused a query because its user runs as many as it may at once: the same query can pass later.
+    pub fn is_busy(&self) -> bool {
+        // TOO_MANY_SIMULTANEOUS_QUERIES
+        matches!(self, Error::ClickHouse { source: clickhouse::error::Error::BadResponse(text), .. }
+            if text.starts_with("Code: 202."))
+    }
+}
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -214,7 +224,7 @@ impl fmt::Display for Error {
             },
             Error::Changed { engine, file } => write!(
                 f,
-                "migrations/{engine}/{file}: another build made this database, and no build before the release 0.1.0 keeps \
+                "migrations/{engine}/{file}: another build made this database, and no build before the release 1.0.0 keeps \
                  data: stop the installation, delete the folder BIGBROTR_DATA (./data by default) and start again"
             ),
             Error::Newer {
@@ -395,21 +405,39 @@ impl Store {
     /// admin user of the engine. An engine that takes no connection is tried 3 times in 6 s: this is the connect of a
     /// command, for which a person waits.
     pub async fn connect(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
-        Store::reach(clickhouse_url, postgres_url, Tries::patient).await
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        Store::reach(&ch, &pg, Tries::patient).await
     }
 
     /// `connect` with one try: for a check of how the engines are now, and for a caller that tries again itself.
     pub async fn connect_once(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
-        Store::reach(clickhouse_url, postgres_url, Tries::one).await
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        Store::reach(&ch, &pg, Tries::one).await
+    }
+
+    /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
+    /// user takes its password from a secret file (docs/spec/deploy.md#secrets).
+    pub async fn connect_as(
+        clickhouse_url: &str,
+        postgres_url: &str,
+        user: &str,
+        password: &str,
+    ) -> Result<Store, Error> {
+        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
+        let ch = ClickHouseUrl {
+            user: user.to_owned(),
+            password: password.to_owned(),
+            ..ch
+        };
+        Store::reach(&ch, &pg, Tries::patient).await
     }
 
     async fn reach(
-        clickhouse_url: &str,
-        postgres_url: &str,
+        ch: &ClickHouseUrl,
+        pg: &tokio_postgres::Config,
         tries: fn() -> Tries,
     ) -> Result<Store, Error> {
-        let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
-        let client = clickhouse_client(&ch);
+        let client = clickhouse_client(ch);
         let mut asked = tries();
         // The client connects at the first request: this one fails at once on a wrong address, user or database.
         loop {
@@ -420,11 +448,11 @@ impl Store {
             };
             match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
                 Ok(wait) => tokio::time::sleep(wait).await,
-                Err(e) => return Err(beside(e, &pg).await),
+                Err(e) => return Err(beside(e, pg).await),
             }
         }
-        let shared = pg::Shared::open(&pg, tries()).await?;
-        Ok(Store::of(client, shared, &ch, &pg))
+        let shared = pg::Shared::open(pg, tries()).await?;
+        Ok(Store::of(client, shared, ch, pg))
     }
 
     #[cfg(feature = "testkit")]
@@ -435,6 +463,14 @@ impl Store {
         let client = clickhouse_client(ch);
         answers(&client).await?;
         Store::unasked(client, ch, pg).await
+    }
+
+    /// The store whose reads end in ClickHouse when their caller stops waiting for them.
+    pub fn ending_dropped_reads(mut self) -> Store {
+        self.ch = self
+            .ch
+            .with_setting("cancel_http_readonly_queries_on_client_close", "1");
+        self
     }
 
     /// One statement that reads nothing: an error when ClickHouse does not answer now.
@@ -501,6 +537,11 @@ impl Store {
     /// The crates that may use it are those that may depend on an engine client (docs/spec/code.md#interfaces).
     pub fn clickhouse(&self) -> &clickhouse::Client {
         &self.ch
+    }
+
+    /// The client of this store for a read of the read path, which a request can count.
+    pub fn reading(&self) -> reading::Reading {
+        self.ch.clone().into()
     }
 
     pub(crate) fn clickhouse_url(&self) -> &ClickHouseUrl {
@@ -632,11 +673,11 @@ pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
 /// The database commands of the binary, flattened into its command tree (docs/spec/code.md#workspace).
 #[derive(clap::Subcommand, Debug)]
 pub enum StoreCmd {
-    /// Apply the pending migrations of both engines, then exit (docs/spec/cli.md#migrate)
+    /// Apply pending schema migrations; --dry-run prints the plan
     Migrate(migrations::MigrateCmd),
     #[command(flatten)]
     Ops(ops::OpsCmd),
-    /// Run SQL, or open the ClickHouse client, as the reader user (docs/spec/cli.md#sql)
+    /// Run SQL, or open the ClickHouse client, as the reader user
     Sql(sql::SqlCmd),
 }
 

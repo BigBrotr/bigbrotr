@@ -48,6 +48,7 @@ pub(super) async fn relay(
     now_ms: i64,
     collections: Option<&Collections>,
 ) -> Result<RelayDoc, LookupError> {
+    door.finds(url)?;
     let reads = Reads::of(door).await?;
     let store = door.store;
     let r = registry::one(store, url.as_str())

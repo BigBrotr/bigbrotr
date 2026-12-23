@@ -550,6 +550,7 @@ async fn unserved_id_covers_window() {
             filter: "{}".into(),
             started_ms: now_ms(),
             retries: None,
+            asked: true,
         }))
         .await
         .unwrap();

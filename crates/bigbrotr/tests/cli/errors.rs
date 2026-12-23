@@ -133,7 +133,10 @@ async fn retry_carries_a_short_restart() {
     let ((ch, _one), (pg, _other)) = (through(&ch).await, through(&pg).await);
     let (code, out, text) = run(&["reconcile"], &ch, &pg);
     assert_eq!((code, text.as_str()), (Some(0), ""), "{out}");
-    assert!(out.starts_with("cursors"), "{out}");
+    assert!(
+        out.starts_with("ok\t") && out.contains("\ncursors\t"),
+        "{out}"
+    );
 }
 
 // Property: a statement that ClickHouse refuses for its memory limit is `store-refused` with the code of the engine,

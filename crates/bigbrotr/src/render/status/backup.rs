@@ -1,15 +1,16 @@
-//! `bigbrotr status backup` (docs/spec/cli.md#status, "Parts"): the target, the last backup and its error, the verify
-//! cycle and its failures, and the commands to go on.
+//! `bigbrotr status backup` (docs/spec/cli.md#status, "Parts"): whether there is a good backup and the commands to go on,
+//! then the target, the last backup and its error, the verify cycle and its failures.
 
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field, inert_line};
 use super::super::screen::Screen;
 use super::{LABEL, inert_all};
 use crate::cli::Style;
-use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState};
+use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState, late};
 
 pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
+    s.answer(&answer(doc, style), &inert_all(&doc.fix));
     let ago = |at: i64| format!("{} ago", age_between(at, doc.as_of_ms));
     let target = match doc.target.as_deref() {
         None => "maintain has not given a first tick yet".to_owned(),
@@ -91,6 +92,43 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             s.row(label, &[facts]);
         }
     }
-    s.fix(LABEL, &inert_all(&doc.fix));
     s.end()
+}
+
+/// Whether there is a good backup, and what went wrong with the last one.
+fn answer(doc: &BackupDoc, style: &Style) -> String {
+    let old = |at: i64| age_between(at, doc.as_of_ms);
+    let failed = |run: &Option<RunRow>| run.as_ref().is_some_and(|r| r.state == RunState::Failed);
+    let good = doc.last_ok_ms.map_or_else(
+        || "There is no good backup yet.".to_owned(),
+        |at| format!("The newest good one is {} old.", old(at)),
+    );
+    let text = if doc.target.as_deref() == Some(NO_TARGET) {
+        "There is no backup: if the disk is lost, everything is lost.".to_owned()
+    } else if doc.failures > 0 {
+        let parts = counted(style, doc.failures, "part", "parts");
+        format!("The backup is damaged: {parts} did not pass the check.")
+    } else if failed(&doc.run) {
+        format!("The last backup failed. {good}")
+    } else if failed(&doc.verify_run) {
+        format!("The last check of the backup failed. {good}")
+    } else if let Some(at) = doc.last_ok_ms {
+        match late(at, doc.as_of_ms) {
+            true => format!("The backup is late. {good}"),
+            false => format!("The backup works: the newest is {} old.", old(at)),
+        }
+    } else if doc.target.is_none() {
+        "Maintain has not started yet: no backup was made.".to_owned()
+    } else {
+        good
+    };
+    match &doc.running {
+        _ if !doc.fix.is_empty() => text,
+        // Its row stays after its process died, so only its start is known.
+        Some(r) => format!(
+            "{text} A run that started {} ago has not ended yet.",
+            old(r.started_ms)
+        ),
+        None => format!("{text} Nothing to do."),
+    }
 }

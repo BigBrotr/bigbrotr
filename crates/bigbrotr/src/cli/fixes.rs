@@ -11,7 +11,7 @@ use super::Cli;
 use crate::alerts;
 
 /// What a placeholder of a command can stand for.
-const VALUES: [&str; 12] = [
+const VALUES: [&str; 14] = [
     "collect",
     "postgres",
     "0.5.0",
@@ -22,13 +22,15 @@ const VALUES: [&str; 12] = [
     "identity",
     "--yes",
     "--before 2025-01",
+    "4,30023",
+    " --to lean",
     " --out /mnt/x",
     "",
 ];
 
 /// The subcommands of Compose that the texts name, with the options that take no value and those that take one
 /// (docs.docker.com/reference/cli/docker/compose).
-const COMPOSE: [(&str, &[&str], &[&str]); 9] = [
+const COMPOSE: [(&str, &[&str], &[&str]); 10] = [
     (
         "up",
         &["-d", "--wait", "--force-recreate", "--no-recreate"],
@@ -39,6 +41,7 @@ const COMPOSE: [(&str, &[&str], &[&str]); 9] = [
     ("restart", &[], &[]),
     ("start", &[], &[]),
     ("stop", &[], &[]),
+    ("kill", &[], &["-s"]),
     ("pull", &[], &[]),
     ("down", &[], &[]),
     ("exec", &["-T"], &[]),
@@ -59,15 +62,20 @@ const SERVICES: [&str; 9] = [
 
 /// Literals that start with the name of this program or of Compose and go on as a sentence or a title, with the command
 /// that each names.
-const SENTENCES: [(&str, &str); 13] = [
+const SENTENCES: [(&str, &str); 15] = [
     ("bigbrotr has another version", "bigbrotr"),
     (
         "bigbrotr init {}{DOT}this folder becomes an installation",
         "bigbrotr init",
     ),
+    ("bigbrotr {command} does not run yet", "bigbrotr {command}"),
     (
-        "bigbrotr {command} is not in this build",
-        "bigbrotr {command}",
+        "bigbrotr config check -v has them all",
+        "bigbrotr config check -v",
+    ),
+    (
+        "bigbrotr prune [OPTIONS] <--before",
+        "bigbrotr prune --before <YYYY-MM>",
     ),
     (
         "bigbrotr init --secrets writes a missing one",
@@ -183,10 +191,11 @@ fn filled(command: &str, first: &str, others: &str) -> String {
     out + rest
 }
 
-/// Why no value makes `text` a command that runs, for each command that it chains with `&&`; `unbuilt`: the commands
-/// whose arguments this build reads and whose work it does not have.
+/// Why no value makes `text` a command that runs, for each command that it chains with `&&`, without the file that its
+/// output goes to; `unbuilt`: the commands whose arguments this build reads and whose work it does not have.
 fn wrong(text: &str, unbuilt: &[String]) -> Option<String> {
     text.split(" && ").find_map(|command| {
+        let command = command.split(" > ").next().unwrap_or(command);
         let away = |name: &String| {
             command
                 .strip_prefix("bigbrotr ")
@@ -223,7 +232,12 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// The string literals of `source` up to its test module, with their escapes read; no comment.
 fn literals(source: &str) -> Vec<String> {
-    let source = source.split("#[cfg(test)]\nmod tests").next().unwrap();
+    let source = ["mod", "pub(crate) mod", "pub(super) mod"]
+        .iter()
+        .fold(source, |s, tests| {
+            let head = format!("#[cfg(test)]\n{tests} tests");
+            s.split(head.as_str()).next().unwrap()
+        });
     let (mut found, mut rest) = (Vec::new(), source);
     while let Some(at) = rest.find(['"', '/', '\'']) {
         let here = &rest[at..];

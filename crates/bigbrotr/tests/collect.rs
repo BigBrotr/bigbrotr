@@ -1711,8 +1711,8 @@ async fn restart_gap_hostile_answers() {
     let db = TempDb::new().await;
     let net = replay(4, Vec::new(), Rate::off()).await;
     let all = urls(&net);
-    // Relay 3 joins at the restart: the first collect sends it no request, so its live `REQ` is its first request in
-    // a minute, which it serves, and its gap `REQ` the second, which it refuses.
+    // Relay 3 joins at the restart with a class: the first collect sends it no request and the second no probe, so its
+    // live `REQ` is its first request in a minute, which it serves, and its gap `REQ` the second, which it refuses.
     let first = live_only(&db, &all[..3]);
     live_open(&db, &first, 3).await;
     let (status, log) = first.term().await;
@@ -1741,6 +1741,7 @@ async fn restart_gap_hostile_answers() {
     )
     .unwrap();
 
+    flow::probed(&db, &all[3..], &[bigbrotr_replay::Class::Paged]).await;
     let second = live_only(&db, &all);
     wait_until("every relay has ended its gap session", &second, || async {
         let rows = gap_rows(&db).await;

@@ -126,7 +126,7 @@ async fn nostr_verdicts(db: &TempDb) -> (BTreeSet<String>, BTreeSet<String>) {
 
 // Property: a flipped byte in one stored `sig` is a bad signature and one in one stored `content` a bad id; scrub
 // checks every row, names both ids and exits 3 with `ok` false, and a record with no flip exits 0 with `ok` true. The
-// binary renders the text from `ok` (crates/bigbrotr/src/render.rs, `scrub_terminal_pipe_and_quiet`). Source of truth:
+// binary renders the text from `ok` (crates/bigbrotr/src/render/ops.rs, `scrub_in_a_pipe`). Source of truth:
 // the two rows the test changed, and the `nostr` crate's verification of every stored row.
 #[tokio::test]
 async fn finds_flipped_byte() {

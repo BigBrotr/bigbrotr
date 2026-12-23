@@ -1,0 +1,114 @@
+$ bigbrotr status
+verdict   fail
+          CollectionPaused: a value of many words a value of many words a value
+          of many words a value of many words a value of many words a value of
+          many words a value of many words a value of many words a value of many
+          words a…
+          fix: bigbrotr status disk
+setup     heartbeat off · how: https://bigbrotr.com/docs/0.6/setup
+bigbrotr 0.6.0 · up 58 d 2 h · config 5e1d07c2 applied · 2027-07-09 09:40 UTC
+collect   ○ stale     last tick 115740740 d 17 h ago, its last numbers:
+                      4,294,967,295 of 25,769,803,770 relays answer
+                      4,294,967,295 connect now · 4,294,967,295 are down
+                      4,294,967,295 wait · 4,294,967,295 refuse
+                      4,294,967,295 are read once a day
+                      10000000000000.0 events/s stored
+                      live 1000000000.0 s behind for 2 min, an alert after 5 min
+                      !
+          fix: docker compose up -d collect
+census    ● running   last check 4 min ago
+maintain  ● idle      next: backup in 12 min · verify in 42 min
+stored    about 10,000.00 billion events · 10,000.00 billion sightings
+          on 4,294,967,295 relays · today 10,000.00 billion
+          yesterday 10,000.00 billion
+history   stopped: the disk is almost full !
+traffic   998.9 of 999TB this month · the cap is reached on 2027-07-09 !
+disk      999 TB used · 41 GB free of 999 TB ✗
+          history stops below 52 GB · live below 41 GB · inserts below 31 GB
+backup    s3 · last ok 31 h ago
+          verified 4,294,967,295 of 4,294,967,295 partitions
+          ✗ the verify of 1970-01-01 00:00 UTC failed
+memory    collect 1.6 of 1.64 GB !
+alerts    CollectionPaused · critical · since 1970-01-01 00:00 UTC
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          TextIndexStopped · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          RecordPartBroken · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          ended in the last 24 h: RefusedHigh 15:40 → 22:10 UTC
+          RefusedHigh 15:40 → 22:10 UTC · RefusedHigh 15:40 → 22:10 UTC
+          RefusedHigh 15:40 → 22:10 UTC · RefusedHigh 15:40 → 22:10 UTC
+warnings  CollectionPaused · critical · since 1970-01-01 00:00 UTC
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          TextIndexStopped · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+          RecordPartBroken · critical · since 1970-01-01 00:00 UTC · x
+            fix: bigbrotr config env && docker compose up -d
+                 bigbrotr relay show
+                 wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+                 aaaaaaaaaaa
+notify    on · heartbeat stopped at 1970-01-01 00:00 UTC
+          ✗ last alert failed since 1970-01-01 00:00 UTC: no answer in 10 s no
+          answer in 10 s no answer in 10 s no answer in 10 s no answer in 10 s
+          no answer in 10 s no answer in 10 s no answer in 10 s no answer in 10
+          s
+          ✗ last heartbeat failed at 1970-01-01 00:00 UTC: no answer in 10 s no
+          answer in 10 s no answer in 10 s no answer in 10 s no answer in 10 s
+          no answer in 10 s no answer in 10 s no answer in 10 s no answer in 10
+          s
+more      bigbrotr status collect|history|relays|census|disk|backup

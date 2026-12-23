@@ -24,10 +24,11 @@ use tokio::sync::mpsc;
 
 use super::eval::{Change, at};
 use super::metrics::AlertMetrics;
-use super::{PAGE, Severity, anchor};
+use super::{Severity, anchor};
 use crate::date::unix_ms;
 use crate::https::{self, HttpsClient};
 use crate::render::inert::inert_cut;
+use crate::site::here;
 use crate::status::HEARTBEAT;
 
 /// The variables that name the two secret files.
@@ -212,7 +213,7 @@ impl NotifyDoc {
             text: String::new(),
             content: String::new(),
             fix: vec!["bigbrotr status".to_owned()],
-            doc: PAGE.to_owned(),
+            doc: here("alerts"),
         };
         doc.with_line()
     }

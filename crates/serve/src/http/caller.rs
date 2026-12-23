@@ -1,0 +1,269 @@
+//! The access check (docs/spec/api.md#access). The front layer turns each request into its caller before any route
+//! matches, and a handler that reads takes the `Caller`: the query core as the ClickHouse user of this caller, which
+//! gives a secret relay path to an `ops` token alone. To take it is to enter the queue of the class of the caller, under
+//! its quotas (`share`).
+
+use std::net::IpAddr;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use axum::extract::{FromRequestParts, Request};
+use axum::http::request::Parts;
+use axum::http::{HeaderMap, HeaderValue, header};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
+use bigbrotr_query::{Budget, Query, RowCount};
+
+use super::client::{Client, Trust};
+use super::origins::Operator;
+use super::problem::Problem;
+use super::share::{Limits, Open, Pass, Shares, Standing};
+use crate::access::{Access, Holder};
+use crate::settings::Origin;
+use crate::tokens::Scope;
+use crate::web::{self, Reader};
+
+/// The state of the surfaces: who may ask, and a query core for each class of caller. It gives no core by itself; a
+/// handler gets one from its `Caller`.
+pub struct App {
+    pub access: Access,
+    /// As `reader`, with the relay paths as they are.
+    ops: Arc<Query>,
+    /// As `reader`, without the secret relay paths.
+    read: Arc<Query>,
+    /// As `reader_public`; `None` in `private` mode, in which nobody asks without a token.
+    anonymous: Option<Arc<Query>>,
+    trust: Trust,
+    /// `[serve] allowed_origins`.
+    origins: Vec<Origin>,
+    shares: Arc<Shares>,
+}
+
+impl App {
+    /// `private` mode. `operator` reads as `reader`.
+    pub fn private(access: Access, operator: Query) -> App {
+        App {
+            access,
+            read: Arc::new(operator.hiding_paths()),
+            ops: Arc::new(operator),
+            anonymous: None,
+            trust: Trust::default(),
+            origins: Vec::new(),
+            shares: Arc::new(Shares::new(Limits::START)),
+        }
+    }
+
+    /// `public` mode. `anonymous` reads as `reader_public`, the user of every request without a token.
+    pub fn public(access: Access, operator: Query, anonymous: Query) -> App {
+        App {
+            anonymous: Some(Arc::new(anonymous.anonymous())),
+            ..App::private(access, operator)
+        }
+    }
+
+    /// The peers whose forwarded headers count. None without this.
+    #[must_use]
+    pub fn trusting(self, trust: Trust) -> App {
+        App { trust, ..self }
+    }
+
+    /// The origins whose pages may send a token or a cookie. None without this.
+    #[must_use]
+    pub fn allowing(self, origins: Vec<Origin>) -> App {
+        App { origins, ..self }
+    }
+
+    pub(super) fn lists(&self, origin: &HeaderValue) -> bool {
+        self.origins
+            .iter()
+            .any(|listed| listed.as_str().as_bytes() == origin.as_bytes())
+    }
+
+    /// Whether a request with no token is one of an anonymous reader.
+    pub(super) fn is_public(&self) -> bool {
+        self.anonymous.is_some()
+    }
+
+    /// Other limits than `Limits::START`.
+    #[must_use]
+    pub fn limited(self, limits: Limits) -> App {
+        App {
+            shares: Arc::new(Shares::new(limits)),
+            ..self
+        }
+    }
+
+    /// The client of a request from `peer`.
+    pub(super) fn client(&self, peer: IpAddr, headers: &HeaderMap) -> Client {
+        self.trust.client(peer, headers)
+    }
+
+    /// One more try at the login from `address`: `429` over its limit.
+    pub(crate) fn try_login(&self, address: IpAddr) -> Result<(), Problem> {
+        self.shares.log_in(address)
+    }
+
+    /// The caller of a request from `address` for the raw `path`, at `now_s`. `None`: a request without a token in `private` mode, for
+    /// one of the few files that everybody gets.
+    pub(super) fn admit(
+        &self,
+        headers: &HeaderMap,
+        path: &str,
+        address: IpAddr,
+        now_s: u64,
+    ) -> Result<Option<Caller>, Problem> {
+        let public = self.is_public();
+        let holder = self.access.holder(headers, now_s)?;
+        let visit = Arc::new(Visit {
+            shares: Arc::clone(&self.shares),
+            address,
+            rows: RowCount::new(budget(holder.is_some()).max_rows_to_read),
+            pass: Mutex::default(),
+        });
+        let caller = match (holder, &self.anonymous) {
+            (Some(holder), _) => {
+                let ops = holder.scope == Scope::Ops;
+                Caller {
+                    holder: Some(holder),
+                    query: Arc::clone(if ops { &self.ops } else { &self.read }),
+                    reader: Reader::Token { public, ops },
+                    visit,
+                }
+            }
+            (None, Some(query)) => Caller {
+                holder: None,
+                query: Arc::clone(query),
+                reader: Reader::Visitor,
+                visit,
+            },
+            (None, None) if web::is_open(path) => return Ok(None),
+            (None, None) => return Err(Problem::token_required()),
+        };
+        Ok(Some(caller))
+    }
+
+    /// The reader of a page for a request that has no caller.
+    pub(super) fn nobody(&self) -> Reader {
+        if self.is_public() {
+            Reader::Visitor
+        } else {
+            Reader::Stranger
+        }
+    }
+}
+
+/// Who asks, as an extractor: a handler that takes it runs only for a request that may read. In `private` mode that is
+/// one with a token.
+#[derive(Clone)]
+pub struct Caller {
+    /// `None`: an anonymous request in `public` mode.
+    holder: Option<Holder>,
+    query: Arc<Query>,
+    reader: Reader,
+    visit: Arc<Visit>,
+}
+
+/// One request while it is answered. The clones of its `Caller` share it.
+struct Visit {
+    shares: Arc<Shares>,
+    address: IpAddr,
+    rows: RowCount,
+    pass: Mutex<Option<Pass>>,
+}
+
+impl Visit {
+    fn pass(&self) -> MutexGuard<'_, Option<Pass>> {
+        self.pass.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Caller {
+    /// The query core for this caller: its ClickHouse user, and the form in which it gets the relay paths.
+    pub fn query(&self) -> &Query {
+        &self.query
+    }
+
+    /// The budget of one request of this caller (docs/spec/api.md#budget).
+    pub fn budget(&self) -> Budget {
+        budget(self.has_token())
+    }
+
+    /// The reader of a page for this caller.
+    pub fn reader(&self) -> Reader {
+        self.reader
+    }
+
+    /// Enters the queue of its class, once for a request. The slot is free again when its reads end (`leave`).
+    async fn enter(&self) -> Result<(), Problem> {
+        if self.visit.pass().is_some() {
+            return Ok(());
+        }
+        let (visit, holder) = (&self.visit, self.holder.as_ref());
+        let pass = visit
+            .shares
+            .enter(holder, visit.address, visit.rows.clone())
+            .await?;
+        *visit.pass() = Some(pass);
+        Ok(())
+    }
+
+    /// The count of the rows of this request.
+    pub(super) fn rows(&self) -> &RowCount {
+        &self.visit.rows
+    }
+
+    /// Ends the reads of this request. The quota of its token after them, if it has one, and its place among the
+    /// requests of its address, which the answer keeps.
+    pub(super) fn leave(&self) -> (Option<Standing>, Option<Open>) {
+        let open = self.visit.pass().take().and_then(Pass::end);
+        let holder = self.holder.as_ref();
+        (holder.and_then(|h| self.visit.shares.of_token(h)), open)
+    }
+
+    fn has_token(&self) -> bool {
+        self.holder.is_some()
+    }
+
+    /// Whether the token opens the operator resources.
+    pub fn is_ops(&self) -> bool {
+        self.holder.as_ref().is_some_and(|h| h.scope == Scope::Ops)
+    }
+
+    /// The name of the token, for the log.
+    pub(super) fn name(&self) -> Option<&str> {
+        self.holder.as_ref().map(|h| h.name.as_str())
+    }
+}
+
+fn budget(has_token: bool) -> Budget {
+    if has_token {
+        Budget::OPERATOR
+    } else {
+        Budget::ANONYMOUS
+    }
+}
+
+impl<S: Sync> FromRequestParts<S> for Caller {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Caller, Problem> {
+        let caller = parts.extensions.get::<Caller>().cloned();
+        let caller = caller.ok_or_else(Problem::token_required)?;
+        caller.enter().await?;
+        Ok(caller)
+    }
+}
+
+/// Around every route that is marked `ops`: a token with that scope, or the problem that says what is missing. Nobody
+/// keeps an answer of such a route.
+pub(super) async fn ops_only(request: Request, next: Next) -> Response {
+    let mut response = match request.extensions().get::<Caller>() {
+        Some(caller) if caller.is_ops() => next.run(request).await,
+        Some(caller) if caller.has_token() => Problem::token_scope().into_response(),
+        _ => Problem::token_required().into_response(),
+    };
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response.extensions_mut().insert(Operator);
+    response
+}

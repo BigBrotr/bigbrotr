@@ -7,13 +7,15 @@ pub(crate) mod env;
 use std::fmt::Write as _;
 use std::path::Path;
 
+use bigbrotr_store::applied;
+use bigbrotr_store::ops::backup::COPIES;
 use bigbrotr_store::ops::doctor::WrongFolder;
-use clap::CommandFactory;
 use schemars::JsonSchema;
 use serde::Serialize;
 
-use crate::cli::{Cli, Failure, Global, Out, Shell, Style};
-use crate::config::{Checked, Finding};
+use crate::cli::{Failure, Global, Out, Shell, Style};
+use crate::config::seeds::Seeds;
+use crate::config::{Checked, Finding, NO_FILE};
 
 /// The command that starts what `config env` wrote.
 const START: &str = "docker compose up -d";
@@ -30,6 +32,8 @@ pub(crate) struct ConfigEnvDoc {
     /// The bind folders outside the install folder that are not mounted where the command ran: neither made nor
     /// checked. The first command of `then` makes them.
     not_mounted: Vec<String>,
+    /// The Compose project of the installation, which names its containers.
+    project: String,
     /// The commands to run now, in their order.
     then: Vec<String>,
 }
@@ -51,20 +55,19 @@ fn write(global: &Global) -> Result<env::Written, Failure> {
     env::write(env::Run::Again, || {
         let file = &global.config;
         let checked = checked(file);
-        match (checked.hash, checked.valid) {
-            (Some(hash), Some((_, derived))) => Ok((hash, (derived.memory, derived.split))),
-            _ => Err(Failure::config(
-                format!("{} has an error", file.display()),
-                format!(
-                    "{}; nothing was written",
-                    checked.errors.first().map_or("", |f| f.message.as_str())
-                ),
+        env::Toml::of(&checked).ok_or_else(|| {
+            Failure::config(
+                "config env wrote nothing".to_owned(),
+                checked
+                    .errors
+                    .first()
+                    .map_or(String::new(), |f| f.message.clone()),
                 vec![format!(
                     "bigbrotr config check -c {}",
                     bigbrotr_core::shell_word(&file.display().to_string())
                 )],
-            )),
-        }
+            )
+        })
     })
 }
 
@@ -88,6 +91,7 @@ pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
         files: written.files,
         folders: written.folders,
         not_mounted: written.unseen,
+        project: written.project,
         then: written.make.into_iter().chain([START.into()]).collect(),
     };
     Ok(out.document(&doc, |style| text(&doc, style)))
@@ -113,6 +117,7 @@ fn text(doc: &ConfigEnvDoc, style: &Style) -> String {
         );
     }
     if !style.quiet {
+        let _ = writeln!(s, "project{sep}{}", doc.project);
         for command in &doc.then {
             let _ = writeln!(s, "then: {command}");
         }
@@ -139,10 +144,10 @@ pub(crate) struct FilesPlan {
 pub(crate) const RULES: [&str; 3] = ["install-folder", "bind-folder", "generated-files"];
 
 /// Compares the working folder with what `config env` makes of the checked file, and adds what differs to its findings
-/// (docs/spec/config.md#errors). `None`: the file has an error, or the working folder is not its install folder.
-pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
-    let (_, derived) = checked.valid.as_ref()?;
-    let installed = env::installed(checked.hash.as_deref()?, (derived.memory, derived.split))?;
+/// (docs/spec/config.md#errors). `None`: the file has an error, or the working folder is not its install folder. The
+/// second value is for the comparison with the running roles.
+pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Installed)> {
+    let installed = env::installed(env::Toml::of(checked)?)?;
     let finding = |rule: &str, message: String| Finding {
         key: String::new(),
         line: None,
@@ -173,23 +178,50 @@ pub(crate) fn check(checked: &mut Checked) -> Option<FilesPlan> {
         );
         checked.warnings.push(finding(generated, message));
     }
-    Some(FilesPlan {
-        generated_current: found.stale.is_empty(),
+    let now = found.now();
+    let files = FilesPlan {
+        generated_current: now.current,
         data: found.data,
         uid: found.uid,
         free_bytes: found.free,
         not_mounted: found.unseen,
+    };
+    Some((files, now))
+}
+
+/// The copy of `bigbrotr.toml` that the last `config env` wrote for the backup (docs/spec/deploy.md#install-files): the
+/// file that the installation runs on once its `docker compose up -d` has ended.
+pub(crate) fn last_file(seeds: Option<Result<Seeds, String>>) -> Result<Checked, String> {
+    let path = format!("{COPIES}/bigbrotr.toml");
+    let last = crate::config::check(Path::new(&path), crate::date::today(), seeds);
+    match last.errors.first() {
+        None => Ok(last),
+        Some(error) if error.rule == NO_FILE => Err(format!("{path} is missing")),
+        Some(_) => Err(format!("{path} has an error")),
+    }
+}
+
+/// The file of `-c` and its install folder, for `status` and `doctor`. `None`: the working folder is not its install
+/// folder.
+pub(crate) fn file(path: &Path) -> Option<applied::File> {
+    let checked = checked(path);
+    if !env::is_install_folder() || !env::is_own_file(&checked.text) {
+        return None;
+    }
+    let toml = env::Toml::of(&checked);
+    let installed = toml.and_then(env::installed).and_then(Result::ok);
+    Some(applied::File {
+        path: path.display().to_string(),
+        valid: checked.valid.is_some() && checked.errors.is_empty(),
+        hash: checked.hash?,
+        installed: installed.map(|found| found.now()),
     })
 }
 
 /// The bind folders of another uid, in which a service cannot write, for `doctor` (docs/spec/deploy.md#data-folder).
 /// `file`: the one of `-c`.
 pub(crate) fn wrong_folders(file: &Path) -> Vec<WrongFolder> {
-    let read = || {
-        let checked = checked(file);
-        let (_, derived) = checked.valid.as_ref()?;
-        env::installed(checked.hash.as_deref()?, (derived.memory, derived.split))?.ok()
-    };
+    let read = || env::installed(env::Toml::of(&checked(file))?)?.ok();
     let wrong = |found: env::Installed| -> Vec<WrongFolder> {
         let of = |folder: &(String, u32)| {
             let refusal = found.owned_by(folder);
@@ -213,7 +245,12 @@ pub(crate) fn completions(shell: Shell, out: &Out) -> Result<u8, Failure> {
         Shell::Fish => Of::Fish,
     };
     let mut script = Vec::new();
-    clap_complete::generate(shell, &mut Cli::command(), "bigbrotr", &mut script);
+    clap_complete::generate(
+        shell,
+        &mut crate::cli::help::command(),
+        "bigbrotr",
+        &mut script,
+    );
     let script = String::from_utf8(script).map_err(|e| {
         Failure::internal("the completion script is not text".into(), e.to_string())
     })?;

@@ -93,6 +93,7 @@ async fn next_of(run: &mut Run, id: SessionId) -> Report {
             Report::Need { session, .. }
             | Report::Have { session, .. }
             | Report::Piece { session, .. }
+            | Report::Asked { session }
             | Report::Fetched { session, .. }
             | Report::Checkpoint { session, .. }
             | Report::Checked { session, .. }

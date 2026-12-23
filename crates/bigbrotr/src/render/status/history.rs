@@ -1,18 +1,21 @@
-//! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): how far history is, each input of
-//! the history credit against its threshold, and what holds the credit.
+//! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): what history does now, how far it
+//! is, and each limit of its speed beside the value of the last tick.
+
+use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
-use super::{LABEL, history_done, no_collect, runs, start};
+use super::{LABEL, NO_COLLECT, history_done, late, runs, start};
 use crate::cli::Style;
+use crate::status::PRUNE;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
     CHAIN_CALM, CHAIN_HOT, MERGES_CALM, MERGES_HOT, PARTS_CALM, PARTS_HOT, PARTS_STOP,
 };
 
-/// The column of the values of the inputs, after an indent of two spaces.
+/// The column of the values of the limits, after an indent of two spaces.
 const VALUE: usize = 14;
 /// A value that the last tick did not read (docs/spec/api.md#res-status).
 const NOT_READ: &str = "not read";
@@ -20,20 +23,28 @@ const NOT_READ: &str = "not read";
 pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
     let mut s = Screen::new(style, LABEL);
     if !doc.collects {
-        no_collect(&mut s, false);
+        s.answer::<&str>(NO_COLLECT, &[]);
         return s.end();
     }
+    answer(&mut s, doc, style);
     s.row("history", &[done(doc, style), windows(doc, style)]);
-    let credit = if doc.credit_cap_bytes == 0 {
-        "no credit: the last tick is of a job, not of collect".to_owned()
+    let mut speed = vec![if doc.credit_cap_bytes == 0 {
+        "not known: the last tick is of a job, not of collect".to_owned()
     } else {
-        let share = percent_whole(ratio(doc.credit_bytes, doc.credit_cap_bytes));
+        let share = percent_whole(speed(doc));
         match doc.credit_zero_since_ms {
-            Some(since) => format!("credit {share} for {}", age_between(since, doc.as_of_ms)),
-            None => format!("credit {share} of {}", bytes(doc.credit_cap_bytes)),
+            Some(since) => format!("{share} for {}", age_between(since, doc.as_of_ms)),
+            None => share,
         }
-    };
-    s.row("governor", &[vec![credit]]);
+    }];
+    if style.detail {
+        speed.push(format!(
+            "credit {} of {}",
+            bytes(doc.credit_bytes),
+            bytes(doc.credit_cap_bytes)
+        ));
+    }
+    s.row("speed", &[speed]);
     for (input, name, value, threshold) in inputs(doc, style) {
         // A value that is not read is past no threshold, and not under it either.
         let mark = if doc.held_by.contains(&input) {
@@ -51,8 +62,12 @@ pub(crate) fn history(doc: &HistoryDoc, style: &Style) -> String {
             s.line(&format!("{name}\t{value}\t{threshold}\t{}", mark.trim()));
         }
     }
-    answer(&mut s, doc, style);
     s.end()
+}
+
+/// The credit as a share of the most that it can be.
+fn speed(doc: &HistoryDoc) -> f64 {
+    ratio(doc.credit_bytes, doc.credit_cap_bytes)
 }
 
 fn done(doc: &HistoryDoc, style: &Style) -> Vec<String> {
@@ -62,20 +77,20 @@ fn done(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     }
 }
 
-/// `since all · open windows 2026-11 → 2027-05`.
+/// `since all · open months 2026-11 → 2027-05`.
 fn windows(doc: &HistoryDoc, style: &Style) -> Vec<String> {
     let Some(since) = &doc.since else {
         return Vec::new();
     };
     let open = match (&doc.open_from, &doc.open_to) {
-        (Some(from), Some(to)) if from == to => format!("open window {}", inert(from)),
+        (Some(from), Some(to)) if from == to => format!("open month {}", inert(from)),
         (Some(from), Some(to)) => format!(
-            "open windows {} {} {}",
+            "open months {} {} {}",
             inert(from),
             Mark::To.show(style),
             inert(to)
         ),
-        _ => "no open window".to_owned(),
+        _ => "no open month".to_owned(),
     };
     vec![format!("since {}", inert(since)), open]
 }
@@ -90,42 +105,42 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
     let mut all = vec![
         (
             Input::Parts,
-            "parts max",
+            "parts",
             doc.parts_max.map(|parts| format!("{}{place}", n(parts))),
-            format!("halves above {PARTS_HOT:.0}, zero above {PARTS_STOP:.0}"),
+            format!("half speed above {PARTS_HOT:.0}, none above {PARTS_STOP:.0}"),
         ),
         (
             Input::Merges,
             "merges",
             doc.merge_pool_share
-                .map(|m| format!("{} of the pool", share(m))),
-            format!("halves above {}", share(MERGES_HOT)),
+                .map(|m| format!("{} of their threads busy", share(m))),
+            format!("half speed above {}", share(MERGES_HOT)),
         ),
         (
             Input::Chain,
-            "chain",
+            "writes",
             doc.chain_share.map(|chain| {
                 format!(
-                    "{:.2} s of {} s, {}",
+                    "{:.2} s of each {} s, {}",
                     chain * doc.epoch_s,
                     doc.epoch_s,
                     share(chain)
                 )
             }),
-            format!("halves above {}", share(CHAIN_HOT)),
+            format!("half speed above {}", share(CHAIN_HOT)),
         ),
         (
             Input::Delayed,
-            "delayed",
+            "slowed",
             doc.delayed_inserts
-                .map(|d| format!("{} inserts in the last tick", n(d))),
-            "halves above 0".to_owned(),
+                .map(|d| format!("{} writes in the last tick", n(d))),
+            "half speed above 0".to_owned(),
         ),
         (
             Input::Wanted,
-            "wanted",
-            Some(n(doc.wanted)),
-            format!("no new NIP-77 session above {}", n(doc.wanted_max)),
+            "to fetch",
+            Some(format!("{} known ids", n(doc.wanted))),
+            format!("no new NIP-77 list above {}", n(doc.wanted_max)),
         ),
         (
             Input::Disk,
@@ -135,8 +150,9 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
         ),
         (
             Input::Cold,
-            "cold rows",
-            doc.cold_bytes.map(bytes),
+            "old months",
+            doc.cold_bytes
+                .map(|b| format!("{} not yet written", bytes(b))),
             format!("history waits at {}", bytes(doc.cold_quota_bytes)),
         ),
         (
@@ -152,7 +168,7 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
     all.extend(doc.transfer.map(|t| {
         (
             Input::Transfer,
-            "transfer",
+            "traffic",
             Some(format!("{} today", disk_size(t.today_bytes))),
             match t.quota_bytes {
                 0 => "the cap leaves history none".to_owned(),
@@ -163,135 +179,152 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
     all
 }
 
-/// What took the traffic of history, and when history goes on.
+/// What took the traffic of history, and when it goes on.
 fn traffic(t: &DayTransfer, now_ms: i64) -> String {
     const DAY_MS: i64 = 86_400_000;
     let Some(at) = t.next_quota_ms else {
-        return "live alone uses more than the cap gives: history waits until live takes less."
-            .to_owned();
+        return "live alone uses more traffic than transfer_per_month gives".to_owned();
     };
     if t.quota_bytes > 0 && at.div_euclid(DAY_MS) == now_ms.div_euclid(DAY_MS) + 1 {
-        return "history has used the traffic of today: it goes on at 00:00 UTC.".to_owned();
+        return "it has used the traffic of today, and goes on at 00:00 UTC".to_owned();
     }
     let at = minute(at);
     if t.month_bytes >= t.cap_bytes {
-        format!("the traffic of this month is at its cap: history waits until {at} UTC.")
+        format!("the traffic of this month is at transfer_per_month, until {at} UTC")
     } else {
-        format!(
-            "live alone uses what the cap leaves of this month: history waits, at this pace until {at} UTC."
-        )
+        format!("live alone uses what transfer_per_month leaves, at this pace until {at} UTC")
     }
 }
 
-/// The sentences of what holds the credit, each with when it ends and the command to go on with.
-fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
-    let stopped = doc.collect.as_ref().is_none_or(|c| !runs(c.state));
-    let arrow = format!("{} ", Mark::To.show(style));
-    let mut say = |text: &str, more: &[String], fix: &[String]| {
-        s.text(&arrow, text);
-        for line in more {
-            if style.tty {
-                s.text("  ", line);
-            } else {
-                s.text(&arrow, line);
-            }
-        }
-        s.fix(2, fix);
-    };
+/// Why the speed is below its most, one reason for each limit that holds it, and the command to go on with. `Wanted`
+/// holds the NIP-77 lists, not the speed.
+fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
     let held = |input| doc.held_by.contains(&input);
-    let to = |command: &str| [command.to_owned()];
-    // `wanted` holds the NIP-77 sessions, not the credit.
-    let credit_held = doc.held_by.iter().any(|input| *input != Input::Wanted);
-    if stopped {
-        say(
-            "collect does not run, so history does not go on.",
-            &[],
-            &start("collect"),
-        );
-        return;
+    let mut why = Vec::new();
+    if held(Input::Disk) {
+        why.push((
+            "the disk is almost full".to_owned(),
+            Some("bigbrotr status disk"),
+        ));
     }
     if held(Input::Parts) || held(Input::Merges) || held(Input::Delayed) {
-        say(
-            "merges are behind the inserts.",
-            &[
-                format!(
-                    "Credit comes back when parts < {PARTS_CALM:.0} and merges < {:.0} %.",
-                    MERGES_CALM * 100.0
-                ),
-                "Usual cause: an HDD under ClickHouse, or memory below the computed need."
-                    .to_owned(),
-            ],
-            &to("bigbrotr config check"),
-        );
+        why.push((
+            "the database cannot keep up with the writes, mostly because of a slow disk or too little memory"
+                .to_owned(),
+            Some("bigbrotr config check"),
+        ));
     }
     if held(Input::Chain) {
-        say(
-            "the write chain takes too much of its epoch.",
-            &[format!(
-                "Credit comes back when the chain is below {:.0} % of the epoch.",
-                CHAIN_CALM * 100.0
-            )],
-            &to("bigbrotr status collect"),
-        );
-    }
-    if held(Input::Wanted) {
-        say(
-            "no new NIP-77 session starts until wanted ids are fetched.",
-            &[],
-            &to("bigbrotr status collect"),
-        );
-    }
-    if held(Input::Disk) {
-        say(
-            "the disk is at the history guard: history stops.",
-            &[],
-            &to("bigbrotr status disk"),
-        );
+        why.push((
+            "each write takes too long".to_owned(),
+            Some("bigbrotr status collect -v"),
+        ));
     }
     if held(Input::Cold) {
-        say(
-            "the cold rows hold history: it waits until they are written.",
-            &[format!(
-                "History goes on below {}; more memory gives a larger quota.",
-                bytes(doc.cold_quota_bytes / 4 * 3)
-            )],
-            &to("bigbrotr config check"),
-        );
+        why.push((
+            "the events of old months fill their part of the memory until they are written"
+                .to_owned(),
+            Some("bigbrotr config check"),
+        ));
     }
     if held(Input::Memory) {
         let below = doc.memory_limit_bytes.map_or_else(
-            || "3/4 of the limit of collect".to_owned(),
+            || "3/4 of its limit".to_owned(),
             |limit| bytes(limit / 4 * 3),
         );
-        say(
-            "the memory of history is full: its sessions have ended.",
-            &[format!(
-                "History goes on when its windows are closed and collect uses less than {below}; more memory gives it more."
-            )],
-            &to("bigbrotr config check"),
-        );
+        why.push((
+            format!("its part of the memory is full until collect uses less than {below}"),
+            Some("bigbrotr config check"),
+        ));
     }
     if let Some(t) = doc.transfer.filter(|_| held(Input::Transfer)) {
-        say(
-            &traffic(&t, doc.as_of_ms),
-            &["A higher transfer_per_month in bigbrotr.toml gives more:".to_owned()],
-            &to("bigbrotr config env && docker compose up -d"),
-        );
+        // The way on is a decision of the person, not a command.
+        why.push((traffic(&t, doc.as_of_ms), None));
     }
-    if credit_held {
+    why
+}
+
+/// What history does now, why it is slow, and how it goes on.
+fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
+    let Some(c) = doc.collect.as_ref().filter(|c| runs(c.state)) else {
+        s.answer(
+            "History does not go on, because collect does not run.",
+            &start("collect"),
+        );
+        return;
+    };
+    if let Some((late, fix)) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        s.answer(
+            &format!("{late} The numbers below are of its last tick."),
+            &[fix],
+        );
         return;
     }
-    if doc.credit_bytes < doc.credit_cap_bytes {
-        say(
-            "nothing holds the credit now.",
-            &[format!(
-                "It climbs 5 % at each calm tick: below {PARTS_CALM:.0} parts, {:.0} % of merges, {:.0} % of the epoch.",
-                MERGES_CALM * 100.0,
-                CHAIN_CALM * 100.0
-            )],
+    if c.held_by.as_deref() == Some(PRUNE) {
+        s.answer::<&str>(
+            "History waits with collect for a prune, and goes on by itself when it ends. Nothing to do.",
             &[],
         );
+        return;
+    }
+    let nothing = |s: &mut Screen<'_>, text: &str| {
+        s.answer::<&str>(&format!("{text} Nothing to do."), &[]);
+    };
+    if c.relays.history == 0 {
+        nothing(s, "There is no history to fetch.");
+        return;
+    }
+    let why = held(doc);
+    if !why.is_empty() {
+        let stopped = [Input::Disk, Input::Cold, Input::Memory, Input::Transfer]
+            .iter()
+            .any(|input| doc.held_by.contains(input));
+        let how = if stopped || doc.credit_bytes == 0 {
+            "History waits"
+        } else {
+            "History is slow"
+        };
+        let reasons: Vec<&str> = why.iter().map(|(reason, _)| reason.as_str()).collect();
+        let mut fixes: Vec<&str> = why.iter().filter_map(|(_, fix)| *fix).collect();
+        fixes.dedup();
+        let edit = fixes.is_empty();
+        if edit {
+            fixes.push(APPLY);
+        }
+        let more = match (edit, style.detail) {
+            (true, _) => {
+                " A higher transfer_per_month in bigbrotr.toml gives it more, once the file is applied."
+                    .to_owned()
+            }
+            (false, true) => format!(
+                " Full speed comes back below {PARTS_CALM:.0} parts, {:.0} % of the merge threads and {:.0} % of \
+                 the time of a write.",
+                MERGES_CALM * 100.0,
+                CHAIN_CALM * 100.0
+            ),
+            (false, false) => String::new(),
+        };
+        s.answer(&format!("{how}: {}.{more}", reasons.join("; ")), &fixes);
+        return;
+    }
+    if c.relays.history_done >= c.relays.history {
+        nothing(s, "The history of every relay is done.");
+        return;
+    }
+    let wanted = if doc.held_by.contains(&Input::Wanted) {
+        " It fetches the ids that it knows before it asks for more."
     } else {
-        say("nothing holds the credit.", &[], &[]);
+        ""
+    };
+    if doc.credit_bytes < doc.credit_cap_bytes {
+        nothing(
+            s,
+            &format!(
+                "History goes on at {} of its full speed and gets faster.{wanted}",
+                percent_whole(speed(doc))
+            ),
+        );
+    } else {
+        nothing(s, &format!("History goes on at full speed.{wanted}"));
     }
 }

@@ -26,6 +26,10 @@ type Env<'a> = &'a [(&'a str, &'a str)];
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
+/// The file of `migrate`, which sets the reader limits of the engine from its `memory`: one with which the limits of a
+/// query are those of the schema file, because every test shares the engine.
+const MIGRATE_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/migrate.toml");
+
 /// The binary with `args` and the variables `env` only: none of the engines, the configuration or the secret files
 /// comes from the environment of the test process.
 fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
@@ -42,6 +46,9 @@ fn only(cmd: &mut Command, env: &[(&str, &str)]) {
         .env_remove("BIGBROTR_CONFIG")
         .env_remove("BIGBROTR_SECRETS_DIR")
         .env("BIGBROTR_SEEDS", common::seeds(3_000_000));
+    if cmd.get_args().any(|arg| arg == "migrate") {
+        cmd.env("BIGBROTR_CONFIG", MIGRATE_CONFIG);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }
@@ -226,7 +233,7 @@ async fn migrate_dry_run_applies_nothing() {
     )
     .unwrap();
     let gone = format!("{}/no-such-file.toml", secrets.dir());
-    let old_key = "unknown key `old_key` in [collect]; remove it (every key: docs/spec/config.md)";
+    let old_key = "unknown key `old_key` in [collect]; remove it";
     for (file, config) in [
         (
             &file,
@@ -831,16 +838,20 @@ async fn exit_codes() {
         assert_eq!(doc["type"], "/docs/problems#usage", "{args:?}");
     }
     let db = TempDb::new().await;
+    let clickhouse = common::role::clickhouse_admin_url(&db);
     let out = bigbrotr(
         &[
             "-c",
             &example,
-            "status",
             "relay",
+            "show",
             "wss://no.such.example.org",
             "--json",
         ],
-        &[("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str())],
+        &[
+            ("BIGBROTR_POSTGRES_URL", db.postgres_url().as_str()),
+            ("BIGBROTR_CLICKHOUSE_URL", clickhouse.as_str()),
+        ],
     );
     assert_eq!(out.status.code(), Some(4));
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
@@ -1139,16 +1150,16 @@ fn refuses_field(args: &[&str], field: &str) -> String {
     refused(args, "invalid-filter", Some(field))
 }
 
-/// The names under "Commands:" of a `--help`.
+/// The commands that a `--help` lists: each stands two columns in, and no option does.
 fn listed(args: &[&str]) -> Vec<String> {
     let out = bigbrotr(args, &[]);
     assert_eq!(out.status.code(), Some(0), "{args:?}");
     String::from_utf8(out.stdout)
         .unwrap()
         .lines()
-        .skip_while(|l| *l != "Commands:")
-        .skip(1)
-        .take_while(|l| !l.is_empty())
+        .take_while(|l| *l != "Global options:")
+        .filter_map(|l| l.strip_prefix("  "))
+        .filter(|l| l.starts_with(|c: char| c.is_ascii_lowercase()))
         .filter_map(|l| l.split_whitespace().next().map(str::to_owned))
         .collect()
 }
@@ -1158,8 +1169,8 @@ const FILTER: &str = r#"{"kinds":[1]}"#;
 
 /// Property: each v0.4 row of the command tree in lane app parses with every flag it names, and with every flag that
 /// the section of the command adds; a flag of another question, a value of a later stage, an empty value, a flag
-/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help lists the commands,
-/// those of `JobsCmd` among them. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
+/// twice, a day that no calendar has and a range that ends before it starts exit 2, with no engine asked for; the help
+/// lists the commands that this build has, those of `JobsCmd` among them, and none that answers `unbuilt`. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.4,
 /// docs/spec/cli.md#author-coverage-query and #stats (the flags), docs/spec/api.md#res-stats (the columns of a
 /// question, `period` of each) and #time-values (the forms), and the nprofile of the
 /// test vectors of NIP-19.
@@ -1334,14 +1345,24 @@ fn v04_tree() {
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
     );
-    for name in ["author", "coverage", "query", "stats"]
+    for name in ["query"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
+        .filter(|name| *name != "refetch")
     {
         assert!(help.iter().any(|h| h == name), "no {name} in {help:?}");
     }
+    // The way forward of a raised level: it parses, and the first help does not have it.
+    assert!(!help.iter().any(|h| h == "refetch"), "{help:?}");
+    let refetch = bigbrotr(&["refetch", "--help"], &[]);
+    assert_eq!(refetch.status.code(), Some(0));
+    for name in ["author", "coverage", "stats"] {
+        assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
+    }
     let relay = listed(&["relay", "--help"]);
-    assert!(relay.iter().any(|h| h == "alias"), "{relay:?}");
+    for name in ["check", "alias"] {
+        assert!(relay.iter().any(|h| h == name), "no {name} in {relay:?}");
+    }
 }
 
 /// Property: `--as-of` takes an insert day and no other form; on a question that keeps only its last state it exits 2
@@ -1517,21 +1538,17 @@ fn problem_on_stdout() {
     }
 }
 
-/// Property: with `TERM=dumb`, a locale that is not UTF-8, or `--progress plain`, stdout and stderr hold ASCII only,
-/// and a UTF-8 terminal still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is
-/// not UTF-8, with `TERM=dumb` or with `--progress plain`) and the bytes of each run.
+/// Property: with `TERM=dumb` or a locale that is not UTF-8, stdout and stderr hold ASCII only, and a UTF-8 terminal
+/// still gets the symbols. Source of truth: docs/spec/cli.md#output (ASCII when the encoding is not UTF-8 and with
+/// `TERM=dumb`) and the bytes of each run.
 #[test]
 fn plain_terminal_is_ascii() {
     let config = example();
     let runs: [&[&str]; 2] = [&["config", "check", &config], &["event", "abc"]];
     let utf8 = [("LC_ALL", "C.UTF-8"), ("TERM", "xterm")];
-    let plain: [(&[&str], Env); 3] = [
-        (&[], &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")]),
-        (
-            &[],
-            &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
-        ),
-        (&["--progress", "plain"], &utf8),
+    let plain: [Env; 2] = [
+        &[("LC_ALL", "C.UTF-8"), ("TERM", "dumb")],
+        &[("LC_ALL", "C"), ("LANG", "C.UTF-8"), ("TERM", "xterm")],
     ];
     for args in runs {
         let out = bigbrotr(args, &utf8);
@@ -1540,17 +1557,44 @@ fn plain_terminal_is_ascii() {
             !all.is_ascii(),
             "{args:?}: the UTF-8 run has no symbol to test"
         );
-        for (flags, env) in plain {
-            let out = bigbrotr(&[args, flags].concat(), env);
+        for env in plain {
+            let out = bigbrotr(args, env);
             for (name, bytes) in [("stdout", &out.stdout), ("stderr", &out.stderr)] {
                 assert!(
                     bytes.is_ascii(),
-                    "{args:?} {flags:?} {env:?} {name}: {}",
+                    "{args:?} {env:?} {name}: {}",
                     String::from_utf8_lossy(bytes)
                 );
             }
         }
     }
+}
+
+/// Property: `--progress` is no flag, and the bar of a command on a terminal whose encoding is not UTF-8 has `#` for its
+/// full part and ASCII only. Source of truth: docs/spec/cli.md#command-tree (the global options) and #first-screen (the
+/// marks), on a database with one event.
+#[tokio::test]
+async fn no_progress_flag() {
+    let out = bigbrotr(&["status", "--progress", "plain"], &[]);
+    assert_eq!(out.status.code(), Some(2));
+
+    let db = TempDb::new().await;
+    one_of(&db, 1).await;
+    let (ch, pg) = urls(&db);
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("LC_ALL", ""),
+        ("LC_CTYPE", ""),
+        ("LANG", "C"),
+        ("TERM", "xterm"),
+    ];
+    let (_, text) = common::terminal::run(&["scrub"], "", |script| only(script, &env));
+    assert!(
+        text.contains("events      ################  1 events in "),
+        "{text}"
+    );
+    assert!(text.is_ascii(), "{text}");
 }
 
 /// Property: an engine that refuses the login is named as such, with the URL variable and the secret file to fix, never
@@ -1723,7 +1767,7 @@ async fn reconcile_and_the_engines_that_answer() {
         .lines()
         .map(|l| l.split_whitespace().next().unwrap())
         .collect();
-    assert_eq!(labels, ["cursors", "relays", "sequences"], "{text}");
+    assert_eq!(labels, ["ok", "cursors", "relays", "numbers"], "{text}");
     let (code, doc) = run(&["reconcile", "--json"], &ch);
     let doc: Value = serde_json::from_str(&doc).unwrap();
     assert_eq!(
@@ -1829,15 +1873,15 @@ fn v02_commands_print_their_flags() {
     for (args, words) in [
         (
             &["status", "--help"][..],
-            &["--watch", "collect", "history", "relay", "census", "disk"][..],
+            &["--watch", "collect", "history", "relays", "census", "disk"][..],
         ),
-        (&["status", "relay", "--help"][..], &["<RELAY>"][..]),
+        (&["relay", "show", "--help"][..], &["<RELAY>"][..]),
         (&["relay", "check", "--help"][..], &["<RELAY>"][..]),
         (
             &["relay", "sync", "--help"][..],
             &["<RELAY>", "--month", "--since", "--until", "--dry-run"][..],
         ),
-        (&["relay", "--help"][..], &["check", "sync"][..]),
+        (&["relay", "--help"][..], &["check", "normalize"][..]),
     ] {
         let out = bigbrotr(args, &[]);
         assert_eq!(out.status.code(), Some(0), "{args:?}");
@@ -1883,8 +1927,8 @@ fn v02_commands_print_their_flags() {
 }
 
 /// Property: `status` and each of its parts parse, with `--watch` before and after the part: the run goes on to its
-/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, `relay`
-/// needs its relay, and each earlier form is a usage error that names no new meaning: a flag for a part, and a
+/// first need, the address of PostgreSQL, which is not set here (`engine-url`). A part takes no second word, and
+/// each earlier form is a usage error that names no new meaning: a flag for a part, and a
 /// `status` below `census`. Source of truth: the parts of docs/spec/cli.md#status and docs/spec/cli.md#rules ("no name
 /// has a second, hidden one").
 #[test]
@@ -1900,8 +1944,6 @@ fn status_parts_parse() {
         "status collect",
         "status history",
         "status disk",
-        "status relay wss://relay.example.com",
-        "status relay 17",
         "status census",
         "status --watch disk",
         "status disk --watch",
@@ -1980,7 +2022,7 @@ fn relay_check_refuses_before_any_dial() {
 }
 
 /// Property: in a pipe `doctor` and `scrub` print tab-separated rows with words for marks and bare numbers, each
-/// value equal to the one of their `--json` document, and `-q` prints only the count of `doctor` and the result of
+/// value equal to the one of their `--json` document, and `-q` prints only the answer of `doctor` and the result of
 /// `scrub`. Source of truth: the "Pipe or file" and `-q` rows of docs/spec/cli.md#output, and the `--json` document
 /// of the same database.
 #[tokio::test]
@@ -2003,12 +2045,15 @@ async fn doctor_and_scrub_in_a_pipe() {
     };
     let doc: Value = serde_json::from_str(&run(&["doctor", "--json"])).unwrap();
     let text = run(&["doctor"]);
-    let summary = format!(
-        "ok\t{}\t{}\t{}",
-        doc["summary"]["ok"], doc["summary"]["warn"], doc["summary"]["fail"]
+    let answer = format!(
+        "answer\tThe record is whole: {} checks passed. Nothing to do.\n",
+        doc["summary"]["ok"]
     );
-    for line in text.lines() {
-        let cells: Vec<&str> = line.split('\t').collect();
+    let rows = text
+        .strip_prefix(&answer)
+        .unwrap_or_else(|| panic!("{text}"));
+    for line in rows.lines() {
+        let cells: Vec<&str> = line.split('\t').filter(|cell| *cell != "ok").collect();
         assert!(cells.len() >= 3, "{line}");
         // The free disk moves between the two runs.
         if let [section, key, value, ..] = cells[..]
@@ -2019,12 +2064,11 @@ async fn doctor_and_scrub_in_a_pipe() {
         }
     }
     assert!(
-        text.contains("invariants\tsightings_without_event\t0\tok\n"),
+        text.contains("\nok\tinvariants\tsightings_without_event\t0\n"),
         "{text}"
     );
-    assert_eq!(text.lines().last(), Some(summary.as_str()), "{text}");
     assert!(!text.contains('✓'), "{text}");
-    assert_eq!(run(&["doctor", "-q"]), format!("{summary}\n"));
+    assert_eq!(run(&["doctor", "-q"]), answer);
 
     let scrub: Value = serde_json::from_str(&run(&["scrub", "--json"])).unwrap();
     let line = format!(
@@ -2255,7 +2299,7 @@ async fn prune_dialog_of_the_months() {
         assert_eq!(got, Some(code), "{text}");
         assert!(text.contains(says), "{text}");
         assert_eq!(
-            text.matches("plan     drop 1 month 2024-12").count(),
+            text.matches("plan     drop 1 month, 2024-12").count(),
             1,
             "{text}"
         );

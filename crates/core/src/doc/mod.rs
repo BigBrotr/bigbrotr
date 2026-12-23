@@ -1,8 +1,8 @@
 //! The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars. The CLI renders text
 //! from them; serve writes them as JSON; neither adds a fact.
 //!
-//! A settled document has its generated schema committed as `crates/core/schemas/<name>-<major>.json`, and the
-//! schema changes only by added keys (docs/spec/code.md#migrations): `removed_or_retyped` is that check.
+//! A document that a held-out script reads has its generated schema committed as
+//! `crates/core/schemas/<name>-<major>.json` (docs/spec/code.md#migrations).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -41,6 +41,7 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod hidden;
 mod meta;
 mod page;
 mod presence;
@@ -72,6 +73,7 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use hidden::NamesRelays;
 pub use meta::{Nip85Surface, RankSurface};
 pub use page::{Page, StatsPage};
 pub use presence::{
@@ -81,7 +83,7 @@ pub use presence::{
 use presence::{add_up, sum};
 pub use problem::{
     AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Sought,
+    Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
@@ -122,10 +124,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryUse, NextJob, Pending,
-    RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState,
-    StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
-    every_key_required,
+    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
+    Pending, RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
+    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
+    VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
@@ -435,20 +437,6 @@ pub fn keys(schema: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     walk(schema, schema, "", &mut out);
     out
-}
-
-/// The keys of `committed` that `generated` removes or retypes, each as `<path>: <what changed>`; empty when
-/// `generated` only adds keys.
-pub fn removed_or_retyped(committed: &Value, generated: &Value) -> Vec<String> {
-    let now = keys(generated);
-    keys(committed)
-        .into_iter()
-        .filter_map(|(path, was)| match now.get(&path) {
-            None => Some(format!("{path}: removed (was {was})")),
-            Some(is) if *is != was => Some(format!("{path}: {was} became {is}")),
-            Some(_) => None,
-        })
-        .collect()
 }
 
 // A path or a chain of variants this deep is a recursive type; the documents have none, and the walk must end.

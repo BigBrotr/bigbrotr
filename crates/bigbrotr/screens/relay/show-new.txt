@@ -1,0 +1,15 @@
+$ bigbrotr relay show wss://relay.example.com
+This relay was not checked yet, and collect connects to it now. Nothing to do.
+relay       wss://relay.example.com
+            204 · clearnet
+state       ◌ active    health unknown
+discovered  2024-03-11 08:02:51 UTC · source event
+live        socket probe · sockets live 0, history 0
+            no live session
+received    0 in the sessions of the last 24 h · 0 announced
+            0 in all sessions · 0 announced · 0 rejected
+checks      none yet
+latency     24 h median from this installation · 0 checks
+            open — · read —
+rounds      7 d: 0 ok · 0 limited · 0 refused · 0 unknown of 0
+alerts      none

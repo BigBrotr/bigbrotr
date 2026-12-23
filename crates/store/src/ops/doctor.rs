@@ -12,7 +12,8 @@ mod parts;
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::SetupGap;
+use bigbrotr_core::doc::{SetupGap, every_key_required};
+use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -21,22 +22,26 @@ pub use day::{Day, check_day, closed_days, is_closed, last_closed};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 
+use super::apply_steps;
 use super::progress::{self, Bar};
 use super::prune::{Run, kept};
 use super::stop::Stop;
 use super::{Facts, PER_PARTITION, rebuild, reconcile, restore};
+use crate::applied::{self, Applied, File};
 use crate::calendar;
 use crate::migrations::{self, Mode, Step};
+use crate::pg::Again;
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
+use crate::pg::rows::role_status;
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
 /// later stage is absent, never `null`.
-#[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DoctorDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: DoctorFormat,
@@ -45,6 +50,9 @@ pub struct DoctorDoc {
     /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
+    /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub config: Option<ConfigState>,
     pub engines: Engines,
     pub schema: Schemas,
     /// `null` while a migration is pending: the record tables may not exist yet.
@@ -92,33 +100,49 @@ pub struct DoctorDoc {
     pub summary: Summary,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum DoctorFormat {
     #[serde(rename = "bigbrotr.doctor/1")]
     V1,
 }
 
+/// The file of `-c` and whether the roles run it (docs/spec/config.md#reload).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct ConfigState {
+    pub path: String,
+    /// The first 8 hex digits of the SHA-256 of its bytes.
+    pub hash: String,
+    /// `config check` finds no error in it.
+    pub valid: bool,
+    /// Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding
+    /// `config` names the roles that have not.
+    pub config_applied: Option<bool>,
+    /// No input of `config env` changed after its last run; null with an error in the file or in the folder.
+    pub generated_current: Option<bool>,
+}
+
 /// A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Engines {
     pub clickhouse: EngineState,
     pub postgres: EngineState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EngineState {
     pub reachable: bool,
     /// The version that the server reports, `26.8.1.1` or `18.1`.
     pub version: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Schemas {
     pub clickhouse: SchemaState,
     pub postgres: SchemaState,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaState {
     /// The last migration that the ledger holds; 0 for none.
     pub applied: u32,
@@ -131,7 +155,7 @@ pub struct SchemaState {
 
 /// The counts of the record: exact (docs/spec/data.md#exact-counts), or, over the bound of a run without `--full`, the
 /// rows of the parts.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Data {
     /// `false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there
     /// more than once, and the keys after them are `null` (v0.3).
@@ -148,7 +172,7 @@ pub struct Data {
 }
 
 /// The six invariants of docs/spec/data.md#write-chain; each counts the rows that break it and must be 0.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Invariants {
     /// Event keys `(created_at, id)` of `sightings` with no row in `events`.
     pub sightings_without_event: u64,
@@ -174,7 +198,7 @@ pub struct Invariants {
 
 /// An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is
 /// there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PruneInProgress {
     /// The `prune_log` id.
     pub id: u64,
@@ -190,7 +214,7 @@ pub struct PruneInProgress {
 
 /// The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record
 /// now (`disk::thresholds`).
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DiskFree {
     pub free_bytes: u64,
     pub free_ratio: f64,
@@ -208,7 +232,7 @@ pub struct DiskFree {
 
 /// The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target
 /// (v0.3).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupState {
     /// The kind of the target, `file` or `s3`: never its path, bucket or credentials.
     pub target: String,
@@ -217,7 +241,7 @@ pub struct BackupState {
     pub verify: VerifyState,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VerifyState {
     /// The partitions of the newest backup proven in the current cycle, and all its partitions.
     pub cycle_done: u64,
@@ -226,7 +250,7 @@ pub struct VerifyState {
     pub last_failure_ms: Option<i64>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Finding {
     /// What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting
     /// of `bigbrotr.toml` (`serve.access`).
@@ -248,7 +272,7 @@ pub struct WrongFolder {
 
 /// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with
 /// `--strict`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
     Problem,
@@ -256,7 +280,7 @@ pub enum Severity {
 }
 
 /// The checks of this run: each engine, each schema and, when measured, each invariant.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Summary {
     pub ok: u32,
     pub warn: u32,
@@ -267,9 +291,9 @@ pub struct Summary {
 const STORED_DAYS_NAMED: usize = 5;
 /// The fix of the three invariants that `reconcile` repairs (docs/spec/cli.md#doctor); `RECONCILE_AGAIN` follows it.
 pub const RECONCILE: &str = "bigbrotr reconcile: repairs this from the record and deletes nothing; then bigbrotr doctor shows 0";
-const RECONCILE_AGAIN: &str = "if it comes back after reconcile, open an issue and attach: bigbrotr doctor --report > report.json";
+const RECONCILE_AGAIN: &str = "bigbrotr doctor --report > report.json: if it comes back after reconcile, open an issue and attach the file";
 /// The fix of an invariant that no command repairs: the record lost rows that it acknowledged.
-const REPORT: &str = "open an issue and attach: bigbrotr doctor --report > report.json";
+const REPORT: &str = "bigbrotr doctor --report > report.json: open an issue and attach the file";
 
 /// What a run of doctor reads besides the engines: the bound of its wait for the epoch in flight, the insert day of
 /// today, `--full`, and the facts outside the store that the app gives (`Facts`).
@@ -328,11 +352,28 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
     )
     .await?;
     doc.setup.clone_from(&facts.setup);
+    if let Some(file) = &facts.file {
+        doc.compare(file, applied(store, file).await?);
+    }
     if facts.public_without_proxy {
         doc.warn(public_without_proxy());
     }
     doc.folders(&facts.folders);
     Ok(doc)
+}
+
+/// Whether each role runs `file`, from the status rows of now.
+async fn applied(store: &Store, file: &File) -> Result<Applied, Error> {
+    let Some(installed) = &file.installed else {
+        return Ok(Applied::default());
+    };
+    let (governor, roles) = store
+        .postgres_run(Again::Always, |pg| async move {
+            Ok((governor::read(pg).await?, role_status::list(pg).await?))
+        })
+        .await?;
+    let now_ms = unix_ms(SystemTime::now());
+    Ok(Applied::of(installed, governor.as_ref(), &roles, now_ms))
 }
 
 /// The warning of a public serve with nothing in front of it (docs/spec/cli.md#doctor).
@@ -462,6 +503,37 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 }
 
 impl DoctorDoc {
+    /// Adds the `config` part: `file` against what the roles loaded. What is left to do is one warning, never a
+    /// problem: the record is whole, and the rest is a step of the operator.
+    fn compare(&mut self, file: &File, roles: Applied) {
+        let current = file.installed.as_ref().map(|i| i.current);
+        self.config = Some(ConfigState {
+            path: file.path.clone(),
+            hash: file.hash.clone(),
+            valid: file.valid,
+            config_applied: roles.all(),
+            generated_current: current,
+        });
+        let left = applied::left(&roles.not_applied(), current);
+        let (detail, fix) = if !file.valid {
+            (
+                format!("{} is not valid", file.path),
+                vec!["bigbrotr config check".to_owned()],
+            )
+        } else if left.is_empty() {
+            self.summary.ok += 1;
+            return;
+        } else {
+            (left.join(" · "), apply_steps())
+        };
+        self.warn(Finding {
+            key: "config".to_owned(),
+            severity: Severity::Warning,
+            detail,
+            fix,
+        });
+    }
+
     /// One more finding, a warning.
     fn warn(&mut self, finding: Finding) {
         self.findings.push(finding);
@@ -634,6 +706,7 @@ impl DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
             stop: None,
+            config: None,
             engines,
             schema,
             data,
@@ -732,7 +805,7 @@ fn invariant_finding(invariant: Invariant, n: u64, days: &[Day]) -> Finding {
         ),
         Invariant::EventsWithoutSighting => (
             format!(
-                "{n} events have no sighting: a crash between the events and the sightings step of an epoch leaves a few, and collect fetches them again"
+                "{n} events have no sighting: a crash between the two writes of an event leaves a few, and collect fetches them again"
             ),
             &[REPORT][..],
         ),
@@ -1202,7 +1275,7 @@ impl Cut {
             key: "invariants.events_without_sighting".to_owned(),
             severity: Severity::Warning,
             detail: format!(
-                "collect stopped in epoch {} after its bodies; its next start writes their {}{} sightings",
+                "collect stopped in the middle of the write {}; its next start writes the {}{} sightings that are missing",
                 self.epoch,
                 if self.whole { "" } else { "at most " },
                 self.sightings

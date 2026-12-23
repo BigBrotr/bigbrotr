@@ -3,6 +3,7 @@
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 
+use crate::ops::APPLY;
 use crate::ops::backup::list::NOT_ITS_CURSOR;
 use crate::reach::{self, Unreachable};
 use crate::{Engine, Error};
@@ -50,6 +51,11 @@ impl Error {
             Error::BackupNotFound { .. } => 4,
             Error::Interrupted { .. } => 130,
         }
+    }
+
+    /// ClickHouse refused the user or the password.
+    pub fn refuses_login(&self) -> bool {
+        matches!(self, Error::ClickHouse { source, .. } if login_refused(&source.to_string()))
     }
 
     /// The problem that a command prints for this error, with its ways forward, the most likely first.
@@ -143,8 +149,7 @@ impl Error {
                         "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket \
                          (s3://…)"
                             .into(),
-                        "bigbrotr config env".into(),
-                        "docker compose up -d".into(),
+                        APPLY.into(),
                     ],
                 );
             }
@@ -205,7 +210,9 @@ impl Error {
                 (ProblemType::Interrupted, "the command was interrupted", fix)
             }
         };
-        ProblemDoc::new(kind, title.into(), self.to_string(), vec![fix.into()])
+        // A way on of more than one step has one step a line.
+        let fix = fix.lines().map(str::to_owned).collect();
+        ProblemDoc::new(kind, title.into(), self.to_string(), fix)
     }
 
     /// The problem of a ClickHouse request that failed at the step `at`.
@@ -755,8 +762,7 @@ mod errors {
                 own,
                 &[
                     "set BIGBROTR_BACKUP_URL in .env: a folder of another disk (file:///backup) or a bucket (s3://…)",
-                    "bigbrotr config env",
-                    "docker compose up -d",
+                    "bigbrotr config env && docker compose up -d",
                 ],
             ),
             (

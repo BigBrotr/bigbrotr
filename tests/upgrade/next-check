@@ -11,16 +11,21 @@ case $printed in "bigbrotr $version+"*) ;; *) fail "$image prints $printed, not 
 docker compose up -d --wait --no-recreate clickhouse postgres
 ch() { docker compose exec -T --interactive=false clickhouse clickhouse-client --user bigbrotr --password bigbrotr -q "$1"; }
 pg() { docker compose exec -T --interactive=false postgres psql -qU bigbrotr -c "$1"; }
-trap 'ch "DROP DATABASE IF EXISTS $db SYNC"; pg "DROP DATABASE IF EXISTS $db"' EXIT
+tmp=$(mktemp -d) && chmod 755 "$tmp"
+trap 'rm -rf "$tmp"; ch "DROP DATABASE IF EXISTS $db SYNC"; pg "DROP DATABASE IF EXISTS $db"' EXIT
 ch "CREATE DATABASE $db"
 pg "CREATE DATABASE $db"
 # The user step of migrate reads the secret files of compose.yaml: owned by its uid, mode 0600 (loopback-check does the
 # same).
 chmod 600 config/dev-secrets/ch_*
+# Its file, from whose memory it sets the reader limits of the engine that tests share (as migrate-config of
+# compose.yaml).
+printf '[resources]\nmemory = "200GB"\n' > "$tmp/migrate.toml"
+chmod 644 "$tmp/migrate.toml"
 docker run --rm --network "$(docker compose config --format json | jq -r .name)_default" --user "$(id -u):$(id -g)" \
-  -v "$PWD/config/dev-secrets:/run/secrets:ro" \
+  -v "$PWD/config/dev-secrets:/run/secrets:ro" -v "$tmp:/ci:ro" \
   -e BIGBROTR_CLICKHOUSE_URL="http://bigbrotr:bigbrotr@clickhouse:8123/$db" \
-  -e BIGBROTR_POSTGRES_URL="postgres://bigbrotr:bigbrotr@postgres:5432/$db" "$image" migrate
+  -e BIGBROTR_POSTGRES_URL="postgres://bigbrotr:bigbrotr@postgres:5432/$db" "$image" -c /ci/migrate.toml migrate
 files=(migrations/clickhouse/[0-9]*.sql)
 want="$((${#files[@]} + 1)) $(sha256sum < tests/upgrade/probe.sql | cut -c1-64)"
 got=$(ch "SELECT version, sha256 FROM $db.schema_migrations ORDER BY version DESC LIMIT 1" | tr '\t' ' ')

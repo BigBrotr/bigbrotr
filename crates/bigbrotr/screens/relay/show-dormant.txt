@@ -1,0 +1,23 @@
+$ bigbrotr relay show wss://gone.example.com
+This relay refuses this installation: it is checked once a day. Nothing to do.
+relay       wss://gone.example.com
+            204 · clearnet · class nip77
+state       ○ dormant   refused-30d · refused since 2026-10-02
+                        re-checked daily
+discovered  2024-03-11 08:02:51 UTC · source event
+aliases     2 URLs: wss://relay.example.com/inbox, wss://relay.example.com/nostr
+            their sightings count here
+twin        same host also as ws://relay.example.com
+refused     refuses this installation since 2026-10-02 (a rate-limited answer)
+live        not collected
+received    544,918 in the sessions of the last 24 h · 0 announced
+            1,733,207 in all sessions · 9,104,331 announced · 0 rejected
+history     from 2021-01-01 · 98.0 % of the window covered
+            last history session ok
+checks      14:05 UTC · open 187 ms ok · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+            read 243 ms ok
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
+rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
+alerts      none

@@ -20,23 +20,28 @@ mod common;
 // The tests sit in `mod history_dial` so that their names are `history_dial::<name>`.
 mod history_dial {
     use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex, OnceLock};
     use std::time::Duration;
 
     use bigbrotr_core::permit::{Pool, PoolKind};
     use bigbrotr_core::refusal::Pause;
     use bigbrotr_core::session::Status;
+    use bigbrotr_core::url::RelayUrl;
     use bigbrotr_core::{Class, EventId, Method, SessionId, Window};
     use bigbrotr_net::actor::{LocalSet, Report, Stop};
     use bigbrotr_net::addr::{
-        CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, Reach, SocketSlot,
+        CONNECTIONS_PER_RELAY, Clock, Kind, OTHER_SOCKETS, Reach, SocketSlot, Table,
     };
     use bigbrotr_net::neg::ListRoom;
     use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
+    use tokio::io::AsyncWriteExt;
+    use tokio_tungstenite::tungstenite::Message;
 
     use crate::common::actor::{
         BASE_MS, POOL_BYTES, Run, config, limits, replay, spawn, spawn_probe, spawn_rooms, turn,
     };
+    use crate::common::raw::{Conn, Raw, frame};
     use crate::common::tap::{Play, Tap, Up};
 
     /// The session of the work under test.
@@ -201,6 +206,8 @@ mod history_dial {
         ids: Vec<EventId>,
         /// The message type of each frame of the actor, and the history permits of the actor when it reached the tap.
         seen: Arc<Mutex<Vec<(String, u64)>>>,
+        /// The tap closes the connection of so many of the next frames of the actor, and the relay gets none of them.
+        close: Arc<AtomicUsize>,
     }
 
     impl Setup {
@@ -211,11 +218,18 @@ mod history_dial {
             let pool: Arc<OnceLock<Pool>> = Arc::default();
             let seen = Arc::new(Mutex::new(Vec::new()));
             let (read, log) = (pool.clone(), seen.clone());
+            let close = Arc::new(AtomicUsize::new(0));
+            let closes = close.clone();
             let play = Play {
                 up: Box::new(move |text| {
                     let held = read.get().unwrap().in_use(PoolKind::History);
                     let kind = text.split('"').nth(1).unwrap_or_default().to_owned();
                     log.lock().unwrap().push((kind, held));
+                    let left = closes.load(Ordering::SeqCst);
+                    if left > 0 {
+                        closes.store(left - 1, Ordering::SeqCst);
+                        return Up::Close;
+                    }
                     Up::Pass(text.to_owned())
                 }),
                 ..Play::pass()
@@ -232,6 +246,7 @@ mod history_dial {
                 run,
                 ids,
                 seen,
+                close,
             }
         }
 
@@ -802,6 +817,366 @@ mod history_dial {
         assert_eq!(run.pool.in_use(PoolKind::History), 0);
         for other in idle {
             drop(other.stop(Stop::Clean).await);
+        }
+    }
+
+    /// Property: a relay that closes the history socket while it stands without work costs the next work one new
+    /// connection and nothing else: the work is served, and it writes one row. So for a walk, a body fetch and a NIP-77
+    /// session. The close comes while the actor has no work, and then the place of the socket is free at once, or it
+    /// crosses the first request of the work, which the relay never reads. Hostile: a relay that closes the next
+    /// connection at its request too: the work ends there, with no third connection. Source of truth:
+    /// docs/spec/collect.md#limits ("History sockets"); the upgrades that the relay counts, the frames in the log of the
+    /// tap, the events of the relay.
+    #[tokio::test(start_paused = true)]
+    async fn idle_socket_closed_by_relay() {
+        for work in Work::ALL {
+            for closes in [0, 1, 2] {
+                let what = format!("{work:?}, {closes} requests closed");
+                let mut s = Setup::new().await;
+                work.give(&s);
+                assert_eq!(ended(&mut s.run).await, work.served(), "{what}");
+                settle(&s.run).await;
+                assert_eq!(s.run.table.history_sockets(), 1, "{what}");
+                if closes == 0 {
+                    s.tap.reset.notify_waiters();
+                    settle(&s.run).await;
+                    assert_eq!(s.run.table.history_sockets(), 0, "{what}");
+                }
+                s.close.store(closes, Ordering::SeqCst);
+                work.give(&s);
+                let end = ended(&mut s.run).await;
+                let lost = match work {
+                    Work::Walk | Work::Sync => Ended::Session(Status::Interrupted),
+                    Work::Fetch => Ended::Fetched {
+                        missed: EVENTS,
+                        unsent: 0,
+                        refused: false,
+                        budget: false,
+                    },
+                };
+                assert_eq!(
+                    end,
+                    if closes == 2 { lost } else { work.served() },
+                    "{what}"
+                );
+                assert_eq!(s.upgrades(), 2, "{what}");
+                let rows = usize::from(!matches!(work, Work::Fetch)) * 2;
+                assert_eq!(s.run.asked, vec![SESSION; rows], "{what}");
+                let rest = s.run.stop(Stop::Clean).await;
+                let ends = |r: &Report| matches!(r, Report::SessionEnd(_) | Report::Fetched { .. });
+                assert!(!rest.iter().any(ends), "{what}: {rest:?}");
+            }
+        }
+    }
+
+    /// Restricted: the relay closes the idle history socket at the first request of the next work, and it has no new
+    /// connection left in the hour: the work ends at once, unsent, and holds its session, its window and its month for no
+    /// next hour. Source of truth: docs/spec/collect.md#history-reach ("Work that would wait for the next hour is not
+    /// given"); the clock of the test and the upgrades that the relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn closed_idle_socket_waits_for_no_hour() {
+        for work in Work::ALL {
+            let mut s = Setup::new().await;
+            work.give(&s);
+            assert_eq!(ended(&mut s.run).await, work.served(), "{work:?}");
+            settle(&s.run).await;
+            s.run.asked.clear();
+            let at = s.run.clock.unix_ms();
+            let hour = at - at.rem_euclid(3_600_000);
+            s.run
+                .table
+                .others(&s.run.url, hour, CONNECTIONS_PER_RELAY, 0);
+            s.close.store(1, Ordering::SeqCst);
+            work.give(&s);
+            let end = ended(&mut s.run).await;
+            let waited = s.run.clock.unix_ms() - at;
+            let unsent = match work {
+                Work::Walk | Work::Sync => Ended::Session(Status::Interrupted),
+                Work::Fetch => Ended::Fetched {
+                    missed: 0,
+                    unsent: EVENTS,
+                    refused: false,
+                    budget: false,
+                },
+            };
+            assert_eq!((end, s.upgrades()), (unsent, 1), "{work:?}, {waited} ms");
+            assert!(waited < 60_000, "{work:?} waited {waited} ms");
+            assert!(s.run.asked.is_empty(), "{work:?}");
+        }
+    }
+
+    /// Restricted: a relay leaves the `NEG-OPEN` of 4 h without an answer, and another role takes the last connections of
+    /// its hour meanwhile. The silence ends the socket, so the next piece needs a dial: the session ends at once, covers
+    /// nothing and holds its month for no next hour. It has its row, as the relay was asked. With a connection left it
+    /// goes on with shorter pieces and covers its window. The next piece starts with its `COUNT`, or with its `NEG-OPEN`
+    /// on a relay without `COUNT`. Source of truth: docs/spec/collect.md#history-reach; the clock of the test and the
+    /// upgrades that the relay counts.
+    #[tokio::test(start_paused = true)]
+    async fn silent_piece_waits_for_no_hour() {
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 4 * 3_600,
+        };
+        for (counts, left) in [(true, false), (false, false), (true, true), (false, true)] {
+            let what = format!("COUNT: {counts}, a connection left: {left}");
+            let net = replay(config(fixtures::synthetic(EVENTS), 1, Vec::new())).await;
+            let silent = AtomicUsize::new(0);
+            let table: Arc<OnceLock<_>> = Arc::default();
+            let of_run = table.clone();
+            let play = Play {
+                up: Box::new(move |text| {
+                    if text.starts_with(r#"["COUNT""#) && !counts {
+                        let sub = text.split('"').nth(3).unwrap();
+                        return Up::Answer(format!(r#"["CLOSED","{sub}","unsupported: COUNT"]"#));
+                    }
+                    if text.starts_with(r#"["NEG-OPEN""#)
+                        && silent.fetch_add(1, Ordering::SeqCst) == 0
+                    {
+                        if !left {
+                            let (table, url, hour): &(Table, RelayUrl, i64) = of_run.get().unwrap();
+                            table.others(url, *hour, CONNECTIONS_PER_RELAY, 0);
+                        }
+                        return Up::Later(Vec::new());
+                    }
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_probe(tap.addr);
+            let at = run.clock.unix_ms();
+            let hour = at - at.rem_euclid(3_600_000);
+            let told = (run.table.clone(), run.url.clone(), hour);
+            assert!(table.set(told).is_ok());
+            let local = Some(LocalSet::from(Vec::new()));
+            run.actor.history(w, Class::Nip77, SESSION, local);
+            let end = loop {
+                if let Report::SessionEnd(e) = run.next().await {
+                    break e;
+                }
+            };
+            let waited = run.clock.unix_ms() - at;
+            assert!(end.asked, "{what}");
+            let upgrades = net.counters(0).upgrades.len();
+            if left {
+                assert_eq!(
+                    (end.status, end.window, upgrades),
+                    (Status::Ok, w, 2),
+                    "{what}"
+                );
+            } else {
+                assert_eq!(
+                    (end.status, upgrades),
+                    (Status::Interrupted, 1),
+                    "{what}, {waited} ms"
+                );
+                assert!(end.window.is_empty(), "{what}");
+                assert!(waited < 60_000, "{what}: waited {waited} ms");
+            }
+        }
+    }
+
+    /// Property: a relay that is silent on a set of more than `serves` hours costs a session at most two silences, so three
+    /// connections, the ones that live and the census leave history in an hour: its 48 h are covered in one session,
+    /// with `COUNT` or without. Else each session of the relay ends for want of a connection, covers nothing, and the next
+    /// one asks the same pieces again. Source of truth: docs/spec/collect.md#nip77 ("Windows"); the upgrades that the relay
+    /// counts.
+    #[tokio::test(start_paused = true)]
+    async fn silent_pieces_fit_the_hour() {
+        const HOUR: u64 = 3_600;
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 48 * HOUR,
+        };
+        for (counts, serves) in [(true, 1), (true, 3), (true, 12), (false, 1), (false, 3)] {
+            let what = format!("COUNT: {counts}, {serves} h");
+            let net = replay(config(fixtures::synthetic(EVENTS), 1, Vec::new())).await;
+            let play = Play {
+                up: Box::new(move |text| {
+                    let bound = |key: &str| -> u64 {
+                        let rest = text.split_once(key).unwrap().1;
+                        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap();
+                        rest[..end].parse().unwrap()
+                    };
+                    if text.starts_with(r#"["COUNT""#) && !counts {
+                        let sub = text.split('"').nth(3).unwrap();
+                        return Up::Answer(format!(r#"["CLOSED","{sub}","unsupported: COUNT"]"#));
+                    }
+                    if text.starts_with(r#"["NEG-OPEN""#)
+                        && bound(r#""until":"#) + 1 - bound(r#""since":"#) > serves * HOUR
+                    {
+                        return Up::Later(Vec::new());
+                    }
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_probe(tap.addr);
+            let mut ends = Vec::new();
+            for _ in 0..3 {
+                let at = run.clock.unix_ms();
+                let hour = at - at.rem_euclid(3_600_000);
+                run.table
+                    .others(&run.url, hour, CONNECTIONS_PER_RELAY - 3, 0);
+                let local = Some(LocalSet::from(Vec::new()));
+                run.actor.history(w, Class::Nip77, SESSION, local);
+                let end = loop {
+                    if let Report::SessionEnd(e) = run.next().await {
+                        break e;
+                    }
+                };
+                ends.push((end.status, end.window, net.counters(0).upgrades.len()));
+                if end.status == Status::Ok {
+                    break;
+                }
+                let now = run.clock.unix_ms();
+                let next = u64::try_from(hour + 3_600_000 - now).unwrap();
+                tokio::time::sleep(Duration::from_millis(next)).await;
+            }
+            assert_eq!(ends, [(Status::Ok, w, 3)], "{what}");
+        }
+    }
+
+    /// Property: a history session whose request cannot go out says so (`SessionEnd::asked`), and collect hears of no
+    /// request of it (`Report::Asked`), so it gets no row: the relay is down before the first request, or the socket that
+    /// the work found open closes at it and the relay is gone. Source of truth: docs/spec/collect.md#sessions; the frames
+    /// in the log of the tap.
+    #[tokio::test(start_paused = true)]
+    async fn session_that_asks_nothing() {
+        for work in [Work::Walk, Work::Sync] {
+            for stood in [false, true] {
+                let what = format!("{work:?}, a socket that stood: {stood}");
+                let mut s = Setup::new().await;
+                if stood {
+                    work.give(&s);
+                    assert_eq!(ended(&mut s.run).await, work.served(), "{what}");
+                    assert_eq!(s.run.asked, [SESSION], "{what}");
+                    s.run.asked.clear();
+                }
+                settle(&s.run).await;
+                s.close.store(1, Ordering::SeqCst);
+                *s.run.address.lock().unwrap() = None;
+                let before = s.tap.history().len();
+                work.give(&s);
+                let end = loop {
+                    match s.run.next().await {
+                        Report::SessionEnd(e) => break e,
+                        Report::SessionOpen(o) => assert!(!o.asked, "{what}"),
+                        other => panic!("{what}: {other:?}"),
+                    }
+                };
+                assert_eq!(
+                    (end.status, end.asked),
+                    (Status::Interrupted, false),
+                    "{what}"
+                );
+                assert_eq!((end.messages, end.bytes), (0, 0), "{what}");
+                assert!(s.run.asked.is_empty(), "{what}");
+                // The one request into the socket that stood.
+                let sent = s.tap.history().len() - before;
+                assert_eq!(sent, usize::from(stood), "{what}");
+                assert_eq!(s.run.table.history_sockets(), 0, "{what}");
+            }
+        }
+    }
+
+    /// Race: collect stops after the first request of a session went out and before the relay answers. The session says
+    /// nothing of the relay, so it gets no row (`SessionEnd::asked`). Source of truth: docs/spec/collect.md#asked; the
+    /// request that the relay of the test reads and leaves unanswered.
+    #[tokio::test(start_paused = true)]
+    async fn stop_before_the_answer_gives_no_row() {
+        for class in [Class::Paged, Class::Nip77] {
+            let raw = Raw::bind().await;
+            let run = spawn_probe(raw.addr);
+            let local = (class == Class::Nip77).then(|| LocalSet::from(Vec::new()));
+            run.actor.history(window(), class, SESSION, local);
+            let mut conn = raw.accept().await;
+            assert!(
+                matches!(conn.next().await, Some(Message::Text(_))),
+                "{class:?}"
+            );
+            let rest = run.stop(Stop::Clean).await;
+            let ends: Vec<_> = rest
+                .iter()
+                .filter_map(|r| match r {
+                    Report::SessionEnd(e) => Some((e.status, e.asked, e.messages)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(ends, [(Status::Interrupted, false, 0)], "{class:?}");
+        }
+    }
+
+    /// Property: the history socket is read while the actor has no work: a ping gets its pong, so the relay has no
+    /// reason to close, and a frame that answers no request changes nothing; the next request goes out on the same
+    /// socket. Hostile: a relay that goes on sending what nobody asked for loses the socket after the bytes of one
+    /// message at the limit, in frames of any size. Source of truth: RFC 6455, section 5.5.3;
+    /// docs/spec/collect.md#limits ("History sockets"); the frames that the test writes and reads.
+    #[tokio::test(start_paused = true)]
+    async fn idle_socket_is_read() {
+        let flood: [Vec<u8>; 3] = [
+            frame(
+                true,
+                1,
+                format!(r#"["NOTICE","{}"]"#, "x".repeat(10_000)).as_bytes(),
+            ),
+            frame(true, 9, b""),
+            frame(true, 2, &[0; 60_000]),
+        ];
+        for unasked in flood {
+            let raw = Raw::bind().await;
+            let mut run = spawn_probe(raw.addr);
+            let id = vec![EventId([0xee; 32])];
+            run.actor.fetch(id.clone(), SESSION);
+            let mut conn = raw.accept().await;
+            let serve = async |conn: &mut Conn, run: &mut Run| {
+                let sub = loop {
+                    let Some(Message::Text(text)) = conn.next().await else {
+                        panic!("want a request");
+                    };
+                    if text.starts_with(r#"["REQ""#) {
+                        break text.split('"').nth(3).unwrap().to_owned();
+                    }
+                };
+                conn.send(&frame(true, 1, format!(r#"["EOSE","{sub}"]"#).as_bytes()))
+                    .await;
+                fetched_one(run).await;
+            };
+            serve(&mut conn, &mut run).await;
+            conn.send(&frame(
+                true,
+                1,
+                br#"["NOTICE","rate-limited: not a request"]"#,
+            ))
+            .await;
+            conn.send(&frame(true, 9, b"are you there")).await;
+            let pong = loop {
+                match conn.next().await.unwrap() {
+                    Message::Pong(bytes) => break bytes,
+                    Message::Text(close) => assert!(close.starts_with(r#"["CLOSE""#), "{close}"),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!(pong.as_ref(), b"are you there");
+            assert!(
+                run.table.paused(&run.url).is_none(),
+                "no request was refused"
+            );
+            run.actor.fetch(id, SESSION);
+            serve(&mut conn, &mut run).await;
+            assert_eq!(run.table.history_sockets(), 1);
+
+            let started = run.clock.unix_ms();
+            let mut sent = 0;
+            while conn.write.write_all(&unasked).await.is_ok() {
+                sent += unasked.len();
+                assert!(sent < 8_000_000, "the socket takes all of it");
+                turn().await;
+            }
+            settle(&run).await;
+            assert_eq!(run.table.history_sockets(), 0);
+            assert_eq!(run.clock.unix_ms(), started, "not the idle close");
         }
     }
 }

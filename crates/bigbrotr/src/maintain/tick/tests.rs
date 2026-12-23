@@ -28,10 +28,9 @@ mod schema;
 
 const HOUR: i64 = 3_600_000;
 
-/// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
+/// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml").into(),
         disk_free_min: DiskFreeMin::Bytes(1),
         clickhouse_share: derived().split.clickhouse,
     }
@@ -63,6 +62,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
+        config: String::new(),
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -84,7 +84,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             db.postgres_url(),
             checked(),
             Facts::default(),
-            bigbrotr_jobs::io::keep::Keep::default(),
+            Default::default(),
         ),
     }
 }
@@ -2008,7 +2008,13 @@ async fn keep_announcement() {
             .await
             .unwrap();
         m.status(at(NOW), State::Idle).await;
-        let view = crate::status::view(&db.postgres_url(), &derived(), NOW).await;
+        let view = crate::status::view(
+            &db.postgres_url(),
+            &derived(),
+            crate::status::tests::no_file(),
+            NOW,
+        )
+        .await;
         let doc = view.ok().unwrap().doc;
         let json = serde_json::to_value(&doc).unwrap();
         let mut errors = Vec::new();
@@ -2071,7 +2077,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     m.tick(at(NOW)).await;
     unlock(m).await;
-    let v = crate::status::view(&url, &derived(), NOW)
+    let v = crate::status::view(&url, &derived(), crate::status::tests::no_file(), NOW)
         .await
         .ok()
         .unwrap();
@@ -2079,7 +2085,7 @@ async fn setup_gaps_do_not_set_verdict() {
     assert_eq!(v.doc.alerts, Some(Vec::new()));
     assert!(stored(&db).await.iter().all(|r| r.alert != "BackupLate"));
     let line = |text: String| {
-        let line = text.lines().find(|l| l.starts_with("setup"));
+        let line = text.lines().find(|l| l.trim_start().starts_with("setup"));
         line.map(str::to_owned)
     };
     let doctor = async |setup| {
@@ -2095,7 +2101,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
     assert_eq!((warn, fail), (no_warn, no_fail));
     for style in [&PIPE, &TTY] {
-        let shown = line(render::doctor(&with_gaps, style)).unwrap();
+        let shown = line(render::doctor::doctor(&with_gaps, style)).unwrap();
         let status = line(render::status::status(&v.doc, style)).unwrap();
         assert_eq!(
             shown.split_whitespace().collect::<Vec<_>>(),
@@ -2104,6 +2110,6 @@ async fn setup_gaps_do_not_set_verdict() {
         for gap in ["backup none", "notify off", "heartbeat off"] {
             assert!(shown.contains(gap), "{shown}");
         }
-        assert_eq!(line(render::doctor(&whole, style)), None);
+        assert_eq!(line(render::doctor::doctor(&whole, style)), None);
     }
 }
