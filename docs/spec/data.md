@@ -1660,11 +1660,12 @@ Release: v0.3
 <a id="exact-counts"></a>
 ## Exact counts
 
-Every public count is exact and goes through a `bb.*` view ([#views](#views)) or a statistics table ([statistics.md](statistics.md)).
+Every count that is published is exact and goes through a `bb.*` view ([#views](#views)) or a statistics table ([statistics.md](statistics.md)). A number that only decides whether a read fits its budget is no such count: it is an estimate of cost.
 
 | Rule | Why |
 |---|---|
-| No code uses a plain `count()`, `sum()` or `uniq()` on `events`, `sightings`, `transitions` or `sessions`. A machine check in the gate rejects it outside `bb.*` and the job SQL files ([code.md#ci](code.md#ci)). | Unmerged rows are counted again: 3× after two replays (measured). |
+| No published count uses a plain `count()`, `sum()` or `uniq()` on `events`, `sightings`, `transitions` or `sessions`. A machine check in the gate rejects them in all code outside `bb.*`, the job SQL files and, for `count()` alone, the module of the estimates ([code.md#ci](code.md#ci)). | Unmerged rows are counted again: 3× after two replays (measured). |
+| An estimate of cost counts rows, unmerged ones too, for a read takes them. All of them are in one module, `crates/query/src/walk/estimate.rs`; no answer gives such a number as a number of events, and a refusal speaks of the rows to read ([api.md#search](api.md#search)). | The text index gives the rows of a search with no row read (p50 17 ms at 120.4 M events, measured); an exact count reads the key of each. |
 | Exact forms: `FINAL`, `GROUP BY` the full key, or `uniqExact` of the key. | All three gave 241,554,259 on 724,662,777 rows (measured). |
 | An exact count over a whole record table runs per partition and sums the results, never as one query. The scan views set `do_not_merge_across_partitions_select_final = 1` inside their definition, so a `FINAL` through them merges inside each partition only. | One `uniqExact` over 241 M keys used 28.8 GB of memory (measured); `FINAL` over the whole table with every column 17.3 GB. Per month: 1.06 to 1.22 s for 20 M rows (measured, 3 copies). `SELECT kind, count() ... GROUP BY kind` over the whole test corpus with `FINAL`, under the 4 GB reader cap: `events` (177.9 M rows) 8.8 s and 514 MiB without the setting, 1.1 s and 621 MiB with it, and 1.1 s and 634 MiB through a view that sets it; `sightings` (1.72 G rows) 11.6 s and 680 MiB without, 9.7 s and 718 MiB with (measured, audit probe). |
 | Statistics are exact as of an insert day: each value says `as_of = d`. Later insert days add to it; only a rebuild changes it otherwise (a relay map reload, a level raise, a request, `prune --import`), and the rebuild says so. A removal of whole months (`prune --before`, `--provenance`, `keep`) never removes what the statistics counted; the partial forms of `prune` leave the counts at the next rebuild ([#prune](#prune)). | Late rows are normal (history sync); a month is never "closed". |

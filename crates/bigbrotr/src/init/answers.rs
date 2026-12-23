@@ -361,7 +361,7 @@ impl Answers {
 impl Draft {
     /// The default of question 4: the computed need in whole GB, at least the smallest supported memory.
     pub(super) fn need(&self) -> u64 {
-        super::whole_need(self.derived.need)
+        super::whole_need(self.derived.memory_need())
     }
 
     /// The numbers of the disk; `Err` says why there are none.

@@ -1,6 +1,6 @@
-//! The page of a search (docs/spec/api.md#search): the candidates are counted from the text index, then all of them are
+//! The page of a search (docs/spec/api.md#search): `estimate` says how many candidates it must read, then all of them are
 //! ranked in one statement, which gives the keys of the page; the bodies follow by their keys. A row that a merge has not
-//! replaced yet is in the count and in no ranking.
+//! replaced yet is a candidate, and in no ranking.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
@@ -13,8 +13,6 @@ use crate::filter::Filter;
 use crate::search::analyzer::v1;
 use crate::{ReadError, TooBroad};
 
-/// The engine counts from the index alone only with no cached condition, so with no row that the budget holds.
-const COUNT: &str = "SETTINGS use_skip_indexes = 1, use_query_condition_cache = 0";
 /// Without the index a search is wrong (docs/spec/api.md#search); the exact mode reads the row that replaced a candidate.
 const RANK: &str =
     "use_skip_indexes = 1, use_skip_indexes_if_final = 1, use_skip_indexes_if_final_exact_mode = 1";
@@ -174,28 +172,17 @@ impl Reads<'_> {
         })
     }
 
-    /// `422 query-too-broad` with more candidates than the caller may rank. The index counts those of the words with no
-    /// read of a row; where they are too many, the other fields are counted too, when that read fits the budget.
+    /// `422 query-too-broad` when the search must read more candidates than the caller may rank. Where those of the words
+    /// are too many, the other fields are counted too, when that read fits the budget.
     async fn within_cap(&mut self, f: &Filter, fields: &str) -> Result<(), ReadError> {
         let max = self.budget.max_candidates;
-        let too_many = |candidates| TooBroad::Candidates { candidates, max };
-        let words = format!("SELECT count() FROM bigbrotr.events AS e WHERE {HOLDS} {COUNT}");
-        let of_words = self.fetch::<u64>(&words, f).await?.pop().unwrap_or(0);
-        if of_words <= max {
-            return Ok(());
+        let mut candidates = self.rows_to_rank(HOLDS, f).await?;
+        if candidates > max && fields != HOLDS {
+            let of_fields = self.rows_to_rank_with_fields(fields, f).await?;
+            candidates = of_fields.unwrap_or(candidates);
         }
-        if fields == HOLDS {
-            return Err(self.too_broad(too_many(of_words), fix(f)));
-        }
-        let sql = format!("SELECT count() FROM bigbrotr.events AS e WHERE {fields} {COUNT}");
-        let rows = self.estimated(&sql, f).await?;
-        let Some(rows) = rows.filter(|r| self.has_room(*r)) else {
-            return Err(self.too_broad(too_many(of_words), fix(f)));
-        };
-        self.spent += rows;
-        let candidates = self.fetch::<u64>(&sql, f).await?.pop().unwrap_or(0);
         if candidates > max {
-            return Err(self.too_broad(too_many(candidates), fix(f)));
+            return Err(self.too_broad(TooBroad::Candidates { candidates, max }, fix(f)));
         }
         Ok(())
     }

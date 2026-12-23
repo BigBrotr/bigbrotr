@@ -452,7 +452,8 @@ To try it small first, answer 2 with 20 relays, then 7d.
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
   ! about 1.09 TB of history with its text index does not fit: 466 GB free, and
-    history stops at 107 GB free. Narrower: 90d (about 211 GB).
+    history stops at 107 GB free. Narrower: 90d (about 211 GB), or 180d with
+    --search off (about 260 GB).
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history

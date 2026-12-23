@@ -244,7 +244,7 @@ impl File {
             config.connections,
         )
         .live;
-        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.tor());
+        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.tor(), 0);
         let mut fixes = vec![
             format!(
                 "memory >= \"{smallest}GB\" ({} of {} relays live)",

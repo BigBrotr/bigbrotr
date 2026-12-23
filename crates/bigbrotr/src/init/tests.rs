@@ -1139,31 +1139,61 @@ fn data_folder_in_env() {
 }
 
 /// Property: with search on the need of question 4 is that of the text index where the relays need less; with `--search
-/// off` it is the need of the relays alone, and `init` names that flag first on a machine that holds the relays but not
-/// the index. Source of truth: the table of docs/spec/config.md#search-cost: 3 M events a day are 50 GB of text a month,
-/// above its first row, whose last row takes `memory = "10GB"`.
+/// off` it is the need of the relays alone. On a machine or a disk that holds the answers but not their index `init` names
+/// that flag first, then a narrower answer that fits with the index; where neither alone is enough it names the narrower
+/// answer, and the wider one that goes with the flag; a `memory` above what is there, with room for the need, is no
+/// reason to turn search off. Source of truth: the table of docs/spec/config.md#search-cost: 3 M events a day are 50 GB
+/// of text a month, above its first row, whose last row takes `memory = "10GB"`; the first 300 lines are 95.7 % of them,
+/// 47.9 GB; and the arithmetic of docs/spec/config.md#init-files: 673 GB of history and 419 GB of index, 540 M events in
+/// 180 days.
 #[test]
 fn need_of_the_text_index() {
     let seeds = fixture(3_000_000);
-    let of = |flags: &[&str], available: u64| {
+    let of = |flags: &[&str], available: u64, free: u64| {
         empty("search-need");
         let mut host = host(&seeds);
         host.memory.available = available;
-        let shown = yes(&[&["--relays", "seeds:400"], flags].concat(), &host);
-        (shown.doc.unwrap().answers.memory_bytes, shown.text)
+        host.disk.as_mut().unwrap().free = free;
+        let shown = yes(flags, &host);
+        let words = shown.text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (shown.doc.unwrap().answers.memory_bytes, words)
     };
-    let (with, text) = of(&[], 58 * GB);
+    let (large, wide) = (58 * GB, 3_600 * GB);
+    let list = ["--relays", "seeds:400"];
+
+    let (with, text) = of(&list, large, wide);
     assert_eq!(with, 10 * GB);
-    let row = "memory    10GB, the computed need, that of the text index";
+    let row = "memory 10GB, the computed need, that of the text index";
     assert!(text.contains(row), "{text}");
-    let (without, text) = of(&["--search", "off"], 58 * GB);
+    let (without, text) = of(&[&list[..], &["--search", "off"]].concat(), large, wide);
     assert!(without < 10 * GB, "{without}");
     assert!(!text.contains("text index"), "{text}");
-    let (_, text) = of(&[], 9 * GB);
-    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let (_, text) = of(&list, 9 * GB, wide);
     let says =
         "the text index can stop by itself; collection goes on. Narrower: --search off needs";
-    assert!(words.contains(says), "{text}");
+    assert!(text.contains(says), "{text}");
+    assert!(text.contains(", or --relays seeds:300 needs"), "{text}");
+    let (_, text) = of(&[], 9 * GB, wide);
+    let (_, narrower) = text
+        .split_once("Narrower: --relays seeds:300 needs")
+        .unwrap();
+    let (_, wider) = narrower.split_once(", or --relays seeds:").unwrap();
+    let (lines, rest) = wider.split_once(' ').unwrap();
+    assert!(lines.parse::<u32>().unwrap() > 300, "{text}");
+    assert!(rest.starts_with("--search off needs"), "{text}");
+    let (_, text) = of(&[&list[..], &["--memory", "100GB"]].concat(), large, wide);
+    assert!(text.contains("100 GB of memory does not fit"), "{text}");
+    assert!(!text.contains("Narrower"), "{text}");
+
+    let (_, text) = of(&[], large, 800 * GB);
+    let says = "Narrower: --search off (about 673 GB), or --since 180d (about 421 GB).";
+    assert!(text.contains(says), "{text}");
+    let (_, text) = of(&["--search", "off"], large, 500 * GB);
+    assert!(
+        text.contains("Narrower: --since 180d (about 260 GB)."),
+        "{text}"
+    );
 }
 
 /// Property: a disk that history fills in less than 3 months gets the commented `keep` line with the proposed size, and

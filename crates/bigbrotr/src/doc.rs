@@ -465,7 +465,7 @@ impl EstimateDoc {
         let guarded = disk.filter(|_| !matches!(config.disk_free_min, DiskFreeMin::Percent(_)));
         EstimateDoc {
             relays: derived.load.relays,
-            memory_need_bytes: derived.need,
+            memory_need_bytes: derived.memory_need(),
             events_per_day: derived.load.events_per_day,
             seeds_date: derived.seeds_date.clone(),
             bytes_unknown: derived.estimate.as_ref().err().cloned(),

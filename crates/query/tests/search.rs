@@ -487,7 +487,7 @@ async fn search_with_fields() {
     );
 }
 
-// Property: more events with the words of the search than the caller may rank are refused, with their number and the cap,
+// Property: a search that must read more rows than the caller may rank is refused, with their number and the cap,
 // before any ranking; another field that leaves fewer lets the search run; an operator may rank 25,000. Source of truth:
 // docs/spec/api.md#search and `system.query_log`, as admin.
 #[tokio::test]

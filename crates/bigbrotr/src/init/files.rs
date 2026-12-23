@@ -321,9 +321,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "resources.memory" => {
             let need = format!(
                 "the whole installation; computed need for these answers: {} GB",
-                gb1(derived.need)
+                gb1(derived.memory_need())
             );
-            if derived.need < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
+            if derived.memory_need() < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
                 format!("{need}; the smallest supported memory")
             } else {
                 need

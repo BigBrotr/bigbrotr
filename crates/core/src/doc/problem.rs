@@ -345,7 +345,7 @@ impl ProblemField {
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time_ms: u64,
-    /// The most events that a search ranks; absent when the request is refused for another limit.
+    /// The most rows that a search reads to rank them; absent when the request is refused for another limit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub max_candidates: Option<u64>,
@@ -356,7 +356,8 @@ pub struct Estimate {
     pub rows: u64,
     /// The read path the plan chose.
     pub plan: String,
-    /// The events that hold the words of a search, over `max_candidates`.
+    /// The rows that a search must read, over `max_candidates`: those of the text index, where an event that is stored
+    /// again counts once more until a merge. It is no number of events.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "u64")]
     pub candidates: Option<u64>,

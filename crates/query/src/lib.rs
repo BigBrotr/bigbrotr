@@ -55,7 +55,7 @@ use search::Question;
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time: Duration,
-    /// The most events with the words of a search that one request ranks (docs/spec/api.md#search).
+    /// The most rows with the words of a search that one request reads to rank them (docs/spec/api.md#search).
     pub max_candidates: u64,
 }
 

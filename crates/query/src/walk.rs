@@ -13,6 +13,7 @@
 //! of its user.
 
 mod arrival;
+mod estimate;
 mod marks;
 mod ranked;
 
@@ -1204,41 +1205,9 @@ impl<'q> Reads<'q> {
         Ok(left)
     }
 
-    /// The rows that `sql` would read. `None`: they pass the row limit of the user, and the engine, which counts them as
-    /// for the read, refused the estimate itself.
-    async fn estimated(&self, sql: &str, f: &Filter) -> Result<Option<u64>, ReadError> {
-        // the columns of the answer: database, table, parts, rows, marks
-        match self
-            .fetch_as::<(String, String, u64, u64, u64)>(
-                &format!("EXPLAIN ESTIMATE {sql}"),
-                f,
-                ESTIMATE,
-            )
-            .await
-        {
-            Ok(rows) => Ok(Some(rows.iter().map(|r| r.3).fold(0, u64::saturating_add))),
-            Err(ReadError::QueryTooBroad {
-                cause: TooBroad::RowLimit(_),
-                ..
-            }) => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
     /// Whether `rows` more fit the budget of the request, beside what it keeps for the marks.
     fn has_room(&self, rows: u64) -> bool {
         self.spent.saturating_add(rows) <= self.budget.max_rows_to_read - self.kept
-    }
-
-    /// Adds the estimate of `sql` to the request, and gives it; past the budget, `422 query-too-broad`.
-    async fn estimate(&mut self, sql: &str, f: &Filter) -> Result<u64, ReadError> {
-        match self.estimated(sql, f).await? {
-            Some(rows) if self.has_room(rows) => {
-                self.spent += rows;
-                Ok(rows)
-            }
-            rows => Err(self.over(rows, fix(f))),
-        }
     }
 
     /// The refusal of a read that takes `rows`; `None`: the engine refused to estimate them.

@@ -11,7 +11,7 @@ use serde::Serialize;
 use super::derived::mul_div;
 use super::kinds::{Kinds, rank};
 use super::seeds::{Bytes, Group, PPM, Seeds};
-use super::{Config, DiskFreeMin, GB, Load, Window};
+use super::{Config, DiskFreeMin, GB, Load, SMALLEST_MEMORY, Window};
 use crate::date::Date;
 use crate::render::form::about_bytes;
 
@@ -188,7 +188,7 @@ impl Disk {
         let index = |of: fn(&Text) -> u64| text.map_or(0, |text| index_bytes(of(text)));
         let index_month = index(|text| text.month);
         let since = config.since.resolve(today);
-        let month = mul_div(load.events_per_day, 304, 10);
+        let month = month_events(load.events_per_day);
         let events = history_events(seeds, load, since, today);
         let partition = PartitionSize {
             table: "events".into(),
@@ -272,6 +272,22 @@ impl IndexRow {
     }
 }
 
+/// The `memory` that holds the text index when a month of `events_per_day` is the largest part; 0 where the smallest
+/// supported memory holds it beside what the relays need.
+pub(crate) fn index_need(events_per_day: u64, text_per_event: u64) -> u64 {
+    let row = IndexRow::of(month_events(events_per_day).saturating_mul(text_per_event));
+    if row.memory > SMALLEST_MEMORY {
+        row.memory
+    } else {
+        0
+    }
+}
+
+/// The events of a month of 30.4 days.
+fn month_events(events_per_day: u64) -> u64 {
+    mul_div(events_per_day, 304, 10)
+}
+
 /// What the text index of the search takes on the disk for `content` compressed bytes of text.
 pub(crate) fn index_bytes(content: u64) -> u64 {
     mul_div(content, 104, 100)
@@ -285,6 +301,8 @@ pub(crate) struct Text {
     pub(crate) month: u64,
     /// The text of a month, uncompressed: the largest part of a new archive.
     pub(crate) largest: u64,
+    /// The text of a received event, uncompressed.
+    pub(crate) per_event: u64,
 }
 
 /// `Err`: the header has no bytes of text, or a listed relay is not on the seed list.
@@ -311,15 +329,15 @@ pub(super) fn text(
             full += is_full;
         }
     }
-    // Per received event.
-    let bytes =
-        |events: u64, each: u64| mul_div(events, mul_div(each, full, with.max(1)) + cipher, 1);
-    let month = mul_div(load.events_per_day, 304, 10);
+    let received = |stored: u64| mul_div(stored, full, with.max(1)) + cipher;
+    let (plain, compressed) = (received(plain), received(compressed));
+    let month = month_events(load.events_per_day);
     let history = history_events(seeds, load, config.since.resolve(today), today);
     Ok(Text {
-        history: bytes(history, compressed),
-        month: bytes(month, compressed),
-        largest: bytes(month, plain),
+        history: history.saturating_mul(compressed),
+        month: month.saturating_mul(compressed),
+        largest: month.saturating_mul(plain),
+        per_event: plain,
     })
 }
 

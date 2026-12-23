@@ -21,7 +21,7 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::level_name;
 use crate::config::seeds::Seeds;
-use crate::config::{SMALLEST_MEMORY, best_list, need, sockets_of_need};
+use crate::config::{SMALLEST_MEMORY, best_list};
 use crate::date::Date;
 use crate::doc::EstimateDoc;
 use crate::machine::{self, Disk, Memory};
@@ -354,24 +354,38 @@ struct Misfit {
     what: String,
     /// What happens with it.
     then: &'static str,
-    /// The narrower answer that fits: its flag, its value, and its numbers.
-    narrower: Option<(&'static str, String, String)>,
+    /// The narrower answers that fit.
+    narrower: Vec<Narrower>,
+}
+
+struct Narrower {
+    /// The flag of the question and its value; `None`: `--search off` alone is enough.
+    answer: Option<(&'static str, String)>,
+    /// No question asks for it, so it is a flag at a question too.
+    search_off: bool,
+    numbers: String,
 }
 
 impl Misfit {
-    /// With `flag` the narrower answer as a flag of the command line, else as it is typed at the question.
+    /// With `flag` each narrower answer as a flag of the command line, else as it is typed at the question.
     fn sentence(&self, flag: bool) -> String {
         let mut text = format!("{}.", self.what);
         if !self.then.is_empty() {
             let _ = write!(text, " {}", self.then);
         }
-        if let Some((name, value, numbers)) = &self.narrower {
-            let name = if flag {
-                format!("{name} ")
-            } else {
-                String::new()
-            };
-            let _ = write!(text, " Narrower: {name}{value} {numbers}.");
+        let narrower = self.narrower.iter().map(|n| {
+            let answer = n.answer.as_ref().map(|(name, value)| match flag {
+                true => format!("{name} {value}"),
+                false => value.clone(),
+            });
+            let search = n.search_off.then(|| "--search off".to_owned());
+            let words: Vec<String> = answer.into_iter().chain(search).collect();
+            let words = words.join(if flag { " " } else { " with " });
+            format!("{words} {}", n.numbers)
+        });
+        let narrower: Vec<String> = narrower.collect();
+        if !narrower.is_empty() {
+            let _ = write!(text, " Narrower: {}.", narrower.join(", or "));
         }
         text
     }
@@ -388,7 +402,8 @@ fn misfits(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Vec<Misfit> {
     .collect()
 }
 
-/// `memory` against the available memory, with the longest list of the seed list that fits.
+/// `memory` against the available memory. What fits: `--search off` where the text index alone asks for too much, else
+/// the longest list of the seed list, and the longer one that `--search off` leaves room for.
 fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> {
     let available = host.memory.available;
     if memory <= available {
@@ -397,36 +412,49 @@ fn memory_misfit(draft: &Draft, memory: u64, host: &Host<'_>) -> Option<Misfit> 
     // `memory` is a whole number of GB, so the list has to fit in the whole ones that are there.
     let whole = available / crate::config::GB * crate::config::GB;
     let numbers = |need: u64| format!("needs {} GB ({}GB)", gb1(need), gb_short(whole_need(need)));
-    let load = &draft.derived.load;
-    let of_relays = need(
-        sockets_of_need(load.relays, draft.config.bandwidth),
-        load.events_per_day,
-        false,
-    );
-    // The text index alone asks for more than there is.
-    let no_search = (of_relays < draft.derived.need && whole_need(of_relays) <= whole)
-        .then(|| ("--search", "off".to_owned(), numbers(of_relays)));
-    let shorter = || {
-        best_list(host.seeds, draft.config.bandwidth, whole, false)
-            .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < load.relays))
-            .map(|(n, need)| ("--relays", format!("seeds:{n}"), numbers(need)))
+    let derived = &draft.derived;
+    let list = |text_per_event: u64| {
+        let bandwidth = draft.config.bandwidth;
+        best_list(host.seeds, bandwidth, whole, false, text_per_event)
+            .filter(|(n, _)| u64::try_from(*n).is_ok_and(|n| n < derived.load.relays))
     };
+    let of_list = |(n, need): (usize, u64), search_off: bool| Narrower {
+        answer: Some(("--relays", format!("seeds:{n}"))),
+        search_off,
+        numbers: numbers(need),
+    };
+    let of_index = whole_need(derived.memory_need()) > whole && whole_need(derived.need) <= whole;
+    let with_index = list(derived.text_per_event());
+    let mut narrower = Vec::new();
+    if of_index {
+        narrower.push(Narrower {
+            answer: None,
+            search_off: true,
+            numbers: numbers(derived.need),
+        });
+    }
+    narrower.extend(with_index.map(|l| of_list(l, false)));
+    if !of_index {
+        let longer = list(0).filter(|(n, _)| with_index.is_none_or(|(with, _)| *n > with));
+        narrower.extend(longer.map(|l| of_list(l, true)));
+    }
     Some(Misfit {
         what: format!(
             "{} GB of memory does not fit in {} GB available",
             gb_short(memory),
             gb1(available)
         ),
-        then: if no_search.is_some() {
+        then: if of_index {
             "With less memory the text index can stop by itself; collection goes on."
         } else {
             "With less memory live comes first: the relays beyond the live sockets get one revisit a day."
         },
-        narrower: no_search.or_else(shorter),
+        narrower,
     })
 }
 
-/// The history of the answers against the free space, with the longest window that fits.
+/// The history of the answers against the free space. What fits: `--search off` where the text index alone takes too
+/// much, the longest window, and the longer one that `--search off` leaves room for.
 fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misfit> {
     let free = host.disk.as_ref()?.free;
     let disk = draft.disk().ok()?;
@@ -434,21 +462,37 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
         return None;
     }
     let size = crate::render::form::disk_size;
-    let narrower = WINDOWS.into_iter().find_map(|days| {
-        let shorter = Answers {
-            since: crate::config::Since::Back(days, crate::config::Unit::Days),
+    // What history takes with these two answers, where that fits.
+    let once = |since: crate::config::Since, search: bool| {
+        let other = Answers {
+            since,
+            search,
             ..answers.clone()
         };
-        let shorter = shorter.draft(host.seeds, host.today).ok()?;
-        let of = shorter.disk().ok()?;
-        (of.once() < disk.once() && of.months(free).is_some()).then(|| {
-            (
-                "--since",
-                format!("{days}d"),
-                format!("(about {})", size(of.once())),
-            )
+        let other = other.draft(host.seeds, host.today).ok()?;
+        let of = other.disk().ok()?;
+        (of.once() < disk.once() && of.months(free).is_some()).then(|| of.once())
+    };
+    let window = |search: bool| {
+        WINDOWS.into_iter().find_map(|days| {
+            let since = crate::config::Since::Back(days, crate::config::Unit::Days);
+            Some((days, once(since, search)?))
         })
-    });
+    };
+    let of = |days: Option<u32>, bytes: u64, search_off: bool| Narrower {
+        answer: days.map(|days| ("--since", format!("{days}d"))),
+        search_off,
+        numbers: format!("(about {})", size(bytes)),
+    };
+    let without_index = once(answers.since, false).filter(|_| answers.search);
+    let shorter = window(answers.search);
+    let mut narrower = Vec::new();
+    narrower.extend(without_index.map(|bytes| of(None, bytes, true)));
+    narrower.extend(shorter.map(|(days, bytes)| of(Some(days), bytes, false)));
+    if answers.search && without_index.is_none() {
+        let longer = window(false).filter(|(days, _)| shorter.is_none_or(|(with, _)| *days > with));
+        narrower.extend(longer.map(|(days, bytes)| of(Some(days), bytes, true)));
+    }
     Some(Misfit {
         what: format!(
             "about {} of history{} does not fit: {} free, and history stops at {} free",
@@ -461,7 +505,7 @@ fn disk_misfit(answers: &Answers, draft: &Draft, host: &Host<'_>) -> Option<Misf
             size(free),
             size(disk.guard)
         ),
-        then: if narrower.is_none() {
+        then: if narrower.is_empty() {
             "No shorter history fits: this disk is too small for these relays."
         } else {
             ""

@@ -26,7 +26,8 @@ const ECHO_CHARS: usize = 256;
 pub enum TooBroad {
     /// No path of this build answers the filter.
     NoPath,
-    /// More events hold the words of a search than `max`, the most that one request ranks.
+    /// A search must read more rows than `max`, the most that one request ranks. `candidates` counts rows of the text
+    /// index, and a row that a merge has not replaced yet is one of them: it is no number of events.
     Candidates { candidates: u64, max: u64 },
     /// The next read alone takes more rows than the budget; the estimate is that of the read.
     OverBudget(Estimate),
@@ -47,7 +48,6 @@ impl TooBroad {
     fn estimate(&self) -> Option<Estimate> {
         match *self {
             TooBroad::NoPath => None,
-            // each candidate is a row to read
             TooBroad::Candidates { candidates, .. } => Some(Estimate {
                 rows: candidates,
                 plan: Plan::Search,
@@ -64,9 +64,9 @@ impl fmt::Display for TooBroad {
             TooBroad::NoPath => {
                 f.write_str("no read path of this build answers the filter inside the budget")
             }
-            TooBroad::Candidates { candidates, max } => write!(
+            TooBroad::Candidates { max, .. } => write!(
                 f,
-                "about {candidates} events hold the words of the search, and one request ranks at most {max}"
+                "this search must read more than {max} rows, the limit is {max}"
             ),
             TooBroad::OverBudget(e) => write!(
                 f,
@@ -235,9 +235,12 @@ impl ReadError {
                         )
                     },
                 );
-                let candidates = match cause {
-                    TooBroad::Candidates { candidates, .. } => Some(*candidates),
-                    _ => None,
+                // the sentence of a search names its own limit
+                let (candidates, detail) = match cause {
+                    TooBroad::Candidates { candidates, .. } => {
+                        (Some(*candidates), cause.to_string())
+                    }
+                    _ => (None, format!("{cause}; {limits}")),
                 };
                 ProblemDoc {
                     budget: budget.map(|b| doc::Budget {
@@ -253,7 +256,7 @@ impl ReadError {
                     ..ProblemDoc::new(
                         ProblemType::QueryTooBroad,
                         "The filter needs more than one request budget".to_owned(),
-                        format!("{cause}; {limits}"),
+                        detail,
                         fix.clone(),
                     )
                 }
@@ -606,5 +609,22 @@ mod tests {
             assert_eq!(problem.detail, format!("{why}; {budget}"), "{cause:?}");
             assert_eq!(problem.estimate.map(|e| e.rows), rows, "{cause:?}");
         }
+
+        // the refusal of a search speaks of rows and names one limit
+        let of_search = ReadError::QueryTooBroad {
+            budget: Some(Budget::OPERATOR),
+            cause: TooBroad::Candidates {
+                candidates: 31_007,
+                max: 25_000,
+            },
+            fix: Vec::new(),
+        }
+        .problem();
+        assert_eq!(
+            of_search.detail,
+            "this search must read more than 25000 rows, the limit is 25000"
+        );
+        let estimate = of_search.estimate.unwrap();
+        assert_eq!((estimate.rows, estimate.candidates), (31_007, Some(31_007)));
     }
 }

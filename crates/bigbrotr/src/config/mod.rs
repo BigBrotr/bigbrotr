@@ -43,7 +43,7 @@ use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap, need, sockets_of_need,
+    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload, IndexRow, Text, index_bytes};
@@ -225,8 +225,7 @@ pub(crate) struct Derived {
     /// What the relays bring, from the seed list.
     pub(crate) load: Load,
     pub(crate) collect: Collect,
-    /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares), and the memory of the
-    /// text index (docs/spec/config.md#search-cost).
+    /// The computed need: every relay live and the full history pool (docs/spec/config.md#shares).
     pub(crate) need: u64,
     /// The text that the index of the search reads; `None` with search off.
     pub(crate) text: Option<Result<Text, String>>,
@@ -258,10 +257,6 @@ impl Derived {
             .search
             .then(|| estimate::text(config, &load, today, seeds));
         let of_text = text.as_ref().and_then(|text| text.as_ref().ok());
-        // The smallest supported memory holds the first row beside what the relays need.
-        let of_index = of_text
-            .map(|text| IndexRow::of(text.largest).memory)
-            .filter(|memory| *memory > SMALLEST_MEMORY);
         Derived {
             memory,
             split,
@@ -278,8 +273,7 @@ impl Derived {
                 derived::sockets_of_need(load.relays, config.bandwidth),
                 load.events_per_day,
                 config.tor(),
-            )
-            .max(of_index.unwrap_or(0)),
+            ),
             bandwidth: config.bandwidth,
             transfer_per_month: config.transfer_per_month,
             new_connections_per_second: config.new_connections_per_second,
@@ -292,6 +286,20 @@ impl Derived {
             text,
             seeds_date: seeds.date.clone(),
         }
+    }
+
+    /// The text of a received event that the index reads; 0 with search off, or where the seed list does not say.
+    pub(crate) fn text_per_event(&self) -> u64 {
+        match &self.text {
+            Some(Ok(text)) => text.per_event,
+            _ => 0,
+        }
+    }
+
+    /// The memory that holds the relays of the computed need and the text index (docs/spec/config.md#search-cost).
+    pub(crate) fn memory_need(&self) -> u64 {
+        let of_index = estimate::index_need(self.load.events_per_day, self.text_per_event());
+        self.need.max(of_index)
     }
 }
 

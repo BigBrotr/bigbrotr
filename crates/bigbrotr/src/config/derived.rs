@@ -6,6 +6,7 @@ use std::time::Duration;
 
 use bigbrotr_store::governor::WANTED_MAX;
 
+use super::estimate::index_need;
 use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
@@ -383,17 +384,20 @@ pub(crate) fn sockets_of_need(relays: u64, bandwidth: Option<u64>) -> u64 {
     relays.saturating_add(relays.min(history_wanted(bandwidth)))
 }
 
-/// The most lines of the seed list whose computed need fits in `memory`, with that need.
+/// The most lines of the seed list whose computed need fits in `memory`, with that need; the text index counts with
+/// `text_per_event` bytes of text, and with 0 it does not.
 pub(crate) fn best_list(
     seeds: &Seeds,
     bandwidth: Option<u64>,
     memory: u64,
     tor: bool,
+    text_per_event: u64,
 ) -> Option<(usize, u64)> {
     (1..=seeds.lines.len()).rev().find_map(|n| {
         let load = Load::first_lines(seeds, n);
         let sockets = sockets_of_need(load.relays, bandwidth);
-        let need = need(sockets, load.events_per_day, tor);
+        let of_relays = need(sockets, load.events_per_day, tor);
+        let need = of_relays.max(index_need(load.events_per_day, text_per_event));
         (need <= memory).then_some((n, need))
     })
 }

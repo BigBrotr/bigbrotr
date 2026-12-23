@@ -155,7 +155,7 @@ impl<'a, 't> Session<'a, 't> {
                 String::new(),
                 format!(
                     "? 4/4 Memory for the whole installation (need: {} GB)",
-                    gb1(draft.derived.need)
+                    gb1(draft.derived.memory_need())
                 ),
                 size::text(draft.need()),
             ),
@@ -282,7 +282,7 @@ impl<'a, 't> Session<'a, 't> {
                     "unknown until 24 h of collection".to_owned()
                 };
                 vec![
-                    format!("{first}{DOT}memory need {} GB", gb1(derived.need)),
+                    format!("{first}{DOT}memory need {} GB", gb1(derived.memory_need())),
                     format!("traffic: {live}"),
                 ]
             }
