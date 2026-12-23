@@ -26,8 +26,8 @@
 #   26.8.59.11: this stop holds also for the tables that restore creates after it, and a lightweight DELETE still runs
 #   under it (the plain table form `SYSTEM STOP MERGES <table>` blocks that DELETE). After the counts the script starts
 #   the merges on the same volumes. As a guard, the rows that merges collapsed since the start of the restore
-#   (system.part_log, MergeParts: read_rows less rows) are added back for the tables other than `events`; they should
-#   be 0;
+#   (system.part_log, MergeParts: read_rows less rows) are added back for the tables other than `events` and
+#   `transitions` (a merge of these two is a failure); they should be 0;
 # - `events`, exact: restore hides the orphans with a lightweight DELETE (docs/spec/data.md, "After a restore"), and a
 #   hidden row stays on disk while no merge runs. So per `events` partition the rows on disk (count() SETTINGS
 #   apply_deleted_mask = 0) equal `tables[].rows`, and no merge of that partition is in system.part_log since the start

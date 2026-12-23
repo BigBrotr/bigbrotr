@@ -2,7 +2,7 @@
 # v0.4 exit, row 3 of docs/EXIT.md#v0.4: round trip between two installations (docs/spec/data.md#import, the reference
 # analyses of docs/spec/api.md#reference-analyses).
 # Starts between 22:20 and 23:15 UTC, else exit 1 at once; a normal run ends in about 2 h, and the limits of its
-# waits add up to about 7 h 30 min.
+# waits add up to about 7 h 50 min.
 # 1. oracle/events.py makes keys and signs events with them: kind 1 notes with the string nsec1 in the content or in a
 #    tag, the kind 0 profile of each such key, and kind 3 lists of other made keys that tag them (kinds that a default
 #    installation keeps `full`).
@@ -111,9 +111,11 @@ n=$(grep -c . "$a/aliased.txt") || true
 [ "$(pg "$a" "SELECT count(*) FROM relay WHERE state = 'alias' AND alias_method = 'operator'")" -ge 3 ] || acc_fail "A holds fewer than 3 operator aliases"
 (cd "$a" && docker compose stop collect > /dev/null 2>&1) || acc_fail "docker compose stop collect failed on A"
 # The export reads the state of a relay from ClickHouse, where only the census copies it, at the end of a round (5 min);
-# a stop drops the open round. So census stops only when every row of the state log is copied.
+# a stop drops the open round. So census stops only when the rows of the state log up to now are copied. Not all rows:
+# census enters new relays all the time, so some row is nearly always waiting.
+now=$(pg "$a" "SELECT extract(epoch FROM now())") || acc_fail "the clock of PostgreSQL on A cannot be read"
 end=$(($(date -u +%s) + 1200))
-until n=$(pg "$a" "SELECT count(*) FROM relay_state_log WHERE NOT copied") && [ "$n" = 0 ]; do
+until n=$(pg "$a" "SELECT count(*) FROM relay_state_log WHERE NOT copied AND at <= to_timestamp($now)") && [ "$n" = 0 ]; do
   [ "$(date -u +%s)" -lt "$end" ] || acc_fail "census did not copy the relay states of A to ClickHouse in 20 minutes (rows left: $n)"
   sleep 10
 done
@@ -170,8 +172,10 @@ pg "$a" "SELECT r.url, coalesce(t.url, '') FROM relay AS r LEFT JOIN relay AS t 
 install roundtrip-b; b=$DIR
 hold "$b" collect census
 up "$b"
+# Only relays whose state is copied to ClickHouse: the export gives no state for the others.
 # shellcheck disable=SC2046 # two URLs, one word each
 set -- $(pg "$a" "SELECT url FROM relay WHERE state = 'active' AND network = 'clearnet' AND url != '$url'
+                  AND NOT EXISTS (SELECT 1 FROM relay_state_log AS l WHERE l.relay = relay.id AND NOT l.copied)
                   AND url ~ '^wss?://[a-z0-9.-]+(:[0-9]+)?(/|\$)' ORDER BY id DESC LIMIT 2")
 [ $# -eq 2 ] || acc_fail "A has fewer than 2 other active relays to put in B's registry"
 bb "$b" relay add "$1" "$2" < /dev/null > /dev/null || acc_fail "relay add on B failed"
