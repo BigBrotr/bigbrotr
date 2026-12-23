@@ -103,7 +103,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `prune --before YYYY-MM` | drop whole months of the record ([prune](#prune)) | v0.3 |
 | `prune --import <N>` | remove every row of one import | v0.4 |
 | `prune --provenance` · `--kinds` · `--marked` · `--author` · `--id` | the other prune forms | v0.5 |
-| `refetch --kinds <list> [--since D]` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
+| `refetch --kinds <list> [--since D]` · `--cancel` | fetch richer bodies after a level raise ([refetch](#refetch)) | v0.5 |
 | `reconcile` | rebuild cursors and identity sequences from the record | v0.2 |
 | `scrub [--sample N]` | compute ids and verify signatures of stored events again | v0.1 |
 | `rebuild <table> [--drop-removed [--confirm=<table>] [--dry-run]]` | rebuild one derived table from the record now ([rebuild](#rebuild)) | v0.3 |

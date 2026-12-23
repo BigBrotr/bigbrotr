@@ -2334,6 +2334,47 @@ async fn long_commands_say_stop() {
     );
 }
 
+/// Property: `refetch` takes the levels of the kinds from the file of `-c`: a dry run prints the plan of each kind, as
+/// text and with `--json` as its document, and exits 0; a start that collect cannot serve exits 2 with
+/// `refetch-refused`; `--cancel` with no refetch says so and exits 0. Source of truth: docs/spec/cli.md#refetch, on a
+/// database with no event and no collect.
+#[tokio::test]
+async fn refetch_reads_the_file() {
+    let db = TempDb::new().await;
+    let (ch, pg) = urls(&db);
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("refetch_{}", db.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let file = home.join("bigbrotr.toml");
+    std::fs::write(
+        &file,
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n[collect.kinds]\n30023 = \"lean\"\n\
+         [resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",
+    )
+    .unwrap();
+    let env = [
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+    ];
+    let refetch = |args: &[&str], code: i32| {
+        let args = [&["-c", file.to_str().unwrap(), "refetch"], args].concat();
+        let out = bigbrotr(&args, &env);
+        assert_eq!(out.status.code(), Some(code), "{args:?}: {out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    let plan = ["--kinds", "30023", "--dry-run"];
+    let text = refetch(&plan, 0);
+    assert!(text.contains("kind 30023 → lean · 0 events"), "{text}");
+    let doc: Value = serde_json::from_str(&refetch(&[&plan[..], &["--json"]].concat(), 0)).unwrap();
+    assert_eq!(doc["format"], "bigbrotr.refetch/1");
+    let kinds = serde_json::json!([{"kind": 30023, "level": "lean", "events": 0, "no_holder": 0}]);
+    assert_eq!((&doc["action"], &doc["kinds"]), (&"planned".into(), &kinds));
+    let refused: Value =
+        serde_json::from_str(&refetch(&["--kinds", "30023", "--json"], 2)).unwrap();
+    assert_eq!(refused["type"], "/docs/problems#refetch-refused");
+    let none = refetch(&["--cancel"], 0);
+    assert!(none.contains("no refetch runs or waits"), "{none}");
+}
+
 /// Property: a word that is no UTF-8 ends `import` and `export` with exit 2 and a problem that shows the word, before
 /// the configuration file is read, and a value that clap refuses for it is a usage error: none is a panic. Source of
 /// truth: docs/spec/cli.md#import, "Which path", and #exit-codes.
