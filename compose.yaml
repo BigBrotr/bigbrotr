@@ -35,7 +35,9 @@ services:
       CLICKHOUSE_PASSWORD: bigbrotr   # a development value: never used outside this VM
       CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
       CLICKHOUSE_DB: bigbrotr         # the database of the tracer
-    volumes: ["clickhouse:/var/lib/clickhouse"]
+    # In memory, as PostgreSQL: the databases of tests live for minutes, and the disk was most of the time of a test.
+    # A stop of the container empties it; every test makes its own database.
+    tmpfs: ["/var/lib/clickhouse:size=8g", "/var/log/clickhouse-server:size=256m"]
     configs:
       - {source: clickhouse-storage, target: /etc/clickhouse-server/config.d/storage.xml}
       - {source: clickhouse-backups, target: /etc/clickhouse-server/config.d/backups.xml}
@@ -59,14 +61,14 @@ services:
     environment:
       POSTGRES_USER: bigbrotr
       POSTGRES_PASSWORD: bigbrotr     # a development value: never used outside this VM
-    volumes: ["postgres:/var/lib/postgresql"]
+    tmpfs: ["/var/lib/postgresql:size=3g"]
     # Every worktree and gate shares this server: 500 connections, test pools of at most 2 (docs/spec/code.md#isolation).
     # No fsync on this test server: its data is test data only, and every agent, gate and the tracer write here at once,
     # so each commit waited on one shared disk (fsync about 100 ms, the disk 100% busy, 2026-12-18) and slow commits
     # failed tests at the 5 s epoch transaction limit. The durability of PostgreSQL is proven on staging and in the
     # crash drill, which run the release settings (deploy/), never this file.
     command: ["postgres", "-c", "max_connections=500", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off"]
-    mem_limit: 2g
+    mem_limit: 4g   # 1 GB for the server and the data in memory
     # Healthy when the server takes TCP connections, as migrate and collect reach it. On a new volume the entrypoint
     # first runs a server on its socket only, stops it, then starts the real one; a check on the socket passes on that
     # first server, so up --wait could return before the real one listens. As bigbrotr: a check as root logs a failed
@@ -141,9 +143,6 @@ services:
       clickhouse: {condition: service_healthy}
       postgres: {condition: service_healthy}
 
-volumes:
-  clickhouse:
-  postgres:
 
 # The secret files of the user step of migrate. Each holds the development password that the engine URLs of this file
 # give the SQL users, so the step changes no login: the users are global on the shared engine, and every test and
@@ -185,7 +184,11 @@ configs:
   # The admin user writes the named collection bb_backup of an s3:// target (docs/spec/deploy.md#backup).
   clickhouse-collections:
     content: |
-      <clickhouse><users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users></clickhouse>
+      <clickhouse>
+        <users><bigbrotr><named_collection_control>1</named_collection_control></bigbrotr></users>
+        <!-- No test proves here that a table definition survives a power cut: the crash drill does, on the release settings. -->
+        <profiles><default><fsync_metadata>0</fsync_metadata></default></profiles>
+      </clickhouse>
   # The system logs of this shared test server. On 2026-12-18 they held 78 GiB (text_log 63 GiB, query_log 8 GiB,
   # processors_profile_log 4 GiB), and their writes and merges kept the one disk busy beside every gate. The tests
   # read query_log, part_log and text_log (every level, for leaked secrets): they stay, with their level, and keep 24
@@ -197,14 +200,19 @@ configs:
   clickhouse-logs:
     content: |
       <clickhouse>
-        <query_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></query_log>
-        <part_log><ttl>event_time + INTERVAL 1 DAY DELETE</ttl></part_log>
+        <logger><level>warning</level></logger>
+        <query_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></query_log>
+        <part_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></part_log>
         <text_log><ttl>event_time + INTERVAL 3 HOUR DELETE</ttl></text_log>
         <processors_profile_log remove="1"/>
         <trace_log remove="1"/>
         <metric_log remove="1"/>
         <asynchronous_metric_log remove="1"/>
         <query_metric_log remove="1"/>
+        <error_log remove="1"/>
+        <background_schedule_pool_log remove="1"/>
+        <blob_storage_log remove="1"/>
+        <asynchronous_insert_log remove="1"/>
       </clickhouse>
   # The one key of the test S3 server: a development value, never used outside this VM.
   s3-identities:
