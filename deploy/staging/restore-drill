@@ -1,0 +1,48 @@
+#!/bin/sh
+# deploy/staging/restore-drill: restore the newest backup of the staging stack into a second project on empty engines,
+# bigbrotr-staging-restore in $STAGING/restore, by the steps of docs/spec/deploy.md#restore, with new engine passwords
+# and the kept identity key. Exit 0 when `doctor` of the restored installation exits 0. The project and its folder go at
+# the end, also after a failure, which prints the last log lines first. The staging stack stays as it is; only its
+# cores are shared.
+#   STAGING, IMAGE  as deploy/staging/install
+set -eu
+STAGING=${STAGING:-/work/staging}
+fail() { echo "deploy/staging/restore-drill: $*" >&2; exit 1; }
+[ "$(id -u)" -ne 0 ] || fail "runs as root; run it as the user of deploy/staging/install"
+sha=$(readlink "$STAGING/current") || fail "no $STAGING/current: deploy/staging/install makes it"
+from=$STAGING/$sha dir=$STAGING/restore image=${IMAGE:-ghcr.io/bigbrotr/bigbrotr}:dev-$sha
+target=$(sed -n 's/^BIGBROTR_BACKUP_URL=//p' "$from/.env")
+mkdir "$dir" || fail "a drill runs, or one was killed: take its project down, then remove $dir"
+end() {
+  rc=$?
+  cd "$dir"
+  if [ "$rc" -ne 0 ]; then docker compose logs --no-color --tail 20 >&2 || true; fi
+  docker compose down -v --remove-orphans || true
+  cd "$STAGING"
+  rm -rf "$dir"
+  exit "$rc"
+}
+trap end EXIT
+trap 'exit 1' INT TERM
+cd "$dir"
+
+cp "$from/seeds.txt" .
+sed -e 's|^name: .*|name: bigbrotr-staging-restore|' -e 's|ports: !override .*\]|ports: !override []|' \
+  "$from/compose.override.yaml" > compose.override.yaml
+mkdir -p data/clickhouse data/postgres
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$dir:$dir" -w "$dir" \
+  -e BIGBROTR_SEEDS="$dir/seeds.txt" "$image" \
+  init --yes --data "$dir/data" --backup "$target" > init.log 2>&1 || { cat init.log >&2; fail "init failed"; }
+echo "COMPOSE_PROJECT_NAME=bigbrotr-staging-restore" >> .env
+cp -p "$from/secrets/identity_key" secrets/
+./bigbrotr config env > /dev/null
+docker compose up -d --wait clickhouse postgres
+id=$(./bigbrotr backup list --json | jq -er '[.items[] | select(.tag == null)] | max_by(.id) | .id') || fail "no backup at $target"
+./bigbrotr restore "$id" --dry-run
+./bigbrotr restore "$id" --confirm="$id"
+mv bigbrotr.toml.restored bigbrotr.toml
+./bigbrotr config check
+./bigbrotr config env > /dev/null
+docker compose up -d --wait
+./bigbrotr doctor
+echo "deploy/staging/restore-drill: $id is restored, and doctor exits 0"

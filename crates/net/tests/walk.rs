@@ -2196,7 +2196,7 @@ async fn check_says_what_came_of_each_id() {
         let came: Vec<_> = reports
             .iter()
             .filter_map(|r| match r {
-                Report::Checked { session, ids } => {
+                Report::Checked { session, ids, .. } => {
                     let ids: Vec<_> = ids.iter().map(|c| (c.id, c.outcome)).collect();
                     Some((*session, ids))
                 }

@@ -288,6 +288,67 @@ mod cycle {
         .await;
     }
 
+    // Property: a directory of `[census] directories` is a source of the running census, also with a list of relays: the
+    // URL at its path becomes a candidate with the source `directory:<name>`. Source of truth: docs/spec/config.md#census
+    // and docs/spec/census.md#sources; the list that this test serves and the `candidate` row.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_directory_of_the_file() {
+        let db = TempDb::new().await;
+        let site = tokio::net::TcpListener::bind((common::role::RELAYS_AT, 0))
+            .await
+            .unwrap();
+        let addr = site.local_addr().unwrap();
+        tokio::spawn(async move {
+            let body = r#"{"relays":[{"url":"wss://found.example.net"}]}"#;
+            loop {
+                let (mut stream, _) = site.accept().await.unwrap();
+                let mut head = Vec::new();
+                while !head.ends_with(b"\r\n\r\n") {
+                    head.push(stream.read_u8().await.unwrap());
+                }
+                let len = body.len();
+                let answer = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {len}\r\nconnection: close\r\n\r\n{body}"
+                );
+                stream.write_all(answer.as_bytes()).await.unwrap();
+            }
+        });
+        let config = file(
+            &format!("{}-directory.toml", db.name()),
+            &format!(
+                "[collect]\nrelays = [\"wss://listed.example.net\"]\n[resources]\nmemory = \"8GB\"\n[census]\n\
+                 directories = [{{ name = \"lists\", url = \"http://lists.example.org:{}/all\", \
+                 path = \"$.relays[*].url\" }}]\n",
+                addr.port()
+            ),
+        );
+        let mut env = env(&db);
+        for (key, v) in &mut env {
+            if *key == "BIGBROTR_CONFIG" {
+                *v = config.display().to_string();
+            }
+        }
+        env.push(("BB_TEST_HOSTS", format!("lists.example.org={}", addr.ip())));
+        let role = Role::role("census", &env, &[], Stdio::null());
+        until("the directory is read", || async {
+            assert!(!role.ended(), "the census ended:\n{}", role.log());
+            let found = db
+                .postgres()
+                .query(
+                    "SELECT url FROM candidate WHERE discovered_source = 'directory:lists'",
+                    &[],
+                )
+                .await
+                .unwrap();
+            found
+                .iter()
+                .any(|r| r.get::<_, String>(0) == "wss://found.example.net")
+        })
+        .await;
+        let (status, log) = role.term().await;
+        assert_eq!(status.code(), Some(0), "{log}");
+    }
+
     // Property: a list with one URL that the URL rules refuse enters none of its URLs: the census exits 2 before it
     // takes its lock, and the registry has no row. Source of truth: docs/spec/census.md#url-rules (R10: a private
     // address is rejected), docs/spec/config.md#errors; `relay` and `pg_locks`, read here.
@@ -989,6 +1050,8 @@ mod health {
                     held,
                     &net,
                     None,
+                    bigbrotr_census::places::Places::default(),
+                    bigbrotr_census::discover::Options::default(),
                     bigbrotr_census::canary::Canary::new(
                         &[],
                         &[],
@@ -1117,7 +1180,7 @@ mod census_status {
 /// while every check in flight waits for its turn (`Turns`). Each relay has a host and an address of its own, so only
 /// the pace spaces the opens.
 mod pace {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr};
     use std::pin::Pin;
@@ -1378,14 +1441,24 @@ mod pace {
             .get(0)
     }
 
-    /// Every check of the round has its `open` and `read` rows, both `ok`, and its `nip11` row, HTTP 404: no relay has
-    /// a document.
+    /// Every relay of the round, each on a host of its own, has its six rows once: `open` and `read`, both `ok`, `http`
+    /// with the 101 of its upgrade, `nip11`, HTTP 404, as no relay has a document, and of its host `dns`, `ok`, and `ssl`,
+    /// `skip`, as a `ws` relay has no certificate. `net` and `geo` come when the round is stored (`Checks::settle`).
     pub(super) fn all_ok(checked: &Checked, relays: usize) {
-        assert_eq!(checked.rows.len(), 3 * relays);
+        let each: BTreeSet<(u32, String)> = checked
+            .rows
+            .iter()
+            .map(|r| (r.host, format!("{:?}", r.kind)))
+            .collect();
+        assert_eq!(each.len(), checked.rows.len(), "a row is there twice");
+        assert_eq!(checked.rows.len(), 6 * relays);
         for (kind, status, http) in [
             (CheckKind::Open, CheckStatus::Ok, None),
             (CheckKind::Read, CheckStatus::Ok, None),
+            (CheckKind::Http, CheckStatus::Ok, Some(101)),
             (CheckKind::Nip11, CheckStatus::Fail, Some(404)),
+            (CheckKind::Dns, CheckStatus::Ok, None),
+            (CheckKind::Ssl, CheckStatus::Skip, None),
         ] {
             let ok = checked
                 .rows
@@ -1407,8 +1480,8 @@ mod pace {
 
 // Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its
 // own, opens them, and gets their documents, at least 200 ms apart and all within 121.2 s (603 gaps of 200 ms are 120.6
-// s, and a timer of tokio ends each up to 1 ms late), and every check has its `ok` `open` and `read` rows and its
-// `nip11` row: the 200 parallel checks of the round never start in one second. Source of truth:
+// s, and a timer of tokio ends each up to 1 ms late), and every relay has its six rows once: the 200 parallel checks of
+// the round never start in one second. Source of truth: docs/spec/census.md#checks (the types and their status) and
 // docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel checks),
 // and the instants of the upgrades that the replay relays counted, on the test clock.
 #[tokio::test]
@@ -1686,4 +1759,131 @@ async fn role_paced_and_seeded() {
     );
     let (status, log) = role.term().await;
     assert_eq!(status.code(), Some(0), "{log}");
+}
+
+/// The key file `name` with the secret of 32 times `byte` in hex, as the user of the test, mode 0600.
+fn key_file(name: &str, byte: u8) -> std::path::PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let path = file(name, &format!("{}\n", hex::encode([byte; 32])));
+    std::fs::set_permissions(&path, PermissionsExt::from_mode(0o600)).unwrap();
+    path
+}
+
+// Property: a census with an identity key and a probe key, publishing and the write probe on, writes its probe event with
+// the probe key to a relay whose slot begins, to no relay that is not in the registry, and reads it back. Its log holds the npub of
+// both keys, and neither secret in any form: hex, nsec or the list of its bytes.
+// Source of truth: docs/EXIT.md#v0.5, row 7; docs/spec/census.md#write-probe and #keys; NIP-19 by `bigbrotr_core`, whose
+// own tests hold the vectors; the events that the replay relays received.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secrets_not_logged() {
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::nip19::{Input, encode};
+    use bigbrotr_core::sign::Signer;
+    use bigbrotr_replay::{Config, Rate, Server};
+    use common::role::{RELAYS_AT, hosts, urls};
+
+    const IDENTITY: u8 = 0x5e;
+    const PROBE: u8 = 0x6d;
+    const SLOT_MS: i64 = 6 * 3_600_000;
+    const SLOTS_AFTER_CHECKS_MS: i64 = 15 * 60_000;
+
+    let db = TempDb::new().await;
+    let net = Server::spawn_on(
+        RELAYS_AT,
+        Config {
+            corpus: Vec::new(),
+            relays: 4,
+            rate: Rate::off(),
+            hostile: Vec::new(),
+            classes: Vec::new(),
+            served_log: None,
+        },
+    )
+    .await
+    .unwrap();
+    let urls = urls(&net);
+    // The id of a relay gives the time of its slot. Three slots begin one after the other, so a slow start of the census
+    // misses the first ones only.
+    let of = Installation::read(db.store()).await.unwrap();
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap();
+    let now = i64::try_from(now.as_millis()).unwrap();
+    for (relay, after_s) in [(0, 30), (1, 70), (2, 110)] {
+        let due = now + after_s * 1_000;
+        let id = (1..=i32::MAX.unsigned_abs())
+            .find(|id| {
+                let start = of.offset(RelayId(*id), 4 * SLOT_MS) + SLOTS_AFTER_CHECKS_MS;
+                (start - due).rem_euclid(SLOT_MS) < 5_000
+            })
+            .unwrap();
+        let url = bigbrotr_core::url::canonical(&urls[relay]).unwrap();
+        db.postgres()
+            .execute(
+                "WITH h AS (INSERT INTO host (name, network) VALUES ($1, 'clearnet') RETURNING id) \
+                 INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+                   discovered_source) OVERRIDING SYSTEM VALUE \
+                 SELECT $2, $3, 1, h.id, 'clearnet', 'active', 'up', now(), now(), 'seed' FROM h",
+                &[&url.host(), &id.cast_signed(), &url.as_str()],
+            )
+            .await
+            .unwrap();
+    }
+    let config = file(
+        &format!("{}-keys.toml", db.name()),
+        &format!(
+            "[collect]\nrelays = {:?}\n[resources]\nmemory = \"8GB\"\n[census]\ncanary = [{:?}]\n\
+             write_probe = true\n[census.publish]\nenabled = true\nrelays = [{:?}]\n",
+            &urls[..3],
+            urls[3],
+            urls[3]
+        ),
+    );
+    let key = |name: &str, byte| {
+        let path = key_file(&format!("{}-{name}", db.name()), byte);
+        path.display().to_string()
+    };
+    let mut env = env(&db);
+    env.retain(|(k, _)| *k != "BIGBROTR_CONFIG");
+    env.extend([
+        ("BIGBROTR_CONFIG", config.display().to_string()),
+        ("BIGBROTR_IDENTITY_KEY_FILE", key("identity", IDENTITY)),
+        ("BIGBROTR_PROBE_KEY_FILE", key("probe", PROBE)),
+        ("BB_TEST_HOSTS", hosts(&urls)),
+    ]);
+    let role = Role::role("census", &env, &[], Stdio::null());
+    started(&role).await;
+    until("the probe event is read back", || async {
+        assert!(!role.ended(), "the census ended:\n{}", role.log());
+        (0..3).any(|i| {
+            let relay = net.counters(i);
+            // The read-back asks by the id of the event.
+            relay.events.first().is_some_and(|e| {
+                let ids = |r: &bigbrotr_replay::Req| {
+                    let of = |f: &bigbrotr_replay::Filter| f.ids.as_deref() == Some(&[e.id][..]);
+                    r.filters.iter().any(of)
+                };
+                relay.reqs.iter().any(ids)
+            })
+        })
+    })
+    .await;
+    let signer = |byte| Signer::from_secret([byte; 32]).unwrap();
+    for i in 0..3 {
+        for e in net.counters(i).events {
+            assert_eq!(e.pubkey, signer(PROBE).public_key());
+        }
+    }
+    assert_eq!(net.counters(3).events, []);
+    let (status, log) = role.term().await;
+    assert_eq!(status.code(), Some(0), "{log}");
+    for byte in [IDENTITY, PROBE] {
+        let npub = encode(&Input::Author(signer(byte).public_key()));
+        assert!(log.contains(&npub), "{npub} is not in the log:\n{log}");
+        let bytes = format!("{byte}, {byte}, {byte}");
+        for secret in [hex::encode([byte; 8]), "nsec1".to_owned(), bytes] {
+            let found = log.to_lowercase().contains(&secret);
+            assert!(!found, "a secret is in the log");
+        }
+    }
 }

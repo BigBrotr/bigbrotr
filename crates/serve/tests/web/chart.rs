@@ -1794,7 +1794,8 @@ fn year_of_bands() -> Html {
         window(at(273), at(365), Status::Ok),
     ];
     let neg = [
-        window(at(0), at(90), Status::Interrupted),
+        window(at(0), at(59), Status::Interrupted),
+        window(at(59), at(90), Status::NoCredit),
         window(at(90), at(365), Status::Open),
     ];
     let band = |method, windows, covered| Band {
@@ -1824,7 +1825,8 @@ fn bands_table_twin() {
         ("req", "2025-04-01", "2025-07-01", NEVER, 90.0, 181.0),
         ("req", "2025-07-01", "2025-10-01", "refused", 181.0, 273.0),
         ("req", "2025-10-01", "2026-01-01", "ok", 273.0, 365.0),
-        ("neg", "2025-01-01", "2025-04-01", "interrupted", 0.0, 90.0),
+        ("neg", "2025-01-01", "2025-03-01", "interrupted", 0.0, 59.0),
+        ("neg", "2025-03-01", "2025-04-01", "no_credit", 59.0, 90.0),
         ("neg", "2025-04-01", "2026-01-01", "open", 90.0, 365.0),
     ];
     let midnight = |day: &str| format!("{day} 00:00:00");
@@ -1872,7 +1874,8 @@ fn bands_table_twin() {
                     ("ok", _) => "cell-full",
                     (NEVER, _) => "hatchbox",
                     ("open", _) => "band-out",
-                    // a NIP-77 session is all or nothing
+                    // the stretch of a NIP-77 session that the room of `wanted` cut
+                    ("no_credit", _) => "cell-half",
                     (_, "neg") => "cell-ring",
                     _ => "cell-half",
                 };

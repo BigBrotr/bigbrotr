@@ -27,7 +27,7 @@ plan   lanes with no open issue, or "all" after the close pass, and the mileston
        while a "Plan ..." PR is open, while the close pass runs, while fixes come first, or when the run does not name
        that milestone.
 Then the output of tools/next, with its lint and fixes lines and its action lines (start, study, replan, close, ci, sweep, soak).
-Each run touches .git/loop.beat (tools/tick restarts a session with no beat for its BEAT seconds). A failed gh call, or
+Each run touches .git/loop.beat, as each tool call does (tools/tick restarts a session with no beat for BEAT seconds). A failed gh call, or
 tools/merge-train --steps, runs again up to TRIES times, PAUSE seconds apart; then the failure.
 --cadence: the periodic checks, one row each, only the rows whose condition holds in this project: what runs, when,
        the last run. This is the one home of the cadence; docs/LOOP.md names this command.

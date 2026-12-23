@@ -1,0 +1,381 @@
+//! What relays did with the targets of a deletion request: `deletion_compliance`
+//! (docs/spec/statistics.md#deletion-compliance).
+
+use crate::overlap::{MONTH, START, monthly_rows, run};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+
+const HOUR: u64 = 3_600;
+/// The first sighting of each request on each relay that has it.
+const ASKED: u64 = T + HOUR;
+/// Later than the hour in which an answer counts for nothing.
+const LATER: u64 = ASKED + 2 * HOUR;
+
+const ROWS: &str = "SELECT relay, kind, sum(told), sum(still_served), sum(still_announced), sum(removed) \
+                    FROM deletion_compliance WHERE month = 202611 GROUP BY relay, kind ORDER BY relay, kind";
+
+/// The same cells from the record alone, with one row per target, relay and answer. Relay 3 is an alias of 1.
+const DIRECT: &str = "\
+WITH
+  ev AS (SELECT DISTINCT kind, pubkey, created_at, id, tags, lower(hex(id)) AS name, lower(hex(pubkey)) AS author FROM events),
+  named AS (
+    SELECT e.created_at AS created_at, e.id AS id, e.kind AS kind, q.created_at AS q_at, q.id AS q_id,
+           arraySort(arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'relay', q.tags))) AS asks,
+           multiIf(q.kind = 62, 'v', has(q.tags, ['e', e.name]), 'e', 'a') AS by
+    FROM ev AS e CROSS JOIN ev AS q
+    WHERE toYYYYMM(toDateTime(least(e.created_at, 4294967295))) = 202611 AND (
+          q.kind = 5 AND q.pubkey = e.pubkey AND e.kind NOT IN (5, 62) AND has(q.tags, ['e', e.name])
+          OR q.kind = 5 AND q.pubkey = e.pubkey AND e.kind = 30023 AND e.created_at <= q.created_at
+             AND has(q.tags, ['a', concat('30023:', e.author, ':', e.tags[1][2])])
+          OR q.kind = 62 AND e.created_at <= q.created_at
+             AND (q.pubkey = e.pubkey OR e.kind = 1059 AND has(e.tags, ['p', q.author])))
+    ORDER BY q_at DESC, q_id DESC LIMIT 1 BY id, by, asks),
+  copies AS (SELECT created_at, id, if(relay = 3, 1, relay) AS r, method, min(first_seen) AS at
+             FROM sightings WHERE src = 0 GROUP BY created_at, id, relay, method),
+  asked AS (
+    SELECT n.created_at AS created_at, n.id AS id, any(n.kind) AS kind, s.r AS r, min(s.at) AS t_req
+    FROM named AS n INNER JOIN copies AS s ON s.created_at = n.q_at AND s.id = n.q_id
+    INNER JOIN relays AS u ON if(u.id = 3, 1, u.id) = s.r
+    WHERE n.by != 'v' OR hasAny(n.asks, ['ALL_RELAYS', u.url])
+    GROUP BY created_at, id, r),
+  held AS (
+    SELECT a.created_at AS created_at, a.id AS id, any(a.kind) AS kind, a.r AS r, any(a.t_req) AS t_req, max(c.at) AS last_seen
+    FROM asked AS a INNER JOIN copies AS c ON c.created_at = a.created_at AND c.id = a.id AND c.r = a.r
+    GROUP BY created_at, id, r HAVING min(c.at) < t_req),
+  marks AS (
+    SELECT created_at, id, r, at, 2 AS p FROM copies
+    UNION ALL
+    SELECT created_at, id, if(relay = 3, 1, relay), at, if(state = 'gone', 1, 0) FROM transitions
+    UNION ALL
+    SELECT h.created_at, h.id, h.r, t.at, 1 FROM held AS h INNER JOIN retention AS t ON if(t.relay = 3, 1, t.relay) = h.r
+    WHERE t.t_from <= h.created_at AND h.created_at < t.t_min),
+  moments AS (
+    SELECT created_at, id, r, t_req AS at, 0 AS audit FROM held
+    UNION ALL
+    SELECT h.created_at, h.id, h.r, s.ended, 1
+    FROM held AS h INNER JOIN sessions AS s ON if(s.relay = 3, 1, s.relay) = h.r
+    WHERE s.method = 'neg' AND s.status = 'ok' AND s.compared > 0 AND s.t_from <= h.created_at AND h.created_at < s.t_to
+      AND s.filter != concat('{\"skipped\":[[', toString(h.kind), ',', toString(h.kind), ']]}')),
+  states AS (
+    SELECT t.created_at AS created_at, t.id AS id, t.r AS r, t.at AS at, t.audit AS audit, argMax(m.p, (m.at, m.p)) = 1 AS gone
+    FROM moments AS t INNER JOIN marks AS m ON m.created_at = t.created_at AND m.id = t.id AND m.r = t.r
+    WHERE m.at <= t.at GROUP BY created_at, id, r, at, audit),
+  said AS (
+    SELECT created_at, id, if(relay = 3, 1, relay) AS r, asked_at AS at, if(outcome = 'served', 'served', 'removed') AS v
+    FROM samples WHERE claim = 'deleted_target' AND outcome != 'not_checkable'
+    UNION ALL
+    SELECT created_at, id, r, at, 'removed' FROM marks WHERE p = 1
+    UNION ALL
+    SELECT t.created_at, t.id, if(t.relay = 3, 1, t.relay), t.at, if(s.method = 'req', 'served', 'announced')
+    FROM transitions AS t INNER JOIN sessions AS s ON s.id = t.session AND s.relay = t.relay WHERE t.state = 'back'
+    UNION ALL
+    SELECT created_at, id, r, at, if(gone, 'removed', 'announced') FROM states WHERE audit),
+  latest AS (
+    SELECT h.created_at AS created_at, h.id AS id, h.r AS r, argMax(s.v, (s.at, s.v = 'removed')) AS v
+    FROM held AS h INNER JOIN said AS s ON s.created_at = h.created_at AND s.id = h.id AND s.r = h.r
+    WHERE s.at > h.t_req + toIntervalSecond(3600) AND (s.v != 'removed' OR s.at > h.last_seen)
+      AND h.kind NOT IN (4, 1059, 78, 30078)
+    GROUP BY created_at, id, r)
+SELECT h.r AS relay, h.kind AS kind, count(), countIf(l.v = 'served'), countIf(l.v = 'announced'), countIf(l.v = 'removed')
+FROM held AS h LEFT JOIN latest AS l ON l.created_at = h.created_at AND l.id = h.id AND l.r = h.r
+WHERE h.kind IN (4, 1059, 78, 30078)
+   OR (h.created_at, h.id, h.r) NOT IN (SELECT created_at, id, r FROM states WHERE NOT audit AND gone)
+GROUP BY relay, kind ORDER BY relay, kind";
+
+/// What a relay says of a target at a second: the kinds of evidence that the record has.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Says {
+    /// A check of the claim `deleted_target`, with its outcome.
+    Check(&'static str, u64),
+    Gone(u64),
+    /// `back`, by a session of this method.
+    Back(&'static str, u64),
+    /// A horizon above the target.
+    Horizon(u64),
+    /// An `ok` audit of the month, whose filter is this note.
+    Audit(&'static str, u64),
+    /// A sighting of a method that had not given the target.
+    Given(&'static str, u64),
+}
+pub(crate) use Says::{Audit, Back, Check, Given, Gone, Horizon};
+
+/// Writes what `address` says of the event `of`.
+pub(crate) async fn say(rig: &Rig, address: u32, of: &Ev, says: Says) {
+    let (ca, id) = (of.at, &of.id);
+    let time = |at: u64| format!("toDateTime64({at}, 3, 'UTC')");
+    let session = |method: &str, at: u64, filter: &str| {
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) \
+             VALUES ({at}, {address}, 'anon', '{method}', '{filter}', {START}, {T}, {at} - 60, {at}, 'ok', 1)"
+        )
+    };
+    let change = |state: &str, at: u64| {
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+             ({ca}, unhex('{id}'), {address}, {}, '{state}', {at})",
+            time(at)
+        )
+    };
+    let rows = match says {
+        Check(outcome, at) => vec![format!(
+            "INSERT INTO samples (relay, session, id, created_at, kind, claim, outcome, asked_at, ins) VALUES \
+             ({address}, {at}, unhex('{id}'), {ca}, {}, 'deleted_target', '{outcome}', {}, {D})",
+            of.kind,
+            time(at)
+        )],
+        Gone(at) => vec![change("gone", at)],
+        Back(method, at) => vec![change("back", at), session(method, at, "")],
+        Horizon(at) => vec![format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+             ({address}, {}, {at}, 'anon', 0, {ca} + 1, 1)",
+            time(at)
+        )],
+        Audit(filter, at) => vec![session("neg", at, filter)],
+        Given(method, at) => vec![format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES \
+             ({ca}, unhex('{id}'), {address}, '{method}', 0, {}, {D}, {})",
+            time(at),
+            of.kind
+        )],
+    };
+    for sql in rows {
+        rig.ch(&sql).await;
+    }
+}
+
+/// `n` relays with the numbers from 10.
+pub(crate) async fn relays(rig: &Rig, n: u32) {
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) \
+         SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number FROM numbers(10, {n})"
+    ))
+    .await;
+}
+
+// Property: each target of a request that a relay held when the request came counts once in `told`, and in the class of
+// the latest thing that the relay said of it an hour after that or later, for the last request that names the target. A
+// removal says nothing when a sighting came at or after it, and an audit that finds nothing new says what was in force.
+// The targets are those of the same author: a note by its id, the versions of an article up to the request, and what an
+// author who vanished from a relay had there, with the gift wraps for them, which stay unknown; of two such requests in
+// one second, each asks the relays of its own scope. The same input gives
+// the same rows, a new check replaces its cell, and slices of one event give the rows of one slice. Source of truth: the
+// class written beside each case here, and the direct query.
+#[tokio::test]
+async fn deletion_compliance_equals_direct() {
+    const NONE: &str = "not told";
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    rig.checkpoint("relay_day", D + 9, "ok").await;
+    relays(&rig, 90).await;
+    // Each key ends in a zero byte, which a cast of the engine from bytes to text drops.
+    let author = |n: u64| hex32(0xa0, n << 8);
+    let id = |n: u64| hex32(0xe0, n << 8);
+    // Each relay of `on` gave the event at `at`.
+    let given = |ev: Ev, on: &[u32], at: u64| {
+        on.iter()
+            .fold(ev.unseen(), |ev, &relay| ev.seen(relay, "live", at, D))
+    };
+    let before = T - 5 * DAY;
+
+    // One note, one request of its author, and what each relay said after it.
+    let cases: [(u32, &str, Vec<Says>); 21] = [
+        (10, "unknown", vec![]),
+        (11, "served", vec![Check("served", LATER)]),
+        (12, "removed", vec![Check("not_served", LATER)]),
+        (13, "unknown", vec![Check("not_checkable", LATER)]),
+        (14, "removed", vec![Gone(LATER)]),
+        (15, "removed", vec![Horizon(LATER)]),
+        (16, "removed", vec![Gone(LATER), Audit("", LATER + DAY)]),
+        (17, "removed", vec![Horizon(LATER), Audit("", LATER + DAY)]),
+        // Within the hour: nothing by itself, and still in force at the next audit.
+        (
+            18,
+            "unknown",
+            vec![Check("served", ASKED + 60), Gone(ASKED + HOUR)],
+        ),
+        (19, "removed", vec![Gone(ASKED + 60), Audit("", LATER)]),
+        (20, "announced", vec![Audit("", LATER)]),
+        (21, "announced", vec![Gone(LATER), Back("neg", LATER + DAY)]),
+        (22, "served", vec![Gone(LATER), Back("req", LATER + DAY)]),
+        (23, "unknown", vec![Gone(LATER), Given("req", LATER + 60)]),
+        (
+            24,
+            "announced",
+            vec![
+                Gone(LATER),
+                Given("req", LATER + 60),
+                Audit("", LATER + DAY),
+            ],
+        ),
+        (
+            25,
+            "removed",
+            vec![Check("served", LATER), Gone(LATER + DAY)],
+        ),
+        (
+            26,
+            "served",
+            vec![Gone(LATER), Check("served", LATER + DAY)],
+        ),
+        // An audit that did not ask the kind says nothing of the note.
+        (27, "unknown", vec![Audit("{\"skipped\":[[1,1]]}", LATER)]),
+        // Gone when the request came; and gone, given again and then asked.
+        (28, NONE, vec![Gone(ASKED - 60), Audit("", LATER)]),
+        (
+            29,
+            "removed",
+            vec![Gone(ASKED - 120), Back("neg", ASKED - 60), Gone(LATER)],
+        ),
+        // The relay counts as its canonical one: the address 3 is another one of 1.
+        (3, "served", vec![Check("served", LATER)]),
+    ];
+    let note = given(Ev::new(1, &author(1), START + 5, &id(1), D), &[], 0);
+    let on: Vec<u32> = cases.iter().map(|c| c.0).filter(|&r| r != 3).collect();
+    // 30 never had the request, and 31 got the note after it.
+    let held: Vec<u32> = on.iter().copied().chain([1, 30]).collect();
+    let note = given(note, &held, before).seen(31, "live", ASKED + 60, D);
+    let had: Vec<u32> = on.iter().copied().chain([1, 31]).collect();
+    let named = [["e", &id(1)], ["e", &id(9)], ["e", &id(5)]];
+    let request = named
+        .iter()
+        .fold(Ev::new(5, &author(1), T, &id(2), D), |ev, tag| ev.tag(tag));
+    let mut events = vec![
+        note.clone(),
+        given(request, &had, ASKED),
+        // A note of another author, and a kind 5: no target of the request that names them.
+        given(Ev::new(1, &author(2), START + 6, &id(9), D), &[10], before),
+        given(Ev::new(5, &author(1), START + 7, &id(5), D), &[10], before),
+    ];
+
+    // Two versions of an article up to the request, and one after it; the request names it by its coordinate.
+    let article = |at: u64, n: u64| Ev::new(30_023, &author(3), at, &id(n), D).tag(&["d", "x"]);
+    let coordinate = format!("30023:{}:x", author(3));
+    let versions = [
+        article(START + 10, 10),
+        article(START + 20, 11),
+        article(START + 30, 12),
+    ];
+    let request = Ev::new(5, &author(3), START + 20, &id(13), D).tag(&["a", &coordinate]);
+    events.extend(versions.iter().map(|v| given(v.clone(), &[40], before)));
+    events.push(given(request, &[40], ASKED));
+
+    // An author who vanished from relay 50 and not from 51, with a gift wrap for them; and one who vanished everywhere.
+    let wrap = |to: u64, n: u64| {
+        Ev::new(1_059, &author(n), START + 40, &id(n), D).tag(&["p", &author(to)])
+    };
+    let vanish = |of: u64, n: u64, relay: &str| {
+        Ev::new(62, &author(of), T, &id(n), D).tag(&["relay", relay])
+    };
+    let old = |of: u64, n: u64| Ev::new(1, &author(of), START + 41, &id(n), D);
+    let two = [50, 51];
+    let gone_from_50 = [old(4, 20), wrap(4, 21), old(5, 23), wrap(5, 24)];
+    events.extend(gone_from_50.iter().map(|e| given(e.clone(), &two, before)));
+    events.push(given(vanish(4, 22, "wss://r50.example"), &two, ASKED));
+    events.push(given(vanish(5, 25, "ALL_RELAYS"), &two, ASKED));
+
+    // Two requests of one author in one second: 70 gave the one that names 71, so nothing asked 70. 72 gave one that
+    // names every relay, with one more value in its tag.
+    let every = vanish(8, 36, "ALL_RELAYS");
+    let every = Ev {
+        tags: vec![["relay", "ALL_RELAYS", "x"].map(String::from).to_vec()],
+        ..every
+    };
+    events.extend([
+        given(old(7, 33), &[70, 71], before),
+        given(vanish(7, 34, "wss://r70.example"), &[], ASKED),
+        given(vanish(7, 35, "wss://r71.example"), &[70, 71], ASKED),
+        given(old(8, 37), &[72], before),
+        given(every, &[72], ASKED),
+    ]);
+
+    // Two requests for one note: the second one counts, and what the relay said before it does not.
+    let twice = given(
+        Ev::new(1, &author(6), START + 50, &id(30), D),
+        &[60],
+        before,
+    );
+    let again = |at: u64, n: u64| Ev::new(5, &author(6), at, &id(n), D).tag(&["e", &id(30)]);
+    events.extend([
+        twice.clone(),
+        given(again(T, 31), &[60], ASKED),
+        given(again(T + DAY, 32), &[60], ASKED + DAY),
+    ]);
+    rig.write(&events).await;
+    rig.ch(&format!(
+        "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES \
+         ('e', unhex('{0}'), unhex('{1}'), '', {T}), ('e', unhex('{2}'), unhex('{1}'), '', {T}), \
+         ('e', unhex('{3}'), unhex('{1}'), '', {T}), ('a', '{coordinate}', unhex('{4}'), '', {START} + 20), \
+         ('e', unhex('{5}'), unhex('{6}'), '', {T}), ('e', unhex('{5}'), unhex('{6}'), '', {T} + {DAY})",
+        id(1), author(1), id(9), id(5), author(3), id(30), author(6)
+    ))
+    .await;
+    let vanished = [
+        (4, "wss://r50.example", 22),
+        (5, "", 25),
+        (7, "wss://r70.example", 34),
+        (7, "wss://r71.example", 35),
+        (8, "", 36),
+    ];
+    let vanished = vanished.map(|(of, scope, n)| {
+        let (of, n) = (author(of), id(n));
+        format!("('v', unhex('{of}'), unhex('{of}'), '{scope}', {T}, ({T}, unhex('{n}')))")
+    });
+    rig.ch(&format!(
+        "INSERT INTO deletion VALUES {}",
+        vanished.join(", ")
+    ))
+    .await;
+    for (relay, _, says) in &cases {
+        for &one in says {
+            say(&rig, *relay, &note, one).await;
+        }
+    }
+    say(&rig, 40, &versions[0], Check("not_served", LATER)).await;
+    say(&rig, 40, &versions[1], Check("served", LATER)).await;
+    say(&rig, 40, &versions[2], Check("served", LATER)).await;
+    // The horizon is above every event of the month on 50, the restricted ones too.
+    say(&rig, 50, &gone_from_50[0], Horizon(LATER)).await;
+    say(&rig, 60, &twice, Check("served", LATER)).await;
+    say(&rig, 70, &old(7, 33), Check("served", LATER)).await;
+
+    let mut expected = Vec::new();
+    for (relay, class, _) in &cases {
+        let relay = if *relay == 3 { 1 } else { *relay };
+        match *class {
+            NONE => {}
+            class => {
+                let is = |c: &str| u8::from(class == c);
+                let cell = [is("served"), is("announced"), is("removed")];
+                expected.push(format!("{relay} 1 1 {} {} {}", cell[0], cell[1], cell[2]));
+            }
+        }
+    }
+    expected.extend(
+        [
+            "40 30023 2 1 0 1",
+            "50 1 2 0 0 2",
+            "50 1059 2 0 0 0",
+            "51 1 1 0 0 0",
+        ]
+        .map(String::from),
+    );
+    expected.extend(["51 1059 1 0 0 0", "60 1 1 0 0 0"].map(String::from));
+    expected.extend(["71 1 1 0 0 0", "72 1 1 0 0 0"].map(String::from));
+    expected.sort_by_key(|row| {
+        row.split(' ')
+            .map(|n| n.parse::<u64>().unwrap())
+            .collect::<Vec<_>>()
+    });
+
+    assert_eq!(rig.read(DIRECT).await, expected, "the direct query");
+    for k in [ONE, ONE, 1] {
+        run(&rig, "deletion_compliance", MONTH, k).await.unwrap();
+        assert_eq!(rig.read(ROWS).await, expected, "slices of {k}");
+    }
+
+    say(&rig, 20, &note, Check("served", LATER + DAY)).await;
+    run(&rig, "deletion_compliance", MONTH, ONE).await.unwrap();
+    let after = rig.read(ROWS).await;
+    assert_eq!(after, rig.read(DIRECT).await);
+    let changed: Vec<&String> = after.iter().filter(|row| !expected.contains(row)).collect();
+    assert_eq!(changed, ["20 1 1 1 0 0"]);
+}

@@ -46,6 +46,31 @@ impl Socket {
     }
 }
 
+/// The filter of a live `REQ` (docs/spec/collect.md#live-filter).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LiveFilter {
+    /// The kept kinds, few enough to list them all (`core::policy::Kinds::Kept`).
+    Kept,
+    /// The kinds that are known (`core::policy::LiveLists`).
+    Known,
+    /// The known kinds that a relay serves to anyone, on a relay that did not take `Known`.
+    Public,
+    /// All kinds.
+    All,
+}
+
+impl LiveFilter {
+    /// The value of the `live_filter` column.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            LiveFilter::Kept => "kept",
+            LiveFilter::Known => "known",
+            LiveFilter::Public => "public",
+            LiveFilter::All => "all",
+        }
+    }
+}
+
 /// The place of one live part in `bb_net_sockets{state}`: one in the series of its socket state, from the start of
 /// the part to its end.
 pub(super) struct Counted {
@@ -121,6 +146,8 @@ pub struct Status {
     /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
     /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
     pub limit_zero_ignored: bool,
+    /// The filter of the last live subscription that the relay took; `None` before the first.
+    pub live_filter: Option<LiveFilter>,
     /// The UTC day of the three day counters below, in days since 1970-01-01.
     pub day: i64,
     /// The bytes of the messages read on the history socket that day.
@@ -155,6 +182,7 @@ impl Status {
             credit_bytes: 0,
             broad_filters_refused: None,
             limit_zero_ignored: false,
+            live_filter: None,
             day: unix_ms.div_euclid(DAY_MS),
             served_today: 0,
             silence_closes: 0,

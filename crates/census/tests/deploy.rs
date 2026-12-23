@@ -23,7 +23,7 @@ fn piece_is_the_census_service() {
         .take_while(|l| *l == spec[start..].lines().next().unwrap() || l.starts_with("    "))
         .map(|l| &l[2..])
         .collect();
-    assert_eq!(block.len(), 6, "{block:?}");
+    assert_eq!(block.len(), 7, "{block:?}");
     let piece = read("deploy/census.yaml");
     let lines: Vec<&str> = piece.lines().filter(|l| !l.starts_with('#')).collect();
     assert_eq!(lines, block);

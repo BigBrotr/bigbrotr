@@ -91,7 +91,7 @@ meanings! {
     SpotChecksMeaning = "spot_checks", Removal, NoEvents,
         "\"Answers to id checks\": what a relay did when a spot check asked it for an id by id.";
     DeletionComplianceMeaning = "deletion_compliance", Removal, Published,
-        "For each valid deletion request and each relay R that held a target, a published event, before the request reached R: what R did after it.";
+        "For each valid deletion request and each relay R that held a target, a published event, when the request reached R: what R did after it.";
     NoHolderLeftMeaning = "no_holder_left", Removal, Published,
         "\"No audited holder still has it\": published events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there.";
     SelectiveAbsenceMeaning = "selective_absence", Removal, Standing,

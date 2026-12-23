@@ -6,7 +6,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_jobs::io::export::ExportCmd;
-use bigbrotr_jobs::io::folder::Form;
+use bigbrotr_jobs::io::folder::{Form, TABLES};
+use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -205,14 +206,70 @@ fn folder_has_the_views_of_the_schema() {
                 ),
             );
             let columns: Vec<String> = columns.iter().map(|c| c.replace('"', "")).collect();
-            let mut want = reference[view].clone();
-            if view == "session" {
-                // the column of the audits of v0.5, which no file has yet
-                want.retain(|c| c != "compared UBIGINT");
-            }
-            assert_eq!(columns, want, "{form} {view}");
+            assert_eq!(columns, reference[view], "{form} {view}");
         }
     }
+}
+
+/// The columns of a record table that its file has under another name, `(table, column, its name in the file)`, or not at
+/// all, with an empty name.
+const ELSEWHERE: [(&str, &str, &str); 18] = [
+    ("relays", "id", "relay_id"),
+    // a number of the instance: the URL holds the host
+    ("relays", "host", ""),
+    // the URL is in the form of the rules of today
+    ("relays", "norm_version", ""),
+    // never published
+    ("relays", "secret_path", ""),
+    ("sessions", "relay", "relay_id"),
+    ("transitions", "at", "observed_at"),
+    ("transitions", "state", "change"),
+    ("retention", "at", "observed_at"),
+    ("retention", "n", "gone_events"),
+    ("samples", "ins", "insert_day"),
+    ("checks", "at", "checked_at"),
+    ("events", "content_len", "content_bytes"),
+    ("events", "ins", "insert_day"),
+    // which row of an id wins the merge: a file has the winner
+    ("events", "ver", ""),
+    // no reader needs it: the level and the marks are in the file
+    ("events", "lowered", ""),
+    ("sightings", "src", "import_id"),
+    ("sightings", "ins", "insert_day"),
+    // the base method and the access are two columns of the file
+    ("sightings", "method", "access"),
+];
+
+// Property: each column of a record table that a folder holds is in its file, under its own name or the one of the list
+// `ELSEWHERE`, or that list says that it is left out; so a new column of such a table is not left out in silence.
+// Source of truth: the columns of a migrated database.
+#[tokio::test]
+async fn no_column_is_left_out_in_silence() {
+    let db = TempDb::new().await;
+    let mut listed = ELSEWHERE.to_vec();
+    for table in &TABLES {
+        let columns: Vec<String> = db
+            .clickhouse()
+            .query("SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? ORDER BY position")
+            .bind(table.name)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(!columns.is_empty(), "{}", table.name);
+        let in_file = |name: &str| table.parquet.iter().any(|c| c.name == name);
+        for column in columns {
+            let Some(n) = listed
+                .iter()
+                .position(|(t, c, _)| *t == table.name && *c == column)
+            else {
+                assert!(in_file(&column), "{}.{column} is in no file", table.name);
+                continue;
+            };
+            let (_, _, name) = listed.swap_remove(n);
+            assert!(name.is_empty() || in_file(name), "{}.{column}", table.name);
+        }
+    }
+    assert_eq!(listed, [], "no column of the record");
 }
 
 // Property: DuckDB with `views.sql` reads every file of a golden folder; each table has the rows that the manifest
@@ -252,11 +309,13 @@ fn duckdb_reads_golden() {
                 "{table}"
             );
         }
-        // every view reads; one row per event id, per relay URL, per session and per spot check
+        // every view reads; one row per event id, per relay URL, per session, per change, per horizon and per spot check
         for (view, table) in [
             ("bb.event", "events"),
             ("bb.relay", "relays"),
             ("bb.session", "sessions"),
+            ("bb.transition", "transitions"),
+            ("bb.retention", "retention"),
             ("bb.spot_check", "samples"),
         ] {
             let count = &duckdb(&folder, &format!("SELECT count(*) FROM {view}"))[0];
@@ -306,7 +365,7 @@ fn duckdb_reads_golden() {
         ),
         ["1,live,NULL", "2,req,NULL", "3,req,NULL", "4,neg,4"]
     );
-    // the two checks of the relay a.example are its own and the one of its host; the live bucket is no check of it
+    // the checks of the relay a.example are its own two and the one of its host; the live bucket is no check of it
     assert_eq!(
         duckdb(
             &folder,
@@ -314,10 +373,93 @@ fn duckdb_reads_golden() {
         ),
         [
             "wss://a.example,dns,ok,NULL,NULL,up".to_owned(),
+            "wss://a.example,nip11,ok,NULL,NULL,up".to_owned(),
             "wss://a.example,open,ok,NULL,40,up".to_owned(),
+            format!("{},nip11,fail,timeout,NULL,NULL", fixture::SECRET),
             format!("{},open,fail,timeout,NULL,NULL", fixture::SECRET),
         ]
     );
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let from = entry.unwrap().path();
+        let to = to.join(from.file_name().unwrap());
+        if from.is_dir() {
+            copy(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+// Property: an `ssl` check, whose key has the port of the handshake, is a check of the relays of that port alone, and one
+// with no port of the relays with no public certificate: two `wss` relays of a host on two ports, one with a port in its
+// path, an IPv6 literal with a port and two with none, whose last group is no port, a `ws` relay and two overlay relays
+// have one `ssl` row each. Source of truth: docs/spec/census.md#checks ("Not
+// applicable"), on copies of the rows of the golden folder.
+#[test]
+fn an_ssl_check_is_of_its_port() {
+    if !has_duckdb() {
+        return;
+    }
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ssl-{}", std::process::id()));
+    copy(&golden("parquet"), &folder);
+    let relays = "(VALUES ('wss://p.example:8443', 'p', 'clearnet'), ('wss://p.example', 'p', 'clearnet'), \
+                  ('ws://p.example', 'p', 'clearnet'), ('wss://[2001:db8::1]:444', 'v6', 'clearnet'), \
+                  ('wss://x.onion', 'x', 'tor'), ('wss://[2a01:4f8::1]', 'v6-a', 'clearnet'), \
+                  ('wss://[2606:4700::1111]/x', 'v6-b', 'clearnet'), ('wss://x.onion:444', 'x', 'tor'), \
+                  ('wss://p.example/a:8443', 'p', 'clearnet')) AS n (address, name, net)";
+    let ssl = "(VALUES ('p', 443, 'ok'), ('p', 8443, 'fail'), ('p', NULL, 'skip'), ('v6', 444, 'ok'), ('x', NULL, 'skip'), \
+               ('v6-a', 443, 'ok'), ('v6-b', 443, 'fail')) \
+               AS n (name, tls, result)";
+    for (file, rows) in [
+        (
+            "relays/ssl.parquet",
+            format!(
+                "SELECT r.* REPLACE (address AS url, address AS relay, net AS network) \
+                 FROM (SELECT * FROM read_parquet('relays/*.parquet') LIMIT 1) AS r, {relays}"
+            ),
+        ),
+        (
+            "checks/open.parquet",
+            format!(
+                "SELECT c.* REPLACE (address AS url, address AS relay, name AS host) \
+                 FROM (SELECT * FROM read_parquet('checks/*.parquet') WHERE type = 'open' LIMIT 1) AS c, {relays}"
+            ),
+        ),
+        (
+            "checks/ssl.parquet",
+            format!(
+                "SELECT c.* REPLACE ('ssl' AS type, name AS host, tls AS port, result AS status) \
+                 FROM (SELECT * FROM read_parquet('checks/*.parquet') WHERE type = 'dns' LIMIT 1) AS c, {ssl}"
+            ),
+        ),
+    ] {
+        duckdb(
+            &folder,
+            &format!("COPY ({rows}) TO '{file}' (FORMAT parquet)"),
+        );
+    }
+    assert_eq!(
+        duckdb(
+            &folder,
+            "SELECT relay, status FROM bb.relay_check_latest WHERE type = 'ssl' ORDER BY ALL"
+        ),
+        [
+            "ws://p.example,skip",
+            "wss://[2001:db8::1]:444,ok",
+            "wss://[2606:4700::1111]/x,fail",
+            "wss://[2a01:4f8::1],ok",
+            "wss://p.example,ok",
+            "wss://p.example/a:8443,ok",
+            "wss://p.example:8443,fail",
+            "wss://x.onion,skip",
+            "wss://x.onion:444,skip",
+        ]
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 // Property: SCHEMA.md of a folder names each column of its files with the type that DuckDB reads. Source of truth:
@@ -588,6 +730,24 @@ fn only_the_writer_is_left_out() {
         let mut changed = file.clone();
         changed[at] ^= 1;
         assert_ne!(without_writer(&changed, version), bare, "byte {at}");
+    }
+}
+
+// Property: `bb.relay` of a golden folder gives each URL the software and the version of the document of its latest
+// `nip11` check up to the cut: not those of a check after it, and NULL for a URL whose latest check got no document or
+// that no check asked. Source of truth: the checks and the documents of `fixture`, written by hand.
+#[test]
+fn relays_state_their_software() {
+    if !has_duckdb() {
+        return;
+    }
+    for form in FORMS {
+        let stated = duckdb(
+            &golden(form),
+            "SELECT concat_ws(' ', relay_id, software, version) FROM bb.relay \
+             WHERE relay_id IN (1, 3) OR software IS NOT NULL OR version IS NOT NULL ORDER BY relay_id",
+        );
+        assert_eq!(stated, ["1 https://a.example/relay 1.0", "3"], "{form}");
     }
 }
 

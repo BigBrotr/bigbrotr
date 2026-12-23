@@ -191,14 +191,14 @@ async fn close(db: &TempDb, day: u16) {
              GROUP BY kind, pubkey, dt"
         ),
         format!(
-            "INSERT INTO deletion \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
              SELECT if(t[1] = 'e', 'e', 'a') AS tk, if(t[1] = 'e', unhex(t[2]), t[2]) AS target, pubkey, '', \
                     max(created_at) \
              FROM events FINAL ARRAY JOIN tags AS t \
              WHERE kind = 5 AND ins <= {day} AND t[1] IN ('e', 'a') GROUP BY tk, target, pubkey"
         ),
         format!(
-            "INSERT INTO deletion \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
              SELECT 'v', substring(pubkey, 1, 32), pubkey, \
                     multiIf(empty(r), 'none', has(r, 'ALL_RELAYS'), '', arrayStringConcat(r, ' ')) AS scope, \
                     max(created_at) \

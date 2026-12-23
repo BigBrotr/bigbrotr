@@ -1,0 +1,10 @@
+# The Compose piece of the profile `observe` (docs/spec/deploy.md#compose-yaml, #monitoring): Prometheus as the release
+# compose.yaml holds it under `services:`. It publishes no port: a person adds one in compose.override.yaml.
+prometheus:                       # v0.3, optional
+  image: prom/prometheus:v3.5.0@sha256:63805ebb8d2b3920190daf1cb14a60871b16fd38bed42b857a3182bc621f4996
+  profiles: [observe]
+  user: "${BIGBROTR_UID}:${BIGBROTR_GID}"
+  mem_limit: 512m                 # start value
+  security_opt: ["no-new-privileges:true"]
+  volumes: ["./deploy/observe:/etc/prometheus:ro", "./local/observe:/etc/prometheus/local:ro",
+            "${BIGBROTR_DATA}/prometheus:/prometheus"]

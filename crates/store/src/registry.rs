@@ -12,12 +12,13 @@ use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::url::RelayUrl;
 use tokio_postgres::{Client, GenericClient};
 
+use crate::alias::{Decision, METHOD};
 use crate::chain::Clock;
 use crate::coordination::Coordination;
-use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Attempt, Candidate, Status};
 use crate::pg::rows::registry::{self as rows, Discovery};
 use crate::pg::rows::relay_state;
+use crate::pg::{Again, relay_key};
 use crate::{Error, pg_error};
 
 /// The next attempt of a URL that `relay add` queues is this far after its time: the CLI makes the first attempt at
@@ -28,7 +29,8 @@ pub const ADD_HOLD: Duration = Duration::from_secs(600);
 /// (docs/spec/census.md#validation).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Validation {
-    /// Steps 1 to 3 passed: the candidate enters the registry.
+    /// Steps 1 to 3 passed and no alias test applies: the candidate enters the registry. With one it enters by its
+    /// decision (`CensusLock::tested`).
     Passed,
     /// The attempt failed: its columns, the status `expired` after the last one. Its `attempts` is the count that its
     /// maker read plus one, and the write holds only while the row has that count: another attempt that counted
@@ -214,7 +216,7 @@ async fn block(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Bloc
             let discovery = taken.unwrap_or_else(|| operator(now));
             match enter(&tx, url, RelayState::Blocked, now, &discovery).await? {
                 Some(id) => {
-                    relay_state::log(&tx, id, now, None, RelayState::Blocked, "relay-block")
+                    relay_state::log(&tx, id, now, None, RelayState::Blocked, None, "relay-block")
                         .await?;
                     Blocked {
                         relay: relay_id(id),
@@ -248,6 +250,7 @@ async fn block_row(
             now,
             Some(l.state),
             RelayState::Blocked,
+            None,
             "relay-block",
         )
         .await?;
@@ -272,6 +275,7 @@ async fn unblock(c: &mut Client, url: &RelayUrl, clock: &dyn Clock) -> Result<Un
                 now,
                 Some(RelayState::Blocked),
                 RelayState::Dormant,
+                None,
                 "relay-unblock",
             )
             .await?;
@@ -333,17 +337,47 @@ pub(crate) async fn validated(
         Validation::Failed(attempt) => candidate::attempt(c, url, attempt).await,
         Validation::Refused(until) => rows::refused(c, url, *until).await,
         Validation::Passed => {
-            let taken = rows::take_candidate(c, url).await?;
-            if rows::relay_of(c, url).await?.is_some() {
-                return Ok(true);
-            }
-            let discovery = taken.unwrap_or_else(|| operator(now));
-            if let Some(id) = enter(c, url, RelayState::Active, now, &discovery).await? {
-                relay_state::log(c, id, now, None, RelayState::Active, "validated").await?;
-            }
+            entered(c, url, now, None).await?;
             Ok(true)
         }
     }
+}
+
+/// Enters the candidate `url`, locked in the transaction `c`, at `now`: its row goes, and the relay comes with its
+/// discovery columns and one log row, `active` with the reason `validated`, or an `alias` with `alias-test` when the
+/// alias test of `decision` says so; `decision` also gives the alias columns. A URL that is a relay already (two rows
+/// that an older binary left) stays that relay.
+pub(crate) async fn entered(
+    c: &impl GenericClient,
+    url: &RelayUrl,
+    now: SystemTime,
+    decision: Option<&Decision>,
+) -> Result<(), Error> {
+    let taken = rows::take_candidate(c, url).await?;
+    if rows::relay_of(c, url).await?.is_some() {
+        return Ok(());
+    }
+    let discovery = taken.unwrap_or_else(|| operator(now));
+    let alias_of = match decision.and_then(|d| d.alias_of) {
+        Some(target) => Some(relay_key(target)?),
+        None => None,
+    };
+    let (state, reason) = match alias_of {
+        Some(_) => (RelayState::Alias, "alias-test"),
+        None => (RelayState::Active, "validated"),
+    };
+    let Some(id) = enter(c, url, state, now, &discovery).await? else {
+        return Ok(());
+    };
+    if let Some(d) = decision {
+        c.execute(
+            "UPDATE relay SET alias_of = $2, alias_method = $3, alias_at = $4, recheck_at = $5 WHERE id = $1",
+            &[&id, &alias_of, &METHOD, &now, &d.recheck_at],
+        )
+        .await
+        .map_err(pg_error("write the alias decision of a new relay"))?;
+    }
+    relay_state::log(c, id, now, None, state, alias_of, reason).await
 }
 
 /// The id and host of the relay of `url` in the transaction `c`, entered when new (`Store::relay_host`): the URL lock,
@@ -372,7 +406,7 @@ pub(crate) async fn relay_of_url(
     let host = rows::host(c, url).await?;
     match rows::insert_relay(c, url, host, RelayState::Active, at, &discovery).await? {
         Some(id) => {
-            relay_state::log(c, id, at, None, RelayState::Active, "listed").await?;
+            relay_state::log(c, id, at, None, RelayState::Active, None, "listed").await?;
             Ok((id, Some(host)))
         }
         // A writer without the URL lock (a restore) committed a row of the URL meanwhile: its id and host.
