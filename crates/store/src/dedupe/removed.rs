@@ -67,7 +67,7 @@ pub(super) async fn readers<I: Copy + PartialEq>(
     relays: &[RelayId],
 ) -> Result<HashMap<RelayId, Reader<I>>, Error> {
     let mut readers: HashMap<RelayId, Reader<I>> =
-        relays.iter().map(|&r| (r, Reader::new())).collect();
+        relays.iter().map(|&r| (r, Reader::default())).collect();
     if relays.is_empty() {
         return Ok(readers);
     }
@@ -107,14 +107,28 @@ pub(super) async fn readers<I: Copy + PartialEq>(
     Ok(readers)
 }
 
-impl<I: Copy + PartialEq> Reader<I> {
-    fn new() -> Reader<I> {
+impl<I> Default for Reader<I> {
+    fn default() -> Reader<I> {
         Reader {
             ids: RelayIds::default(),
             horizons: Vec::new(),
             marks: HashMap::new(),
             open: None,
             firsts: Vec::new(),
+        }
+    }
+}
+
+impl<I: Copy + PartialEq> Reader<I> {
+    /// The record holds no removal of the relay in the range: each row goes to `held`.
+    pub(super) fn lost_none(&self) -> bool {
+        self.horizons.is_empty() && self.marks.is_empty()
+    }
+
+    /// The id of the next row, which the relay did not lose.
+    pub(super) fn held(&mut self, id: I) {
+        if self.ids.held.last() != Some(&id) {
+            self.ids.held.push(id);
         }
     }
 

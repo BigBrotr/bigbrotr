@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use bigbrotr_core::{EventId, Kind, RelayId};
 use serde::Deserialize;
 
-use super::removed::{Reader, RelayIds, readers};
+use super::removed::{RelayIds, readers};
 use crate::{Error, Store, ch_error};
 
 /// The ids of one window, sorted by `created_at` then id, and those of each relay: 4 B per sighting, an index into the
@@ -29,6 +29,12 @@ pub(super) struct Sighting {
     pub(super) kind: u16,
     pub(super) method: i8,
     pub(super) first_seen: i64,
+}
+
+#[derive(clickhouse::Row, Deserialize)]
+struct Key {
+    created_at: u64,
+    id: [u8; 32],
 }
 
 #[derive(clickhouse::Row, Deserialize)]
@@ -92,7 +98,8 @@ pub(super) async fn each_id(
 
 /// The ids that `relay` gave this installation (`src = 0`) with a `created_at` in `[from, to)`, each once, sorted by
 /// `created_at` then id: the lists that `Window::read` gives it, from the rows of this relay alone. ClickHouse drops
-/// the rows of the other relays, so they cost no transfer and no memory here.
+/// the rows of the other relays, so they cost no transfer and no memory here. Each spot check of a walk makes this
+/// read, and most relays lost nothing in its range: then it takes the ids alone, 40 B a row in place of 57 B.
 pub async fn relay_ids(
     store: &Store,
     from: u64,
@@ -100,25 +107,36 @@ pub async fn relay_ids(
     relay: RelayId,
 ) -> Result<RelayIds, Error> {
     let at = "read the ids of a relay";
-    let mut ids = readers(store, (from, to), &[relay]).await?;
+    let mut readers = readers(store, (from, to), &[relay]).await?;
+    let mut ids = readers.remove(&relay).unwrap_or_default();
     // No `DISTINCT` (`Window::read`): the rows of one id, one for each method, are adjacent.
-    let mut rows = store
-        .clickhouse()
-        .query(
-            "SELECT created_at, id, relay, src, kind, method, first_seen FROM sightings \
-             WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 ORDER BY created_at, id",
-        )
-        .bind(from)
-        .bind(to)
-        .bind(relay.0)
-        .fetch::<Sighting>()
-        .map_err(ch_error(at))?;
-    while let Some(s) = rows.next().await.map_err(ch_error(at))? {
-        if let Some(r) = ids.get_mut(&RelayId(s.relay)) {
-            r.row((s.created_at, EventId(s.id)), &s);
+    let read = |columns: &str| {
+        store
+            .clickhouse()
+            .query(&format!(
+                "SELECT {columns} FROM sightings \
+                 WHERE created_at >= ? AND created_at < ? AND relay = ? AND src = 0 ORDER BY created_at, id"
+            ))
+            .bind(from)
+            .bind(to)
+            .bind(relay.0)
+    };
+    if ids.lost_none() {
+        let mut rows = read("created_at, id")
+            .fetch::<Key>()
+            .map_err(ch_error(at))?;
+        while let Some(k) = rows.next().await.map_err(ch_error(at))? {
+            ids.held((k.created_at, EventId(k.id)));
+        }
+    } else {
+        let mut rows = read("created_at, id, relay, src, kind, method, first_seen")
+            .fetch::<Sighting>()
+            .map_err(ch_error(at))?;
+        while let Some(s) = rows.next().await.map_err(ch_error(at))? {
+            ids.row((s.created_at, EventId(s.id)), &s);
         }
     }
-    Ok(ids.remove(&relay).map(Reader::end).unwrap_or_default())
+    Ok(ids.end())
 }
 
 impl Window {

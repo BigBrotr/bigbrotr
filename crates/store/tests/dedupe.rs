@@ -1067,7 +1067,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
             &format!(
                 "SELECT result_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND endsWith(user, '_collect') AND has(tables, '{}.sightings') \
-                 AND position(query, 'AND relay = ') > 0 ORDER BY event_time_microseconds",
+                 AND startsWith(query, 'SELECT created_at, id FROM') ORDER BY event_time_microseconds",
                 db.name()
             ),
             4,
