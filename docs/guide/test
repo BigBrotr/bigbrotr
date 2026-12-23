@@ -3,6 +3,7 @@
 
 Needs the bigbrotr binary of this tree (--bin, $BIGBROTR_BIN or bigbrotr on PATH), mdBook ($MDBOOK or mdbook on PATH)
 and unshare with --map-current-user (the build runs with no network). Scratch files go to $TMPDIR."""
+import html
 import json
 import os
 import re
@@ -243,6 +244,22 @@ class Build(unittest.TestCase):
         status = json.loads((self.site / "docs/dev/reference/schemas/status.json").read_text())
         real = json.loads(subprocess.run([str(BIN), "schema", "json", "status"], capture_output=True, text=True).stdout)
         self.assertEqual(status, real)
+
+    def test_the_page_of_screens_holds_every_reference_screen(self):
+        # The source of truth: the files of crates/bigbrotr/screens, each held to the binary by its own test.
+        page = (self.site / "docs/dev/reference/screens.html").read_text()
+        folder = ROOT / "crates/bigbrotr/screens"
+        screens = sorted(folder.glob("*/*.txt"))
+        self.assertGreater(len(screens), 50)
+        self.assertEqual(re.findall(r"<h2 id=\"([^\"]+)\"", page), sorted({s.parent.name for s in screens}))
+        shown = [html.unescape(t) for t in re.findall(r'<pre class="code">(.*?)</pre>', page, re.S)]
+        self.assertEqual(sorted(shown), sorted(s.read_text().rstrip("\n") for s in screens))
+        self.assertIn("screens.html", (self.site / "docs/dev/index.html").read_text())
+
+    def test_a_tree_with_no_screen_builds_no_page(self):
+        with self.assertRaises(SystemExit) as e:
+            guide.reference_screens(self.tmp)
+        self.assertIn("holds no screen", str(e.exception))
 
     def test_a_schema_name_with_an_underscore_has_its_file_and_section(self):
         # The source of truth: the schema name bigbrotr.stats.authors/1 of docs/spec/api.md#documents, and the

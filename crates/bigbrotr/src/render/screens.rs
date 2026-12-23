@@ -1,4 +1,4 @@
-//! The reference screens (docs/spec/cli.md#first-screen): each file of `crates/bigbrotr/screens/` is what a command
+//! The reference screens (docs/spec/cli.md#reference-screens): each file of `crates/bigbrotr/screens/` is what a command
 //! prints on a terminal of 80 columns from a fixed document, or of 120 where that text is another one. A person judges
 //! the look in the diff of the files. The rules that hold for every screen, whatever the files say, are the tests here.
 #![allow(clippy::unwrap_used)]
@@ -16,7 +16,7 @@ use super::mark::Mark;
 use super::screen::width;
 use crate::cli::Style;
 
-/// Writes the files again. docs/spec/cli.md and docs/spec/code.md name the same command.
+/// Writes the files again: the command of docs/spec/cli.md#reference-screens.
 const WRITE: &str = "BIGBROTR_SCREENS=write cargo nextest run --workspace --locked -E 'test(screens_are_the_files)'";
 
 pub(crate) const TTY: Style = Style {
@@ -216,6 +216,32 @@ fn screens_are_the_files() {
         found.is_empty(),
         "{found}\nIf the new screens are right, this command writes them:\n{WRITE}"
     );
+}
+
+// Property: a page of the specification names only screens that exist, each command with a screen has one on a page, and
+// the page has the command that writes them. Source of truth: the pages of docs/spec and the committed files.
+#[test]
+fn the_pages_name_the_screens() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = stored(&root.join("screens"));
+    let mut named = BTreeSet::new();
+    for page in std::fs::read_dir(root.join("../../docs/spec")).unwrap() {
+        let path = page.unwrap().path();
+        let text = std::fs::read_to_string(&path).unwrap();
+        for link in text.split("](../../crates/bigbrotr/screens/").skip(1) {
+            let name = PathBuf::from(link.split(')').next().unwrap());
+            assert!(files.contains_key(&name), "{}: {link:.80}", path.display());
+            named.insert(name.parent().unwrap().to_owned());
+        }
+        if path.ends_with("cli.md") {
+            assert!(text.contains(WRITE), "cli.md names another command");
+        }
+    }
+    let folders: BTreeSet<_> = files
+        .keys()
+        .map(|f| f.parent().unwrap().to_owned())
+        .collect();
+    assert_eq!(named, folders);
 }
 
 // Property: a changed word, a screen with no file and a file with no screen are each found, with the old and the new

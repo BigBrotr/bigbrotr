@@ -753,44 +753,7 @@ collect writes two kinds of rows in PostgreSQL, so `status` works when ClickHous
 
 `bigbrotr status collect` shows each stage and names the bottleneck:
 
-```
-$ bigbrotr status collect
-collect   ● running   up 6 d 3 h · last tick 3 s ago
-STAGE     IN FLIGHT         OLDEST  RATE              USE
-sockets   1,744 live        —       10.2 MB/s         read pauses 0 s in 10 min
-                                                      0 relays out of live
-          214 requests      —       59.8 MB/s         █████████▁ 99 % of 60MB/s
-hosts     3 paused          —       —                 11 of 1,240 hosts
-                                                      refused in 24 h
-                                                      0 hold a due request
-                                                      at most 20 connections/s
-permits   live 4.1 MB       —       —                 █▁▁▁▁▁▁▁▁▁ 3 % of 152 MB
-          history 612 MB    —       —                 █████████▁ 96 % of 640 MB
-admission 0.3 MB            8 ms    27,970 events     new 2.1 %
-                                    received/s        verify busy 20 %
-dedupe    fallback 1,204    41 ms   —                 █▁▁▁▁▁▁▁▁▁ 2 % of 50,000
-                                                      map 6,120,334 ids
-writer    hot 3 months      1.2 s   —                 cold 41 MB
-                                                      █▁▁▁▁▁▁▁▁▁ 8 % of 512 MB
-chain     epoch 10:42:08Z   —       0.31 s (p95)      ██▁▁▁▁▁▁▁▁ 16 % of 2 s
-engine    parts 87          —       —                 slow above 300 parts,
-                                                      history stops above 600
-                                                      merges 31 %
-                                                      delayed inserts 0
-wanted    12,408 ids        6 min   2,400 ids/s       █▁▁▁▁▁▁▁▁▁ 1 %
-                                                      of 2,308,752
-derived   id_index, tags    1.4 s   —                 marked days 0
-
-governor  credit 100 % · parts 87 · merges 31 % · wanted 12,408
-chain     0.31 s of the 2 s epoch (16 %)
-lag       admission 0.03 s (p95) · locators 0.9 s (p95) · live 1.9 s behind
-dedupe    answered by the dedupe map 99.6 %
-          repeated bodies 0.02 %
-memory    collect 2.1 of 2.48 GB
-          clickhouse — of 5.49 GB
-          postgres — of 0.27 GB
-bottleneck now: history bandwidth (60MB/s).
-```
+Screen: [status/collect.txt](../../crates/bigbrotr/screens/status/collect.txt).
 
 Each cell breaks between its words in its own column, two cells always have a space between them, and the second line of `sockets` is history and that of `permits` the history pool. The bar has ten cells: one for each tenth that has begun, the last one only at the limit. `epoch 10:42:08Z` = the last acknowledged epoch of collect, by the time of its seal: from v0.4 the number of an epoch is that time in milliseconds ([#epoch-number](#epoch-number)), and the view prints it as a time of day (UTC). In a pipe a stage is one record: its name, the four cells, then the other facts of the last cell. `map` = the ids that the dedupe map holds at collect's tick: one read of the map gives this part and `bb_store_dedupe_entries` ([#metrics](#metrics)). The read never waits for the map: a tick that finds the map being written keeps the count of the tick before, in the part and in the gauge; the gauge keeps its last value until the next read. `map —` when the part has no count: a part written before collect counted the map, or a tick before collect's first read of it. Once the proven ranges are built (v0.3, the issue of [collect.md#proven-ranges](collect.md#proven-ranges)), a line after `map` gives `unproven` (`unproven_share`, printed "unproven 0.4 % of new"): the share of the new events since collect started that lay in no proven range of the map, so that a fallback read decided them, or nothing did while its queue was full; `unproven —` before the first new event, or in a part of an older collect. `verify busy` = the time that the threads of the verify pool worked since the tick before, over that time of every thread; `verify busy —` at the first tick of a run, which has no tick before: the bottleneck rule reads a share that is not measured as not busy. `repeated bodies` = the bodies that the chain found stored (`Ack.repeated`, [collect.md#dedupe-map](collect.md#dedupe-map)) over the bodies sent to it, both since the chain started: a pause starts a new chain. The last line answers the question of this file: what limits now. It names no idle resource: no row holds the idle cores or the disk write, and no exit row reads them; a load test report that needs what stays idle is the trigger to add them (#1419). `status --json` carries it as `roles.collect.bottleneck`: a name of the `STAGE` column, `bandwidth`, or `none` ([cli.md#status](cli.md#status)).
 
@@ -807,25 +770,7 @@ So with history work left the answer is always a name of the `STAGE` column, nev
 
 `bigbrotr status relay <relay>` shows one relay's sockets and limits:
 
-```
-$ bigbrotr status relay wss://relay.example.org
-wss://relay.example.org · relay 912 · paged
-  socket    ● connected
-  live      412 events/s · bucket 1,840 · read pauses today 41 s
-  history   2.1 MB of credit in flight · 3.40 GB served today
-  host      requests today 8,204 (at most 20 a minute) · refusals today 0
-            no pause
-            new connections this hour 3 of 12 (host 7 of 60)
-  checks    spot checks today 6 passed · 0 failed
-            broad filters served · no depth limit
-  cold      6.2 MB of 32 MB · oldest unconfirmed 2027-05-12 08:50:02 UTC
-  wanted    0 ids
-  invalid   none today
-  silence   0 requests closed after 30 s today
-  no other  0.4 % of the bodies that live made new in the last 24 h
-            came from no other relay
-  written   2027-05-12 08:53:58 UTC
-```
+Screen: [status/relay.txt](../../crates/bigbrotr/screens/status/relay.txt).
 
 One group of facts a line, and one mark, that of the socket: `●` connected and `revisit`, `◌` before a probe, `○` `backoff` and `refused`, with the failed attempts, the next one and the last error; under those two the command `bigbrotr relay show 912`, by the number of the relay, because a URL can hold what a shell reads as more than text. `written` is the last write of the row. The host line counts what both roles and the CLI asked of the host against the limits of [collect.md#limits](collect.md#limits): `status` runs in a process of its own and sees the counts of the row, so it gives the requests of the day beside the most in any minute, and no rate. The checks line gives the spot checks of the day by result, `not checkable` only when there is one, then what the relay refuses: `broad filters refused`, and with a depth limit `no history before` its time.
 

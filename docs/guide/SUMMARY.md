@@ -12,6 +12,7 @@
 # Reference
 
 - [Command line](reference/commands.md)
+- [Terminal screens](reference/screens.md)
 - [Configuration keys](reference/configuration.md)
 - [Metrics](reference/metrics.md)
 - [JSON documents](reference/schemas.md)

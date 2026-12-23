@@ -112,16 +112,7 @@ Why step 4 also uses ids held elsewhere: a relay that refuses broad filters neve
 
 The probe runs when the actor starts a relay with no class, every 7 days, and after 3 NIP-77 errors in a row. It takes a socket of the history pool, so a relay that is down must not hold one: when the last new connection of the relay failed, no probe goes out while its live socket is in `backoff`, and a probe that did not reach the relay rests on the failure ladder of [#backoff](#backoff), with a count of its own; a relay that answered since is probed at the next step. No probe goes out in the pause of the host or at credit 0 either. The relays with the fewest failed probes go first. Two rules move a relay down one class until the next probe: history requests that end 3 times in a row without `EOSE` ([#req-walk](#req-walk), rule 8); and 3 sessions in a row of one method that end `violation` or `inconsistent` (`nip77` → `paged`, `paged` → `live`; [#spot-checks](#spot-checks)), except an `inconsistent` session below a depth limit. The result goes to the relay's status row: `class`, `probed_at`, `page`, `auth_required`, the broad-filters flag ([data.md#postgresql](data.md#postgresql)). A new probe clears the depth limit and sets `page` back to 500 (from v0.5, to a lower NIP-11 hint); an actor also starts at that value after a restart. A real cut shows again at the first short page of a walk. `bigbrotr relay check` prints the probe; it writes the class only when collect is not using that relay at that moment. It dials through the same budget as the roles ([#limits](#limits)).
 
-```
-$ bigbrotr relay check wss://nos.lol
-wss://nos.lol · relay 17 · clearnet
-  live     ✓ REQ {"limit":0} → EOSE in 212 ms
-  nip-77   ✓ NEG-OPEN last 1 h, empty set → 3 rounds, 3,912 ids in 1.4 s
-           largest frame 125,184 B
-  history  ✓ REQ until now−1h limit 1 → 1 event (2026-12-09 21:14:07)
-  class    nip77 (was nip77) · access anon · page 500 · broad filters served
-           next probe 2026-12-16
-```
+Screens: [relay/check.txt](../../crates/bigbrotr/screens/relay/check.txt), [relay/check-failed.txt](../../crates/bigbrotr/screens/relay/check-failed.txt), [relay/check-invalid.txt](../../crates/bigbrotr/screens/relay/check-invalid.txt).
 
 `relay check --json` prints `bigbrotr.relay.probe/1` (the document keeps its name): the URL, `relay_id` (`null` for a URL that is no relay of the registry), `steps` (each step that was sent, with its result and its time), the class, the class before (`was`), whether the class was written (`stored`) with the time of the next probe of collect (`next_probe_ms`), `auth_required`, `page`, the frame limit of a `nip77` relay, and the broad-filters flag (`null` when step 3 was empty and the probe had no id to ask). collect uses the relay while a process holds the collect lock and the file of `-c` says `"discovered"` or lists the relay (no file there counts as one that lists it); the class is then not written, and neither is that of a URL that is no relay of the registry; the text says which. A file with an error ends the command with exit 2 before any dial: the contact that the relay sees is in it ([config.md#identity](config.md#identity)). A URL that is no relay of the registry counts in the row of the lowest relay of its host, and has the 12 connections an hour of that row. A probe with no class prints a problem and writes nothing but the counts of its connections, requests and refusals in the day and hour columns of `relay_status` ([#limits](#limits)): its first connection before it dials, the rest when it ends: a refusal (`relay-refused`), no answer to measure (`relay-unreachable`) and no class after 180 s (`relay-timeout`: a silent relay ends four steps of an open timeout and a silence in 160 s; a relay that keeps step 3 or 4 alive with `EVENT`s of its subscription, the only frames that start its silence again ([#req-walk](#req-walk), rule 8), or a NIP-77 relay with many slow rounds, each with its own silence, reaches it) exit 1; a host whose address the dial guard refuses (`blocked-address`) exits 2; a paused host (`host-paused`) and a spent hourly budget (`probe-limit`) exit 1 before any dial and count nothing.
 
@@ -263,32 +254,7 @@ This wait is beside the ladder of the live loop, with its own counts: the two sh
 
 Why a refusal never changes health: a rate limit is the relay operator's polite "slow down", not "down". Read as a failure, it makes a live relay `flaky`, `down` and `dormant`, and a retry every few seconds spends a new token each time and keeps the limit on. How common: the crawler of the test corpus, at about one connection per 4.6 h, got HTTP 429 from 36 hosts, 503 from 41, 403 from 17, and a `rate-limited` text from 18 in three months (measured, test corpus 2026-03-15 to 2026-06-15).
 
-```
-$ bigbrotr relay list --health down
-URL                      STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
-wss://relay.example.net  ○ active  down    backoff        58  12-09 14:42
-  down since 2026-12-02 11:42 UTC · tls
-wss://nostr.example.com  ○ active  down    backoff        14  12-09 11:37
-  down since 2026-12-09 08:37 UTC · dns
-wss://r.example.io       ○ active  down    backoff        10  12-09 10:53
-  down since 2026-12-09 10:21 UTC · http
-… 65 more
-68 matching
-collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
-paused (rate limit) 5 · refuse this installation 3
-candidates 1,184 (--candidates) · aliases 27 (--aliases)
-$ bigbrotr relay list --socket refused
-URL                     STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC
-wss://paid.example.org  ● active  up      refused         1  12-09 10:50
-  refused since 2026-12-09 10:26 UTC · http
-wss://busy.example.com  ● active  up      refused         5  12-09 11:34
-  refused since 2026-12-09 08:02 UTC · rate-limited
-… 3 more
-5 matching
-collected 1,812 on 1,186 addresses and 64 CDN addresses · known 21,604
-paused (rate limit) 5 · refuse this installation 3
-candidates 1,184 (--candidates) · aliases 27 (--aliases)
-```
+Screens: [relay/list-down.txt](../../crates/bigbrotr/screens/relay/list-down.txt), [relay/list-refused.txt](../../crates/bigbrotr/screens/relay/list-refused.txt).
 
 STATE, HEALTH and the time of `down` come from the registry; SOCKET, ATTEMPTS, NEXT UTC, the time of the refusals and the last error come from the per-relay status row that collect writes ([flow.md#status](flow.md#status)). NEXT UTC is the end of the backoff, or of the pause of a refused host. The last error is its reason word; `relay show <relay> --checks` has the whole answer. In a pipe the fields of the second line are columns, and the times are whole instants.
 

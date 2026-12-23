@@ -870,6 +870,8 @@ proptest! {
 
 256 generated cases per property (the proptest default). A failing case is shrunk and saved in `proptest-regressions/`, which is committed.
 
+The text that a command prints on a terminal is compared with a reference screen, a file of `crates/bigbrotr/screens/`. A new renderer adds its cases to the list of `render::screens`: the ordinary one, the empty one and the largest values. A pull request that changes a text runs the command of [cli.md#reference-screens](cli.md#reference-screens), commits the changed files and names them in its body. A test of a renderer states a behaviour and never repeats a screen.
+
 **`core::rank` (v0.10)** is one pure module: it takes node-number pairs and the seed numbers, and returns scores, the scale and walk counts; the job and serve do every read and write ([statistics.md#rank](statistics.md#rank)). It lives in `core` because both `jobs` and `serve` use it and role crates do not depend on each other ([Dependency rules](#dependency-rules)). Its tests, with no fuzz target (it parses no outside bytes):
 
 - `rank::equals_dense_reference`: on generated graphs of up to 200 nodes with dangling nodes, cycles and 1 to 5 seeds, every score is within 10⁻¹² of a dense matrix computation written apart in the test (the solve of (I − αM′) r = (1 − α) s, M′ with the dangling columns sent to the seeds), with the iteration stopped at an L1 change below 10⁻¹⁴; and with the stop of a run (10⁻⁸) the pass count is the one of a dense iteration written apart in the test, and every score is within 10⁻¹² of its score. The two are apart because a stop at 10⁻⁸ leaves a score up to 5.7 × 10⁻⁸ from the solve ([statistics.md#rank](statistics.md#rank)).
