@@ -31,7 +31,7 @@ use tokio::sync::OnceCell;
 const BUCKET: &str = "bigbrotr-test";
 /// The one key of the test S3 server (compose.yaml, `s3-identities`).
 const KEY: &str = "bigbrotr-test";
-const SECRET: &str = "bigbrotr-test-secret";
+pub(crate) const SECRET: &str = "bigbrotr-test-secret";
 
 /// 2024-11-01 and 2024-12-01, UTC: two months of `events` and `sightings`.
 pub(crate) const NOV: u64 = 1_730_419_200;
@@ -171,13 +171,13 @@ pub(crate) fn credentials() -> String {
 
 /// The collection of a test of its own, `bb_backup_<its database>`, dropped when the test ends, passed or failed, as
 /// `TempDb` drops its database.
-struct OwnCollection {
+pub(crate) struct OwnCollection {
     name: String,
     ch: clickhouse::Client,
 }
 
 impl OwnCollection {
-    fn new(db: &TempDb) -> OwnCollection {
+    pub(crate) fn new(db: &TempDb) -> OwnCollection {
         OwnCollection {
             name: format!("bb_backup_{}", db.name()),
             ch: db.clickhouse().clone(),
@@ -185,7 +185,7 @@ impl OwnCollection {
     }
 
     /// The target of `db` through this collection, with the test key and `secret`.
-    async fn target(&self, db: &TempDb, secret: &str) -> Target {
+    pub(crate) async fn target(&self, db: &TempDb, secret: &str) -> Target {
         s3_up(db).await;
         let url = format!("s3://{BUCKET}/{}?endpoint={}", db.name(), endpoint());
         Target::parse(&url, || Ok(format!("{KEY} {secret}\n")))
@@ -209,7 +209,7 @@ impl OwnCollection {
         })
     }
 
-    async fn set(&self, keys: &str) {
+    pub(crate) async fn set(&self, keys: &str) {
         self.ch
             .query(&format!("ALTER NAMED COLLECTION {} SET {keys}", self.name))
             .execute()

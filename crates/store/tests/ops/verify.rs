@@ -28,7 +28,8 @@ use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
 use super::backup::{
-    DEC, NOV, all_manifests, clean, entry, files, insert, manifest, plan, restored, start, target,
+    DEC, NOV, OwnCollection, SECRET, all_manifests, clean, entry, files, insert, manifest, plan,
+    restored, start, target,
 };
 use super::governor::{at_guard, with_go_ahead};
 use super::record;
@@ -527,7 +528,7 @@ fn of<'a>(doc: &'a VerifyDoc, table: &str, partition: &str) -> &'a verify::Parti
 
 // Property (hostile): each damage of a chain that a target can show fails the proof of its partition with the step
 // it fails at, and only that one: a truncated data file and a missing data file fail the RESTORE; an increment whose
-// base lost its `.backup` fails the RESTORE (BACKUP_NOT_FOUND); a PostgreSQL file whose bytes differ from the
+// base lost its `.backup` (BACKUP_NOT_FOUND), or has half of it, fails the RESTORE; a PostgreSQL file whose bytes differ from the
 // manifest fails its BLAKE3 and loads nothing. After each, the file is put back and the next proof passes. Source of
 // truth: the damage planted here with the target's own reads and writes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -562,6 +563,13 @@ async fn verify_fails_on_each_damage() {
             "events",
             format!("{base}/.backup"),
             None,
+            "202412",
+            "restore: ",
+        ),
+        (
+            "events",
+            format!("{base}/.backup"),
+            Some(Box::new(|b: &mut Vec<u8>| b.truncate(b.len() / 2))),
             "202412",
             "restore: ",
         ),
@@ -625,6 +633,94 @@ async fn verify_fails_on_each_damage() {
         assert!(again.ok, "{path}: {again:?}");
     }
     assert_eq!(scratch_tables(&db).await, 0);
+    clean(&target).await;
+}
+
+// Property (docs/spec/deploy.md#backup-verify, "A failed proof"): after the first proof of a run the target goes away
+// in three ways: it refuses the connection, it refuses the key, and it holds nothing of the backup any more. Each time
+// the run ends there with an error that says so and names what it did not prove: the proof before it stays, no other
+// partition gets a row and no chain is marked, so the next backup starts no base. Back again, the target proves whole.
+// Source of truth: the named collection and the files that the test changes, `backup_proof` and the manifest.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_that_goes_away_damages_nothing() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let own = OwnCollection::new(&db);
+    let target = own.target(&db, SECRET).await;
+    seed(&db).await;
+    let t0 = start();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let m = manifest(&target, &first.id).await;
+    let mut lists: Vec<String> = m
+        .tables
+        .iter()
+        .map(|e| format!("{}/.backup", e.piece))
+        .collect();
+    lists.push(format!("backups/{}/BACKUP.json", first.id));
+    let mut held = Vec::new();
+    for file in &lists {
+        held.push(target.get(file).await.unwrap().unwrap());
+    }
+    let marked = || async {
+        let sql = "SELECT count(*), count(*) FILTER (WHERE chain_bad OR result = 'fail') FROM backup_proof";
+        let row = db.postgres().query_one(sql, &[]).await.unwrap();
+        (row.get::<_, i64>(0), row.get::<_, i64>(1))
+    };
+
+    for (n, (away, words)) in [
+        (
+            "url = 'http://127.0.0.1:1/bigbrotr-test/'",
+            "Connection refused",
+        ),
+        ("secret_access_key = 'another'", "ACCESS_DENIED"),
+        ("", "is no longer at the target"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let goes = async {
+            if away.is_empty() {
+                for file in &lists {
+                    target.delete(file).await.unwrap();
+                }
+            } else {
+                own.set(away).await;
+            }
+        };
+        let hooks = Hooks::awaiting(Point::Proven(1), goes);
+        let ended = with_go_ahead(
+            &db,
+            &collect,
+            verify::run_with(db.store(), &target, None, Scope::All, &v(), hooks),
+        )
+        .await;
+        let error = ended.unwrap_err().to_string();
+        assert!(error.contains(words), "{error}");
+        assert!(error.contains("no backup chain is marked"), "{error}");
+        // One more partition than the run before.
+        let proven = i64::try_from(n).unwrap() + 1;
+        assert_eq!(marked().await, (proven, 0), "{error}");
+        let c = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let status = c.backup_status(std::time::SystemTime::now()).await.unwrap();
+        let verify = status
+            .runs
+            .iter()
+            .find(|r| r.by == "backup verify")
+            .unwrap();
+        assert_eq!(verify.state, State::Failed);
+        assert!(verify.error.as_ref().unwrap().contains(words), "{verify:?}");
+    }
+
+    for (file, bytes) in lists.iter().zip(held) {
+        target.put(file, bytes).await.unwrap();
+    }
+    let second = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    assert!(
+        second.tables.iter().all(|t| t.bases.is_empty()),
+        "{second:?}"
+    );
+    assert!(done(&db, &collect, &target, None, Scope::All).await.ok);
+    assert_eq!(marked().await.1, 0);
     clean(&target).await;
 }
 
