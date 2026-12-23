@@ -68,6 +68,7 @@ Release: v0.1
 | `relay_state_log` | ClickHouse, PostgreSQL | record | one change of state or health of a relay | — | — | v0.3 |
 | `relay_canon` | ClickHouse | record | one version of the canonical relay of one address ([#canonical](#canonical)) | — | — | v0.3 |
 | `config_log`, `prune_log`, `imports` | ClickHouse | record | a collect start or reload; a prune or `keep` action; an import run | — | — | v0.1, v0.3, v0.4 |
+| `kind_lists` | ClickHouse | record | one list of kinds that live subscriptions name ([#small-record](#small-record)) | — | — | v0.3 |
 | `prune_kept` | ClickHouse | record | an event that `prune --import` kept with no sighting ([#prune-kept](#prune-kept)) | ≪ 1 | — | v0.4 |
 | `headline_log` | ClickHouse | record | one headline value as this installation showed it after one closed insert day ([#small-record](#small-record)) | — | — | v0.4 |
 | `kinds` | ClickHouse | derived | one kind of the shipped kind registry: its name, defining NIP and family ([#kind-registry](#kind-registry)) | — | — | v0.4 |
@@ -435,7 +436,7 @@ Rules:
 - **Horizon.** When the relay holds no event below some `created_at` inside the audited window while the local set has ids there, the session writes one `retention` row with `t_min` = the oldest `created_at` the relay holds in the window. Every sighting of that relay with `created_at` in `[t_from, t_min)` is gone at `at`. The NIP-77 local set of the relay then leaves out those ids, so the next audit counts only the newly lost ids in `n`.
 - **A retried epoch adds no second row.** The chain inserts `retention` with `insert_deduplication_token = 'retention:<epoch>'`; the table keeps the last 10,000 tokens, so an epoch sent again after a failure is skipped (checked on ClickHouse 26.8: two inserts with one token gave one row). `transitions` needs no token: `ReplacingMergeTree` folds a repeated key.
 - **What the local set leaves out.** The ids with a removal in force on the relay ([#presence](#presence)), read for the one address that the session asks. So an id below `t_from` stays in the set (no session audited it), and so does an id that the relay gave after the horizon was found and an id of a kind of the `restricted` set, whose absence no session proves. The load names the ids it left out: one of them in the set of the relay is a return. Test: `dedupe::local_set_excludes_removed`.
-- **Holes.** An id of the local set at or above `t_min` that the relay no longer holds gets one `gone` row.
+- **Holes.** An id of the local set at or above `t_min` that the relay no longer holds gets one `gone` row, but for a version of a replaceable or addressable event of which the record holds a newer one: that one is replaced, not removed ([collect.md#audit](collect.md#audit)).
 - **Returns.** An id that the local set of an audit left out and that the relay holds gets one `back` row, beside its `neg` sighting, also when `neg` had not given it before. When the relay gave the id again before that audit loaded its local set, by a method that had not given it before, that sighting is the proof of the return: the id is in the local set, and the audit writes no `back` row for it.
 - **Known ids that a walk misses.** A known id of the relay that a `req` walk did not return, and that the spot check then asks by id and finds not served, gets one `gone` row when the session ends `ok`, on paged relays too ([collect.md#spot-checks](collect.md#spot-checks)).
 - An event of a kind in the `restricted` set (kinds 4, 1059, 78, 30078, [collect.md#restricted](collect.md#restricted)) is never `gone`, in any session, anonymous or authenticated: relays serve those kinds only to a party of the event, and the installation's keys are never a party.
@@ -639,6 +640,13 @@ CREATE TABLE bigbrotr.config_log (
 ) ENGINE = MergeTree ORDER BY at
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
+-- The kinds that a live subscription names, once per list: sessions.filter names the row (collect.md#sessions)
+CREATE TABLE bigbrotr.kind_lists (
+  name  String CODEC(LZ4),                 -- the first 16 hex of the sha256 of the kinds, in decimal, ascending, joined by commas
+  kinds Array(UInt16) CODEC(ZSTD(3))       -- ascending
+) ENGINE = ReplacingMergeTree ORDER BY name
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- One row per prune or keep action; a new version of the row after each step (#prune-restart)
 CREATE TABLE bigbrotr.prune_log (
   id         UInt64 CODEC(LZ4),            -- max(id) + 1 under the advisory lock prune (#prune-restart); never reused
@@ -714,7 +722,9 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'rec
 
 **`headline_log`** is the record of what was shown, not a statistic: a table that keeps only its last state cannot give its value of last month again, and a rebuild computes the present. `maintain` writes the rows of an insert day once ([statistics.md#headline-log](statistics.md#headline-log) says when, and which names get no row); no rebuild, roll-up, `prune` or `keep` touches it, and the backup copies it. `LZ4` is the default codec of a small table ([#codec-rule](#codec-rule)).
 
-Release: `config_log` v0.1; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports`, `prune_kept` and `headline_log` v0.4
+**`kind_lists`.** With the default levels a live subscription lists the known kinds, up to 2,000 ([collect.md#live-filter](collect.md#live-filter)), too many for the `filter` of each session row. So the row names the list and this table holds its kinds. The name comes from the kinds, so one set of kinds has one name, and a list written again is the same row; readers use `FINAL`. collect writes its two lists (`known` and `public`) as the user `collect` at each start and at each daily read of the kinds of the record, before a subscription names them. A session row whose name has no row here says only that its kinds are not known.
+
+Release: `config_log` v0.1; `kind_lists` v0.3; `prune_log` and `prune_keys` v0.3 (`months`), v0.4 (`keep`, `import`), v0.5 (the other forms); `imports`, `prune_kept` and `headline_log` v0.4
 
 <a id="census-tables"></a>
 ## Census record tables
@@ -1315,6 +1325,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   last_error     text,
   live_rate      real,                   -- events/s
   live_event_at  timestamptz,            -- last event received on the live socket; a counter for status (the census evidence is the live rows of checks)
+  live_filter    text CHECK (live_filter IN ('kept', 'known', 'public', 'all')),  -- the kinds of the last live subscription that the relay took (collect.md#live-filter); NULL = none yet
   bucket         real,                   -- live token bucket level
   read_pause_ms  bigint,                 -- live read pause today: the actor starts it again at 0 at each UTC day
   credit_bytes   bigint,                 -- history credit in flight
@@ -1612,7 +1623,7 @@ Relay ids at import are given in descending order of sightings, so the busy rela
 | Tables | Why the default |
 |---|---|
 | `sessions`, `samples` | not measured yet: the study "Sessions bytes per day" informs them and gates nothing ([../../ROADMAP.md#studies](../../ROADMAP.md#studies)); 15 B per event for `sessions` and the census tables together (estimate); a result that changes a codec is a plan pull request |
-| `relays`, `hosts`, `relay_state_log`, `relay_canon`, `config_log`, `prune_log`, `imports`, `docs`, `certs`, `ip_info` | small: one row per relay, host, change, action or import, at most a few MB in total (estimate); a codec saves nothing that counts |
+| `relays`, `hosts`, `relay_state_log`, `relay_canon`, `config_log`, `kind_lists`, `prune_log`, `imports`, `docs`, `certs`, `ip_info` | small: one row per relay, host, change, list, action or import, at most a few MB in total (estimate); a codec saves nothing that counts |
 | `rounds`, `checks`, `alias_tests` | not measured yet: the soak on staging measures their bytes per day and gates nothing; a result that changes a codec is a plan pull request, like any change of a settled item ([#freeze](#freeze)) |
 
 A derived table may leave a column without a codec (the default): it is rebuilt from the record, and its codecs never freeze ([#freeze](#freeze)). A derived table that grows with the record names its codecs, as the locators and `relay_reach` do. Every other statistics table names one codec for all its columns with the table setting `default_compression_codec = 'ZSTD(3)'`, and `<table>_next`, made `AS` the table, takes it too. The working tables of the day pass keep the default: they hold one day.
@@ -1695,6 +1706,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.transition` | scan | `id, created_at, relay, change, observed_at, session` | one row per `transitions` key (`FINAL`), the relay as canonical URL (v0.5) |
 | `bb.retention` | scan | `relay, access, observed_at, session, t_from, t_min, gone_events` | the `retention` rows, the relay as canonical URL (v0.5) |
 | `bb.session` | scan | the columns of `sessions`, with `url` (the URL that was asked) and `relay_id` (its registry number, the column `relay` of the table) | one row per session (`FINAL`, per partition); `ended` is NULL while the session is open, and `remote_ids`, the size of the set of the relay, is NULL for a method other than `neg` (v0.3); `compared` (v0.5) is NULL for a session that compared no local set: every session but an audit |
+| `bb.kind_list` | scan | `kind_list, kinds` | one row per list of kinds that a live subscription named (`FINAL`): `kind_list` is the name of the list, as the key `listed` of `bb.session.filter` gives it, `kinds` are in ascending order; a live session with a list says nothing of a kind outside it (v0.3) |
 | `bb.spot_check` | scan | `id, created_at, kind, relay, session, claim, outcome, asked_at, insert_day` | one row per spot check: the key of the raw table (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.kind_day` | scan | `day, kind, name, nip, family, events, content_bytes, as_of` | distinct events per day of `created_at` and kind ([statistics.md#kind-day](statistics.md#kind-day)), with the kind registry beside each kind ([#kind-registry](#kind-registry)): `name` is NULL for a kind that the registry does not name, `nip` for one that no NIP defines, and a kind with no row reads the family `other` |
 | `bb.relay_day` | scan | `relay, day, events, as_of` | distinct events seen on each relay per day ([statistics.md#relay-day](statistics.md#relay-day)) |

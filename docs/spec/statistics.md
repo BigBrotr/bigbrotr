@@ -1222,7 +1222,7 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 | `expired` | the event has an `expiration` tag (NIP-40) that is not after the end of the audit session (`at`) |
 | `unexplained` | the rest |
 
-Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
+Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The audit writes no `gone` row for a version that the record already knows as replaced ([collect.md#audit](collect.md#audit)), so `superseded` names a copy whose newer version came after the audit. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
 
 The classification of the `gone` rows of day *d*:
 
@@ -2127,7 +2127,7 @@ Release: v0.8
 "Answers to id checks": what a relay did when a spot check asked it for an id by id ([data.md#samples](data.md#samples)). The claims select different ids, so the table keeps them apart and the read publishes two rates, never one pooled rate:
 
 - **announced and not served**: of claim `announced`, `not_served / (served + not_served)`. The relay listed the id in its NIP-77 set and did not give it.
-- **claimed absent and served by id**: of claims `known` and `elsewhere`, `served / (served + not_served)`. The walk or the set said "not here", and the relay gave the id when asked by id. A `not_served` answer here is the expected outcome (most such ids are gone, or were never sent to the relay), so only `served` carries information.
+- **claimed absent and served by id**: of claims `known` and `elsewhere`, `served / (served + not_served)`. The walk or the set said "not here", and the relay gave the id when asked by id. A `not_served` answer here is the expected outcome (most such ids are gone, or were never sent to the relay), so only `served` carries information. The rate is about kinds without versions: a spot check takes no id of a replaceable or addressable kind ([collect.md#spot-checks](collect.md#spot-checks)), so `served` is never a replaced version that the relay is right to leave out.
 
 Claim `deleted_target` is read by `deletion_compliance` only. A rate is printed only with at least 20 classified answers (`served + not_served`); `not_checkable` is printed beside it and is never a zero.
 

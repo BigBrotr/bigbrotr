@@ -1362,6 +1362,7 @@ async fn views_declare_their_columns() {
             "holder_month",
             "id_checks",
             "kind_day",
+            "kind_list",
             "mutes",
             "no_holder_left",
             "overlap",

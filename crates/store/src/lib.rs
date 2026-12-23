@@ -18,6 +18,7 @@ pub mod disk;
 pub mod evidence;
 pub mod governor;
 pub mod interrupt;
+mod kind_lists;
 pub mod locator;
 pub mod lookup;
 pub mod metrics;

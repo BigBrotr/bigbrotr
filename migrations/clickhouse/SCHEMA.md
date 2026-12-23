@@ -775,6 +775,25 @@ SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GRO
 | content_bytes | UInt64 | Bytes of their content as received. |
 | as_of | Nullable(Date) | The last insert day in the count, UTC. |
 
+## bb.kind_list
+
+Scan view.
+
+One row per list of kinds that a live subscription named. A live session with a list says nothing of a kind outside it.
+
+Answers: Which kinds did a live session ask for?
+
+Cost: ms: one row per list.
+
+```sql
+SELECT kind_list, length(kinds) AS kinds_n, has(kinds, 1) AS notes FROM bb.kind_list ORDER BY kind_list
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| kind_list | String | The name of the list: the listed of bb.session.filter. |
+| kinds | Array(UInt16) | The kinds, ascending. |
+
 ## bb.mutes
 
 Statistics view.
@@ -1432,7 +1451,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | relay_id | UInt32 | Registry number of the address. |
 | access | Enum8('anon' = 1, 'auth' = 2) | anon, or auth after NIP-42 AUTH. |
 | method | Enum8('live' = 1, 'req' = 2, 'neg' = 3) | live (arrival window), req (REQ walk) or neg (NIP-77). |
-| filter | String | The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds. |
+| filter | String | The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds; listed: the list of kinds asked, a name of bb.kind_list. |
 | t_from | UInt64 | req, neg: start of the created_at window covered, included. |
 | t_to | UInt64 | req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing. |
 | started | DateTime64(3) | When the session started; live: start of the arrival window covered. |

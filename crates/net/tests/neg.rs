@@ -2722,9 +2722,10 @@ async fn frame_limit_halves() {
     halves_to_floor(play).await;
 }
 
-/// Property: as `frame_limit_halves`, with a relay that answers such a frame with a `NOTICE` and drops it: the
-/// session ends `interrupted` at the silence that follows, and the next one sends half.
-/// Source of truth: as `frame_limit_halves`.
+/// Property: a relay that answers a frame of ours over 8,192 B with a `NOTICE` and drops it: every later frame is at most
+/// half the limit before, down to 4,096 B, in the session itself, which asks the silent piece again in shorter ones and
+/// covers its window, and in the next session.
+/// Source of truth: as `frame_limit_halves`; docs/spec/collect.md#nip77 ("Windows": a piece without an answer is cut).
 #[tokio::test(start_paused = true)]
 async fn notice_halves_frame_limit() {
     let play = Play {
@@ -2737,7 +2738,35 @@ async fn notice_halves_frame_limit() {
         }),
         ..Play::pass()
     };
-    halves_to_floor(play).await;
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + DAY,
+    };
+    let local = local_of(&spread(5_000, w, 7));
+    let (_net, tap, mut run) = nip77(spread(5_000, w, 6), 1_000_000, play, limits()).await;
+    let mut limit = 500_000;
+    for n in 0..2 {
+        let seen = tap.log().len();
+        let id = SessionId(101 + n);
+        run.actor
+            .history(w, Class::Nip77, id, Some(LocalSet(local.clone())));
+        let got = session(&mut run, id).await;
+        for f in &tap.log()[seen..] {
+            if !f.out || !matches!(f.head().0, "NEG-OPEN" | "NEG-MSG") {
+                continue;
+            }
+            let payload = (f.len - envelope(f)) / 2;
+            assert!(payload <= limit, "session {n}: {payload} B above {limit} B");
+            if f.len > REFUSED_ABOVE {
+                limit = (limit / 2).max(4_096);
+            }
+        }
+        assert!(limit < 500_000, "no frame was refused");
+        assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+        assert_eq!(got.end.remote_ids, 5_000);
+        assert_eq!(got.have.len(), 5_000);
+    }
+    assert_eq!(limit, 4_096, "the floor");
 }
 
 /// Property: a rate `NOTICE` right after the `NEG-OPEN` refuses the session and leaves the frame limit, as a refusal
@@ -3007,8 +3036,8 @@ async fn broken_neg_msg_interrupts() {
 /// of a relay without `COUNT`, at once; a `CLOSED` of no shape answers nothing, and the silence after it makes the
 /// same relay. The session then ends `ok` with the whole set, one `COUNT` asked and no pause. In place of the
 /// relay's first `NEG-MSG`: a `NEG-MSG` or a `NEG-ERR` of no shape ends the session `interrupted` at once, with a
-/// `NEG-CLOSE`; a `NOTICE` of no shape refuses nothing, and the session ends `interrupted` at the silence, with no
-/// pause. Source of truth: the tap, which writes each frame in place of the relay's; the relay's set; the paused
+/// `NEG-CLOSE`; a `NOTICE` of no shape refuses nothing, and at the silence the day is cut: its newest hour, then the rest
+/// in pieces of at most half of it, and the session ends `ok` with the whole set, with no pause. Source of truth: the tap, which writes each frame in place of the relay's; the relay's set; the paused
 /// clock for the times.
 #[tokio::test(start_paused = true)]
 async fn shapeless_answer_is_read_by_its_type() {
@@ -3078,12 +3107,18 @@ async fn shapeless_answer_is_read_by_its_type() {
         let (_net, tap, mut run) = nip77(spread(100, w, 23), 1_000_000, play, limits()).await;
         run.actor.history(w, Class::Nip77, SessionId(101), None);
         let got = session(&mut run, SessionId(101)).await;
-        assert_eq!(got.end.status, Status::Interrupted, "{row}");
-        assert!(got.need.is_empty(), "{row}");
+        // Of a cut day: the whole, 1 h, 12 h, 11 h.
+        let (status, ids, opened) = if at_once {
+            (Status::Interrupted, 0, 1)
+        } else {
+            (Status::Ok, 100, 4)
+        };
+        let end = (got.end.status, got.end.remote_ids);
+        assert_eq!(end, (status, ids), "{row}");
         assert_not_paused(&run, &got);
         let took = got.end.ended_ms - got.end.started_ms;
         assert_eq!(took < silent_ms, at_once, "{row}: {took}");
-        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1, "{row}");
+        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), opened, "{row}");
         if at_once {
             logged(&tap, "NEG-CLOSE").await;
         }
@@ -3091,8 +3126,9 @@ async fn shapeless_answer_is_read_by_its_type() {
 }
 
 /// Property: frames that are not the answer to our last NIP-77 frame (another reconciliation's, a late `EVENT`) do
-/// not hold the session open: it ends `interrupted` `silent_s` after its `NEG-OPEN`, although such frames keep coming.
-/// Source of truth: the tap, which keeps the `NEG-OPEN` from the relay and sends such a frame every 10 s for 60 s;
+/// not hold the session open: the relay did not answer its `NEG-OPEN` within `silent_s`, although such frames keep coming,
+/// and a relay that does not answer the one of the newest hour either ends it `interrupted`: two limits at most.
+/// Source of truth: the tap, which keeps each `NEG-OPEN` from the relay and sends such a frame every 10 s for 60 s;
 /// the paused clock for the times.
 #[tokio::test(start_paused = true)]
 async fn other_frames_do_not_hold_session() {
@@ -3123,11 +3159,73 @@ async fn other_frames_do_not_hold_session() {
     run.actor.history(w, Class::Nip77, SessionId(101), None);
     let got = session(&mut run, SessionId(101)).await;
     assert_eq!(got.end.status, Status::Interrupted);
-    let opened = frames(&tap, "NEG-OPEN", true).len();
-    assert_eq!(opened, 1);
-    let silent_ms = i64::from(limits().silent_s) * 1_000;
+    let opened: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let hour = Window {
+        t_from: w.t_to - HOUR,
+        t_to: w.t_to,
+    };
+    assert_eq!(opened, [w, hour]);
+    let silent_ms = 2 * i64::from(limits().silent_s) * 1_000;
     let took = got.end.ended_ms - got.end.started_ms;
     assert!(took >= silent_ms && took < silent_ms + 10_000, "{took}");
+}
+
+/// Property: a month far above what the relay takes is covered in pieces, also when the relay counts nothing, names a
+/// maximum that sizes no cut, and leaves a set below that maximum without an answer. It closes each `COUNT`, answers a
+/// `NEG-OPEN` of a day or more with `NEG-ERR blocked` and 1,000,000, one of more than 6 h with nothing, and a shorter
+/// one as NIP-77 says (relay.ditto.pub, 2026-12-23, scaled). Each silence costs one limit: the newest hour follows it,
+/// and no later piece is longer than half of the silent one, so there are two, of 22.5 h and 11.25 h. Source of truth:
+/// the corpus, the windows of the `NEG-OPEN` frames in the tap's log, and the halves of 30 days by hand.
+#[tokio::test(start_paused = true)]
+async fn month_over_the_maximum() {
+    let w = Window {
+        t_from: T0,
+        t_to: T0 + 30 * DAY,
+    };
+    let play = Play {
+        up: Box::new(|text| {
+            let sub = || text.split('"').nth(3).unwrap();
+            if text.starts_with(r#"["COUNT""#) {
+                let why = "unsupported: too expensive to count";
+                return Up::Answer(format!(r#"["CLOSED","{}","{why}"]"#, sub()));
+            }
+            if !text.starts_with(r#"["NEG-OPEN""#) {
+                return Up::Pass(text.to_owned());
+            }
+            match number(text, "until") + 1 - number(text, "since") {
+                DAY.. => {
+                    let why = "blocked: too many events to sync";
+                    Up::Answer(format!(r#"["NEG-ERR","{}","{why}",1000000]"#, sub()))
+                }
+                21_601.. => Up::Later(Vec::new()),
+                _ => Up::Pass(text.to_owned()),
+            }
+        }),
+        ..Play::pass()
+    };
+    let corpus = spread(1_000, w, 18);
+    let (_net, tap, mut run) = nip77(corpus.clone(), 1_000_000, play, limits()).await;
+    run.actor.history(w, Class::Nip77, SessionId(101), None);
+    let got = session(&mut run, SessionId(101)).await;
+    assert_eq!((got.end.status, got.end.window), (Status::Ok, w));
+    let need: BTreeSet<EventId> = got.need.into_iter().flatten().collect();
+    assert_eq!(need, corpus.iter().map(|e| e.id).collect());
+    let pieces: Vec<Window> = got.pieces.iter().map(|(w, ..)| *w).collect();
+    assert_tiles(&pieces, w);
+
+    let length = |w: &Window| w.t_to - w.t_from;
+    let opened: Vec<Window> = frames(&tap, "NEG-OPEN", true).iter().map(asked).collect();
+    let blocked: Vec<u64> = opened.iter().map(length).filter(|n| *n >= DAY).collect();
+    let halves: Vec<u64> = (0..5).map(|n| (30 * DAY) >> n).collect();
+    assert_eq!(blocked, halves);
+    let silent = |w: &Window| (6 * HOUR + 1..DAY).contains(&length(w));
+    let silences: Vec<usize> = (0..opened.len()).filter(|i| silent(&opened[*i])).collect();
+    let lengths: Vec<u64> = silences.iter().map(|i| length(&opened[*i])).collect();
+    assert_eq!(lengths, [81_000, 40_500]);
+    for i in silences {
+        let hour = opened[i + 1];
+        assert_eq!((hour.t_to, length(&hour)), (opened[i].t_to, HOUR));
+    }
 }
 
 /// The tap calls `on_first` once, at the first `NEG-MSG` of the relay, before it passes it; `NEG-ERR blocked` gets
@@ -3491,8 +3589,9 @@ async fn count_refusal_pauses_host() {
 /// Property (case table): a rate `NOTICE` while the `NEG-OPEN` waits for its first answer refuses it: the host pauses,
 /// the session ends `refused`, and the reconciliation, which the relay may still hold, gets its `NEG-CLOSE`
 /// (docs/spec/collect.md#backoff, rule 5). The same `NOTICE` after the relay answered the `NEG-OPEN` refuses nothing:
-/// the round it follows goes unanswered, and the session ends `interrupted` at the silence, with no pause. Source of
-/// truth: the tap, which answers the first `NEG-OPEN` or the first `NEG-MSG` of the actor in place of the relay.
+/// the round it follows goes unanswered, and at the silence the day is cut into smaller sets, which need no such round,
+/// with no pause. Source of truth: the tap, which answers the first `NEG-OPEN` or each `NEG-MSG` of the actor in place
+/// of the relay; the relay's set.
 #[tokio::test(start_paused = true)]
 async fn neg_open_notice_refuses() {
     const NOTICE: &str = r#"["NOTICE","slow down: rate limit"]"#;
@@ -3523,11 +3622,11 @@ async fn neg_open_notice_refuses() {
             assert_paused(&run, 60);
             logged(&tap, "NEG-CLOSE").await;
         } else {
-            assert_eq!(got.end.status, Status::Interrupted);
-            assert!(!frames(&tap, "NEG-MSG", false).is_empty());
+            assert_eq!((got.end.status, got.end.remote_ids), (Status::Ok, 20_000));
             assert_not_paused(&run, &got);
         }
-        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), 1, "{kind}");
+        let opened = if kind == "NEG-OPEN" { 1 } else { 4 };
+        assert_eq!(frames(&tap, "NEG-OPEN", true).len(), opened, "{kind}");
     }
 }
 

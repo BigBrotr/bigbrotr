@@ -579,7 +579,7 @@ unknown  not asked: no ok session covers that time yet
   new_connections_per_second
                 20 → collect 67 ms <span class="dim">·</span> census 200 ms        default
                 between opens
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
             no operator contact
@@ -681,7 +681,7 @@ apply   bigbrotr config env &amp;&amp; docker compose up -d
   new_connections_per_second
                 20 → collect 67 ms · census 200 ms        default
                 between opens
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
             no operator contact
@@ -783,7 +783,7 @@ apply   bigbrotr config env &amp;&amp; docker compose up -d
   new_connections_per_second
                 20 -&gt; collect 67 ms | census 200 ms       default
                 between opens
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.6.0 (+https://bigbrotr.com/operators),
             no operator contact
