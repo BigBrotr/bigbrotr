@@ -190,7 +190,7 @@ async fn recorded(written: &Written) -> Vec<(String, Answer)> {
 
 /// Every other page, with its texts of strangers: the answers of a serve to each address.
 async fn pages(written: &Written) -> Vec<(String, Answer)> {
-    let mut pages = web::pages();
+    let mut pages = web::with_api(web::pages());
     for (path, reader) in [
         ("/probe/stranger", Reader::Stranger),
         ("/probe/visitor", Reader::Visitor),
@@ -239,6 +239,8 @@ async fn pages(written: &Written) -> Vec<(String, Answer)> {
         format!("/static/{encoded}/bigbrotr.css"),
         "/static/%FF/bigbrotr.css".to_owned(),
         format!("/{}", "a".repeat(9000)),
+        "/docs".to_owned(),
+        "/docs/problems".to_owned(),
         "/probe/problem/token".to_owned(),
         "/probe/problem/busy".to_owned(),
         "/probe/problem/store".to_owned(),
@@ -307,8 +309,12 @@ async fn hostile_content_is_inert() {
         );
         for tag in &found {
             for address in addresses(tag) {
-                // the address of the page itself, which another site shows, has the host of the request
+                // the address of the page itself, which another site shows, has the host of the request, and the contact
+                // of the operator is no text of a stranger
                 let address = address.strip_prefix("http://serve").unwrap_or(address);
+                if address == "mailto:ops@example.org" {
+                    continue;
+                }
                 assert!(
                     address.starts_with(['/', '#']) && !address.starts_with("//"),
                     "{target}: {address:.80}"
@@ -540,7 +546,7 @@ async fn page_semantics() {
         assert_eq!(to, mains[0].get("id"), "{target}");
         let current: Vec<_> = tags
             .iter()
-            .filter(|t| t.get("aria-current").is_some())
+            .filter(|t| t.name == "a" && t.get("aria-current").is_some())
             .map(|t| (t.get("aria-current").unwrap(), t.get("href").unwrap()))
             .collect();
         let place = ["/probe/visitor", "/probe/operator"].contains(&target.as_str());
@@ -565,6 +571,8 @@ fn the_bar_hides_what_is_closed() {
             .filter(|t| t.name == "a")
             .filter_map(|t| t.get("href").map(ToOwned::to_owned))
             .filter(|h| !h.starts_with("/v1/") && h != "#main" && h != "/")
+            // what the notice of the fixture offers
+            .filter(|h| !h.starts_with("/events?"))
             .collect()
     };
     let public = ["/relays", "/events", "/stats", "/coverage", "/about"];
@@ -596,7 +604,8 @@ fn the_bar_hides_what_is_closed() {
 #[tokio::test]
 async fn error_pages_hold_the_problem() {
     for (target, answer) in pages(&Written::hostile()).await {
-        if target.starts_with("/probe/") && answer.status == 200 {
+        let is_page = target.starts_with("/probe/") || target.starts_with("/docs");
+        if is_page && answer.status == 200 {
             continue;
         }
         let tags = tags(answer.text());

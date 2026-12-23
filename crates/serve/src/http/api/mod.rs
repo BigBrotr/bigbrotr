@@ -4,6 +4,7 @@
 pub(crate) mod authors;
 pub(crate) mod coverage;
 pub(crate) mod events;
+mod given;
 mod index;
 mod installation;
 mod relays;

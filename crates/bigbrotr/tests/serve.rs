@@ -16,6 +16,8 @@ use serde_json::Value;
 mod common;
 #[path = "common/record.rs"]
 mod record;
+#[path = "serve/token.rs"]
+mod token;
 
 /// A folder of its own under the target folder, removed at the end of the test.
 struct Folder(PathBuf);
@@ -347,7 +349,7 @@ async fn status_row(db: &TempDb) -> Option<(String, String, String, i64)> {
 }
 
 /// Property: `serve` starts from the file, the tokens and the cookie key of an installation; its start line names the
-/// access mode and the tokens; it answers the API document on its address to a token and to nobody else, and `/readyz`
+/// access mode and the tokens; it answers the API document on its address to a token and to nobody else, the bytes of `schema openapi`, and `/readyz`
 /// and `health serve` say that it is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it
 /// with exit 0 and SIGINT with 130, and no line of its log and no part of `/v1/config` holds a secret. Its status row says
 /// `running` with the address, the access mode and the requests while it runs, and `stopped` after both signals. Source
@@ -372,6 +374,9 @@ async fn serve_starts_and_stops() {
         assert_eq!(status, document, "{body}");
         if document == 200 {
             assert!(serde_json::from_str::<Value>(&body).unwrap()["openapi"].is_string());
+            // the command reads no engine: it has no environment that names one
+            let printed = folder.run(&["schema", "openapi"], &[]);
+            assert_eq!(printed, (Some(0), body, String::new()));
         }
         assert_eq!(status_of(addr, "/v1/nothing", &ops()), 404);
         assert_eq!(status_of(addr, "/v1/meta", &ops()), document);

@@ -33,6 +33,7 @@ use crate::config::{self, Config, Service, Start};
 use crate::deploy::env;
 use crate::heartbeat::{Heartbeat, WRITE_WAIT};
 use crate::host::{Signals, Stopped, cause, starts};
+use crate::login::User;
 use crate::{open, read};
 
 const ROLE: &str = "serve";
@@ -55,7 +56,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let since = starts(role_status::Role::Serve);
     let seeds = Seeds::load();
     let start = match config::start(&global.config, Service::Serve, seeds, out) {
-        Ok(start) => start,
+        Ok((start, _)) => start,
         Err(code) => return code,
     };
     let env = |name: &str| std::env::var(name).ok();
@@ -71,7 +72,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Ok(ready) => ready,
         Err(failure) => return Failure::print(failure, out),
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

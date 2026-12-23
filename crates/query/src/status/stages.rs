@@ -167,6 +167,10 @@ pub struct Dedupe {
     /// The ids that the map holds; null, or no key, before the first read of the map.
     #[serde(default)]
     pub entries: Option<u64>,
+    /// The share of the new events since collect started that lay in no proven range of the map
+    /// (docs/spec/collect.md#proven-ranges); null, or no key, before the first new event.
+    #[serde(default)]
+    pub unproven_share: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -213,6 +217,10 @@ impl Collect {
             (
                 "stages.admission.verify_busy_share",
                 self.stages.admission.verify_busy_share.unwrap_or(0.0),
+            ),
+            (
+                "stages.dedupe.unproven_share",
+                self.stages.dedupe.unproven_share.unwrap_or(0.0),
             ),
         ];
         let rates = [

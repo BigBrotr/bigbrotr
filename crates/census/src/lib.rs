@@ -3,15 +3,19 @@
 //!
 //! The binary joins `CensusCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). The loop
 //! of rounds is `cycle`; the checks of a round are `checks`, their rows `monitor`; the probe of this host's own network
-//! is `canary`, the judgement of a round `judge`, its way to the store `epochs`; step 1 of the alias test is
-//! `catch_all`; a NIP-11 document is read by `nip11`, and `documents` chooses the versions of it that are stored; the
+//! is `canary`, the judgement of a round `judge`, its way to the store `epochs`; the alias test is `alias`, and its
+//! step 1 `catch_all`; `discover` finds the URLs of new relays; a NIP-11 document is read by `nip11`, and `documents`
+//! chooses the versions of it that are stored; a certificate is read by `certificates`, and `places` looks the addresses up in the databases of the user; the
 //! document of `status census` is `status`, the lines of a relay that refuses `refusal`; the `bb_census_*` metrics are
-//! `metrics`. `installation` is the value that keeps two installations apart.
+//! `metrics`; the NIP-66 events are built by `nip66`. `installation` is the value that keeps two installations apart.
 
+pub mod alias;
 pub mod canary;
 pub mod catch_all;
+pub mod certificates;
 pub mod checks;
 pub mod cycle;
+pub mod discover;
 pub mod documents;
 pub mod epochs;
 pub mod installation;
@@ -19,11 +23,14 @@ pub mod judge;
 pub mod metrics;
 pub mod monitor;
 pub mod nip11;
+pub mod nip66;
+pub mod places;
+pub mod probe;
 pub mod refusal;
 pub mod status;
 pub mod validate;
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 
 /// `bigbrotr census`, the role (docs/spec/cli.md#short-commands): no argument besides the global options.
 #[derive(clap::Subcommand, Debug)]
@@ -38,7 +45,7 @@ impl CensusCmd {
         vec![Document {
             name: "status.census",
             major: 1,
-            schema: || schemars::schema_for!(status::CensusStatusDoc),
+            schema: schema_of::<status::CensusStatusDoc>,
         }]
     }
 }

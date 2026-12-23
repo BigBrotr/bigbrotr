@@ -43,8 +43,11 @@ async fn upgrades(key: usize) -> Vec<i64> {
         Guard::default(),
         Counter::from(0),
         (
-            Limits::start(512 << 10),
-            Arc::new(KindPolicy::all(Level::Full)),
+            (
+                Limits::start(512 << 10),
+                Arc::new(KindPolicy::all(Level::Full)),
+            ),
+            None,
         ),
         admit::fingerprints(&admit::SharedMap::default()),
         // No bandwidth budget: its refill would sleep on this clock beside the dials.

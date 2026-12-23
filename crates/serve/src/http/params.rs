@@ -8,7 +8,7 @@ use axum::body::{Body, Bytes, to_bytes};
 use axum::extract::{FromRequest, FromRequestParts, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, Method, StatusCode, header};
-use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::doc::{GroupBy, ProblemField};
 use bigbrotr_core::time::{Date, End};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -66,13 +66,50 @@ impl<S: Send + Sync> FromRequest<S> for Asked {
             return Ok(Asked::of_parameters(pairs, now_ms)?);
         }
         let cursor = take_cursor(&mut pairs)?;
-        if let Some((name, _)) = pairs.first() {
-            return Err(refused(name, "a field of the body, not a parameter").into());
+        if !pairs.is_empty() {
+            let reason = "a field of the body, not a parameter";
+            let errors = pairs.iter();
+            let errors = errors.map(|(name, _)| ProblemField::new(name, reason.to_owned()));
+            let errors = errors.collect();
+            return Err(ReadError::InvalidFilter { errors }.into());
         }
         // The front has read it, so it is in memory and under its limit.
         let body = to_bytes(body, MAX_BODY).await;
         let filter = Filter::parse(&body.map_err(|_| Problem::body_too_large())?, now_ms)?;
         Ok(Asked { filter, cursor })
+    }
+}
+
+/// The filter of a count, which has no order and no page (docs/spec/api.md#query-encoding), and its groups.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Counted {
+    pub filter: Filter,
+    pub by: Option<GroupBy>,
+}
+
+/// What only a list takes. A count that left out the bounds of the arrival in silence would be of other events.
+const OF_A_LIST: [&str; 4] = ["sort", "arrived_since", "arrived_until", "cursor"];
+
+impl<S: Sync> FromRequestParts<S> for Counted {
+    type Rejection = Problem;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Counted, Problem> {
+        let mut p = Params {
+            pairs: pairs(parts.uri.query().unwrap_or_default())?,
+            errors: Vec::new(),
+        };
+        let by = p.one("by", word);
+        let names = p.pairs.iter().map(|(name, _)| name);
+        let of_a_list = names.filter(|name| OF_A_LIST.contains(&name.as_str()));
+        p.errors.extend(
+            of_a_list.map(|name| ProblemField::new(name, "not a parameter of a count".to_owned())),
+        );
+        if !p.errors.is_empty() {
+            return Err(ReadError::InvalidFilter { errors: p.errors }.into());
+        }
+        let now_ms = unix_ms(SystemTime::now());
+        let filter = Filter::of_parameters(&p.pairs, now_ms)?;
+        Ok(Counted { filter, by })
     }
 }
 

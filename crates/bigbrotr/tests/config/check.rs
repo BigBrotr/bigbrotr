@@ -20,6 +20,8 @@ pub(super) mod seed_list;
 
 #[path = "outward.rs"]
 mod outward;
+#[path = "rank.rs"]
+mod rank;
 #[path = "serve.rs"]
 mod serve;
 
@@ -506,6 +508,8 @@ fn example_file_passes_with_origins() {
         ("ephemeral kinds", "default".to_owned()),
         ("census.canary", "default".to_owned()),
         ("census.publish.enabled", "default".to_owned()),
+        ("rank.seeds", "default".to_owned()),
+        ("rank.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",
@@ -577,9 +581,9 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}marked = \"meta\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}[resources]\nmemory = \"6GB\"\n[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
+            6,
         ),
         (
             "alert-target",
@@ -1461,54 +1465,14 @@ fn identity_keys_of_v04() {
     }
 }
 
-/// The example of docs/spec/config.md#config-check without the lines of its table "Lines of the example": a table of
-/// the file or a label goes with the lines under it, a text alone. The version is the one of this binary, and `hash`
-/// the one of the file.
+/// The example of docs/spec/config.md#config-check without its first line, the command. The version is the one of this
+/// binary, and `hash` the one of the file.
 fn example_of_this_build(hash: &str) -> String {
-    let spec = spec("config.md");
-    let part = spec.split("<a id=\"config-check\"></a>").nth(1).unwrap();
-    let table = part
-        .split("| Lines of the example | From |")
-        .nth(1)
-        .unwrap();
-    let later: Vec<&str> = table
-        .lines()
-        .skip(2)
-        .take_while(|l| l.starts_with('|'))
-        .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
-        .collect();
-    assert!(later.contains(&"exposed"), "{later:?}");
-    let example = block(&spec, "config-check", "```");
-    let mut found = Vec::new();
-    let mut kept = Vec::new();
-    // The indent of a group that goes; its lines are deeper, and the keys of a table have the indent 2.
-    let mut group: Option<usize> = None;
-    for line in example.lines().skip(1) {
-        let indent = line.len() - line.trim_start().len();
-        let table = line.starts_with('[');
-        if group.is_some_and(|g| indent > g && !table) {
-            continue;
-        }
-        group = None;
-        let first = line.trim().split("  ").next().unwrap();
-        // A key can stand one space from its value: `  disk_free_min 10GB`.
-        let name = later.iter().find(|l| **l == line.trim() || **l == first);
-        match name {
-            Some(name) => {
-                found.push(*name);
-                // A text of a summary line has no lines of its own under it.
-                group = (indent < 12).then_some(indent);
-            }
-            None => kept.push(line),
-        }
-    }
-    found.sort_unstable();
-    let mut listed = later.clone();
-    listed.sort_unstable();
-    assert_eq!(found, listed, "each line of the table is in the example");
+    let example = block(&spec("config.md"), "config-check", "```");
     let version = env!("CARGO_PKG_VERSION");
     let minor = version.rsplit_once('.').unwrap().0;
-    format!("{}\n", kept.join("\n"))
+    let lines = example.split_once('\n').unwrap().1;
+    format!("{}\n", lines.trim_end())
         .replace("hash 5e1d07c2", &format!("hash {hash}"))
         .replace("bigbrotr/0.6.0", &format!("bigbrotr/{version}"))
         .replace("docs/0.6/", &format!("docs/{minor}/"))
@@ -1521,8 +1485,7 @@ fn default_file() -> String {
 
 /// Property: the default file passes `--strict` and prints the example of the specification, line by line, in the
 /// install folder of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the example
-/// of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is the
-/// SHA-256 of the file, computed here.
+/// of docs/spec/config.md#config-check, read from the spec text; the hash is the SHA-256 of the file, computed here.
 #[test]
 fn default_example() {
     use sha2::{Digest, Sha256};
@@ -2756,10 +2719,10 @@ fn errors_v03() {
         ),
         (
             "later key",
-            collect("marked = \"lean\"\n"),
+            format!("[collect]\n{relays}{res}[serve]\nurl = \"wss://relay.example.org\"\n"),
             "later-release",
-            3,
-            "marked in [collect]",
+            6,
+            "url in [serve]",
         ),
         (
             "later table",
@@ -2875,13 +2838,15 @@ fn level_warnings_and_filters() {
         "{w}"
     );
     assert!(doc["filters"]["live_kinds"].is_null());
+    assert_eq!(doc["filters"]["live_known"], true, "{doc}");
     assert_eq!(doc["notes"], serde_json::json!([]));
 
-    // More than 64 kept kinds: the filter asks for all kinds.
+    // More than 64 kept kinds under `default = "skip"`: the filter asks for all kinds.
     let wide = file("wide", "default = \"skip\"\n", "\"1000-1064\" = \"meta\"\n");
     let (code, doc) = check(&wide, &[]);
     assert_eq!(code, 0, "{doc}");
     assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+    assert_eq!(doc["filters"]["live_known"], false, "{doc}");
 
     // An open default whose rules skip all but one stored and one ephemeral kind lists them, as the actor does.
     let narrow = file(
@@ -3079,4 +3044,218 @@ fn kind_lines_at_the_edges() {
         assert_eq!(code, 0, "{rules}: {doc}");
         assert_eq!(doc["kinds"][0]["level"], level, "{rules}: {doc}");
     }
+}
+
+/// The block `exposed` of a text on a terminal.
+fn exposed(text: &str) -> String {
+    let block = text.lines().skip_while(|l| *l != "exposed");
+    let rest = |(i, l): &(usize, &str)| *i == 0 || l.starts_with(' ');
+    block
+        .enumerate()
+        .take_while(rest)
+        .map(|(_, l)| format!("{l}\n"))
+        .collect()
+}
+
+/// The file `name` with the table `[serve]` of these lines.
+fn serving(name: &str, serve: &str) -> PathBuf {
+    let text = format!(
+        "[collect]\nrelays = \"discovered\"\n\n[serve]\n{serve}\n\n[resources]\nmemory = \"11GB\"\n"
+    );
+    named(&format!("exposed-{name}"), &text)
+}
+
+const PUBLIC: &str = "access = \"public\"";
+
+/// Property: in `private` mode the block says that nobody reads without a token, names no limit of an anonymous reader,
+/// and has a line of what goes out only when something does. Source of truth: docs/spec/config.md#config-check.
+#[test]
+fn exposed_block_private() {
+    let (doc, text) = on_terminal(&named("exposed-default", &default_file()), &[]);
+    let only = "exposed\n  pages, api    with a token only\n";
+    assert_eq!(exposed(&text), only);
+    let json = serde_json::to_value(&doc).unwrap();
+    assert_eq!(json["exposed"]["access"], "private");
+    assert_eq!(json["exposed"]["anonymous"], Value::Null);
+    assert_eq!(json["exposed"]["proxy"], Value::Null);
+
+    let (mut doc, _) = on_terminal(&serving("api", "surfaces = [\"api\"]"), &[]);
+    let api = "exposed\n  api           with a token only\n";
+    assert_eq!(exposed(&self::text(&doc, true)), api);
+    for (nip66, nip85, says) in [
+        (true, false, "NIP-66 on"),
+        (false, true, "NIP-85 on"),
+        (true, true, "NIP-66 on · NIP-85 on"),
+    ] {
+        let block = doc.exposed.as_mut().unwrap();
+        (block.publishes_nip66, block.publishes_nip85) = (nip66, nip85);
+        let says = format!("{api}  published     {says}\n");
+        assert_eq!(exposed(&self::text(&doc, true)), says);
+    }
+    let pipe = self::text(&doc, false);
+    assert!(
+        pipe.contains("\nexposed\tapi\twith a token only\n"),
+        "{pipe}"
+    );
+}
+
+/// Property: the file of the example prints its block, line by line, with no warning, also under `--strict`; what
+/// stands in front is named as it is, with `!` when nothing gives HTTPS; one surface is named alone. Source of truth: the
+/// second example of docs/spec/config.md#config-check, read from the spec text.
+#[test]
+fn exposed_block_public() {
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let example = part.split("```").nth(1).unwrap();
+    let path = serving("public", PUBLIC);
+    let (code, doc) = check(&path, &["--strict"]);
+    assert_eq!(
+        (code, &doc["warnings"]),
+        (0, &serde_json::json!([])),
+        "{doc}"
+    );
+
+    let (mut doc, _) = on_terminal(&path, &[]);
+    let mut with = |profile, domain, trusted_proxies| {
+        let proxy = crate::config::exposed::ProxyPlan {
+            profile,
+            domain,
+            trusted_proxies,
+        };
+        doc.exposed.as_mut().unwrap().proxy = Some(proxy);
+        let text = text(&doc, true);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        exposed(&text)
+    };
+    assert_eq!(with(true, true, 0), exposed(example));
+    let last = |block: String| block.lines().last().unwrap().to_owned();
+    for (block, says) in [
+        (with(false, false, 0), "  proxy         ! none, so no HTTPS"),
+        (
+            with(true, false, 0),
+            "  proxy         ! COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (with(false, false, 2), "  proxy         ✓ your own"),
+    ] {
+        assert!(last(block.clone()).starts_with(says), "{block}");
+    }
+
+    let api = serving("public-api", &format!("{PUBLIC}\nsurfaces = [\"api\"]"));
+    let block = exposed(&on_terminal(&api, &[]).1);
+    assert!(
+        block.starts_with("exposed\n  api           to anyone, read-only"),
+        "{block}"
+    );
+    assert!(!block.contains("pages"), "{block}");
+}
+
+/// Property: each number of the block is the one that is enforced: the limits of one request and the requests at once
+/// are those that ClickHouse holds for `reader_public`, the others those of the quotas of serve, whose window is a
+/// minute; the paths behind a token are the ones that the router marks, all of them of the two resources that the text
+/// names. Source of truth: the settings of `reader_public` on the engine, `Limits::START` and the marks of the router.
+#[tokio::test]
+async fn exposed_limits_are_those_of_serve() {
+    use bigbrotr_core::doc::RouteAccess;
+    use bigbrotr_serve::http::Limits;
+    let (doc, _) = on_terminal(&serving("limits", PUBLIC), &[]);
+    let block = doc.exposed.unwrap();
+    let plan = block.anonymous.unwrap();
+
+    let db = bigbrotr_store::testkit::TempDb::new().await;
+    let sql = "SELECT toUInt64(getSetting('max_rows_to_read')), toUInt64(getSetting('max_execution_time')), \
+               toUInt64(getSetting('max_memory_usage')), toUInt64(getSetting('max_concurrent_queries_for_user'))";
+    let public = db.clickhouse_as(&db.reader_public().await);
+    let held: (u64, u64, u64, u64) = public.query(sql).fetch_one().await.unwrap();
+    let said = (
+        plan.request_rows,
+        plan.request_s,
+        plan.request_memory_bytes,
+        u64::try_from(plan.requests).unwrap(),
+    );
+    assert_eq!(said, held);
+
+    let serve = Limits::START;
+    assert_eq!(serve.window, std::time::Duration::from_secs(60));
+    assert_eq!(
+        (
+            plan.address_rows_per_minute,
+            plan.address_requests,
+            plan.rows_per_minute,
+            plan.waiting
+        ),
+        (
+            serve.address_rows,
+            serve.address_open,
+            serve.anonymous_rows,
+            serve.waiting
+        )
+    );
+
+    let marks = bigbrotr_serve::marks(&bigbrotr_serve::settings::Surface::ALL);
+    let ops = |mark: RouteAccess| mark == RouteAccess::Ops;
+    let marked: Vec<String> = marks
+        .into_iter()
+        .filter(|m| ops(m.1))
+        .map(|m| m.0)
+        .collect();
+    assert_eq!(block.needs_ops, marked);
+    let named = ["/status", "/config", "/v1/status", "/v1/config"];
+    assert!(
+        marked.iter().all(|path| named.contains(&path.as_str())),
+        "{marked:?}"
+    );
+}
+
+/// Property: with `access = "public"` the line `events` says that a marked event is served as it is stored and which
+/// command takes its content out, in the text and in `--json`, as its schema has it. Source of truth: the
+/// second example of docs/spec/config.md#config-check.
+#[test]
+fn public_says_marked() {
+    let line = |block: &str| -> String {
+        let lines = block.lines().skip_while(|l| !l.starts_with("  events "));
+        let own = |(i, l): &(usize, &str)| *i == 0 || l.starts_with("   ");
+        let words = lines
+            .enumerate()
+            .take_while(own)
+            .flat_map(|(_, l)| l.split_whitespace());
+        words.skip(1).collect::<Vec<_>>().join(" ")
+    };
+    let spec = spec("config.md");
+    let part = spec
+        .split("Example, the change to public mode")
+        .nth(1)
+        .unwrap();
+    let path = serving("marked", PUBLIC);
+    let says = line(&exposed(&on_terminal(&path, &[]).1));
+    assert_eq!(says, line(&exposed(part.split("```").nth(1).unwrap())));
+    let (_, json) = check(&path, &[]);
+    assert_eq!(json["exposed"]["events"], Value::String(says));
+    // The block has the keys of its schema and no other, and the field is a text or `null`.
+    let schema = serde_json::to_value(schemars::schema_for!(ConfigCheckDoc)).unwrap();
+    let schema = &schema["$defs"]["ExposedDoc"]["properties"];
+    let keys = |value: &Value| {
+        value
+            .as_object()
+            .unwrap()
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(keys(&json["exposed"]), keys(schema));
+    assert_eq!(
+        schema["events"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+}
+
+/// Property: in `private` mode the text has no line `events`, and its field is `null`. Source of truth: the box of the
+/// line in docs/spec/config.md#config-check ("in `public` mode only").
+#[test]
+fn private_says_nothing() {
+    let path = serving("private", "access = \"private\"");
+    assert!(!on_terminal(&path, &[]).1.contains("deleted, vanished"));
+    assert_eq!(check(&path, &[]).1["exposed"]["events"], Value::Null);
 }

@@ -9,10 +9,10 @@ use super::present;
 format_word!(ProblemFormat, "bigbrotr.problem/1");
 
 macro_rules! problem_types {
-    ($($variant:ident = $name:literal, $status:literal;)*) => {
+    ($($variant:ident = $name:literal, $status:literal, $when:literal, $next:literal;)*) => {
         /// The type of a problem, the closed list of docs/spec/api.md#errors. Each has one HTTP status, so a program
         /// reads the type and never needs the status to tell two cases apart.
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd)]
         pub enum ProblemType {
             $($variant,)*
         }
@@ -32,71 +32,217 @@ macro_rules! problem_types {
                     $(ProblemType::$variant => $status,)*
                 }
             }
+
+            /// The `type` of its problem.
+            pub fn uri(self) -> String {
+                format!("/docs/problems#{}", self.name())
+            }
+
+            /// Whether only a command answers with it, never a route.
+            pub fn is_of_commands(self) -> bool {
+                use ProblemType::{Internal, NoStatus, StatusRow, Usage};
+                // the list has the types of the routes first
+                self >= Usage && !matches!(self, Internal | NoStatus | StatusRow)
+            }
+
+            /// When a reader gets it, for the page of the types. A word between backquotes is code.
+            pub fn when(self) -> &'static str {
+                match self {
+                    $(ProblemType::$variant => $when,)*
+                }
+            }
+
+            /// What the reader does then, in the same form.
+            pub fn next(self) -> &'static str {
+                match self {
+                    $(ProblemType::$variant => $next,)*
+                }
+            }
         }
     };
 }
 
 problem_types! {
-    InvalidFilter = "invalid-filter", 400;
-    CutNotKept = "cut-not-kept", 422;
-    SearchUnavailable = "search-unavailable", 422;
-    CursorFilterMismatch = "cursor-filter-mismatch", 400;
-    TokenRequired = "token-required", 401;
-    TokenScope = "token-scope", 403;
-    NotFound = "not-found", 404;
-    BodyTooLarge = "body-too-large", 413;
-    QueryTooBroad = "query-too-broad", 422;
-    RateLimited = "rate-limited", 429;
-    IndexIncomplete = "index-incomplete", 503;
-    SearchBuilding = "search-building", 503;
-    RankUnavailable = "rank-unavailable", 503;
-    StatisticsUnavailable = "statistics-unavailable", 503;
-    Busy = "busy", 503;
-    StoreUnavailable = "store-unavailable", 503;
-    Usage = "usage", 400;
-    Config = "config", 400;
-    Unbuilt = "unbuilt", 501;
-    RelayUrl = "relay-url", 400;
-    EngineUrl = "engine-url", 400;
-    NotApplicable = "not-applicable", 400;
-    BlockedAddress = "blocked-address", 400;
-    StorePrivilege = "store-privilege", 403;
-    CollectLocked = "collect-locked", 503;
-    CensusLocked = "census-locked", 503;
-    CollectFenced = "collect-fenced", 503;
-    EpochInFlight = "epoch-in-flight", 503;
-    ImportStopped = "import-stopped", 503;
-    SchemaMismatch = "schema-mismatch", 409;
-    SchemaLocked = "schema-locked", 503;
-    SchemaLost = "schema-lost", 503;
-    CensusLockLost = "census-lock-lost", 503;
-    NoStatus = "no-status", 503;
-    StatusRow = "status-row", 500;
-    RelayUnreachable = "relay-unreachable", 503;
-    RelayTimeout = "relay-timeout", 504;
-    RelayRefused = "relay-refused", 429;
-    HostPaused = "host-paused", 429;
-    ProbeLimit = "probe-limit", 429;
-    Interrupted = "interrupted", 499;
-    NoBackupTarget = "no-backup-target", 400;
-    BackupRefused = "backup-refused", 400;
-    ExportRefused = "export-refused", 400;
-    ImportRefused = "import-refused", 400;
-    PruneRefused = "prune-refused", 400;
-    RefetchRefused = "refetch-refused", 400;
-    MigrateRefused = "migrate-refused", 400;
-    UpgradeRefused = "upgrade-refused", 400;
-    SqlRefused = "sql-refused", 400;
-    BackupFailed = "backup-failed", 503;
-    ReleaseUnavailable = "release-unavailable", 503;
-    ExportFailed = "export-failed", 503;
-    PruneRunning = "prune-running", 409;
-    RebuildRunning = "rebuild-running", 409;
-    PruneNoRoom = "prune-no-room", 507;
-    CollectNotStopped = "collect-not-stopped", 503;
-    SqlFailed = "sql-failed", 422;
-    SqlOutFailed = "sql-out-failed", 507;
-    Internal = "internal", 500;
+    InvalidFilter = "invalid-filter", 400,
+        "A parameter or a field of the filter is unknown, not in its form or over its limit; `errors` names each one.",
+        "Fix the fields that `errors` shows.";
+    CutNotKept = "cut-not-kept", 422,
+        "This installation cannot answer the question at that cut: `as_of` is outside the days that it keeps, or the question keeps only its last state.",
+        "Ask for a day of `available`, or leave out `as_of`.";
+    SearchUnavailable = "search-unavailable", 422,
+        "The text search is off here, or the search text gives no word.",
+        "Search by author, kind or tag.";
+    CursorFilterMismatch = "cursor-filter-mismatch", 400,
+        "The cursor comes from another filter, or from a cut of a statistic that is no longer kept.",
+        "Start again without the cursor.";
+    TokenRequired = "token-required", 401,
+        "The request has no valid token, and this mode or this resource needs one.",
+        "Send `Authorization: Bearer <token>`, or log in at `/login`.";
+    TokenScope = "token-scope", 403,
+        "The token has the scope `read`, and an operator resource needs the scope that `needs` names.",
+        "Use a token with that scope.";
+    NotFound = "not-found", 404,
+        "Nothing has this name, and the index is complete; `what` says what is absent.",
+        "Check the identifier.";
+    BodyTooLarge = "body-too-large", 413,
+        "The body of the request is over 64 KiB.",
+        "Split the filter.";
+    QueryTooBroad = "query-too-broad", 422,
+        "The request needs more rows, time or memory than one request has; `detail` says which.",
+        "Narrow the filter, or use SQL for scans.";
+    RateLimited = "rate-limited", 429,
+        "A quota is used; `quota` says whose.",
+        "Wait for `retry_after_s`.";
+    IndexIncomplete = "index-incomplete", 503,
+        "The identifier was not found while a lookup table is rebuilt, so it can still exist.",
+        "Wait for `retry_after_s`.";
+    SearchBuilding = "search-building", 503,
+        "The text index is still built.",
+        "Wait for `retry_after_s`.";
+    RankUnavailable = "rank-unavailable", 503,
+        "No ranking can be given yet; `state` says why.",
+        "Wait for `retry_after_s`.";
+    StatisticsUnavailable = "statistics-unavailable", 503,
+        "A table that the question needs has no complete day yet; `detail` names it.",
+        "Ask again after the next statistics job.";
+    Busy = "busy", 503,
+        "Too many reads of this class of readers run or wait.",
+        "Wait for `retry_after_s`.";
+    StoreUnavailable = "store-unavailable", 503,
+        "ClickHouse or PostgreSQL does not answer.",
+        "Ask again in a minute; `/v1/status` and `bigbrotr doctor` say why.";
+    Usage = "usage", 400,
+        "The command cannot run with these arguments.",
+        "Read `--help` of the command.";
+    Config = "config", 400,
+        "The command cannot run with this `bigbrotr.toml`.",
+        "Run `bigbrotr config check`.";
+    Unbuilt = "unbuilt", 501,
+        "This build reads the command or the flag but does not run it yet.",
+        "Leave it out.";
+    RelayUrl = "relay-url", 400,
+        "The text is not a relay URL that the URL rules accept.",
+        "Write it as `wss://host`.";
+    EngineUrl = "engine-url", 400,
+        "The URL of an engine is missing or is not in its form.",
+        "Set it in the environment of the command.";
+    NotApplicable = "not-applicable", 400,
+        "This build does not dial the network of the relay.",
+        "Name a relay of another network.";
+    BlockedAddress = "blocked-address", 400,
+        "The dial guard refuses the address of the host.",
+        "Name a host with a public address.";
+    StorePrivilege = "store-privilege", 403,
+        "ClickHouse refuses the statement for a missing grant.",
+        "Run `bigbrotr doctor`: it names the grant.";
+    CollectLocked = "collect-locked", 503,
+        "Another process holds the lock of collect.",
+        "Stop the other process.";
+    CensusLocked = "census-locked", 503,
+        "Another process holds the lock of census.",
+        "Stop the other process.";
+    CollectFenced = "collect-fenced", 503,
+        "A newer collect has taken over, so this one writes nothing.",
+        "Stop the older process.";
+    EpochInFlight = "epoch-in-flight", 503,
+        "A batch without its acknowledgement stops this write.",
+        "Run the command again in a minute.";
+    ImportStopped = "import-stopped", 503,
+        "The run of an import writes nothing more; `detail` says why.",
+        "Run the same command again: it goes on after its last block.";
+    SchemaMismatch = "schema-mismatch", 409,
+        "The schema of the engines and the migrations of this binary differ.",
+        "Run `bigbrotr migrate`, or use the binary of this schema.";
+    SchemaLocked = "schema-locked", 503,
+        "A migration holds the schema lock.",
+        "Wait for its end.";
+    SchemaLost = "schema-lost", 503,
+        "The process lost the schema lock.",
+        "Start the role again.";
+    CensusLockLost = "census-lock-lost", 503,
+        "The census lost its lock.",
+        "Start the role again.";
+    NoStatus = "no-status", 503,
+        "No role has written its status row yet.",
+        "Wait about 10 s after the start of the roles.";
+    StatusRow = "status-row", 500,
+        "A status row cannot be read.",
+        "Read the logs of the role that writes it.";
+    RelayUnreachable = "relay-unreachable", 503,
+        "The relay gave no answer to measure.",
+        "Try again later.";
+    RelayTimeout = "relay-timeout", 504,
+        "The relay did not answer in time.",
+        "Try again later.";
+    RelayRefused = "relay-refused", 429,
+        "The relay refused this installation.",
+        "Wait before the next check.";
+    HostPaused = "host-paused", 429,
+        "The host of the relay is paused after a refusal.",
+        "Wait for the end of the pause.";
+    ProbeLimit = "probe-limit", 429,
+        "The connections that all checks of this hour share are used.",
+        "Wait for the next hour.";
+    Interrupted = "interrupted", 499,
+        "The command was stopped from the keyboard.",
+        "Run it again.";
+    NoBackupTarget = "no-backup-target", 400,
+        "The command needs a backup target, and `.env` names none.",
+        "Set `BIGBROTR_BACKUP_URL`.";
+    BackupRefused = "backup-refused", 400,
+        "The backup command refuses its input.",
+        "Change what `fix` names.";
+    ExportRefused = "export-refused", 400,
+        "The export refuses its input.",
+        "Change what `fix` names.";
+    ImportRefused = "import-refused", 400,
+        "The import refuses its input.",
+        "Change what `fix` names.";
+    PruneRefused = "prune-refused", 400,
+        "The prune refuses its input.",
+        "Change what `fix` names.";
+    RefetchRefused = "refetch-refused", 400,
+        "The refetch refuses its input.",
+        "Change what `fix` names.";
+    MigrateRefused = "migrate-refused", 400,
+        "The migration refuses its input.",
+        "Change what `fix` names.";
+    UpgradeRefused = "upgrade-refused", 400,
+        "The installation cannot take that release, or a file of it is not the one that it must be. Nothing was changed.",
+        "Change what `fix` names.";
+    SqlRefused = "sql-refused", 400,
+        "The SQL command refuses its input.",
+        "Change what `fix` names.";
+    BackupFailed = "backup-failed", 503,
+        "A backup did not complete.",
+        "Run `bigbrotr backup run` again.";
+    ReleaseUnavailable = "release-unavailable", 503,
+        "GitHub did not give the list of the releases or a file of one.",
+        "Try again later.";
+    ExportFailed = "export-failed", 503,
+        "An export did not complete.",
+        "Run the same command again.";
+    PruneRunning = "prune-running", 409,
+        "Another process runs a prune.",
+        "Wait for its end.";
+    RebuildRunning = "rebuild-running", 409,
+        "Another process runs a rebuild.",
+        "Wait for its end.";
+    PruneNoRoom = "prune-no-room", 507,
+        "The disk has no room for the next partition of a prune.",
+        "Free some space.";
+    CollectNotStopped = "collect-not-stopped", 503,
+        "A prune waited and the writer that `detail` names did not stop.",
+        "Stop that writer, then run the prune again.";
+    SqlFailed = "sql-failed", 422,
+        "ClickHouse refused the statement or stopped it.",
+        "Read `detail`.";
+    SqlOutFailed = "sql-out-failed", 507,
+        "The rows of the statement could not be written.",
+        "Check the space and the rights of the output.";
+    Internal = "internal", 500,
+        "A fault of the program.",
+        "Read its logs for this request id.";
 }
 
 /// An error as RFC 9457 has it, with the fields of its type.
@@ -130,6 +276,14 @@ pub struct ProblemDoc {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Estimate")]
     pub estimate: Option<Estimate>,
+    /// `query-too-broad`: the oldest `since` that fits; `null` when no estimate says one.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "Option<Fits>")]
+    pub fits: Option<Option<Fits>>,
     /// `cut-not-kept`: the insert day that was asked for, `YYYY-MM-DD`.
     #[serde(
         default,
@@ -200,7 +354,7 @@ impl ProblemDoc {
     pub fn new(kind: ProblemType, title: String, detail: String, fix: Vec<String>) -> ProblemDoc {
         ProblemDoc {
             format: ProblemFormat::V1,
-            kind: format!("/docs/problems#{}", kind.name()),
+            kind: kind.uri(),
             title,
             status: kind.status(),
             detail,
@@ -208,6 +362,7 @@ impl ProblemDoc {
             errors: Vec::new(),
             budget: None,
             estimate: None,
+            fits: None,
             as_of: None,
             available: None,
             recipe: None,
@@ -381,6 +536,15 @@ impl ProblemField {
 pub struct Budget {
     pub max_rows_to_read: u64,
     pub max_time_ms: u64,
+}
+
+/// The same request with a later `since`, inside the budget as the estimate says.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct Fits {
+    /// Unix seconds.
+    pub since: u64,
+    /// Always true: the read itself can still take more.
+    pub estimate: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

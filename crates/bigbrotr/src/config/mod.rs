@@ -5,14 +5,18 @@
 
 pub(crate) mod build;
 mod census;
+mod changes;
 mod derived;
 pub(crate) mod estimate;
+pub(crate) mod exposed;
 pub(crate) mod filters;
 mod identity;
 mod keys;
 pub(crate) mod kinds;
 mod loaded;
 mod phase_two;
+mod rank;
+mod reference;
 mod role;
 pub(crate) mod seeds;
 pub(crate) mod serve;
@@ -23,10 +27,10 @@ use std::fmt;
 use std::path::Path;
 use std::time::Duration;
 
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::SetupGap;
-use bigbrotr_core::policy::{EPHEMERAL, KindClass};
+use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::{self, Network, RelayUrl, UrlError};
+use bigbrotr_core::{Level, PubKey};
 use bigbrotr_jobs::io::keep::{Keep, Limit, NEWEST};
 use bigbrotr_query::status::Limits;
 use bigbrotr_serve::settings::Settings;
@@ -39,23 +43,28 @@ use toml::de::{DeTable, DeValue};
 
 use crate::alerts;
 use crate::date::Date;
-use crate::key::KeyFile;
+use crate::key::{KeyFile, Needs};
+#[cfg(test)]
+pub(crate) use census::Vantage;
 pub(crate) use census::{Census, Directory, Publish};
+pub(crate) use changes::{Changes, RemovedKey, changes};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
+    CENSUS, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, Helpers, MAINTAIN, MESSAGE_POOL,
+    POOL_FLOOR, SOCKET, Split, TOR, WORKING_MEMORY, best_list, census_gap,
 };
 use estimate::Estimate;
 pub(crate) use estimate::{Cause, HistoryDownload};
 use filters::Filters;
-pub(crate) use identity::{Identity, identity};
+pub(crate) use identity::{Identity, identity, needs};
 pub(crate) use keys::Service;
 use kinds::{Kinds, Left, Rule};
 pub(crate) use loaded::loaded;
+pub(crate) use rank::Rank;
+pub(crate) use reference::{ConfigKey, ConfigKeysDoc};
 pub(crate) use role::{Given, Start, for_role, role_hash, start};
 use seeds::Seeds;
 pub(crate) use size::{GB, GIB};
@@ -99,6 +108,7 @@ pub(crate) struct Config {
     pub(crate) identity: Identity,
     pub(crate) census: Census,
     pub(crate) publish: Publish,
+    pub(crate) rank: Rank,
     /// `[serve]`.
     pub(crate) serve: Settings,
     /// The one key with no default: `None` only for a service whose rows do not name it (`Derived` needs it).
@@ -127,6 +137,7 @@ impl Default for Config {
             identity: Identity::default(),
             census: Census::default(),
             publish: Publish::default(),
+            rank: Rank::default(),
             serve: Settings::default(),
             memory: None,
             disk_free_min: DiskFreeMin::Auto,
@@ -142,6 +153,14 @@ impl Config {
     /// The Tor proxy runs: `"tor"` is in `networks`.
     pub(crate) fn tor(&self) -> bool {
         self.networks.contains(&Network::Tor)
+    }
+
+    /// What takes memory before the shares.
+    pub(crate) fn helpers(&self) -> Helpers {
+        Helpers {
+            tor: self.tor(),
+            rank: !self.rank.seeds.is_empty(),
+        }
     }
 
     /// Some kind is stored. With every kind `skip` collect does not run, and the census measures the relays of
@@ -264,7 +283,7 @@ pub(crate) struct Derived {
 
 impl Derived {
     fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
-        let split = Split::of(memory, config.tor());
+        let split = Split::of(memory, config.helpers());
         let collects = config.collects();
         let load = match &config.relays {
             Relays::Discovered => Load::discovered(seeds),
@@ -290,7 +309,7 @@ impl Derived {
                 derived::need(
                     derived::sockets_of_need(load.relays, config.bandwidth),
                     load.events_per_day,
-                    config.tor(),
+                    config.helpers(),
                 )
             } else {
                 split.fixed
@@ -340,7 +359,8 @@ pub(crate) struct Finding {
     /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `secret-file`, `install-folder`,
     /// `bind-folder`, `generated-files`, `relay-state`, `available-memory`,
     /// `keep-floor`, `since-keep`, `keep-size`, `secret-key`, `contact`, `nip05`, `directory`, `geohash`, `network`,
-    /// `publish-relays`, `key-file`, `vantage`, `access`, `origin`, `proxy-address`, `surface`.
+    /// `publish-relays`, `key-file`, `key-separation`, `vantage`, `rank-seeds`, `service-key`, `not-own-relay`, `access`,
+    /// `origin`, `proxy-address`, `surface`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -369,20 +389,26 @@ pub(crate) struct Checked {
     pub(crate) warnings: Vec<Finding>,
     /// Facts that never change the exit code (encrypted content not stored).
     pub(crate) notes: Vec<String>,
-    /// The key files that the values need, each with the error of an installation that does not have it.
-    needs: Vec<(KeyFile, Finding)>,
+    /// The keys that the values need.
+    needs: Needs,
+    /// The service key of the view of `[rank] seeds`, when `[rank.publish]` is on and `key_files` read its secret.
+    pub(crate) service_key: Option<PubKey>,
     pub(crate) valid: Option<(Config, Derived)>,
     /// The first 8 hex digits of the SHA-256 of the file; `None` when it was not read.
     pub(crate) hash: Option<String>,
 }
 
 impl Checked {
-    /// Makes an error of each key file that the values need and `present` does not find
-    /// (docs/spec/config.md#errors).
-    pub(crate) fn key_files(&mut self, present: impl Fn(KeyFile) -> bool) {
-        for (file, error) in std::mem::take(&mut self.needs) {
-            if !present(file) {
-                self.errors.push(error);
+    /// Reads the key files of this installation as its roles do: a value whose key cannot be used and two files with
+    /// one key are errors (docs/spec/config.md#errors). `env` reads a variable.
+    pub(crate) fn key_files(&mut self, env: impl Fn(&str) -> Option<String>) {
+        match self.needs.load(env) {
+            Ok(mut keys) => {
+                let service = keys.take(KeyFile::Nip85);
+                self.service_key = service.map(|signer| signer.public_key());
+            }
+            Err(errors) => {
+                self.errors.extend(errors);
                 self.valid = None;
                 self.values.clear();
             }
@@ -478,10 +504,12 @@ struct File {
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
     notes: Vec<String>,
-    needs: Vec<(KeyFile, Finding)>,
+    needs: Needs,
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
     origins: HashMap<String, Origin>,
+    /// The keys and tables that this build does not read, each with its byte offset.
+    unread: Vec<(usize, RemovedKey)>,
     /// A `since` after it is an error.
     today: Date,
     /// The service that starts from the file: it takes the keys of its rows and no other, and runs the checks whose
@@ -489,8 +517,8 @@ struct File {
     service: Option<Service>,
 }
 
-/// Where the file gives a value, and the value as written: the text of a string, the digits of a number; empty for a
-/// list and a table.
+/// Where the file gives a value, and the value as written: the text of a string, the digits of a number, `true` or
+/// `false`; empty for a list, a table and a text that holds a secret key.
 struct Origin {
     at: usize,
     written: String,
@@ -500,8 +528,10 @@ impl Origin {
     fn of(item: &Item<'_>, text: &str) -> Origin {
         let at = item.span();
         let written = match item.get_ref() {
-            DeValue::String(s) => s.to_string(),
-            DeValue::Integer(_) => text.get(at.clone()).unwrap_or_default().to_owned(),
+            DeValue::String(s) if !holds_secret_key(item.get_ref()) => s.to_string(),
+            DeValue::Integer(_) | DeValue::Boolean(_) => {
+                text.get(at.clone()).unwrap_or_default().to_owned()
+            }
             _ => String::new(),
         };
         Origin {
@@ -511,7 +541,8 @@ impl Origin {
     }
 }
 
-const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
+/// The place of a key that stands in no table.
+const TOP_LEVEL: &str = "the top level";
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
 const NEW_CONNECTIONS_MAX: usize = 1000;
@@ -552,8 +583,9 @@ impl File {
             errors: Vec::new(),
             warnings: Vec::new(),
             notes: Vec::new(),
-            needs: Vec::new(),
+            needs: Needs::default(),
             origins: HashMap::new(),
+            unread: Vec::new(),
             today,
             service,
         }
@@ -612,6 +644,7 @@ impl File {
         seeds: Option<Result<Seeds, String>>,
     ) -> Option<Derived> {
         self.outward(config);
+        self.ranking(config);
         if !self.reads(&["collect.relays"]) {
             return None;
         }
@@ -659,6 +692,7 @@ impl File {
             warnings: File::sorted(self.warnings),
             notes: self.notes,
             needs: self.needs,
+            service_key: None,
             valid,
         }
     }
@@ -778,11 +812,11 @@ impl File {
             }
         }
         if config.memory.is_none()
-            && self.reads(&["resources.memory"])
-            && self.at("resources.memory").is_none()
+            && self.reads(&[keys::REQUIRED])
+            && self.at(keys::REQUIRED).is_none()
         {
             let f = self.finding(
-                "resources.memory",
+                keys::REQUIRED,
                 None,
                 "required",
                 "memory in [resources] is the one required key; write memory = \"6GB\" or more (bigbrotr init \
@@ -812,11 +846,12 @@ impl File {
                 continue;
             };
             if self.reads(&[&path]) {
+                let origin = Origin::of(item, &self.text);
+                self.origins.insert(path.clone(), origin);
                 if holds_secret_key(item.get_ref()) {
                     self.secret_key(&path, item);
                     continue;
                 }
-                self.origins.insert(path, Origin::of(item, &self.text));
                 (row.read)(self, item, config);
             }
         }
@@ -860,21 +895,34 @@ impl File {
         let whole = format!("[{path}]");
         match (release(&whole), release(&path)) {
             (Some(_), _) if is_empty_table(item) => {}
-            (Some(release), _) => self.later(&whole, at, release),
-            (None, Some(release)) => self.later(&format!("{name} in [{table}]"), at, release),
+            (Some(release), _) => self.later(&whole, whole.clone(), at, release),
+            (None, Some(release)) => {
+                let what = format!("{name} in [{table}]");
+                self.later(&what, format!("[{table}] {name}"), at, release);
+            }
             (None, None) if table.is_empty() => {
-                self.unknown(name, "the top level", candidates, at);
+                self.unknown(name, TOP_LEVEL, candidates, at);
             }
             (None, None) => self.unknown(name, &format!("[{table}]"), candidates, at),
         }
     }
 
-    fn later(&mut self, what: &str, at: usize, release: &str) {
+    /// An error at `at` of what this build does not read; `name` is what `migrate --dry-run` calls it.
+    fn unread(&mut self, name: String, key: &str, at: usize, rule: &str, message: String) {
+        let removed = RemovedKey {
+            key: name,
+            message: message.clone(),
+        };
+        self.unread.push((at, removed));
+        self.error_at(key, at, rule, message);
+    }
+
+    fn later(&mut self, what: &str, name: String, at: usize, release: &str) {
         let message = format!(
             "{what} is read from {release}; this binary is bigbrotr {} ({RELEASE}); remove it",
             env!("CARGO_PKG_VERSION")
         );
-        self.error_at(what, at, "later-release", message);
+        self.unread(name, what, at, "later-release", message);
     }
 
     fn unknown(&mut self, key: &str, place: &str, candidates: &[&str], at: usize) {
@@ -889,7 +937,12 @@ impl File {
                 "unknown key `{key}` in {place}; remove it (every key: docs/spec/config.md)"
             ),
         };
-        self.error_at(key, at, "unknown-key", message);
+        let name = if place == TOP_LEVEL {
+            key.to_owned()
+        } else {
+            format!("{place} {key}")
+        };
+        self.unread(name, key, at, "unknown-key", message);
     }
 
     /// An `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table: the message names the secret file
@@ -899,7 +952,8 @@ impl File {
             let name = key.get_ref().as_ref();
             let at = key.span().start;
             if path.is_empty() && name == "alerts" {
-                self.error_at(
+                self.unread(
+                    "[alerts]".to_owned(),
                     "alerts",
                     at,
                     "alert-target",
@@ -912,7 +966,11 @@ impl File {
                     "{name} is an alert target, a credential that never goes in this file; remove the line and \
                      write the URL into the secret file {name} (docs/spec/deploy.md#monitoring)"
                 );
-                self.error_at(&format!("{path}{name}"), at, "alert-target", message);
+                let key = format!("{path}{name}");
+                let shown = path
+                    .strip_suffix('.')
+                    .map_or_else(|| name.to_owned(), |table| format!("[{table}] {name}"));
+                self.unread(shown, &key, at, "alert-target", message);
             }
             self.alert_targets_in(item.get_ref(), &format!("{path}{name}"));
         }
@@ -1123,10 +1181,7 @@ impl File {
             let path = format!("collect.kinds.{}", quoted(name));
             let shown = format!("kinds.{}", quoted(name));
             let left = match name {
-                "encrypted" => Left::Encrypted,
-                "regular" => Left::Class(KindClass::Regular),
-                "replaceable" => Left::Class(KindClass::Replaceable),
-                "addressable" => Left::Class(KindClass::Addressable),
+                _ if let Some(left) = kinds::NAMED.iter().find(|l| l.key() == name) => *left,
                 "ephemeral" => {
                     self.error_at(
                         &path,
@@ -1146,7 +1201,9 @@ impl File {
                     }
                 },
                 k => {
-                    self.unknown(k, "[collect.kinds]", KINDS_KEYS, at);
+                    let names = kinds::NAMED.map(Left::key);
+                    let names = names.each_ref().map(String::as_str);
+                    self.unknown(k, "[collect.kinds]", &names, at);
                     continue;
                 }
             };
@@ -1705,6 +1762,10 @@ pub(crate) mod check_tests;
 mod role_tests;
 
 #[cfg(test)]
+#[path = "../../tests/config/changes.rs"]
+mod changes_tests;
+
+#[cfg(test)]
 pub(crate) mod tests {
     #![allow(clippy::unwrap_used, clippy::panic, clippy::as_conversions)]
 
@@ -1788,7 +1849,7 @@ pub(crate) mod tests {
     fn cold_per_relay_is_a_part_of_the_total() {
         let of = |memory: u64, relays: u64, events: u64| {
             Collect::of(
-                Split::of(memory, false).collect,
+                Split::of(memory, Helpers::default()).collect,
                 relays,
                 events,
                 Some(BANDWIDTH),
@@ -1829,7 +1890,7 @@ pub(crate) mod tests {
             let relays = first(inputs[1]) as u64;
             let bandwidth = (first(inputs[2]) * 1e6) as u64;
             let events = (first(inputs[3]) * 1e6) as u64;
-            let split = Split::of(memory, false);
+            let split = Split::of(memory, Helpers::default());
             let c = Collect::of(
                 split.collect,
                 relays,
@@ -1901,7 +1962,7 @@ pub(crate) mod tests {
                 Some(share) => (first(share) * 30_000.0).round() as u64,
                 None => (first(rate) * 1e6) as u64,
             };
-            let split = Split::of(memory, false);
+            let split = Split::of(memory, Helpers::default());
             let c = Collect::of(
                 split.collect,
                 relays,
@@ -1932,7 +1993,7 @@ pub(crate) mod tests {
         assert_eq!(checked, 8, "the worked cases of config.md#shares");
 
         // A cap takes from the history pool first, down to the floor, then from live.
-        let split = Split::of(24 * GB, false);
+        let split = Split::of(24 * GB, Helpers::default());
         let cap = |n| {
             let c = Collect::of(
                 split.collect,

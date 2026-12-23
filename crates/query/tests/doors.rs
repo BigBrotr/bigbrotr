@@ -89,8 +89,8 @@ async fn relays_by_country() {
 
 // Property (`query::nip11_and_counts_doors`): the core gives the documents of the lookups; a relay outside the registry
 // is `404 not-found` of the relay, and a body that this relay never gave of the version. A core that hides the secret
-// paths gives nothing that an address with one gave, finds no relay by such a URL, and a filter on a part of the path
-// counts nothing. Source of truth: the lookups, and docs/spec/api.md#access.
+// paths gives nothing that an address with one gave and finds no relay by such a URL; a filter on a part of the path
+// counts nothing for any core. Source of truth: the lookups, and docs/spec/api.md#access.
 #[tokio::test]
 async fn nip11_and_counts_doors() {
     let db = database().await;
@@ -160,12 +160,15 @@ async fn nip11_and_counts_doors() {
         matches!(by_url, Err(ReadError::NoRelay { .. })),
         "{by_url:?}"
     );
-    let part = RelayFilter {
-        q: Some(key[..8].to_owned()),
-        ..known(&[])
-    };
-    for (core, n) in [(&q, 1), (&reader, 0)] {
-        let doc = core.relay_counts(&part, RelaysBy::State, ANSWER).await;
-        assert_eq!(doc.unwrap().total, n);
+    // `q` is a part of the host, never of the path, for a core that shows the path too: two relays are on `h.example`.
+    for (part, n) in [(&key[..8], 0), ("wss", 0), ("H.EXAMPLE", 2)] {
+        let part = RelayFilter {
+            q: Some(part.to_owned()),
+            ..known(&[])
+        };
+        for core in [&q, &reader] {
+            let doc = core.relay_counts(&part, RelaysBy::State, ANSWER).await;
+            assert_eq!(doc.unwrap().total, n, "{part:?}");
+        }
     }
 }

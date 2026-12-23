@@ -7,6 +7,7 @@ use axum::extract::State;
 use bigbrotr_core::doc::{IndexDoc, IndexFormat, IndexLinks, ResolveDoc};
 
 use super::Answer;
+use super::given::Identifier;
 use crate::http::params::{self, Params};
 use crate::http::routes::Listed;
 use crate::http::{App, Caller, Document, Routes};
@@ -49,7 +50,7 @@ async fn index(
 }
 
 /// What an identifier names: an event, a coordinate, an author or a relay, with the path of its document
-#[utoipa::path(get, path = "/v1/resolve")]
+#[utoipa::path(get, path = "/v1/resolve", params(Identifier))]
 async fn resolve(caller: Caller, mut p: Params) -> Answer<ResolveDoc> {
     let input = p.one("q", |text| Ok(text.to_owned()));
     p.done()?;

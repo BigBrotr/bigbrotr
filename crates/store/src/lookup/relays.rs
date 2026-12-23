@@ -13,6 +13,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::addresses::{self, Newest};
@@ -27,7 +28,7 @@ use crate::count;
 use crate::pg::rows::relay_status::Socket;
 
 /// The order of a list; ties go by URL (`RelayPlace`).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
     /// Highest first, relays with none last.
@@ -42,7 +43,7 @@ pub enum Sort {
 }
 
 /// What a relay asks of a client before it serves (`requires`, docs/spec/api.md#res-relays).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Requires {
     /// Collect saw the relay refuse an anonymous read (`relay_status.auth_required`).
@@ -70,7 +71,7 @@ pub struct RelayFilter {
     pub country: Vec<String>,
     /// The one relay of this URL.
     pub url: Option<RelayUrl>,
-    /// A substring of the URL, in any case.
+    /// A part of the host, in any case; never of the path, which can be a credential.
     pub q: Option<String>,
     pub sort: Sort,
 }
@@ -124,8 +125,8 @@ impl RelayFilter {
         cursor::hash(&f)
     }
 
-    /// Whether the item `i` of the relay `r` passes the filter. With `hides_paths` a part of a secret path matches
-    /// nothing.
+    /// Whether the item `i` of the relay `r` passes the filter. With `hides_paths` the `url` of a relay with
+    /// a secret path matches nothing.
     fn matches(&self, r: &Registered, i: &RelayItem, hides_paths: bool) -> bool {
         (self.scope == Scope::Known || i.collected)
             && any(&self.state, &i.state)
@@ -154,12 +155,10 @@ impl RelayFilter {
                 .url
                 .as_ref()
                 .is_none_or(|url| url.as_str() == i.url && !(hides_paths && url.secret_path()))
-            && self.q.as_ref().is_none_or(|q| {
-                let hidden = || canonical(&i.url).map(|url| url.shown()).ok();
-                let url = hides_paths.then(hidden).flatten();
-                let url = url.as_ref().unwrap_or(&i.url);
-                url.to_lowercase().contains(&q.to_lowercase())
-            })
+            && self
+                .q
+                .as_ref()
+                .is_none_or(|q| r.host.1.contains(&q.to_lowercase()))
     }
 
     fn key(&self, id: u32, i: &RelayItem) -> Key {

@@ -1,8 +1,11 @@
 //! A serve on a free port of 127.0.0.1 over a `TempDb`, and an HTTP client that sends the bytes it is given: a client
 //! library would repair the requests these tests are about.
 
+#[path = "../../../bigbrotr/tests/common/schema.rs"]
+pub(crate) mod schema;
+
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::Level;
@@ -93,12 +96,16 @@ pub(crate) async fn query(db: &TempDb, user: &str) -> Query {
 
 /// The query core over `store`.
 pub(crate) async fn query_over(db: &TempDb, store: Store) -> Query {
+    query_storing(db, store, KindPolicy::all(Level::Full)).await
+}
+
+/// `query_over` of an installation with these levels of the kinds.
+pub(crate) async fn query_storing(db: &TempDb, store: Store, kinds: KindPolicy) -> Query {
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     let collect = Collect {
         runs: true,
         relays: Relays::Discovered,
     };
-    let kinds = KindPolicy::all(Level::Full);
     let source = Source {
         name: None,
         npub: None,
@@ -154,6 +161,7 @@ fn about() -> About {
         web: true,
         geo: false,
         nip66: false,
+        has_seeds: false,
     }
 }
 
@@ -183,6 +191,7 @@ fn loaded() -> Loaded {
             memory_bytes: 11_000_000_000,
             fixed_bytes: 2_147_483_648,
             tor_bytes: 0,
+            rank_bytes: 0,
             clickhouse_bytes: 5_000_000_000,
             collect_bytes: 2_000_000_000,
             serve_bytes: 600_000_000,
@@ -224,6 +233,7 @@ fn loaded() -> Loaded {
         },
         filters: FilterPlan {
             live_kinds: None,
+            live_known: false,
             history_kinds: None,
             live_only: Vec::new(),
             live: "all kinds".to_owned(),
@@ -314,8 +324,19 @@ impl Answer {
         std::str::from_utf8(&self.body).unwrap()
     }
 
+    /// The JSON of the body. A problem is one that `/openapi.json` describes.
     pub(crate) fn json(&self) -> serde_json::Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {:?}", self.text()))
+        static OPENAPI: LazyLock<serde_json::Value> =
+            LazyLock::new(|| serde_json::from_str(&http::api().openapi()).unwrap());
+        let body =
+            serde_json::from_slice(&self.body).unwrap_or_else(|e| panic!("{e}: {:?}", self.text()));
+        if self.header("content-type") == Some("application/problem+json") {
+            let problem = &OPENAPI["components"]["schemas"]["problem"];
+            let mut errors = Vec::new();
+            schema::validate(&OPENAPI, problem, &body, "problem", &mut errors);
+            assert!(errors.is_empty(), "{errors:?}: {body}");
+        }
+        body
     }
 
     /// The document of an answer that has to be `200`.

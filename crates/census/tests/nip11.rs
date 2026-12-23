@@ -23,8 +23,10 @@ mod nip11 {
 
     use bigbrotr_census::checks::{Checks, Net};
     use bigbrotr_census::cycle::{self, Held};
+    use bigbrotr_census::discover::Options;
     use bigbrotr_census::epochs::Epochs;
     use bigbrotr_census::metrics::CensusMetrics;
+    use bigbrotr_census::places::Places;
     use bigbrotr_core::RelayId;
     use bigbrotr_core::doc::{
         CheckStatus, Health, KindRange, Limitation, Nip11Check, RetentionEntry,
@@ -140,19 +142,18 @@ mod nip11 {
         ) -> (HashMap<u32, CheckRow>, usize) {
             self.clock.set(from);
             let to = from + HALF;
-            let checked = checks
+            let mut checked = checks
                 .round(&self.store, &Going(&self.clock), from, to)
                 .await
                 .unwrap();
             self.round.set(self.round.get() + 1);
-            let settled = checks.settle(&self.store, checked.documents).await.unwrap();
-            let docs = settled.docs.len();
-            let mut rows = checked.rows;
-            rows.extend(settled.rows);
+            let contents = checks.settle(&self.store, &mut checked).await.unwrap();
+            let docs = contents.docs.len();
+            let rows = checked.rows;
             let (sender, mut sent) = mpsc::channel(1);
             let mut epochs = Epochs::new(sender, watch::channel(None).1, self.round.get());
             let mut round = epochs.open().await.unwrap();
-            round.docs(settled.docs);
+            round.contents(contents);
             round.checks(self.held.lock(), rows.clone()).await.unwrap();
             let row = RoundRow {
                 started_ms: from,
@@ -168,9 +169,7 @@ mod nip11 {
             let mut writer = self.db.census_writer().await;
             let mut epoch = sent.try_recv().unwrap();
             writer.commit_census(&mut epoch).await.unwrap();
-            let mut seen = checked.seen;
-            seen.versions = settled.versions;
-            checks.stored(seen);
+            checks.stored(checked.seen);
             let nip11 = rows
                 .into_iter()
                 .filter(|r| r.kind == CheckKind::Nip11)
@@ -581,7 +580,7 @@ mod nip11 {
 
         let mut checks = w.checks();
         checks.pool(&pool);
-        checks.probed(&probe);
+        checks.probed(&mut probe.to_vec());
         let (rows, _) = w.round(&mut checks, T0 + HALF).await;
         let got = [0, 1, 2].map(|i| (net.counters(i).upgrades.len(), gets(&net, i)));
         assert_eq!(got, [(0, 1), (1, 0), (1, 1)]);
@@ -1333,6 +1332,8 @@ mod nip11 {
             held,
             &dialer,
             None,
+            Places::default(),
+            Options::default(),
             canary,
             &jump,
             &metrics,

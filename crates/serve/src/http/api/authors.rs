@@ -6,6 +6,7 @@ use bigbrotr_core::doc::AuthorDoc;
 use bigbrotr_core::nip19::{Input, decode};
 
 use super::Answer;
+use super::given::Author;
 use crate::http::params::{self, Params};
 use crate::http::{Caller, Document, Routes};
 
@@ -14,7 +15,7 @@ pub(super) fn routes(routes: Routes) -> Routes {
 }
 
 /// One author: the profile, the counts per kind, the relays and the events per month
-#[utoipa::path(get, path = "/v1/authors/{pubkey}")]
+#[utoipa::path(get, path = "/v1/authors/{pubkey}", params(Author))]
 async fn author(caller: Caller, Path(pubkey): Path<String>, p: Params) -> Answer<AuthorDoc> {
     p.done()?;
     let pubkey = params::part("pubkey", &pubkey, key)?;

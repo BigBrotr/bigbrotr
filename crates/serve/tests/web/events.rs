@@ -9,7 +9,7 @@ use bigbrotr_serve::{http, web};
 use crate::common::{HOUR, OPS, app, asked, get, limited, start};
 use crate::markup::{Tag, said, tags, within};
 use crate::recorded::AUTHOR;
-use crate::story::{NOTE, id, story};
+use crate::story::{ASKED, NOTE, id, story};
 
 async fn page(addr: SocketAddr, target: &str) -> Vec<Tag> {
     let page = asked(addr, target, OPS).await;
@@ -133,9 +133,11 @@ async fn a_filter_over_the_budget() {
     };
     let app = limited(&db, small, Trust::default()).await;
     let addr = start(app, http::api(), web::pages()).await;
-    let doc = asked(addr, "/v1/events?kinds=1", OPS).await;
+    // with no end the page would hold the empty time after the newest event, and be short
+    let query = format!("kinds=1&until={ASKED}");
+    let doc = asked(addr, &format!("/v1/events?{query}"), OPS).await;
     assert_eq!(doc.status, 422, "{}", doc.text());
-    let page = asked(addr, "/events?kinds=1", OPS).await;
+    let page = asked(addr, &format!("/events?{query}"), OPS).await;
     assert_eq!(page.status, 422, "{}", page.text());
     let page = tags(page.text());
     let words = said(&page);

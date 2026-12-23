@@ -33,16 +33,40 @@ pub(super) fn sql_text(text: &str) -> String {
     format!("'{text}'")
 }
 
+/// The same as the value of a field of a form: with the references of HTML the form sends the text as it was.
+pub(super) fn field(text: &str) -> Html {
+    #[derive(Template)]
+    #[template(
+        source = "{% for (text, code) in parts %}{{ text }}{% if let Some(code) = code %}&#x{{ code }};{% endif %}{% endfor %}",
+        ext = "html"
+    )]
+    struct Field<'a> {
+        parts: Vec<(&'a str, Option<String>)>,
+    }
+    let parts = text.split_inclusive(is_hidden).map(|part| {
+        let hidden = part.chars().next_back().filter(|c| is_hidden(*c));
+        let code = hidden.map(|c| format!("{:x}", u32::from(c)));
+        (part.trim_end_matches(is_hidden), code)
+    });
+    Html::of(&Field {
+        parts: parts.collect(),
+    })
+}
+
 /// The controls, and the bidirectional and invisible characters of docs/spec/security.md#output with their kin: the
 /// Arabic letter mark, the line separators, the joiners, the byte order mark. A line feed and a tab are layout.
+fn is_hidden(c: char) -> bool {
+    (c.is_control() && !matches!(c, '\n' | '\t'))
+        || matches!(c,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}' | '\u{feff}')
+}
+
+/// `text` with `escape` in the place of each hidden character.
 fn escaped(text: &str, escape: impl Fn(&mut String, char) -> std::fmt::Result) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        let hidden = (c.is_control() && !matches!(c, '\n' | '\t'))
-            || matches!(c,
-                '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-                | '\u{2066}'..='\u{2069}' | '\u{feff}');
-        if hidden {
+        if is_hidden(c) {
             // A String takes every write.
             let _ = escape(&mut out, c);
         } else {
@@ -515,6 +539,16 @@ pub fn short_id(hex: &str) -> Html {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Property: the value of a field has no hidden character as it is, and a browser reads the same text back. Source of
+    // truth: the numeric character references of HTML and docs/spec/security.md#output.
+    #[test]
+    fn a_field_keeps_its_text() {
+        let html = field("a\u{202e}\u{200b}\"<b>");
+        assert_eq!(html.as_str(), "a&#x202e;&#x200b;&#34;&#60;b&#62;");
+        assert_eq!(field("nostr").as_str(), "nostr");
+        assert_eq!(field("").as_str(), "");
+    }
 
     /// The text that a reader sees: the markup without its tags.
     fn text(html: &Html) -> String {

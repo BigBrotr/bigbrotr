@@ -48,6 +48,9 @@ hyper-rustls = { version = "=0.27.10", default-features = false, features = ["ht
 hyper-util = { version = "=0.1.22", default-features = false, features = ["client-legacy", "http1", "tokio"] }
 hickory-resolver = "=0.26.4"  # the defaults are the need: system-config (/etc/resolv.conf, /etc/hosts) and tokio
 idna = "=1.1.0"
+# The address databases of the user (DECISIONS.md, "MMDB reader of the census"). The defaults are empty: a file is read
+# into memory, never mapped.
+maxminddb = "=0.33.0"
 negentropy = "=0.5.3"
 nostr = { version = "=0.45.10", default-features = false, features = ["std"] }  # std: Event::verify
 prometheus-client = "=0.26.0"
@@ -90,6 +93,8 @@ webpki-roots = "=1.0.12"
 url = "=2.5.9"
 # The OpenAPI document of the routes of serve, from the annotation of each handler.
 utoipa = "=6.0.0"
+# The certificates of the ssl checks (DECISIONS.md, "X.509 parser of the census"). Without pem: a handshake gives DER.
+x509-cert = { version = "=0.3.1", default-features = false, features = ["std"] }
 # The PostgreSQL copies of a backup (DECISIONS.md, "Compression of the backup files"): vendored libzstd.
 zstd = "=0.14.5"
 

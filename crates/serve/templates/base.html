@@ -24,7 +24,7 @@
 {%- endif %}
 {%- endif %}
 </head>
-<body>
+<body{% block body_class %}{% endblock %}>
 <svg xmlns="http://www.w3.org/2000/svg" class="sign-sheet" width="0" height="0" aria-hidden="true" focusable="false">{{ page.signs() }}</svg>
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar"><div class="in">
@@ -37,7 +37,7 @@
   {%- endif %}
 </div></header>
 {{ page.context_line() }}
-<main id="main" class="wrap">
+<main id="main" class="wrap{% block main_class %}{% endblock %}">
 {% block main %}{% endblock %}
 </main>
 <footer class="foot-web"><div class="wrap">

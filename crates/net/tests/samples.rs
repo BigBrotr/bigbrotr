@@ -2,7 +2,7 @@
 //! (docs/spec/collect.md#spot-checks): the need sample until 3 answers served none of the ids left, the have and the
 //! held-elsewhere samples once, each answer read out of the reservation of the session, also at credit 0 on the socket
 //! that the session holds, never during a host pause. A request that must dial at credit 0 does not go out: the session
-//! ends `no_credit`. A need id never served ends it `violation`, a served have or held-elsewhere id `inconsistent`; a
+//! ends `no_credit`. Collect judges the need ids (`Judged`), and a served have or held-elsewhere id is `inconsistent`; a
 //! `CLOSED` that refuses nothing and an answer with no `EOSE` are not checkable; no ids pass. Collect gets what came of
 //! each id whose request went out, before the end (`Report::Checked`).
 //! Source of truth: what each replay relay holds and serves (its hostile mode), the `REQ` filters that it logged, and
@@ -21,7 +21,7 @@ use bigbrotr_core::permit::PoolKind;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, Event, EventId, Method, SessionId, Window};
-use bigbrotr_net::actor::{IdOutcome, LocalSet, Report, Samples, SessionEnd, Stop};
+use bigbrotr_net::actor::{IdOutcome, Judged, LocalSet, Report, Samples, SessionEnd, Stop};
 use bigbrotr_net::addr::Clock;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77};
@@ -58,7 +58,12 @@ async fn relay(
 }
 
 fn local(events: &[&Event]) -> LocalSet {
-    LocalSet(events.iter().map(|e| (e.created_at, e.id)).collect())
+    LocalSet::from(
+        events
+            .iter()
+            .map(|e| (e.created_at, e.id))
+            .collect::<Vec<_>>(),
+    )
 }
 
 fn ids(events: &[&Event]) -> Vec<EventId> {
@@ -81,7 +86,7 @@ fn hidden(e: &Event) -> bool {
 /// refusals, which name no session.
 async fn next_of(run: &mut Run, id: SessionId) -> Report {
     loop {
-        let r = run.next().await;
+        let r = run.unjudged().await;
         let of = match &r {
             Report::Copy { copy, .. } => Some(copy.session()),
             Report::Skipped(s) => Some(s.session),
@@ -114,8 +119,12 @@ async fn to_samples(run: &mut Run, id: SessionId) -> (Vec<Report>, oneshot::Send
     let mut before = Vec::new();
     loop {
         match next_of(run, id).await {
-            Report::Samples { session, reply } => {
-                assert_eq!(session, id);
+            Report::Samples {
+                session,
+                window,
+                reply,
+            } => {
+                assert_eq!((session, window), (id, W));
                 // After its last piece: the lists of the piece came first.
                 assert!(
                     matches!(before.last(), Some(Report::Piece { .. })),
@@ -152,6 +161,15 @@ async fn after_samples(run: &mut Run, id: SessionId) -> (BTreeSet<EventId>, Sess
 /// What came of the ids of the samples of session `id`, as collect gets it: served, not served, not checkable; `None`
 /// when no request went out. And its end. The served ids are those of the copies that came before it.
 async fn outcomes(run: &mut Run, id: SessionId) -> (Option<[BTreeSet<EventId>; 3]>, SessionEnd) {
+    judged(run, id, Judged::Passed).await
+}
+
+/// `outcomes`, of a session whose need sample collect judges `verdict`.
+async fn judged(
+    run: &mut Run,
+    id: SessionId,
+    verdict: Judged,
+) -> (Option<[BTreeSet<EventId>; 3]>, SessionEnd) {
     let mut copies = BTreeSet::new();
     let mut outcomes = None;
     let end = loop {
@@ -161,7 +179,10 @@ async fn outcomes(run: &mut Run, id: SessionId) -> (Option<[BTreeSet<EventId>; 3
                 assert!(outcomes.is_none(), "a copy after what came of the samples");
                 copies.insert(copy.event().id);
             }
-            Report::Checked { ids, .. } => {
+            Report::Checked { ids, reply, .. } => {
+                if let Some(reply) = reply {
+                    reply.send(verdict.clone()).unwrap();
+                }
                 let of = |outcome| {
                     let of = ids.iter().filter(|c| c.outcome == outcome);
                     of.map(|c| c.id).collect::<BTreeSet<EventId>>()
@@ -230,7 +251,7 @@ async fn need_never_served_is_violation() {
             ..Samples::default()
         })
         .unwrap();
-    let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
+    let (outcomes, end) = judged(&mut run, SessionId(101), Judged::Violation).await;
     assert_eq!(end.status, Status::Violation);
     assert_eq!(asked(&net), vec![set(&given[..20]); 3]);
     let none = BTreeSet::new();
@@ -260,7 +281,7 @@ async fn need_served_again_and_absent_ids_pass() {
     let seen: Vec<&Event> = corpus.iter().skip(3).collect();
     let mut set_of = local(&seen);
     let lacked = made_up(0xa1);
-    set_of.0.push(lacked);
+    set_of.ids.push(lacked);
     let elsewhere = made_up(0xe1).1;
     let given = Samples {
         need: vec![a, b],
@@ -332,7 +353,11 @@ async fn cut_need_sample_counts_no_attempt() {
             .history(W, Class::Nip77, SessionId(101), Some(LocalSet::default()));
         let (_, reply) = to_samples(&mut run, SessionId(101)).await;
         reply.send(given).unwrap();
-        let (outcomes, end) = outcomes(&mut run, SessionId(101)).await;
+        let verdict = match status {
+            Status::Violation => Judged::Violation,
+            _ => Judged::Passed,
+        };
+        let (outcomes, end) = judged(&mut run, SessionId(101), verdict).await;
         assert_eq!(end.status, status, "{case}");
         // Served, not served (the have and the held-elsewhere id with them), not checkable.
         let want = match case {
@@ -355,6 +380,88 @@ async fn cut_need_sample_counts_no_attempt() {
             "{case}"
         );
     }
+}
+
+/// Collect names more need ids after a sample with one that the relay did not serve: they go out 500 a request, each id
+/// until 3 answers served none of those left, never the ids of the sample again, and come to collect in one more
+/// report; then collect gives the status. Restricted: with a served have id the session is `inconsistent` already, so
+/// it asks none of them. A second answer of collect that names more goes the same way. Source of truth: the corpus of
+/// the relay, and the filters that it got.
+#[tokio::test(start_paused = true)]
+async fn more_need_ids_that_collect_names() {
+    let corpus = synthetic(720);
+    let held = ids(&corpus.iter().collect::<Vec<_>>());
+    let absent: Vec<EventId> = (0xb1..=0xb3).map(|n| EventId([n; 32])).collect();
+    for (verdict, status) in [
+        (Judged::Passed, Status::Ok),
+        (Judged::Violation, Status::Violation),
+    ] {
+        let (net, _tap, mut run) = relay(&corpus, None, Play::pass()).await;
+        run.actor
+            .history(W, Class::Nip77, SessionId(101), Some(LocalSet::default()));
+        let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+        let sample: Vec<EventId> = [&held[..19], &absent[..1]].concat();
+        reply
+            .send(Samples {
+                need: sample.clone(),
+                ..Samples::default()
+            })
+            .unwrap();
+        // 499 and one absent id in the first request, 201 and one absent id in the second.
+        let more: Vec<EventId> =
+            [&held[19..518], &absent[1..2], &held[518..719], &absent[2..]].concat();
+        let mut answers = vec![verdict, Judged::Ask(more.clone())];
+        let mut came = Vec::new();
+        let end = loop {
+            match next_of(&mut run, SessionId(101)).await {
+                Report::Checked { ids, reply, .. } => {
+                    let of = |o| ids.iter().filter(move |c| c.outcome == o).map(|c| c.id);
+                    came.push((
+                        of(IdOutcome::Served).collect::<BTreeSet<_>>(),
+                        of(IdOutcome::NotServed).collect::<BTreeSet<_>>(),
+                    ));
+                    assert_eq!(
+                        came.last().unwrap().0.len() + came.last().unwrap().1.len(),
+                        ids.len()
+                    );
+                    reply.unwrap().send(answers.pop().unwrap()).unwrap();
+                }
+                Report::Copy { .. } => {}
+                Report::SessionEnd(end) => break end,
+                other => panic!("{other:?}"),
+            }
+        };
+        assert_eq!(end.status, status);
+        assert_eq!(
+            came,
+            [
+                (set(&held[..19]), set(&absent[..1])),
+                (set(&held[19..719]), set(&absent[1..])),
+            ]
+        );
+        let last = |id: usize| set(&absent[id..=id]);
+        let want = [
+            vec![set(&sample), last(0), last(0), last(0)],
+            vec![set(&more[..500]), last(1), last(1), last(1)],
+            vec![set(&more[500..]), last(2), last(2), last(2)],
+        ];
+        assert_eq!(asked(&net), want.concat());
+    }
+
+    let (net, _tap, mut run) = relay(&corpus, None, Play::pass()).await;
+    run.actor
+        .history(W, Class::Nip77, SessionId(101), Some(LocalSet::default()));
+    let (_, reply) = to_samples(&mut run, SessionId(101)).await;
+    let given = Samples {
+        need: vec![absent[0]],
+        have: vec![held[0]],
+        ..Samples::default()
+    };
+    reply.send(given).unwrap();
+    let more = Judged::Ask(held[1..].to_vec());
+    let (_, end) = judged(&mut run, SessionId(101), more).await;
+    assert_eq!(end.status, Status::Inconsistent);
+    assert!(asked(&net).iter().all(|ids| !ids.contains(&held[1])));
 }
 
 /// A relay that leaves half of its events out of its NIP-77 set and serves them by id (`HideFromSet`): a hidden event

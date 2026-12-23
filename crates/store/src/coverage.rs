@@ -6,7 +6,7 @@
 //! last revisit of each relay (docs/spec/collect.md#recent-walk); and
 //! from `sightings`, the newest id that a relay served, which its class probe asks for (docs/spec/collect.md#class),
 //! the ids held elsewhere, which the spot check "absence of ids held elsewhere" and probe step 4 ask, and the kinds of
-//! the ids that a walk missed (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
+//! the ids that a relay gave and a session claims absent (docs/spec/collect.md#spot-checks). Each read here is one statement, but that of the
 //! kinds, one for each 10,000 ids, with the ClickHouse user of the store: `collect` in the role. The targets of the
 //! deletion requests that a relay gave, which the spot check "deletion" asks, are in `deletion`; the denominators of a
 //! count, for the readers of the statistics, in `denominators`.
@@ -54,6 +54,11 @@ pub const ASKED: &str = "if(t_from >= t_to AND JSONType(filter, 'since') IN ('In
        AND ifNull(JSONExtract(filter, 'since', 'Nullable(UInt64)') <= JSONExtract(filter, 'until', 'Nullable(UInt64)'), 0), \
      (JSONExtractUInt(filter, 'since'), least(JSONExtractUInt(filter, 'until'), 18446744073709551614) + 1), \
      (t_from, t_to))";
+
+/// The kinds whose ids a check of an absence asks (docs/spec/collect.md#spot-checks): `RESTRICTED`, the one value to
+/// bind, is none of them, and no kind with versions is (`Kind::has_versions`).
+const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN 10000 AND 19999 \
+     AND kind NOT BETWEEN 30000 AND 39999";
 
 /// The bytes served counts the sessions that ended in this span before the read (rule 3).
 const SERVED_MS: i64 = 86_400_000;
@@ -145,6 +150,17 @@ pub struct Revisited {
     pub ended: u64,
 }
 
+/// The final row of a NIP-77 session that stopped before the end of its window (`Store::cuts`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Cut {
+    /// The stretch that it covers.
+    pub window: Window,
+    /// The ids unserved by the relay, and the size of its set in the stretch.
+    pub missing: u64,
+    pub remote_ids: u64,
+    pub ended_ms: i64,
+}
+
 impl Store {
     /// Per relay, the written windows `[t_from, t_to)` of its closed history sessions, in order: what history does
     /// not ask again. A window is exactly what its session covers (docs/spec/collect.md#sessions), so a session that
@@ -166,6 +182,32 @@ impl Store {
                 .push(Window { t_from, t_to });
         }
         Ok(out)
+    }
+
+    /// The NIP-77 sessions of `relay` that stopped before the end of their window with a stretch at or above `from`, in
+    /// order of `t_from` and end (docs/spec/collect.md#nip77, "Pieces"): what the next session of that window goes on
+    /// from.
+    pub async fn cuts(&self, relay: RelayId, from: u64) -> Result<Vec<Cut>, Error> {
+        let rows: Vec<(u64, u64, u64, u64, i64)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT t_from, t_to, missing, remote_ids, toUnixTimestamp64Milli(ended) AS ended_ms \
+                 FROM sessions FINAL \
+                 WHERE relay = ? AND {HISTORY} AND method = 'neg' AND status = 'no_credit' \
+                   AND t_from < t_to AND t_from >= ? ORDER BY t_from, ended, id"
+            ))
+            .bind(relay.0)
+            .bind(from)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the cut sessions"))?;
+        let cut = |(t_from, t_to, missing, remote_ids, ended_ms)| Cut {
+            window: Window { t_from, t_to },
+            missing,
+            remote_ids,
+            ended_ms,
+        };
+        Ok(rows.into_iter().map(cut).collect())
     }
 
     /// Per relay, its history sessions that ended `refused_age`, `refused_auth` or `refused_size`, in order of
@@ -246,11 +288,11 @@ impl Store {
 
     /// The id of the newest sighting of `relay` that this installation made (`src = 0`) with `created_at` at or below
     /// `until`, of a kind outside the restricted set, the largest id on a tie: the "newest known id of that relay" of
-    /// the class probe, step 4 (docs/spec/collect.md#class). An imported sighting is no proof that the relay served the
-    /// id here, and no probe samples a restricted kind (docs/spec/collect.md#restricted, rule 1). `None`: the relay has
-    /// no such sighting. The statement reads `sightings` backwards on its key order from `until` and stops at
-    /// the first match: it reads the rows of other relays newer than the answer, and for a relay with none the whole
-    /// table below `until`, once per probe.
+    /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
+    /// alone. An imported sighting is no proof that the relay served the id here, and no probe samples a restricted kind
+    /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
+    /// `sightings` backwards on its key order from `until` and stops at the first match: it reads the rows of other
+    /// relays newer than the answer, and for a relay with none the whole table below `until`, once per probe.
     pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
         let row: Option<Id> = self
             .clickhouse()
@@ -269,8 +311,8 @@ impl Store {
 
     /// The ids of `sightings` with `created_at` in `window` that this installation got (`src = 0`) from other relays and
     /// never from `relay`, each with its kind, `created_at` and the number of relays that gave it, the most replicated
-    /// first, at most `limit`. No id of a kind of the restricted set: no sample asks one (docs/spec/collect.md#restricted,
-    /// rule 1), and kind 1059, which clients send to many relays, would fill the most replicated first. Ties are in the
+    /// first, at most `limit`. Only ids of the kinds that a sample asks (`CHECKED`): kind 1059 and the versions of a
+    /// profile, which clients send to many relays, would fill the most replicated first. Ties are in the
     /// order of a hash of the id under `seed`, so the cut at `limit` is one that the relay cannot guess, as the sample
     /// itself (docs/spec/collect.md#spot-checks). The statement groups the window in the key order of `sightings`, so
     /// it holds one id at a time and the `limit` best; it reads every sighting of the window.
@@ -283,13 +325,13 @@ impl Store {
     ) -> Result<Vec<Held>, Error> {
         let rows: Vec<HeldRow> = self
             .clickhouse()
-            .query(
+            .query(&format!(
                 "SELECT id, any(kind) AS held_kind, created_at, toUInt32(uniqExact(relay)) AS copies FROM sightings \
-                 WHERE created_at >= ? AND created_at < ? AND src = 0 AND kind NOT IN ? \
+                 WHERE created_at >= ? AND created_at < ? AND src = 0 AND {CHECKED} \
                  GROUP BY created_at, id HAVING countIf(relay = ?) = 0 \
                  ORDER BY copies DESC, sipHash64(id, toUInt64(?)) LIMIT ? \
                  SETTINGS optimize_aggregation_in_order = 1",
-            )
+            ))
             .bind(window.t_from)
             .bind(window.t_to)
             .bind(RESTRICTED.map(|k| k.0))
@@ -310,13 +352,14 @@ impl Store {
             .collect())
     }
 
-    /// `ids`, each with its `created_at`, with their kinds: ids that `relay` gave this installation (`src = 0`), as
-    /// `dedupe::relay_ids` reads them. One that `sightings` does not hold of the relay is not in the answer. The
-    /// statement names the seconds of the ids, so it reads the key head of those seconds alone; none for no id.
-    pub async fn kinds(
+    /// Those of `ids`, each with its `created_at`, that `relay` gave this installation (`src = 0`) at `by_ms` or before,
+    /// with their kinds. One that `sightings` does not hold of the relay is not in the answer. The statement names the
+    /// seconds of the ids, so it reads the key head of those seconds alone; none for no id.
+    pub async fn given_by(
         &self,
         relay: RelayId,
         ids: &[(u64, EventId)],
+        by_ms: i64,
     ) -> Result<Vec<(u64, EventId, Kind)>, Error> {
         let asked: HashSet<&(u64, EventId)> = ids.iter().collect();
         let mut seconds: Vec<u64> = ids.iter().map(|(at, _)| *at).collect();
@@ -329,10 +372,12 @@ impl Store {
                 .query(
                     "SELECT created_at, id, any(kind) AS held_kind FROM sightings \
                      WHERE created_at IN ? AND relay = ? AND src = 0 GROUP BY created_at, id \
+                     HAVING min(first_seen) <= fromUnixTimestamp64Milli(toInt64(?)) \
                      ORDER BY created_at, id SETTINGS optimize_aggregation_in_order = 1",
                 )
                 .bind(seconds)
                 .bind(relay.0)
+                .bind(by_ms)
                 .fetch_all()
                 .await
                 .map_err(ch_error("read the kinds of the ids of a relay"))?;

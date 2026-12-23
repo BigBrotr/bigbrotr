@@ -7,7 +7,7 @@
 use std::fmt::Write as _;
 use std::sync::Arc;
 
-use bigbrotr_core::{Event, EventId, Kind};
+use bigbrotr_core::{Event, EventId, Kind, PubKey};
 
 use crate::neg::{MESSAGE_MAX, NegError};
 
@@ -227,7 +227,7 @@ pub enum Reply {
 }
 
 /// One NIP-01 filter of the live subscription and its recovery, and the asked window of a history session: no tag.
-/// `kinds`: the kinds asked, `None` for every kind (docs/spec/collect.md#live, "The filter"). `since` and `until` are
+/// `kinds`: the kinds asked, `None` for every kind (docs/spec/collect.md#live-filter). `since` and `until` are
 /// both included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Filter {
@@ -279,6 +279,14 @@ pub enum ClientMsg {
     ReqIds {
         sub: String,
         ids: Vec<EventId>,
+    },
+    /// A `REQ` of one address (NIP-01: kind, author, `d`): the read of a probe event (`crate::read_back`).
+    ReqAddress {
+        sub: String,
+        kind: Kind,
+        author: PubKey,
+        /// Text of this installation that needs no JSON escape.
+        d: &'static str,
     },
     Close {
         sub: String,
@@ -340,6 +348,16 @@ impl ClientMsg {
                     ids.join(",")
                 )
             }
+            ClientMsg::ReqAddress {
+                sub,
+                kind,
+                author,
+                d,
+            } => format!(
+                r##"["REQ","{sub}",{{"kinds":[{}],"authors":["{}"],"#d":["{d}"]}}]"##,
+                kind.0,
+                hex::encode(author.0)
+            ),
             ClientMsg::Close { sub } => format!(r#"["CLOSE","{sub}"]"#),
             ClientMsg::Count { sub, filter } => {
                 format!(r#"["COUNT","{sub}",{{{}}}]"#, filter.members())

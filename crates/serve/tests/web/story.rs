@@ -98,7 +98,7 @@ pub(crate) async fn story(name: &str, content: &str) -> TempDb {
             .join(", ")
         ),
         format!(
-            "INSERT INTO deletion VALUES ('e', unhex('{}'), unhex('{AUTHOR}'), '', {ASKED}), \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) VALUES ('e', unhex('{}'), unhex('{AUTHOR}'), '', {ASKED}), \
              ('e', unhex('{}'), unhex('{AUTHOR}'), '', {ASKED})",
             id(DELETED),
             id(LOWERED)

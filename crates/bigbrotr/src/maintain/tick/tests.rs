@@ -20,6 +20,9 @@ use crate::collect::Collecting;
 use crate::render;
 use crate::status::tests::{NOW, PIPE, TTY, at, derived, governor, monitor_only, part};
 
+#[path = "../../../tests/common/schema.rs"]
+mod schema;
+
 const HOUR: i64 = 3_600_000;
 
 /// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
@@ -64,6 +67,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answered_ms: None,
+        lag: Lag::default(),
         jobs: Jobs::new(
             &[],
             admin(db).await,
@@ -744,6 +748,60 @@ async fn record_part_broken() {
     assert_eq!(
         (r.state, r.since, r.resolved_at),
         (alert_state::State::Resolved, Some(at(NOW)), Some(at(last)))
+    );
+    unlock(m).await;
+}
+
+// alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,
+// with both addresses named by their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
+// ends it. An alias of a relay that is none is in no value. Source of truth: docs/spec/flow.md#alerts
+// (`RelayMapCycle`), docs/spec/data.md#canonical (a cycle maps each address to itself), the rows written here.
+#[tokio::test]
+async fn relay_map_cycle() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT n, 'wss://h.example/' || n, 1, 1, 'clearnet', 'active', 'unknown', now(), now(), 'import:1' \
+             FROM generate_series(1, 4) AS n; \
+             UPDATE relay SET alias_of = CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE 4 END, state = 'alias', \
+               alias_method = 'import', alias_at = now() WHERE id < 4",
+        )
+        .await
+        .unwrap();
+    row::upsert(db.postgres(), &collect(NOW, NOW))
+        .await
+        .unwrap();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    m.tick(at(NOW)).await;
+    let r = stored_row(&db, "RelayMapCycle").await;
+    assert_eq!(
+        (r.state, r.value.as_deref(), r.since),
+        (
+            alert_state::State::Firing,
+            Some("relay 1, relay 2"),
+            Some(at(NOW))
+        )
+    );
+
+    let co = Coordination::connect(&url).await.unwrap();
+    let first = canonical("wss://h.example/1").unwrap();
+    let undone = canon::unalias(&co, &first, &bigbrotr_store::chain::Wall)
+        .await
+        .unwrap();
+    assert_eq!(undone.exit_code(), 0);
+    let later = NOW + 10_000;
+    row::upsert(db.postgres(), &collect(later, later))
+        .await
+        .unwrap();
+    m.tick(at(later)).await;
+    let r = stored_row(&db, "RelayMapCycle").await;
+    assert_eq!(
+        (r.state, r.resolved_at),
+        (alert_state::State::Resolved, Some(at(later)))
     );
     unlock(m).await;
 }
@@ -1718,6 +1776,86 @@ async fn tick_frees_a_dead_collect() {
     assert_eq!(none, []);
     assert_ne!(last, token);
     unlock(m).await;
+}
+
+// status::keep_announcement. Property: the `queued` row `keep` of `job`, which the round of `keep` writes, is
+// `maintain.keep` of `status` after the next tick, valid under the committed schema, and the text has its line: the
+// month, the time left, or `now` once it has passed, and the value of the key; stranger text in the row prints inert.
+// With no such row, with one that is done and with one of another shape it is `null` and there is no line. Source of
+// truth: docs/spec/api.md#res-status (`maintain.keep` and "keep removes 2025-06 in 23 h (keep = 18 months)"),
+// crates/core/schemas/status-1.json, the rows written here.
+#[tokio::test]
+async fn keep_announcement() {
+    let db = TempDb::new().await;
+    let m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let schema = std::fs::read_to_string(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../core/schemas/status-1.json"
+    ))
+    .unwrap();
+    let schema: serde_json::Value = serde_json::from_str(&schema).unwrap();
+    row::upsert(db.postgres(), &governor(NOW, Some(part(NOW))))
+        .await
+        .unwrap();
+    let shown = async |state: &str, args: serde_json::Value| {
+        db.postgres()
+            .batch_execute("DELETE FROM job")
+            .await
+            .unwrap();
+        db.postgres()
+            .execute(
+                "INSERT INTO job (name, args, state) VALUES ('keep', $1::text::jsonb, $2)",
+                &[&args.to_string(), &state],
+            )
+            .await
+            .unwrap();
+        m.status(at(NOW), State::Idle).await;
+        let view = crate::status::view(&db.postgres_url(), &derived().limits(), NOW).await;
+        let doc = view.ok().unwrap().doc;
+        let json = serde_json::to_value(&doc).unwrap();
+        let mut errors = Vec::new();
+        schema::validate(&schema, &schema, &json, "$", &mut errors);
+        assert_eq!(errors, Vec::<String>::new());
+        let text = render::status::status(&doc, &TTY);
+        let line = text.lines().find(|l| l.contains("keep removes"));
+        (
+            json["roles"]["maintain"]["keep"].clone(),
+            line.map(|l| l.trim_start().to_owned()),
+        )
+    };
+    let args = |month: &str, at_ms: i64| {
+        let keep = "18 months";
+        serde_json::json!({ "month": month, "at_ms": at_ms, "keep": keep })
+    };
+    for (at_ms, line) in [
+        (
+            NOW + 23 * HOUR,
+            "keep removes 2025-06 in 23 h (keep = 18 months)",
+        ),
+        (NOW, "keep removes 2025-06 now (keep = 18 months)"),
+    ] {
+        let row = args("2025-06", at_ms);
+        assert_eq!(
+            shown("queued", row.clone()).await,
+            (row, Some(line.to_owned()))
+        );
+    }
+    let (_, line) = shown("queued", args("\u{1b}[31m\n", NOW)).await;
+    assert_eq!(
+        line.unwrap(),
+        "keep removes \\u{001b}[31m\\u{000a} now (keep = 18 months)"
+    );
+    for (state, row) in [
+        ("done", args("2025-06", NOW)),
+        ("queued", serde_json::json!({ "month": "2025-06" })),
+        ("queued", serde_json::Value::Null),
+    ] {
+        assert_eq!(
+            shown(state, row).await,
+            (serde_json::Value::Null, None),
+            "{state}"
+        );
+    }
 }
 
 // alerts::setup_gaps_do_not_set_verdict. Property: maintain on an installation with no backup target and no alert files

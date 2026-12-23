@@ -1,7 +1,7 @@
 //! The jobs (docs/spec/code.md#workspace): `stats` (lane data) and `io` (lane data-io). Each lane adds its tables and
 //! commands in its own module, so the two never meet in this file.
 
-use bigbrotr_core::doc::Document;
+use bigbrotr_core::doc::{Document, schema_of};
 
 pub mod io;
 pub mod stats;
@@ -20,17 +20,17 @@ impl JobsCmd {
             Document {
                 name: "export.plan",
                 major: 1,
-                schema: || schemars::schema_for!(io::export::PlanDoc),
+                schema: schema_of::<io::export::PlanDoc>,
             },
             Document {
                 name: "import",
                 major: 1,
-                schema: || schemars::schema_for!(io::import::report::Report),
+                schema: schema_of::<io::import::report::Report>,
             },
             Document {
                 name: "refetch",
                 major: 1,
-                schema: || schemars::schema_for!(io::refetch::RefetchDoc),
+                schema: schema_of::<io::refetch::RefetchDoc>,
             },
         ]
     }
@@ -50,6 +50,8 @@ pub enum Error {
     },
     /// No insert day is closed yet, so a rebuild has no day to read up to.
     NoClosedDay,
+    /// No day has ended for the census yet, so `relay_reach` has none to hold.
+    NoRound,
     /// The number is no partition value of `created_at` (docs/spec/data.md#conventions, `mon`).
     NoMonth {
         month: u32,
@@ -88,6 +90,9 @@ impl std::fmt::Display for Error {
             Error::NoCheckpoint { table } => write!(f, "{table} has no derived row"),
             Error::NoInsertDay { day } => write!(f, "{day} is no insert day"),
             Error::NoClosedDay => f.write_str("no insert day is closed yet"),
+            Error::NoRound => {
+                f.write_str("no census round has finished after the end of its day yet")
+            }
             Error::NoMonth { month } => write!(f, "{month} is no month of created_at"),
             Error::NoOverlap { month } => write!(f, "overlap has no run of the month {month}"),
             Error::NoSql { name } => write!(f, "no job SQL file is named {name:?}"),
@@ -113,6 +118,7 @@ impl std::error::Error for Error {
             Error::NoCheckpoint { .. }
             | Error::NoInsertDay { .. }
             | Error::NoClosedDay
+            | Error::NoRound
             | Error::NoMonth { .. }
             | Error::NoOverlap { .. }
             | Error::NoSql { .. }

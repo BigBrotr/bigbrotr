@@ -2,8 +2,9 @@
 
 use std::net::SocketAddr;
 use std::sync::Arc;
+use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CheckType, CountBy, PresenceWord, RelayState, RelaysBy};
+use bigbrotr_core::doc::{CheckType, CountBy, GroupBy, PresenceWord, RelayState, RelaysBy};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -17,16 +18,18 @@ use bigbrotr_query::{
     Scope, SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
+use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::governor;
+use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use serde::Serialize;
 use serde_json::json;
 
 use crate::common::{
-    ANSWER, Answer, OPS, READ, app, asked, private, query, query_over, send, start, tick,
+    ANSWER, Answer, OPS, READ, app, asked, get, private, query, query_over, send, start, tick,
     with_proxy,
 };
-use crate::recorded::{AUTHOR, id, world};
+use crate::recorded::{AUTHOR, D, id, world};
 
 fn relay(n: u32) -> RelayUrl {
     canonical(&format!("wss://r{n}.example")).unwrap()
@@ -49,7 +52,7 @@ fn timeless(text: &str) -> String {
 }
 
 /// `answer_to` the token `ops`.
-async fn answer(addr: SocketAddr, target: &str) -> Answer {
+pub(crate) async fn answer(addr: SocketAddr, target: &str) -> Answer {
     answer_to(addr, target, OPS).await
 }
 
@@ -143,12 +146,20 @@ async fn data_routes_equal_query() {
         "\"next\":\"",
     )
     .await;
-    let doc = q.count(&filter, ANSWER).await;
+    let doc = q.count(&filter, None, ANSWER).await;
     same(
         addr,
         "/v1/events/count?%23t=a,b&kinds=1",
         doc,
         "\"count\":39",
+    )
+    .await;
+    let doc = q.count(&filter, Some(GroupBy::Kind), ANSWER).await;
+    same(
+        addr,
+        "/v1/events/count?%23t=a,b&kinds=1&by=kind",
+        doc,
+        "\"items\":[{\"kind\":1,\"count\":39}]",
     )
     .await;
 
@@ -398,6 +409,14 @@ async fn refused_by_name() {
         ),
         ("/v1/events/count?cursor=e30".to_owned(), json!(["cursor"])),
         (
+            "/v1/events/count?kinds=1&sort=arrived_ms&arrived_since=24h".to_owned(),
+            json!(["sort", "arrived_since"]),
+        ),
+        (
+            "/v1/events/count?by=marker&cursor=e30".to_owned(),
+            json!(["by", "cursor"]),
+        ),
+        (
             "/v1/relays?limit=501&sort=marker&scope=all&nip=%2B1&foo=1".to_owned(),
             json!(["scope", "nip", "sort", "limit", "foo"]),
         ),
@@ -477,16 +496,55 @@ async fn refused_by_name() {
     }
 }
 
+// Property (`http::index_incomplete`): while an insert day of the id index waits for its rebuild, an event that the index
+// does not hold is `503 index-incomplete` with the seconds of `Retry-After`, never a 404, and one that it holds is
+// there; after the rebuild it is `404 not-found` of an event. A path that is no route is `404` of a route at any time.
+// Source of truth: docs/spec/api.md#errors; the mark of the day is the row that a lost write leaves.
+#[tokio::test]
+async fn index_incomplete() {
+    let db = world().await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let (stored, unknown) = (
+        format!("/v1/events/{}", id(1)),
+        format!("/v1/events/{}", "f".repeat(64)),
+    );
+    marked_day::mark(db.postgres(), Locator::IdIndex, D.into(), SystemTime::now())
+        .await
+        .unwrap();
+    for is_marked in [true, false] {
+        assert_eq!(answer(addr, &stored).await.status, 200);
+        let nowhere = answer(addr, "/v1/marker").await;
+        let doc = nowhere.json();
+        assert_eq!((nowhere.status, &doc["what"]), (404, &json!("route")));
+        assert_eq!(doc["type"], "/docs/problems#not-found");
+
+        let missed = answer(addr, &unknown).await;
+        let doc = missed.json();
+        if is_marked {
+            assert_eq!(missed.status, 503, "{}", missed.text());
+            assert_eq!(doc["type"], "/docs/problems#index-incomplete");
+            let wait = doc["retry_after_s"].as_u64().unwrap();
+            assert_eq!(missed.header("retry-after"), Some(&*wait.to_string()));
+            repair::rebuild_marked_with(db.store(), None, Hooks::default())
+                .await
+                .unwrap();
+        } else {
+            assert_eq!((missed.status, &doc["what"]), (404, &json!("event")));
+            assert_eq!(missed.header("retry-after"), None);
+        }
+    }
+}
+
 // Property: each route of `/openapi.json`, with each of its methods, answers `401 token-required` to a request without
 // a token in `private` mode, and only the state and the configuration of the installation refuse a `read` token with
-// `403 token-scope`; every other route reads its parameters. Source of truth: docs/spec/api.md#access and the table of
+// `403 token-scope`; every other route reads its parameters, in `public` mode also without a token. Source of truth: docs/spec/api.md#access and the table of
 // #resources, whose operator resources are named here by hand; the list of the routes is the document that the router
 // writes of itself.
 #[tokio::test]
 async fn each_route_has_its_mark() {
     let db = TempDb::new().await;
-    let app = private(&db, query(&db, "bigbrotr").await).await;
-    let addr = start(app, http::api(), Pages::default()).await;
+    let private = private(&db, query(&db, "bigbrotr").await).await;
+    let addr = start(private, http::api(), Pages::default()).await;
 
     let routes = asked(addr, "/openapi.json", READ).await.ok();
     let paths = routes["paths"].as_object().unwrap();
@@ -515,6 +573,18 @@ async fn each_route_has_its_mark() {
         }
     }
     assert_eq!(operator, ["/v1/config", "/v1/status"]);
+
+    // In `public` mode a request without a token reads every route but these two.
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    for (path, methods) in paths {
+        if path.contains('{') || methods.get("get").is_none() {
+            continue;
+        }
+        let anonymous = get(addr, &format!("{path}?marker=1")).await;
+        let is_operator = operator.contains(&path.as_str());
+        let status = if is_operator { 401 } else { 400 };
+        assert_eq!(anonymous.status, status, "{path}: {}", anonymous.text());
+    }
 }
 
 // Property (`http::status_without_clickhouse`): once ClickHouse refuses every connection, `/v1/status` still answers

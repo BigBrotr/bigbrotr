@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use clickhouse::error::{Error, Result};
 use clickhouse::query::RowCursor;
@@ -16,19 +16,69 @@ tokio::task_local! {
     static COUNT: RowCount;
 }
 
+/// The rows of a statement with no answer, for each microsecond that it ran (start value): 20 M a second, the rate of
+/// the operator budget (docs/spec/api.md#budget).
+const UNANSWERED_ROWS_PER_US: u64 = 20;
+
 /// The rows that ClickHouse read for one request.
-#[derive(Clone, Debug, Default)]
-pub struct RowCount(Arc<AtomicU64>);
+#[derive(Clone, Debug)]
+pub struct RowCount {
+    rows: Arc<AtomicU64>,
+    /// The rows that one statement may read.
+    most: u64,
+}
 
 impl RowCount {
+    /// Of a request whose statements read at most `most` rows each.
+    pub fn new(most: u64) -> RowCount {
+        RowCount {
+            rows: Arc::default(),
+            most,
+        }
+    }
+
     /// Runs `request` and counts its statements. They have to run in its own task: a spawned one is not counted.
     pub async fn over<F: Future>(&self, request: F) -> F::Output {
         COUNT.scope(self.clone(), request).await
     }
 
-    /// The rows of the statements that answered so far.
+    /// The rows of the statements that ended so far.
     pub fn rows(&self) -> u64 {
-        self.0.load(Ordering::Relaxed)
+        self.rows.load(Ordering::Relaxed)
+    }
+}
+
+/// A statement on its way. Only an answer states its rows. A statement that ends with none, at a limit or with its
+/// client, read rows too, so it counts by its time: else a client that goes away before each answer passes its quota.
+struct Sent {
+    count: Option<RowCount>,
+    at: Instant,
+    answered: Option<u64>,
+}
+
+impl Sent {
+    fn now() -> Sent {
+        Sent {
+            count: COUNT.try_with(Clone::clone).ok(),
+            at: Instant::now(),
+            answered: None,
+        }
+    }
+
+    fn answered<T>(&mut self, cursor: &RowCursor<T>) {
+        let read = cursor.summary().and_then(|s| s.read_rows());
+        self.answered = Some(read.unwrap_or(0));
+    }
+}
+
+impl Drop for Sent {
+    fn drop(&mut self) {
+        let Some(count) = &self.count else { return };
+        let rows = self.answered.unwrap_or_else(|| {
+            let ran = u64::try_from(self.at.elapsed().as_micros()).unwrap_or(u64::MAX);
+            ran.saturating_mul(UNANSWERED_ROWS_PER_US).min(count.most)
+        });
+        count.rows.fetch_add(rows, Ordering::Relaxed);
     }
 }
 
@@ -86,19 +136,21 @@ impl Read {
     }
 
     pub async fn fetch_all<T: RowOwned + RowRead>(self) -> Result<Vec<T>> {
-        let mut cursor = self.fetch::<T>()?;
+        let mut sent = Sent::now();
+        let mut cursor = self.fetch::<T>(&sent)?;
         let mut rows = Vec::new();
         while let Some(row) = cursor.next().await? {
             rows.push(row);
         }
-        count(&cursor);
+        sent.answered(&cursor);
         Ok(rows)
     }
 
     pub async fn fetch_optional<T: RowOwned + RowRead>(self) -> Result<Option<T>> {
-        let mut cursor = self.fetch::<T>()?;
+        let mut sent = Sent::now();
+        let mut cursor = self.fetch::<T>(&sent)?;
         let row = cursor.next().await?;
-        count(&cursor);
+        sent.answered(&cursor);
         Ok(row)
     }
 
@@ -106,21 +158,14 @@ impl Read {
         self.fetch_optional().await?.ok_or(Error::RowNotFound)
     }
 
-    fn fetch<T: RowOwned + RowRead>(self) -> Result<RowCursor<T>> {
-        let is_counted = COUNT.try_with(|_| ()).is_ok();
+    fn fetch<T: RowOwned + RowRead>(self, sent: &Sent) -> Result<RowCursor<T>> {
         // The head of an answer holds the rows read so far. With this parameter, which is no setting, the answer waits
         // for the end of the statement, and they are all of them.
-        let query = if is_counted {
+        let query = if sent.count.is_some() {
             self.0.with_setting("wait_end_of_query", "1")
         } else {
             self.0
         };
         query.fetch()
     }
-}
-
-/// Adds the rows that the answer of `cursor` states to the count of the request, if there is one.
-fn count<T>(cursor: &RowCursor<T>) {
-    let read = cursor.summary().and_then(|s| s.read_rows());
-    let _ = COUNT.try_with(|count| count.0.fetch_add(read.unwrap_or(0), Ordering::Relaxed));
 }

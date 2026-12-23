@@ -34,7 +34,7 @@ pub enum EventSort {
 }
 
 impl EventSort {
-    const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
+    pub const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
 
     pub fn as_str(self) -> &'static str {
         match self {

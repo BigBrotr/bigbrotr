@@ -73,7 +73,7 @@ How storage maps to publication:
 | a `limited` round (a fresh connection failed or was refused while a socket of this installation delivered, [census.md#health-evidence](census.md#health-evidence)) | no event from that round; the next round that is answered, by the same socket too, gives it (G1) |
 | the newest census check that ran did not answer, and a later round was answered by collect | no tag for the part that failed or was refused: no `c open` and `rtt-open`, or no `c read` and `rtt-read` (G1) |
 
-For `ssl`, the stored row has reason `tls` and the result in `verify`. The published reason is the `verify` value (`expired`, `hostname`, …), or `tls` when `verify` is `error` (the handshake itself failed).
+For `ssl`, the stored row has the result in `verify`. A certificate that does not verify has the stored reason `tls`, and the published reason is the `verify` value (`expired`, `hostname`, …). When `verify` is `error` (the handshake itself failed), the published reason is the stored one, what ended the handshake: `tls`, `timeout` or `protocol`.
 
 Release: v0.5.
 
@@ -138,12 +138,12 @@ Release: v0.5.
 | `rtt-open` | integer, decimal | ms | with `c open` (G1) | the median `ms` of the `ok` census `open` checks of the 24 h before `created_at` (start value): TCP connect start → WebSocket upgrade complete (TCP + TLS + upgrade, no DNS, [census.md#checks](census.md#checks)) | `["rtt-open","187"]` |
 | `rtt-read` | integer | ms | with `c read` `ok` (G1) | the median of the `ok` census `read` checks of the same 24 h: `REQ` sent → first `EVENT` or `EOSE` | `["rtt-read","243"]` |
 | `rtt-write` | integer | ms | when `write` is ok | probe `EVENT` sent → `OK true` | `["rtt-write","198"]` |
-| `N` | integer, one per tag | | when `nip11` is ok | `declared_nips` (NIP-11 `supported_nips`), at most 64 tags: what the relay declares, as NIP-66 defines `N` | `["N","77"]` |
-| `s` | NIP-11 `software`, as the relay states it | | when `nip11` is ok | at most 128 characters; no tag when it holds a control character; the tag by which a reader filters relays by software (`#s`). Not in the text of NIP-66, and common: 17 of the 36 monitors of the test corpus that write `rtt-open` write it, on 62% of their events (measured, one file of 64) | `["s","git+https://github.com/hoytech/strfry.git"]` |
+| `N` | integer, one per tag | | when `nip11` is ok | `declared_nips` (NIP-11 `supported_nips`), each number once and at most 64 tags: what the relay declares, as NIP-66 defines `N` | `["N","77"]` |
+| `s` | NIP-11 `software`, as the relay states it | | when `nip11` is ok | no tag when it has more than 128 characters or holds a control character: a part of it would name another software; the tag by which a reader filters relays by software (`#s`). Not in the text of NIP-66, and common: 17 of the 36 monitors of the test corpus that write `rtt-open` write it, on 62% of their events (measured, one file of 64) | `["s","git+https://github.com/hoytech/strfry.git"]` |
 | `R` | `auth`, `payment`, `writes`, `pow`, `!` for false; `pow` may carry a 3rd element, the difficulty in bits | | when a source exists | derivation table below | `["R","pow","16"]` |
-| `t` | topic | | when `nip11` is ok | NIP-11 `tags` | `["t","bitcoin"]` |
-| `L` / `l` `ISO-639-1` | language code | | when `nip11` is ok | NIP-11 `language_tags`; one `L` per namespace | `["L","ISO-639-1"]`, `["l","en","ISO-639-1"]` |
-| `g` | geohash, one per tag | | when `geo` is ok and the address is not in the CDN ranges | first `g` = the location at the precision whose cell is not smaller than the accuracy radius (20 km → 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`; then every shorter prefix down to 1, for `#g` prefix search. Never for an address in the shipped CDN ranges: the database gives the place of the edge, not of the relay ([census.md#geo](census.md#geo)) | `["g","u0yj"],["g","u0y"],["g","u0"],["g","u"]` |
+| `t` | topic | | when `nip11` is ok | NIP-11 `tags`, each text once and at most 64 tags; a text of more than 128 characters or with a control character gives none | `["t","bitcoin"]` |
+| `L` / `l` `ISO-639-1` | language code | | when `nip11` is ok | the first part of each NIP-11 `language_tags` entry that is a code of two letters (`en` of `en-419`; none for `*`), in lower case, each code once and at most 64; one `L` per namespace | `["L","ISO-639-1"]`, `["l","en","ISO-639-1"]` |
+| `g` | geohash, one per tag | | when `geo` is ok and the address is not in the CDN ranges | first `g` = the location at the precision whose cell, by its diagonal, is not smaller than the accuracy radius (20 km → 4, 200 km → 3, 1,000 km → 2), at most `geohash_precision`; then every shorter prefix down to 1, for `#g` prefix search. Never for an address in the shipped CDN ranges: the database gives the place of the edge, not of the relay ([census.md#geo](census.md#geo)) | `["g","u0yj"],["g","u0y"],["g","u0"],["g","u"]` |
 | `content` | the raw NIP-11 bytes as fetched, or empty | | — | only when `nip11` is ok and at most 28,800 s old, the body is valid JSON and at most 16 KiB; otherwise empty | |
 
 BigBrotr writes no `T` (only an issue defines it, and a monitor must not invent it from heuristics), no `k` (no measured source beyond the probe's own kind), and no `p` (the NIP-11 `pubkey` can notify operators in some clients; upstream removed it as a global tag).
@@ -217,7 +217,7 @@ Release: v0.5
 - **G5. Unknown tags** are ignored by readers (NIP-01). A tag never changes meaning, unit or form; a change needs a new tag name. No version numbers in layers 1 and 2.
 - **G6. Detection.** A 30166 with at least one `c` tag carries outcomes.
 
-Times in BigBrotr: `open`, `read` share `created_at` (no time element) when their check is the evidence of the event; in an event that rests on a socket or a connection of collect they carry the time of their check. `write`, `stored`, `retained` carry the probe time. `nip11` (hourly), `http`, `dns`, `ssl` (6-hourly) carry their check time. `net` and `geo` carry the time of the latest `dns` check that returned the address ([census.md#checks](census.md#checks)).
+Times in BigBrotr: `open`, `read` share `created_at` (no time element) when their check is the evidence of the event; in an event that rests on a socket or a connection of collect they carry the time of their check. `write`, `stored`, `retained` carry the probe time. `nip11` (hourly), `http`, `dns`, `ssl` (6-hourly) carry their check time. `net` and `geo` carry the time of the latest `dns` check that returned the address ([census.md#checks](census.md#checks)), and that of the `open` when the host of the URL is an IP address, which no `dns` check resolves.
 
 Release: v0.5.
 
@@ -255,17 +255,17 @@ Principles: flat two-element tags (except the NIP-32 labels), one fact per tag, 
 
 | Tag | Value | Unit | From check | Example |
 |---|---|---|---|---|
-| `W` | one NIP-11 `attributes` entry per tag | | `nip11` | `["W","Search"]` |
+| `W` | one NIP-11 `attributes` entry per tag, within the bounds of `t` | | `nip11` | `["W","Search"]` |
 | `ssl-expires` | certificate notAfter | Unix s | `ssl` | `["ssl-expires","1801180799"]` |
-| `ssl-issuer` | issuer organisation (O) | | `ssl` | `["ssl-issuer","Let's Encrypt"]` |
+| `ssl-issuer` | issuer organisation (O), at most 128 characters | | `ssl` | `["ssl-issuer","Let's Encrypt"]` |
 | `ssl-protocol` | negotiated TLS version | | `ssl` | `["ssl-protocol","TLSv1.3"]` |
 | `ssl-fingerprint` | SHA-256 of the DER certificate, lower-case hex | | `ssl` | `["ssl-fingerprint","970c…7771"]` |
 | `dns-a` | one IPv4 address per tag, sorted, at most 4 | | `dns` | `["dns-a","203.0.113.45"]` |
 | `dns-aaaa` | one IPv6 address per tag, sorted, at most 4 | | `dns` | `["dns-aaaa","2001:db8::45"]` |
-| `dns-cname` | CNAME target | | `dns` | `["dns-cname","relay.example.net"]` |
+| `dns-cname` | CNAME target, at most 128 characters | | `dns` | `["dns-cname","relay.example.net"]` |
 | `net-ip` | the address `open` connected to | | `net` | `["net-ip","203.0.113.45"]` |
-| `net-prefix` | announced prefix of that address | CIDR | `net` | `["net-prefix","203.0.113.0/24"]` |
-| `net-asn-org` | AS organisation | | `net` | `["net-asn-org","Hetzner Online GmbH"]` |
+| `net-prefix` | announced prefix of that address; no tag for a text over 128 characters or with a control character | CIDR | `net` | `["net-prefix","203.0.113.0/24"]` |
+| `net-asn-org` | AS organisation; no tag for a text over 128 characters or with a control character | | `net` | `["net-asn-org","Hetzner Online GmbH"]` |
 | `L` / `l`, ASN namespace | AS number, decimal, no `AS` prefix | | `net` | `["L","IANA-asn"]`, `["l","24940","IANA-asn"]` |
 | `L` / `l`, country namespace | alpha-2 country of `net-ip`; never for an address in the CDN ranges | | `geo` | `["L","ISO-3166-1"]`, `["l","DE","ISO-3166-1"]` |
 | `net-cdn` | the CDN provider when `net-ip` is in the shipped CDN ranges: the ASN and the prefix are then those of the edge network, not of the relay's host | | `net` | `["net-cdn","cloudflare"]` |
@@ -308,7 +308,8 @@ Rule: the builder makes one event for the strictest publish relay, from the `max
 1. all extended tags;
 2. the `g` prefixes (the first `g` stays);
 3. `N` beyond 20;
-4. the `content` (empty).
+4. the `content` (empty);
+5. the rest of `N`, then `t`, the language labels, `s` and the first `g`, each whole and only while the event is still over the limit: what is left is the smallest event.
 
 It never drops layer 2 and never cuts the middle of a part. A reader sees a coherent event or a smaller coherent event. A publish relay whose limits are below the smallest event (`d n rtt-* R` + layer 2) is left out of the 30166 delivery and named by `config check`; it does not shrink the event for the others.
 
@@ -378,10 +379,10 @@ Release: v0.5.
 <a id="monitor-identity"></a>
 ## Kind 0 and kind 10002
 
-- **Kind 10002:** the relays of `[census.publish] relays`, marked `write`; from v0.9, with `"relay"` in `[serve] surfaces` and `[serve] url` set ([config.md#serve](config.md#serve)), also the installation's own relay URL. It tells readers where to find the 30166 events, also when they are only served. With no relay to name there is no kind 10002.
+- **Kind 10002:** the relays of `[census.publish] relays`, marked `write`, but one whose URL has `secret_path`: such a URL is never published; from v0.9, with `"relay"` in `[serve] surfaces` and `[serve] url` set ([config.md#serve](config.md#serve)), also the installation's own relay URL. It tells readers where to find the 30166 events, also when they are only served. With no relay to name there is no kind 10002.
 - **Kind 0:** always while publication is on. Content: `name` and `nip05` only when `[identity]` sets them ([census.md#identity](census.md#identity)); an `about` that says what the key is (a NIP-66 monitor run with BigBrotr, its version, the operators page, and the `[identity] contact` when set); `website`, the method page. No name is invented on the user's behalf (P12): without `[identity] name` the profile has no `name`, and `config check` says so. Why always: NIP-66 says that monitors SHOULD publish a kind 0, readers list monitors by it, and a key that publishes facts about relays with no profile gives a reader nothing to weigh.
 - **The method page:** `https://bigbrotr.com/nip66`, a page of the documentation site, not versioned, one constant in the binary. It says what BigBrotr's events mean beyond the text of NIP-66: rule G1, the 24 h medians and their clock, the expiry at 3 × `frequency`, the `c` tag, the `g` and CDN rules, and what a refusal hides. The kind 0 names it in `website`, and every 10166 in its `method` tag ([announcement](#announcement)).
-- **Probe key kind 0:** when the write probe is on, a kind 0 for the probe key says only "BigBrotr write probe" and never names the identity key; it goes only to `[census.publish] relays` while publication is on ([census.md#write-probe](census.md#write-probe)).
+- **Probe key kind 0:** when the write probe is on, a kind 0 for the probe key says only "BigBrotr write probe", with the operators page as `website`, and never names the identity key; it goes only to `[census.publish] relays` while publication is on ([census.md#write-probe](census.md#write-probe)).
 
 Release: v0.5.
 
@@ -462,8 +463,8 @@ An old reader sees today's fields. A new reader also knows that every check ran 
     ["c", "open", "ok"], ["c", "read", "fail", "", "auth-required"],
     ["c", "write", "ok", "1796824990", "after-auth"], ["c", "stored", "ok", "1796824990"],
     ["c", "nip11", "fail", "1796824700", "http", "404"],
-    ["c", "ssl", "fail", "1796818000", "expired"],
-    ["c", "http", "ok", "1796818000"]
+    ["c", "http", "ok", "1796818000"],
+    ["c", "ssl", "fail", "1796818000", "expired"]
   ]
 }
 ```

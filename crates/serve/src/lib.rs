@@ -13,8 +13,9 @@ pub mod web;
 use std::sync::Arc;
 
 use axum::Router;
+use bigbrotr_core::doc::RouteAccess;
 
-use http::{App, Pages};
+use http::{App, Pages, Routes};
 use settings::Surface;
 
 /// `bigbrotr serve`, the role. It takes no argument besides the global options (docs/spec/cli.md#short-commands).
@@ -26,14 +27,27 @@ pub enum ServeCmd {
 
 /// The service of the role: each surface of `surfaces` (`[serve] surfaces`), and nothing of the others.
 pub fn router(app: Arc<App>, surfaces: &[Surface]) -> Router {
+    let (api, pages) = mounted(surfaces);
+    http::router(app, api, pages)
+}
+
+/// Each path of `router`, with who it answers.
+pub fn marks(surfaces: &[Surface]) -> Vec<(String, RouteAccess)> {
+    let (api, pages) = mounted(surfaces);
+    let api = api.as_ref().map(Routes::marks).unwrap_or_default();
+    [api, pages.marks()].concat()
+}
+
+fn mounted(surfaces: &[Surface]) -> (Option<Routes>, Pages) {
     let on = |surface| surfaces.contains(&surface);
-    http::router(
-        app,
-        on(Surface::Api).then(http::api),
-        if on(Surface::Web) {
-            web::pages()
-        } else {
-            Pages::default()
-        },
-    )
+    let pages = if on(Surface::Web) {
+        web::pages()
+    } else {
+        web::base()
+    };
+    if on(Surface::Api) {
+        (Some(http::api()), web::with_api(pages))
+    } else {
+        (None, pages)
+    }
 }

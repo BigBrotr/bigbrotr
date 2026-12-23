@@ -41,6 +41,21 @@ pub enum Scope {
     Ops,
 }
 
+impl Scope {
+    /// As the file writes it.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Scope::Read => "read",
+            Scope::Ops => "ops",
+        }
+    }
+}
+
+/// The quota of a token without a limit, as the file writes it.
+pub const UNLIMITED: &str = "unlimited";
+/// What a quota in the file is.
+pub const QUOTA_FORM: &str = "rows per minute is \"unlimited\" or a number with M or G, as 200M";
+
 /// The first line that does not parse, counted from 1, and its rule.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BadLine {
@@ -48,14 +63,19 @@ pub struct BadLine {
     pub why: &'static str,
 }
 
-/// The line of a new token named `name` with the random bytes `random`.
-pub fn line(name: &str, random: &[u8], scope: Scope) -> String {
+/// The line of a new token named `name` with the random bytes `random` and the quota `rows`.
+pub fn line(name: &str, random: &[u8], rows: &str, scope: Scope) -> String {
     let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let scope = match scope {
-        Scope::Read => "read",
-        Scope::Ops => "ops",
-    };
-    format!("{name} {PREFIX}{hex} unlimited {scope}\n")
+    format!("{name} {PREFIX}{hex} {rows} {}\n", scope.as_str())
+}
+
+/// A quota as the file writes it: `unlimited`, `200M`, `2G`.
+pub fn quota(rows_per_minute: Option<u64>) -> String {
+    match rows_per_minute {
+        None => UNLIMITED.to_owned(),
+        Some(rows) if rows.is_multiple_of(1_000_000_000) => format!("{}G", rows / 1_000_000_000),
+        Some(rows) => format!("{}M", rows / 1_000_000),
+    }
 }
 
 /// The tokens of the file, in its order; none for a file with no token.
@@ -108,7 +128,7 @@ fn token(fields: &[&str]) -> Result<Token, &'static str> {
 
 /// `unlimited`, or a whole number of millions or milliards of rows (`200M`, `2G`).
 fn quota_of(text: &str) -> Result<Option<u64>, &'static str> {
-    if text == "unlimited" {
+    if text == UNLIMITED {
         return Ok(None);
     }
     let number = |digits: &str, unit: u64| {
@@ -122,7 +142,7 @@ fn quota_of(text: &str) -> Result<Option<u64>, &'static str> {
     }
     .filter(|rows| *rows > 0)
     .map(Some)
-    .ok_or("rows per minute is \"unlimited\" or a number with M or G, as 200M")
+    .ok_or(QUOTA_FORM)
 }
 
 #[cfg(test)]
@@ -153,7 +173,11 @@ mod tests {
                 ("agent", c.as_str(), Some(200_000_000), Scope::Read),
             ]
         );
-        let written = line(OPS, &[0xab; 24], Scope::Ops);
+        for quota in ["unlimited", "2G", "200M", "1500M"] {
+            let rows = parse(&line("a", &[1], quota, Scope::Read)).unwrap()[0].rows_per_minute;
+            assert_eq!(super::quota(rows), quota);
+        }
+        let written = line(OPS, &[0xab; 24], UNLIMITED, Scope::Ops);
         assert_eq!(
             written,
             format!("ops bbt_{} unlimited ops\n", "ab".repeat(24))

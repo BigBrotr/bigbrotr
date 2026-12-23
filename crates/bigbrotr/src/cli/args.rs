@@ -290,6 +290,18 @@ pub(crate) struct RelayAddArgs {
     pub(crate) file: Option<PathBuf>,
 }
 
+/// `relay discover [--dry-run] [--since D]`.
+#[derive(clap::Args, Debug)]
+pub(crate) struct RelayDiscoverArgs {
+    /// Print what the pass finds and write nothing
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Read again the events that arrived from here on: a day, a month, a duration (24h, 30d) or a time, from the start
+    /// of its day; default: what the last pass left
+    #[arg(long, value_name = "D", value_parser = clock_since)]
+    pub(crate) since: Option<Time>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum Scope {
     Collected,
@@ -363,7 +375,7 @@ pub(crate) enum CheckType {
     Read,
 }
 
-/// `key show` · `key new identity|probe` · `key import identity <file>` (docs/spec/cli.md#key).
+/// `key show` · `key new identity|probe|nip85` · `key import identity <file>` (docs/spec/cli.md#key).
 #[derive(Subcommand, Debug)]
 pub(crate) enum KeyCmd {
     /// The keys of this installation: npubs and files, never a secret
@@ -387,13 +399,41 @@ pub(crate) enum KeyCmd {
     },
 }
 
-/// The keys that `key new` makes: `nip85` is v0.10.
+/// `token new <name>` · `token list` · `token remove <name>` (docs/spec/cli.md#short-commands).
+#[derive(Subcommand, Debug)]
+pub(crate) enum TokenCmd {
+    /// Make a token and print its secret, once
+    New {
+        /// The name: 1 to 32 characters of a-z, 0-9, - and _
+        name: String,
+        /// It opens the status, the configuration and the paths of paid relays too
+        #[arg(long)]
+        ops: bool,
+        /// The rows that its requests may read in a minute, as 200M or 2G
+        #[arg(long, value_name = "N", default_value = bigbrotr_serve::tokens::UNLIMITED)]
+        rows_per_minute: String,
+    },
+    /// The name, the quota and the scope of each token, never a secret
+    List,
+    /// End a token and every session made with it
+    Remove {
+        /// The name of the token
+        name: String,
+        /// The name again, in a script: --confirm=reader
+        #[arg(long, value_name = "NAME")]
+        confirm: Option<String>,
+    },
+}
+
+/// The keys that `key new` makes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub(crate) enum NewKey {
     /// The one name of the installation
     Identity,
     /// The key of the test writes of [census] write_probe
     Probe,
+    /// The secret of the keys that sign the ranking, for [rank.publish]
+    Nip85,
 }
 
 /// The one key that another installation can hold already.

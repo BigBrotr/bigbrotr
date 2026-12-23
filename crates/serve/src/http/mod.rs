@@ -9,6 +9,7 @@ mod client;
 mod conn;
 mod document;
 mod front;
+mod openapi;
 mod origins;
 pub mod params;
 mod problem;

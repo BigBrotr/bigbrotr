@@ -11,6 +11,7 @@ use super::seeds::Seeds;
 use super::{Config, Derived, File, Finding, NO_FILE};
 use crate::cli::{Failure, Out};
 use crate::date::Date;
+use crate::key::{Keys, Needs};
 
 /// What a service starts from.
 #[derive(Debug)]
@@ -19,6 +20,8 @@ pub(crate) struct Start {
     pub(crate) config: Config,
     /// `None` for a service that does not read both `relays` and `memory`: the census and `migrate`.
     pub(crate) derived: Option<Derived>,
+    /// The keys that its values need.
+    pub(crate) needs: Needs,
 }
 
 /// Reads for `service` the file at `path`, its own file or a whole `bigbrotr.toml`: both give the same start. The
@@ -33,22 +36,35 @@ pub(crate) fn for_role(
     let mut file = File::read(path, today, Some(service));
     let start = file.config().map(|config| {
         let derived = file.derived(&config, seeds);
-        Start { config, derived }
+        (config, derived)
     });
-    start
-        .filter(|_| file.errors.is_empty())
-        .ok_or_else(|| File::sorted(file.errors))
+    // Serve reads the values that need a key, to show them, and signs with none.
+    file.needs.all.retain(|need| need.role == service.name());
+    match start {
+        Some((config, derived)) if file.errors.is_empty() => Ok(Start {
+            config,
+            derived,
+            needs: file.needs,
+        }),
+        _ => Err(File::sorted(file.errors)),
+    }
 }
 
-/// `for_role` at the start of a role. `Err` is the exit code of a role that does not start, 2, after its log lines
-/// (docs/spec/config.md#errors); with `--json` a problem document goes to stdout too.
+/// `for_role` at the start of a role, with the keys that the role signs with, each logged by its npub. `Err` is the exit
+/// code of a role that does not start, 2, after its log lines (docs/spec/config.md#errors); with `--json` a problem
+/// document goes to stdout too.
 pub(crate) fn start(
     path: &Path,
     service: Service,
     seeds: Option<Result<Seeds, String>>,
     out: &Out,
-) -> Result<Start, u8> {
-    for_role(path, service, crate::date::today(), seeds).map_err(|errors| {
+) -> Result<(Start, Keys), u8> {
+    let started = for_role(path, service, crate::date::today(), seeds).and_then(|start| {
+        let keys = start.needs.of_role(|name| std::env::var(name).ok())?;
+        keys.log();
+        Ok((start, keys))
+    });
+    started.map_err(|errors| {
         let fix = if errors.iter().any(|f| f.rule == NO_FILE) {
             "bigbrotr config env && docker compose up -d"
         } else {

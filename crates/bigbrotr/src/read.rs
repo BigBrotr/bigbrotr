@@ -20,6 +20,7 @@ use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsC
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
+use crate::login::User;
 use crate::render;
 
 /// The line of `.env` with the public part of the identity key.
@@ -36,8 +37,8 @@ pub(crate) fn coverage(args: &CoverageArgs) -> Result<u8, Failure> {
     Err(Failure::unbuilt("coverage"))
 }
 
-/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as the user of
-/// `BIGBROTR_CLICKHOUSE_URL`, under the budget of the operator.
+/// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
+/// `BIGBROTR_CLICKHOUSE_URL` names no user, under the budget of the operator.
 pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     let filter = match asked(args, now_ms()) {
         Ok(filter) => filter,
@@ -48,25 +49,46 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let answered = runtime.block_on(async {
-        let core = open(&ch, &pg, &config).await;
-        let core = core.map_err(|e| Failure::read(&e))?;
+    with_core(&config, out, async |core| {
         if args.count {
-            let doc = core.count(&filter, Budget::OPERATOR).await;
+            let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
+            let doc = doc.await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
         }
         out.pages(
             &args.page,
-            async |cursor| events(&core, &filter, cursor).await,
+            async |cursor| {
+                let page = events(&core, &filter, cursor).await?;
+                // A pipe has the rows alone, so there a short page would look like the last one.
+                let style = out.style();
+                if !(out.json() || style.tty || style.quiet || args.page.all)
+                    && let Some(short) = render::query::short(&page)
+                {
+                    out.line(&short);
+                }
+                Ok(page)
+            },
             |page| page.page.next.as_ref(),
             render::query::events,
         )
         .await
+    })
+}
+
+/// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
+pub(crate) fn with_core(
+    config: &Config,
+    out: &Out,
+    work: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
+) -> u8 {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let answered = runtime.block_on(async {
+        let core = open(&ch, &pg, config).await;
+        work(core.map_err(|e| Failure::read(&e))?).await
     });
     answered.unwrap_or_else(|failure| failure.print(out))
 }
@@ -116,6 +138,7 @@ pub(crate) fn about(config: &Config) -> About {
         web: serves(Surface::Web),
         geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
         nip66: config.publish.enabled,
+        has_seeds: !config.rank.seeds.is_empty(),
     }
 }
 
@@ -125,20 +148,13 @@ pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
         Ok(file) => file,
         Err(code) => return code,
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let doc = runtime.block_on(async {
-        let core = open(&ch, &pg, &config).await?;
+    with_core(&config, out, async |core| {
         let budget = Budget::OPERATOR;
         let limits = meta::limits(budget, None, None);
-        core.meta(&about(&config), limits, budget).await
-    });
-    match doc {
-        Ok(doc) => out.document(&doc, |style| render::meta::meta(&doc, style)),
-        Err(e) => Failure::read(&e).print(out),
-    }
+        let doc = core.meta(&about(&config), limits, budget).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        Ok(out.document(&doc, |style| render::meta::meta(&doc, style)))
+    })
 }
 
 /// The page of the events of `filter` after `cursor`.

@@ -6,27 +6,37 @@ use bigbrotr_query::config::{
 };
 use bigbrotr_store::disk;
 
+use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, TOR,
-    WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR, Relays,
+    SOCKET, TOR, WORKING_MEMORY,
 };
 
-/// `config` and `derived` as `bigbrotr.config/1` holds them. A key that names a secret file gives its path.
+/// `config` and `derived` as `bigbrotr.config/1` holds them. A key that names a secret file gives its path, and
+/// `[census] directories` the name and the host of each entry, because a query can hold a token.
 pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
     let k = &derived.collect;
     Loaded {
         values: KEYS
             .iter()
-            .map(|key| KeyValue {
-                key: key.path(),
-                value: keys::json(key, config),
+            .map(|key| {
+                let key_path = key.path();
+                let value = match key_path.as_str() {
+                    "census.directories" => census::shown(&config.census.directories),
+                    _ => keys::json(key, config),
+                };
+                KeyValue {
+                    key: key_path,
+                    value,
+                }
             })
             .collect(),
         memory: MemorySplit {
             memory_bytes: derived.memory,
             fixed_bytes: derived.split.fixed,
             tor_bytes: if config.tor() { TOR } else { 0 },
+            rank_bytes: derived.split.maintain - MAINTAIN,
             clickhouse_bytes: derived.split.clickhouse,
             collect_bytes: derived.split.collect,
             serve_bytes: derived.split.serve,
@@ -63,6 +73,7 @@ pub(crate) fn loaded(config: &Config, derived: &Derived) -> Loaded {
         },
         filters: FilterPlan {
             live_kinds: derived.filters.live.clone(),
+            live_known: derived.filters.known,
             history_kinds: derived.filters.history.clone(),
             live_only: derived.filters.live_only.clone(),
             live: derived.filters.live_text(),

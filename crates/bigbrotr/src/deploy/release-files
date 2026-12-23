@@ -1,0 +1,35 @@
+#!/bin/sh
+# release-files DIR IMAGE VERSION: write the compose.yaml of a build and its SHA256SUMS into DIR
+# (docs/spec/deploy.md#compose, #signed-releases). IMAGE is the runtime image with its digest (<name>@sha256:<64 hex>),
+# VERSION the version of the first line, which `upgrade` and tests/acceptance/lib.sh read. The file is release.yaml of
+# this folder with the piece of each role in the place of its line `# join: <path>`. SHA256SUMS covers every file of DIR,
+# so the other files of a release are there before.
+set -eu
+fail() { echo "release-files: $*" >&2; exit 1; }
+[ $# -eq 3 ] || fail "usage: release-files DIR IMAGE VERSION"
+dir=$1 image=$2 version=$3
+[ -d "$dir" ] || fail "$dir is no folder"
+pinned='@sha256:[0-9a-f]{64}$'
+# grep reads line by line: a line end in a value is refused before it.
+case $image$version in *[!a-zA-Z0-9.:/@_-]*) fail "a character that no image or version has" ;; esac
+printf '%s\n' "$image" | grep -Eqx '[a-z0-9][a-zA-Z0-9.:/_-]*@sha256:[0-9a-f]{64}' || fail "$image names no image by its digest"
+printf '%s\n' "$version" | grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9a-z.]+)?' || fail "$version is no version"
+here=$(cd "$(dirname "$0")" && pwd)
+# The new file takes its place only whole and checked: a failure leaves DIR as it was.
+new=$(mktemp "$dir/.compose.XXXXXX")
+trap 'rm -f "$new"' EXIT
+awk -v root="$here/../../../.." -v image="$image" -v version="$version" '
+  $1 == "#" && $2 == "join:" {
+    piece = root "/" $3; lines = 0
+    while ((got = (getline line < piece)) > 0)
+      if (line !~ /^#/) { print (line == "" ? "" : "  " line); lines++ }
+    if (got < 0 || lines == 0) { print "release-files: no service in " $3 > "/dev/stderr"; exit 1 }
+    next
+  }
+  { sub(/__IMAGE__/, image); sub(/__VERSION__/, version); print }
+' "$here/release.yaml" > "$new" || fail "the pieces were not joined"
+loose=$(sed -n 's/^ *image: *\([^ ]*\).*/\1/p' "$new" | grep -Ev "$pinned" || true)
+[ -z "$loose" ] || fail "an image with no digest: $loose"
+chmod 644 "$new"
+mv "$new" "$dir/compose.yaml"
+(cd "$dir" && find . -maxdepth 1 -type f ! -name SHA256SUMS ! -name '.*' -printf '%f\n' | LC_ALL=C sort | xargs sha256sum) > "$dir/SHA256SUMS"

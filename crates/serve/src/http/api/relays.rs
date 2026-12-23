@@ -8,6 +8,10 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_query::{CheckFilter, RelayFilter, Scope, SessionFilter, country_code};
 
+use super::given::{
+    Between, CheckKind, CountedPer, Ended, Matching, OneRelay, Paged, RelayOrder, SessionMethod,
+    Version,
+};
 use super::{Answer, clock};
 use crate::http::params::{self, Params};
 use crate::http::{Caller, Document, Relay, Routes};
@@ -46,7 +50,7 @@ fn matching(p: &mut Params) -> RelayFilter {
 }
 
 /// The relays of the registry, with the counts of all of them
-#[utoipa::path(get, path = "/v1/relays")]
+#[utoipa::path(get, path = "/v1/relays", params(Matching, RelayOrder, Paged))]
 async fn relays(caller: Caller, mut p: Params) -> Answer<RelaysDoc> {
     let mut filter = matching(&mut p);
     filter.sort = p.one("sort", params::word).unwrap_or_default();
@@ -58,7 +62,7 @@ async fn relays(caller: Caller, mut p: Params) -> Answer<RelaysDoc> {
 }
 
 /// The number of relays per state, health, network or country, with their distinct addresses
-#[utoipa::path(get, path = "/v1/relays/counts")]
+#[utoipa::path(get, path = "/v1/relays/counts", params(CountedPer, Matching))]
 async fn counts(caller: Caller, mut p: Params) -> Answer<RelayCountsDoc> {
     let by = p.one("by", params::word).unwrap_or(RelaysBy::State);
     let filter = matching(&mut p);
@@ -69,7 +73,7 @@ async fn counts(caller: Caller, mut p: Params) -> Answer<RelayCountsDoc> {
 }
 
 /// One relay
-#[utoipa::path(get, path = "/v1/relays/{relay}")]
+#[utoipa::path(get, path = "/v1/relays/{relay}", params(OneRelay))]
 async fn relay(caller: Caller, Relay(url): Relay, p: Params) -> Answer<RelayDoc> {
     p.done()?;
     let doc = caller.query().relay(&url, caller.budget()).await?;
@@ -77,7 +81,11 @@ async fn relay(caller: Caller, Relay(url): Relay, p: Params) -> Answer<RelayDoc>
 }
 
 /// The checks of one relay and of its host, the newest first
-#[utoipa::path(get, path = "/v1/relays/{relay}/-/checks")]
+#[utoipa::path(
+    get,
+    path = "/v1/relays/{relay}/-/checks",
+    params(OneRelay, CheckKind, Between, Paged)
+)]
 async fn checks(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<ChecksDoc> {
     let (since, until) = p.range(clock);
     let filter = CheckFilter {
@@ -93,7 +101,11 @@ async fn checks(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Chec
 }
 
 /// The sessions of one relay, the newest first
-#[utoipa::path(get, path = "/v1/relays/{relay}/-/sessions")]
+#[utoipa::path(
+    get,
+    path = "/v1/relays/{relay}/-/sessions",
+    params(OneRelay, SessionMethod, Ended, Between, Paged)
+)]
 async fn sessions(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<SessionsDoc> {
     let (since, until) = p.range(clock);
     let filter = SessionFilter {
@@ -110,7 +122,7 @@ async fn sessions(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Se
 }
 
 /// The versions of the NIP-11 document of one relay, the one it gave last first
-#[utoipa::path(get, path = "/v1/relays/{relay}/-/nip11")]
+#[utoipa::path(get, path = "/v1/relays/{relay}/-/nip11", params(OneRelay, Paged))]
 async fn nip11(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Nip11VersionsDoc> {
     let page = p.page();
     p.done()?;
@@ -120,7 +132,11 @@ async fn nip11(caller: Caller, Relay(url): Relay, mut p: Params) -> Answer<Nip11
 }
 
 /// One version of the NIP-11 document of one relay
-#[utoipa::path(get, path = "/v1/relays/{relay}/-/nip11/{sha256}")]
+#[utoipa::path(
+    get,
+    path = "/v1/relays/{relay}/-/nip11/{sha256}",
+    params(OneRelay, Version)
+)]
 async fn nip11_version(
     caller: Caller,
     Relay(url): Relay,

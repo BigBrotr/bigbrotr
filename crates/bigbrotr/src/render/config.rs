@@ -11,13 +11,15 @@ use super::form::{
     thousands,
 };
 use super::inert::wide;
+use super::mark::Mark;
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
+use crate::config::exposed::{ExposedDoc, MARKED};
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
-use crate::doc::{ConfigCheckDoc, EstimateDoc, KeepPlan};
+use crate::doc::{ConfigCheckDoc, EstimateDoc, KeepPlan, RankPlan, RankPublishPlan};
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
@@ -202,9 +204,13 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
         ("census.canary", Value::Array(list)) if list.is_empty() => {
             "none → a pool of 9 active relays, 3 per probe".to_owned()
         }
-        ("census.canary" | "census.publish.relays", Value::Array(list)) if style.tty => {
+        ("census.canary" | "census.publish.relays" | "rank.publish.relays", Value::Array(list))
+            if style.tty =>
+        {
             first_items("relay", &texts(list))
         }
+        ("rank.seeds", Value::Array(list)) if list.is_empty() => "none: no ranking".to_owned(),
+        ("rank.seeds", Value::Array(list)) if style.tty => plural(list.len(), "key"),
         (_, Value::Array(list)) => texts(list).join(if style.tty { ", " } else { "," }),
         // The day that a duration means today.
         ("collect.since", Value::String(day)) if *day != v.written => {
@@ -261,8 +267,14 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     if style.tty {
         shares(s, doc, style);
     }
+    if let Some(rank) = &doc.rank {
+        ranking(s, rank, style);
+    }
     for note in &doc.notes {
         summary(s, style, "note", &lines(&note.replacen("; ", ";\n", 1)));
+    }
+    if let Some(x) = &doc.exposed {
+        exposed(s, x, style);
     }
     // What is on: the `setup` line names what is off, so with both targets off it says all.
     let on = |target: &str| !doc.setup.iter().any(|gap| gap.starts_with(target));
@@ -289,6 +301,129 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             summary(s, style, "files", &[lines.join(DOT)]);
         }
     }
+}
+
+/// The block `exposed`: a label and its lines; in a pipe one row for each label.
+fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
+    if style.tty {
+        s.push_str("exposed\n");
+    }
+    for (label, lines) in exposed_lines(x, style) {
+        if !style.tty {
+            let _ = writeln!(s, "exposed\t{label}\t{}", lines.join(" "));
+            continue;
+        }
+        let lines = lines.iter().flat_map(|l| words(l, WIDTH - VALUE));
+        for (i, line) in lines.enumerate() {
+            let head = if i == 0 {
+                format!("  {label}")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(s, "{head:<VALUE$}{line}");
+        }
+    }
+}
+
+fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
+    let on = |surface: &str| x.surfaces.iter().any(|s| s == surface);
+    let (surfaces, operators) = match (on("web"), on("api")) {
+        (true, true) => ("pages, api", "the status and configuration pages,"),
+        (true, false) => ("pages", "the status and configuration pages,"),
+        (false, _) => ("api", "the status and the configuration,"),
+    };
+    let published = [("NIP-66", x.publishes_nip66), ("NIP-85", x.publishes_nip85)];
+    let (Some(limits), Some(proxy)) = (&x.anonymous, &x.proxy) else {
+        let mut lines = vec![(surfaces, vec!["with a token only".to_owned()])];
+        let on = published.iter().filter(|(_, on)| *on);
+        let on: Vec<String> = on.map(|(name, _)| format!("{name} on")).collect();
+        if !on.is_empty() {
+            lines.push(("published", vec![on.join(DOT)]));
+        }
+        return lines;
+    };
+    let (mark, proxy) = match (proxy.profile, proxy.domain) {
+        (true, true) => (
+            Mark::Done,
+            "COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set",
+        ),
+        (true, false) => (
+            Mark::Attention,
+            "COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (false, _) if proxy.trusted_proxies > 0 => {
+            (Mark::Done, "your own, by [serve] trusted_proxies")
+        }
+        (false, _) => (
+            Mark::Attention,
+            "none, so no HTTPS: COMPOSE_PROFILES does not hold proxy",
+        ),
+    };
+    let published = published.map(|(name, on)| format!("{name} {}", if on { "on" } else { "off" }));
+    let mut lines = vec![
+        (
+            surfaces,
+            vec![
+                "to anyone, read-only: the record as it is stored".to_owned(),
+                format!("with a token only: {operators}"),
+                "the path of a relay with a secret path".to_owned(),
+                "never on this port: SQL, /metrics".to_owned(),
+            ],
+        ),
+        (
+            "one request",
+            vec![format!(
+                "at most {} rows, {} s, {} GB",
+                rounded(limits.request_rows),
+                limits.request_s,
+                gb_short(limits.request_memory_bytes)
+            )],
+        ),
+        (
+            "one address",
+            vec![format!(
+                "{} rows a minute, {} requests at once",
+                rounded(limits.address_rows_per_minute),
+                limits.address_requests
+            )],
+        ),
+        (
+            "all readers",
+            vec![
+                format!(
+                    "with no token, together: {} rows a minute (then 429),",
+                    rounded(limits.rows_per_minute)
+                ),
+                format!(
+                    "{} requests at once and {} waiting (then 503)",
+                    limits.requests, limits.waiting
+                ),
+            ],
+        ),
+    ];
+    if x.events.is_some() {
+        lines.push(("events", MARKED.map(str::to_owned).to_vec()));
+    }
+    lines.extend([
+        (
+            "relay",
+            vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+        ),
+        ("published", vec![published.join(DOT)]),
+        ("proxy", vec![format!("{} {proxy}", mark.show(style))]),
+    ]);
+    lines
+}
+
+/// A limit as docs/spec/api.md writes it: `20 M`, `2 G`.
+fn rounded(n: u64) -> String {
+    [(1_000_000_000, "G"), (1_000_000, "M")]
+        .into_iter()
+        .find(|(unit, _)| n >= *unit && n.is_multiple_of(*unit))
+        .map_or_else(
+            || thousands(n),
+            |(unit, sign)| format!("{} {sign}", n / unit),
+        )
 }
 
 /// Whether the generated files are those of this file, and who owns the folders that the services write in.
@@ -344,6 +479,10 @@ fn filter_lines(f: &FilterPlan) -> Vec<String> {
         _ => "live and history ask",
     };
     let mut text = match &f.live_kinds {
+        None if f.live_known => vec![
+            "live asks for the known kinds, history for all;".to_owned(),
+            "skipped kinds are dropped at admission".to_owned(),
+        ],
         None => vec![
             format!("{who} for all kinds;"),
             "skipped kinds are dropped at admission".to_owned(),
@@ -404,6 +543,13 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             gb(m.fixed_bytes - m.tor_bytes - GIB),
         ),
     ];
+    let memory = memory.into_iter().chain((m.rank_bytes > 0).then(|| {
+        format!(
+            "(maintain with {} for the ranking, 1/16 of memory)",
+            gb(m.rank_bytes)
+        )
+    }));
+    let memory: Vec<String> = memory.collect();
     summary(s, style, "memory", &memory);
 
     if e.collects {
@@ -533,6 +679,97 @@ fn traffic_lines<'a>(
     traffic
 }
 
+/// The view of the seeds and what `[rank.publish]` does with it, one line for each question of
+/// docs/spec/nip85.md#enable. On a terminal the lines stand under one heading, in a pipe each names it.
+fn ranking(s: &mut String, rank: &RankPlan, style: &Style) {
+    let hash = &rank.seeds_sha256;
+    let seeds = format!(
+        "{}{DOT}sha256 {}…{}{DOT}algorithm {}",
+        plural(usize::try_from(rank.seeds).unwrap_or(usize::MAX), "key"),
+        &hash[..4],
+        &hash[hash.len() - 4..],
+        rank.algorithm
+    );
+    let floor = match (rank.floor, rank.last_run) {
+        (Some(floor), Some(run)) => {
+            format!(
+                "{} keys above the uniform score in run {run}",
+                thousands(floor)
+            )
+        }
+        _ => "not known: no run has converged, or the runs were not read".to_owned(),
+    };
+    let mut lines = vec![("seeds", vec![seeds])];
+    if let Some(publish) = &rank.publish {
+        lines.insert(
+            0,
+            (
+                "effect",
+                vec![
+                    "maintain signs NIP-85 assertions of the floor set after each run: yes"
+                        .to_owned(),
+                ],
+            ),
+        );
+        let mode = publish.secret_mode.as_deref().unwrap_or("not known");
+        lines.insert(
+            1,
+            (
+                "secret",
+                vec![format!(
+                    "nip85_key (BIGBROTR_NIP85_KEY_FILE){DOT}mode {mode}"
+                )],
+            ),
+        );
+        lines.extend(published(publish));
+    }
+    lines.push(("floor", vec![floor]));
+    if style.tty {
+        let _ = writeln!(s, "ranking");
+    }
+    for (label, text) in lines {
+        let label = if style.tty {
+            format!("  {label}")
+        } else {
+            format!("ranking {label}")
+        };
+        summary(s, style, &label, &text);
+    }
+}
+
+/// The key that signs, and where its events go.
+fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
+    let mut service = vec![publish.service_key.clone()];
+    service.extend(
+        publish
+            .service_key_new
+            .iter()
+            .map(|why| format!("(new: {why})")),
+    );
+    let mut pushed = Vec::new();
+    match (publish.relays.as_slice(), publish.first_push_events) {
+        ([], _) => pushed.push("none ([rank.publish] relays is empty)".to_owned()),
+        (relays, first) => {
+            let relays: Vec<&str> = relays.iter().map(String::as_str).collect();
+            pushed.push(first_items("relay", &relays));
+            if let (Some(events), Some(bytes)) = (first, publish.first_push_bytes) {
+                pushed.push(format!(
+                    "first push {} events, about {} (estimate)",
+                    thousands(events),
+                    about_bytes(bytes)
+                ));
+                pushed.push("then the daily change set".to_owned());
+            }
+        }
+    }
+    let served = "no: the relay interface comes with v0.9".to_owned();
+    [
+        ("service", service),
+        ("served", vec![served]),
+        ("pushed", pushed),
+    ]
+}
+
 /// The bytes of an event, what the record takes on the disk and when history stops, by the header of the seed list;
 /// `free_known`: the free space of the data folder is.
 fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
@@ -610,6 +847,7 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     for (k, v) in [
         ("memory.fixed_bytes", m.fixed_bytes),
         ("memory.tor_bytes", m.tor_bytes),
+        ("memory.rank_bytes", m.rank_bytes),
         ("memory.clickhouse_bytes", m.clickhouse_bytes),
         ("memory.collect_bytes", m.collect_bytes),
         ("memory.serve_bytes", m.serve_bytes),

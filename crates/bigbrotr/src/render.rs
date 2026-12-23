@@ -26,6 +26,7 @@ pub(crate) mod meta;
 pub(crate) mod migrate;
 pub(crate) mod plan;
 pub(crate) mod query;
+pub(crate) mod reference;
 pub(crate) mod relay;
 pub(crate) mod screen;
 pub(crate) mod sql;

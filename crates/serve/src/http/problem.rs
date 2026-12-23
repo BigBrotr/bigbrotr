@@ -10,7 +10,7 @@ use bigbrotr_core::doc::{ProblemDoc, ProblemType, Quota, Sought};
 use bigbrotr_query::ReadError;
 use utoipa::IntoResponses;
 use utoipa::openapi::RefOr;
-use utoipa::openapi::response::{Response as Described, ResponseBuilder};
+use utoipa::openapi::response::Response as Described;
 
 use super::share::{BUSY_RETRY_S, Standing};
 
@@ -202,11 +202,10 @@ impl From<ReadError> for Problem {
     }
 }
 
-/// Every operation can end in a problem.
+/// The problems of an operation come from its place (`openapi::placed`).
 impl IntoResponses for Problem {
     fn responses() -> BTreeMap<String, RefOr<Described>> {
-        let problem = ResponseBuilder::new().description("bigbrotr.problem/1");
-        BTreeMap::from([("default".to_owned(), problem.build().into())])
+        BTreeMap::new()
     }
 }
 

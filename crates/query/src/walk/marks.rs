@@ -5,19 +5,19 @@
 
 use std::cmp::Reverse;
 use std::collections::HashMap;
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Body, Group, Reads, join};
+use super::{Body, Group, Reads, join, now};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, Periods, VANISH};
 
-/// The part of the budget of a page that its other reads leave for the marks.
+/// The parts of the rows and of the time of a page that its other reads leave for the marks.
 const KEPT: u64 = 16;
+const KEPT_TIME: u32 = 8;
 /// A `d` over this many bytes goes into a statement as its first bytes and its hash: it can be longer than a statement.
 const WHOLE_D: usize = 128;
 /// The most bytes of keys in one statement, under the 256 KiB of `max_query_size`.
@@ -193,10 +193,11 @@ fn conditions(columns: &str, mut terms: Vec<Term>) -> Vec<String> {
 }
 
 /// The reads of the marks of `rows`: those of `deletion`, each with a row `day` that has the last closed insert day of
-/// the table and the rows `levels` of `Periods`, then those of `current`.
+/// the table and the rows of `Periods`, then those of `current`.
 fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
     let requests = rows.iter().flat_map(|b| of(b).requests()).collect();
     let winners = rows.iter().filter_map(|b| of(b).winner()).collect();
+    let periods = Periods::sql();
     let requests = conditions("tk, target, author", requests)
         .into_iter()
         .map(|c| {
@@ -205,7 +206,7 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
                  FROM bigbrotr.deletion WHERE {c} AND scope = '' GROUP BY tk, target \
                  UNION ALL SELECT 'day', '', toUInt64(max(done_ins)) \
                  FROM bigbrotr.derived_state FINAL WHERE tbl = 'deletion' \
-                 UNION ALL SELECT DISTINCT 'levels', levels, toUInt64(0) FROM bigbrotr.config_log"
+                 UNION ALL {periods}"
             )
         });
     let winners = conditions("kind, pubkey, d", winners).into_iter().map(|c| {
@@ -220,16 +221,18 @@ fn reads(rows: &[&Body]) -> (Vec<String>, Vec<String>) {
 impl Reads<'_> {
     /// From here on the reads leave the part of the marks.
     pub(super) fn keep_for_marks(&mut self) {
-        self.kept = self.budget.max_rows_to_read / KEPT;
+        self.kept = (
+            self.budget.max_rows_to_read / KEPT,
+            self.budget.max_time / KEPT_TIME,
+        );
     }
 
     /// The marks of `rows`, items of a page in its order. Where their reads do not fit what is left of the budget,
-    /// those of the first half of the rows, down to `need`; then `422`.
+    /// those of the first half of the rows, down to one; then `422`.
     pub(crate) async fn marks(
         &mut self,
         f: &Filter,
         rows: &[&Body],
-        need: usize,
     ) -> Result<Vec<Marks>, ReadError> {
         if rows.is_empty() {
             return Ok(Vec::new());
@@ -237,7 +240,7 @@ impl Reads<'_> {
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
         let kept = std::mem::take(&mut self.kept);
         let n = self
-            .fitting(f, &groups, need, |n| {
+            .fitting(f, &groups, |n| {
                 let (requests, winners) = reads(&rows[..n]);
                 requests.into_iter().chain(winners).collect()
             })
@@ -246,20 +249,20 @@ impl Reads<'_> {
         let rows = &rows[..n?];
         let (of_requests, of_winners) = reads(rows);
         let mut requests = Requests::new();
-        let (mut is_known, mut levels) = (false, Vec::new());
+        let (mut is_known, mut periods) = (false, Vec::new());
         for sql in of_requests {
             for (tk, target, at) in self.fetch::<(String, String, u64)>(&sql, f).await? {
                 match tk.as_str() {
                     "day" => is_known = at > 0,
-                    "levels" => levels.push(target),
-                    _ => {
+                    "e" | "a" | "v" => {
                         requests.insert((tk, target), at);
                     }
+                    _ => periods.push((tk, target, at)),
                 }
             }
         }
         let requests = is_known.then_some(&requests);
-        let periods = Periods::of(&levels);
+        let periods = self.q.periods_of(periods).await?;
         let mut winners = Winners::new();
         for sql in of_winners {
             let rows = self.fetch::<(u16, String, String, u64, String)>(&sql, f);
@@ -267,9 +270,7 @@ impl Reads<'_> {
                 winners.insert((kind, pubkey, d), (at, id));
             }
         }
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
+        let now = now();
         Ok(rows
             .iter()
             .map(|b| {

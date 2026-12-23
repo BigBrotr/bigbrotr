@@ -2,12 +2,14 @@
 //! kinds that the requests of collect ask for by a policy. The encrypted group and the restricted set are lines of the
 //! kind registry (`kinds`).
 
+use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use crate::kinds::LINES;
 pub use crate::kinds::{ENCRYPTED, RESTRICTED};
-use crate::{Kind, Level};
+use crate::{Digest, Kind, Level, Sha256};
 
 /// The ephemeral kinds of NIP-01.
 pub const EPHEMERAL: RangeInclusive<u16> = 20000..=29999;
@@ -19,6 +21,13 @@ pub const KEPT_MAX: usize = 64;
 /// absence unknown, never a skipped kind as kept. So the note is at most 907 B: 64 runs of at most 13 B
 /// (`[65534,65535]`), 63 commas, 2 brackets and the 10 B of `"skipped":`.
 pub const RUNS_MAX: usize = 64;
+
+/// The most kinds of a `KindList` (start value): at 6 B a kind its `REQ` stays below 16,384 B
+/// (docs/spec/collect.md#live-filter).
+pub const LISTED_MAX: usize = 2_000;
+/// A line of the registry that names more kinds than this gives a `KindList` none of them: the 2,000 numbers of the job
+/// requests and results are mostly unused, and one that the record holds is listed as any other kind.
+const RANGE_MAX: u16 = 100;
 
 /// The class of a kind by NIP-01.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,6 +48,15 @@ impl Kind {
             30000..=39999 => Some(KindClass::Addressable),
             _ => None,
         }
+    }
+
+    /// An event of the kind can be a version that a newer one replaced (NIP-01): a relay lists the newest version only,
+    /// and can serve an older one by id until it deletes it.
+    pub fn has_versions(self) -> bool {
+        matches!(
+            self.class(),
+            Some(KindClass::Replaceable | KindClass::Addressable)
+        )
     }
 }
 
@@ -182,7 +200,7 @@ impl fmt::Debug for KindPolicy {
     }
 }
 
-/// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live, "The filter"), and the note of the `filter`
+/// What a `REQ` asks for, by the kind policy (docs/spec/collect.md#live-filter), and the note of the `filter`
 /// column of each session, live, `req` or `neg` (docs/spec/collect.md#sessions): `of` for the requests of the live
 /// socket and the note of the live rows, `history` for the history sessions and the note of every `req` or `neg` row.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,6 +274,89 @@ impl Kinds {
             .map(|r| format!("[{},{}]", r.start(), r.end()))
             .collect();
         format!(r#""{key}":[{}]"#, runs.join(","))
+    }
+}
+
+/// The kinds of a live `REQ` that are too many for the `filter` of each session row: the row names the list, and the
+/// table `kind_lists` of the record holds its kinds under that name (docs/spec/data.md#small-record). The name is the
+/// first 16 lowercase hex digits of the sha256 of the kinds in ascending order, joined by commas, so one set of kinds
+/// has one name.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KindList {
+    name: Arc<str>,
+    kinds: Arc<[Kind]>,
+}
+
+impl KindList {
+    fn new(kinds: &BTreeSet<Kind>) -> Self {
+        let text: Vec<String> = kinds.iter().map(|k| k.0.to_string()).collect();
+        let hash = Sha256::digest(text.join(","));
+        let name: String = hash[..8].iter().map(|b| format!("{b:02x}")).collect();
+        Self {
+            name: name.into(),
+            kinds: kinds.iter().copied().collect(),
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// In ascending order, at least one.
+    pub fn kinds(&self) -> &Arc<[Kind]> {
+        &self.kinds
+    }
+}
+
+/// What live lists on a relay when the policy keeps too many kinds to list them all (`Kinds::Skipped`): the kinds that
+/// are known (docs/spec/collect.md#live-filter).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveLists {
+    pub known: KindList,
+    /// `known` without the kinds that a relay can refuse to an anonymous reader (`Kind::is_private`).
+    pub public: KindList,
+}
+
+impl LiveLists {
+    /// The kept kinds that a NIP names, the kept ones of `record`, which come in the order of their use, and each kept
+    /// ephemeral kind, as history finds none of those: at most `LISTED_MAX`. `None`: live asks for all kinds. The policy
+    /// keeps at most half of the kinds that relays store, so its rules name what it keeps, and a list of known kinds
+    /// would leave out some that the installer named; or it keeps more than `KEPT_MAX` ephemeral kinds.
+    pub fn of(policy: &KindPolicy, record: impl IntoIterator<Item = Kind>) -> Option<Self> {
+        let kept = |k: &Kind| policy.level(*k) != Level::Skip;
+        let (ephemeral, stored): (Vec<Kind>, Vec<Kind>) = (0..=u16::MAX)
+            .map(Kind)
+            .partition(|k| k.class() == Some(KindClass::Ephemeral));
+        let ephemeral: Vec<Kind> = ephemeral.into_iter().filter(kept).collect();
+        let open = stored.iter().filter(|k| kept(k)).count() * 2 > stored.len();
+        if !open || ephemeral.len() > KEPT_MAX {
+            return None;
+        }
+        let named = LINES
+            .iter()
+            .filter(|l| l.last.0 - l.first.0 < RANGE_MAX)
+            .flat_map(|l| (l.first.0..=l.last.0).map(Kind));
+        let mut known = BTreeSet::new();
+        for k in ephemeral
+            .into_iter()
+            .chain(named)
+            .chain(record)
+            .filter(kept)
+        {
+            if known.len() == LISTED_MAX {
+                break;
+            }
+            known.insert(k);
+        }
+        let public: BTreeSet<Kind> = known.iter().copied().filter(|k| !k.is_private()).collect();
+        // Some relays read an empty list as every kind.
+        if public.is_empty() {
+            return None;
+        }
+        Some(Self {
+            known: KindList::new(&known),
+            public: KindList::new(&public),
+        })
     }
 }
 

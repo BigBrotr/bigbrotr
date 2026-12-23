@@ -64,7 +64,7 @@ pub(super) async fn events(visit: Visit, RawQuery(query): RawQuery) -> Result<Re
         // a window of arrivals has no count
         Count::Not
     } else {
-        match q.count(filter, budget).await {
+        match q.count(filter, None, budget).await {
             Ok(count) => Count::Of(Box::new(count)),
             // the list stands without its number
             Err(ReadError::QueryTooBroad { .. }) => Count::TooBroad,
@@ -402,6 +402,8 @@ struct EventsPage<'a> {
     notice: Option<Html>,
     /// The number of rows; `None`: no kind of the filter is stored, so there is no list.
     rows: Option<usize>,
+    /// The most rows of a page.
+    limit: usize,
     table: Html,
     list: &'a EventsDoc,
     count: Count,
@@ -445,6 +447,7 @@ impl<'a> EventsPage<'a> {
             title: title(&json, Some(filter.sort)),
             notice: skipped(list),
             rows: items.map(Vec::len),
+            limit: usize::from(filter.limit),
             table: Html::of(&Table {
                 rows: items.into_iter().flatten().map(row).collect(),
                 is_by_arrival,
@@ -476,6 +479,7 @@ impl<'a> EventsPage<'a> {
     fn basis(&self, count: &CountDoc) -> String {
         match count.basis {
             CountBasis::DistinctIds => format!("basis: distinct ids, {}", count.plan),
+            CountBasis::Locator => format!("basis: the locators of {}", count.plan),
             CountBasis::Statistics => "basis: the statistics of whole days".to_owned(),
         }
     }
@@ -498,6 +502,13 @@ impl<'a> EventsPage<'a> {
         } else {
             "Next page"
         }
+    }
+
+    /// How far a page read that ended at its budget: every event of the filter above it is on this page or before it.
+    fn read_to(&self) -> Option<Html> {
+        let is_short = self.rows.is_some_and(|rows| rows < self.limit);
+        let read_to = self.list.read_to.filter(|_| is_short)?;
+        Some(fmt::created_at(read_to))
     }
 
     fn at(&self) -> Html {
@@ -523,7 +534,7 @@ fn page(base: Page, address: &Address, filter: &Filter, as_of_ms: i64, json: &st
         as_of_ms: Some(as_of_ms),
         place: Some(Place::Events),
         json: vec![json.to_owned()],
-        cli: cli(address, filter),
+        cli: Some(cli(address, filter)),
         share: Some(Share {
             path: address.to(PATH, &["cursor", "limit"], &[]),
             description: "The stored events of one filter.".to_owned(),
@@ -572,16 +583,17 @@ fn skipped(list: &EventsDoc) -> Option<Html> {
     Some(notice.into())
 }
 
-/// The command that prints the same. `None` when the filter has a character that a reader cannot see.
-fn cli(address: &Address, filter: &Filter) -> Option<String> {
-    let mut command = format!("bigbrotr query {}", shell_word(&filter.canonical()));
+/// The command that prints the same. A character that a reader cannot see is an escape of the JSON of the filter.
+fn cli(address: &Address, filter: &Filter) -> String {
+    let filter_text = fmt::visible_json(&filter.canonical());
+    let mut command = format!("bigbrotr query {}", shell_word(&filter_text));
     if filter.limit != DEFAULT_LIMIT {
         command.push_str(&format!(" --limit {}", filter.limit));
     }
     if let Some(cursor) = address.values("cursor").next() {
         command.push_str(&format!(" --cursor {}", shell_word(cursor)));
     }
-    (fmt::visible(&command) == command).then_some(command)
+    command
 }
 
 /// The view that has the events of the filter: that of one author reads one key range.
@@ -656,7 +668,9 @@ fn refused(base: Page, address: &Address, filter: &Filter, form: Form, e: &ReadE
     }
     let doc = e.problem();
     let json = address.to(JSON, &[], &[]);
-    let adds = doc.fix.iter().map(|fix| change(fix, address, filter));
+    let fits = doc.fits.flatten().map(|fits| fits.since);
+    let adds = doc.fix.iter();
+    let adds = adds.map(|fix| change(fix, fits, address, filter));
     let notice = Notice {
         tone: Tone::Error,
         lead: "Refused: the filter needs more than one request budget".to_owned(),
@@ -684,8 +698,9 @@ fn refused(base: Page, address: &Address, filter: &Filter, form: Form, e: &ReadE
     })
 }
 
-/// One `fix` of the refusal. A field to add or to shorten leads to its input, and a shorter range to its list.
-fn change(fix: &str, address: &Address, filter: &Filter) -> Add {
+/// One `fix` of the refusal. A field to add or to shorten leads to its input, and a shorter range to its list: from
+/// `fits`, the time from which the filter is estimated inside the budget, else of the last days of its range.
+fn change(fix: &str, fits: Option<u64>, address: &Address, filter: &Filter) -> Add {
     let field = ["add ", "fewer "]
         .iter()
         .find_map(|verb| fix.strip_prefix(verb));
@@ -708,9 +723,10 @@ fn change(fix: &str, address: &Address, filter: &Filter) -> Add {
     }
     let now_s = u64::try_from(now_ms() / 1000).unwrap_or_default();
     let until = filter.until.map_or(now_s, |until| until.min(now_s));
-    let since = until
-        .saturating_sub(NARROW_S)
-        .max(filter.since.unwrap_or_default());
+    let since = fits.unwrap_or_else(|| {
+        let shorter = until.saturating_sub(NARROW_S);
+        shorter.max(filter.since.unwrap_or_default())
+    });
     let href = address.to(PATH, &["cursor", "month"], &[("since", &since.to_string())]);
     Add {
         href: Some(href),
@@ -784,6 +800,21 @@ mod tests {
         }
     }
 
+    // Property: a page that ends before its limit says how far it read, and a full one does not. Source of truth:
+    // `read_to` of docs/spec/api.md#res-events.
+    #[test]
+    fn a_short_page_says_how_far_it_read() {
+        let read = |doc: &mut EventsDoc| doc.read_to = Some(1_795_874_591);
+        let words =
+            "after <span class=\"d\"><span class=\"nowrap\">2026-11-28</span> 14:03:11</span>";
+        let page = page_of("kinds=1", read, Count::Not);
+        assert!(page.contains(words), "{page}");
+        let page = page_of("kinds=1&limit=2", read, Count::Not);
+        assert!(!page.contains("The request ended here"), "{page}");
+        let page = page_of("kinds=1", |doc| doc.read_to = None, Count::Not);
+        assert!(!page.contains("The request ended here"), "{page}");
+    }
+
     // Property: each change that the refusal names is a link that makes it: to the input of its field, which the page
     // has, or to the same filter with a shorter range; the page says what the document of the refusal says. Source of
     // truth: the `fix` of the core.
@@ -797,13 +828,24 @@ mod tests {
             "narrow since/until",
             "use SQL for scans",
         ];
-        let e = ReadError::QueryTooBroad {
-            budget: Some(bigbrotr_query::Budget::ANONYMOUS),
-            cause: bigbrotr_query::TooBroad::Time(None),
-            fix: fix.map(str::to_owned).to_vec(),
+        let refusal = |fits: Option<u64>| {
+            let e = ReadError::QueryTooBroad {
+                budget: Some(bigbrotr_query::Budget::ANONYMOUS),
+                cause: bigbrotr_query::TooBroad::Time(None),
+                fix: fix.map(str::to_owned).to_vec(),
+                fits,
+            };
+            let form = Form::new(&address, &filter);
+            refused(Page::default(), &address, &filter, form, &e).to_string()
         };
-        let form = Form::new(&address, &filter);
-        let page = refused(Page::default(), &address, &filter, form, &e).to_string();
+        // 2026-11-28 14:03:11 UTC, the time from which the core found that the filter fits
+        let page = refusal(Some(1_795_874_591));
+        assert!(
+            page.contains("since=1795874591\">narrow since/until</a>"),
+            "{page}"
+        );
+        assert!(page.contains("created from 2026-11-28 on"), "{page}");
+        let page = refusal(None);
         assert!(
             page.contains(r##"<a href="#f-authors">add authors</a>"##),
             "{page}"
@@ -842,7 +884,11 @@ mod tests {
             "SELECT id, kind, created_at, level, content\nFROM bb.event\nWHERE kind IN (1)\n  AND arrayExists(t -> t[1] \
              = 't' AND t[2] IN ('a\\')\\\\'), tags)\n  AND created_at >= 5\nORDER BY created_at DESC, id ASC\nLIMIT 100"
         );
-        let hidden = of("%23t=a%E2%80%AEb").unwrap();
+        let query = "%23t=a%E2%80%AEb";
+        let filter = Filter::of_parameters(&params::pairs(query).unwrap(), 0).unwrap();
+        let command = cli(&address(query), &filter);
+        assert!(command.contains(r#""a\u202eb""#), "{command}");
+        let hidden = of(query).unwrap();
         assert!(hidden.contains("('a\\xE2\\x80\\xAEb')"), "{hidden}");
         for query in ["relay=wss://r1.example", "sort=arrived_ms"] {
             assert_eq!(of(query), None, "{query}");

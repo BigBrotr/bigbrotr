@@ -406,6 +406,218 @@ async fn block_refusal_and_dry_run() {
     assert_eq!(state("wss://nos.lol:8080"), "active");
 }
 
+const INBOX: &str = "wss://nos.lol/Inbox";
+const ROOT: &str = "wss://nos.lol";
+
+// cli::alias_refusals. Property: each of these changes no registry row. Outside a terminal `relay alias` with no
+// confirmation, or with one that names another host, exits 2 and prints the whole command that goes on. With it: a target
+// on another host or port, the `ws` address of a `wss` one (the error line of the specification), the address itself, a
+// target that is an alias, an address that is an alias already or is blocked, and `--none` of a relay that is no alias
+// exit 2; an address or a target of no relay exits 4. With no ClickHouse nothing is written either. Source of truth:
+// docs/spec/cli.md#relay and docs/spec/census.md#scheme-pair, the rows read here.
+#[tokio::test]
+async fn alias_refusals() {
+    let (db, env) = installed().await;
+    record::pg(
+        &db,
+        "UPDATE relay SET state = 'blocked', health = 'unknown' WHERE id = 20; \
+         INSERT INTO relay (url, norm_version, host, network, state, health, state_at, discovered_at, discovered_source, \
+           alias_of, alias_method, alias_at) \
+         VALUES ('wss://nos.lol/copy', 1, 1, 'clearnet', 'alias', 'unknown', now(), now(), 'seed', 17, 'operator', now())",
+    )
+    .await;
+    let before = registry_rows(&db).await;
+    let copy = "wss://nos.lol/copy";
+    let refused = |url: &str, to: &[&str], confirm: Option<&str>, env: &[(&str, String)]| {
+        let confirm = confirm.map(|name| format!("--confirm={name}"));
+        let mut args = vec!["relay", "alias", url];
+        args.extend(to);
+        args.extend(confirm.as_deref());
+        let out = bigbrotr(&args, env, "");
+        assert_eq!(text(&out.stdout), "", "{args:?}");
+        (out.status.code().unwrap(), text(&out.stderr))
+    };
+    let whole = format!("  bigbrotr relay alias {INBOX} --of {ROOT} --confirm={INBOX}");
+    for given in [None, Some("relay.example.com"), Some("19")] {
+        let (code, said) = refused(INBOX, &["--of", ROOT], given, &env);
+        assert_eq!(code, 2, "{given:?}: {said}");
+        assert!(said.lines().any(|line| line == whole), "{said}");
+    }
+    let none = "wss://nos.lol/none";
+    let port = "wss://nos.lol:8080";
+    for (url, to, code, line) in [
+        (
+            INBOX,
+            &["--of", "wss://relay.example.com"][..],
+            2,
+            "error: an alias and its target are on one scheme, host and port",
+        ),
+        (
+            port,
+            &["--of", ROOT],
+            2,
+            "error: an alias and its target are on one scheme, host and port",
+        ),
+        (
+            ROOT,
+            &["--of", "ws://nos.lol"],
+            2,
+            "error: in a scheme pair the target is the wss address: bigbrotr relay alias ws://nos.lol --of wss://nos.lol",
+        ),
+        (
+            ROOT,
+            &["--of", ROOT],
+            2,
+            "error: an address is no alias of itself",
+        ),
+        (
+            INBOX,
+            &["--of", copy],
+            2,
+            "error: the target is an alias itself",
+        ),
+        (
+            copy,
+            &["--of", ROOT],
+            2,
+            "error: the address is an alias already",
+        ),
+        (
+            "wss://relay.example.com",
+            &["--of", "wss://relay.example.com/x"],
+            4,
+            "error: not found: no relay with this URL in the registry",
+        ),
+        (INBOX, &["--none"], 2, "error: the address is no alias"),
+        (
+            none,
+            &["--of", ROOT],
+            4,
+            "error: not found: no relay with this URL in the registry",
+        ),
+        (
+            INBOX,
+            &["--of", none],
+            4,
+            "error: not found: no relay with this URL in the registry",
+        ),
+        (
+            none,
+            &["--none"],
+            4,
+            "error: not found: no relay with this URL in the registry",
+        ),
+    ] {
+        let (found, said) = refused(url, to, Some(url), &env);
+        assert_eq!(
+            (found, said.lines().next()),
+            (code, Some(line)),
+            "{url} {to:?}: {said}"
+        );
+        assert_eq!(registry_rows(&db).await, before, "{url} {to:?}");
+    }
+    record::pg(
+        &db,
+        "UPDATE relay SET url = 'wss://nos.lol/shut' WHERE id = 20",
+    )
+    .await;
+    let before = registry_rows(&db).await;
+    let shut = "wss://nos.lol/shut";
+    let (code, said) = refused(shut, &["--of", ROOT], Some(shut), &env);
+    assert_eq!(code, 2, "{said}");
+    assert!(
+        said.contains("wss://nos.lol/shut is blocked; nothing was changed"),
+        "{said}"
+    );
+    let postgres_alone: Vec<(&str, String)> = env
+        .iter()
+        .map(|(name, value)| match *name {
+            // Nothing answers there.
+            "BIGBROTR_CLICKHOUSE_URL" => (*name, "http://bigbrotr:bigbrotr@127.0.0.1:9".to_owned()),
+            _ => (*name, value.clone()),
+        })
+        .collect();
+    let (code, said) = refused(INBOX, &["--of", ROOT], Some(INBOX), &postgres_alone);
+    assert_eq!(code, 1, "{said}");
+    assert_eq!(registry_rows(&db).await, before);
+}
+
+// Property: `relay alias --of` makes the address an alias with the reason `operator`, `--none` a relay of its own again;
+// each says the version of the relay map that the next day pass writes, or, when the loaded map holds the decision
+// already, that version. On a terminal the question names both relays and the copies of the address, the address typed
+// goes on, and another word changes nothing. Source of truth: docs/spec/cli.md#relay (the example), the log rows and the
+// sessions written here (3 copies).
+#[tokio::test]
+async fn alias_and_undo() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    record::ch(
+        &db,
+        &format!(
+            "INSERT INTO sessions (id, relay, started, ended, method, status, t_from, t_to, found) \
+             VALUES (1, 19, fromUnixTimestamp64Milli({}), fromUnixTimestamp64Milli({}), 'req', 'ok', 0, 0, 3)",
+            now - HOUR,
+            now - HOUR / 2
+        ),
+    )
+    .await;
+    let before = registry_rows(&db).await;
+    let typed = |args: &[&str], answer: &str| {
+        terminal::run(
+            &[&["relay", "alias", INBOX], args].concat(),
+            answer,
+            |script| {
+                script.envs(env.iter().map(|(k, v)| (*k, v)));
+            },
+        )
+    };
+    let (code, said) = typed(&["--of", ROOT], "wss://nos.lol/other\n");
+    assert_eq!(code, Some(2), "{said}");
+    assert_eq!(registry_rows(&db).await, before);
+    let (code, said) = typed(&["--of", ROOT], &format!("{INBOX}\n"));
+    assert_eq!(code, Some(0), "{said}");
+    for line in [
+        "Make wss://nos.lol/Inbox (relay 19, active) an alias of wss://nos.lol (relay 17)?",
+        "Its 3 copies in all sessions stay in the record and count under wss://nos.lol from the next relay map.",
+        "Type the address to confirm: ",
+        "alias of wss://nos.lol · relay map version 1 at the next day pass · undo: bigbrotr relay alias wss://nos.lol/Inbox \
+         --none",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    let (code, said) = typed(&["--none"], &format!("{INBOX}\n"));
+    assert_eq!(code, Some(0), "{said}");
+    for line in [
+        "Make wss://nos.lol/Inbox (relay 19, alias of wss://nos.lol) a relay of its own again?",
+        // No day pass wrote the first decision.
+        "wss://nos.lol/Inbox · relay 19 · active · relay map version 0 holds it",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    let doc = document(
+        &["relay", "alias", INBOX, "--of", ROOT, "--confirm=nos.lol"],
+        &env,
+    );
+    assert_eq!(
+        doc,
+        serde_json::json!({
+            "format": "bigbrotr.relay.alias/1", "ok": true, "url": INBOX, "relay": 19, "state": "alias", "was": "active",
+            "alias_of": ROOT, "map_version": 1, "map_loaded": false
+        })
+    );
+    let log = "SELECT concat_ws(' ', from_state, to_state, alias_of, reason) FROM relay_state_log WHERE relay = 19 ORDER BY at";
+    let log = db.postgres().query(log, &[]).await.unwrap();
+    let log: Vec<String> = log.iter().map(|row| row.get(0)).collect();
+    assert_eq!(
+        log,
+        [
+            "active alias 17 operator",
+            "alias active operator",
+            "active alias 17 operator"
+        ]
+    );
+}
+
 // Property: `relay normalize` names each rule that changed a URL in words with its number, in rule order: the two of
 // the example of the specification, and each other rule once. Source of truth: docs/spec/cli.md#relay (the example)
 // and the table of docs/spec/census.md#url-rules; the canonical forms worked by hand.

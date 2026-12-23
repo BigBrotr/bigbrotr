@@ -11,231 +11,23 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::Input;
-use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
+use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError, plan};
 use bigbrotr_store::ops::{Hooks, repair};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
+use common::fixture::{A2, A3, A4, Ev, TWIN1, fixture, id_of, insert_events, tag};
 use common::{
-    A1, ALL, ANSWER, INS, T0, database, direct, filter, ids_of, next_of, query, rebuild, run,
-    too_broad, with_limit,
+    A1, ALL, ANSWER, INS, Reads, T0, bodies, by, counted, database, direct, filter, ids_of,
+    next_of, now, query, rebuild, rows, run, too_broad, with_limit,
 };
 
-const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
-const A3: &str = "3333333333333333333333333333333333333333333333333333333333333333";
 /// The author of the 1,000 addresses of `limits_run`.
 const A5: &str = "5555555555555555555555555555555555555555555555555555555555555555";
-/// The first 8 bytes of A1: one `by_author` prefix and one `by_time` prefix for two authors.
-const A4: &str = "1111111111111111999999999999999999999999999999999999999999999999";
-/// Two ids with one 8-byte prefix and one `created_at`: one `id_index` group.
-const TWIN1: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000001";
-const TWIN2: &str = "aaaaaaaaaaaaaaaa000000000000000000000000000000000000000000000002";
 /// An id that no body has.
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
 
-/// The id of body `i`: its first byte out of the order of `i`, so the id order is not the insert order.
-fn id_of(i: usize) -> String {
-    format!("{:02x}{i:062x}", (i * 37 + 11) % 256)
-}
-
-#[derive(Clone, Debug)]
-struct Ev {
-    id: String,
-    pubkey: &'static str,
-    kind: u16,
-    created_at: u64,
-    level: &'static str,
-    tags: Vec<Vec<String>>,
-}
-
-fn tag(parts: &[&str]) -> Vec<String> {
-    parts.iter().map(|p| (*p).to_owned()).collect()
-}
-
-/// 60 bodies of four authors and five kinds, three per second, with tags of every form a filter meets: a value, two
-/// values, an upper-case name, a name with no value, a two-letter name, a `d` tag; two prefix twins; one body at the
-/// edges of the partitions of `created_at`.
-fn bodies() -> Vec<Ev> {
-    let authors = [A1, A2, A3, A4];
-    let kinds = [1, 1, 7, 30023, 0];
-    let mut out = Vec::new();
-    for i in 0..60 {
-        let mut tags = Vec::new();
-        if i % 2 == 0 {
-            tags.push(tag(&["e", &id_of(i + 1)]));
-        }
-        if i % 3 == 0 {
-            tags.push(tag(&["t", "nostr"]));
-        }
-        if i % 5 == 0 {
-            tags.push(tag(&["t", "bitcoin", "extra"]));
-        }
-        if i % 7 == 0 {
-            tags.push(tag(&["T", "Up"]));
-        }
-        if i % 11 == 0 {
-            tags.push(tag(&["t"]));
-        }
-        if i % 13 == 0 {
-            tags.push(tag(&["tt", "nostr"]));
-        }
-        let kind = kinds[i % 5];
-        if kind == 30023 {
-            tags.push(tag(&["d", &format!("d{}", i % 2)]));
-        }
-        out.push(Ev {
-            id: id_of(i),
-            pubkey: authors[i % 4],
-            kind,
-            created_at: T0 + u64::try_from(i / 3).unwrap(),
-            level: match i {
-                6 => "lean",
-                8 => "meta",
-                _ => "full",
-            },
-            tags,
-        });
-    }
-    for id in [TWIN1, TWIN2] {
-        out.push(Ev {
-            id: id.to_owned(),
-            pubkey: A2,
-            kind: 1,
-            created_at: T0 + 100,
-            level: "full",
-            tags: vec![tag(&["t", "nostr"])],
-        });
-    }
-    for (i, created_at) in [(70, 1_000_000), (71, 2_300_000_000)] {
-        out.push(Ev {
-            id: id_of(i),
-            pubkey: A3,
-            kind: 1,
-            created_at,
-            level: "full",
-            tags: vec![tag(&["t", "nostr"])],
-        });
-    }
-    out
-}
-
-fn quote(s: &str) -> String {
-    format!("'{}'", s.replace('\\', "\\\\").replace('\'', "\\'"))
-}
-
-/// The tags of an event at `meta` (docs/spec/data.md#levels).
-fn kept(e: &Ev) -> String {
-    let names: &[&str] = match e.kind {
-        30000..=39999 => &["d", "expiration"],
-        _ => &["expiration"],
-    };
-    let first = |name: &&str| e.tags.iter().find(|t| t.first().is_some_and(|n| n == name));
-    let tags: Vec<String> = names
-        .iter()
-        .filter_map(first)
-        .map(|t| {
-            format!(
-                "[{}]",
-                t.iter()
-                    .take(2)
-                    .map(|v| quote(v))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })
-        .collect();
-    format!("[{}]", tags.join(", "))
-}
-
-fn insert_events(rows: &[Ev]) -> String {
-    let rows: Vec<String> = rows
-        .iter()
-        .map(|e| {
-            let tags: Vec<String> = e
-                .tags
-                .iter()
-                .map(|t| format!("[{}]", t.iter().map(|v| quote(v)).collect::<Vec<_>>().join(", ")))
-                .collect();
-            let (tags, content) = match e.level {
-                "meta" => (kept(e), ""),
-                "lean" => (format!("[{}]", tags.join(", ")), ""),
-                _ => (format!("[{}]", tags.join(", ")), "text"),
-            };
-            format!(
-                "({}, unhex('{}'), {}, unhex('{}'), unhex(repeat('{}', 2)), {tags}, '{content}', 4, '{}', {INS})",
-                e.kind, e.pubkey, e.created_at, e.id, e.id, e.level
-            )
-        })
-        .collect();
-    format!(
-        "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) VALUES {}",
-        rows.join(", ")
-    )
-}
-
-/// The fixture: the bodies (one of them twice, in two parts, and the lean body raised to full in a later part), the
-/// relays 1 to 4 with 3 an alias of 1 in the relay map, a sighting of each body on relay 4 and on some of 1, 2 and 3,
-/// and every locator.
-async fn fixture() -> TempDb {
-    let db = database().await;
-    let bodies = bodies();
-    run(&db, &insert_events(&bodies)).await;
-    run(&db, &insert_events(&bodies[5..6])).await;
-    let mut raised = bodies[6].clone();
-    raised.level = "full";
-    run(&db, &insert_events(&[raised])).await;
-    run(
-        &db,
-        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
-         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
-         (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test'), \
-         (3, 'wss://r1-alias.example.com', 'clearnet', 3, now64(3), 'test'), \
-         (4, 'wss://r4.example.com', 'clearnet', 4, now64(3), 'test')",
-    )
-    .await;
-    let mut sightings = Vec::new();
-    for (i, e) in bodies.iter().enumerate() {
-        let mut on = vec![4];
-        if i % 2 == 0 {
-            on.push(1);
-        }
-        if i % 3 == 0 {
-            on.push(2);
-        }
-        if i % 5 == 1 {
-            on.push(3);
-        }
-        for relay in on {
-            sightings.push(format!(
-                "({}, unhex('{}'), {relay}, 'live', 0, fromUnixTimestamp64Milli({}), {INS}, {})",
-                e.created_at,
-                e.id,
-                // seen half a second after it was made: no version is from the future (data.md#current-state)
-                i64::try_from(e.created_at).unwrap() * 1000 + 500,
-                e.kind
-            ));
-        }
-    }
-    run(
-        &db,
-        &format!(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) VALUES {}",
-            sightings.join(", ")
-        ),
-    )
-    .await;
-    for sql in [
-        "INSERT INTO relay_canon (relay, canonical, version, at, reason) VALUES (3, 1, 1, now64(3), 'alias-test')"
-            .to_owned(),
-        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
-    ] {
-        run(&db, &sql).await;
-    }
-    rebuild(&db, &ALL).await;
-    db
-}
-
-/// Every page of `f` from the first, and the plan of the pages.
-async fn walk(q: &Query, f: &Filter) -> (Vec<String>, String) {
+/// Every page of `f` from the first, and the plans of the pages, each once.
+async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Vec<String>) {
     let mut ids = Vec::new();
     let mut after: Option<Cursor> = None;
     let mut plans = Vec::new();
@@ -249,7 +41,7 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, String) {
         after = next_of(&page);
         plans.push(page.page.plan);
         assert!(of_page.len() <= usize::from(f.limit));
-        // a page with a next is full
+        // a page with a next is full inside the budget
         let is_full = of_page.len() == usize::from(f.limit);
         assert!(after.is_none() || is_full, "{}", f.canonical());
         ids.extend(of_page);
@@ -265,9 +57,9 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, String) {
         }
         assert!(plans.len() < 200, "no end: {}", f.canonical());
     }
+    plans.sort();
     plans.dedup();
-    assert_eq!(plans.len(), 1, "{}", f.canonical());
-    (ids, plans.remove(0))
+    (ids, plans)
 }
 
 // Property: for one filter per row of docs/spec/api.md#read-paths that this build reads, the pages of the core, walked
@@ -284,7 +76,7 @@ async fn paths_equal_direct() {
     let has_tag = |name: &str, values: &str| {
         format!("arrayExists(t -> length(t) >= 2 AND t[1] = '{name}' AND t[2] IN ({values}), tags)")
     };
-    let cases: Vec<(String, Plan, String)> = vec![
+    let cases: Vec<(String, String)> = vec![
         (
             format!(
                 r#"{{"ids": ["{}", "{}", "{}", "{TWIN1}", "{MISSING}"], "kinds": [1, 7]}}"#,
@@ -292,7 +84,6 @@ async fn paths_equal_direct() {
                 id_of(10),
                 id_of(17)
             ),
-            Plan::IdIndex,
             format!(
                 "id IN (unhex('{}'), unhex('{}'), unhex('{}'), unhex('{TWIN1}')) AND kind IN (1, 7)",
                 id_of(3),
@@ -306,29 +97,27 @@ async fn paths_equal_direct() {
                 T0 + 3,
                 T0 + 15
             ),
-            Plan::EventsKey,
             format!(
-                "pubkey IN (unhex('{A1}'), unhex('{A2}')) AND kind IN (1, 7) AND created_at BETWEEN {} AND {}",
+                "({} OR {}) AND kind IN (1, 7) AND created_at BETWEEN {} AND {}",
+                by(A1),
+                by(A2),
                 T0 + 3,
                 T0 + 15
             ),
         ),
         (
             format!(r##"{{"authors": ["{A1}"], "#t": ["nostr"]}}"##),
-            Plan::ByAuthor,
-            format!("pubkey = unhex('{A1}') AND {}", has_tag("t", "'nostr'")),
+            format!("{} AND {}", by(A1), has_tag("t", "'nostr'")),
         ),
         (
             format!(r#"{{"authors": ["{A4}", "{A3}"]}}"#),
-            Plan::ByAuthor,
-            format!("pubkey IN (unhex('{A4}'), unhex('{A3}'))"),
+            format!("({} OR {})", by(A4), by(A3)),
         ),
         (
             format!(
                 r##"{{"#t": ["nostr", "bitcoin"], "kinds": [1], "until": {}}}"##,
                 T0 + 18
             ),
-            Plan::Tags,
             format!(
                 "{} AND kind = 1 AND created_at <= {}",
                 has_tag("t", "'nostr', 'bitcoin'"),
@@ -342,7 +131,6 @@ async fn paths_equal_direct() {
                 id_of(7),
                 id_of(13)
             ),
-            Plan::Tags,
             format!(
                 "{} AND {}",
                 has_tag(
@@ -352,41 +140,31 @@ async fn paths_equal_direct() {
                 has_tag("t", "'nostr'")
             ),
         ),
-        (
-            r##"{"#T": ["Up"]}"##.to_owned(),
-            Plan::Tags,
-            has_tag("T", "'Up'"),
-        ),
+        (r##"{"#T": ["Up"]}"##.to_owned(), has_tag("T", "'Up'")),
         // two tags whose names differ only in case: two conditions
         (
             r##"{"#t": ["nostr"], "#T": ["Up"]}"##.to_owned(),
-            Plan::Tags,
             format!("{} AND {}", has_tag("t", "'nostr'"), has_tag("T", "'Up'")),
         ),
         (
             r#"{"kinds": [1, 7]}"#.to_owned(),
-            Plan::ByTime,
             "kind IN (1, 7)".to_owned(),
         ),
         (
             format!(r#"{{"kinds": [30023, 0], "since": {}}}"#, T0 + 5),
-            Plan::ByTime,
             format!("kind IN (30023, 0) AND created_at >= {}", T0 + 5),
         ),
         (
             r#"{"kinds": [1], "until": 1500000000}"#.to_owned(),
-            Plan::ByTime,
             "kind = 1 AND created_at <= 1500000000".to_owned(),
         ),
         (
             format!(r#"{{"since": {}, "until": {}}}"#, T0 + 3, T0 + 15),
-            Plan::Window,
             format!("created_at BETWEEN {} AND {}", T0 + 3, T0 + 15),
         ),
-        ("{}".to_owned(), Plan::Window, "1".to_owned()),
+        ("{}".to_owned(), "1".to_owned()),
         (
             r#"{"relay": "wss://r1.example.com"}"#.to_owned(),
-            Plan::RelaySightings,
             "id IN (SELECT id FROM sightings WHERE relay IN (1, 3))".to_owned(),
         ),
         (
@@ -395,7 +173,6 @@ async fn paths_equal_direct() {
                 T0 + 2,
                 T0 + 12
             ),
-            Plan::RelaySightings,
             format!(
                 "id IN (SELECT id FROM sightings WHERE relay = 2) AND created_at BETWEEN {} AND {}",
                 T0 + 2,
@@ -404,39 +181,53 @@ async fn paths_equal_direct() {
         ),
         (
             r#"{"kinds": [1], "relay": "wss://r1-alias.example.com"}"#.to_owned(),
-            Plan::ByTime,
             "kind = 1 AND id IN (SELECT id FROM sightings WHERE relay IN (1, 3))".to_owned(),
         ),
         (
             format!(r#"{{"authors": ["{A2}"], "relay": "wss://r2.example.com"}}"#),
-            Plan::ByAuthor,
-            format!("pubkey = unhex('{A2}') AND id IN (SELECT id FROM sightings WHERE relay = 2)"),
+            format!(
+                "{} AND id IN (SELECT id FROM sightings WHERE relay = 2)",
+                by(A2)
+            ),
         ),
     ];
-    for (json, plan, cond) in &cases {
+    for (json, cond) in &cases {
         let expected = direct(&db, cond).await;
         assert!(!expected.is_empty(), "{json}: the fixture holds no answer");
+        // the plans that the table gives the filter
+        let of_filter = filter(json);
+        let plans: Vec<&str> = match plan::fixed(&of_filter) {
+            Some(plan) => vec![plan.as_str()],
+            None => plan::paths(&of_filter)
+                .iter()
+                .map(|path| path.main.plan().as_str())
+                .collect(),
+        };
         // pages of 1 on a few cases only: each page is a few statements, and the host of the gate is shared
-        let sizes: &[u16] = if matches!(plan, Plan::IdIndex | Plan::Window)
-            || json == r#"{"kinds": [1, 7]}"# {
+        let sizes: &[u16] = if json.starts_with(r#"{"ids"#) || json == r#"{"kinds": [1, 7]}"# {
             &[1, 5, 500]
         } else {
             &[5, 500]
         };
         for &n in sizes {
-            let f = filter(&with_limit(json, n));
-            assert_eq!(bigbrotr_query::plan::choose(&f), *plan, "{json}");
-            let (ids, got) = walk(&q, &f).await;
-            assert_eq!(got, plan.as_str(), "{json}");
+            let (ids, got) = walk(&q, &filter(&with_limit(json, n))).await;
+            assert!(
+                got.iter().all(|p| plans.contains(&p.as_str())),
+                "{json}: {got:?}"
+            );
             assert_eq!(ids, expected, "{json}, limit {n}");
         }
-        let count = q.count(&filter(json), ANSWER).await.unwrap();
+        let count = q.count(&of_filter, None, ANSWER).await.unwrap();
         assert_eq!(
             count.count,
-            Some(u64::try_from(expected.len()).unwrap()),
+            counted(&db, cond, None, count.basis).await,
             "{json}"
         );
-        assert_eq!(count.plan, plan.as_str());
+        assert!(
+            plans.contains(&count.plan.as_str()),
+            "{json}: {}",
+            count.plan
+        );
     }
 
     // `coordinates`: the current version of each coordinate, highest created_at, then lowest id (NIP-01)
@@ -478,7 +269,7 @@ async fn paths_equal_direct() {
             list.join(", ")
         ));
         let (ids, plan) = walk(&q, &f).await;
-        assert_eq!(plan, "address");
+        assert_eq!(plan, ["address"]);
         assert_eq!(ids, expected, "limit {n}");
     }
 
@@ -514,16 +305,137 @@ async fn paths_equal_direct() {
         );
         for limit in [1, 500] {
             let (ids, plan) = walk(&q, &filter(&with_limit(&json, limit))).await;
-            assert_eq!(plan, "id_index", "{json}");
+            assert_eq!(plan, ["id_index"], "{json}");
             assert_eq!(ids, both, "{json}, limit {limit}");
         }
-        let count = q.count(&filter(&json), ANSWER).await.unwrap();
+        let count = q.count(&filter(&json), None, ANSWER).await.unwrap();
         assert_eq!(
             (count.count, count.plan.as_str()),
             (Some(u64::try_from(n).unwrap()), "id_index"),
             "{json}"
         );
     }
+}
+
+/// 100,000 events of the last 30 days: 500 authors, the first with a tenth of them; kind 1 for most, 30023 for 100; the tag `t`
+/// is `many` on a third and `few` on 40, `p` is `many` on another third; relay 1 has every event, relay 2 one of 100.
+async fn mixed() -> TempDb {
+    let db = database().await;
+    let at = format!("{} + intDiv(number * 2592, 100)", now() - 30 * 86_400);
+    let row = [
+        "multiIf(number % 1000 = 7, 30023, number % 5 = 0, 7, 1)",
+        "if(number % 10 = 0, unhex(repeat('11', 32)), SHA256(toString(number % 499)))",
+        &at,
+        "arrayConcat(if(number % 3 = 0, [['t', 'many']], []), if(number % 2500 = 9, [['t', 'few']], []), \
+         if(number % 3 = 1, [['p', 'many']], []))",
+    ];
+    bodies(&db, "mixed", 100_000, row).await;
+    for sql in [
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test'), \
+         (2, 'wss://r2.example.com', 'clearnet', 2, now64(3), 'test')"
+            .to_owned(),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, arrayJoin(if(cityHash64(id) % 100 = 0, [1, 2], [1])), 'live', 0, \
+             fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events"
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+    rebuild(&db, &ALL).await;
+    db
+}
+
+// Property: for filters of one to four fields the core takes a path whose page reads at most twice the rows of the best
+// path of the filter, a rare field after a popular one, two popular fields and a quiet relay among them, and the page is
+// the same. Source of truth: `system.query_log` of the engine for the rows of each path, read one by one. A path stops at
+// 300,000 rows: what it read is then less than its page costs, so it hides no better path.
+#[tokio::test]
+async fn cheapest_path() {
+    let db = mixed().await;
+    let q = query(&db).await;
+    // the engine remembers the granules with no match, so the same read a second time counts fewer rows
+    let reader = db.reader().await;
+    run(
+        &db,
+        &format!(
+            "ALTER USER {reader} SETTINGS PROFILE 'bb_reader', PROFILE 'bb_reader_modes', use_query_condition_cache = 0"
+        ),
+    )
+    .await;
+    let few = r##""#t": ["few"]"##;
+    let many = r##""#t": ["many"]"##;
+    let cited = r##""#p": ["many"]"##;
+    let author = format!(r#""authors": ["{A1}"]"#);
+    let authors: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT lower(hex(pubkey)) AS a FROM events ORDER BY a LIMIT 200")
+        .fetch_all()
+        .await
+        .unwrap();
+    let authors = format!(r#""authors": ["{}"]"#, authors.join(r#"", ""#));
+    let quiet = r#""relay": "wss://r2.example.com""#;
+    let loud = r#""relay": "wss://r1.example.com""#;
+    let (one, rare) = (r#""kinds": [1]"#, r#""kinds": [30023]"#);
+    let time = &format!(r#""since": {}"#, now() - 20 * 86_400);
+    let (mut starts, mut asked) = (Vec::new(), Vec::new());
+    for fields in [
+        &[one][..],
+        &[&author],
+        &[few],
+        &[quiet],
+        &[&author, one],
+        &[&authors, one],
+        &[one, few],
+        &[rare, many],
+        &[many, cited],
+        &[few, cited],
+        &[one, quiet],
+        &[&author, quiet],
+        &[&authors, one, few],
+        &[&authors, rare, many],
+        &[one, many, loud],
+        &[few, quiet, time],
+        &[&author, one, many, quiet],
+        &[&authors, one, few, loud],
+        &[&author, rare, cited, time],
+    ] {
+        let f = filter(&format!(r#"{{{}, "limit": 20}}"#, fields.join(", ")));
+        let mut pages = Vec::new();
+        let paths = plan::paths(&f);
+        let mut names: Vec<String> = paths.iter().map(ToString::to_string).collect();
+        names.push("chosen".to_owned());
+        for path in paths.into_iter().map(Some).chain([None]) {
+            starts.push(Reads::from_now(&db).await);
+            let budget = Budget {
+                max_rows_to_read: path.as_ref().map_or(ANSWER.max_rows_to_read, |_| 300_000),
+                ..ANSWER
+            };
+            let page = q.events_by(&f, None, path, budget).await.unwrap();
+            pages.push((ids_of(&page), page.read_to.is_none()));
+        }
+        let fields = fields.join(", ");
+        let (chosen, _) = pages.last().unwrap();
+        for (page, is_end) in &pages {
+            let is_whole = page.len() == 20 || *is_end;
+            assert!(chosen.starts_with(page), "{fields}: {pages:?}");
+            assert!(!is_whole || page == chosen, "{fields}: {pages:?}");
+        }
+        asked.push((fields.chars().take(80).collect::<String>(), names));
+    }
+    let reads = starts[0].of_each(&db, &starts).await;
+    let mut reads = reads.iter().map(|reads| rows(reads));
+    let mut table = Vec::new();
+    let mut is_cheap = true;
+    for (fields, names) in asked {
+        let costs: Vec<(String, u64)> = names.into_iter().zip(&mut reads).collect();
+        let (chosen, paths) = costs.split_last().unwrap();
+        let best = paths.iter().map(|(_, rows)| *rows).min().unwrap();
+        is_cheap &= chosen.1 <= 2 * best;
+        table.push(format!("{} of {best}: {paths:?}: {fields}", chosen.1));
+    }
+    assert!(is_cheap, "{table:#?}");
 }
 
 // Property: the filter `coordinates` finds an addressable event stored at `meta` by its address, as one stored at `full`:
@@ -566,7 +478,7 @@ async fn addresses_at_meta() {
         let json = format!(r#"{{"coordinates": [{}]}}"#, list.join(", "));
         let (ids, plan) = walk(&q, &filter(&json)).await;
         let want: Vec<String> = want.iter().map(|i| id_of(*i)).collect();
-        assert_eq!((ids, plan.as_str()), (want, "address"), "{json}");
+        assert_eq!((ids, plan), (want, vec!["address".to_owned()]), "{json}");
     }
     let json = format!(
         r#"{{"ids": ["{}", "{}"], "coordinates": ["30023:{A1}:x"]}}"#,
@@ -737,7 +649,6 @@ async fn limits_run() {
                 kinds.join(", "),
                 quoted(&ids)
             ),
-            Plan::IdIndex,
             format!(
                 "id IN ({0}) AND pubkey IN ({1}) AND kind < 1000 AND \
                  arrayExists(t -> length(t) >= 2 AND t[1] = 'e' AND t[2] IN ({2}), tags)",
@@ -755,12 +666,10 @@ async fn limits_run() {
                 quoted(&authors),
                 kinds.join(", ")
             ),
-            Plan::EventsKey,
             format!("pubkey IN ({}) AND kind < 1000", unhexed(&authors)),
         ),
         (
             format!(r##"{{"#e": [{}], "limit": 500}}"##, quoted(&ids)),
-            Plan::Tags,
             format!(
                 "arrayExists(t -> length(t) >= 2 AND t[1] = 'e' AND t[2] IN ({}), tags)",
                 ids.iter()
@@ -770,16 +679,15 @@ async fn limits_run() {
             ),
         ),
     ];
-    for (json, plan, cond) in &cases {
+    for (json, cond) in &cases {
         let f = filter(json);
         let expected = direct(&db, cond).await;
         assert!(!expected.is_empty());
         let page = q
             .events(&f, None, ANSWER)
             .await
-            .unwrap_or_else(|e| panic!("{plan:?}: {e:?}"));
-        assert_eq!(page.page.plan, plan.as_str());
-        assert_eq!(ids_of(&page), expected, "{plan:?}");
+            .unwrap_or_else(|e| panic!("{e:?}"));
+        assert_eq!(ids_of(&page), expected, "{}", page.page.plan);
     }
 
     // 1,000 addresses of one author, each with an older version, the first 10 with a version from the future: the
@@ -849,7 +757,7 @@ async fn limits_run() {
     assert_eq!(page.page.plan, "id_index");
     assert!(page.page.next.is_none());
     assert_eq!(ids_of(&page), both);
-    assert_eq!(q.count(&f, ANSWER).await.unwrap().count, Some(500));
+    assert_eq!(q.count(&f, None, ANSWER).await.unwrap().count, Some(500));
 
     for extra in ["", r##", "#t": ["x"]"##] {
         let f = filter(&format!(
@@ -857,9 +765,9 @@ async fn limits_run() {
             list.join(", ")
         ));
         let (ids, plan) = walk(&q, &f).await;
-        assert_eq!(plan, "address");
+        assert_eq!(plan, ["address"]);
         assert_eq!(ids, expected, "{extra}");
-        let count = q.count(&f, ANSWER).await.unwrap();
+        let count = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(count.count, Some(1_000));
     }
 
@@ -1008,7 +916,7 @@ async fn budget_refuses_before_running() {
     ] {
         let err = q.events(&filter(&json), None, small).await.unwrap_err();
         versions = refused(&err, &json, plan, at_least);
-        let counted = q.count(&filter(&json), small).await.unwrap_err();
+        let counted = q.count(&filter(&json), None, small).await.unwrap_err();
         assert_eq!(counted.problem().status, 422);
     }
     // `ids` with `coordinates`: the `id_index` rows of the note and its body are inside the budget, the versions of the
@@ -1034,7 +942,7 @@ async fn budget_refuses_before_running() {
         let f = filter(&json);
         for err in [
             q.events(&f, None, late).await.unwrap_err(),
-            q.count(&f, late).await.unwrap_err(),
+            q.count(&f, None, late).await.unwrap_err(),
         ] {
             too_broad(&err);
             assert!(
@@ -1058,17 +966,27 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            44,
+            133,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
-    // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range where
-    // the path reads in key order, then the hour and its 12 halves down to one second; a count and `address`: one. The
-    // page of `ids` with `coordinates` read the `id_index` rows and the body of its id, and ended at the estimate of the
-    // versions; then the page inside the budget: the estimate of the range of `by_time`, its batch, then the bodies and
-    // their marks, each estimated and read
-    let mut expected = vec!["query by_time estimate"; 1 + 13 + 1];
-    expected.extend(["query events_key estimate"; 13 + 1]);
+    // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range, then
+    // the hour and its 12 halves down to one second. An author with a kind has three paths, each estimated every time, and
+    // `events` in key order first, for the hour and four halves. A count: the whole range, 1970 to `until`, by each path,
+    // then by the best one, with its halves for the `since` that fits: 31 down to one second of `by_time`, whose granule
+    // never does, and 21 to the last granule of `events`, of 904 rows. `address`: one. The page of `ids` with `coordinates` read the `id_index` rows
+    // and the body of its id, and ended at the estimate of the versions; then the page inside the budget: the estimate of
+    // the range of `by_time`, its batch, then the bodies and their marks, each estimated and read
+    let mut expected = vec!["query by_time estimate"; 1 + 13 + 1 + 31];
+    let paths = [
+        "query events_key estimate",
+        "query by_author estimate",
+        "query by_time estimate",
+    ];
+    expected.extend(paths);
+    expected.extend([paths[0]; 5]);
+    expected.extend(paths.repeat(13 + 1));
+    expected.extend([paths[0]; 1 + 21]);
     expected.extend(["query address estimate"; 4]);
     expected.extend([
         "query id_index estimate",

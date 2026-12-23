@@ -24,9 +24,12 @@
   <p class="say">Not stored here: {% for text in self.not_found_shown() %}{% if !loop.first %}, {% endif %}<span class="id">{{ text }}</span>{% endfor %}{% if self.not_found_left() > 0 %} and {{ fmt::number(self.not_found_left()) }} more{% endif %}.</p>
   {%- endif %}
   {%- if *rows == 0 %}
-  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on: this request ended at its budget.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
+  <p class="say">{% if is_at_end %}No new event since this cursor.{% else if next.is_some() %}No event on this page. The list goes on.{% else %}No stored event{% if !is_first %} is left in{% else %} matches{% endif %} this filter.{% endif %}</p>
   {%- else %}
   {{ table }}
+  {%- endif %}
+  {%- if let Some(read_to) = self.read_to() %}
+  <p class="cap">The request ended here, at its budget or at the size of one answer: every event of the filter with a <code>created_at</code> after {{ read_to }} is on this page or on one before it.</p>
   {%- endif %}
   <div class="pager"><span>{% if is_at_end %}the end of the data at {{ self.at() }}{% else %}{% match self.total() %}{% when Some(total) %}events {{ fmt::number(1u8) }} to {{ fmt::number(rows) }} of {{ fmt::number(total) }}{% when None %}{{ fmt::number(rows) }} on this page{% endmatch %}{% if next.is_none() %}&nbsp;· the end of the list{% endif %}{% endif %}</span><span class="pager-r"><span class="sizes">{% for (n, href) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ href }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
   {%- if !is_first %}<a class="btn" href="{{ first }}">First page</a>{% endif %}

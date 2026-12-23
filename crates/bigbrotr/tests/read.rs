@@ -7,6 +7,8 @@
 #[path = "read/backup.rs"]
 mod backup;
 mod common;
+#[path = "read/discover.rs"]
+mod discover;
 #[path = "read/event.rs"]
 mod event;
 #[path = "read/meta.rs"]

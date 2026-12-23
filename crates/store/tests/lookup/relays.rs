@@ -1737,7 +1737,12 @@ async fn relay_list_filters() {
                 q: Some("R1".to_owned()),
                 ..RelayFilter::default()
             }),
-            urls_of(&db, "r.url ILIKE '%r1%'").await,
+            // the relay with `r1` in its path alone is not one of them
+            urls_of(
+                &db,
+                "r.host IN (SELECT id FROM host WHERE name ILIKE '%r1%')",
+            )
+            .await,
         ),
         (
             known(RelayFilter {

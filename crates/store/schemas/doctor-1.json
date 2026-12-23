@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.doctor/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DoctorDoc",
   "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
@@ -137,6 +138,8 @@
     "ok",
     "engines",
     "schema",
+    "data",
+    "invariants",
     "disk",
     "findings",
     "summary"
@@ -164,6 +167,7 @@
       },
       "required": [
         "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -213,7 +217,10 @@
       "required": [
         "events",
         "sightings",
-        "relays_with_sightings"
+        "relays_with_sightings",
+        "first_seen_min",
+        "first_seen_max",
+        "span_s"
       ]
     },
     "DiskFree": {
@@ -346,7 +353,7 @@
           "minimum": 0
         },
         "identity_sequences_behind_data": {
-          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,\n`sightings.src` and the runs that `prune --import` removed.",
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,\n`sightings.src` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -623,7 +630,8 @@
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms"
       ]
     }
   }

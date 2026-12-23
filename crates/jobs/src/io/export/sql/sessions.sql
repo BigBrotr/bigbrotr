@@ -31,6 +31,7 @@ SELECT
   arrayMap(x -> lower(hex(x)), s.unserved) AS unserved,
   toString(s.tls) AS tls,
   toString(s.status) AS status,
+  nullIf(s.compared, 0) AS compared,
   s.missing_known AS missing_known
 FROM sessions AS s FINAL
 WHERE s.status != 'open'

@@ -1,0 +1,458 @@
+//! The doors of the alias test (docs/spec/census.md#alias-test): the reference of an endpoint, which the census and
+//! collect read by one rule, the `alias_tests` rows, and the registry writes of a verdict on the session of the census
+//! lock.
+//!
+//! A verdict is one transaction (docs/spec/census.md#alias-test, "No alias points to an alias when it is decided"): the
+//! URL lock, then the rows of the tested relay and of each reference locked in id order and read again, the registry
+//! write, the `alias_tests` rows, the commit. So a verdict that is dropped, as a reference is no longer `active`,
+//! leaves no row of a test in either engine.
+
+use std::collections::HashMap;
+use std::time::SystemTime;
+
+use bigbrotr_core::RelayId;
+use bigbrotr_core::url::RelayUrl;
+use serde::Serialize;
+use tokio_postgres::Transaction;
+
+use crate::canon::{self, RegistryRow};
+use crate::census::CensusLock;
+use crate::pg::rows::candidate::Status;
+use crate::pg::rows::endpoint::Scheme;
+use crate::pg::rows::get;
+use crate::pg::rows::registry as rows;
+use crate::pg::rows::relay_state::{self, Decided};
+use crate::pg::{EndpointKey, RelayEndpoint, State, deadlock, relay_key};
+use crate::registry;
+use crate::{Error, Store, ch_error, pg_error};
+
+/// The `alias_method` of a decision of the alias test, and the `method` of its row.
+pub const METHOD: &str = "live-v1";
+
+/// The verdict of one run of a test.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Alias,
+    Separate,
+    Inconclusive,
+}
+
+/// The step that gave a verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    /// A result with no connection: the twin of a pair alias is not `active`.
+    None,
+    RandomPath,
+    /// The document rule.
+    Document,
+    Content,
+}
+
+/// One run of an alias test: a row of `alias_tests` (docs/spec/census.md#alias-row). In each pair the tested URL is
+/// first, then the reference.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AliasTest {
+    /// `None` for a candidate and for the random path of an endpoint test.
+    pub relay: Option<RelayId>,
+    pub url: RelayUrl,
+    pub reference: RelayId,
+    pub at_ms: i64,
+    pub step: Step,
+    /// `None`: no step 1, or no result of it.
+    pub catch_all: Option<bool>,
+    pub doc_norms: [Option<[u8; 32]>; 2],
+    pub events: [u16; 2],
+    pub overlap: f32,
+    pub access: [String; 2],
+    pub verdict: Verdict,
+}
+
+/// What the tests of one relay say.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Decision {
+    /// The tests that ran: a row each. Their references must still be `active` when the decision is written.
+    pub tests: Vec<AliasTest>,
+    /// `Some`: an alias of that relay.
+    pub alias_of: Option<RelayId>,
+    pub recheck_at: SystemTime,
+}
+
+/// What came of the write of a decision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wrote {
+    Written,
+    /// Another writer changed the row of the tested URL meanwhile: nothing is written.
+    Taken,
+    /// A reference is no longer `active`, or PostgreSQL ended the transaction to break a deadlock: nothing is written,
+    /// and the test runs again.
+    Dropped,
+}
+
+/// The relays of a read of the registry by id and URL, and the reference of each endpoint
+/// (docs/spec/census.md#alias-test): its root URL while that is `active`; else, when the root is an alias, the end of
+/// its chain by the rule of the relay map, while that is `active`; else its oldest `active` URL, the one with the
+/// lowest id.
+pub struct Registry<'r> {
+    relays: &'r [RelayEndpoint],
+    by_id: HashMap<RelayId, &'r RelayEndpoint>,
+    map: canon::Map,
+    references: HashMap<(i32, &'static str, i32), Stands>,
+}
+
+/// A relay that can be the reference of its endpoint: the least one is.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Stands {
+    path: bool,
+    relay: RelayId,
+    /// The relay itself, or the end of the chain of an alias.
+    reference: RelayId,
+}
+
+impl<'r> Registry<'r> {
+    pub fn new(relays: &'r [RelayEndpoint]) -> Registry<'r> {
+        let rows: Vec<RegistryRow> = relays
+            .iter()
+            .map(|r| RegistryRow {
+                relay: r.relay.id.0,
+                alias_of: r.alias.of.map(|of| of.0),
+                state_at_ms: r.alias.state_ms,
+            })
+            .collect();
+        let mut registry = Registry {
+            relays,
+            by_id: relays.iter().map(|r| (r.relay.id, r)).collect(),
+            map: canon::compute(&rows),
+            references: HashMap::new(),
+        };
+        for r in relays {
+            if let (Some(key), Some(this)) = (&r.key, registry.stands(r)) {
+                let first = registry.references.entry(endpoint(key)).or_insert(this);
+                *first = this.min(*first);
+            }
+        }
+        registry
+    }
+
+    fn stands(&self, r: &RelayEndpoint) -> Option<Stands> {
+        let reference = match r.relay.state {
+            State::Active => r.relay.id,
+            State::Alias if is_root(r) => {
+                let end = RelayId(self.map.of(r.relay.id.0));
+                self.relay(end)
+                    .filter(|e| e.relay.state == State::Active)?
+                    .relay
+                    .id
+            }
+            State::Alias | State::Dormant | State::Blocked => return None,
+        };
+        Some(Stands {
+            path: !is_root(r),
+            relay: r.relay.id,
+            reference,
+        })
+    }
+
+    pub fn relays(&self) -> &'r [RelayEndpoint] {
+        self.relays
+    }
+
+    pub fn relay(&self, id: RelayId) -> Option<&'r RelayEndpoint> {
+        self.by_id.get(&id).copied()
+    }
+
+    pub fn of_url(&self, url: &RelayUrl) -> Option<&'r RelayEndpoint> {
+        self.relays.iter().find(|r| r.relay.url == url.as_str())
+    }
+
+    /// The reference of the endpoint of `key`; `None` when no test runs there.
+    pub fn reference(&self, key: &EndpointKey) -> Option<&'r RelayEndpoint> {
+        self.relay(self.references.get(&endpoint(key))?.reference)
+    }
+
+    /// As `reference`, for the re-test of `alias`: with its row left out, as the chain of a root alias gives the
+    /// relay that this test asks about.
+    pub fn reference_for(&self, alias: RelayId, key: &EndpointKey) -> Option<&'r RelayEndpoint> {
+        let of_endpoint = self
+            .relays
+            .iter()
+            .filter(|r| r.relay.id != alias && r.key.as_ref().map(endpoint) == Some(endpoint(key)));
+        let first = of_endpoint.filter_map(|r| self.stands(r)).min()?;
+        self.relay(first.reference)
+    }
+}
+
+/// The endpoint of `key`: its host, scheme and port.
+fn endpoint(key: &EndpointKey) -> (i32, &'static str, i32) {
+    let scheme: Scheme = key.scheme;
+    (key.host, scheme.as_str(), key.port)
+}
+
+/// Whether the URL of `r` has no path.
+fn is_root(r: &RelayEndpoint) -> bool {
+    r.relay
+        .url
+        .split_once("://")
+        .is_some_and(|(_, rest)| !rest.contains('/'))
+}
+
+#[derive(clickhouse::Row, Serialize)]
+struct Row<'a> {
+    relay: u32,
+    url: &'a str,
+    reference: u32,
+    at: i64,
+    method: &'a str,
+    step: i8,
+    catch_all: Option<u8>,
+    doc_norm_relay: Option<[u8; 32]>,
+    doc_norm_ref: Option<[u8; 32]>,
+    n_relay: u16,
+    n_ref: u16,
+    overlap: f32,
+    access_relay: &'a str,
+    access_ref: &'a str,
+    verdict: i8,
+}
+
+impl Store {
+    /// Inserts one `alias_tests` row for each of `tests`: tests that change no relay.
+    pub async fn alias_tests(&self, tests: &[AliasTest]) -> Result<(), Error> {
+        if tests.is_empty() {
+            return Ok(());
+        }
+        let at = "insert the alias tests";
+        let mut insert = self
+            .clickhouse()
+            .insert::<Row<'_>>("alias_tests")
+            .await
+            .map_err(ch_error(at))?;
+        for t in tests {
+            let [relay, reference] = &t.access;
+            insert
+                .write(&Row {
+                    relay: t.relay.map_or(0, |r| r.0),
+                    url: t.url.as_str(),
+                    reference: t.reference.0,
+                    at: t.at_ms,
+                    method: METHOD,
+                    step: match t.step {
+                        Step::None => 0,
+                        Step::RandomPath => 1,
+                        Step::Document => 2,
+                        Step::Content => 3,
+                    },
+                    catch_all: t.catch_all.map(u8::from),
+                    doc_norm_relay: t.doc_norms[0],
+                    doc_norm_ref: t.doc_norms[1],
+                    n_relay: t.events[0],
+                    n_ref: t.events[1],
+                    overlap: t.overlap,
+                    access_relay: relay,
+                    access_ref: reference,
+                    verdict: match t.verdict {
+                        Verdict::Alias => 1,
+                        Verdict::Separate => 2,
+                        Verdict::Inconclusive => 3,
+                    },
+                })
+                .await
+                .map_err(ch_error(at))?;
+        }
+        insert.end().await.map_err(ch_error(at))
+    }
+}
+
+/// A relay as its re-test read it: its decision is written only while it is still that.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Was {
+    pub relay: RelayId,
+    pub state: State,
+    pub alias_of: Option<RelayId>,
+}
+
+impl CensusLock {
+    /// Enters the `waiting` candidate `url` at `at` by the decision of its alias test: `active`, or an `alias`
+    /// (`registry::entered`).
+    pub async fn tested(
+        &self,
+        store: &Store,
+        url: &RelayUrl,
+        at: SystemTime,
+        decision: &Decision,
+    ) -> Result<Wrote, Error> {
+        let step = "write the alias test of a candidate";
+        let mut pg = self.session().await;
+        let written = async {
+            let tx = pg.transaction().await.map_err(pg_error(step))?;
+            rows::lock(&tx, url).await?;
+            if !matches!(
+                rows::candidate_for_update(&tx, url).await?,
+                Some((Status::Waiting, _))
+            ) {
+                return Ok(Wrote::Taken);
+            }
+            if !references_active(&tx, &decision.tests).await? {
+                return Ok(Wrote::Dropped);
+            }
+            registry::entered(&tx, url, at, Some(decision)).await?;
+            store.alias_tests(&decision.tests).await?;
+            tx.commit().await.map_err(pg_error(step))?;
+            Ok(Wrote::Written)
+        };
+        dropped(written.await)
+    }
+
+    /// Writes the decision of a re-test of `was`, the relay of `url`, at `at`: an alias of `alias_of`, or `active`, with
+    /// the reason `alias-retest` in its log row when that changes it (`relay_state::decide`).
+    pub async fn retested(
+        &self,
+        store: &Store,
+        url: &RelayUrl,
+        was: Was,
+        at: SystemTime,
+        decision: &Decision,
+    ) -> Result<Wrote, Error> {
+        let step = "write the alias test of a relay";
+        let mut pg = self.session().await;
+        let written = async {
+            let tx = pg.transaction().await.map_err(pg_error(step))?;
+            rows::lock(&tx, url).await?;
+            let mut ids = references(&decision.tests);
+            ids.push(was.relay);
+            let locked = lock(&tx, &ids).await?;
+            let still = Locked {
+                id: was.relay,
+                state: was.state,
+                alias_of: was.alias_of,
+                operator: false,
+            };
+            if !locked.contains(&still) {
+                return Ok(Wrote::Taken);
+            }
+            if !active(&locked, &decision.tests) {
+                return Ok(Wrote::Dropped);
+            }
+            let alias_of = decision.alias_of.map(relay_key).transpose()?;
+            relay_state::decide(
+                &tx,
+                &Decided {
+                    relay: relay_key(was.relay)?,
+                    alias_of,
+                    method: METHOD,
+                    at,
+                    recheck_at: Some(decision.recheck_at),
+                    reason: "alias-retest",
+                },
+            )
+            .await?;
+            store.alias_tests(&decision.tests).await?;
+            tx.commit().await.map_err(pg_error(step))?;
+            Ok(Wrote::Written)
+        };
+        dropped(written.await)
+    }
+
+    /// Writes the end of an endpoint test into `aliases`, the path aliases of its endpoint and parent path that are
+    /// still that, and its row: `recheck_at`, and with `alias_at` the time of a test that keeps them aliases.
+    pub async fn aliases_tested(
+        &self,
+        store: &Store,
+        test: &AliasTest,
+        aliases: &[RelayId],
+        alias_at: Option<SystemTime>,
+        recheck_at: SystemTime,
+    ) -> Result<Wrote, Error> {
+        let step = "write the alias test of an endpoint";
+        let ids = aliases
+            .iter()
+            .map(|r| relay_key(*r))
+            .collect::<Result<Vec<i32>, Error>>()?;
+        let mut pg = self.session().await;
+        let written = async {
+            let tx = pg.transaction().await.map_err(pg_error(step))?;
+            if !references_active(&tx, std::slice::from_ref(test)).await? {
+                return Ok(Wrote::Dropped);
+            }
+            tx.execute(
+                "UPDATE relay SET recheck_at = $2, alias_at = coalesce($3, alias_at), \
+                   alias_method = CASE WHEN $3 IS NULL THEN alias_method ELSE $4 END \
+                 WHERE id IN (SELECT id FROM relay WHERE id = ANY($1) AND state = 'alias' \
+                   AND alias_method IS DISTINCT FROM 'operator' ORDER BY id FOR NO KEY UPDATE)",
+                &[&ids, &recheck_at, &alias_at, &METHOD],
+            )
+            .await
+            .map_err(pg_error(step))?;
+            store.alias_tests(std::slice::from_ref(test)).await?;
+            tx.commit().await.map_err(pg_error(step))?;
+            Ok(Wrote::Written)
+        };
+        dropped(written.await)
+    }
+}
+
+/// A transaction that PostgreSQL ended to break a deadlock is a dropped change (docs/spec/census.md#alias-test).
+fn dropped(written: Result<Wrote, Error>) -> Result<Wrote, Error> {
+    match written {
+        Err(e) if deadlock(&e) => Ok(Wrote::Dropped),
+        written => written,
+    }
+}
+
+/// A `relay` row that a decision locks.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Locked {
+    id: RelayId,
+    state: State,
+    alias_of: Option<RelayId>,
+    operator: bool,
+}
+
+/// The rows of `ids`, locked in id order, as the judgements of a round take them.
+async fn lock(tx: &Transaction<'_>, ids: &[RelayId]) -> Result<Vec<Locked>, Error> {
+    let at = "lock the relays of an alias test";
+    let keys = ids
+        .iter()
+        .map(|r| relay_key(*r))
+        .collect::<Result<Vec<i32>, Error>>()?;
+    let rows = tx
+        .query(
+            "SELECT id, state, CASE WHEN state = 'alias' THEN alias_of END, \
+               coalesce(alias_method = 'operator', false) \
+             FROM relay WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE",
+            &[&keys],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| {
+            Ok(Locked {
+                id: registry::relay_id(get(r, 0, at)?),
+                state: get(r, 1, at)?,
+                alias_of: get::<Option<i32>>(r, 2, at)?.map(registry::relay_id),
+                operator: get(r, 3, at)?,
+            })
+        })
+        .collect()
+}
+
+/// The references of `tests` that a verdict stands on: a result with no connection has a target that is not `active`.
+fn references(tests: &[AliasTest]) -> Vec<RelayId> {
+    tests
+        .iter()
+        .filter(|t| t.step != Step::None)
+        .map(|t| t.reference)
+        .collect()
+}
+
+fn active(locked: &[Locked], tests: &[AliasTest]) -> bool {
+    references(tests).iter().all(|r| {
+        locked
+            .iter()
+            .any(|l| l.id == *r && l.state == State::Active)
+    })
+}
+
+/// Locks the references of `tests` and says whether each is still `active`.
+async fn references_active(tx: &Transaction<'_>, tests: &[AliasTest]) -> Result<bool, Error> {
+    Ok(active(&lock(tx, &references(tests)).await?, tests))
+}
