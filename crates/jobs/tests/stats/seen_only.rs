@@ -1,9 +1,11 @@
 //! `seen_only_here`: the events of a month seen on one relay only, by what their author declared.
 
 use bigbrotr_jobs::stats::monthly::Run;
+use bigbrotr_jobs::stats::run::Slice;
 
 use crate::overlap::{MONTH, START, monthly_rows, run};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::run::{apart, sent, slice};
 
 const ROWS: &str = "\
 SELECT relay, month, declared, sum(n), max(as_of) FROM seen_only_here GROUP BY relay, month, declared \
@@ -129,8 +131,9 @@ pub(crate) async fn many(rig: &Rig) {
 }
 
 // Property: a month read in slices of at most 1,000 events gives the same rows, summed by their key, as in one slice,
-// and as the month event by event. Source of truth: the query of the test, which takes for each event the last list
-// before it, over `sightings` and `events`.
+// and as the month event by event, also when the engine has merged the parts of the slices. Source of truth: the query
+// of the test, which takes for each event the last list before it, over `sightings` and `events`, and
+// `system.query_log` for the slices.
 #[tokio::test]
 async fn seen_only_here_slices_exact() {
     let rig = Rig::new().await;
@@ -153,12 +156,18 @@ async fn seen_only_here_slices_exact() {
     assert_eq!(direct.len(), 8, "the relay 5 is on no list: {direct:?}");
     run(&rig, NAME, MONTH, ONE).await.unwrap();
     assert_eq!(rig.read(ROWS).await, direct);
-    let parts = "SELECT uniqExact(_part) FROM seen_only_here";
-    assert_eq!(rig.read(parts).await, ["1"]);
     run(&rig, NAME, MONTH, 1_000).await.unwrap();
+    // The engine merges the parts of a table at any time, so they do not tell the slices.
+    rig.ch("OPTIMIZE TABLE seen_only_here FINAL").await;
     assert_eq!(rig.read(ROWS).await, direct);
-    let slices: u64 = rig.read(parts).await[0].parse().unwrap();
-    assert!(slices >= 5, "{slices} slices of 5,000 events");
+    // 5,000 events and 20 lists take 6 slices or more, after the one of the first run.
+    let sent = sent(&rig, NAME, 7).await;
+    assert!(sent.iter().all(|s| s.code == 0), "{sent:?}");
+    let slices: Vec<Slice> = sent.iter().map(|s| slice(&s.query)).collect();
+    let (one, parts) = slices.split_first().unwrap();
+    assert!(parts.len() >= 6, "{parts:?}");
+    apart(parts);
+    assert_eq!((parts[0].a, parts[parts.len() - 1].b), (one.a, one.b));
 }
 
 // Property: a month built again has the newer `as_of` on every row and no cell of the run before it: an event that a
