@@ -63,7 +63,7 @@ Slack and Mattermost show the key `text` of the document, Discord shows `content
 installation, the alert with its value, the first command to type, and the page of the alert. Without the template, ntfy
 shows the whole document.
 
-The form for ntfy was tried on 2026-12-24 with an ntfy server 2.x. The others are those of the documentation of each
+The form for ntfy was tried on 2026-12-23 with a server of ntfy 2.39. The others are those of the documentation of each
 service: `notify test` below shows at once whether yours works.
 
 ## Know that the host is down { #heartbeat }
