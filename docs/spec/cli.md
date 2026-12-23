@@ -1674,8 +1674,8 @@ stop     safe: the same command starts the table again; until it ends, a read
 ✓ id_index rebuilt · 43 months · 2 min 11 s
 $ ./bigbrotr rebuild relay_day --drop-removed --dry-run
 plan     drop 2 months of relay_day · 184,201 rows · 2024-11 → 2024-12
-         these numbers cannot be computed again: the record rows of these
-         months are gone
+         these numbers cannot be computed again: the record rows of these months
+         are gone
 dry run: nothing was changed
 ```
 
