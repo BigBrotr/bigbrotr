@@ -2295,6 +2295,9 @@ fn keep_lines() {
             "keep-lines",
             &format!("relays = \"discovered\"\nsince = \"none\"\nkeep = \"{keep}\""),
         );
+        // A guard that every disk of a test engine is above.
+        let text = std::fs::read_to_string(&path).unwrap();
+        std::fs::write(&path, format!("{text}disk_free_min = \"1GB\"\n")).unwrap();
         let env = |name: &str| match name {
             "BIGBROTR_CLICKHOUSE_URL" => Some(clickhouse.to_owned()),
             "BIGBROTR_POSTGRES_URL" => Some(postgres.to_owned()),
