@@ -10,9 +10,11 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
+use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::config_log::policy;
 use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
+use bigbrotr_store::pg::rows::job::Raises;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused, rows};
@@ -22,47 +24,79 @@ use crate::{Budget, Query, ReadError};
 pub(crate) const DELETION: u16 = 5;
 /// The kind of a request to vanish (NIP-62).
 pub(crate) const VANISH: u16 = 62;
+/// The end of a writer that has not ended, in the rows of `Periods::sql`.
+const NEVER: u64 = u64::MAX;
 /// The kinds that `references` counts: notes, reposts, reactions, reposts of other kinds and zaps.
 const CITING: [u16; 5] = [1, 6, 7, 16, 9735];
 
-/// What wrote rows into the record, each as the levels that it wrote them at: a row of `config_log` for each start of
-/// collect, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no tags
+/// What wrote rows into the record, each with the levels that it wrote them at: a period of `config_log`, from one start
+/// of collect to the next, an import, and a prune. A raise from `meta` leaves the stored rows of the kind with no tags
 /// (docs/spec/config.md#change-level), so the level of today does not say that the record has them.
-pub(crate) struct Periods(Vec<Option<KindPolicy>>);
+#[derive(Default)]
+pub(crate) struct Periods {
+    writers: Vec<Writer>,
+    raises: Raises,
+}
+
+struct Writer {
+    /// `None`: they are not known.
+    levels: Option<KindPolicy>,
+    end: End,
+}
+
+/// The time after which the writer wrote no more, in Unix milliseconds, or the import run that has it.
+enum End {
+    At(i64),
+    Import(u16),
+}
+
+/// A row of `Periods::sql`: `until` and a time in Unix milliseconds, or `import` and the number of a run, about the
+/// levels between them.
+pub(crate) type PeriodRow = (String, String, u64);
 
 impl Periods {
-    /// The rows `levels` of `Periods`, each text once, in the form of `config_log.levels`. The kinds at `meta` of an
-    /// import are in its `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune
-    /// left are in the last `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any
-    /// kind but those of a request. A list that is not known gives an empty text, which has no level.
+    /// The rows of the writers, the levels in the form of `config_log.levels`. The kinds at `meta` of an import are in its
+    /// `imports` row (docs/spec/data.md#import-meta-kinds); those that the imports removed by a prune left are in the last
+    /// `prune_log` row that names them, and a prune to `meta` names its kind, or lowers events of any kind but those of a
+    /// request. A list that is not known gives an empty text, which has no level.
     pub(crate) fn sql() -> String {
         let citing = citing();
         format!(
-            "SELECT DISTINCT levels FROM (\
-               SELECT levels FROM bigbrotr.config_log \
-               UNION ALL SELECT if(has(meta, NULL), '', concat('{{', arrayStringConcat(arrayMap( \
-                 k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) \
-               FROM (SELECT arrayFilter(k -> k IS NULL OR k IN ({citing}, {DELETION}, {VANISH}), kinds) AS meta FROM (\
-                 SELECT meta_kinds AS kinds FROM bigbrotr.imports FINAL \
-                 UNION ALL SELECT {left} FROM (SELECT arg FROM bigbrotr.prune_log FINAL \
+            "SELECT source, levels, max(n) FROM (\
+               SELECT 'until' AS source, levels, leadInFrame(toUInt64(toUnixTimestamp64Milli(at)), 1, {NEVER}) \
+                 OVER (ORDER BY at ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS n \
+               FROM bigbrotr.config_log \
+               UNION ALL SELECT source, if(has(meta, NULL), '', concat('{{', arrayStringConcat(arrayMap( \
+                 k -> concat('\"', toString(k), '\":\"meta\",'), meta)), '\"default\":\"full\"}}')) AS levels, n \
+               FROM (SELECT source, n, \
+                 arrayFilter(k -> k IS NULL OR k IN ({citing}, {DELETION}, {VANISH}), kinds) AS meta FROM (\
+                 SELECT 'import' AS source, meta_kinds AS kinds, toUInt64(id) AS n FROM bigbrotr.imports FINAL \
+                 UNION ALL SELECT 'until', {left}, until FROM (\
+                   SELECT arg, toUInt64(toUnixTimestamp64Milli(updated)) AS until FROM bigbrotr.prune_log FINAL \
                    WHERE what = 'import' AND (state = 'done' OR JSONHas(arg, 'meta')) ORDER BY id DESC LIMIT 1) \
-                 UNION ALL SELECT if(JSONHas(arg, 'marked'), [{citing}], {lowered}) FROM bigbrotr.prune_log FINAL \
-                   WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
-               WHERE notEmpty(meta))",
+                 UNION ALL SELECT 'until', if(JSONHas(arg, 'marked'), [{citing}], {lowered}), \
+                   if(state = 'done', toUInt64(toUnixTimestamp64Milli(updated)), {NEVER}) \
+                 FROM bigbrotr.prune_log FINAL WHERE what = 'level' AND JSONExtractString(arg, 'to') = 'meta')) \
+               WHERE notEmpty(meta)) \
+             GROUP BY source, levels, if(source = 'import', n, 0)",
             left = kinds_of("meta"),
             lowered = kinds_of("kinds"),
         )
     }
 
-    /// From the rows of `sql`.
-    pub(crate) fn of(levels: &[String]) -> Periods {
-        Periods(levels.iter().map(|text| policy(text)).collect())
-    }
-
-    /// Whether some rows of `kind` came with no tags, or at levels that this build does not read.
+    /// Whether the record can hold a row of `kind` with no tags, or at levels that this build does not read: no raise that
+    /// is served started after the end of each writer of such rows.
     fn left_out_tags(&self, kind: u16) -> bool {
-        let is_meta = |p: &KindPolicy| p.level(Kind(kind)) == Level::Meta;
-        self.0.iter().any(|p| p.as_ref().is_none_or(is_meta))
+        let served = self.raises.served.get(&kind);
+        self.writers.iter().any(|writer| {
+            let end = match &writer.end {
+                End::At(ms) => Some(ms),
+                End::Import(run) => self.raises.ended.get(run),
+            };
+            let levels = writer.levels.as_ref();
+            levels.is_none_or(|levels| levels.level(Kind(kind)) == Level::Meta)
+                && !served.zip(end).is_some_and(|(served, end)| served > end)
+        })
     }
 }
 
@@ -134,8 +168,41 @@ impl Query {
 
     async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
         let sql = Periods::sql();
-        let levels: Vec<String> = self.read(&sql, "levels of the periods", rest).await?;
-        Ok(Periods::of(&levels))
+        let rows = self.read(&sql, "levels of the periods", rest).await?;
+        self.periods_of(rows).await.map_err(LookupError::Store)
+    }
+
+    /// The writers of `rows`, those of `Periods::sql`. Where one can have left rows with no tags of a kind that the
+    /// installation stores with them today, with the raises that brought them back since.
+    pub(crate) async fn periods_of(&self, rows: Vec<PeriodRow>) -> Result<Periods, Error> {
+        let writer = |(source, levels, n): PeriodRow| Writer {
+            levels: policy(&levels),
+            end: if source == "import" {
+                End::Import(u16::try_from(n).unwrap_or(0))
+            } else {
+                End::At(i64::try_from(n).unwrap_or(i64::MAX))
+            },
+        };
+        let mut periods = Periods {
+            writers: rows.into_iter().map(writer).collect(),
+            raises: Raises::default(),
+        };
+        let kinds = CITING.iter().chain(&[DELETION, VANISH]).copied();
+        let kinds: Vec<u16> = kinds
+            .filter(|kind| self.keeps_tags(*kind) && periods.left_out_tags(*kind))
+            .collect();
+        if !kinds.is_empty() {
+            let runs = periods
+                .writers
+                .iter()
+                .filter_map(|writer| match writer.end {
+                    End::Import(run) => Some(run),
+                    End::At(_) => None,
+                });
+            let runs: Vec<u16> = runs.collect();
+            periods.raises = self.coordination.lock().await.raises(&kinds, &runs).await?;
+        }
+        Ok(periods)
     }
 
     /// The word of `references` where the record can hold an event of a kind that it counts with no tags.
@@ -324,8 +391,11 @@ impl Query {
 
     /// Whether the installation stores the events of this kind and the record has the tags of each.
     pub(crate) fn has_tags(&self, kind: u16, periods: &Periods) -> bool {
-        let is_kept = matches!(self.kinds.level(Kind(kind)), Level::Lean | Level::Full);
-        is_kept && !periods.left_out_tags(kind)
+        self.keeps_tags(kind) && !periods.left_out_tags(kind)
+    }
+
+    fn keeps_tags(&self, kind: u16) -> bool {
+        matches!(self.kinds.level(Kind(kind)), Level::Lean | Level::Full)
     }
 
     /// Why an answer over the tags of the events of this kind is not known.

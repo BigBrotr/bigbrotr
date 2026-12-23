@@ -55,8 +55,8 @@ pub async fn deletions(
 
     let mut missing = Missing::default();
     let periods = Periods::sql();
-    let levels: Vec<String> = r.rows("levels of the periods", &periods, &[]).await?;
-    let periods = Periods::of(&levels);
+    let periods = r.rows("levels of the periods", &periods, &[]).await?;
+    let periods = q.periods_of(periods).await?;
     let unknown = KINDS.iter().find(|k| !q.has_tags(**k, &periods));
     let unknown = unknown.map(|k| q.not_known(*k));
     let (of_deletion, of_current) = (frame.left_out("deletion"), frame.left_out("current"));

@@ -6,9 +6,11 @@
 //! (docs/spec/flow.md#alerts), and `crates/bigbrotr` holds no PostgreSQL client (docs/spec/code.md#dependency-rules,
 //! rule 7).
 
+use std::collections::BTreeMap;
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use tokio_postgres::GenericClient;
 
 use super::open_epoch::BodyWriter;
@@ -504,6 +506,46 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
     })
 }
 
+/// How far the raises and the imports have come, by their `done` job rows, times in Unix milliseconds.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Raises {
+    /// The start of the newest refetch of a kind, where it left no event of the kind at `meta`
+    /// (docs/spec/collect.md#refetch).
+    pub served: BTreeMap<u16, i64>,
+    /// The end of an import run; one that runs or has stopped is not here.
+    pub ended: BTreeMap<u16, i64>,
+}
+
+async fn raises(c: &impl GenericClient, names: &[String]) -> Result<Raises, Error> {
+    let at = "read the ends of the raises and of the imports";
+    let rows = c
+        .query(
+            "SELECT DISTINCT ON (name) name, started, ended, \
+               coalesce(checkpoint -> 'end' ? 'left' AND NOT checkpoint -> 'end' -> 'left' ? 'meta', false) \
+             FROM job WHERE name = ANY($1) AND state = 'done' ORDER BY name, id DESC",
+            &[&names],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let mut raises = Raises::default();
+    for row in rows {
+        let name: String = get(&row, 0, at)?;
+        let started: Option<SystemTime> = get(&row, 1, at)?;
+        let ended: Option<SystemTime> = get(&row, 2, at)?;
+        let (of, time) = match name.split_once(':') {
+            Some(("import", run)) => (run, ended.map(|t| (&mut raises.ended, t))),
+            Some(("refetch", kind)) if get(&row, 3, at)? => {
+                (kind, started.map(|t| (&mut raises.served, t)))
+            }
+            _ => continue,
+        };
+        if let (Ok(n), Some((times, t))) = (of.parse(), time) {
+            times.insert(n, unix_ms(t));
+        }
+    }
+    Ok(raises)
+}
+
 impl Coordination {
     /// The last insert day of the last run of `month` (YYYYMM) for the table `table`, also of a run that found nothing
     /// to write. `None` before the first one, and for a position that this binary cannot read.
@@ -517,6 +559,18 @@ impl Coordination {
             .await?;
         let day = runs.as_ref().and_then(|runs| runs.get(month.to_string()));
         Ok(day.and_then(|day| u16::try_from(day.as_u64()?).ok()))
+    }
+
+    /// What the `done` rows of `refetch:<kind>` and `import:<run>` say of the kinds `kinds` and of the runs `imports`.
+    pub async fn raises(&self, kinds: &[u16], imports: &[u16]) -> Result<Raises, Error> {
+        let names = kinds.iter().map(|kind| format!("refetch:{kind}"));
+        let names = names.chain(imports.iter().map(|run| format!("import:{run}")));
+        let names: &Vec<String> = &names.collect();
+        self.run(Again::Always, |c| async move {
+            let raises = raises(&c, names).await;
+            (c, raises)
+        })
+        .await
     }
 
     /// The facts of the backup rules at `now`. Without a backup target the rules do not exist and maintain does not ask.
