@@ -21,7 +21,7 @@ const ROOTS: [&str; 6] = [
     "compose.yaml",
 ];
 
-/// The migration files added after the tag `0.1.0`, as `<engine>/<file>`: none until that tag. The pull request that
+/// The migration files added after the tag `1.0.0`, as `<engine>/<file>`: none until that tag. The pull request that
 /// adds such a file adds it here (docs/spec/data.md#fold).
 const AFTER_THE_TAG: [&str; 0] = [];
 
@@ -251,7 +251,7 @@ fn findings(files: &[(String, String)]) -> Vec<String> {
             let listed = AFTER_THE_TAG.contains(&format!("{engine}/{f}").as_str());
             if *f != "0001_record.sql" && !listed {
                 out.push(format!(
-                    "{dir}{f}:1: rule 1: a second migration file before the tag 0.1.0"
+                    "{dir}{f}:1: rule 1: a second migration file before the tag 1.0.0"
                 ));
             }
         }
