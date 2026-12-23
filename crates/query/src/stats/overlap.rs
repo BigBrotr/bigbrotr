@@ -10,7 +10,9 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
+use clickhouse::Row;
 use futures_util::{StreamExt, TryStreamExt, stream};
+use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day, month_name, next_month};
 use super::cursor::not_one;
@@ -223,6 +225,19 @@ pub(super) fn of_not_stored(months: Vec<u32>) -> Vec<NotStored> {
     months.into_iter().map(month).collect()
 }
 
+/// A stored pair with the insert day of its run, and the events of each of its two relays alone.
+#[derive(Row, Deserialize)]
+struct Stored {
+    run: u16,
+    a: u32,
+    url_a: String,
+    b: u32,
+    url_b: String,
+    shared: u64,
+    of_a: u64,
+    of_b: u64,
+}
+
 /// Where a list of pairs ends.
 #[derive(Clone, Copy)]
 pub(super) struct End {
@@ -356,18 +371,19 @@ async fn of_month(
                         GROUP BY r1, r2), \
               alone AS (SELECT r1 AS relay, events FROM pairs WHERE r1 = r2), \
               urls AS (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) \
-         SELECT p.run, p.r1, ua.url, p.r2, ub.url, p.events, a.events, b.events FROM pairs AS p \
-         INNER JOIN alone AS a ON a.relay = p.r1 INNER JOIN alone AS b ON b.relay = p.r2 \
+         SELECT p.run AS run, p.r1 AS a, ua.url AS url_a, p.r2 AS b, ub.url AS url_b, \
+                p.events AS shared, alone_a.events AS of_a, alone_b.events AS of_b FROM pairs AS p \
+         INNER JOIN alone AS alone_a ON alone_a.relay = p.r1 INNER JOIN alone AS alone_b ON alone_b.relay = p.r2 \
          INNER JOIN urls AS ua ON ua.id = p.r1 INNER JOIN urls AS ub ON ub.id = p.r2 \
          WHERE p.r1 != p.r2 AND {item} AND (ua.url, ub.url) > ({{a:String}}, {{b:String}}) \
          ORDER BY ua.url, ub.url LIMIT {limit}"
     );
     let params = [("a", after.0), ("b", after.1)];
-    let rows: Vec<(u16, u32, String, u32, String, u64, u64, u64)> =
-        r.rows("pairs of overlap", &sql, &params).await?;
-    let pair = |(run, a, url_a, b, url_b, shared, of_a, of_b)| {
-        let relays = ((a, url_a), (b, url_b));
-        Pair::new((month, run), relays, [shared, of_a, of_b], Form::Table)
+    let rows: Vec<Stored> = r.rows("pairs of overlap", &sql, &params).await?;
+    let pair = |p: Stored| {
+        let relays = ((p.a, p.url_a), (p.b, p.url_b));
+        let events = [p.shared, p.of_a, p.of_b];
+        Pair::new((month, p.run), relays, events, Form::Table)
     };
     Ok(rows.into_iter().filter_map(pair).collect())
 }
