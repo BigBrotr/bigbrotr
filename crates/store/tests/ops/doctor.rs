@@ -213,7 +213,7 @@ async fn finds_seeded_faults() {
 }
 
 /// Returns when a backend of this database other than the test's own waits on a lock.
-async fn waiting(db: &TempDb) {
+pub(crate) async fn waiting(db: &TempDb) {
     waiting_n(db, 1).await;
 }
 
@@ -698,7 +698,12 @@ async fn json_matches_schema() {
             .all(|n| n == 0)
     );
     assert_eq!(value["detached_parts"], 0);
-    for absent in ["invariants_checked_to", "parts", "prune"] {
+    for absent in [
+        "events_kept_by_prune",
+        "invariants_checked_to",
+        "parts",
+        "prune",
+    ] {
         assert!(value.get(absent).is_none(), "{absent}");
     }
     assert_eq!(
@@ -747,10 +752,10 @@ async fn json_matches_schema() {
 /// The insert day of the epoch of `record`: 2026-12-09.
 const D: Day = 20_796;
 /// One UTC day in milliseconds.
-const DAY_MS: i64 = 86_400_000;
+pub(super) const DAY_MS: i64 = 86_400_000;
 
 /// `doctor` on the insert day `today` with no bound on the wait, as `--full` when `full`; its exit code and document.
-async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
+pub(super) async fn doctor_on(db: &TempDb, today: Day, full: bool) -> (u8, DoctorDoc) {
     let doc = run_with(
         db.store(),
         Args {
@@ -808,7 +813,7 @@ async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
 }
 
 /// Checks every day that `closed_days` gives at `today`, as maintain does at the smallest memory; returns those days.
-async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
+pub(super) async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
     let days = closed_days(db.store(), today).await.unwrap();
     for d in &days {
         let checks = check_day(db.store(), *d, SystemTime::now(), SHARE_6GB)
@@ -857,10 +862,11 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // d + 1. With the mark false, d stays open while collect has no such row, with the collect lock held and with it free
 // (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
 // day that no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is
-// open again. A day that has not ended is never closed. A running import holds its own job lock and keeps the day open
-// the same way. The days come oldest first, from the first insert day of the record, and a checked day is not given
-// again. Source of truth: the rule of docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on
-// chosen insert days, the mark read with `Store::collect_clean`, and the locks taken here.
+// open again. A day that has not ended is never closed. A running import keeps the day open the same way while it holds
+// its own job lock, and with that lock free while an insert with an id of its run still runs. The days come oldest
+// first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
+// docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on chosen insert days, the mark read
+// with `Store::collect_clean`, and the locks taken here.
 #[tokio::test]
 async fn day_closure() {
     let db = TempDb::new().await;
@@ -945,11 +951,32 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1]
     );
+    // Its process dies in an insert: the lock is free, and D + 2 stays open until the engine has ended the insert.
+    let id = import_id(&db, 7, &token(&db).await);
+    insert_of_a_dead_client(&db, db.clickhouse().clone(), &id, 1_800_000_000).await;
     drop(import);
     within("the import lock is free", async {
-        while closed_days(db.store(), D + 4).await.unwrap().len() < 4 {}
+        let held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database = \
+                    (SELECT oid FROM pg_database WHERE datname = current_database())";
+        while db
+            .postgres()
+            .query_one(held, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            > 0
+        {}
     })
     .await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1]
+    );
+    kill(&db, &id).await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1, D + 2, D + 3]
+    );
 
     // The next take clears the mark: D + 3 is open again, and its first batch of a later day closes it.
     let lock = collect.collect_lock().await.unwrap();
@@ -1165,7 +1192,8 @@ async fn open_days_checked() {
     assert!(!finding.detail.contains("stored"), "{finding:?}");
 }
 
-// Property (restricted): the day closure reads no system table of ClickHouse. As the user `census`, which has no grant
+// Property (restricted): with no import that stopped before its end, the day closure reads no system table of
+// ClickHouse. As the user `census`, which has no grant
 // on `system.processes` (its read is ACCESS_DENIED), `closed_days` closes D and D + 1 where collect never ran, no day
 // after a collect that went with no clean end, and both again after a clean stop. Source of truth: the grants of
 // migrations/clickhouse, the lock taken and the mark set by a chain that ends normally here.
@@ -1308,7 +1336,7 @@ async fn no_unclean_stop_in_a_prune_pause() {
 }
 
 /// A PostgreSQL session of its own on the database of `db`; dropping it ends the session.
-async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
+pub(super) async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();
@@ -1403,7 +1431,7 @@ async fn stored_invariants() {
 }
 
 /// The `config_log` row of a start of collect at `at_ms` with `provenance` (`all` or `off`).
-async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
+pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
     db.clickhouse()
         .query(
             "INSERT INTO config_log (at, config_hash, provenance, levels) \
@@ -1423,7 +1451,8 @@ async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
 // `all`. One body with no sighting on each of D to D + 3: doctor counts the two of D and D + 2 on the open days and
 // with `--full`; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from them and the open
 // day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
-// and the rule of the spec (provenance `all` on day d).
+// and the rule of the spec (provenance `all` on day d). A row of `prune_kept` (docs/spec/data.md#prune-kept)
+// takes its own body out of the count and names it: the body of D with the insert day D, and nothing with another day.
 #[tokio::test]
 async fn provenance_off_days_left_out() {
     let db = TempDb::new().await;
@@ -1456,6 +1485,15 @@ async fn provenance_off_days_left_out() {
     let (exit, doc) = doctor_on(&db, today, false).await;
     assert_eq!((exit, record_checks(&doc)), (3, (0, 2)));
     assert_eq!(doc.invariants_checked_to.as_deref(), Some("2026-12-11"));
+
+    for (day, faults, kept) in [(D + 2, 2, 1), (D, 1, 2)] {
+        let row =
+            format!("INSERT INTO prune_kept SELECT {day}, 1700000000, unhex(repeat('c0', 32))");
+        db.clickhouse().query(&row).execute().await.unwrap();
+        let (exit, doc) = doctor_on(&db, today, true).await;
+        assert_eq!((exit, record_checks(&doc)), (3, (0, faults)), "{day}");
+        assert_eq!(doc.events_kept_by_prune, Some(kept));
+    }
 }
 
 /// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write
@@ -2625,6 +2663,55 @@ pub(crate) async fn token(db: &TempDb) -> String {
 /// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
     format!("chain:{}:{table}:{token}", db.name())
+}
+
+/// The id of an insert of the import run `run`, in the form of docs/spec/data.md#writer-stopped, built here.
+pub(crate) fn import_id(db: &TempDb, run: u16, token: &str) -> String {
+    format!("import:{}:{run}:1:{token}", db.name())
+}
+
+/// An insert of `ch` into `sightings` with the query id `id` whose client died: the engine goes on with it
+/// (docs/spec/data.md#writer-stopped). 5 rows of the relay 99 from the second `created_at` on land at once, then empty
+/// blocks keep it running for 1,800 s, as long as `within` waits, so only the test ends it.
+pub(crate) async fn insert_of_a_dead_client(
+    db: &TempDb,
+    ch: clickhouse::Client,
+    id: &str,
+    created_at: u64,
+) {
+    let insert = tokio::spawn({
+        let id = id.to_owned();
+        async move {
+            ch.query(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT ? + number, SHA256(toString(number)), 99, 'req', 0, now64(3), 20797, 1 FROM numbers(180000) \
+                 WHERE number < 10 OR sleepEachRow(0.01) != 0",
+            )
+            .bind(created_at)
+            .with_setting("query_id", id)
+            .with_setting("max_threads", "1")
+            .with_setting("max_block_size", "5")
+            .with_setting("min_insert_block_size_rows", "1")
+            .with_setting("min_insert_block_size_bytes", "1")
+            .execute()
+            .await
+        }
+    });
+    until_running(db, id).await;
+    within("the first block of the insert lands", async {
+        while db
+            .clickhouse()
+            .query("SELECT count() FROM sightings WHERE relay = 99")
+            .fetch_one::<u64>()
+            .await
+            .unwrap()
+            < 5
+        {}
+    })
+    .await;
+    insert.abort();
+    assert!(insert.await.unwrap_err().is_cancelled());
+    assert_eq!(running(db, id).await, 1);
 }
 
 /// The queries with the id `id` that run, as the admin user reads `system.processes`.

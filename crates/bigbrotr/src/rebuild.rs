@@ -13,7 +13,7 @@ use bigbrotr_jobs::stats::rebuild::{self as statistics, Leaving, Said};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::ops::rebuild::{self as locators, MonthDone, Rebuild};
 use bigbrotr_store::ops::stop::Stop;
-use bigbrotr_store::ops::{Checked, LOCATORS};
+use bigbrotr_store::ops::{Checked, REBUILT};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::{Error, Store, interrupt};
 use schemars::JsonSchema;
@@ -122,7 +122,7 @@ fn tables() -> Result<Vec<Table>, bigbrotr_jobs::Error> {
             Table::Statistics(name)
         }
     });
-    Ok(LOCATORS
+    Ok(REBUILT
         .into_iter()
         .map(Table::Locator)
         .chain(statistics)
