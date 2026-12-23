@@ -121,3 +121,8 @@ opt-level = 3
 codegen-units = 1
 lto = "thin"
 panic = "abort"             # a stuck process is worse than a restart
+
+# The binary crate alone in 4 units, so its last step uses 4 cores: 79 s, not 187 s (4 cores, 2026-12-23), and collect
+# uses the same CPU in the load test. The other crates, with the hot paths, stay whole. All crates in 4 units: no faster.
+[profile.release.package.bigbrotr]
+codegen-units = 4
