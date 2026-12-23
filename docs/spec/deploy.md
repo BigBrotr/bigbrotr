@@ -802,7 +802,7 @@ Nothing to type. An acknowledged epoch is on disk (fsync of the record), and the
 - `doctor` reports ClickHouse's detached parts: a part that ClickHouse moved aside at start as broken or unexpected is a problem with its table and partition.
 - `migrate` makes the SQL users again. ClickHouse 26.8 writes the file of a user, a settings profile or a workload with no fsync, so a power loss can leave such a file empty or older while the ledger names its migration as applied; the password step rewrites the file of each user at every start. At each start the user step drops a user whose file ClickHouse cannot read (code 515: no statement on that user works until then), runs again each statement of the applied ClickHouse files that makes a user, a grant, a revoke, a settings profile, the CPU resource or a workload, then sets each password ([Secrets](#secrets)). Test: `schema::users::earlier_objects_take_the_file`, its case `user_step_repairs_after_a_power_loss`. Not covered yet (#2038): an empty file of a settings profile stops ClickHouse at start (code 515, exit 3), before `migrate` can run.
 
-The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with `doctor --json`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
+The operator runs `bigbrotr status` (the verdict line) and `bigbrotr doctor`. If `doctor` names a broken part of a record table, delete nothing: open an issue with the file of `doctor --report`; if the rows matter, restore into a new data folder as in the rollback steps of [Restore](#restore).
 
 Release: v0.3
 
@@ -933,7 +933,7 @@ What comes from relays (bad signatures, slow relays, closed sockets, refusals) i
 | A relay gives no events | `bigbrotr relay show <url>` | AUTH required, paused (rate limit) or refuses this installation (class `refused`), unreachable from this installation (`down`) | the session outcome and the census state say which ([census.md#refused](census.md#refused)) |
 | Search off by itself | `TextIndexStopped`; `status`: "text index stopped: not enough memory" | the largest part of `events` holds more text than the ClickHouse share can index ([config.md#search-guard](config.md#search-guard)) | raise `memory` to the row of [config.md#search-cost](config.md#search-cost), or set `[search] enabled = false`; then `bigbrotr config env && docker compose up -d`, which restarts maintain |
 | Search by id: "index incomplete" | `DerivedLag` | locators rebuilding after a restore or a power loss | wait for maintain; the answer is not "not found" by design |
-| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with `doctor --json` |
+| `doctor` exits 3 | the invariants or detached parts; `RecordPartBroken` for a broken record part | a broken invariant: bug, corruption or a lying disk | delete nothing; `bigbrotr reconcile`, then `bigbrotr scrub`; open an issue with the file of `doctor --report` |
 
 Release: v0.3
 

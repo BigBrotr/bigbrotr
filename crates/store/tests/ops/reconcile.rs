@@ -112,6 +112,7 @@ async fn doctor(db: &TempDb) -> Invariants {
     match (OpsCmd::Doctor {
         full: false,
         strict: false,
+        report: false,
         facts: Default::default(),
     })
     .run(db.store())
@@ -659,6 +660,7 @@ async fn ended_session_opens_again() {
         OpsCmd::Doctor {
             full: false,
             strict: false,
+            report: false,
             facts: Default::default(),
         },
         OpsCmd::Scrub { sample: None },

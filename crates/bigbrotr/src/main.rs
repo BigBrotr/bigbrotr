@@ -27,6 +27,7 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod report;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -161,6 +162,12 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
+        Command::Store(StoreCmd::Ops(OpsCmd::Doctor {
+            full,
+            strict,
+            report: true,
+            ..
+        })) => report::command(full, strict, global, out),
         Command::Store(cmd) => {
             if matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }))
                 && let Some(refused) = deploy::foreign_folder(&global.config)

@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::ProblemDoc;
@@ -328,9 +329,34 @@ pub(crate) struct Out {
     clears: bool,
     style: Style,
     stderr_style: Style,
+    /// `kept`: what the command prints on stdout goes here, and what it prints on stderr goes nowhere.
+    kept: Option<Mutex<String>>,
 }
 
 impl Out {
+    /// The JSON output of a command that runs inside another one (`report`), for `taken`.
+    pub(crate) fn kept() -> Out {
+        let plain = || Style {
+            tty: false,
+            color: false,
+            quiet: true,
+        };
+        Out {
+            json: true,
+            ascii: false,
+            clears: false,
+            style: plain(),
+            stderr_style: plain(),
+            kept: Some(Mutex::default()),
+        }
+    }
+
+    /// What a `kept` output holds; empty for another one.
+    pub(crate) fn taken(self) -> String {
+        let kept = self.kept.unwrap_or_default();
+        kept.into_inner().unwrap_or_else(PoisonError::into_inner)
+    }
+
     pub(crate) fn new(global: &Global) -> Out {
         let env = |name: &str| std::env::var(name).ok();
         let dumb = dumb_terminal(&env);
@@ -358,6 +384,7 @@ impl Out {
                 color: colored(err_tty),
                 quiet: global.quiet,
             },
+            kept: None,
         }
     }
 
@@ -386,7 +413,8 @@ impl Out {
             ""
         };
         let result = self.result(doc, text)?;
-        write(&format!("{clear}{result}")).map_err(|e| closed(&e))
+        self.write(&format!("{clear}{result}"))
+            .map_err(|e| closed(&e))
     }
 
     /// `Err` is the exit code of a document that is no JSON.
@@ -445,7 +473,7 @@ impl Out {
         } else {
             Cow::Owned(self.people(text.to_owned()))
         };
-        write(&text)
+        self.write(&text)
     }
 
     /// A list (docs/spec/cli.md#output): the page that `page` names or, with `--all`, page after page until `next` is
@@ -521,11 +549,24 @@ impl Out {
     }
 
     fn stdout(&self, text: &str) -> u8 {
-        stdout(text)
+        self.write(text).map_or_else(|e| closed(&e), |()| 0)
+    }
+
+    fn write(&self, text: &str) -> std::io::Result<()> {
+        match &self.kept {
+            Some(kept) => {
+                let mut kept = kept.lock().unwrap_or_else(PoisonError::into_inner);
+                kept.push_str(text);
+                Ok(())
+            }
+            None => write(text),
+        }
     }
 
     fn stderr(&self, text: &str) {
-        let _ = std::io::stderr().lock().write_all(text.as_bytes());
+        if self.kept.is_none() {
+            let _ = std::io::stderr().lock().write_all(text.as_bytes());
+        }
     }
 }
 
@@ -537,10 +578,6 @@ fn write(text: &str) -> std::io::Result<()> {
 /// The exit code when stdout takes no more. A closed pipe (`| head`) is the reader's choice: nothing more to say.
 fn closed(e: &std::io::Error) -> u8 {
     u8::from(e.kind() != std::io::ErrorKind::BrokenPipe)
-}
-
-fn stdout(text: &str) -> u8 {
-    write(text).map_or_else(|e| closed(&e), |()| 0)
 }
 
 /// The longest answer read: every name that a question asks for (a month, a host, a URL) is shorter.
@@ -562,7 +599,7 @@ fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Op
 /// A usage error under `--json`: clap wrote the text on stderr, so only the document goes out, before `Out` exists.
 pub(crate) fn usage_doc(problem: &ProblemDoc) {
     if let Ok(line) = json_line(problem) {
-        stdout(&line);
+        let _ = write(&line);
     }
 }
 

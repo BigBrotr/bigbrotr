@@ -460,7 +460,7 @@ fn verdict_and_a_rule_that_goes() {
         (
             VerdictState::Fail,
             Some("RecordPartBroken"),
-            vec!["bigbrotr doctor --json".to_owned()]
+            vec!["bigbrotr doctor --report".to_owned()]
         )
     );
     i.backup = None;
