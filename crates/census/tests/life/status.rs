@@ -2,7 +2,7 @@
 
 use bigbrotr_census::canary::Pools;
 use bigbrotr_census::status::{self, Outward};
-use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Try};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Try};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -351,6 +351,10 @@ async fn probe_and_publish() {
     let pg = db.postgres();
     let put = async |key: u8, addr: &str, n: u8, signed: i64, tries: &[Option<Try>]| {
         let e = OwnEvent {
+            publication: match key == service {
+                true => Publication::Nip85,
+                false => Publication::Nip66,
+            },
             pubkey: [key; 32],
             addr: addr.to_owned(),
             id: [n; 32],

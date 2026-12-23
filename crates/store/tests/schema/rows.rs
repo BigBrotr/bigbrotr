@@ -6,7 +6,7 @@ use bigbrotr_store::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
-use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Send, Try};
+use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{
     self, Class, LiveFilter, Outcome, Refusal, Socket, Tick,
@@ -556,6 +556,7 @@ async fn tick_writes_only_changed_rows() {
 /// The event `b` of the test key at address `addr`, signed at `created_at`; its bytes say which one it is.
 fn own(b: u8, addr: &str, created_at: i64) -> OwnEvent {
     OwnEvent {
+        publication: Publication::Nip66,
         pubkey: id(0xaa),
         addr: addr.to_owned(),
         id: id(b),
@@ -589,7 +590,8 @@ async fn own_event_send_cascades() {
     let pg = db.postgres();
     let insert = async |b: u8, key: u8, addr: &str| {
         pg.execute(
-            "INSERT INTO own_events (pubkey, addr, id, kind, created_at, event) VALUES ($1, $2, $3, 30166, 1, 'x')",
+            "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
+             VALUES ('nip66', $1, $2, $3, 30166, 1, 'x')",
             &[&&id(key)[..], &addr, &&id(b)[..]],
         )
         .await
@@ -597,7 +599,7 @@ async fn own_event_send_cascades() {
     };
     let send = async |b: u8, relay: &str| {
         pg.execute(
-            "INSERT INTO own_event_send (event, relay_url) VALUES ($1, $2)",
+            "INSERT INTO own_event_send (event, relay_url, created_at) VALUES ($1, $2, 1)",
             &[&&id(b)[..], &relay],
         )
         .await
@@ -849,7 +851,8 @@ pub(crate) async fn marks_read_back<const N: usize>(marks: [(Table, &str, i32); 
 
 // Property: a send is due from its put until its OK, at each next try, and until the end of its event, each bound as
 // the caller gives it: due at the time of the next try and not one second before, given up at send_until, never for an
-// event with no end; only to the relay and of the keys that the caller names, at most limit, the longest due first. The
+// event with no end; only to the relay and of the publication that the caller names, at most limit, the newest event
+// first, and of two made in one second the one with the lower id. The
 // count of tries stops at 32,767. send_to adds the sends to the relays that have none, due at once, and leaves the
 // others as they are; times gives the created_at of each event of the kind. Source of truth: the delivery rules of
 // docs/spec/nip66.md#own-events and the times written here.
@@ -860,20 +863,21 @@ async fn own_event_sends_are_due() {
     let relays = ["wss://x/", "wss://y/"].map(str::to_owned);
     let mut endless = own(3, "30166:wss://c/", 100);
     endless.send_until = None;
-    let mut other = own(4, "30166:wss://a/", 99);
-    other.pubkey = id(0xbb);
+    // A key of a view that ended has its events in the table still: no caller names a key.
+    let mut other = own(4, "30382:a", 99);
+    (other.publication, other.pubkey) = (Publication::Nip85, id(0xbb));
     for e in [own(1, "30166:wss://a/", 100), own(2, "30166:wss://b/", 101)] {
         assert!(own_events::put(pg, &e, &relays).await.unwrap());
     }
     for e in [&endless, &other] {
         assert!(own_events::put(pg, e, &relays[..1]).await.unwrap());
     }
-    let of = [id(0xaa)];
     let due = async |at: u64, limit: i64| {
         let mut out = Vec::new();
         for relay in ["x", "y"] {
             let url = format!("wss://{relay}/");
-            let due = own_events::due(pg, t(at), &url, &of, limit).await.unwrap();
+            let due = own_events::due(pg, t(at), &url, Publication::Nip66, limit).await;
+            let due = due.unwrap();
             out.extend(
                 due.iter()
                     .map(|s| format!("{} {relay} {}", s.id[0], s.attempts)),
@@ -891,26 +895,25 @@ async fn own_event_sends_are_due() {
     let now = DAY_START;
     assert_eq!(
         due(now, 9).await,
-        ["1 x 0", "3 x 0", "2 x 0", "1 y 0", "2 y 0"]
+        ["2 x 0", "1 x 0", "3 x 0", "2 y 0", "1 y 0"]
     );
-    assert_eq!(due(now, 1).await, ["1 x 0", "1 y 0"]);
+    assert_eq!(due(now, 1).await, ["2 x 0", "2 y 0"]);
     assert_eq!(due(now, 0).await, Vec::<String>::new());
-    let keys = [id(0xaa), id(0xbb)];
-    let both = own_events::due(pg, t(now), "wss://x/", &keys, 9).await;
+    let ranks = own_events::due(pg, t(now), "wss://x/", Publication::Nip85, 9).await;
     assert_eq!(
-        both.unwrap()[0],
-        Send {
+        ranks.unwrap(),
+        [Send {
             id: id(4),
             event: b"event 4".to_vec(),
             attempts: 0,
-        }
+        }]
     );
 
     tried(1, "wss://y/", Try::Sent(t(now))).await;
     tried(1, "wss://x/", Try::Again(t(now + 60))).await;
     tried(2, "wss://x/", Try::Again(t(now + 30))).await;
     assert_eq!(due(now + 29, 9).await, ["3 x 0", "2 y 0"]);
-    assert_eq!(due(now + 60, 9).await, ["3 x 0", "2 x 1", "1 x 1", "2 y 0"]);
+    assert_eq!(due(now + 60, 9).await, ["2 x 1", "1 x 1", "3 x 0", "2 y 0"]);
     assert_eq!(due(now + 28_800, 9).await, ["3 x 0"]);
 
     pg.execute(

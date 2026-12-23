@@ -2304,17 +2304,19 @@ async fn interrupted_restore_says_what_it_left() {
 // document and its text name NIP-85 and the table that turns it on again. The file at the target stays as the backup took
 // it. That a file with publication off comes back unchanged is `publications_are_off`, and the files of the other tests
 // here. Of the own events the NIP-66 ones stay out with their sends, as the relays can hold newer ones
-// (`restore::no_send_until_on`), and one of another publication comes back with its send. Source of truth: the text and
+// (`restore::no_send_until_on`), and those of another publication come back with their sends. Source of truth: the text and
 // the rows written here and docs/spec/deploy.md#restore.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rank_publication_off() {
     let a = seeded().await;
     a.postgres()
         .batch_execute(
-            "INSERT INTO own_events (pubkey, addr, id, kind, created_at, event) \
-               SELECT '\\xaa', kind || ':', int4send(kind), kind, 1, 'x' \
-               FROM unnest(ARRAY[0, 10002, 10166, 30166, 30382]) AS kind; \
-             INSERT INTO own_event_send (event, relay_url) SELECT id, 'wss://out.example.com' FROM own_events",
+            "INSERT INTO own_events (publication, pubkey, addr, id, kind, created_at, event) \
+               SELECT p, convert_to(p, 'UTF8'), kind || ':', convert_to(p || kind, 'UTF8'), kind, 1, 'x' \
+               FROM (VALUES ('nip66', ARRAY[0, 10002, 10166, 30166]), ('nip85', ARRAY[0, 30382])) AS v(p, kinds), \
+                 unnest(kinds) AS kind; \
+             INSERT INTO own_event_send (event, relay_url, created_at) \
+               SELECT id, 'wss://out.example.com', created_at FROM own_events",
         )
         .await
         .unwrap();
@@ -2341,10 +2343,10 @@ async fn rank_publication_off() {
         ),
     );
     assert_eq!(std::fs::read_to_string(&toml).unwrap(), after);
-    let sql =
-        "SELECT string_agg(o.addr, ' ') FROM own_events o JOIN own_event_send s ON s.event = o.id";
+    let sql = "SELECT string_agg(o.publication || ' ' || o.addr, ' ' ORDER BY o.addr) \
+           FROM own_events o JOIN own_event_send s ON s.event = o.id";
     let row = b.postgres().query_one(sql, &[]).await.unwrap();
-    assert_eq!(row.get::<_, String>(0), "30382:");
+    assert_eq!(row.get::<_, String>(0), "nip85 0: nip85 30382:");
     let off: Vec<(&str, &str)> = doc
         .publication_off
         .iter()

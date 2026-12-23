@@ -1259,6 +1259,7 @@ CREATE TABLE level_raise (               -- a derived table to rebuild after a l
 );
 
 CREATE TABLE own_events (                -- events this installation signs for the network, exact bytes
+  publication text NOT NULL CHECK (publication IN ('nip66', 'nip85')),  -- the publication that signed it: its relays and its rests (nip66.md#own-events)
   pubkey     bytea NOT NULL,             -- the signing key: identity or key_file (NIP-66), a service key (NIP-85)
   addr       text NOT NULL,              -- 'kind:d' of the address; a NIP-85 kind 5 holds the address it deletes
   id         bytea NOT NULL UNIQUE,      -- event id
@@ -1276,8 +1277,12 @@ CREATE TABLE own_event_send (            -- one row per (event, listed relay)
   answer      text,                      -- last OK or CLOSED answer, or 'timeout'
   attempts    smallint NOT NULL DEFAULT 0,
   next_try_at timestamptz,               -- tries at 1, 5 and 30 min, then every 30 min
+  created_at  bigint NOT NULL,           -- that of the event: the sends of a relay go newest first
   PRIMARY KEY (event, relay_url)
 );
+
+-- The due sends of one relay in the order they go: a first push of NIP-85 leaves about 82,000 of them open.
+CREATE INDEX own_event_send_open ON own_event_send (relay_url, created_at DESC, event) WHERE sent_at IS NULL;
 
 CREATE TABLE governor (                  -- one row, upserted every 10 s by collect
   id         smallint PRIMARY KEY CHECK (id = 1),

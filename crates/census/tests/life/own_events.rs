@@ -17,6 +17,7 @@ use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Event, Kind, PubKey};
 use bigbrotr_replay::{Handle, Hostile, Server};
 use bigbrotr_store::Store;
+use bigbrotr_store::pg::rows::own_events::Publication::{self, Nip66, Nip85};
 use bigbrotr_store::testkit::Manual;
 use futures_util::{SinkExt, StreamExt};
 use tokio::net::TcpListener;
@@ -57,15 +58,23 @@ fn settings(relays: &[&RelayUrl]) -> Publish {
     }
 }
 
-/// The deliverer of the events of `keys` to `relays`, as a run of its own on `clock`.
-async fn deliver(w: &World, clock: &Manual, keys: &[u8], relays: &[&RelayUrl]) -> JoinHandle<()> {
+/// The deliverer of the events of `publications` to `relays`, as a run of its own on `clock`.
+async fn deliver(
+    w: &World,
+    clock: &Manual,
+    publications: &[Publication],
+    relays: &[&RelayUrl],
+) -> JoinHandle<()> {
     let net = w.dialer().await;
     let store = w.db.store_as("census").await;
     let clock = clock.clone();
-    let routes = [Route {
-        keys: keys.iter().map(|k| key(*k)).collect(),
-        relays: relays.iter().map(|r| (*r).clone()).collect(),
-    }];
+    let routes: Vec<Route> = publications
+        .iter()
+        .map(|publication| Route {
+            publication: *publication,
+            relays: relays.iter().map(|r| (*r).clone()).collect(),
+        })
+        .collect();
     tokio::spawn(async move { own::deliver(&net, &store, &clock, &routes).await })
 }
 
@@ -79,7 +88,7 @@ async fn put(store: &Store, kind: u16, d: &str, created_s: i64, relays: &[&Relay
         content: String::new(),
     };
     let life = (kind == 30_166).then_some(SEND_LIFE_S);
-    let event = own::signed(&signer(KEY), template, format!("{kind}:{d}"), life);
+    let event = own::signed(Nip66, &signer(KEY), template, format!("{kind}:{d}"), life);
     let relays: Vec<String> = relays.iter().map(|r| r.as_str().to_owned()).collect();
     assert!(store.put_own_event(&event, &relays).await.unwrap());
     event.event
@@ -304,7 +313,7 @@ async fn no_signing_when_off() {
 
     let store = w.db.store_as("census").await;
     let before = put(&store, 30_166, "wss://before.example/", T0 / 1_000, &[&out]).await;
-    let sent = deliver(&w, &Manual::new(w.clock.now()), &[KEY], &[&out]).await;
+    let sent = deliver(&w, &Manual::new(w.clock.now()), &[Nip66], &[&out]).await;
     until("the event of before is out", async || {
         received(&net, 24) == [before.clone()]
     })
@@ -347,7 +356,7 @@ async fn retry_same_bytes() {
     let clock = Manual::new(T0);
 
     net.kill(0).await;
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     rests_until(&clock, T0 + MIN).await;
     assert_eq!(
         sends(&w).await,
@@ -357,7 +366,7 @@ async fn retry_same_bytes() {
     net.restart(0).await.unwrap();
 
     let clock = Manual::new(T0 + MIN - 1);
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     rests_until(&clock, T0 + MIN - 1 + 10_000).await;
     assert_eq!(sends(&w).await[0].0, 1, "a try before its time");
     clock.set(T0 + MIN + 10_000);
@@ -374,7 +383,7 @@ async fn retry_same_bytes() {
     let refuses = publish_relay(&w, &net, 1, "refuses.test");
     let clock = Manual::new(T0);
     put(&store, 30_166, "wss://b/", T0 / 1_000, &[&refuses]).await;
-    let run = deliver(&w, &clock, &[KEY], &[&refuses]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&refuses]).await;
     for (tries, minute) in [(1, 1), (2, 5), (3, 30), (4, 60), (5, 90), (6, 120)] {
         rests_until(&clock, T0 + minute * MIN).await;
         let said = Some("blocked: not here".to_owned());
@@ -385,9 +394,9 @@ async fn retry_same_bytes() {
     run.abort();
 }
 
-// Property: 50 due events go to one relay on one connection, at most 10 in a second, in the order of their due time;
-// an event whose address a newer one took does not go out. Events of another key and of a relay that the route does
-// not name stay. Source of truth: docs/spec/nip66.md#own-events; the upgrades and the events that the replay relay
+// Property: 50 due events go to one relay on one connection, at most 10 in a second, the newest first; an event whose
+// address a newer one took does not go out. Events of another publication and of a relay that the route does not name
+// stay. Source of truth: docs/spec/nip66.md#own-events; the upgrades and the events that the replay relay
 // counted; the least time of 50 sends at 10 a second.
 #[tokio::test]
 async fn ten_a_second() {
@@ -403,14 +412,15 @@ async fn ten_a_second() {
         let d = format!("wss://r{i:02}/");
         want.push(put(&store, 30_166, &d, now - 50 + i, &[&out, &other]).await);
     }
+    want.reverse();
     let clock = Manual::new(T0);
-    let none = deliver(&w, &clock, &[PROBE], &[&out]).await;
+    let none = deliver(&w, &clock, &[Nip85], &[&out]).await;
     rests_until(&clock, T0 + 10_000).await;
     none.abort();
     assert_eq!(net.counters(0).upgrades.len(), 0);
 
     let first = Instant::now();
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     until("50 events are sent", async || {
         sends(&w).await.iter().filter(|s| s.2).count() == 50
     })
@@ -444,12 +454,12 @@ async fn send_gives_up_event_stays() {
     let younger = put(&store, 30_166, "wss://b/", made + 1, &[&out]).await;
     let profile = put(&store, 0, "", made, &[&out]).await;
     let clock = Manual::new(T0 + SEND_LIFE_S * 1_000);
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     until("the two events are sent", async || {
         received(&net, 0).len() == 2
     })
     .await;
-    assert_eq!(received(&net, 0), [profile, younger]);
+    assert_eq!(received(&net, 0), [younger, profile]);
     until("their answers are written", async || {
         sends(&w).await.iter().filter(|s| s.2).count() == 2
     })
@@ -474,6 +484,7 @@ async fn expired_removed() {
     put(&store, 30_166, "wss://b/", now - 10_800, &[&out]).await;
     put(&store, 0, "", now - 100_000, &[&out]).await;
     let other = own::signed(
+        Nip66,
         &signer(PROBE),
         Template {
             created_at: (now - 10_801).cast_unsigned(),
@@ -491,6 +502,89 @@ async fn expired_removed() {
     assert!(stored(&w, key(PROBE)).await.is_empty());
     assert_eq!(sends(&w).await.len(), 2);
     w.stop().await;
+}
+
+// Property: a relay that refuses each event of the ranks still gets those of the monitor when they are due, on the one
+// connection: the first rest of the ranks (1 min) and the next one (5 min) hold up no event of the monitor. A relay
+// that asks to slow down rests for both. The deliverer has no key of a publication. Source of truth:
+// docs/spec/nip66.md#own-events ("Delivery"); the numbers of the events that the relay of the test counted.
+#[tokio::test]
+async fn a_rest_for_each_publication() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    // By number: the first report; the two ranks; a report in their rest; the ranks again; then a relay that is slow.
+    let (out, heard) = plays(&w, "ranks.test", |n| match n {
+        0 | 3 => Some((true, "")),
+        6 => Some((false, "rate-limited: slow down")),
+        _ => Some((false, "blocked: no ranks here")),
+    })
+    .await;
+    let made = T0 / 1_000;
+    let rank = |d: &str| {
+        let template = Template {
+            created_at: made.cast_unsigned(),
+            kind: Kind(30_382),
+            tags: vec![vec!["d".to_owned(), d.to_owned()]],
+            content: String::new(),
+        };
+        own::signed(Nip85, &signer(9), template, format!("30382:{d}"), None)
+    };
+    let to = [out.as_str().to_owned()];
+    for d in ["a", "b"] {
+        assert!(store.put_own_event(&rank(d), &to).await.unwrap());
+    }
+    put(&store, 30_166, "wss://a/", made, &[&out]).await;
+    let clock = Manual::new(T0);
+    let run = deliver(&w, &clock, &[Nip66, Nip85], &[&out]).await;
+    let events = || heard.events.load(SeqCst);
+    rests_until(&clock, T0 + 10_000).await;
+    assert_eq!(events(), 3, "the report, then the ranks");
+
+    put(&store, 30_166, "wss://b/", made + 1, &[&out]).await;
+    clock.set(T0 + 10_000);
+    rests_until(&clock, T0 + 20_000).await;
+    assert_eq!(events(), 4, "a report while the ranks rest");
+
+    clock.set(T0 + MIN);
+    rests_until(&clock, T0 + MIN + 10_000).await;
+    assert_eq!(events(), 6, "the ranks after a minute");
+    put(&store, 30_166, "wss://c/", made + 2, &[&out]).await;
+    clock.set(T0 + MIN + 10_000);
+    rests_until(&clock, T0 + 2 * MIN + 10_000).await;
+    assert_eq!(events(), 7, "a slow relay rests for both");
+    assert_eq!(heard.connections.load(SeqCst), 1);
+    run.abort();
+}
+
+// Property: a census that signs with another key takes the events of the key before out of the table, with their sends,
+// before one goes out, and leaves those of another publication. Source of truth: docs/spec/nip66.md#own-events ("One
+// event per address"); the rows read with SQL and the events that the replay relay received.
+#[tokio::test]
+async fn earlier_key_is_gone() {
+    let w = World::new().await;
+    let store = w.db.store_as("census").await;
+    let out = canonical("wss://out.example/").unwrap();
+    let ranks = Template {
+        created_at: 1,
+        kind: Kind(0),
+        tags: Vec::new(),
+        content: String::new(),
+    };
+    let ranks = own::signed(Nip85, &signer(9), ranks, "0:".to_owned(), None);
+    let to = [out.as_str().to_owned()];
+    assert!(store.put_own_event(&ranks, &to).await.unwrap());
+    put(&store, 10_166, "", 1, &[&out]).await;
+    put(&store, 0, "", 1, &[&out]).await;
+    let left = async |keys: &[u8]| {
+        let keys: Vec<[u8; 32]> = keys.iter().map(|k| key(*k).0).collect();
+        store.keep_own_keys(Nip66, &keys).await.unwrap()
+    };
+    assert_eq!(left(&[PROBE, KEY]).await, 0);
+    assert_eq!(sends(&w).await.len(), 3);
+    assert_eq!(left(&[PROBE]).await, 2);
+    assert!(stored(&w, key(KEY)).await.is_empty());
+    assert_eq!(stored(&w, key(9)).await.len(), 1);
+    assert_eq!(sends(&w).await.len(), 1);
 }
 
 // Property (`restore::no_send_until_on` and `own_events::enable_rule`): the rounds of a census without the publication
@@ -529,7 +623,7 @@ async fn no_send_until_on() {
     let newer = stored(&w, key(KEY)).await[&address].clone();
     assert!(newer.created_at > restored[&address].created_at);
     w.stop().await;
-    let run = deliver(&w, &Manual::new(slice + SLICE_MS), &[KEY], &[&out]).await;
+    let run = deliver(&w, &Manual::new(slice + SLICE_MS), &[Nip66], &[&out]).await;
     until("the four events are sent", async || {
         received(&net, 1).len() == 4
     })
@@ -550,7 +644,7 @@ async fn every_answer_ends_its_try() {
     let (out, heard) = plays(&w, "nul.test", |_| Some((true, "stored\0here"))).await;
     put(&store, 0, "", T0 / 1_000, &[&out]).await;
     let clock = Manual::new(T0);
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     rests_until(&clock, T0 + 10_000).await;
     assert_eq!(sends(&w).await, [(1, Some("stored here".to_owned()), true)]);
     assert_eq!(heard.events.load(SeqCst), 1);
@@ -596,7 +690,7 @@ async fn slow_relay_gets_a_batch_a_minute() {
         .await;
     }
     let clock = Manual::new(T0);
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     let mut had = 0;
     for minute in 1..=4 {
         rests_until(&clock, T0 + minute * MIN).await;
@@ -619,7 +713,7 @@ async fn silent_connection_is_left() {
     let (out, heard) = plays(&w, "silent.test", |n| (n > 0).then_some((true, ""))).await;
     put(&store, 0, "", T0 / 1_000, &[&out]).await;
     let clock = Manual::new(T0);
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     rests_until(&clock, T0 + MIN).await;
     assert_eq!(sends(&w).await, [(1, Some("timeout".to_owned()), false)]);
     clock.set(T0 + MIN);
@@ -647,7 +741,7 @@ async fn connections_of_the_others_stay() {
         .unwrap();
     put(&store, 0, "", T0 / 1_000, &[&out]).await;
     let clock = Manual::new(T0);
-    let run = deliver(&w, &clock, &[KEY], &[&out]).await;
+    let run = deliver(&w, &clock, &[Nip66], &[&out]).await;
     rests_until(&clock, T0 + MIN).await;
     assert_eq!(heard.connections.load(SeqCst), 0);
     clock.set(T0 + HOUR);

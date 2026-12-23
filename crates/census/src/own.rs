@@ -6,15 +6,15 @@
 //! each relay whose hour has come (`nip66::build`, from the stored rows) and what changed of its 10166, 10002 and
 //! kind 0. `deliver` sends the own events of each `Route`, those of NIP-66 and of every other publication: one line for
 //! each relay that a user listed, on one connection that stays open, so a batch each round costs the host no new
-//! connection of its hour (docs/spec/collect.md#limits). Without a publication only `expire` runs.
+//! connection of its hour (docs/spec/collect.md#limits). It reads what is due from the table alone, so it needs no key of
+//! a publication. Without a publication only `expire` runs.
 //!
 //! A relay sees no event that it is not listed for, and a log names no relay.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use bigbrotr_core::PubKey;
 use bigbrotr_core::pace::host_interval_s;
 use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::sign::{Signer, Template, may_sign};
@@ -27,7 +27,7 @@ use bigbrotr_net::publish::{self, Answer, Opened, Outgoing};
 use bigbrotr_store::Store;
 use bigbrotr_store::census_reads::CensusRelay;
 use bigbrotr_store::chain::Clock;
-use bigbrotr_store::pg::rows::own_events::{OwnEvent, Send, Try};
+use bigbrotr_store::pg::rows::own_events::{OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::relay_status::{self, RelayStatus};
 use bigbrotr_store::writer::IpInfoRow;
 use futures_util::future::{BoxFuture, join_all};
@@ -58,20 +58,28 @@ const PART: usize = 50;
 /// gave none an hour later (start values).
 const LIMITS_MS: [i64; 2] = [86_400_000, 3_600_000];
 
-/// The own events of these keys go to these relays: one publication of the installation.
-#[derive(Clone, Debug, Default)]
+/// The own events of a publication that is on go to these relays.
+#[derive(Clone, Debug)]
 pub struct Route {
-    pub keys: Vec<PubKey>,
+    pub publication: Publication,
     pub relays: Vec<RelayUrl>,
 }
 
-/// The `own_events` row of the event that `signer` makes of `event` at the address `addr` (`kind:d`): its exact bytes.
-/// `life_s`: how long after its `created_at` a send of it is still tried; `None`: as long as the table holds it.
-pub fn signed(signer: &Signer, event: Template, addr: String, life_s: Option<i64>) -> OwnEvent {
+/// The `own_events` row of the event of `publication` that `signer` makes of `event` at the address `addr` (`kind:d`):
+/// its exact bytes. `life_s`: how long after its `created_at` a send of it is still tried; `None`: as long as the table
+/// holds it.
+pub fn signed(
+    publication: Publication,
+    signer: &Signer,
+    event: Template,
+    addr: String,
+    life_s: Option<i64>,
+) -> OwnEvent {
     let event = signer.sign(event, rand::random());
     // The times and the kinds of this installation are far below the bounds of the columns.
     let created_at = i64::try_from(event.created_at).unwrap_or(i64::MAX);
     OwnEvent {
+        publication,
         pubkey: event.pubkey.0,
         addr,
         id: event.id.0,
@@ -119,17 +127,28 @@ impl Monitor {
         }
     }
 
-    /// Its keys, `probe` the one of the write probe, whose kind 0 is of this publication, and its relays.
-    pub(crate) fn route(&self, probe: Option<&Signer>) -> Route {
-        let own = std::iter::once(&self.signer);
+    /// Its relays.
+    pub(crate) fn route(&self) -> Route {
         Route {
-            keys: own.chain(probe).map(Signer::public_key).collect(),
+            publication: Publication::Nip66,
             relays: self
                 .publish
                 .relays
                 .iter()
                 .map(|(url, _)| url.clone())
                 .collect(),
+        }
+    }
+
+    /// Takes the events of the keys before out of the table: they speak for a monitor that is no more. `probe`: the key of
+    /// the write probe, whose kind 0 is of this publication. It goes on until PostgreSQL has done it, and nothing of the
+    /// publication may go out before.
+    pub(crate) async fn claim(&self, probe: Option<&Signer>, store: &Store, clock: &dyn Clock) {
+        let own = std::iter::once(&self.signer);
+        let keys: Vec<[u8; 32]> = own.chain(probe).map(|s| s.public_key().0).collect();
+        while let Err(e) = store.keep_own_keys(Publication::Nip66, &keys).await {
+            tracing::warn!(error = %e, "the own events of earlier keys are not removed: no own event goes out");
+            clock.until(clock.now_ms().saturating_add(POLL_MS)).await;
         }
     }
 
@@ -245,7 +264,7 @@ impl Monitor {
                 let after = u64::try_from(old.created_at).unwrap_or(0).saturating_add(1);
                 event.created_at = event.created_at.max(after);
             }
-            let event = signed(signer, event, addr, None);
+            let event = signed(Publication::Nip66, signer, event, addr, None);
             store.put_own_event(&event, &relays).await?;
         }
         Ok(())
@@ -333,7 +352,8 @@ impl Monitor {
                 };
                 let relays = urls(report.to.iter().copied());
                 let addr = nip66::report_address(r.url);
-                let event = signed(&self.signer, report.event, addr, Some(AGE_MAX_S));
+                let life_s = Some(AGE_MAX_S);
+                let event = signed(Publication::Nip66, &self.signer, report.event, addr, life_s);
                 store.put_own_event(&event, &relays).await?;
             }
         }
@@ -383,30 +403,31 @@ async fn declared<R: Resolve + Sync>(
 }
 
 /// Sends the own events of `routes` until it is dropped (docs/spec/nip66.md#own-events, "Delivery"): the one deliverer
-/// of the installation. A relay of two routes has one line.
+/// of the installation. A relay of two routes has one line, on which the events of the first one go first.
 pub async fn deliver<R: Resolve + Sync>(
     net: &Net<R>,
     store: &Store,
     clock: &dyn Clock,
     routes: &[Route],
 ) {
-    let mut lines: BTreeMap<&str, (&RelayUrl, Vec<[u8; 32]>)> = BTreeMap::new();
+    let mut lines: Vec<(&RelayUrl, Vec<Publication>)> = Vec::new();
     for route in routes {
         for url in &route.relays {
-            let line = lines.entry(url.as_str()).or_insert((url, Vec::new()));
-            line.1.extend(route.keys.iter().map(|k| k.0));
+            match lines.iter_mut().find(|(of, _)| *of == url) {
+                Some((_, publications)) => publications.push(route.publication),
+                None => lines.push((url, vec![route.publication])),
+            }
         }
     }
     let mut runs: Vec<BoxFuture<'_, ()>> = Vec::new();
-    for (url, keys) in lines.into_values() {
+    for (url, publications) in lines {
         let line = Line {
             net,
             store,
             clock,
             url,
-            keys,
         };
-        runs.push(Box::pin(async move { line.run().await }));
+        runs.push(Box::pin(async move { line.run(&publications).await }));
     }
     join_all(runs).await;
     std::future::pending().await
@@ -418,7 +439,25 @@ struct Line<'a, R> {
     store: &'a Store,
     clock: &'a dyn Clock,
     url: &'a RelayUrl,
-    keys: Vec<[u8; 32]>,
+}
+
+/// A wait that grows with each try in vain, by the steps of a send.
+#[derive(Clone, Copy)]
+struct Rest {
+    vain: usize,
+    until_ms: i64,
+}
+
+impl Rest {
+    const NONE: Rest = Rest {
+        vain: 0,
+        until_ms: i64::MIN,
+    };
+
+    fn grow(&mut self, now_ms: i64) {
+        self.until_ms = now_ms.saturating_add(step_ms(self.vain));
+        self.vain += 1;
+    }
 }
 
 /// Why there is no connection to the relay.
@@ -430,20 +469,32 @@ enum Shut {
 }
 
 impl<R: Resolve + Sync> Line<'_, R> {
-    /// Sends what is due, at once and then every `POLL_MS`. A relay that took nothing rests by the steps of a send
-    /// before the next batch, and one that stopped the sending for the first of them: one that is down or that refuses
-    /// all costs its host no more than a few connections an hour, and its new events wait for the same step.
-    async fn run(&self) {
+    /// Sends what is due of `publications`, at once and then every `POLL_MS`, a batch of one of them at a time. A relay
+    /// that gives no connection, or that stops the sending, rests by the steps of a send before the next batch of any,
+    /// and from the first step again once it takes an event: one that is down costs its host no more than a few
+    /// connections an hour. One that answers a batch and takes nothing of it rests for that publication alone, whose new
+    /// events wait for the same step.
+    async fn run(&self, publications: &[Publication]) {
         let mut open: Option<Opened> = None;
-        let (mut vain, mut rest) = (0, i64::MIN);
+        let mut relay = Rest::NONE;
+        let mut each: Vec<(Publication, Rest)> =
+            publications.iter().map(|p| (*p, Rest::NONE)).collect();
         loop {
             let now = self.clock.now_ms();
-            let due = match now < rest {
-                true => Vec::new(),
-                false => self.due(now).await,
-            };
-            if due.is_empty() {
-                let wait = self.clock.until(rest.max(now.saturating_add(POLL_MS)));
+            let mut batch = None;
+            for (i, (publication, rest)) in each.iter().enumerate() {
+                if now >= relay.until_ms.max(rest.until_ms) {
+                    let due = self.due(*publication, now).await;
+                    if !due.is_empty() {
+                        batch = Some((i, due));
+                        break;
+                    }
+                }
+            }
+            let Some((i, due)) = batch else {
+                let rests = each.iter().map(|(_, rest)| rest.until_ms).min();
+                let rests = rests.unwrap_or(i64::MIN).max(relay.until_ms);
+                let wait = self.clock.until(rests.max(now.saturating_add(POLL_MS)));
                 match &mut open {
                     None => wait.await,
                     Some(line) => tokio::select! {
@@ -452,21 +503,19 @@ impl<R: Resolve + Sync> Line<'_, R> {
                     },
                 }
                 continue;
-            }
+            };
+            let rest = &mut each[i].1;
             let line = match open.take() {
                 Some(line) => Ok(line),
                 None => self.open().await,
             };
-            let well = match line {
-                Err(Shut::Until(at)) => {
-                    rest = at;
-                    continue;
-                }
+            match line {
+                Err(Shut::Until(at)) => relay.until_ms = at,
                 Err(Shut::Answer(answer)) => {
                     for (send, _) in &due {
                         self.answered(send, &answer).await;
                     }
-                    false
+                    relay.grow(self.clock.now_ms());
                 }
                 Ok(mut line) => {
                     let (sends, events): (Vec<Send>, Vec<Outgoing>) = due.into_iter().unzip();
@@ -485,30 +534,32 @@ impl<R: Resolve + Sync> Line<'_, R> {
                     if batch.stays() && heard {
                         open = Some(line);
                     }
+                    let mut slower = false;
                     if let Some(last) = last {
                         self.refused(&last).await;
+                        slower = matches!(&last, Answer::Ok { accepted: false, message }
+                            if Closed::parse(message) == Closed::RateLimited);
                     }
                     if taken > 0 {
-                        vain = 0;
+                        (relay.vain, rest.vain) = (0, 0);
                     }
-                    taken > 0 && answers == sends.len()
+                    let now = self.clock.now_ms();
+                    if slower || answers < sends.len() {
+                        relay.grow(now);
+                    } else if taken == 0 {
+                        rest.grow(now);
+                    }
                 }
-            };
-            if well {
-                vain = 0;
-            } else {
-                rest = self.clock.now_ms().saturating_add(step_ms(vain));
-                vain += 1;
             }
         }
     }
 
-    /// The due sends with their events as they go out.
-    async fn due(&self, now_ms: i64) -> Vec<(Send, Outgoing)> {
+    /// The due sends of `publication` with their events as they go out.
+    async fn due(&self, publication: Publication, now_ms: i64) -> Vec<(Send, Outgoing)> {
         let now = system_time(now_ms);
         let due = self
             .store
-            .due_sends(now, self.url.as_str(), &self.keys, BATCH);
+            .due_sends(now, self.url.as_str(), publication, BATCH);
         match due.await {
             // Each row is an event that this installation signed.
             Ok(due) => due

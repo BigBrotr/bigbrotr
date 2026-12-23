@@ -7,12 +7,24 @@ use std::time::SystemTime;
 
 use tokio_postgres::{GenericClient, Row};
 
-use super::{Id, get};
+use super::{Id, get, text_enum};
 use crate::{Error, pg_error};
+
+text_enum! {
+    /// What an own event belongs to: the relays it goes to, and what a relay refuses together
+    /// (docs/spec/nip66.md#own-events).
+    Publication {
+        /// The monitor: signed by the census with `identity_key` or `key_file`, and the kind 0 of the probe key.
+        Nip66 = "nip66",
+        /// The ranks: signed by maintain with the service key of a view.
+        Nip85 = "nip85",
+    }
+}
 
 /// One signed event. Meanings: docs/spec/data.md#postgresql.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OwnEvent {
+    pub publication: Publication,
     pub pubkey: [u8; 32],
     /// `kind:d` of the address.
     pub addr: String,
@@ -53,16 +65,16 @@ pub async fn put(c: &impl GenericClient, e: &OwnEvent, relays: &[String]) -> Res
     let put = c
         .execute(
             "WITH old AS (SELECT id FROM own_events WHERE pubkey = $1 AND addr = $2 FOR UPDATE), \
-             new AS (INSERT INTO own_events AS o (pubkey, addr, id, kind, created_at, event, send_until) \
-                       SELECT $1, $2, $3, $4, $5, $6, $7 FROM (SELECT count(*) FROM old) AS locked \
+             new AS (INSERT INTO own_events AS o (pubkey, addr, id, kind, created_at, event, send_until, publication) \
+                       SELECT $1, $2, $3, $4, $5, $6, $7, $9 FROM (SELECT count(*) FROM old) AS locked \
                      ON CONFLICT (pubkey, addr) DO UPDATE SET id = EXCLUDED.id, kind = EXCLUDED.kind, \
                        created_at = EXCLUDED.created_at, event = EXCLUDED.event, send_until = EXCLUDED.send_until \
                        WHERE EXCLUDED.created_at > o.created_at \
                           OR (EXCLUDED.created_at = o.created_at AND EXCLUDED.id < o.id) \
                      RETURNING id), \
              gone AS (DELETE FROM own_event_send WHERE event IN (SELECT id FROM old) AND EXISTS (SELECT FROM new)), \
-             sends AS (INSERT INTO own_event_send (event, relay_url) \
-                         SELECT DISTINCT new.id, u.relay FROM new, unnest($8::text[]) AS u(relay)) \
+             sends AS (INSERT INTO own_event_send (event, relay_url, created_at) \
+                         SELECT DISTINCT new.id, u.relay, $5 FROM new, unnest($8::text[]) AS u(relay)) \
              SELECT FROM new",
             &[
                 &&e.pubkey[..],
@@ -73,6 +85,7 @@ pub async fn put(c: &impl GenericClient, e: &OwnEvent, relays: &[String]) -> Res
                 &e.event,
                 &e.send_until,
                 &relays,
+                &e.publication.as_str(),
             ],
         )
         .await
@@ -88,7 +101,8 @@ pub async fn read(
 ) -> Result<Option<OwnEvent>, Error> {
     let at = "read an own event";
     c.query_opt(
-        "SELECT id, kind, created_at, event, send_until FROM own_events WHERE pubkey = $1 AND addr = $2",
+        "SELECT id, kind, created_at, event, send_until, publication FROM own_events \
+         WHERE pubkey = $1 AND addr = $2",
         &[&&pubkey[..], &addr],
     )
     .await
@@ -97,9 +111,10 @@ pub async fn read(
     .transpose()
 }
 
-/// The event of a row that starts with `id, kind, created_at, event, send_until`.
+/// The event of a row that starts with `id, kind, created_at, event, send_until, publication`.
 fn own_event(r: &Row, pubkey: &[u8; 32], addr: String, at: &str) -> Result<OwnEvent, Error> {
     Ok(OwnEvent {
+        publication: get(r, 5, at)?,
         pubkey: *pubkey,
         addr,
         id: get::<Id>(r, 0, at)?.0,
@@ -114,14 +129,14 @@ fn own_event(r: &Row, pubkey: &[u8; 32], addr: String, at: &str) -> Result<OwnEv
 pub async fn of_key(c: &impl GenericClient, pubkey: &[u8; 32]) -> Result<Vec<OwnEvent>, Error> {
     let at = "read the own events of a key";
     c.query(
-        "SELECT id, kind, created_at, event, send_until, addr FROM own_events WHERE pubkey = $1 \
+        "SELECT id, kind, created_at, event, send_until, publication, addr FROM own_events WHERE pubkey = $1 \
          ORDER BY addr COLLATE \"C\"",
         &[&&pubkey[..]],
     )
     .await
     .map_err(pg_error(at))?
     .iter()
-    .map(|r| own_event(r, pubkey, get(r, 5, at)?, at))
+    .map(|r| own_event(r, pubkey, get(r, 6, at)?, at))
     .collect()
 }
 
@@ -151,8 +166,8 @@ pub async fn send_to(
     relays: &[String],
 ) -> Result<u64, Error> {
     c.execute(
-        "INSERT INTO own_event_send (event, relay_url) \
-           SELECT DISTINCT e.id, u.relay FROM own_events e, unnest($2::text[]) AS u(relay) WHERE e.id = $1 \
+        "INSERT INTO own_event_send (event, relay_url, created_at) \
+           SELECT DISTINCT e.id, u.relay, e.created_at FROM own_events e, unnest($2::text[]) AS u(relay) WHERE e.id = $1 \
          ON CONFLICT DO NOTHING",
         &[&&id[..], &relays],
     )
@@ -160,23 +175,22 @@ pub async fn send_to(
     .map_err(pg_error("add the sends of an own event"))
 }
 
-/// The sends of the events of `pubkeys` to `relay_url` that are due at `now`, at most `limit`, the longest due first:
+/// The sends of the events of `publication` to `relay_url` that are due at `now`, at most `limit`, the newest event first:
 /// not done, their next try not after `now`, and their event not past its `send_until`.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
     relay_url: &str,
-    pubkeys: &[[u8; 32]],
+    publication: Publication,
     limit: i64,
 ) -> Result<Vec<Send>, Error> {
     let at = "read the due sends";
-    let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
     c.query(
         "SELECT e.id, e.event, s.attempts FROM own_event_send s JOIN own_events e ON e.id = s.event \
-         WHERE s.relay_url = $2 AND e.pubkey = ANY($3::bytea[]) AND s.sent_at IS NULL \
+         WHERE s.relay_url = $2 AND e.publication = $3 AND s.sent_at IS NULL \
            AND (s.next_try_at IS NULL OR s.next_try_at <= $1) AND (e.send_until IS NULL OR e.send_until > $1) \
-         ORDER BY s.next_try_at NULLS FIRST, e.created_at, e.id LIMIT $4",
-        &[&now, &relay_url, &pubkeys, &limit],
+         ORDER BY s.created_at DESC, s.event LIMIT $4",
+        &[&now, &relay_url, &publication.as_str(), &limit],
     )
     .await
     .map_err(pg_error(at))?
@@ -202,19 +216,16 @@ pub struct Counts {
     pub waiting: u64,
 }
 
-/// The `Counts` at `now`. A key signs NIP-66 when it has a 30166 or a 10166, which no other publication has: the kind 0
-/// of a NIP-85 service key and that of the probe key have the kind of the profile of the monitor. A send waits by the
-/// rule of `due`: it is not done, and its event is not past its `send_until`.
+/// The `Counts` at `now`. A send waits by the rule of `due`: it is not done, and its event is not past its `send_until`.
 pub async fn counts(c: &impl GenericClient, now: SystemTime) -> Result<Counts, Error> {
     let at = "count the own events";
     let r = c
         .query_one(
-            "WITH e AS (SELECT id, send_until FROM own_events \
-                        WHERE pubkey IN (SELECT pubkey FROM own_events WHERE kind IN (30166, 10166))) \
+            "WITH e AS (SELECT id, send_until FROM own_events WHERE publication = $2) \
              SELECT (SELECT count(*) FROM e), count(*) FILTER (WHERE s.sent_at IS NOT NULL), \
                count(*) FILTER (WHERE s.sent_at IS NULL AND (e.send_until IS NULL OR e.send_until > $1)) \
              FROM own_event_send s JOIN e ON e.id = s.event",
-            &[&now],
+            &[&now, &Publication::Nip66.as_str()],
         )
         .await
         .map_err(pg_error(at))?;
@@ -261,6 +272,21 @@ pub async fn expire(c: &impl GenericClient, kind: i32, before: i64) -> Result<u6
     )
     .await
     .map_err(pg_error("remove the expired own events"))
+}
+
+/// Removes the events of `publication` that another key than `pubkeys` signed, with their sends. Returns their number.
+pub async fn keep_keys(
+    c: &impl GenericClient,
+    publication: Publication,
+    pubkeys: &[[u8; 32]],
+) -> Result<u64, Error> {
+    let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
+    c.execute(
+        "DELETE FROM own_events WHERE publication = $1 AND pubkey <> ALL($2::bytea[])",
+        &[&publication.as_str(), &pubkeys],
+    )
+    .await
+    .map_err(pg_error("remove the own events of earlier keys"))
 }
 
 /// Removes every event of `pubkeys` with their sends, the delivered and the open ones. Returns their number.

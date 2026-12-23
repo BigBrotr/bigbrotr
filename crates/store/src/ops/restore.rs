@@ -664,9 +664,9 @@ BEGIN
   END LOOP;
 END $$";
 
-/// The host that made the backup can have published newer events of these addresses since (30166, 10166, 10002 and
-/// kind 0): a publication that is turned on again signs them anew, and sends none of the backup.
-const NO_NIP66: &str = "DELETE FROM own_events WHERE kind IN (0, 10002, 10166, 30166)";
+/// The host that made the backup can have published newer events of these addresses since: a publication that is turned
+/// on again signs them anew, and sends none of the backup.
+const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
 /// restore, the state of the locators (`rebuild::lost`) and the jobs of the statistics tables

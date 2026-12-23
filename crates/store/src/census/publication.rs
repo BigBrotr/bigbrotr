@@ -14,7 +14,7 @@ use crate::coverage::unix_ms;
 use crate::governor::ROW_FRESH;
 use crate::pg::Again;
 use crate::pg::rows::governor;
-use crate::pg::rows::own_events::{self, OwnEvent, Send, Try};
+use crate::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use crate::writer::{COLLECT_METHOD, CertRow, CheckKind, CheckRow, DocRow, IpInfoRow, Verify};
 use crate::{Error, Store, ch_error};
 
@@ -368,11 +368,23 @@ impl Store {
         &self,
         now: SystemTime,
         relay_url: &str,
-        pubkeys: &[[u8; 32]],
+        publication: Publication,
         limit: i64,
     ) -> Result<Vec<Send>, Error> {
         self.postgres_run(Again::Always, |pg| {
-            own_events::due(pg, now, relay_url, pubkeys, limit)
+            own_events::due(pg, now, relay_url, publication, limit)
+        })
+        .await
+    }
+
+    /// `own_events::keep_keys`: removes the events of `publication` that another key than `pubkeys` signed.
+    pub async fn keep_own_keys(
+        &self,
+        publication: Publication,
+        pubkeys: &[[u8; 32]],
+    ) -> Result<u64, Error> {
+        self.postgres_run(Again::Always, |pg| {
+            own_events::keep_keys(pg, publication, pubkeys)
         })
         .await
     }

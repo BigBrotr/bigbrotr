@@ -1892,7 +1892,7 @@ async fn secrets_not_logged() {
 // Property (`own_events::retry_same_bytes` and `own_events::signer_is_identity` of the role): the census sends the own
 // events of its signing key alone, `identity_key` or the key of `key_file`. An event whose relay is down is tried and
 // stays; after a SIGKILL a new census sends it once, with the same id and bytes. The events of the other key do not go
-// out. With the key and the relays but `enabled = false`, none does, and the publish relay gets no connection
+// out: they leave the table when a census with the publication starts. With the key and the relays but `enabled = false`, none does, and the publish relay gets no connection
 // (`own_events::enable_rule`, `restore::no_send_until_on`). Source of truth: docs/spec/nip66.md#own-events and #enable;
 // the events signed here with `core::sign` and the ones that the replay relay received.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1901,6 +1901,7 @@ async fn own_events_after_a_kill() {
     use bigbrotr_core::Kind;
     use bigbrotr_core::sign::{Signer, Template};
     use bigbrotr_replay::{Config, Rate, Server};
+    use bigbrotr_store::pg::rows::own_events::{OwnEvent, Publication};
     use common::role::{RELAYS_AT, hosts, urls};
 
     const IDENTITY: u8 = 0x5e;
@@ -1928,10 +1929,21 @@ async fn own_events_after_a_kill() {
             content: String::new(),
         };
         let signer = Signer::from_secret([byte; 32]).unwrap();
-        let event = signed(&signer, template, "30166:wss://a/".to_owned(), Some(28_800));
+        let addr = "30166:wss://a/".to_owned();
+        events.push(signed(
+            Publication::Nip66,
+            &signer,
+            template,
+            addr,
+            Some(28_800),
+        ));
+    }
+    let put = async |event: &OwnEvent| {
         let relays = [out.as_str().to_owned()];
-        assert!(db.store().put_own_event(&event, &relays).await.unwrap());
-        events.push(event);
+        assert!(db.store().put_own_event(event, &relays).await.unwrap());
+    };
+    for event in &events {
+        put(event).await;
     }
     let key = |name: &str, byte| {
         let path = key_file(&format!("{}-{name}", db.name()), byte);
@@ -1956,13 +1968,13 @@ async fn own_events_after_a_kill() {
         ]);
         Role::role("census", &env, &[], Stdio::null())
     };
-    let sends = async || -> Vec<(i16, bool)> {
+    // The tries of the send of each event, and whether it is done; `None`: the event left the table.
+    let sends = async || -> Vec<Option<(i16, bool)>> {
         let mut out = Vec::new();
         for event in &events {
             let sql = "SELECT attempts, sent_at IS NOT NULL FROM own_event_send WHERE event = $1";
-            let row = db.postgres().query_one(sql, &[&&event.id[..]]).await;
-            let row = row.unwrap();
-            out.push((row.get(0), row.get(1)));
+            let row = db.postgres().query_opt(sql, &[&&event.id[..]]).await;
+            out.push(row.unwrap().map(|row| (row.get(0), row.get(1))));
         }
         out
     };
@@ -1979,13 +1991,13 @@ async fn own_events_after_a_kill() {
     .await;
     assert_eq!(off.term().await.0.code(), Some(0));
     assert_eq!(net.counters(0).upgrades.len(), 0);
-    assert_eq!(sends().await, [(0, false), (0, false)]);
+    assert_eq!(sends().await, [Some((0, false)); 2]);
 
     net.kill(0).await;
     let first = role("identity", true, "");
     until("the event is tried", || async {
         assert!(!first.ended(), "{}", first.log());
-        sends().await[0].0 == 1
+        sends().await[0] == Some((1, false))
     })
     .await;
     first.kill();
@@ -2001,17 +2013,18 @@ async fn own_events_after_a_kill() {
     let second = role("identity", true, "");
     until("the event is sent", || async {
         assert!(!second.ended(), "{}", second.log());
-        sends().await[0].1
+        sends().await[0] == Some((2, true))
     })
     .await;
     assert_eq!(second.term().await.0.code(), Some(0));
     assert_eq!(received(), [events[0].event.clone()]);
-    assert_eq!(sends().await, [(2, true), (0, false)]);
+    assert_eq!(sends().await, [Some((2, true)), None]);
 
+    put(&events[1]).await;
     let third = role("key-file", true, &format!("key_file = {other:?}\n"));
     until("the event of the other key is sent", || async {
         assert!(!third.ended(), "{}", third.log());
-        sends().await[1].1
+        sends().await == [None, Some((1, true))]
     })
     .await;
     assert_eq!(third.term().await.0.code(), Some(0));
