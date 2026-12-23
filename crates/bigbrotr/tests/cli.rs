@@ -2194,7 +2194,8 @@ async fn prune_reads_the_file() {
     let (code, text) = terminal(&kind, "5\n");
     assert_eq!(code, Some(2), "{text}");
     assert!(
-        text.contains("--confirm=5 does not name the kinds 4"),
+        text.contains("the confirmation of prune does not name the object")
+            && text.contains("prune --kinds 4 --to lean --confirm=4"),
         "{text}"
     );
     assert_eq!(forms(&db).await, dropped);

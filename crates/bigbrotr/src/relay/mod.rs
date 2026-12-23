@@ -393,6 +393,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
         command: &command,
         name: url.host(),
         also: Some(url.as_str()),
+        asks: "the host",
     };
     let ask = match action.confirm(args.confirm.as_deref()) {
         _ if args.dry_run => false,
@@ -407,7 +408,7 @@ pub(crate) fn block(args: &RelayBlockArgs, out: &Out) -> u8 {
         if args.dry_run || plan.was == BLOCKED {
             return out.document(&plan, |style| block_text(&plan, style));
         }
-        let asked = action.ask(out, |_| question(&plan), "Type the host to confirm: ");
+        let asked = action.ask(out, |_| question(&plan));
         if let Err(failure) = asked {
             return failure.print(out);
         }

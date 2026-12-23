@@ -23,6 +23,7 @@ mod rebuild;
 mod record;
 mod relay;
 mod render;
+mod restore;
 mod status;
 mod transfer;
 #[cfg(test)]
@@ -38,7 +39,8 @@ use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
 use bigbrotr_store::ops::backup::{self, BackupCmd};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan, restore};
+use bigbrotr_store::ops::restore::whole;
+use bigbrotr_store::ops::{Facts, OpsCmd, OpsReport, Plan};
 use bigbrotr_store::{Error, Report, Store, StoreCmd};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{CommandFactory, Parser};
@@ -127,6 +129,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         ))),
         Command::Schema(SchemaCmd::Docs) => schema_docs(out),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
+        Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
@@ -348,7 +351,7 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let report = runtime.block_on(async {
         let store = Store::connect(&ch, &pg).await.map_err(UserError::Engine)?;
         if users {
-            restore::whole(&store).await.map_err(UserError::Engine)?;
+            whole(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
             StoreCmd::Ops(cmd) => {

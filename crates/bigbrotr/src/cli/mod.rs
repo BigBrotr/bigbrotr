@@ -532,7 +532,8 @@ fn stdout(text: &str) -> u8 {
 const ANSWER_BYTES: u64 = 1024;
 
 /// `prompt` on `output`, then one line of `input` without the spaces around it; `None` at the end of the input, on a
-/// read error or on bytes that are not UTF-8.
+/// read error or on bytes that are not UTF-8. A line of `ANSWER_BYTES` or more keeps its spaces, so its start is no
+/// name either.
 fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Option<String> {
     let _ = output
         .write_all(prompt.as_bytes())
@@ -540,6 +541,7 @@ fn answer(prompt: &str, input: &mut impl BufRead, output: &mut impl Write) -> Op
     let mut line = String::new();
     match input.take(ANSWER_BYTES).read_line(&mut line) {
         Ok(0) | Err(_) => None,
+        Ok(_) if u64::try_from(line.len()).unwrap_or(u64::MAX) >= ANSWER_BYTES => Some(line),
         Ok(_) => Some(line.trim().to_owned()),
     }
 }
@@ -615,6 +617,10 @@ mod tests {
         let long = vec![b'1'; 10_000];
         let got = answer("", &mut &long[..], &mut Vec::new()).unwrap();
         assert_eq!(got.len(), 1024);
+        // The spaces after a name hide nothing: what follows them is part of the answer.
+        let hidden = format!("2025-01{}2025-02\n", " ".repeat(2_000));
+        let got = answer("", &mut hidden.as_bytes(), &mut Vec::new()).unwrap();
+        assert_ne!(got, "2025-01");
     }
 
     // Property: a document whose strings, a value and a key, hold every C0 and C1 control, DEL, and each bidirectional

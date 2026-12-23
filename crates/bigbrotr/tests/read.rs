@@ -1,4 +1,4 @@
-//! `bigbrotr event`, the `bigbrotr relay` commands and `bigbrotr backup list` as processes on the engines of
+//! `bigbrotr event`, the `bigbrotr relay` commands, `bigbrotr backup list` and `restore` as processes on the engines of
 //! compose.yaml (docs/spec/cli.md#event, docs/spec/cli.md#relay). ClickHouse is read as the reader of the test
 //! database, as the CLI reads it in an installation; the rows are written with the SQL of `common/record.rs`, never
 //! with product code.
@@ -17,6 +17,8 @@ mod record;
 mod relay;
 #[path = "read/relay_list.rs"]
 mod relay_list;
+#[path = "read/restore.rs"]
+mod restore;
 
 use std::io::Write;
 use std::process::{Command, Output, Stdio};

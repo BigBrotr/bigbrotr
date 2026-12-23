@@ -357,13 +357,10 @@ fn new(path: &Path, given: Option<&str>, out: &Out) -> Result<u8, Failure> {
         command: "bigbrotr key new identity",
         name: "identity",
         also: None,
+        asks: "\"identity\"",
     };
     if action.confirm(given)? == Confirm::Ask {
-        action.ask(
-            out,
-            |_| question(path, today),
-            "Type \"identity\" to confirm: ",
-        )?;
+        action.ask(out, |_| question(path, today))?;
     }
     let key = random_key().map_err(|e| {
         Failure::internal(
