@@ -67,7 +67,7 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
     s
 }
 
-/// `0 errors, 1 warning in bigbrotr.toml. The roles run with it.`
+/// `0 errors, 1 warning in bigbrotr.toml. The roles can run with it.`
 fn answer(doc: &ConfigCheckDoc, style: &Style) -> String {
     let mut text = format!(
         "{}, {} in {}.",
@@ -79,7 +79,7 @@ fn answer(doc: &ConfigCheckDoc, style: &Style) -> String {
         (true, _) if !doc.not_applied.is_empty() => " It is not applied yet.",
         (true, _) if !doc.apply.is_empty() => " The files that config env made of it are old.",
         (true, true) => " Nothing to do.",
-        (true, false) => " The roles run with it.",
+        (true, false) => " The roles can run with it.",
         (false, _) => {
             // The checks across keys give `collect-share`; `secret-file` and the rules of the install folder are no
             // errors of the file: with these alone they ran.

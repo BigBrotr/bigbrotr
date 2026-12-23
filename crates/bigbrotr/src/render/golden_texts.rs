@@ -6,7 +6,8 @@
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, RoleState,
+    SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
@@ -89,7 +90,7 @@ fn relay_references() -> Vec<Reference> {
         Reference::new("relay/list-largest", list, &largest_list, relays),
         Reference::new(
             "relay/list-empty",
-            format!("{list} --search zebra"),
+            format!("{list} --health flaky"),
             &empty_page(),
             relays,
         ),
@@ -120,6 +121,18 @@ fn relay_references() -> Vec<Reference> {
         ),
         Reference::new("relay/show-largest", show_far, &largest, relay),
         Reference::new("relay/show-new", show, &new_relay(), relay),
+        Reference::new(
+            "relay/show-no-collect",
+            show,
+            &left_relay(RoleState::Stale, 3_600),
+            relay,
+        ),
+        Reference::new(
+            "relay/show-late",
+            show,
+            &left_relay(RoleState::Late, 47),
+            relay,
+        ),
         Reference::new("relay/show-down", show, &down_relay(), relay),
         Reference::new("relay/show-paused", show, &refused_relay("paused"), relay),
         Reference::new(
@@ -205,7 +218,12 @@ fn refused_relay(words: &str) -> RelayShown {
 /// `relay` with what collect does with it now.
 fn shown(relay: RelayDoc) -> RelayShown {
     let now = relay.live.as_ref().map(|_| of_status::relay_now());
-    RelayShown { relay, now }
+    let collect = relay.live.as_ref().map(|_| of_status::collect_now());
+    RelayShown {
+        relay,
+        now,
+        collect,
+    }
 }
 
 /// The first hour of a relay: no check, no session and no row of collect.
@@ -231,7 +249,17 @@ fn new_relay() -> RelayShown {
     RelayShown {
         relay: doc,
         now: None,
+        collect: Some(of_status::collect_now()),
     }
+}
+
+/// A relay of a collect that is in `state` and gave its last tick `age_s` ago; `chain` holds a late one.
+fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
+    let mut doc = shown(golden("relay"));
+    let collect = doc.collect.as_mut().unwrap();
+    (collect.state, collect.heartbeat_age_s) = (state, age_s);
+    collect.held_by = (state == RoleState::Late).then(|| "chain".to_owned());
+    doc
 }
 
 /// A relay that gives no connection.

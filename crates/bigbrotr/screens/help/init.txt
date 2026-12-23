@@ -44,3 +44,4 @@ Examples:
   bigbrotr init --relay wss://my.relay --encrypted full
                                                a full copy of your own relay
   bigbrotr init --kinds 0,3,10002,10050        profiles, follow and relay lists
+  bigbrotr init --store nothing                measure relays, store no event

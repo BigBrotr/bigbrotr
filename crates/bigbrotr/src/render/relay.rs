@@ -6,7 +6,8 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    CheckStatus, ChecksDoc, Health, OpenCheck, RelayDoc, RelayState, RelaysDoc, RoleState,
+    SessionsDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
@@ -19,12 +20,12 @@ use super::form::{
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
-use super::status::duration;
 use super::status::relays::beyond;
+use super::status::{LOG, NOTHING_LOST, duration, late, runs, start};
 use crate::cli::Style;
 use crate::relay::RelayShown;
 use crate::site::here;
-use crate::status::RelayNow;
+use crate::status::{CollectNow, RelayNow};
 
 /// The column of the text of `relay show`, after the labels.
 const LABEL: usize = 12;
@@ -302,7 +303,8 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
 pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     let doc = &shown.relay;
     let mut s = Screen::new(style, LABEL);
-    s.answer::<&str>(&answer(doc), &[]);
+    let (answer, fix) = answer(shown);
+    s.answer(&answer, &fix);
     head(&mut s, doc);
     if doc.state == RelayState::Alias {
         if style.tty {
@@ -432,16 +434,36 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     s.end()
 }
 
-/// How the relay is, and what collect does with it. The URL and the number are in it: they name the relay to every
-/// other command.
-fn answer(doc: &RelayDoc) -> String {
+/// Why a collect that reads this relay does not read it now, and the way forward.
+fn held(collect: Option<&CollectNow>) -> Option<(String, String)> {
+    let [start] = start("collect");
+    let Some(c) = collect else {
+        let why = "Collect has not started yet: it reads no relay.";
+        return Some((why.to_owned(), start));
+    };
+    if !runs(c.state) {
+        let why = "Collect does not run: it reads no relay.";
+        return Some((why.to_owned(), start));
+    }
+    if c.state == RoleState::Paused {
+        let why = format!("Collect waits: the disk is almost full. {NOTHING_LOST}");
+        return Some((why, "bigbrotr status disk".to_owned()));
+    }
+    late(c.state, c.heartbeat_age_s, c.held_by.as_deref()).map(|why| (why, LOG.to_owned()))
+}
+
+/// How the relay is, what collect does with it, and the way forward.
+fn answer(shown: &RelayShown) -> (String, Vec<String>) {
+    let doc = &shown.relay;
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let is = match doc.state {
         RelayState::Alias => {
-            return "This URL is another address of a relay. Nothing to do.".to_owned();
+            let is = "This URL is another address of a relay. Nothing to do.";
+            return (is.to_owned(), Vec::new());
         }
         RelayState::Blocked => {
-            return "This relay is blocked: it is not read and not checked.".to_owned();
+            let is = "This relay is blocked: it is not read and not checked.";
+            return (is.to_owned(), Vec::new());
         }
         RelayState::Dormant if doc.state_reason.starts_with("refused") => {
             "refuses this installation"
@@ -455,6 +477,11 @@ fn answer(doc: &RelayDoc) -> String {
             Health::Unknown => "was not checked yet",
         },
     };
+    if doc.live.is_some() && doc.state == RelayState::Active {
+        if let Some((why, fix)) = held(shown.collect.as_ref()) {
+            return (format!("This relay {is}. {why}"), vec![fix]);
+        }
+    }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
         None => ", and collect does not read it",
@@ -464,7 +491,7 @@ fn answer(doc: &RelayDoc) -> String {
         Some("backoff") => ": it is asked again by itself",
         Some(_) => ", and collect connects to it now",
     };
-    format!("This relay {is}{read}. Nothing to do.")
+    (format!("This relay {is}{read}. Nothing to do."), Vec::new())
 }
 
 /// The URL, `204 · clearnet · class nip77`, then the line `state` with its mark. A relay whose run of refused rounds is 7 days or

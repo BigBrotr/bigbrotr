@@ -553,17 +553,45 @@ fn chain_p95(epochs: &[Batch]) -> Option<f64> {
     times.get(rank - 1).map(|t| f64::from((*t).max(0)) / 1000.0)
 }
 
+/// What collect wrote of itself into the `governor` row.
+fn collect_part(g: &Governor) -> Result<Option<Collect>, Unread> {
+    let part = g.stages.get("collect").cloned();
+    part.map(|part| serde_json::from_value(part).map_err(|e| Unread::Collect(e.to_string())))
+        .transpose()
+}
+
+/// The state of collect, the age of its last tick, and the stage that holds a late one.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct CollectNow {
+    pub(crate) state: RoleState,
+    pub(crate) heartbeat_age_s: u64,
+    pub(crate) held_by: Option<String>,
+}
+
+/// `role`: collect as the rules judge it; `live`: whether the row lets it read live.
+fn collect_now(c: &Collect, role: Option<&RoleRow>, live: Live, now_ms: i64) -> CollectNow {
+    // A collect that ended at the guard leaves `closed` in its row.
+    let own = if c.stopped {
+        RoleState::Stopped
+    } else if live == Live::Closed {
+        RoleState::Paused
+    } else {
+        RoleState::Running
+    };
+    CollectNow {
+        state: judged(role, own),
+        heartbeat_age_s: unsigned(now_ms.saturating_sub(c.at_ms) / 1000),
+        held_by: role.and_then(|r| r.held_by).map(str::to_owned),
+    }
+}
+
 /// The document and the view of `rows` at `now_ms`, with the limits of `derived`.
 pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View, Unread> {
     let g = rows.governor.as_ref().ok_or(Unread::NoRow)?;
     // Where collect does not run, a part in the row is of a collect that an earlier file ran.
-    let part = g.stages.get("collect").filter(|_| derived.collects);
-    let mut collect = match part {
-        None => None,
-        Some(part) => Some(
-            serde_json::from_value::<Collect>(part.clone())
-                .map_err(|e| Unread::Collect(e.to_string()))?,
-        ),
+    let mut collect = match derived.collects {
+        true => collect_part(g)?,
+        false => None,
     };
     let wrong_values = collect.as_mut().map(Collect::mend);
     let store = |key: &str| {
@@ -622,24 +650,19 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     let lives = alerts::roles(rows, derived.collects, collect.as_ref(), now_ms);
     let judge = |name: &str| lives.iter().find(|r| r.role == name);
     let role = collect.as_ref().map(|c| {
-        // A collect that ended at the guard leaves `closed` in its row.
-        let own = if c.stopped {
-            RoleState::Stopped
-        } else if g.live == Live::Closed {
-            RoleState::Paused
-        } else {
-            RoleState::Running
-        };
-        let state = judged(judge("collect"), own);
-        let age_ms = now_ms.saturating_sub(c.at_ms);
+        let CollectNow {
+            state,
+            heartbeat_age_s,
+            held_by,
+        } = collect_now(c, judge("collect"), g.live, now_ms);
         let left = work_left(&c.relays, &governor_doc);
         let bottleneck = inputs(c, state, &governor, &limits, left).bottleneck();
         CollectStatus {
             state,
             config_applied: None,
             since_ms: c.since_ms,
-            heartbeat_age_s: unsigned(age_ms / 1000),
-            held_by: judge("collect").and_then(|r| r.held_by).map(str::to_owned),
+            heartbeat_age_s,
+            held_by,
             relays: c.relays,
             ingest: c.ingest,
             governor: governor_doc,
@@ -1019,23 +1042,32 @@ pub(crate) async fn view(
     Ok(view.compare(crate::deploy::file(path), &rows))
 }
 
-/// What collect does now with the relay of `url`; `None` while it has written no row for it.
+/// The state of collect, `None` with no tick that this build reads, and what it does now with the relay of `url`, `None`
+/// while it has written no row for it.
 pub(crate) async fn relay_now(
     postgres_url: &str,
     url: &RelayUrl,
     cold_per_relay: u64,
     now_ms: i64,
-) -> Result<Option<RelayNow>, Error> {
-    let c = Coordination::connect(postgres_url).await?;
+) -> Result<(Option<CollectNow>, Option<RelayNow>), Error> {
+    let mut c = Coordination::connect(postgres_url).await?;
+    let rows = read(&mut c, instant(now_ms)).await?;
+    let collect = rows.governor.as_ref().and_then(|g| {
+        let part = collect_part(g).ok()??;
+        let roles = alerts::roles(&rows, true, Some(&part), now_ms);
+        let role = roles.iter().find(|r| r.role == "collect");
+        Some(collect_now(&part, role, g.live, now_ms))
+    });
     let RelayLookup::Row(row) = c.relay(url).await? else {
-        return Ok(None);
+        return Ok((collect, None));
     };
     // `None` is a host with no relay: this one left the registry between the two reads.
     let host = c.url_host(url, instant(now_ms)).await?;
-    Ok(host.map(|(counts, host)| {
+    let now = host.map(|(counts, host)| {
         let host = HostDoc::of(&host, counts.conns_hour.into(), now_ms);
         RelayNow::of(&row, cold_per_relay, host)
-    }))
+    });
+    Ok((collect, now))
 }
 
 /// The relays out of live at the time of the view `v`. `only`: the URLs of an explicit `[collect] relays` list.

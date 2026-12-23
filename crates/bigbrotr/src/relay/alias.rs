@@ -18,7 +18,7 @@ use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_url
 use crate::config::Config;
 use crate::login::User;
 use crate::render::form::{thousands, word};
-use crate::render::inert::inert_line;
+use crate::render::inert::{inert, inert_line};
 use crate::render::screen::{Screen, WIDTH, words};
 
 /// `bigbrotr.relay.alias/1`: the address after the decision, and the version of the relay map that holds it.
@@ -259,7 +259,10 @@ fn text(doc: &AliasDoc, style: &Style) -> String {
     if doc.alias_of.is_some() {
         s.whole(
             "undo",
-            &format!("bigbrotr relay alias {} --none", shell_word(&url)),
+            &inert(&format!(
+                "bigbrotr relay alias {} --none",
+                shell_word(&doc.url)
+            )),
         );
     }
     s.end()
@@ -268,7 +271,7 @@ fn text(doc: &AliasDoc, style: &Style) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::render::screens::Reference;
+    use crate::render::screens::{PIPE, Reference};
 
     pub(crate) fn references() -> Vec<Reference> {
         let url = "wss://relay.example.com/inbox";
@@ -309,5 +312,25 @@ pub(crate) mod tests {
             ),
             Reference::new("relay/alias-none", format!("{typed} --none"), &own, text),
         ]
+    }
+
+    // Property: the command that undoes an alias names the address whole, also the longest one. Source of truth:
+    // docs/spec/cli.md#first-screen, rule 4.
+    #[test]
+    fn undo_names_the_whole_address() {
+        let url = format!("wss://relay.example.com/{}", "b".repeat(2_000));
+        let doc = AliasDoc {
+            format: AliasFormat::V1,
+            ok: true,
+            url: url.clone(),
+            relay: 4_118,
+            state: RelayState::Alias,
+            was: RelayState::Active,
+            alias_of: Some("wss://relay.example.com".into()),
+            map_version: 12,
+            map_loaded: false,
+        };
+        let undo = format!("undo\tbigbrotr relay alias {url} --none\n");
+        assert!(text(&doc, &PIPE).ends_with(&undo));
     }
 }

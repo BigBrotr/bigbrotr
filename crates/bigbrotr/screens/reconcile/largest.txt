@@ -1,5 +1,6 @@
 $ bigbrotr reconcile
-✓ PostgreSQL is repaired from the record; nothing was deleted
+✓ PostgreSQL is repaired but for the relays that were not copied; nothing was
+  deleted
 cursors     9,999,999,999,999 of 9,999,999,999,999 moved back to what the
             sessions prove
 relays      9,999,999,999,999 copied to clickhouse

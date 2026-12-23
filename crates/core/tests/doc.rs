@@ -1684,11 +1684,14 @@ fn relay_lines_are_fields() {
     );
 
     // An alias: its address, `state` alias, its target, and no pace: the census does not measure it.
-    let head = screen_line("relay/show-alias", "wss://relay.example.com/inbox · ");
+    let head = screen_line(
+        "relay/show-alias",
+        "relay       wss://relay.example.com/inbox",
+    );
     let state = screen_line("relay/show-alias", "state       ○ alias ");
     let target = between(&state, " of ", "\n");
     let doc = relay_with(|d| {
-        d["url"] = json!(head.split(" · ").next().unwrap());
+        d["url"] = json!(head.split_whitespace().last().unwrap());
         d["state"] = json!("alias");
         d["alias_of"] = json!(target);
         d["pace"] = Value::Null;

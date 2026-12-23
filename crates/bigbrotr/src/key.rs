@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::nip19::{self, Input, nsec};
+use bigbrotr_core::shell_word;
 use bigbrotr_core::sign::{RANK_ALGORITHM, SecretKey};
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_store::migrations::secret::{Refused, most, read_secret};
@@ -841,7 +842,7 @@ fn unusable(path: &Path, why: Refused) -> Failure {
         Refused::Missing => {
             "bigbrotr key new identity, or bigbrotr key import identity <file>".to_owned()
         }
-        Refused::Mode(_) => format!("chmod 600 {}", path.display()),
+        Refused::Mode(_) => format!("chmod 600 {}", shell_word(&path.display().to_string())),
         _ => "write it again as a file of one line, of at most 4 KiB, that only you can read"
             .to_owned(),
     };
@@ -857,12 +858,18 @@ fn unusable(path: &Path, why: Refused) -> Failure {
     )
 }
 
-/// The file as a title names it, and with its whole path; `-` is standard input.
+/// The file as a title names it, and with its whole path; `-` is standard input. A key typed in the place of the file
+/// is not printed again (docs/spec/security.md#secrets).
 fn named_path(path: &Path) -> [String; 2] {
-    match path.as_os_str() == "-" {
-        true => ["standard input", "standard input"].map(str::to_owned),
-        false => [shown(path), path.display().to_string()],
+    let text = path.to_string_lossy();
+    if text == "-" {
+        return ["standard input", "standard input"].map(str::to_owned);
     }
+    if parse_key(text.as_bytes()).is_ok() || text.to_ascii_lowercase().contains("nsec1") {
+        let said = "the key typed as the file (give the name of a file, or - for standard input)";
+        return ["typed on the command line", said].map(str::to_owned);
+    }
+    [shown(path), path.display().to_string()]
 }
 
 /// A key file that breaks the key format: exit 2 with the rule, never a byte of the file.

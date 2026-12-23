@@ -601,7 +601,10 @@ fn file_error(global: &Global, errors: &[config::Finding], without: &str) -> Fai
         errors
             .first()
             .map_or_else(String::new, |f| f.message.clone()),
-        vec![format!("bigbrotr config check -c {file}")],
+        vec![format!(
+            "bigbrotr config check -c {}",
+            bigbrotr_core::shell_word(&file.to_string())
+        )],
     )
 }
 

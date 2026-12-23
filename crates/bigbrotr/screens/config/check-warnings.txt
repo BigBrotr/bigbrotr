@@ -1,5 +1,5 @@
 $ bigbrotr config check
-0 errors, 2 warnings in bigbrotr.toml. The roles run with it.
+0 errors, 2 warnings in bigbrotr.toml. The roles can run with it.
 warning: bigbrotr.toml:3:14: provenance = "off": no per-relay NIP-77 sets;
   each full audit round downloads the ids of every relay again (about 3.1 TB per
   round at 1.4 G events, estimate); relay presence, overlap and arrival spread

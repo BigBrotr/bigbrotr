@@ -1,0 +1,8 @@
+$ bigbrotr status backup
+The backup is late. The newest good one is 31 h old.
+fix: bigbrotr backup run
+target    s3
+last ok   31 h ago · 2027-05-11 01:54 UTC · 2027-05-11T0140Z
+backup    ✓ ended 30 h ago
+verify    ✓ ended 30 h ago
+cycle     verified 41 of 112 partitions

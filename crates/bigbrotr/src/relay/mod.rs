@@ -39,7 +39,7 @@ use crate::login::User;
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
-use crate::status::{self, RelayNow};
+use crate::status::{self, CollectNow, RelayNow};
 
 /// What the file of `-c` says of collect: whether it runs, and on which relays.
 pub(crate) fn collect(config: &config::Config) -> lookup::Collect {
@@ -194,6 +194,9 @@ pub(crate) struct RelayShown {
     pub(crate) relay: d::RelayDoc,
     /// Null for a relay that is not collected, and while collect has written no row for it.
     pub(crate) now: Option<RelayNow>,
+    /// The state of collect: `live` and `now` are of its last tick. Null for a relay that is not collected, and while no
+    /// collect has given a tick.
+    pub(crate) collect: Option<CollectNow>,
 }
 
 /// What `relay show` read: the relay document, or a page of its sessions or of its checks.
@@ -284,14 +287,18 @@ pub(crate) async fn shown(
             Err(LookupError::NoRelay) => return Err(no_relay(&file.postgres_url, url).await),
             relay => relay.map_err(|e| refused(&e, Some(url)))?,
         };
-        let now = if relay.live.is_some() {
+        let (collect, now) = if relay.live.is_some() {
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
                 .await
                 .map_err(|e| Failure::store(&e))?
         } else {
-            None
+            (None, None)
         };
-        return Ok(Shown::Relay(Box::new(RelayShown { relay, now })));
+        return Ok(Shown::Relay(Box::new(RelayShown {
+            relay,
+            now,
+            collect,
+        })));
     }
     let shown = if args.sessions {
         let filter = SessionFilter::default();

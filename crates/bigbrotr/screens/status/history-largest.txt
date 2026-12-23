@@ -1,7 +1,7 @@
 $ bigbrotr status history
 History waits: live alone uses what transfer_per_month leaves, at this pace
-until 2027-05-12 08:54 UTC. To give it more, raise transfer_per_month in
-bigbrotr.toml and apply the file.
+until 2027-05-12 08:54 UTC. A higher transfer_per_month in bigbrotr.toml gives
+it more, once the file is applied.
 fix: bigbrotr config env && docker compose up -d
 history   1,211 of 1,812 relays done
           since all · open months 2026-11 → 2027-05
