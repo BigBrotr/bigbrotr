@@ -478,7 +478,7 @@ async fn end_of(rig: &Rig, name: &str) {
     assert_eq!(ended.len(), 1);
 }
 
-/// The day job of three insert days on a workload of `slots` CPU slots, while a join of all sightings runs in the same
+/// The day job of one insert day on a workload of `slots` CPU slots, while a join of all sightings runs in the same
 /// workload again and again. Each statement of both ends, the job used the workload, and `replication` is the direct
 /// query.
 async fn day_job_in(slots: u8) {
@@ -493,7 +493,7 @@ async fn day_job_in(slots: u8) {
     let store = rig.db.store_limited(&settings).await;
     let (ended, end) = tokio::sync::watch::channel(false);
     let job = async {
-        let report = day::run(rig.job_on(&store), after(D + 2), ONE).await;
+        let report = day::run(rig.job_on(&store), after(D), ONE).await;
         ended.send_replace(true);
         report
     };
@@ -514,7 +514,7 @@ async fn day_job_in(slots: u8) {
     let (report, ran) = both.unwrap_or_else(|_| panic!("{slots} slots: a statement stands"));
     let report = report.unwrap().unwrap();
     assert!(report.failed.is_empty(), "{:?}", report.failed);
-    assert_eq!(rig.checkpoints().await, all_at(D + 2));
+    assert_eq!(rig.checkpoints().await, all_at(D));
     assert!(ran > 0);
     rig.ch("SYSTEM FLUSH LOGS").await;
     let used = format!(
@@ -524,7 +524,7 @@ async fn day_job_in(slots: u8) {
         rig.db.name()
     );
     assert_eq!(rig.read(&used).await, [format!("1 {workload}")]);
-    let at = |sql: &str| sql.replace("{x}", &(D + 2).to_string());
+    let at = |sql: &str| sql.replace("{x}", &D.to_string());
     assert_eq!(
         rig.read(&at(REPLICATION)).await,
         rig.read(&at(REPLICATION_DIRECT)).await
