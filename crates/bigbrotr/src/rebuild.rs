@@ -727,10 +727,10 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
     let with = match drop.tables.as_slice() {
         [] => None,
         [one] => Some(format!(
-            "{one} is made from {table}: it loses these months too, when it is counted again"
+            "{one} goes with {table}: it loses these months too, when it is counted again"
         )),
         tables => Some(format!(
-            "{} are made from {table}: they lose these months too, when they are counted again",
+            "{} go with {table}: they lose these months too, when they are counted again",
             list(tables)
         )),
     };

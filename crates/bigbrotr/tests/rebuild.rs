@@ -1124,7 +1124,7 @@ async fn months_go_with_the_table_that_lost_them() {
     let out = with_go_ahead(&db, &collect, asks).await;
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
     let text = String::from_utf8_lossy(&out.stdout);
-    let with = "active_authors, relay_list_stats and author_cohort are made from author_day: they lose these months \
+    let with = "active_authors, relay_list_stats and author_cohort go with author_day: they lose these months \
                 too, when they are counted again\n";
     assert!(text.contains(with), "{text}");
     let dry = &[
