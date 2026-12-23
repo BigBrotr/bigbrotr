@@ -729,8 +729,7 @@ fn known_reads_are_bounded() {
 
 // spot::known_set_of_wide_window. Property: the known ids of a relay in the window before 2020, which holds 18,262
 // days, come from 32 reads of `sightings`, not from one read for each day, and they are the relay's own ids of the
-// window, in `created_at` then id order; every id of the window enters the map. The record holds as `live` sightings
-// of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
+// window, in `created_at` then id order. The record holds as `live` sightings of R: 3 events of 1970, 3 of 2000, 3 of the last 3 s of 2019 and 1 of the first second of 2020, which is outside the
 // window; of X: 4 events of 2010. Oracles: `system.query_log` of ClickHouse for the reads, and the events that the
 // test wrote; docs/spec/collect.md#dedupe-map (the local set of a relay: the ids it served to this installation).
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -749,29 +748,21 @@ async fn known_set_of_wide_window() {
         .collect();
     sightings_by_writer_as(&db, &copies, Method::Live).await;
 
-    let map = admit::SharedMap::default();
     let window = Window {
         t_from: 0,
         t_to: Y2020,
     };
-    let set = relay_set(db.store(), &map, window, r, true).await.unwrap();
+    let set = relay_set(db.store(), window, r).await.unwrap();
 
     let mut expected: Vec<(u64, EventId)> = own.iter().map(|e| (e.created_at, e.id)).collect();
     expected.sort_unstable();
     assert_eq!(set, expected);
-    {
-        let known = admit::read_map(&map);
-        for e in own.iter().chain(&others) {
-            assert!(known.known_id(&e.id).is_some(), "an id of the window");
-        }
-        assert!(known.known_id(&outside[0].id).is_none(), "2020-01-01");
-    }
     let reads: Vec<String> = db
         .query_log(
             &format!(
                 "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT created_at, id, relay, src, kind')",
+                 AND startsWith(query, 'SELECT created_at, id FROM sightings')",
                 db.name()
             ),
             32,
@@ -929,6 +920,14 @@ fn hidden_at(at: u64) -> Event {
 const AUG_1: u64 = 1_690_848_000;
 const SEP_1: u64 = 1_693_526_400;
 
+/// The wiring of a relay that fails every session: each step passes the first violation wait.
+fn past_waits() -> Wiring {
+    Wiring {
+        step_s: 900,
+        ..Wiring::default()
+    }
+}
+
 /// The class and the depth limit of `relay` in its row.
 async fn class_row(db: &TempDb, relay: RelayId) -> (Option<String>, Option<i64>) {
     let row = db
@@ -946,8 +945,9 @@ async fn class_row(db: &TempDb, relay: RelayId) -> (Option<String>, Option<i64>)
 // `paged` and 3 more from `paged` to `live`, where history asks it nothing; the tick writes the class into its row.
 // H hides from its set and its broad answers an event of each month from 2023-08 on, one of each 12 h around the
 // plan's clock among them, which the record holds as its `live` sightings and which it serves by id: every session
-// ends `inconsistent`. Hostile: H, a relay that lies about ids in both methods. Oracles: `sessions FINAL` and
-// `relay_status`, read with SQL of this test; docs/spec/collect.md#spot-checks ("3 in a row").
+// ends `inconsistent`. The first walk asks the newest window again, which failed as a `neg` session: no wait of a window
+// holds for another method. Hostile: H, a relay that lies about ids in both methods. Oracles: `sessions FINAL` and
+// `relay_status`, read with SQL of this test; docs/spec/collect.md#spot-checks ("3 in a row"), #history-wait.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn three_in_a_row_move_down() {
     let db = TempDb::new().await;
@@ -972,7 +972,7 @@ async fn three_in_a_row_move_down() {
     write_class(&db, h, Class::Nip77).await;
     let own: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, h)).collect();
     sightings_by_writer_as(&db, &own, Method::Live).await;
-    let mut role = Role::start(&db, &relays, AUG_1).await;
+    let mut role = Role::start_with(&db, &relays, AUG_1, past_waits()).await;
     let board = role.board.clone();
     let judged = |class| board.judged_of(h).is_some_and(|a| a.class == class);
     role.until("H is paged", || async { judged(Class::Paged) })
@@ -986,11 +986,11 @@ async fn three_in_a_row_move_down() {
     assert_eq!(class_row(&db, h).await, (Some("live".into()), None));
 
     let failed = || async {
-        let rows: Vec<(String, String)> = db
+        let rows: Vec<(String, String, u64)> = db
             .clickhouse()
             .query(
-                "SELECT toString(method), toString(status) FROM sessions FINAL WHERE relay = ? \
-                 AND method IN ('req', 'neg') ORDER BY id",
+                "SELECT toString(method), toString(status), JSONExtractUInt(filter, 'since') FROM sessions FINAL \
+                 WHERE relay = ? AND method IN ('req', 'neg') ORDER BY id",
             )
             .bind(h.0)
             .fetch_all()
@@ -1002,12 +1002,13 @@ async fn three_in_a_row_move_down() {
     steps_on(&mut role, 5).await;
     let rows = failed().await;
     let of = |method: &str| {
-        let bad = |r: &&(String, String)| r.0 == method && r.1 == "inconsistent";
+        let bad = |r: &&(String, String, u64)| r.0 == method && r.1 == "inconsistent";
         rows.iter().filter(bad).count()
     };
     assert!(of("neg") >= 3 && of("req") >= 3, "{rows:?}");
-    let first_walk = rows.iter().position(|(m, _)| m == "req").unwrap();
+    let first_walk = rows.iter().position(|(m, ..)| m == "req").unwrap();
     assert!(first_walk >= 3, "a walk before the third failure: {rows:?}");
+    assert_eq!([rows[0].2, rows[first_walk].2], [DEC_1; 2], "{rows:?}");
     steps_on(&mut role, 20).await;
     assert_eq!(
         failed().await.len(),
@@ -1162,7 +1163,7 @@ async fn depth_limit_outlives_a_later_failure() {
     writer.commit(&epoch).await.unwrap();
     drop(writer);
 
-    let mut role = Role::start(&db, &relays, AUG_1).await;
+    let mut role = Role::start_with(&db, &relays, AUG_1, past_waits()).await;
     let board = role.board.clone();
     role.until("H is live", || async {
         board.judged_of(h).is_some_and(|a| a.class == Class::Live)

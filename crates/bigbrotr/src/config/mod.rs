@@ -32,6 +32,7 @@ use crate::date::Date;
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
+pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
     Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, SOCKET, Split,
     WORKING_MEMORY, census_gap,

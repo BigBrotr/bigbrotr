@@ -176,6 +176,7 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
         every: history::READ_EVERY,
         clock: Arc::new(std::time::SystemTime::now),
         room: history::Room::of(&derived.collect),
+        wanted: config::WantedRows::of(derived.split.postgres),
     };
     let tally = stages::Tally::new(
         crate::date::now_ms(),
@@ -318,10 +319,12 @@ impl Inputs<'_> {
                 Coordination::connect(pg).await?,
                 Coordination::connect(pg).await?,
             );
+            let of_stage = connect(ch, pg).await?;
             // After `start`: the engines answered, so a name of the Compose network has its address now.
-            Ok::<_, Ended>((started, of_governor, engines(ch, pg, &self.resolver).await?))
+            let engines = engines(ch, pg, &self.resolver).await?;
+            Ok::<_, Ended>((started, of_governor, of_stage, engines))
         };
-        let (started, (of_governor, of_rows, of_budget), engines) = tokio::select! {
+        let (started, (of_governor, of_rows, of_budget), of_stage, engines) = tokio::select! {
             begun = begun => begun?,
             how = signals.next() => return Ok(Outcome::Stopped(how)),
         };
@@ -382,10 +385,15 @@ impl Inputs<'_> {
         let board = rows::Board::counting(handles.bigbrotr.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
         evidence.after_restart(&store).await;
+        let (want, announcers) = admit::wanted_of(of_stage);
         let admission = admit::Admission {
             read: admit::read_of(Arc::clone(&store)),
-            want: admit::want_of(Arc::clone(&store)),
-            announcers: admit::announcers_of(Arc::clone(&store)),
+            want,
+            announcers,
+            bounds: admit::Bounds {
+                per_relay: self.setup.wanted.per_relay,
+                neg: neg_rx.clone(),
+            },
             metrics: handles.admission.clone(),
             queue_max: fallback::BATCH,
             map,
@@ -437,7 +445,7 @@ impl Inputs<'_> {
         };
         let flow = tokio::spawn(
             governed_flow(
-                governed,
+                (governed, self.setup.wanted.total),
                 Arc::clone(&actors),
                 shares.clone(),
                 (chain_out, epoch, neg),
@@ -746,15 +754,16 @@ pub(super) fn shared<R>(
     }
 }
 
-/// The governor of the role over the credit of the pool of `summary`, with its inputs: the cold bytes, the
-/// acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0 (docs/spec/flow.md#permits),
-/// and its `neg` goes to the history runner on `neg` at each tick (docs/spec/flow.md#neg).
+/// The governor of the role over the credit of the pool of `summary`, with its limits and the bound on `wanted`, and its
+/// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
+/// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
+/// (docs/spec/flow.md#neg).
 /// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names, and reads `schema`
 /// at its tick. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row
 /// at each tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of
 /// `summary` give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
-    limits: governor::Limits,
+    (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
     shares: flow::Shares,
     (chain, epoch, neg): (
@@ -781,7 +790,8 @@ fn governed_flow(
         epoch,
         collect_rx,
         metrics.clone(),
-    );
+    )
+    .with_wanted_max(wanted_max);
     flow::Flow {
         governor,
         steer: flow::Steer::new(
@@ -1671,6 +1681,7 @@ mod tests {
                 every: history::READ_EVERY,
                 clock: Arc::new(SystemTime::now),
                 room: history::Room::of(&derived.collect),
+                wanted: config::WantedRows::of(derived.split.postgres),
             },
             tally: tally.clone(),
             logged: logged_of("next-run-logged", LIVE_ONLY),

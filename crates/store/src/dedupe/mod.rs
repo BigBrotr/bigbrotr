@@ -22,7 +22,7 @@ use crate::{Error, Store};
 
 use table::Table;
 
-pub use window::Window;
+pub use window::{Window, relay_ids};
 
 /// An id that arrived holds 48 h: the live stream and the recovery after a reconnection.
 const ARRIVAL_S: u32 = 48 * 3_600;

@@ -13,6 +13,9 @@
 //! `KnownId` values or `wanted` rows here (docs/spec/collect.md#nip77, "need"); the stage answers the samples of the
 //! session from what it holds, and at the end that its actor reports hands the held ids to the writer as `neg`
 //! sightings when the samples passed, else drops them (docs/spec/collect.md#spot-checks, `spot::Claims`).
+//!
+//! No report waits for PostgreSQL: the statements on `wanted` go one at a time through a line of their own beside the
+//! reports (`Step`, docs/spec/collect.md#wanted-line).
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -31,6 +34,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::chain::{Clock, Item};
 use bigbrotr_store::dedupe::fallback::{self, Found, Key};
 use bigbrotr_store::dedupe::{Hold, KnownId, Map, Seen};
+use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
     Ack, Change, CheckRow, ColdBytes, CursorMove, SessionMethod, SessionRow, Stream,
 };
@@ -71,9 +75,9 @@ pub(super) type Read =
 type InFlight = Pin<Box<dyn Future<Output = Vec<Found>> + Send>>;
 
 /// One write of the `wanted` rows of NIP-77 need ids that `relay` announced and whose body is not in hand. It
-/// answers once PostgreSQL holds them; the role's write tries again until then.
+/// answers with the rows added once PostgreSQL holds them; the role's write tries again until then.
 pub(super) type Want =
-    Arc<dyn Fn(RelayId, Vec<EventId>) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+    Arc<dyn Fn(RelayId, Vec<EventId>) -> Pin<Box<dyn Future<Output = u64> + Send>> + Send + Sync>;
 
 /// One read of the relays with a `wanted` row of each of `ids`, as (id, relay) pairs. It answers once PostgreSQL
 /// answered; the role's read tries again until then.
@@ -154,7 +158,8 @@ pub(super) struct Leave {
     pub(super) ids: HashSet<EventId>,
 }
 
-/// What the runner attaches to a final row: the stage sends it right after that row.
+/// What the runner attaches to a final row: the stage sends it after that row, by the line.
+#[derive(Default)]
 struct Ending {
     cursors: Vec<CursorMove>,
     bodies: Vec<Body>,
@@ -183,16 +188,15 @@ struct HubState {
     sweeps: HashSet<SessionId>,
     /// The bodies that came on a sweep session, went to the chain, and whose rows the stage has not deleted yet.
     swept: Vec<Body>,
-    /// The deliveries (`Stage::deliver`) that took their rows and have not marked the relays of their deletes yet.
-    sending: usize,
+    /// The ids whose rows a delivery (`Delivery`) takes, each with the number of deliveries that hold it, until the
+    /// relays of its deletes are in `deleting`.
+    leaving: HashMap<EventId, u32>,
     /// The relays of the `wanted` deletes that the stage sent, each with the W it had sent before the last one: an
     /// acknowledged epoch whose W is above it holds that delete (`Stage::confirm`).
     deleting: HashMap<RelayId, i64>,
     sessions: HashSet<SessionId>,
     tallies: Tallies,
     endings: HashMap<SessionId, Ending>,
-    /// The session whose `Ending` the stage took and still delivers.
-    delivering: Option<SessionId>,
     /// The void `wanted` rows of each NIP-77 session that failed its checks, with its relay, in id order, until the
     /// runner takes its Tally (`Hub::void`).
     void: HashMap<SessionId, (RelayId, Arc<[EventId]>)>,
@@ -201,6 +205,25 @@ struct HubState {
     unproved: HashMap<SessionId, u64>,
     /// The ids of the last spot check of each session that waits for its result (`Hub::sampled`).
     sampled: HashMap<SessionId, Sampled>,
+}
+
+impl HubState {
+    fn leaves<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
+        for id in ids {
+            *self.leaving.entry(*id).or_default() += 1;
+        }
+    }
+
+    fn left<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
+        for id in ids {
+            if let Some(n) = self.leaving.get_mut(id) {
+                *n -= 1;
+                if *n == 0 {
+                    self.leaving.remove(id);
+                }
+            }
+        }
+    }
 }
 
 impl Hub {
@@ -244,16 +267,18 @@ impl Hub {
 
     /// The rows that the sweep leaves now, as their deletes are on the way (docs/spec/collect.md#sweep): every row of
     /// the relays of a delete that the stage sent and no acknowledged epoch holds yet, or that a final row holds; every
-    /// row of the ids of the bodies whose deletes the stage holds (a final row waits for W, or a batch of the sweep).
-    /// `None` while a delivery runs: the stage has not read the announcers of its bodies yet.
-    pub(super) fn leave(&self) -> Option<Leave> {
+    /// row of the ids of the bodies whose deletes the stage holds (a final row waits for W, a batch of the sweep for its
+    /// size, a delivery for PostgreSQL).
+    pub(super) fn leave(&self) -> Leave {
         let s = self.state();
-        if s.sending > 0 {
-            return None;
-        }
         let mut leave = Leave {
             relays: s.deleting.keys().copied().collect(),
-            ids: s.swept.iter().map(|b| b.id).collect(),
+            ids: s
+                .swept
+                .iter()
+                .map(|b| b.id)
+                .chain(s.leaving.keys().copied())
+                .collect(),
         };
         for e in s.endings.values() {
             leave.ids.extend(e.bodies.iter().map(|b| b.id));
@@ -264,7 +289,7 @@ impl Hub {
                     .map(|c| c.relay),
             );
         }
-        Some(leave)
+        leave
     }
 
     /// The runner gives the final row of `session` to the stage itself, with `cursors` and the rows of `bodies` to
@@ -278,11 +303,10 @@ impl Hub {
         }
     }
 
-    /// The final row of `session` waits, or the stage delivers its bodies: it finds their ids in the map
-    /// (`Stage::bodies`).
+    /// The final row of `session` waits, or the stage has not taken the ids of its bodies out of the map yet
+    /// (`Stage::delivery`).
     pub(super) fn ending(&self, session: SessionId) -> bool {
-        let s = self.state();
-        s.delivering == Some(session) || s.endings.contains_key(&session)
+        self.state().endings.contains_key(&session)
     }
 
     /// The runner runs `session`: its reports go to the runner.
@@ -472,11 +496,31 @@ fn interrupted(mut e: SessionEnd) -> SessionEnd {
     e
 }
 
+/// The bounds on what the need ids of the NIP-77 sessions add to `wanted` (docs/spec/collect.md#wanted-room).
+#[derive(Clone)]
+pub(super) struct Bounds {
+    /// The most rows of one relay, and the most need ids of all sessions that wait for PostgreSQL in the stage.
+    pub(super) per_relay: u64,
+    /// The governor's `neg`: at `hold` a session adds no row.
+    pub(super) neg: watch::Receiver<Neg>,
+}
+
+#[cfg(test)]
+impl Default for Bounds {
+    fn default() -> Bounds {
+        Bounds {
+            per_relay: 1_000_000,
+            neg: watch::channel(Neg::MayStart).1,
+        }
+    }
+}
+
 /// What the stage needs beside its channels.
 pub(super) struct Admission {
     pub(super) read: Read,
     pub(super) want: Want,
     pub(super) announcers: Announcers,
+    pub(super) bounds: Bounds,
     pub(super) metrics: AdmitMetrics,
     /// The ids that wait for a fallback answer, the read in flight included: `fallback::BATCH` in the role.
     pub(super) queue_max: usize,
@@ -535,36 +579,35 @@ pub(super) fn read_of(store: Arc<Store>) -> Read {
     })
 }
 
-/// The `wanted` write of the role, on the PostgreSQL connection of the store: sent again until PostgreSQL answers, so
-/// the stage takes no further report before the announcement is on disk (docs/spec/collect.md#nip77).
-pub(super) fn want_of(store: Arc<Store>) -> Want {
-    Arc::new(move |relay: RelayId, ids: Vec<EventId>| {
-        let store = Arc::clone(&store);
+/// The `wanted` write and read of the role, each sent again until PostgreSQL answers. They take the store whole: its
+/// one PostgreSQL connection answers in the order asked, so a long read of the history runner on it would hold them.
+pub(super) fn wanted_of(store: Store) -> (Want, Announcers) {
+    let store = Arc::new(store);
+    let of_want = Arc::clone(&store);
+    let want: Want = Arc::new(move |relay: RelayId, ids: Vec<EventId>| {
+        let store = Arc::clone(&of_want);
         Box::pin(async move {
             let at = SystemTime::now();
             let failed = "wanted rows not written; written again after the wait";
-            retry(ids.len(), failed, || store.want(relay, at, &ids)).await;
+            retry(ids.len(), failed, || store.want(relay, at, &ids)).await
         })
-    })
-}
-
-/// The `wanted` read of the role, on the PostgreSQL connection of the store: sent again until PostgreSQL answers.
-pub(super) fn announcers_of(store: Arc<Store>) -> Announcers {
-    Arc::new(move |ids: Vec<EventId>| {
+    });
+    let announcers: Announcers = Arc::new(move |ids: Vec<EventId>| {
         let store = Arc::clone(&store);
         Box::pin(async move {
             let failed = "announcers of bodies not read; read again after the wait";
             retry(ids.len(), failed, || store.announcers(&ids)).await
         })
-    })
+    });
+    (want, announcers)
 }
 
 /// The chain has ended: only a panic ends it before the rows do.
 struct Closed;
 
 /// Runs until every actor has ended. `own` keeps the report channel open until `stopping` fires: the stage reads the
-/// channel's room through it. Then the stage drains the channel and the fallback queue, sets W to the end of the last
-/// session, and closes the rows of the chain, which commits the last epoch.
+/// channel's room through it. Then the stage drains the channel, the fallback queue and the line of PostgreSQL, sets
+/// W to the end of the last session, and closes the rows of the chain, which commits the last epoch.
 pub(super) async fn stage(
     mut reports: mpsc::Receiver<Report>,
     own: mpsc::Sender<Report>,
@@ -578,13 +621,20 @@ pub(super) async fn stage(
     let mut open = true;
     let mut acks_open = true;
     let mut read: Option<InFlight> = None;
+    let mut statement: Option<Statement> = None;
     let mut tick = tokio::time::interval(WATERMARK_EVERY);
     tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         if read.is_none() {
             read = s.next_read();
         }
-        if !open && read.is_none() {
+        if statement.is_none() {
+            match s.next_statement().await {
+                Ok(next) => statement = next,
+                Err(Closed) => return,
+            }
+        }
+        if !open && read.is_none() && statement.is_none() {
             break;
         }
         let done = tokio::select! {
@@ -595,8 +645,17 @@ pub(super) async fn stage(
                 read = None;
                 s.answered(found).await
             }
+            // Before the reports, which can always wait: they would hold an answer for good.
+            answer = async { match statement.as_mut() { Some(s) => s.await, None => std::future::pending().await } },
+                if statement.is_some() => {
+                statement = None;
+                s.executed(answer).await
+            }
             report = reports.recv(), if open => match report {
-                Some(r) => s.report(r).await,
+                Some(r) => match s.in_line(r) {
+                    Some(r) => s.report(r).await,
+                    None => Ok(()),
+                },
                 None => {
                     open = false;
                     Ok(())
@@ -634,10 +693,65 @@ pub(super) async fn stage(
     // The `live` row of each bucket in progress: every actor reported its own at its end.
     let last = s.last_end_ms;
     let rest = s.evidence.as_mut().map(Evidence::rest);
-    if s.sweep_rows().await.is_ok() && s.checks(rest).await.is_ok() {
-        let _ = s.advance(last).await;
+    s.sweep_rows();
+    if s.line_out().await.is_ok() && s.checks(rest).await.is_ok() && s.advance(last).await.is_ok() {
+        // The rows of the last final rows.
+        let _ = s.line_out().await;
     }
 }
+
+/// A step of the line of the stage on PostgreSQL (`Stage::line`). The steps go in order, one statement at a time, so a
+/// `wanted` row is on disk before a later step reads the announcers of its id, and nothing else in the stage waits.
+enum Step {
+    /// Need ids of a piece of `session` become `wanted` rows of `relay`.
+    Want {
+        session: SessionId,
+        relay: RelayId,
+        ids: Vec<EventId>,
+    },
+    /// The announcers of bodies are read, then the rows go.
+    Rows(Delivery),
+    /// A report that the stage takes only after the steps before it (`Stage::in_line`).
+    Then(Box<Report>),
+}
+
+/// The rows that go with bodies that came (`Stage::bodies`), then `cursors`.
+#[derive(Default)]
+struct Delivery {
+    /// Each body with its name in the map, taken when it came: its window can close before PostgreSQL answers.
+    known: Vec<(Body, KnownId)>,
+    /// Ids that the map holds as skipped: only their `wanted` rows go.
+    skipped: Vec<EventId>,
+    cursors: Vec<CursorMove>,
+    /// The void rows among its ids, read just before the announcers (`Stage::bodies`).
+    void: HashSet<(RelayId, EventId)>,
+}
+
+impl Delivery {
+    /// The ids whose announcers it reads.
+    fn asks(&self) -> impl Iterator<Item = &EventId> {
+        self.known.iter().map(|(b, _)| &b.id).chain(&self.skipped)
+    }
+
+    /// Every id of which it deletes a row: those of `HubState::leaving`.
+    fn leaving(&self) -> impl Iterator<Item = &EventId> {
+        self.asks()
+            .chain(self.cursors.iter().flat_map(|c| &c.wanted))
+    }
+}
+
+/// The answer of a statement, with its step.
+enum Answer {
+    /// The rows of the need ids `ids` of `session` are on disk; `added` of them are new.
+    Written {
+        session: SessionId,
+        ids: Vec<EventId>,
+        added: u64,
+    },
+    Announcers(Delivery, Vec<(EventId, RelayId)>),
+}
+
+type Statement = Pin<Box<dyn Future<Output = Answer> + Send>>;
 
 /// A copy that waits for its fallback answer, with the permit of its bytes.
 struct Pending {
@@ -690,6 +804,11 @@ struct Open {
     /// A walk of the runner: the `created_at` and id of each copy it returned since its last spot check, about 40 B
     /// each, at most the pages between two checks (`net::walk::CHECK_EVERY`). `None` for any other session.
     walked: Option<Vec<(u64, EventId)>>,
+    /// A NIP-77 session: the `wanted` rows of its relay, as the runner counted them before its start, with those that
+    /// it added.
+    rows: u64,
+    /// Its need ids in the line.
+    lined: u64,
 }
 
 impl Open {
@@ -704,6 +823,8 @@ impl Open {
             fetched: BTreeMap::new(),
             claims: None,
             walked: None,
+            rows: 0,
+            lined: 0,
         }
     }
 
@@ -749,6 +870,12 @@ struct Stage {
     read: Read,
     want: Want,
     announcers: Announcers,
+    bounds: Bounds,
+    /// What waits for PostgreSQL. At most `Bounds::per_relay` need ids; a body for each `wanted` id that a session or
+    /// the sweep waits on; the ends of sessions and of the requests of the sweep, one for each.
+    line: VecDeque<Step>,
+    /// The need ids in the line, with those of the statement in flight.
+    lined: u64,
     metrics: AdmitMetrics,
     queue_max: usize,
     /// Copies for the next fallback read.
@@ -786,6 +913,9 @@ impl Stage {
             read: admission.read,
             want: admission.want,
             announcers: admission.announcers,
+            bounds: admission.bounds,
+            line: VecDeque::new(),
+            lined: 0,
             metrics: admission.metrics,
             queue_max: admission.queue_max,
             queue: Vec::new(),
@@ -811,8 +941,7 @@ impl Stage {
             Report::Copy { copy, permit } => self.copy(copy, permit).await,
             Report::Skipped(k) => self.skipped(k).await,
             Report::Need { session, ids } => {
-                let wanted = self.need(session, ids).await;
-                self.give(session, Toward::Needed { session, wanted });
+                self.need(session, ids);
                 Ok(())
             }
             Report::Piece { session, need, .. } => {
@@ -841,11 +970,6 @@ impl Stage {
                 self.board.rejected(relay, self.clock.now_ms(), &rejected);
                 if !sweep && let Some(open) = self.sessions.get_mut(&session) {
                     add_counts(&mut open.fetched, &rejected);
-                }
-                // The copies of the request came before its end: the rows of the bodies of the sweep that went to the
-                // chain go now, before the runner asks for more.
-                if sweep {
-                    self.sweep_rows().await?;
                 }
                 let t = Toward::Fetched {
                     session,
@@ -969,6 +1093,7 @@ impl Stage {
                 }
                 if o.method == Method::Neg {
                     open.claims = Some(Claims::new(seed));
+                    open.rows = self.board.wanted_rows(o.relay);
                 }
                 match self.open_row(o) {
                     Some(row) => self.send(Item::Session(row, Change::Keep)).await,
@@ -1088,17 +1213,20 @@ impl Stage {
             server: k.relay,
             at_ms: k.recv_ms,
         };
-        self.came(body, k.session, fresh).await
+        self.came(body, k.session, fresh);
+        Ok(())
     }
 
     /// The need list of a piece of a NIP-77 session (docs/spec/collect.md#nip77, "need"): an id whose body is stored or
     /// in an open epoch is a `KnownId` that the session holds; a skipped id is present and gets nothing; every other
-    /// id is a `wanted` row of the session's relay, on disk before the stage takes the next report.
-    async fn need(&mut self, session: SessionId, ids: Vec<EventId>) -> Vec<EventId> {
+    /// id becomes a `wanted` row of the session's relay, by the line. The ids that `wanted` has no room for (`Bounds`)
+    /// go, and the session covers nothing (`Tallies::cut`): a later one of its window names them again.
+    fn need(&mut self, session: SessionId, ids: Vec<EventId>) {
         let now = self.clock.now_ms();
+        let held = *self.bounds.neg.borrow() == Neg::Hold;
         // An actor opens each session before it reports on it.
         let Some(open) = self.sessions.get_mut(&session) else {
-            return Vec::new();
+            return;
         };
         let mut wanted = Vec::new();
         {
@@ -1117,15 +1245,140 @@ impl Stage {
                 }
             }
         }
-        if !wanted.is_empty() {
-            // The Tally first: a third failure that deletes the new rows finds the ids in it
-            // (docs/spec/collect.md#nip77, "Unserved ids").
-            if let Some(hub) = &self.hub {
-                hub.state().tallies.wanted(session, &wanted);
+        let max = self.bounds.per_relay;
+        let room = if held {
+            0
+        } else {
+            max.saturating_sub((open.rows + open.lined).max(self.lined))
+        };
+        let room = usize::try_from(room).unwrap_or(usize::MAX);
+        let cut = wanted.len() > room;
+        wanted.truncate(room);
+        // The Tally first: a third failure that deletes the new rows finds the ids in it
+        // (docs/spec/collect.md#nip77, "Unserved ids").
+        if let Some(hub) = &self.hub {
+            let mut s = hub.state();
+            s.tallies.wanted(session, &wanted);
+            if cut && s.tallies.cut(session) {
+                let (relay, rows) = (open.relay.0, open.rows);
+                tracing::info!(
+                    relay,
+                    session = session.0,
+                    rows,
+                    held,
+                    "no room in wanted: the session covers nothing"
+                );
             }
-            (self.want)(open.relay, wanted.clone()).await;
         }
-        wanted
+        if wanted.is_empty() {
+            return;
+        }
+        let n = u64::try_from(wanted.len()).unwrap_or(u64::MAX);
+        open.lined += n;
+        self.lined += n;
+        self.line.push_back(Step::Want {
+            session,
+            relay: open.relay,
+            ids: wanted,
+        });
+    }
+
+    /// `r` when the stage takes it now; `None` when it waits in the line. The end that the actor of a NIP-77 session
+    /// reports waits for the rows of its need ids, so the runner has them all, and for the bodies that came before it.
+    /// The end of a request of the sweep waits for the rows of its bodies: so the relay gets its next request only once
+    /// PostgreSQL took those of the last one.
+    fn in_line(&mut self, r: Report) -> Option<Report> {
+        let waits = match &r {
+            Report::SessionEnd(e) => self.claims(e.session).is_some_and(|c| c.waits()),
+            Report::Fetched { session, .. } => {
+                let sweep = |h: &Hub| h.state().sweeps.contains(session);
+                let sweep = self.hub.as_ref().is_some_and(sweep);
+                if sweep {
+                    self.sweep_rows();
+                }
+                sweep
+            }
+            _ => false,
+        };
+        if waits {
+            self.line.push_back(Step::Then(Box::new(r)));
+            return None;
+        }
+        Some(r)
+    }
+
+    /// Takes the steps at the head of the line that need no statement, then gives the statement of the next one; `None`
+    /// at the end of the line. The caller has no statement in flight.
+    async fn next_statement(&mut self) -> Result<Option<Statement>, Closed> {
+        while let Some(step) = self.line.pop_front() {
+            match step {
+                Step::Want {
+                    session,
+                    relay,
+                    ids,
+                } => {
+                    let write = (self.want)(relay, ids.clone());
+                    return Ok(Some(Box::pin(async move {
+                        Answer::Written {
+                            session,
+                            added: write.await,
+                            ids,
+                        }
+                    })));
+                }
+                Step::Rows(mut d) => {
+                    let ids: Vec<EventId> = d.asks().copied().collect();
+                    if ids.is_empty() {
+                        self.deliver(d, Vec::new()).await?;
+                        continue;
+                    }
+                    d.void = self.voided(&ids);
+                    let read = (self.announcers)(ids);
+                    return Ok(Some(Box::pin(async move {
+                        let holders = read.await;
+                        Answer::Announcers(d, holders)
+                    })));
+                }
+                Step::Then(r) => self.report(*r).await?,
+            }
+        }
+        Ok(None)
+    }
+
+    /// The answer of the statement in flight.
+    async fn executed(&mut self, answer: Answer) -> Result<(), Closed> {
+        match answer {
+            Answer::Written {
+                session,
+                ids,
+                added,
+            } => {
+                let n = u64::try_from(ids.len()).unwrap_or(u64::MAX);
+                self.lined = self.lined.saturating_sub(n);
+                if let Some(open) = self.sessions.get_mut(&session) {
+                    open.lined = open.lined.saturating_sub(n);
+                    open.rows += added;
+                }
+                self.give(
+                    session,
+                    Toward::Needed {
+                        session,
+                        wanted: ids,
+                    },
+                );
+                Ok(())
+            }
+            Answer::Announcers(d, holders) => self.deliver(d, holders).await,
+        }
+    }
+
+    /// The line to its end.
+    async fn line_out(&mut self) -> Result<(), Closed> {
+        while let Some(statement) = self.next_statement().await? {
+            let answer = statement.await;
+            self.executed(answer).await?;
+        }
+        Ok(())
     }
 
     /// The spot check of a stretch of `session`, with the ids that its walk returned in it. Those of the seconds
@@ -1213,11 +1466,6 @@ impl Stage {
             self.send(item).await?;
         }
         if !arrived.is_empty() {
-            // A delivery, as the rows of every body that came: the sweep leaves the rows of the relay until an
-            // acknowledged epoch holds this delete, so it asks none of these bodies again (`Hub::leave`).
-            if let Some(hub) = &self.hub {
-                hub.state().sending += 1;
-            }
             let rows = CursorMove {
                 relay: e.relay,
                 stream: Stream::History,
@@ -1225,7 +1473,11 @@ impl Stage {
                 pinned: Change::Keep,
                 wanted: arrived,
             };
-            self.deliver(Vec::new(), vec![rows]).await?;
+            // A delivery, as the rows of every body that came: the sweep leaves the rows of the relay until an
+            // acknowledged epoch holds this delete, so it asks none of these bodies again (`Hub::leave`).
+            if let Some(d) = self.delivery(|_| (Vec::new(), vec![rows])) {
+                self.deliver(d, Vec::new()).await?;
+            }
         }
         Ok(())
     }
@@ -1398,15 +1650,16 @@ impl Stage {
             p.copy.session(),
         );
         self.send(Item::Copy(p.copy, seen, p.permit)).await?;
-        self.came(Body { id, server, at_ms }, session, fresh).await
+        self.came(Body { id, server, at_ms }, session, fresh);
+        Ok(())
     }
 
     /// The rows of a body that came on `session` after its copy went to the chain, or after its id became skipped
     /// (`Report::Skipped`): with the next batch of the sweep when the sweep asked it, at once when it is `fresh` and
     /// arrives for an open NEG session (`send_copy`), else with the final row of the session that fetched it.
-    async fn came(&mut self, body: Body, session: SessionId, fresh: bool) -> Result<(), Closed> {
-        let Some(hub) = self.hub.clone() else {
-            return Ok(());
+    fn came(&mut self, body: Body, session: SessionId, fresh: bool) {
+        let Some(hub) = &self.hub else {
+            return;
         };
         let (swept, arrives) = {
             let mut s = hub.state();
@@ -1415,46 +1668,88 @@ impl Stage {
                 (s.swept.len(), false)
             } else {
                 let arrives = fresh && !s.tallies.holds(session) && s.tallies.is_open(&body.id);
-                if arrives {
-                    s.sending += 1;
-                }
                 (0, arrives)
             }
         };
         if swept >= fetch::IDS_PER_REQUEST {
-            self.sweep_rows().await?;
+            self.sweep_rows();
         }
         if arrives {
-            self.deliver(vec![body], Vec::new()).await?;
+            self.rows(|_| (vec![body], Vec::new()));
         }
-        Ok(())
     }
 
     /// Deletes the `wanted` rows of the bodies that came on the sweep (docs/spec/collect.md#sweep), in one batch: one
     /// read of their announcers. Their copies went to the chain before, so no row leaves before the sightings that
     /// replace it.
-    async fn sweep_rows(&mut self) -> Result<(), Closed> {
-        let Some(hub) = &self.hub else {
-            return Ok(());
-        };
-        let bodies = {
-            let mut s = hub.state();
-            if s.swept.is_empty() {
-                return Ok(());
-            }
-            s.sending += 1;
-            std::mem::take(&mut s.swept)
-        };
-        self.deliver(bodies, Vec::new()).await
+    fn sweep_rows(&mut self) {
+        self.rows(|s| (std::mem::take(&mut s.swept), Vec::new()));
     }
 
-    /// Sends the rows of `bodies` (`bodies`) and then `cursors`, and marks the relays of their `wanted` deletes with
-    /// the W sent before them: the sweep leaves the rows of those relays until an acknowledged epoch holds the deletes
-    /// (`confirm`). The caller counted this delivery in `sending` when it took the rows, so the sweep waits while
-    /// their relays are not known yet.
-    async fn deliver(&mut self, bodies: Vec<Body>, cursors: Vec<CursorMove>) -> Result<(), Closed> {
-        let mut items = self.bodies(bodies).await;
-        items.extend(cursors.into_iter().map(Item::Cursor));
+    /// Puts in the line the delivery of what `take` takes out of the hub. Bodies that come one after another share one
+    /// read of their announcers, up to the size of a batch of the sweep.
+    fn rows(&mut self, take: impl FnOnce(&mut HubState) -> (Vec<Body>, Vec<CursorMove>)) {
+        let Some(d) = self.delivery(take) else {
+            return;
+        };
+        if let Some(Step::Rows(last)) = self.line.back_mut()
+            && last.cursors.is_empty()
+            && d.cursors.is_empty()
+            && last.asks().chain(d.asks()).count() <= fetch::IDS_PER_REQUEST
+        {
+            last.known.extend(d.known);
+            last.skipped.extend(d.skipped);
+        } else {
+            self.line.push_back(Step::Rows(d));
+        }
+    }
+
+    /// The delivery of the bodies and cursors that `take` takes out of the hub, `None` with no row to send. The sweep
+    /// leaves their ids from the same lock on (`Hub::leave`). A body that the map does not hold never reached the chain:
+    /// its rows stay, and are fetched again.
+    fn delivery(
+        &self,
+        take: impl FnOnce(&mut HubState) -> (Vec<Body>, Vec<CursorMove>),
+    ) -> Option<Delivery> {
+        let hub = self.hub.as_ref()?;
+        let (bodies, cursors) = {
+            let mut s = hub.state();
+            let (bodies, cursors) = take(&mut s);
+            s.leaves(bodies.iter().map(|b| &b.id));
+            s.leaves(cursors.iter().flat_map(|c| &c.wanted));
+            (bodies, cursors)
+        };
+        let mut d = Delivery {
+            cursors,
+            ..Delivery::default()
+        };
+        let mut lost = Vec::new();
+        {
+            let map = read_map(&self.map);
+            for b in bodies {
+                match map.known_id(&b.id) {
+                    Some(k) => d.known.push((b, k)),
+                    None if map.skipped(&b.id) => d.skipped.push(b.id),
+                    None => lost.push(b.id),
+                }
+            }
+        }
+        if !lost.is_empty() {
+            hub.state().left(lost.iter());
+        }
+        (d.asks().next().is_some() || !d.cursors.is_empty()).then_some(d)
+    }
+
+    /// Sends the rows of the bodies of `d` (`bodies`), whose announcers are `holders`, then its cursors, and marks the
+    /// relays of the `wanted` deletes with the W sent before them: the sweep leaves the rows of those relays until an
+    /// acknowledged epoch holds the deletes (`confirm`).
+    async fn deliver(
+        &mut self,
+        d: Delivery,
+        holders: Vec<(EventId, RelayId)>,
+    ) -> Result<(), Closed> {
+        let leaving: Vec<EventId> = d.leaving().copied().collect();
+        let items = self.bodies(d, holders);
         let relays: Vec<RelayId> = items
             .iter()
             .filter_map(|i| match i {
@@ -1470,7 +1765,7 @@ impl Stage {
             for relay in relays {
                 s.deleting.insert(relay, self.w_ms);
             }
-            s.sending = s.sending.saturating_sub(1);
+            s.left(leaving.iter());
         }
         Ok(())
     }
@@ -1544,7 +1839,7 @@ impl Stage {
             write_map(&self.map).expire(now);
             self.expired_ms = now;
         }
-        self.sweep_rows().await?;
+        self.sweep_rows();
         let due = self.evidence.as_mut().map(Evidence::due);
         self.checks(due).await?;
         self.advance(now - GRACE_MS).await
@@ -1601,18 +1896,13 @@ impl Stage {
             self.sessions.remove(&row.id);
             let id = row.id;
             self.send(Item::Session(row, pos)).await?;
-            let ending = self.hub.as_ref().and_then(|h| {
-                let mut s = h.state();
-                let ending = s.endings.remove(&id)?;
-                s.sending += 1;
-                s.delivering = Some(id);
-                Some(ending)
+            self.rows(|s| {
+                let ending = s.endings.get_mut(&id).map(std::mem::take);
+                ending.map(|e| (e.bodies, e.cursors)).unwrap_or_default()
             });
-            if let Some(ending) = ending {
-                self.deliver(ending.bodies, ending.cursors).await?;
-                if let Some(hub) = &self.hub {
-                    hub.state().delivering = None;
-                }
+            // Only now: the runner keeps the window of its bodies in the map until then (`Hub::ending`).
+            if let Some(hub) = &self.hub {
+                hub.state().endings.remove(&id);
             }
         }
         Ok(())
@@ -1621,13 +1911,12 @@ impl Stage {
     /// The rows of the bodies that came for a session, or on another socket (docs/spec/collect.md#nip77): the relay
     /// that served a body has its sighting from the copy, which went to the chain before; each other relay that
     /// announced it gets a `neg` sighting; then the `wanted` rows of the body go. The sightings go first, so an epoch sealed
-    /// between them leaves an announcer with its sighting and its row, never with neither. A body that the map does not
-    /// hold never reached the chain: its rows stay, and are fetched again.
+    /// between them leaves an announcer with its sighting and its row, never with neither. The cursors go last.
     ///
-    /// The announcers are the `wanted` rows read now, not when the runner asked for the body: a NEG session of another
-    /// relay may have written its row of the id since. No row of it comes later: the map knows the body, so `need`
-    /// makes a later announcement a `KnownId` with no row, and `need` runs on this task, so each row that it wrote is
-    /// on disk before this read.
+    /// `rows` are the `wanted` rows read since the body came, not when the runner asked for it: a NEG session of
+    /// another relay may have written its row of the id since. No row of it comes later: the map knew the body, so
+    /// `need` makes a later announcement a `KnownId` with no row, and the rows of an earlier one were before this
+    /// delivery in the line, so on disk before the read.
     ///
     /// A body of a kind at `skip` that the map holds as skipped has no sighting at all: only its rows go
     /// (docs/spec/collect.md#dedupe-map, fill rule 4).
@@ -1638,30 +1927,16 @@ impl Stage {
     /// first. An announcer whose NEG session wanted the id and waits for its end gets its sighting, and loses its row,
     /// with that end (`spot::Claims::hold`), so a relay that fails its samples gets no `neg` sighting from a body of
     /// another relay.
-    async fn bodies(&mut self, bodies: Vec<Body>) -> Vec<Item> {
-        let (mut known, mut skipped) = (Vec::new(), Vec::new());
-        {
-            let map = read_map(&self.map);
-            for b in bodies {
-                match map.known_id(&b.id) {
-                    Some(k) => known.push((b, k)),
-                    None if map.skipped(&b.id) => skipped.push(b.id),
-                    None => {}
-                }
-            }
-        }
-        if known.is_empty() && skipped.is_empty() {
-            return Vec::new();
-        }
-        let ids: Vec<EventId> = known
-            .iter()
-            .map(|(b, _)| b.id)
-            .chain(skipped.iter().copied())
-            .collect();
-        let void = self.voided(&ids);
+    fn bodies(&mut self, d: Delivery, rows: Vec<(EventId, RelayId)>) -> Vec<Item> {
+        let Delivery {
+            known,
+            skipped,
+            cursors,
+            void,
+        } = d;
         let now = self.clock.now_ms();
         let mut holders: HashMap<EventId, Vec<RelayId>> = HashMap::new();
-        for (id, relay) in (self.announcers)(ids).await {
+        for (id, relay) in rows {
             holders.entry(id).or_default().push(relay);
         }
         let mut items = Vec::new();
@@ -1700,6 +1975,7 @@ impl Stage {
                 wanted,
             })
         }));
+        items.extend(cursors.into_iter().map(Item::Cursor));
         items
     }
 
