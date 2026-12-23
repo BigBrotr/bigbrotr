@@ -299,7 +299,8 @@ async fn overlap_keeps_the_largest_relays() {
 // Property: `replication_month` counts each event by the distinct content groups among its relays: an event on the two
 // relays of one group has 1, while `replication` counts 2 relays that were seen holding it at any time; a third relay
 // makes it 2 groups, a second address and a pseudo relay add nothing, and a relay that is not in `overlap` is a group of
-// one. A month has no run before `overlap` ran for it, and is not due. Source of truth:
+// one. A month has no run before `overlap` ran for it: both wait for one run, `overlap` first, and while `overlap` is
+// rebuilt the month does not wait. Source of truth:
 // docs/spec/statistics.md#claim-tests, and the direct query with the one group of the relays 1 and 2 written here.
 #[tokio::test]
 async fn replication_month_equals_direct() {
@@ -316,18 +317,25 @@ async fn replication_month_equals_direct() {
     monthly_rows(&rig).await;
 
     let session = Session::open(rig.job()).await.unwrap();
-    let due = async || {
-        monthly::due(rig.job(), &session, table("replication_month"))
-            .await
-            .unwrap()
+    // The two tables, in the order of the run that waits.
+    let waiting = async || {
+        let months = monthly::waiting(rig.job(), &session).await.unwrap();
+        assert!(months.iter().all(|(month, _)| *month == MONTH));
+        let tables = months.into_iter().flat_map(|(_, tables)| tables);
+        let names = tables.map(|table| table.name);
+        let of = ["overlap", "replication_month"];
+        names.filter(|name| of.contains(name)).collect::<Vec<_>>()
     };
-    assert!(due().await.is_empty());
+    assert_eq!(waiting().await, ["overlap", "replication_month"]);
+    rig.checkpoint("overlap", D, "rebuilding").await;
+    assert!(waiting().await.is_empty());
+    rig.checkpoint("overlap", D, "ok").await;
     let early = run(&rig, "replication_month", MONTH, ONE).await;
     assert!(matches!(early, Err(Error::NoOverlap { month: MONTH })));
     let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'replication_month'";
     assert_eq!(rig.read(state).await, ["failed"]);
     run(&rig, "overlap", MONTH, ONE).await.unwrap();
-    assert_eq!(due().await, [MONTH]);
+    assert_eq!(waiting().await, ["replication_month"]);
     // The relay 6 is in the record and not in the stored set.
     rig.ch("DELETE FROM overlap WHERE r1 = 6 OR r2 = 6").await;
     run(&rig, "replication_month", MONTH, ONE).await.unwrap();

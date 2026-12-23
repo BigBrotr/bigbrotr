@@ -1,8 +1,9 @@
-//! The tables that read authors: `author_kind`, `author_day`, `active_authors`, `follows`, `relay_list`, `author_relay`,
+//! The tables that read authors: `author_kind`, `author_day`, `active_authors`, the lists, `author_relay`,
 //! `author_counts`.
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
+use crate::graph::open;
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const AUTHOR_KIND: &str = "SELECT lower(hex(pubkey)), kind, sum(n), min(first_ca), max(last_ca), min(first_ins) \
@@ -153,9 +154,7 @@ async fn authors_exclude_gift_wrap_keys() {
     assert_eq!(rig.read(AUTHOR_RELAY).await, [format!("{author} 1 {D} 1")]);
 }
 
-const FOLLOWS: &str = "SELECT lower(hex(src)), lower(hex(dst)) FROM follows ORDER BY src, dst";
-
-// Property: `follows` holds the edges of the current kind 3 of each author only: each valid key once, no self-follow, no
+// Property: the open rows of kind 3 are the edges of the current kind 3 of each author only: each valid key once, no self-follow, no
 // key of 32 zero bytes, no key in upper case, too short or no hex, and no follow of an older version; a version that
 // comes later replaces the edges of its author and leaves those of the others. Source of truth: the edges written here.
 #[tokio::test]
@@ -183,7 +182,7 @@ async fn follows_equals_direct() {
     rig.run(D).await;
     let edge = |from: &str, to: &str| format!("{from} {to}");
     let first = [edge(&a, &to(1)), edge(&a, &to(2)), edge(&b, &a)];
-    assert_eq!(rig.read(FOLLOWS).await, first);
+    assert_eq!(rig.read(&open(3)).await, first);
 
     rig.write(&[
         Ev::new(3, &a, T + DAY, &hex32(1, 5), D + 1).tag(&["p", &to(7)]),
@@ -193,7 +192,7 @@ async fn follows_equals_direct() {
     .await;
     rig.run(D + 1).await;
     let second = [edge(&a, &to(7)), edge(&b, &a)];
-    assert_eq!(rig.read(FOLLOWS).await, second);
+    assert_eq!(rig.read(&open(3)).await, second);
 }
 
 const LISTS: &str =
@@ -242,12 +241,12 @@ async fn relay_list_equals_direct() {
     assert_eq!(rig.read(joined).await, ["4"]);
 }
 
-// Property: `follows` and `relay_list` made in chunks by the first byte of the author equal the tables that one
-// statement makes over all winners, with authors at the first and the last key of a chunk, at 0x00 and at 0xff; each
-// table took one statement per first byte with a winner. Source of truth: the test's own statement over all winners
-// (each URL here is canonical already), and `system.query_log`.
+// Property: `list_span` and `write_relay_span` made in parts of few authors equal the lists that one statement reads over
+// all winners, with authors at the first and the last key of a part, at 0x00 and at 0xff; the parts have at most K rows,
+// each first byte above K alone. Source of truth: the test's own statement over all winners (each URL here is canonical
+// already), and `system.query_log`.
 #[tokio::test]
-async fn follows_in_chunks() {
+async fn lists_in_parts() {
     let rig = Rig::new().await;
     let mut events = Vec::new();
     let mut n = 0;
@@ -269,7 +268,9 @@ async fn follows_in_chunks() {
         }
     }
     rig.write(&events).await;
-    rig.run(D).await;
+    // Two first bytes have 20 rows of kind 3: a version and its keys. A part of the relay lists has K / 16 rows.
+    let report = rig.run_k(D, 24).await;
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
     let one = |kind: u16, columns: &str, name: &str| {
         format!(
             "SELECT DISTINCT lower(hex(pubkey)) AS author, {columns} \
@@ -279,7 +280,7 @@ async fn follows_in_chunks() {
     };
     let follows = rig.read(&one(3, "t[2]", "p")).await;
     assert_eq!(follows.len(), 24);
-    assert_eq!(rig.read(FOLLOWS).await, follows);
+    assert_eq!(rig.read(&open(3)).await, follows);
     let lists = rig.read(&one(10_002, "t[2], t[3]", "r")).await;
     assert_eq!(lists.len(), 24);
     assert_eq!(rig.read(LISTS).await, lists);
@@ -287,14 +288,17 @@ async fn follows_in_chunks() {
         .db
         .query_log(
             "SELECT extract(query_id, '^bulk:[^:]+:(.+)[.]') AS k, count() FROM system.query_log \
-             WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('follows', 'relay_list') \
-             GROUP BY k HAVING count() >= 6 ORDER BY k",
+             WHERE type = 'QueryFinish' AND current_database = ? AND k IN ('list_span', 'write_relay_span') \
+             GROUP BY k HAVING count() >= 3 ORDER BY k",
             2,
         )
         .await;
     assert_eq!(
         kinds,
-        [("follows".to_owned(), 6), ("relay_list".to_owned(), 6)]
+        [
+            ("list_span".to_owned(), 3),
+            ("write_relay_span".to_owned(), 6)
+        ]
     );
 }
 

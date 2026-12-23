@@ -2,8 +2,7 @@
 -- (docs/spec/data.md#write-chain): one with a sighting on the days and no body up to {d2}, and one with a body of the days
 -- and no sighting on them. A sighting of an import pseudo relay is one here, though it makes no pair. The bodies of the
 -- days {off} and of the months {unseen} have no sighting by design, and a body known before was counted on its first day.
--- Most slices give no row; day_faults_left says which
--- of the rows are faults.
+-- Most slices give no row; day_faults_left says which of the rows are faults.
 INSERT INTO day_faults_slice
 SELECT created_at, id, max(body) AS has_body, min(day) AS ins
 FROM (

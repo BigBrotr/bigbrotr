@@ -111,12 +111,8 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 /// and a rebuild writes every row on one.
 pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
-        "follows"
-        | "follow_span"
-        | "mutes"
-        | "relay_list"
-        | "write_relay_span"
-        | "relay_declared"
+        "list_span" => "SELECT * EXCEPT (written, gone) FROM list_span FINAL".to_owned(),
+        "relay_declared"
         | "relay_list_stats"
         | "author_volume_month"
         | "selective_absence"

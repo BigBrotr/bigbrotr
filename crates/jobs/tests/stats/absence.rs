@@ -182,11 +182,11 @@ async fn selective_absence_equals_direct() {
     for (who, on) in lists {
         let known = u8::from(who != 2_020);
         let mut rows = vec![format!(
-            "(unhex('{}'), '', 0, 18446744073709551615, repeat('l', 32), {known})",
+            "(unhex('{}'), '', '', 0, repeat('l', 32), 18446744073709551615, {known})",
             author(who)
         )];
         rows.extend(on.iter().map(|relay| {
-            format!("(unhex('{}'), 'wss://r{relay}.example', 0, 18446744073709551615, repeat('l', 32), 1)", author(who))
+            format!("(unhex('{}'), 'wss://r{relay}.example', '', 0, repeat('l', 32), 18446744073709551615, 1)", author(who))
         }));
         rig.ch(&format!(
             "INSERT INTO write_relay_span VALUES {}",

@@ -96,16 +96,7 @@ async fn content(rig: &Rig) -> Vec<String> {
     let mut out = Vec::new();
     for table in TABLES {
         // A whole table has no merge that folds rows, so `FINAL` is an error on it.
-        let whole = [
-            "follows",
-            "relay_list",
-            "relay_list_stats",
-            "write_relay_span",
-            "follow_span",
-            "mutes",
-            "relay_declared",
-        ]
-        .contains(&table);
+        let whole = TABLES[TABLES.len() - WHOLE..].contains(&table);
         let merged = if whole { "" } else { "FINAL" };
         let sum = format!("SELECT '{table}', count(), sum(cityHash64(*)) FROM {table} {merged}");
         out.extend(rig.read(&sum).await);
@@ -170,21 +161,18 @@ async fn steps_in_order() {
     let sent = sent(&rig, 40).await;
     let first = |kind: &str| sent.iter().position(|k| k == kind).unwrap();
     let last = |kind: &str| sent.iter().rposition(|k| k == kind).unwrap();
-    for table in TABLES {
+    // These two start from arrivals of 8 days before and from removals, and there is none.
+    let of_no_row = ["arrival_spread", "relay_removal_month"];
+    for table in TABLES.iter().filter(|table| !of_no_row.contains(table)) {
         assert!(last("day_new") < first(table), "{table}: {sent:?}");
     }
     for (table, before) in [
         ("active_authors", "author_day.attach"),
-        ("follows", "current.attach"),
-        ("relay_list", "current.attach"),
-        ("relay_list_stats", "relay_list.exchange"),
+        ("relay_list_stats", "write_relay_span.attach"),
         ("relay_list_stats", "author_day.attach"),
-        ("write_relay_span", "current.attach"),
-        ("follow_span", "current.attach"),
-        ("mutes", "current.attach"),
-        ("relay_declared", "relay_list.exchange"),
+        ("relay_declared", "write_relay_span.attach"),
         ("relay_declared", "author_relay.attach"),
-        ("relay_lag", "write_relay_span.exchange"),
+        ("relay_lag", "write_relay_span.attach"),
     ] {
         assert!(last(before) < first(table), "{table}: {sent:?}");
     }
@@ -199,17 +187,18 @@ async fn steps_in_order() {
         "kinds 0, 3, 10000 and 10002 of two authors"
     );
     let rows = "SELECT (SELECT count() FROM author_day), (SELECT count() FROM active_authors), \
-                (SELECT count() FROM deletion), (SELECT count() FROM follows), (SELECT count() FROM relay_list), \
+                (SELECT count() FROM deletion), \
+                (SELECT countIf(kind = 3 AND target != toFixedString('', 32)) FROM list_span), (SELECT count() FROM relay_list), \
                 (SELECT sum(n) FROM author_relay), (SELECT sum(n) FROM active_authors), \
                 (SELECT sum(n) FROM kind_day), (SELECT sum(n) FROM relay_day), \
                 (SELECT sum(n) FROM relay_kind_month), (SELECT count() FROM relay_span), \
                  (SELECT count() FROM write_relay_span), \
-                 (SELECT count() FROM follow_span), (SELECT count() FROM mutes), (SELECT sum(declared) FROM relay_declared), \
+                 (SELECT countIf(kind = 3) FROM list_span), (SELECT countIf(kind = 10000) FROM list_span), (SELECT sum(declared) FROM relay_declared), \
                  (SELECT count() FROM coverage_span), (SELECT count() FROM coverage_month), \
                  (SELECT sum(n) FROM delay_first), (SELECT sum(n) FROM relay_lag)";
     assert_eq!(
         one(rows).await,
-        ["2 3 2 2 2 12 6 12 12 12 1 4 4 2 12 1 1 12 12"]
+        ["2 3 2 2 2 12 6 12 12 12 1 4 4 4 12 1 1 12 12"]
     );
 
     let kept = "SELECT DISTINCT concat_ws(' ', epoch, canon, canon_removed, kept_months::text, done_ins, state) FROM derived";
@@ -261,10 +250,10 @@ async fn stopped_run_goes_on() {
     assert!(report.days[0].pass.is_some());
     assert_eq!(content(&rig).await, whole);
 
-    // Two whole tables alone: they read no working table, so the day has no pass.
-    rig.checkpoint("follows", D - 1, "ok").await;
+    // A whole table alone reads no working table, so there is no pass.
+    rig.checkpoint("relay_declared", D - 1, "ok").await;
     let report = rig.run(D).await;
-    assert_eq!(steps(&report), [(D, vec!["follows"])]);
+    assert_eq!(steps(&report), [(D, vec!["relay_declared"])]);
     assert!(report.days[0].pass.is_none());
     assert_eq!(content(&rig).await, whole);
 }
@@ -488,7 +477,7 @@ async fn failure_isolated() {
     rig.ch("ALTER TABLE author_day DROP CONSTRAINT held").await;
     let report = rig.run(D + 1).await;
     let left = vec!["author_day", "active_authors", "relay_list_stats"];
-    assert_eq!(steps(&report), [(D, left.clone()), (D + 1, left)]);
+    assert_eq!(steps(&report), [(D + 1, left)]);
     assert_eq!(rig.checkpoints().await, all_at(D + 1));
     let authors =
         "SELECT count() FROM (SELECT DISTINCT toDate(toDateTime(created_at)), pubkey FROM events)";
@@ -508,15 +497,8 @@ async fn sum_table_fails_before_and_after_its_mark() {
     let wait = |state| {
         [
             ("current", D - 1, state),
-            ("follows", D - 1, "ok"),
-            ("relay_list", D - 1, "ok"),
             ("relay_list_stats", D - 1, "ok"),
-            ("write_relay_span", D - 1, "ok"),
-            ("follow_span", D - 1, "ok"),
-            ("mutes", D - 1, "ok"),
-            ("relay_declared", D - 1, "ok"),
             ("relay_removal_month", D - 1, "ok"),
-            ("relay_lag", D - 1, "ok"),
         ]
     };
     rig.ch("ALTER TABLE current ADD CONSTRAINT held CHECK kind > 60000")

@@ -5,9 +5,9 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
 
+use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
-use bigbrotr_jobs::stats::{day, monthly};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
