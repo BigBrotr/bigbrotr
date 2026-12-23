@@ -56,6 +56,13 @@ pub(crate) const V010: [&str; 8] = [
     "zap_signer_month",
 ];
 
+/// The two of them that no rebuild gives again: tables of the record, each column with its codec
+/// (docs/spec/data.md#tables).
+const RANKING: [&str; 2] = ["rank", "rank_runs"];
+
+/// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
+pub(crate) const REACH: &str = "relay_reach";
+
 /// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags) and of the month step of
 /// `selective_absence`, which each run makes new.
 pub(crate) const WORKING: [&str; 5] = [
@@ -66,9 +73,9 @@ pub(crate) const WORKING: [&str; 5] = [
     "day_tags",
 ];
 
-/// The statistics tables of the questions q-108 to q-145 at v0.4 and v0.8. Source of truth: the release lines of
-/// docs/spec/statistics.md, `seen_day` to `relay_list_stats`, and `facet_day`.
-pub(crate) const QUESTIONS: [&str; 8] = [
+/// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of
+/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, and `facet_day`.
+pub(crate) const QUESTIONS: [&str; 12] = [
     "author_cohort",
     "author_dist",
     "author_volume_month",
@@ -77,11 +84,21 @@ pub(crate) const QUESTIONS: [&str; 8] = [
     "holder_month",
     "relay_list_stats",
     "seen_day",
+    "relay_first",
+    "restricted_served",
+    "gone_month",
+    "relay_census_day",
 ];
 
-/// The tables beside them: the record of what was shown, the kind registry, and the working table of
-/// `author_volume_month` (docs/spec/data.md#small-record, #kind-registry, docs/spec/statistics.md#author-volume-month).
-pub(crate) const BESIDE_QUESTIONS: [&str; 3] = ["author_month_work", "headline_log", "kinds"];
+/// The tables beside them: the record of what was shown, the kind registry, and the working tables of
+/// `author_volume_month` and `holder_month` (docs/spec/data.md#small-record, #kind-registry,
+/// docs/spec/statistics.md#author-volume-month, #holder-month).
+pub(crate) const BESIDE_QUESTIONS: [&str; 4] = [
+    "author_month_work",
+    "headline_log",
+    "holder_groups",
+    "kinds",
+];
 
 /// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
 /// `non_replicated_deduplication_window` and `default_compression_codec`, as `system.tables` shows them; empty when
@@ -111,7 +128,7 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
 // file; every statistics table names its codec. The default of
 // the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
 // docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
-// docs/spec/statistics.md#v08, #v010 and #author-volume-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
+// docs/spec/statistics.md#v08, #v010, #author-volume-month, #relay-first and #holder-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
 // #locators, and the policies and the codec rule of
 // docs/spec/data.md#engines and #codec-rule.
 #[tokio::test]
@@ -125,12 +142,22 @@ async fn stats_tables_sync() {
         .chain(V08)
         .chain(V010)
     {
-        assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
+        if !RANKING.contains(&table) {
+            assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
+        }
     }
-    for table in WORKING.into_iter().chain(["author_month_work", "kinds"]) {
+    for table in RANKING {
+        assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
+    }
+    for table in WORKING
+        .into_iter()
+        .chain(["author_month_work", "holder_groups", "kinds"])
+    {
         assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
     }
-    assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);
+    for table in ["by_arrival", REACH] {
+        assert_eq!(of(table), ["derived", "1", "1", "", ""], "{table}");
+    }
     assert_eq!(of("imports"), ["record", "1", "1", "", ""]);
     assert_eq!(of("headline_log"), ["record", "1", "1", "", ""]);
     assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);

@@ -12,6 +12,7 @@ use bigbrotr_store::ops::prune::{Action, Args, History};
 
 use crate::cli::{self, Failure, Global, Out};
 use crate::config::{Config, Window};
+use crate::login::User;
 use crate::render;
 
 pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
@@ -23,7 +24,7 @@ pub(crate) fn command(mut args: Args, global: &Global, out: &Out) -> u8 {
         Ok((config, derived)) => file_facts(&mut args, &config, derived.since),
         Err(code) => return code,
     }
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Admin, out) {
         Ok(ready) => ready,
         Err(code) => return code,
     };

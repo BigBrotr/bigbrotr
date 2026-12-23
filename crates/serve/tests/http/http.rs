@@ -992,7 +992,7 @@ async fn stop_after_the_answers() {
     let db = TempDb::unmigrated().await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let router = http::router(bare(&db).await, Routes::default(), web);
+    let router = http::router(bare(&db).await, Some(Routes::default()), web);
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let serving = tokio::spawn(http::serve(listener, router, async {
         stopped.await.unwrap()

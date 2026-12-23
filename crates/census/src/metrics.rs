@@ -5,6 +5,7 @@
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_store::census::RelayCount;
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
+use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
@@ -58,6 +59,10 @@ pub struct CensusMetrics {
     pub last_round_timestamp_seconds: Gauge,
     /// 1 when the canary of the last finished round passed.
     pub canary_ok: Gauge,
+    /// The events with more URLs than discovery reads of one, each once a UTC day.
+    pub discover_capped: Counter,
+    /// The URLs over the cap of new candidates of their host, each once a UTC day.
+    pub discover_host_capped: Counter,
 }
 
 /// Every state and every health of the registry: the pairs that `bb_census_relays` can have.
@@ -120,6 +125,16 @@ pub fn register(r: &mut Registry) -> CensusMetrics {
         "1 when the canary of the last finished census round passed: the network of this host was sound",
         m.canary_ok.clone(),
     );
+    r.register(
+        "discover_capped",
+        "Events that name more relay URLs than discovery reads of one event, each once per UTC day",
+        m.discover_capped.clone(),
+    );
+    r.register(
+        "discover_host_capped",
+        "Discovered relay URLs dropped over the daily cap of new candidates of their host, each once per UTC day",
+        m.discover_host_capped.clone(),
+    );
     m
 }
 
@@ -131,9 +146,10 @@ mod tests {
 
     use super::*;
 
-    // Property: a scrape lists the three v0.3 metrics of the census with a HELP line each, the relay counts with the
-    // words of the registry as label values, and the time of the last round in whole seconds.
-    // Source of truth: the census rows of docs/spec/flow.md#metrics (names, gauge, units); the state and health
+    // Property: a scrape lists the three v0.3 metrics of the census and the two counters of discovery (v0.5) with a HELP
+    // line each and no other, the relay counts with the words of the registry as label values, and the time of the last
+    // round in whole seconds.
+    // Source of truth: the census rows of docs/spec/flow.md#metrics (names, types, units); the state and health
     // words of docs/spec/data.md#postgresql (`relay`); the OpenMetrics text format, read here by hand.
     #[test]
     fn scrape_has_the_v03_metrics() {
@@ -143,6 +159,8 @@ mod tests {
             .get_or_create(&RelaysLabel::new(RelayState::Dormant, Health::Down))
             .set(16_880);
         m.round_closed(1_796_854_699_999, true);
+        m.discover_capped.inc();
+        m.discover_host_capped.inc_by(3);
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         for line in [
@@ -152,6 +170,10 @@ mod tests {
             "bb_census_last_round_timestamp_seconds 1796854699",
             "# TYPE bb_census_canary_ok gauge",
             "bb_census_canary_ok 1",
+            "# TYPE bb_census_discover_capped counter",
+            "bb_census_discover_capped_total 1",
+            "# TYPE bb_census_discover_host_capped counter",
+            "bb_census_discover_host_capped_total 3",
         ] {
             assert!(text.lines().any(|l| l == line), "{line}\n{text}");
         }
@@ -159,7 +181,7 @@ mod tests {
             .lines()
             .filter(|l| l.starts_with("# HELP bb_census_"))
             .count();
-        assert_eq!(helps, 3, "{text}");
+        assert_eq!(helps, 5, "{text}");
         m.round_closed(1_796_854_999_999, false);
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();

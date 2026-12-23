@@ -846,6 +846,11 @@ impl Table {
         self.inner.clock.unix_ms()
     }
 
+    /// Ends when the monotonic clock of the table has moved by `wait`.
+    pub(crate) async fn sleep(&self, wait: Duration) {
+        self.inner.clock.sleep(wait).await;
+    }
+
     /// The counters of the process, for the actors: the table is the one handle that every actor holds.
     pub(crate) fn metrics(&self) -> &NetMetrics {
         &self.inner.metrics
@@ -1153,19 +1158,24 @@ impl Table {
     /// the slot, which a relay or a proxy can close. Another request of the host can take the room in between: then
     /// `request` waits.
     pub async fn request_room(&self, relay: &RelayUrl) {
-        self.request_room_as(relay, false).await;
+        self.requests_room_as(relay, 1, false).await;
+    }
+
+    /// As `request_room`, for `n` requests that go out together (`request_pair`).
+    pub async fn requests_room(&self, relay: &RelayUrl, n: usize) {
+        self.requests_room_as(relay, n, false).await;
     }
 
     /// `request_room` for a history request that waits for more than its host before it goes out: while it waits for
     /// the ceiling, its relay counts in `holding`.
     pub(crate) async fn history_request_room(&self, relay: &RelayUrl) {
-        self.request_room_as(relay, true).await;
+        self.requests_room_as(relay, 1, true).await;
     }
 
-    async fn request_room_as(&self, relay: &RelayUrl, history: bool) {
+    async fn requests_room_as(&self, relay: &RelayUrl, n: usize, history: bool) {
         let mut held = None;
         self.wait(|| {
-            let answer = match self.room_for_request(relay, false) {
+            let answer = match self.room_for_requests(relay, n, false) {
                 Ok(()) | Err(NoRequest::Paused(_)) => Ok(()),
                 Err(NoRequest::Full(wait)) => Err(Some(wait)),
             };
@@ -1176,13 +1186,25 @@ impl Table {
         .await;
     }
 
+    /// As `request`, for two requests to the host of `relay` that go out at the same moment, as the two of a
+    /// comparison of the alias test do (docs/spec/census.md#alias-test): both slots at once, or a wait for both.
+    pub async fn request_pair(&self, relay: &RelayUrl) -> Result<[RequestSlot; 2], Pause> {
+        self.wait(|| match self.room_for_requests(relay, 2, true) {
+            Ok(()) => Ok(Ok([RequestSlot { _given: () }, RequestSlot { _given: () }])),
+            Err(NoRequest::Paused(pause)) => Ok(Err(pause)),
+            Err(NoRequest::Full(wait)) => Err(Some(wait)),
+        })
+        .await
+    }
+
     fn take_request(&self, relay: &RelayUrl) -> Result<RequestSlot, NoRequest> {
-        self.room_for_request(relay, true)
+        self.room_for_requests(relay, 1, true)
             .map(|()| RequestSlot { _given: () })
     }
 
-    /// Room for one request to `relay` under the ceiling of its host now, or why not; `take`: the request counts.
-    fn room_for_request(&self, relay: &RelayUrl, take: bool) -> Result<(), NoRequest> {
+    /// Room for `n` requests to `relay` under the ceiling of its host now, or why not; `take`: they count. A ceiling
+    /// below `n` has room when nothing went out in the last minute.
+    fn room_for_requests(&self, relay: &RelayUrl, n: usize, take: bool) -> Result<(), NoRequest> {
         let now = self.inner.clock.now();
         let unix_ms = self.inner.clock.unix_ms();
         let mut state = self.inner.state();
@@ -1193,11 +1215,17 @@ impl Table {
         }
         let cap = usize::try_from(host.ceiling.at(now, max)).unwrap_or(usize::MAX);
         host.requests
-            .room(now, MINUTE, cap)
+            .room(
+                now,
+                MINUTE,
+                cap.saturating_sub(n.saturating_sub(1)).max(cap.min(1)),
+            )
             .map_err(NoRequest::Full)?;
         if take {
-            host.requests.take(now);
-            self.inner.metrics.requests.inc();
+            for _ in 0..n {
+                host.requests.take(now);
+                self.inner.metrics.requests.inc();
+            }
         }
         Ok(())
     }

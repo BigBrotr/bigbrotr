@@ -1,0 +1,10 @@
+<clickhouse>
+  <!-- The server makes the database of BIGBROTR_CLICKHOUSE_URL before it listens. CLICKHOUSE_DB of the image cannot: it
+       logs in as default, which users.d removes. -->
+  <startup_scripts>
+    <throw_on_error>true</throw_on_error>
+    <scripts>
+      <query>CREATE DATABASE IF NOT EXISTS bigbrotr</query>
+    </scripts>
+  </startup_scripts>
+</clickhouse>

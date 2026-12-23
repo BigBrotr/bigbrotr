@@ -12,7 +12,7 @@ use bigbrotr_store::migrations::{Files, Migration, Options, Target, list, run, s
 use bigbrotr_store::testkit::TempDb;
 use sha2::{Digest, Sha256};
 
-use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, V08, V010, WORKING};
+use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, REACH, STATISTICS, V08, V010, WORKING};
 
 /// The tables of the logical model settled at the v0.2 close: the record tables of v0.1 (docs/spec/data.md#freeze).
 /// A table added later is not in the list, so it leaves the hash as it is.
@@ -379,13 +379,14 @@ fn spec_md() -> String {
 /// The tables, the dictionary and the column that the v0.3 migrations add. Source of truth: the release lines of
 /// docs/spec/data.md (#locators, #canonical, #samples, #small-record, #sessions, #relays, #census-tables,
 /// #census-derived) and of docs/spec/statistics.md#checkpoint.
-const V03: [&str; 14] = [
+const V03: [&str; 15] = [
     "by_author",
     "by_time",
     "canon",
     "checks",
     "derived_state",
     "hosts",
+    "kind_lists",
     "prune_keys",
     "prune_log",
     "relay_canon",
@@ -452,6 +453,7 @@ async fn tables_match_data_md() {
         &BESIDE_QUESTIONS,
         &V08,
         &V010,
+        &[REACH],
     ]
     .concat();
     for name in built {

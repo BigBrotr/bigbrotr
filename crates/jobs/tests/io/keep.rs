@@ -804,7 +804,7 @@ async fn removed_id_comes_back() {
     let store = rig.db.store();
     let mut map = Map::new();
     let back = copy(&e, rig.relays[1]);
-    assert_eq!(map.lookup(&e.id), Seen::Unsure);
+    assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
     assert!(resolve(store, &[Key::of(&e)]).await.unwrap().is_empty());
     let seen = map.enter(&back, 1, Hold::Arrival);
     assert_eq!(seen, Seen::New);

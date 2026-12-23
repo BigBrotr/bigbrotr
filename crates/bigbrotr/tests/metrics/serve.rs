@@ -219,7 +219,7 @@ async fn scrape_during_stop_ends_whole() {
 
 // Property: the default address is every address of the container on the port of the role, a port that needs no
 // capability; `BIGBROTR_METRICS_LISTEN` sets another, and text that is no address is refused.
-// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: metrics 9465; maintain: metrics 9467); Linux
+// Source of truth: docs/spec/deploy.md (collect: metrics 9464; census: 9465; serve: 9466; maintain: 9467); Linux
 // binds a port below 1024 only with CAP_NET_BIND_SERVICE, which every role drops (`cap_drop: [ALL]`).
 #[test]
 fn listen_address() {
@@ -234,6 +234,10 @@ fn listen_address() {
     assert_eq!(
         listen_addr(None, port(Role::Maintain)),
         Some(SocketAddr::from(([0, 0, 0, 0], 9467)))
+    );
+    assert_eq!(
+        listen_addr(None, port(Role::Serve)),
+        Some(SocketAddr::from(([0, 0, 0, 0], 9466)))
     );
     const { assert!(CENSUS_PORT > 1023) };
     assert_eq!(
@@ -390,6 +394,7 @@ fn handles_reach_the_role() {
             admission,
             census,
             alerts,
+            lag,
         } = handles;
         // The core handle is set by a pool only.
         let pool = Pool::with_metrics(41, 42, 43, &core);
@@ -488,6 +493,8 @@ fn handles_reach_the_role() {
             relays,
             last_round_timestamp_seconds,
             canary_ok,
+            discover_capped,
+            discover_host_capped,
         } = census;
         let AlertMetrics {
             firing,
@@ -497,11 +504,14 @@ fn handles_reach_the_role() {
         firing.set(&["RoleDown"]);
         notify_failed.inc_by(38);
         heartbeat_sent.inc_by(39);
+        lag.set(crate::maintain::lag::STATS, Some(40_500));
         relays
             .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Flaky))
             .set(33);
         last_round_timestamp_seconds.set(34);
         canary_ok.set(1);
+        discover_capped.inc_by(41);
+        discover_host_capped.inc_by(43);
         let body = scrape(addr);
         for (name, value) in [
             ("bb_core_permits_bytes{pool=\"message\"}", 40.0),
@@ -543,10 +553,13 @@ fn handles_reach_the_role() {
             ("bb_census_relays{state=\"active\",health=\"flaky\"}", 33.0),
             ("bb_census_last_round_timestamp_seconds", 34.0),
             ("bb_census_canary_ok", 1.0),
+            ("bb_census_discover_capped_total", 41.0),
+            ("bb_census_discover_host_capped_total", 43.0),
             ("bb_jobs_alerts_firing{alert=\"RoleDown\"}", 1.0),
             ("bb_jobs_alerts_firing{alert=\"BackupLate\"}", 0.0),
             ("bb_jobs_notify_failed_total", 38.0),
             ("bb_jobs_heartbeat_sent_total", 39.0),
+            ("bb_jobs_lag_seconds{job=\"stats\"}", 40.5),
         ] {
             assert_eq!(sample(&body, name), Some(value), "{name}: {body}");
         }

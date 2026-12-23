@@ -126,16 +126,20 @@ async fn read(store: &Store) -> BTreeMap<RelayId, (Option<EndpointKey>, Option<C
         .await
         .unwrap()
         .into_iter()
-        .map(|RelayEndpoint { relay, key, row }| {
-            if let (Some(k), Some(r)) = (&key, &row) {
-                assert_eq!(
-                    (k.host, k.scheme, k.port, k.parent.as_str()),
-                    (r.host, r.scheme, r.port, r.parent.as_str()),
-                    "the row of another key"
-                );
-            }
-            (relay.id, (key, row.as_ref().map(columns)))
-        })
+        .map(
+            |RelayEndpoint {
+                 relay, key, row, ..
+             }| {
+                if let (Some(k), Some(r)) = (&key, &row) {
+                    assert_eq!(
+                        (k.host, k.scheme, k.port, k.parent.as_str()),
+                        (r.host, r.scheme, r.port, r.parent.as_str()),
+                        "the row of another key"
+                    );
+                }
+                (relay.id, (key, row.as_ref().map(columns)))
+            },
+        )
         .collect()
 }
 

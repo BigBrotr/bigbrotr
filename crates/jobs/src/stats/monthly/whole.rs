@@ -67,12 +67,27 @@ pub async fn due(session: &Session, table: Table) -> Result<bool, Error> {
     let Some(day) = read.as_deref().and_then(lowest) else {
         return Ok(false);
     };
+    Ok(served(session, table).await? < Some(last_ended(day)?))
+}
+
+/// Whether `table` has had each run that is due at the insert day `day`, and none that read a later one.
+pub(in crate::stats) async fn stands(
+    session: &Session,
+    table: Table,
+    day: Day,
+) -> Result<bool, Error> {
+    let row = derived::get(&session.pg, table.name).await?;
+    let built = row.is_some_and(|row| row.state != State::Rebuilding && row.done_ins <= day);
+    Ok(built && served(session, table).await? >= Some(last_ended(day)?))
+}
+
+/// The last month that had ended at the last run of `table`.
+async fn served(session: &Session, table: Table) -> Result<Option<u32>, Error> {
     let served = session.position(&position_of(table)).await?;
-    let served: Option<u32> = served
+    served
         .map(serde_json::from_value)
         .transpose()
-        .map_err(Error::Json)?;
-    Ok(served < Some(last_ended(day)?))
+        .map_err(Error::Json)
 }
 
 /// Computes `table` whole, as of the last insert day that the tables it reads hold, and puts it in place. `without`: the
@@ -204,7 +219,7 @@ fn position_of(table: Table) -> String {
 }
 
 /// The last month from 2020 that ended before the insert day `day` began, as `YYYYMM`; 0: none.
-fn last_ended(day: Day) -> Result<u32, Error> {
+pub(super) fn last_ended(day: Day) -> Result<u32, Error> {
     let mut last = 0;
     for month in (2020..).flat_map(|year| (1..=12).map(move |m| year * 100 + m)) {
         if !ended(month, day)? {

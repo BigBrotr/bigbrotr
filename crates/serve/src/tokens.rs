@@ -1,0 +1,194 @@
+//! The tokens file (docs/spec/api.md#access): one token a line, `name secret rows-per-minute scope`. A line that
+//! starts with `#` and an empty line say nothing. No error holds a byte of the file: a line holds a secret.
+
+use std::fmt;
+
+/// Every secret starts with it, so that a secret scanner finds one that reached a repository or a log.
+pub const PREFIX: &str = "bbt_";
+/// The name of the token that `init` writes.
+pub const OPS: &str = "ops";
+/// The most characters of a name: it stands in the log and in the cookie of a session (start value).
+const NAME_MAX: usize = 64;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct Token {
+    pub name: String,
+    secret: String,
+    /// `None`: `unlimited`.
+    pub rows_per_minute: Option<u64>,
+    pub scope: Scope,
+}
+
+impl Token {
+    /// For the login link and the check of a request, never for a log.
+    pub fn secret(&self) -> &str {
+        &self.secret
+    }
+}
+
+impl fmt::Debug for Token {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Token({}, {:?})", self.name, self.scope)
+    }
+}
+
+/// What a token opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// The public resources.
+    Read,
+    /// Everything.
+    Ops,
+}
+
+/// The first line that does not parse, counted from 1, and its rule.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BadLine {
+    pub line: usize,
+    pub why: &'static str,
+}
+
+/// The line of a new token named `name` with the random bytes `random`.
+pub fn line(name: &str, random: &[u8], scope: Scope) -> String {
+    let hex: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let scope = match scope {
+        Scope::Read => "read",
+        Scope::Ops => "ops",
+    };
+    format!("{name} {PREFIX}{hex} unlimited {scope}\n")
+}
+
+/// The tokens of the file, in its order; none for a file with no token.
+pub fn parse(text: &str) -> Result<Vec<Token>, BadLine> {
+    let mut tokens: Vec<Token> = Vec::new();
+    for (i, line) in text.lines().enumerate() {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.first().is_none_or(|f| f.starts_with('#')) {
+            continue;
+        }
+        let bad = |why| BadLine { line: i + 1, why };
+        let token = token(&fields).map_err(bad)?;
+        if tokens.iter().any(|t| t.name == token.name) {
+            return Err(bad("the name stands on an earlier line"));
+        }
+        tokens.push(token);
+    }
+    Ok(tokens)
+}
+
+fn token(fields: &[&str]) -> Result<Token, &'static str> {
+    let [name, secret, quota, scope] = fields else {
+        return Err("a line has four fields: name, secret, rows per minute, scope");
+    };
+    let word = |b: u8| b.is_ascii_alphanumeric() || b == b'-' || b == b'_';
+    if name.len() > NAME_MAX || !name.bytes().all(|b| word(b) || b == b'.') {
+        return Err("a name is at most 64 letters, digits, \"-\", \"_\" and \".\"");
+    }
+    // A secret stands in a header and in the login link.
+    let rest = secret.strip_prefix(PREFIX);
+    if !rest.is_some_and(|r| !r.is_empty() && r.bytes().all(word)) {
+        return Err("a secret is \"bbt_\" and then letters, digits, \"-\" or \"_\"");
+    }
+    let scope = match *scope {
+        "read" => Scope::Read,
+        "ops" => Scope::Ops,
+        _ => return Err("a scope is \"read\" or \"ops\""),
+    };
+    Ok(Token {
+        name: (*name).to_owned(),
+        secret: (*secret).to_owned(),
+        rows_per_minute: quota_of(quota)?,
+        scope,
+    })
+}
+
+/// `unlimited`, or a whole number of millions or milliards of rows (`200M`, `2G`).
+fn quota_of(text: &str) -> Result<Option<u64>, &'static str> {
+    if text == "unlimited" {
+        return Ok(None);
+    }
+    let number = |digits: &str, unit: u64| {
+        let digits = Some(digits).filter(|d| d.bytes().all(|b| b.is_ascii_digit()))?;
+        digits.parse::<u64>().ok()?.checked_mul(unit)
+    };
+    match (text.strip_suffix('M'), text.strip_suffix('G')) {
+        (Some(n), _) => number(n, 1_000_000),
+        (_, Some(n)) => number(n, 1_000_000_000),
+        _ => None,
+    }
+    .filter(|rows| *rows > 0)
+    .map(Some)
+    .ok_or("rows per minute is \"unlimited\" or a number with M or G, as 200M")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the example file of the specification gives its three tokens, and the line that `init` writes is one.
+    // Source of truth: the example of docs/spec/api.md#access, with its shortened secrets written out, and its line of
+    // a token made by hand.
+    #[test]
+    fn example_file() {
+        let secret = |start: &str| format!("bbt_{start}{}", "0".repeat(48 - start.len()));
+        let (a, b, c) = (secret("9f2c4d0e"), secret("41bd77a2"), secret("c0ffee19"));
+        let text = format!(
+            "# name    secret     rows per minute    scope\n\nops       {a}   unlimited          ops\n\
+             laptop    {b}   2G                 ops\nagent     {c}   200M               read\n"
+        );
+        let tokens = parse(&text).unwrap();
+        let got: Vec<_> = tokens
+            .iter()
+            .map(|t| (t.name.as_str(), t.secret(), t.rows_per_minute, t.scope))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                (OPS, a.as_str(), None, Scope::Ops),
+                ("laptop", b.as_str(), Some(2_000_000_000), Scope::Ops),
+                ("agent", c.as_str(), Some(200_000_000), Scope::Read),
+            ]
+        );
+        let written = line(OPS, &[0xab; 24], Scope::Ops);
+        assert_eq!(
+            written,
+            format!("ops bbt_{} unlimited ops\n", "ab".repeat(24))
+        );
+        assert_eq!(parse(&written).unwrap().len(), 1);
+        for empty in ["", "\n", "# ops bbt_0 unlimited ops\n"] {
+            assert_eq!(parse(empty).unwrap(), [], "{empty:?}");
+        }
+    }
+
+    // Property: a line that breaks a rule is named by its number, and neither the error nor the debug form of a token
+    // holds its secret. Source of truth: the four fields of docs/spec/api.md#access ("refuses to start if a line does
+    // not parse") and "logged by name only" of docs/spec/security.md#secrets.
+    #[test]
+    fn bad_lines() {
+        for (line, why) in [
+            ("ops bbt_5ec4e7", "four fields"),
+            ("ops bbt_5ec4e7 unlimited", "four fields"),
+            ("ops bbt_5ec4e7 unlimited ops npub1x", "four fields"),
+            ("o/ps bbt_5ec4e7 unlimited ops", "a name"),
+            ("ops 5ec4e7 unlimited ops", "a secret"),
+            ("ops bbt_ unlimited ops", "a secret"),
+            ("ops bbt_5ec4e7&x=1 unlimited ops", "a secret"),
+            ("ops bbt_5ec4e7 200 ops", "rows per minute"),
+            ("ops bbt_5ec4e7 0M ops", "rows per minute"),
+            ("ops bbt_5ec4e7 +2G ops", "rows per minute"),
+            ("ops bbt_5ec4e7 99999999999G ops", "rows per minute"),
+            ("ops bbt_5ec4e7 unlimited admin", "a scope"),
+            ("first bbt_5ec4e7 unlimited ops", "earlier line"),
+        ] {
+            let text = format!("# tokens\nfirst bbt_1 unlimited read\n{line}\n");
+            let bad = parse(&text).unwrap_err();
+            assert_eq!(bad.line, 3, "{line}");
+            assert!(bad.why.contains(why), "{line}: {}", bad.why);
+            assert!(!format!("{bad:?}").contains("5ec4e7"), "{line}");
+        }
+        let long = format!("{} bbt_1 1M read", "n".repeat(65));
+        assert_eq!(parse(&long).unwrap_err().line, 1);
+        let tokens = parse("ops bbt_5ec4e7 unlimited ops").unwrap();
+        assert!(!format!("{tokens:?}").contains("5ec4e7"));
+    }
+}

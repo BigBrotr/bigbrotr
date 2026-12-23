@@ -222,7 +222,7 @@ async fn read(socket: &mut Socket, table: &Table, deadline: Instant) -> Read {
 
 /// The result of a dial that failed: an upgrade answer of the refused class pauses the host and is `Refused`, the
 /// pause of the host is `Paused`, any other failure is its reason.
-pub(crate) fn dial_failed(url: &RelayUrl, table: &Table, failed: &dial::Failed) -> Validation {
+pub fn dial_failed(url: &RelayUrl, table: &Table, failed: &dial::Failed) -> Validation {
     let status = match failed.reason {
         DialError::Http(status) => status,
         DialError::Paused(pause) => return Validation::Paused(pause),
