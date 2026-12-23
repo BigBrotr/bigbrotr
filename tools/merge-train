@@ -209,7 +209,7 @@ RERUN = re.compile(r"error: (?:doc)?test failed, to rerun pass `(.+)`$")  # the 
 SUMMARY = re.compile(r" {5}Summary \[[^]]*\] [0-9/]+ tests? run: (.*)$")  # the tests of a share ended: the counts by result
 FINAL = re.compile(r" {0,8}(?:TRY \d+ )?([A-Z][A-Z-]*)(?: \d+/\d+)? \[ *[0-9.]+s\] \( *\d+/ *\d+\) (\S+ .+)$")  # after SUMMARY: a test that was not green at once
 TIME_UP = re.compile(r"##\[error\]The action '.*' has timed out after \d+ minutes\.$")  # GitHub: a step at its timeout-minutes
-LAST_TRY = re.compile(r" *(?:TRY 2 )?(?!TRY |SLOW|PASS|SKIP|FLAKY)[A-Z][A-Z-]* +\[")  # nextest: a test that ended red, with no try left
+LAST_TRY = re.compile(r" *(?:TRY 2 )?(?!TRY |SLOW|PASS|SKIP|FLAKY)[A-Z][A-Z+-]*(?: \d+)? +\[|tools/gate: red \(")  # nextest: a test that ended red, with no try left ("FL+LK": it left a child; "SIG 40"); tools/gate: a red check
 COUNTS = r" in \d+s, (\d+) tests(?:, (\d+) test-s)?(?:, (\d+) flaky)?"  # the last line of tools/gate: the tests that passed, the test seconds, the flaky tests
 CACHE = os.environ.get("BB_CACHE_DIR", "/work/cache")  # the train's checkout; not /tmp, which is RAM on this host
 BRANCH = "train/"         # the branch of a hosted gate: the commit under test, deleted after its run
@@ -640,10 +640,12 @@ def run_log(number, jobs):
                                     "\n".join("--- %s\n%s" % (j, "\n".join(l)[-room:]) for j, l in ends.items()))
 
 def out_of_time(jobs, lines):
-    """True: each red job of a run (red_jobs) ran into the time limit of its step, and its log (log_lines) names no test
-    that failed its last try. The first try of a test may be red: on a slow runner it hits the limit of one test."""
-    texts = {name: [text for job, text in lines if job == name] for name in red_jobs(jobs)}
-    return bool(texts) and all(any(TIME_UP.match(t) for t in got) and not any(LAST_TRY.match(t) or FAILED.match(t) for t in got) for got in texts.values())
+    """True: each red job of a run (red_jobs) ran into the time limit of its step, and no line of a red or a cancelled job
+    (this tool cancels a run at its first red job) names a red check or a test that failed its last try. The first try
+    of a test may be red: on a slow runner it hits the limit of one test. lines: the whole log (log_lines, --log)."""
+    red, cut = red_jobs(jobs), {j["name"] for j in jobs or [] if j.get("conclusion") == "cancelled"}
+    late = {job for job, text in lines if TIME_UP.match(text)}
+    return bool(red) and set(red) <= late and not any(LAST_TRY.match(t) or FAILED.match(t) for job, t in lines if job in red or job in cut)
 
 class NoVerdict(Exception):
     """Hosted CI gave no verdict on a commit, also after the runs of RETRY: the train ends."""
@@ -723,7 +725,7 @@ def hosted(repo, asks, enough=None):
             if same is not None:  # red only as dev is: green for the train
                 log(repo, "baseline: run %d is red as dev is (#%d): %s" % (r["run"], hosted.dev["issue"], ", ".join(sorted(same))))
                 return end(r, True, where + "red as dev is")
-            if not verdict and not r["push"] and not r["late"] and out_of_time(jobs, log_lines(r["run"], "--log-failed")):
+            if not verdict and not r["push"] and not r["late"] and out_of_time(jobs, log_lines(r["run"], "--log")):
                 r["late"] = True
                 return end(r, None, where + "out of time with no failed test (%s)" % ", ".join(red_jobs(jobs)), wait=0)
             if not verdict:
@@ -1169,7 +1171,7 @@ elif a[:2] == ["run", "view"]:
                           "url": "https://github.com/o/r/actions/runs/" + a[2], "headSha": r["sha"],
                           "jobs": [{"name": "tests 1/4", "databaseId": 11, "conclusion": "failure"},
                                    {"name": "release-build", "databaseId": 13, "conclusion": ("cancelled" if cut else "success") if over else None}]}))
-    elif "--log-failed" in a:
+    elif "--log-failed" in a or "--log" in a and r["end"] == "timeout":
         lines = ["test slow has been running for over 60 seconds", "##[error]The action 'Share 1/4' has timed out after 16 minutes."] if r["end"] == "timeout" else r["log"].splitlines()
         print("".join("tests 1/4\tShare 1/4%s\x1b[36;1m%s\x1b[0m\n" % (at, l) for l in lines), end="")
     elif "--log" in a:  # the last line of each gate: a share has test seconds, checks none. FAKE_FLAKY: share 2/4 had a flaky test
@@ -1700,6 +1702,10 @@ def self_test():
         assert late("  TRY 1 TRMNTG [>240.000s] (---) x::t a::one", "  TRY 2 SLOW [> 30.000s] (---) x::t a::one", "        PASS [   0.1s] (1/2) x::t b", time_up), "the lines of the run 51307915882"
         assert not late("  TRY 2 FAIL [   0.1s] (1/2) x::t a::one", time_up) and not late("        FAIL [   0.1s] (1/2) x::t a::one", time_up), "a test is red"
         assert not late("  TRY 2 TRMNTG [>240.000s] (---) x::t a::one", time_up) and not late("test f ... FAILED", time_up), "a test hangs twice; a doc test is red"
+        assert not late("  TRY 2 FL+LK [   0.206s] (7/8) x::t a::one", time_up) and not late("  TRY 2 SIG 40 [   0.2s] (7/8) x::t a::one", time_up), "it left a child; a signal with no name"
+        assert not late("tools/gate: red (1): python3 tools/next --self-test", time_up), "a red check beside one that hangs"
+        cut = [{"name": "checks", "conclusion": "failure"}, {"name": "tests 2/4", "conclusion": "cancelled"}]
+        assert out_of_time(cut, [("checks", time_up)]) and not out_of_time(cut, [("checks", time_up), ("tests 2/4", "  TRY 2 FAIL [   0.1s] (1/2) x::t a::one")]), "a red test in a share that this tool cancelled"
         assert not late("SLOW") and not late(time_up, jobs=shape_late("tests 1/4", "checks")) and not late(time_up, jobs=shape_late()), "no time limit; another red job; none"
         print("--- a second timeout: the run is red, the PR is dropped, the comment names the job and its last test")
         heads = [commit("p%d" % n, "p%d.txt" % n, "%d\n" % n, pull=n) for n in (10, 11)]
