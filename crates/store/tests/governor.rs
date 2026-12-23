@@ -570,6 +570,7 @@ async fn slow_chain_lets_bulk_start() {
             unserved: Vec::new(),
             tls: false,
             status: bigbrotr_core::session::Status::Ok,
+            compared: 0,
         };
         tx.send(chain::Item::Session(
             row,

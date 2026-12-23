@@ -17,7 +17,7 @@ use bigbrotr_core::{
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
-use bigbrotr_store::dedupe::{Map, Seen, Window, relay_ids};
+use bigbrotr_store::dedupe::{Map, RelayIds, Seen, Window, relay_ids};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::Epoch;
 use proptest::prelude::*;
@@ -885,6 +885,117 @@ async fn window_read_takes_each_id_once() {
     assert_eq!(none.local_set(w, relays[0]), Some(Vec::new()));
 }
 
+// Property: a load after a restart leaves out of the local set of a relay the ids that the relay lost and has not given
+// again, and names exactly those as removed. Lost: a `gone` row with no later `back`, or a `created_at` in the range
+// `[t_from, t_min)` of a horizon. Not lost: an id below the start of the audited window, one at `t_min`, one that came
+// back, one that the relay gave after the removal, by a method that had not given it before, a kind of the restricted
+// set below a horizon, and an id that another relay lost. An id that only an import gave is in no list. The read of one
+// relay gives the same lists, also for a part of the window. Source of truth: the lists below, made by hand from
+// docs/spec/data.md#presence.
+#[tokio::test]
+async fn local_set_excludes_removed() {
+    const FROM: u64 = 1_796_688_000;
+    // The first sightings, an audit, a second one, a third one.
+    const T: [i64; 4] = [
+        1_796_700_000_000,
+        1_796_701_000_000,
+        1_796_702_000_000,
+        1_796_703_000_000,
+    ];
+    let db = TempDb::new().await;
+    let ch = db.clickhouse();
+    ch.query("SYSTEM STOP MERGES sightings")
+        .execute()
+        .await
+        .unwrap();
+    // The event `n`: `created_at` is `FROM + n`, each byte of its id is `n`.
+    let key = |n: u8| (FROM + u64::from(n), EventId([n; 32]));
+    let sighting = async |n: u8, relay: u32, method: &str, src: u16, seen: i64| {
+        let kind = if n == 3 { 1059 } else { 1 };
+        ch.query(&format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, '{method}', {src}, \
+             fromUnixTimestamp64Milli({seen}), 20796, {kind}"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    };
+    let transition = async |n: u8, relay: u32, at: i64, state: &str| {
+        ch.query(&format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) \
+             SELECT {FROM} + {n}, unhex(repeat('{n:02x}', 32)), {relay}, fromUnixTimestamp64Milli({at}), '{state}', 1"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    };
+    // Below `t_from` 0 and 1; in the range 2 to 9; from `t_min` on 10 to 15. Relay 1 gives 4 only after the audit.
+    for n in 0..16 {
+        let first = if n == 4 { T[1] + 1 } else { T[0] };
+        sighting(n, 1, "req", 0, first).await;
+        sighting(n, 2, "req", 0, T[0]).await;
+    }
+    sighting(16, 1, "import", 5, T[0]).await;
+    // Two audits found the same horizon.
+    for at in [T[0] + 1, T[1]] {
+        ch.query(&format!(
+            "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) \
+             SELECT 1, fromUnixTimestamp64Milli({at}), 1, 'anon', {FROM} + 2, {FROM} + 10, 8"
+        ))
+        .execute()
+        .await
+        .unwrap();
+    }
+    transition(5, 1, T[2], "back").await;
+    // Announced for the first time after the audit; and the same method again, in a part that is not merged.
+    sighting(6, 1, "neg", 0, T[1] + 1).await;
+    sighting(7, 1, "req", 0, T[1] + 1).await;
+    transition(12, 1, T[1], "gone").await;
+    transition(13, 1, T[1], "gone").await;
+    transition(13, 1, T[2], "back").await;
+    transition(14, 1, T[1], "gone").await;
+    transition(14, 1, T[2], "back").await;
+    transition(14, 1, T[3], "gone").await;
+    transition(15, 2, T[1], "gone").await;
+
+    let keys = |ns: &[u8]| ns.iter().map(|&n| key(n)).collect::<Vec<_>>();
+    let lists = [
+        (
+            RelayId(1),
+            keys(&[0, 1, 3, 4, 5, 6, 10, 11, 13, 15]),
+            keys(&[2, 7, 8, 9, 12, 14]),
+        ),
+        (RelayId(2), keys(&(0..15).collect::<Vec<u8>>()), keys(&[15])),
+    ];
+    let relays = [RelayId(1), RelayId(2)];
+    let collect = db.store_as("collect").await;
+    for (from, to) in [(FROM, FROM + 100), (FROM + 3, FROM + 9)] {
+        let mut map = Map::new();
+        let w = map.load_window(
+            Window::read(&collect, from, to, &relays, true)
+                .await
+                .unwrap(),
+        );
+        for (r, held, removed) in &lists {
+            let part = |keys: &[(u64, EventId)]| -> Vec<(u64, EventId)> {
+                let inside = |k: &&(u64, EventId)| (from..to).contains(&k.0);
+                keys.iter().filter(inside).copied().collect()
+            };
+            let want = RelayIds {
+                held: part(held),
+                removed: part(removed),
+            };
+            assert_eq!(map.local_set(w, *r), Some(want.held.clone()), "{r:?}");
+            assert_eq!(map.removed(w, *r), Some(want.removed.clone()), "{r:?}");
+            assert_eq!(relay_ids(&collect, from, to, *r).await.unwrap(), want);
+        }
+        // A removed id stays known: the installation has its body.
+        assert!(from > FROM || matches!(map.lookup(&key(2).1), Seen::Known { .. }));
+        assert_eq!(map.removed(w, RelayId(3)), None);
+    }
+}
+
 // Property (#2513): the read of the ids of one relay gets from ClickHouse the rows of that relay with `src = 0` and no
 // other, and gives the set that the load of the window gives the relay: each id once, in `created_at` then id order,
 // also an id with rows of more than one method and one in two parts not merged. A relay with imports alone, and a range
@@ -931,8 +1042,9 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
     let mut want_rows = Vec::new();
     for (r, some) in relays.into_iter().zip([true, true, false]) {
         let set = relay_ids(&collect, from, to, r).await.unwrap();
-        assert_eq!(!set.is_empty(), some, "{r:?}");
-        assert_eq!(map.local_set(w, r), Some(set), "{r:?}");
+        assert_eq!(!set.held.is_empty(), some, "{r:?}");
+        assert_eq!(map.removed(w, r), Some(set.removed), "{r:?}");
+        assert_eq!(map.local_set(w, r), Some(set.held), "{r:?}");
         let rows: u64 = ch
             .query(&format!(
                 "SELECT count() FROM (SELECT 1 FROM sightings WHERE created_at >= {from} AND created_at < {to} \
@@ -947,7 +1059,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
     // 700 rows of relay 1 with `src` 0, 4 of each 6 in the range: more than its 400 ids there.
     assert!(want_rows[0] > 400 && want_rows[1] > 10 * want_rows[0] && want_rows[2] == 0);
     let empty = relay_ids(&collect, FROM + 6, FROM + 60, relays[0]).await;
-    assert_eq!(empty.unwrap(), Vec::new());
+    assert_eq!(empty.unwrap(), RelayIds::default());
     want_rows.push(0);
 
     let read: Vec<u64> = db
@@ -955,7 +1067,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
             &format!(
                 "SELECT result_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
                  AND query_kind = 'Select' AND endsWith(user, '_collect') AND has(tables, '{}.sightings') \
-                 AND startsWith(query, 'SELECT created_at, id FROM') ORDER BY event_time_microseconds",
+                 AND position(query, 'AND relay = ') > 0 ORDER BY event_time_microseconds",
                 db.name()
             ),
             4,
@@ -1413,6 +1525,7 @@ async fn window_from_events_when_off() {
         );
     }
     assert_eq!(map.local_set(w, relays[0]).unwrap().len(), 10_000);
+    assert_eq!(map.removed(w, relays[0]), Some(Vec::new()));
     let fresh = admit_by(&map, &new[0], relays[0], NOW_MS).unwrap();
     assert!(matches!(map.lookup(&new[0].id), Seen::Unsure));
     assert_eq!(

@@ -150,9 +150,14 @@ pub enum Error {
     /// `migrate` refused before it wrote anything: no backup before a migration, or a `--confirm` that names no heavy
     /// migration (docs/spec/cli.md#migrate). `fix` is the way on.
     MigrateRefused { reason: String, fix: String },
-    /// An epoch of a writer with provenance `off` holds rows of `table` (`sightings` or `samples`), or the chain of such
-    /// a writer got one: a bug of the code that pushed them. No row of the epoch is written and nothing is
-    /// acknowledged (docs/spec/collect.md#levels, #nip77).
+    /// An epoch holds a row of `table` (`transitions` or `retention`) and no `ok` final row of its session `session` on
+    /// its relay: a bug of the code that pushed it. No row of the epoch is written and nothing is acknowledged
+    /// (docs/spec/data.md#transitions).
+    NoOkFinalRow { table: &'static str, session: u64 },
+    /// An epoch of a writer with provenance `off` holds rows of `table` (one of the tables with a row per relay:
+    /// `sightings`, `samples`, `transitions`, `retention`), or the chain of such a writer got one: a bug of the code
+    /// that pushed them. No row of the epoch is written and nothing is acknowledged (docs/spec/collect.md#levels,
+    /// #nip77).
     ProvenanceOffRow { table: &'static str, rows: u64 },
     /// ClickHouse answered a statement of `bigbrotr sql` with an error, or with an answer of another form than asked:
     /// `detail` is the engine's text as it gave it (docs/spec/cli.md#sql), which can hold bytes of the record, so a
@@ -199,6 +204,7 @@ impl Error {
             | Error::CollectNotStopped { .. }
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
+            | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. } => 1,
@@ -270,6 +276,11 @@ impl fmt::Display for Error {
                 holders.join("; ")
             ),
             Error::MigrateRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
+            Error::NoOkFinalRow { table, session } => write!(
+                f,
+                "an epoch holds a {table} row of session {session} without its ok final row: a bug; nothing of it was \
+                 written"
+            ),
             Error::ProvenanceOffRow { table, rows } => write!(
                 f,
                 "an epoch holds {rows} {table} rows with provenance off: a bug; nothing of it was written"
@@ -320,6 +331,7 @@ impl std::error::Error for Error {
             | Error::ChainHeld { .. }
             | Error::SchemaHeld { .. }
             | Error::MigrateRefused { .. }
+            | Error::NoOkFinalRow { .. }
             | Error::ProvenanceOffRow { .. }
             | Error::SqlFailed { .. }
             | Error::SqlOutFailed { .. }

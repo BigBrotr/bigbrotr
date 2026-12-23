@@ -31,10 +31,11 @@ mod chain {
     // other locators, samples beside the final rows, and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
+    use bigbrotr_core::doc::TransitionState::{Back, Gone};
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
     use bigbrotr_store::pg::rows::marked_day::{self as marks, Locator as Loc};
     use bigbrotr_store::writer::{
-        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow,
+        CheckKind, CheckRow, Claim, Hot, Refused, SampleOutcome, SampleRow, Transition,
     };
 
     /// The steps of the chain, by the table each one inserts into, in order; `batch` is the transaction.
@@ -404,6 +405,191 @@ mod chain {
         w.commit(&bare).await.unwrap();
         assert_eq!(final_samples(&db).await, (1, 2));
         assert_eq!(journal_samples(&db).await, []);
+    }
+
+    // Property: an epoch with 3 `gone`, 1 `back` and 1 horizon, committed twice, leaves 4 `transitions` rows after
+    // `FINAL` and 1 `retention` row, each with the values sent; so does the epoch sent again after a refused step,
+    // whose `transitions` rows count as repeated only when their own step was refused. The horizon of the next epoch is
+    // a row of its own. Source of truth: docs/spec/data.md#transitions (a retried epoch adds no second row),
+    // #compaction (`repeats`), and the rows read by SQL.
+    #[tokio::test]
+    async fn retry_is_idempotent() {
+        // Two events of 2023-11 and two of 2023-12.
+        let mut events = synthetic(4);
+        for (e, at) in events.iter_mut().skip(2).zip(1_702_000_000..) {
+            e.created_at = at;
+            e.id = e.computed_id();
+        }
+        let audit = |number: u64, relay: RelayId| {
+            let mut e = testkit::epoch(number);
+            e.push_session(session(number, relay, 0, 1_800_000_000, Status::Ok));
+            let states = [Gone, Gone, Gone, Back];
+            let rows: Vec<Transition> = events
+                .iter()
+                .zip(states)
+                .map(|(ev, state)| transition(ev, relay, number, ENDED_MS, state))
+                .collect();
+            for t in &rows {
+                e.push_transition(*t);
+            }
+            e.push_retention(retention(relay, number, (10, 20), 3));
+            testkit::seal(&mut e, SEAL_MS, W_MS);
+            let mut rows: Vec<TransitionOf> = rows.iter().map(transition_row).collect();
+            rows.sort();
+            (e, rows)
+        };
+        for refused in [
+            None,
+            Some("transitions"),
+            Some("retention"),
+            Some("sessions"),
+        ] {
+            let db = TempDb::without_fsync().await;
+            let r = relays(&db, 1).await[0];
+            let mut w = db.writer().await;
+            let (epoch, want) = audit(1, r);
+            if let Some(table) = refused {
+                db.revoke_insert(table).await;
+                assert!(w.commit(&epoch).await.is_err(), "{table}");
+                assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 0);
+                db.grant_insert(table).await;
+            }
+            w.commit(&epoch).await.unwrap();
+            w.commit(&epoch).await.unwrap();
+            assert_eq!(transitions(&db).await, want, "{refused:?}");
+            let row = |session: u64| (r.0, ENDED_MS, session, "anon".to_owned(), 10, 20, 3);
+            assert_eq!(retentions(&db).await, [row(1)], "{refused:?}");
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
+            let repeats: Vec<(i32, i64)> = db
+                .postgres()
+                .query(
+                    "SELECT part, rows FROM repeats WHERE tbl = 'transitions' ORDER BY part",
+                    &[],
+                )
+                .await
+                .unwrap()
+                .iter()
+                .map(|r| (r.get(0), r.get(1)))
+                .collect();
+            let counted: &[(i32, i64)] = match refused {
+                Some("transitions") => &[(202_311, 2), (202_312, 2)],
+                _ => &[],
+            };
+            assert_eq!(repeats, counted, "{refused:?}");
+
+            // The engine skips an equal block without a token too, so the rows do not show the token.
+            let tokens: Vec<String> = db
+                .query_log(
+                    "SELECT Settings['insert_deduplication_token'] FROM system.query_log \
+                     WHERE current_database = ? AND type = 'QueryFinish' AND query_kind = 'Insert' \
+                     AND has(tables, concat(current_database, '.retention'))",
+                    2,
+                )
+                .await;
+            assert!(tokens.iter().all(|t| t == "retention:1"), "{tokens:?}");
+
+            w.commit(&audit(2, r).0).await.unwrap();
+            assert_eq!(retentions(&db).await, [row(1), row(2)], "{refused:?}");
+        }
+    }
+
+    // Property: what a session found gone or back, and its horizon, are written in the epoch of its final row and in no
+    // epoch before it, also when the session runs over two epochs or its final row waits for the cold rows of its
+    // relay; a session that ends with another status than `ok`, or does not end, leaves none of them. An event gone and
+    // back keeps both rows, from two sessions of one epoch or of two. Source of truth: docs/spec/data.md#transitions,
+    // docs/spec/flow.md#cold-wait, and the rows read by SQL after each acknowledgement.
+    #[tokio::test]
+    async fn transitions_go_with_the_ok_final_row() {
+        let db = TempDb::without_fsync().await;
+        let r = relays(&db, 2).await;
+        let events = synthetic(200);
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let mut want: Vec<TransitionOf> = Vec::new();
+        let last = |id: u64, relay: RelayId, status: Status| {
+            Item::Session(session(id, relay, 0, 1_800_000_000, status), Change::Keep)
+        };
+        let sorted = |rows: &[TransitionOf]| {
+            let mut rows = rows.to_vec();
+            rows.sort();
+            rows
+        };
+
+        // Session 1 finds nothing, 2 much. 3 is cut off after its rows, 4 fails its spot checks.
+        run.send(last(1, r[0], Status::Ok)).await;
+        for e in &events {
+            let t = transition(e, r[1], 2, ENDED_MS, Gone);
+            want.push(transition_row(&t));
+            run.send(Item::Transition(t)).await;
+        }
+        run.send(Item::Retention(retention(r[1], 2, (10, 20), 5)))
+            .await;
+        run.send(last(2, r[1], Status::Ok)).await;
+        for (id, status) in [(3, Status::Interrupted), (4, Status::Inconsistent)] {
+            for e in &events {
+                run.send(Item::Transition(transition(e, r[0], id, ENDED_MS, Gone)))
+                    .await;
+            }
+            run.send(Item::Retention(retention(r[0], id, (10, 20), 5)))
+                .await;
+            run.send(last(id, r[0], status)).await;
+        }
+        run.epoch().await;
+        assert_eq!(transitions(&db).await, sorted(&want));
+        let horizon = || (r[1].0, ENDED_MS, 2, "anon".to_owned(), 10, 20, 5);
+        assert_eq!(retentions(&db).await, [horizon()]);
+        assert_eq!(statuses(&db).await.len(), 4);
+
+        // Session 5 runs over two epochs.
+        let gone = transition(&events[0], r[0], 5, ENDED_MS + 1, Gone);
+        run.send(last(5, r[0], Status::Open)).await;
+        run.send(Item::Transition(gone)).await;
+        run.epoch().await;
+        assert_eq!(transitions(&db).await, sorted(&want));
+        run.send(last(5, r[0], Status::Ok)).await;
+        run.epoch().await;
+        want.push(transition_row(&gone));
+        assert_eq!(transitions(&db).await, sorted(&want));
+
+        // The event comes back in the next epoch; another goes and comes back in one epoch.
+        for (id, e, ms, state) in [
+            (6, &events[0], 2, Back),
+            (7, &events[1], 3, Gone),
+            (8, &events[1], 4, Back),
+        ] {
+            let t = transition(e, r[0], id, ENDED_MS + ms, state);
+            want.push(transition_row(&t));
+            run.send(Item::Transition(t)).await;
+            run.send(last(id, r[0], Status::Ok)).await;
+        }
+        run.epoch().await;
+        assert_eq!(transitions(&db).await, sorted(&want));
+
+        // The final row of session 9 waits for a cold row of its relay, session 10 never ends.
+        run.send(Item::Copy(
+            known_copy(&events[0], r[0], RECV0),
+            Seen::New,
+            permit(),
+        ))
+        .await;
+        let held = transition(&events[2], r[0], 9, ENDED_MS + 5, Gone);
+        run.send(Item::Transition(held)).await;
+        run.send(last(9, r[0], Status::Ok)).await;
+        run.send(Item::Transition(transition(
+            &events[3],
+            r[0],
+            10,
+            ENDED_MS + 6,
+            Gone,
+        )))
+        .await;
+        run.epoch().await;
+        assert_eq!(statuses(&db).await.len(), 8);
+        assert_eq!(transitions(&db).await, sorted(&want));
+        run.stop().await;
+        want.push(transition_row(&held));
+        assert_eq!(statuses(&db).await.len(), 9);
+        assert_eq!(transitions(&db).await, sorted(&want));
+        assert_eq!(retentions(&db).await, [horizon()]);
     }
 
     /// The final session rows and the `samples` rows, after the merge.

@@ -393,7 +393,9 @@ impl Epoch {
                                                                               // (fallback read; refetch, import), and its sighting
     pub fn push_announced(&mut self, id: dedupe::KnownId, relay: RelayId, access: Access, recv_ms: i64);  // a `neg` sighting,
                                                                               // `neg_auth` after AUTH; `recv_ms` is its `first_seen`
-    pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back`, from an `ok` audit session (v0.5)
+    pub fn push_transition(&mut self, t: Transition);                         // `gone` or `back` (v0.5); `commit` refuses the epoch
+                                                                              // without the `ok` final row of its session
+    pub fn push_retention(&mut self, r: Retention);                           // the horizon of an audit session, the same rule (v0.5)
     pub fn push_session(&mut self, s: SessionRow);                            // the open row or the final row; a final row that
                                                                               // covers nothing gets `t_from = t_to`
     pub fn push_cursor(&mut self, c: CursorMove);                             // `pos`, `pinned`, wanted rows deleted
@@ -402,7 +404,7 @@ pub struct CursorMove { pub relay: RelayId, pub stream: Stream, pub pos: Change,
                         pub wanted: Vec<EventId> }   // Change::Keep keeps the stored value; only a live `pos` is cleared
 pub enum Change { Keep, Set(i64), Clear }           // a change of one column of a cursor (collect.md#live)
 impl Writer {
-    /// relays -> events -> (sightings, transitions, id_index, tags, by_time, by_author in parallel)
+    /// relays -> events -> (sightings, transitions, retention, id_index, tags, by_time, by_author in parallel)
     /// -> sessions, each step acknowledged before the next; then the cursors in one PostgreSQL transaction. Err means nothing was acknowledged: the same epoch can be sent again.
     /// The epoch is borrowed, so a retry sends the same rows without a copy of them.
     pub async fn commit(&mut self, epoch: &Epoch) -> Result<Ack, Error>;
