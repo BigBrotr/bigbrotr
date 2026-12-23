@@ -362,7 +362,7 @@ class Build(unittest.TestCase):
         """A repository of its own with the files that the build reads, none committed, and the git command for it."""
         repo = self.tmp / name
         repo.mkdir()
-        for path in ("Cargo.toml", "config", "design", "docs/guide", "tests/acceptance"):
+        for path in ("Cargo.toml", "config", "crates/bigbrotr/screens", "design", "docs/guide", "tests/acceptance"):
             src, dst = ROOT / path, repo / path
             shutil.copytree(src, dst, ignore=shutil.ignore_patterns("__pycache__")) if src.is_dir() else shutil.copy2(src, dst)
         subprocess.run(["git", "init", "-q", str(repo)], check=True)
