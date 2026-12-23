@@ -511,6 +511,8 @@ async fn show_where_no_collect_runs() {
             panic!("not the relay")
         };
         assert_eq!((doc.relay.live.is_some(), doc.now.is_some()), (runs, runs));
+        // No collect of this database gave a tick.
+        assert_eq!(doc.collect_runs, runs.then_some(false));
         let text = crate::render::relay::relay(&doc, &crate::render::screens::TTY);
         assert_eq!(text.contains("not collected"), !runs, "{text}");
     }

@@ -82,7 +82,7 @@ fn paused() -> StatusDoc {
     doc
 }
 
-/// The roles gave no tick for an hour, a changed file is not applied, and the verdict names a warning.
+/// The roles gave no tick for an hour, a changed file is not applied, and an alert stands beside them.
 fn stale() -> StatusDoc {
     let mut doc: StatusDoc = golden("status");
     let hour = 3_600;
@@ -94,11 +94,32 @@ fn stale() -> StatusDoc {
     let m = roles.maintain.as_mut().unwrap();
     (m.state, m.heartbeat_age_s) = (RoleState::Stale, hour + 120);
     doc.config_applied = Some(false);
-    let warning = doc.alerts.as_mut().unwrap().remove(1);
+    let alert = doc.alerts.as_mut().unwrap().remove(1);
+    doc.verdict.state = VerdictState::Fail;
+    doc.verdict.reason = Some("RoleDown".to_owned());
+    doc.verdict.fix = start("collect").to_vec();
+    doc.alerts = Some(vec![alert]);
+    doc
+}
+
+/// Every role works and one warning fires, which the verdict names.
+fn warned() -> StatusDoc {
+    let mut doc = first_screen();
+    let fix = vec![
+        "bigbrotr status collect -v".to_owned(),
+        "bigbrotr status history".to_owned(),
+    ];
     doc.verdict.state = VerdictState::Warn;
-    doc.verdict.reason = Some(warning.name.clone());
-    doc.verdict.fix.clone_from(&warning.fix);
-    (doc.alerts, doc.warnings) = (Some(Vec::new()), Some(vec![warning]));
+    doc.verdict.reason = Some("PartsHigh".to_owned());
+    doc.verdict.fix.clone_from(&fix);
+    doc.warnings = Some(vec![Alert {
+        name: "PartsHigh".to_owned(),
+        severity: AlertSeverity::Warn,
+        since_ms: doc.as_of_ms - 900_000,
+        value: "parts 312".to_owned(),
+        fix,
+        doc: "https://bigbrotr.com/docs/0.5/alerts#parts-high".to_owned(),
+    }]);
     doc
 }
 
@@ -285,9 +306,13 @@ fn all_live(first: bool) -> RelaysDoc {
 
 /// The last backup is good, and the first hour: a target and no backup.
 fn good_backup(first: bool) -> BackupDoc {
-    let mut doc = failed_backup();
-    let run = doc.verify_run.clone();
-    (doc.run, doc.fix) = (run, Vec::new());
+    let mut doc = late_backup();
+    let ended = NOW - 7 * 3_600_000;
+    let run = doc.run.as_mut().unwrap();
+    (run.started_ms, run.ended_ms) = (ended, Some(ended));
+    run.backup = Some("2027-05-12T0140Z".to_owned());
+    (doc.last_ok, doc.last_ok_ms) = (run.backup.clone(), Some(ended));
+    doc.fix.clear();
     if first {
         (doc.run, doc.verify_run, doc.last_ok, doc.last_ok_ms) = (None, None, None, None);
         doc.cycle = None;
@@ -295,11 +320,18 @@ fn good_backup(first: bool) -> BackupDoc {
     doc
 }
 
+/// The last backup was good, and none came after it.
+fn late_backup() -> BackupDoc {
+    let mut doc = failed_backup();
+    doc.run.clone_from(&doc.verify_run);
+    doc
+}
+
 /// An installation with no backup target.
 fn no_backup() -> BackupDoc {
     let mut doc = good_backup(true);
     doc.target = Some("none".to_owned());
-    doc.fix = vec!["bigbrotr config env && docker compose up -d".to_owned()];
+    doc.fix = crate::status::setup_gaps(false, true, true).remove(0).fix;
     doc
 }
 
@@ -342,6 +374,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/first-start", &first_start()),
         first("status/paused", &paused()),
         first("status/stale", &stale()),
+        first("status/warning", &warned()),
         first("status/largest", &largest_first_screen()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
@@ -408,6 +441,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/backup", good_backup(false)),
         ("status/backup-first", good_backup(true)),
         ("status/backup-none", no_backup()),
+        ("status/backup-late", late_backup()),
         ("status/backup-failed", failed_backup()),
         ("status/backup-largest", largest_backup()),
     ] {
@@ -692,6 +726,7 @@ fn largest_backup() -> BackupDoc {
         backup: Some("2027-05-12T0140Z".to_owned()),
         started_ms: NOW - 86_400_000,
     });
+    doc.fix.clear();
     doc.verify_run = doc.run.clone();
     doc.failures = LARGEST;
     doc.last_failure_ms = Some(NOW);

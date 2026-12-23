@@ -19,7 +19,7 @@ use super::form::{
 use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
-use super::status::duration;
+use super::status::{duration, start};
 use crate::cli::Style;
 use crate::relay::RelayShown;
 use crate::site::here;
@@ -301,7 +301,9 @@ pub(crate) fn candidates(doc: &Candidates, style: &Style, listing: &mut Listing)
 pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     let doc = &shown.relay;
     let mut s = Screen::new(style, LABEL);
-    s.answer::<&str>(&answer(doc), &[]);
+    let left = shown.collect_runs == Some(false) && doc.state == RelayState::Active;
+    let fix = left.then(|| start("collect"));
+    s.answer(&answer(doc, left), fix.as_ref().map_or(&[], |f| &f[..]));
     head(&mut s, doc);
     if doc.state == RelayState::Alias {
         if style.tty {
@@ -431,9 +433,8 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     s.end()
 }
 
-/// How the relay is, and what collect does with it. The URL and the number are in it: they name the relay to every
-/// other command.
-fn answer(doc: &RelayDoc) -> String {
+/// How the relay is, and what collect does with it; `left`: collect read it and does not run.
+fn answer(doc: &RelayDoc, left: bool) -> String {
     let refusing = doc.refused.words.is_some_and(Words::refuses);
     let is = match doc.state {
         RelayState::Alias => {
@@ -454,6 +455,9 @@ fn answer(doc: &RelayDoc) -> String {
             Health::Unknown => "was not checked yet",
         },
     };
+    if left {
+        return format!("This relay {is}. Collect does not run: it reads no relay.");
+    }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
         None => ", and collect does not read it",

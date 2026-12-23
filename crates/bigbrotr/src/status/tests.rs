@@ -755,6 +755,8 @@ async fn renders_from_document() {
         let mut g = governor(NOW - 1_000, Some(part(at_ms)));
         g.p = Some(412.0);
         row::upsert(db.postgres(), &g).await.unwrap();
+        let (runs, _) = relay_now(&url, &relay_url, 1, NOW).await.unwrap();
+        assert_eq!(runs, at_ms == NOW - 2_000);
         let v = view(&url, &d, NOW).await.ok().unwrap();
         for style in [PIPE, TTY] {
             for text in [
@@ -773,12 +775,13 @@ async fn renders_from_document() {
         let stages = text::collect(&v.collect_part(), &TTY);
         assert!(stages.contains("bottleneck now: engine.\n"), "{stages}");
     }
-    let now = relay_now(&url, &relay_url, d.collect.cold_per_relay, NOW)
+    let (runs, now) = relay_now(&url, &relay_url, d.collect.cold_per_relay, NOW)
         .await
         .unwrap();
     let doc = crate::relay::RelayShown {
         relay: crate::render::examples::golden("relay"),
         now,
+        collect_runs: Some(runs),
     };
     for style in [PIPE, TTY] {
         let out = saved(&doc, |doc| crate::render::relay::relay(doc, &style));
@@ -795,7 +798,7 @@ async fn renders_from_document() {
     let added = canonical("wss://added.example.org").unwrap();
     db.store().relay_id(&added, "operator").await.unwrap();
     for none in [added, canonical("wss://no.such.example.org").unwrap()] {
-        assert_eq!(relay_now(&url, &none, 1, NOW).await.unwrap(), None);
+        assert_eq!(relay_now(&url, &none, 1, NOW).await.unwrap().1, None);
     }
 }
 

@@ -471,6 +471,22 @@ fn a_detail_screen_starts_with_its_answer() {
     assert_eq!(found, ANSWERED.map(str::to_owned).into());
 }
 
+// Property: the command above each screen is one of this binary, with options that it has; the command of a screen of
+// the largest values can leave its arguments out. Source of truth: the command tree.
+#[test]
+fn the_command_of_a_screen_parses() {
+    use clap::error::ErrorKind;
+
+    let tree = crate::cli::help::command();
+    for screen in all() {
+        let line = crate::cli::help::tests::shell(&screen.typed);
+        if let Err(e) = tree.clone().try_get_matches_from(line) {
+            let known = [ErrorKind::DisplayHelp, ErrorKind::MissingRequiredArgument];
+            assert!(known.contains(&e.kind()), "{}: {e}", screen.name);
+        }
+    }
+}
+
 /// What no text shows: the `format` of the document (`""` for every one), why, and the keys, each with all below it.
 const SILENT: &[(&str, &str, &str)] = &[
     (

@@ -2,6 +2,7 @@
 //! #short-commands): what is done, or what is not, then the facts. The names of a backup come from its manifest, a file
 //! of the target, so they pass `inert`.
 
+use bigbrotr_core::shell_word;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::verify::{PartitionProof, VerifyDoc};
 use bigbrotr_store::ops::backup::{Expired, Report, RunDoc, TableDone};
@@ -318,7 +319,7 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
     );
     let mut next = Vec::new();
     if let Some(path) = &doc.config {
-        next.push(format!("mv {} bigbrotr.toml", inert(path)));
+        next.push(inert(&format!("mv {} bigbrotr.toml", shell_word(path))));
     }
     next.push("bigbrotr config env && docker compose up -d".to_owned());
     next.push("bigbrotr doctor".to_owned());
@@ -443,9 +444,12 @@ pub(crate) fn reconcile(doc: &ReconcileDoc, style: &Style) -> String {
         && doc.sequences.is_empty();
     s.done(
         doc.ok,
-        match nothing {
-            true => "Nothing to repair: PostgreSQL and the record agree",
-            false => "PostgreSQL is repaired from the record; nothing was deleted",
+        match (nothing, r.conflicts.is_empty()) {
+            (true, _) => "Nothing to repair: PostgreSQL and the record agree",
+            (_, true) => "PostgreSQL is repaired from the record; nothing was deleted",
+            (_, false) => {
+                "PostgreSQL is repaired but for the relays that were not copied; nothing was deleted"
+            }
         },
     );
     repaired(&mut s, doc, style);

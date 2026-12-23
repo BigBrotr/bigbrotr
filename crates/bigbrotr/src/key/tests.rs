@@ -13,6 +13,22 @@ const VIEW: &str = "service key of the current view (algorithm 1, seeds 1093…6
 /// The order n of the secp256k1 group (SEC 2, 2.4.1): no secret key.
 const ORDER: &str = "FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141";
 
+// Property: a key typed in the place of the file is in no text of the refusal, in each form and with a wrong character;
+// the way forward for a wrong mode is one command, also for a path with a space. Source of truth:
+// docs/spec/security.md#secrets, and the words of a POSIX shell.
+#[test]
+fn a_refusal_prints_no_key_and_a_path_as_one_word() {
+    let wrong = format!("{}b", &NSEC[..NSEC.len() - 1]);
+    for typed in [NSEC, HEX, &NSEC.to_uppercase(), &wrong] {
+        let p = unusable(Path::new(typed), Refused::Missing).problem;
+        let text = [&[p.title, p.detail][..], &p.fix].concat().join("\n");
+        assert!(!text.contains(&typed[5..]), "{text}");
+        assert!(text.contains("a file, or - for standard input"), "{text}");
+    }
+    let p = unusable(Path::new("/a folder/old key"), Refused::Mode(0o644)).problem;
+    assert_eq!(p.fix, ["chmod 600 '/a folder/old key'"]);
+}
+
 /// A new empty folder of this test process.
 fn folder(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(

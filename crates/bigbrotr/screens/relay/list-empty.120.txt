@@ -1,4 +1,4 @@
-$ bigbrotr relay list --search zebra
+$ bigbrotr relay list --health flaky
 URL  STATE  HEALTH  CLASS  OPEN P50  SEEN 30D  ON NO OTHER
 0 matching
 collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604

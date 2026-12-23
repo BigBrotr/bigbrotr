@@ -89,7 +89,7 @@ fn relay_references() -> Vec<Reference> {
         Reference::new("relay/list-largest", list, &largest_list, relays),
         Reference::new(
             "relay/list-empty",
-            format!("{list} --search zebra"),
+            format!("{list} --health flaky"),
             &empty_page(),
             relays,
         ),
@@ -120,6 +120,7 @@ fn relay_references() -> Vec<Reference> {
         ),
         Reference::new("relay/show-largest", show_far, &largest, relay),
         Reference::new("relay/show-new", show, &new_relay(), relay),
+        Reference::new("relay/show-no-collect", show, &left_relay(), relay),
         Reference::new("relay/show-down", show, &down_relay(), relay),
         Reference::new("relay/show-paused", show, &refused_relay("paused"), relay),
         Reference::new(
@@ -205,7 +206,12 @@ fn refused_relay(words: &str) -> RelayShown {
 /// `relay` with what collect does with it now.
 fn shown(relay: RelayDoc) -> RelayShown {
     let now = relay.live.as_ref().map(|_| of_status::relay_now());
-    RelayShown { relay, now }
+    let collect_runs = relay.live.as_ref().map(|_| true);
+    RelayShown {
+        relay,
+        now,
+        collect_runs,
+    }
 }
 
 /// The first hour of a relay: no check, no session and no row of collect.
@@ -231,7 +237,15 @@ fn new_relay() -> RelayShown {
     RelayShown {
         relay: doc,
         now: None,
+        collect_runs: Some(true),
     }
+}
+
+/// A relay that collect read until it stopped.
+fn left_relay() -> RelayShown {
+    let mut doc = shown(golden("relay"));
+    doc.collect_runs = Some(false);
+    doc
 }
 
 /// A relay that gives no connection.

@@ -40,7 +40,7 @@ const GROWTH: &str = "history guard in";
 /// The name of maintain in the rows of the roles.
 const MAINTAIN: &str = "maintain";
 /// `BackupLate`: the last good backup is older than this (start value).
-const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
+pub(crate) const BACKUP_LATE_MS: i64 = 26 * 3_600_000;
 /// `DiskLow`: the 7-day growth reaches the history guard in fewer days than this (start value).
 const DISK_DAYS: u64 = 14;
 
