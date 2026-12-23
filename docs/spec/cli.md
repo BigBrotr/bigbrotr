@@ -581,7 +581,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done; with no room for the next partition, the bytes that are missing; after a failure, that it failed, with the same command ([migrate](#migrate)); no line when there is none |
 | memory | only when a service is above 90 % of its limit: that service, with `!` |
 | alerts | each firing alert with its severity and the instant it started, and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
-| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning |
+| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs, or since when they fail with the HTTP status (`last alert failed since 2027-05-11 09:52 UTC ✗ HTTP 503`); `off` is a setup gap, never a warning; no line before maintain has run |
 | more | the parts |
 
 The first hours have their own form: the verdict says `first start`, `seen` says since when, and a `try` block names three commands that answer at once. It is printed while `seen` is `null` (a new installation, or one with no network: the verdict says `first start` alone and the line reads `seen      nothing yet`) or its first epoch is younger than 24 hours.
@@ -662,7 +662,8 @@ $ ./bigbrotr status --json
 { "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810112043000,
   "verdict": { "state": "warn", "reason": "BackupLate", "fix": ["bigbrotr backup run"] },
   "setup": [ { "id": "heartbeat", "state": "off",
-               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "docker compose up -d"] } ],
+               "fix": ["write the secret file heartbeat_url (deploy.md#monitoring)", "bigbrotr config env",
+                       "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
   "schema": { "clickhouse": 14, "postgres": 9 },
   "roles": {

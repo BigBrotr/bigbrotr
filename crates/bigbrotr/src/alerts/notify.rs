@@ -3,7 +3,7 @@
 //! is not `fail`, never retried. Every request runs in a task of its own, so a tick never waits for a target: the
 //! answers come back on a channel that the next tick reads. The targets are the operator's own, often on the local
 //! network, so the dial guard does not apply (docs/spec/security.md#outbound). No URL is ever printed or logged: a
-//! failed request names its target file and the HTTP status only (docs/spec/security.md#secrets).
+//! failed request names its target and the HTTP status only (docs/spec/security.md#secrets).
 
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -12,6 +12,7 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{Verdict, VerdictState};
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use bigbrotr_store::pg::rows::alert_state::{self, Alert};
 use bytes::Bytes;
 use http_body_util::Full;
 use hyper::{Method, Request, Uri};
@@ -22,9 +23,10 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio::sync::mpsc;
 
-use super::anchor;
-use super::eval::Change;
+use super::eval::{Change, at};
+use super::{Severity, anchor};
 use crate::date::unix_ms;
+use crate::status::HEARTBEAT;
 
 /// The variables that name the two secret files.
 pub(crate) const NOTIFY_FILE: &str = "BIGBROTR_NOTIFY_URL_FILE";
@@ -36,7 +38,11 @@ const HEARTBEAT_MS: i64 = 300_000;
 /// A request with no answer in this time failed: a target that hangs never holds a task for long.
 pub(crate) const ANSWER_WITHIN: Duration = Duration::from_secs(10);
 
-/// One target: the name of its secret file and its URL, which no `Debug` and no log shows.
+/// The name of the target of `notify_url`, in the logs (docs/spec/security.md#logs); that of `heartbeat_url` is
+/// `HEARTBEAT`.
+const NOTIFY: &str = "notify";
+
+/// One target: its name and its URL, which no `Debug` and no log shows.
 pub(crate) struct Target {
     name: &'static str,
     url: Uri,
@@ -96,8 +102,8 @@ impl Targets {
                 .map_err(|why| format!("the secret file {path} of {variable}: {why}"))
         };
         Ok(Targets {
-            notify: read(NOTIFY_FILE, "notify_url")?,
-            heartbeat: read(HEARTBEAT_FILE, "heartbeat_url")?,
+            notify: read(NOTIFY_FILE, NOTIFY)?,
+            heartbeat: read(HEARTBEAT_FILE, HEARTBEAT)?,
         })
     }
 }
@@ -212,6 +218,13 @@ pub(crate) struct Answer {
     pub(crate) error: Option<String>,
 }
 
+/// The last heartbeat request: when it went out, Unix ms, and the error of the last one that was answered.
+#[derive(Clone, Debug, PartialEq)]
+struct Beat {
+    at_ms: i64,
+    error: Option<String>,
+}
+
 /// The courier of maintain: the targets, the posts that wait and the requests in flight. The posts of one alert go
 /// out one at a time and in the order of their changes: a change waits while a post of its alert is in flight, and a
 /// newer change of an alert replaces its post that waits, so a late retry never follows a newer post.
@@ -229,7 +242,8 @@ pub(crate) struct Courier {
         mpsc::UnboundedSender<Answer>,
         mpsc::UnboundedReceiver<Answer>,
     ),
-    last_heartbeat_ms: Option<i64>,
+    /// The last heartbeat request; `None` before the first.
+    beat: Option<Beat>,
     /// The posts that failed, each attempt counted once.
     pub(crate) failed: u64,
 }
@@ -258,28 +272,88 @@ impl Courier {
             queue: Vec::new(),
             in_flight: BTreeSet::new(),
             answers: mpsc::unbounded_channel(),
-            last_heartbeat_ms: None,
+            beat: None,
             failed: 0,
         })
     }
 
-    /// The work of the tick at `now_ms`, which never waits for a target: it takes the answers that came back since
-    /// the last tick (a failed post goes back into the queue for its next retry), queues a post for each change of
-    /// `evaluated`, sends each post that is due and has no post of its alert in flight, and one heartbeat when 5 min
-    /// passed since the last one and the verdict is not `fail`. `None`: the tick could not evaluate the rules, so no
-    /// verdict says that the installation is not `fail`, and no heartbeat goes. Returns the answers that it took.
-    pub(crate) fn tick(
-        &mut self,
-        evaluated: Option<(&[Change], &Verdict)>,
-        now_ms: i64,
-    ) -> Vec<Answer> {
+    /// Whether each target is on: `notify_url`, `heartbeat_url`.
+    pub(crate) fn on(&self) -> (bool, bool) {
+        (
+            self.targets.notify.is_some(),
+            self.targets.heartbeat.is_some(),
+        )
+    }
+
+    /// Takes the last heartbeat request of an earlier process from the `alert_state` rows `stored`, so a restart
+    /// sends none before its 5 min are over.
+    pub(crate) fn restore(&mut self, stored: &[Alert]) {
+        self.beat = stored.iter().find(|r| r.alert == HEARTBEAT).and_then(|r| {
+            Some(Beat {
+                at_ms: unix_ms(r.notified_at?),
+                error: r.notify_error.clone(),
+            })
+        });
+    }
+
+    /// The `alert_state` row of the last heartbeat request; `None` before the first.
+    pub(crate) fn heartbeat_row(&self) -> Option<Alert> {
+        self.beat.as_ref().map(|b| Alert {
+            alert: HEARTBEAT.to_owned(),
+            severity: alert_state::Severity::Warn,
+            state: alert_state::State::Resolved,
+            since: None,
+            value: None,
+            resolved_at: None,
+            notified_at: Some(at(b.at_ms)),
+            notify_error: b.error.clone(),
+            reading: None,
+        })
+    }
+
+    /// Takes the answers that came back since the last call: a failed post goes back into the queue for its next
+    /// retry.
+    pub(crate) fn answers(&mut self) -> Vec<Answer> {
         let mut taken = Vec::new();
         while let Ok(a) = self.answers.1.try_recv() {
             self.answered(&a);
             taken.push(a);
         }
+        taken
+    }
+
+    /// Whether the tick at `now_ms` sends a heartbeat: the target is on, the verdict of the tick is not `fail`, and
+    /// 5 min passed since the last request, or the clock was set back before it. `verdict` is `None` at a tick that
+    /// could not evaluate the rules: nothing says that the installation is not `fail`. `true` counts as the request,
+    /// so `heartbeat_row` holds it before `send` lets it go.
+    pub(crate) fn beats(&mut self, verdict: Option<&Verdict>, now_ms: i64) -> bool {
+        let due = self
+            .beat
+            .as_ref()
+            .is_none_or(|b| !(0..HEARTBEAT_MS).contains(&(now_ms - b.at_ms)));
+        let healthy = verdict.is_some_and(|v| v.state != VerdictState::Fail);
+        let beats = self.targets.heartbeat.is_some() && healthy && due;
+        if beats {
+            self.beat = Some(Beat {
+                at_ms: now_ms,
+                error: self.beat.take().and_then(|b| b.error),
+            });
+        }
+        beats
+    }
+
+    /// Lets go what the tick at `now_ms` sends, and never waits for a target: it queues a post for each change of
+    /// `evaluated` but those of a warning, which wakes nobody, sends each post that is due and has no post of its alert
+    /// in flight, and one heartbeat with `beat`. `evaluated` is `None` at a tick that could not evaluate the rules.
+    pub(crate) fn send(
+        &mut self,
+        evaluated: Option<(&[Change], &Verdict)>,
+        beat: bool,
+        now_ms: i64,
+    ) {
         if let (Some((changes, verdict)), Some(_)) = (evaluated, &self.targets.notify) {
-            for change in changes {
+            let wakes = |c: &&Change| c.rule.severity != Severity::Warning;
+            for change in changes.iter().filter(wakes) {
                 let doc = Box::new(NotifyDoc::of(change, verdict, &self.instance));
                 // The newer change says all that a waiting post of its alert said: that post goes.
                 self.queue
@@ -298,30 +372,28 @@ impl Courier {
         for (at, sent) in std::mem::take(&mut self.queue) {
             let held = sent.alert().is_some_and(|a| self.in_flight.contains(a));
             if at <= now_ms && !held {
-                self.send(sent, now_ms);
+                self.request(sent, now_ms);
             } else {
                 self.queue.push((at, sent));
             }
         }
-        let beat_due = self
-            .last_heartbeat_ms
-            .is_none_or(|last| now_ms - last >= HEARTBEAT_MS);
-        let healthy = evaluated.is_some_and(|(_, v)| v.state != VerdictState::Fail);
-        if self.targets.heartbeat.is_some() && healthy && beat_due {
-            self.last_heartbeat_ms = Some(now_ms);
-            self.send(Sent::Heartbeat, now_ms);
+        if beat {
+            self.request(Sent::Heartbeat, now_ms);
         }
-        taken
     }
 
     /// A failed post counts and waits for its next retry, until the third, unless a newer change of its alert waits:
     /// that post goes next, and the old one is not sent again. A heartbeat is never retried.
     fn answered(&mut self, a: &Answer) {
-        if let Some(alert) = a.sent.alert() {
-            self.in_flight.remove(alert);
+        match (a.sent.alert(), &mut self.beat) {
+            (Some(alert), _) => {
+                self.in_flight.remove(alert);
+            }
+            (None, Some(beat)) => beat.error.clone_from(&a.error),
+            (None, None) => {}
         }
         let Some(error) = &a.error else { return };
-        tracing::warn!(target_file = target_name(&a.sent), answer = %error, "an alert request failed");
+        tracing::warn!(alert_target = target_name(&a.sent), answer = %error, "an alert request failed");
         if let Sent::Notify {
             doc,
             change_ms,
@@ -349,7 +421,7 @@ impl Courier {
     }
 
     /// One request in a task of its own; its answer comes back on the channel.
-    fn send(&mut self, sent: Sent, now_ms: i64) {
+    fn request(&mut self, sent: Sent, now_ms: i64) {
         if let Some(alert) = sent.alert() {
             self.in_flight.insert(alert.to_owned());
         }
@@ -406,13 +478,13 @@ impl Courier {
     }
 }
 
-/// The secret file of the target of `sent`.
+/// The name of the target of `sent`.
 fn target_name(sent: &Sent) -> &'static str {
     match sent {
-        Sent::Notify { .. } => "notify_url",
-        Sent::Heartbeat => "heartbeat_url",
+        Sent::Notify { .. } => NOTIFY,
+        Sent::Heartbeat => HEARTBEAT,
     }
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

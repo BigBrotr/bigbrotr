@@ -159,6 +159,10 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             roles: role_status::list(pg).await.unwrap(),
         }
     );
+    assert_eq!(
+        c.role_statuses().await.unwrap(),
+        role_status::list(pg).await.unwrap()
+    );
     let listed = c.relay_statuses().await.unwrap();
     assert_eq!(listed, relay_status::list(pg).await.unwrap());
     assert_eq!(listed.len(), 2);
@@ -1152,4 +1156,38 @@ async fn count_takes_its_time() {
     c.count_request(r[0], t(midnight - 1)).await.unwrap();
     let (day, requests, _, _) = day_counts(&db, r[0]).await;
     assert_eq!((day, requests), (next_day, 2));
+}
+
+// coordination::role_statuses_with_the_chain_held. Property: `role_statuses` gives every role row in role order: none
+// before a role ran, two roles, and a row of a day ago as it stands, because the reader judges its age. It answers
+// while another session holds `batch`, the lock under which the chain and `snapshot` wait. Source of truth: the rows
+// written here, and the waiters of `batch` in `pg_locks`.
+#[tokio::test]
+async fn role_statuses_with_the_chain_held() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let lock = connect(&db.postgres_url()).await;
+    assert_eq!(c.role_statuses().await.unwrap(), []);
+
+    let now = 2 * 86_400_000;
+    let old = role(Role::Maintain, now - 86_400_000);
+    let census = role(Role::Census, now);
+    for r in [&old, &census] {
+        role_status::upsert(pg, r).await.unwrap();
+    }
+    lock.batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let read = tokio::select! {
+        read = c.role_statuses() => read.unwrap(),
+        () = until_blocked(pg, "batch") => panic!("the read of the role rows waits on batch"),
+    };
+    assert_eq!(read, [census, old]);
+    tokio::select! {
+        biased;
+        () = until_blocked(pg, "batch") => {}
+        _ = c.snapshot(1) => panic!("a snapshot ended under the lock"),
+    }
+    lock.batch_execute("COMMIT").await.unwrap();
 }

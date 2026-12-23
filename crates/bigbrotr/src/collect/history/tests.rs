@@ -1025,7 +1025,7 @@ impl Role {
     /// One tick of the relay status rows (`rows::Rows`), which this harness does not run.
     async fn tick_rows(&self, db: &TempDb) {
         let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-        let rows = super::super::rows::Rows::start(
+        let mut rows = super::super::rows::Rows::start(
             coordination,
             self.table.clone(),
             self.board.clone(),

@@ -45,8 +45,10 @@ use super::admit::OUT_OF_FILTER;
 use super::flow::{Actors, Shares, read_actors};
 use super::scheduler::samples::After;
 use super::stages::States;
+use crate::alerts::{Starts, maintain_seen};
 use crate::date::unix_ms;
 use crate::metrics::{SpotKind, SpotLabel, SpotResult};
+use crate::status::stages::{MaintainSeen, NoOther};
 
 /// The URL of each relay that has an actor: the role and the runner add one with each actor they start.
 pub(super) type Urls = Arc<RwLock<BTreeMap<RelayId, RelayUrl>>>;
@@ -436,6 +438,8 @@ pub(super) struct Seen {
     pub(super) paused: BTreeSet<String>,
     /// The relays whose actor holds history permits: a history request in flight.
     pub(super) requests: u32,
+    pub(super) maintain: MaintainSeen,
+    pub(super) no_other: Option<NoOther>,
 }
 
 /// The writer of the rows, on a PostgreSQL connection of its own that opens again after it ended.
@@ -446,6 +450,9 @@ pub(super) struct Rows {
     actors: Actors,
     shares: Shares,
     cold: watch::Receiver<ColdBytes>,
+    /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
+    starts: Starts,
+    maintain: MaintainSeen,
     /// By host, one relay of each host whose pause was that of the 403 rule at the last read of the rows.
     daily: Mutex<HashMap<String, RelayUrl>>,
 }
@@ -468,6 +475,8 @@ impl Rows {
             actors,
             shares,
             cold,
+            starts: Starts::default(),
+            maintain: MaintainSeen::default(),
             daily: Mutex::default(),
         };
         match rows.coordination.relay_statuses().await {
@@ -498,13 +507,23 @@ impl Rows {
         hosts.into_iter().collect()
     }
 
-    /// The 10 s tick at `at`: what it saw of the running relays.
-    pub(super) async fn tick(&self, at: SystemTime) -> Seen {
+    /// The 10 s tick at `at`: what it saw of the running relays, and `RoleDown` for maintain, so a dead evaluator
+    /// shows in `status` (docs/spec/flow.md#alerts). A tick that cannot read its row says what the last one said.
+    pub(super) async fn tick(&mut self, at: SystemTime) -> Seen {
         let running: Vec<(RelayId, Status)> = read_actors(&self.actors)
             .iter()
             .map(|(relay, a)| (*relay, a.status()))
             .collect();
-        self.write(at, running).await
+        let mut seen = self.write(at, running).await;
+        match self.coordination.role_statuses().await {
+            Ok(rows) => self.maintain = maintain_seen(&rows, &mut self.starts, unix_ms(at)),
+            Err(e) => {
+                tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
+            }
+        }
+        seen.maintain = self.maintain.clone();
+        seen.no_other = Some(self.shares.sample(unix_ms(at)));
+        seen
     }
 
     /// The stop: the last snapshot of each actor of the role, as `Handle::join` gave it.
@@ -565,6 +584,7 @@ impl Rows {
                     wanted: wanted.get(relay).copied(),
                     no_other: shares
                         .as_ref()
+                        .filter(|_| running.contains(relay))
                         .map(|m| m.get(relay).copied().unwrap_or(0.0)),
                 };
                 Some(tick(key, rows.get(&key).map(|l| &l.row.tick), s, ours))
@@ -579,7 +599,35 @@ impl Rows {
                 !snapshots.contains_key(relay) || judged.get(relay) != Some(after)
             });
         }
+        self.clear_shares(&rows, &snapshots).await;
         seen
+    }
+
+    /// Only a running actor has a share: nothing renews the share of another relay, which would count as the one of now
+    /// once the relay is `active` again. A relay that left while collect was down has a row and no snapshot: its share
+    /// goes, and the row keeps its `at`, the time that its other values are of (`Board::seed`).
+    async fn clear_shares(
+        &self,
+        rows: &HashMap<i32, &Listed>,
+        snapshots: &BTreeMap<RelayId, Status>,
+    ) {
+        let mut left: BTreeMap<SystemTime, Vec<Tick>> = BTreeMap::new();
+        for l in rows.values() {
+            let t = &l.row.tick;
+            let written = u32::try_from(t.relay).is_ok_and(|r| snapshots.contains_key(&RelayId(r)));
+            if t.seen_on_no_other.is_some() && !written {
+                left.entry(l.row.at).or_default().push(Tick {
+                    seen_on_no_other: None,
+                    ..t.clone()
+                });
+            }
+        }
+        for (at, ticks) in left {
+            if let Err(e) = self.coordination.upsert_relay_status(at, &ticks).await {
+                tracing::warn!(error = %e, "old shares not cleared; the next tick clears them");
+                return;
+            }
+        }
     }
 
     /// The socket state of each of `snapshots` with the run of refused rounds of its row in `rows`, which the tick
@@ -734,8 +782,8 @@ impl Rows {
 /// The values of a row that collect knows beside the actor: the cold bytes and the `pinned` time of the writer
 /// (`None`: no cold row, NULL), the reject counts and the spot checks of the day (`None`: none, NULL), the class and
 /// the depth limit after failed sessions (`None`: no change, the row keeps its values), the `wanted` rows that the
-/// runner counted (`None`: not counted, the row keeps its value) and the seen-on-no-other share (`None`: under the
-/// floor of the sample, NULL).
+/// runner counted (`None`: not counted, the row keeps its value) and the seen-on-no-other share (`None`: no running
+/// actor, or under the floor of the sample, NULL).
 struct Ours {
     cold: u64,
     pinned: Option<i64>,
@@ -840,41 +888,57 @@ pub(super) mod tests {
 
     use super::*;
 
-    /// The rows of `relay` and `other` as the tick of collect writes them at `at`, both with no live socket, after
-    /// live made `bodies` bodies new, each on `relay` and on no other relay. The sample is the one of the role.
-    pub(crate) async fn tick_after_live(
-        db: &TempDb,
-        relay: i32,
-        other: i32,
-        bodies: u64,
-        at: SystemTime,
-    ) {
-        let [relay, other] = [relay, other].map(|r| RelayId(u32::try_from(r).unwrap()));
-        let shares = Shares::default();
-        let created_s = u64::try_from(unix_ms(at) / 1_000).unwrap();
-        for n in 0..bodies {
-            let mut id = [0; 32];
-            id[..8].copy_from_slice(&n.to_le_bytes());
-            shares.copy(
-                relay,
-                &EventId(id),
-                Method::Live,
-                Some(created_s),
-                unix_ms(at),
-            );
-        }
-        let rows = Rows::start(
-            Coordination::connect(&db.postgres_url()).await.unwrap(),
-            Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
-            Board::default(),
-            Actors::default(),
-            shares,
-            watch::channel(ColdBytes::default()).1,
-        )
-        .await;
-        let down = snapshot(Socket::Backoff, Outcome::Failed(CheckReason::Timeout));
-        rows.last(at, vec![(relay, down.clone()), (other, down)])
+    /// The rows of one collect from its start, with the sample of the role and no live socket.
+    pub(crate) struct Collecting(Rows);
+
+    impl Collecting {
+        pub(crate) async fn start(db: &TempDb) -> Collecting {
+            let rows = Rows::start(
+                Coordination::connect(&db.postgres_url()).await.unwrap(),
+                Table::new(Arc::new(TokioClock::default()), &NetMetrics::default()),
+                Board::default(),
+                Actors::default(),
+                Shares::default(),
+                watch::channel(ColdBytes::default()).1,
+            )
             .await;
+            Collecting(rows)
+        }
+
+        /// Live makes `bodies` bodies new at `at`, each first on the first of `relays`, then on the others.
+        pub(crate) fn live(&self, relays: &[i32], bodies: u64, at: SystemTime) {
+            let created_s = u64::try_from(unix_ms(at) / 1_000).unwrap();
+            for n in 0..bodies {
+                let mut id = [0; 32];
+                id[..8].copy_from_slice(&n.to_le_bytes());
+                for (i, relay) in relays.iter().enumerate() {
+                    let (relay, new) = (id_of(*relay), (i == 0).then_some(created_s));
+                    let shares = &self.0.shares;
+                    shares.copy(relay, &EventId(id), Method::Live, new, unix_ms(at));
+                }
+            }
+        }
+
+        /// The runner stopped the actor of `relay`: it left the registry.
+        pub(crate) fn stopped(&self, relay: i32) {
+            self.0.board.ended(id_of(relay), backoff());
+        }
+
+        /// The rows as the tick at `at` writes them, with a running actor for each of `relays`; what the part of
+        /// collect says of the sample then.
+        pub(crate) async fn tick(&self, relays: &[i32], at: SystemTime) -> NoOther {
+            let running = relays.iter().map(|&r| (id_of(r), backoff())).collect();
+            self.0.write(at, running).await;
+            self.0.shares.sample(unix_ms(at))
+        }
+    }
+
+    fn id_of(relay: i32) -> RelayId {
+        RelayId(u32::try_from(relay).unwrap())
+    }
+
+    fn backoff() -> Status {
+        snapshot(Socket::Backoff, Outcome::Failed(CheckReason::Timeout))
     }
 
     /// A snapshot of an actor whose socket is in `socket` and whose last attempt gave `outcome`.
@@ -1063,6 +1127,86 @@ pub(super) mod tests {
                 )
             );
         }
+    }
+
+    // Property: only a running actor has a share. The tick after the actor of a relay stopped writes its last snapshot
+    // with no share. A relay that left while collect was down gives the next collect no snapshot: its first tick takes
+    // the share of the earlier process away and keeps every other column and the time of the row. The share of 0 of a
+    // relay that runs stays. Source of truth: docs/spec/flow.md#seen-on-no-other, the rows planted here.
+    #[tokio::test]
+    async fn only_a_running_actor_has_a_share() {
+        let db = TempDb::new().await;
+        let mut ids = Vec::new();
+        for url in ["wss://a.example.net", "wss://b.example.net"] {
+            let url = canonical(url).unwrap();
+            let id = db.store().relay_id(&url, "operator").await.unwrap();
+            ids.push(i32::try_from(id.0).unwrap());
+        }
+        let (left, runs) = (ids[0], ids[1]);
+        let rows = async || relay_status::list(db.postgres()).await.unwrap();
+        let shares = |rows: &[Listed]| -> Vec<Option<f32>> {
+            rows.iter().map(|l| l.row.tick.seen_on_no_other).collect()
+        };
+        let s = |n: i64| at(day_ms(20_000, n * 10_000));
+
+        let collect = Collecting::start(&db).await;
+        collect.live(&[left], 100_000, s(0));
+        collect.tick(&[left, runs], s(1)).await;
+        let of_before = rows().await;
+        assert_eq!(shares(&of_before), [Some(1.0), Some(0.0)]);
+
+        collect.stopped(left);
+        collect.tick(&[runs], s(2)).await;
+        let ended = rows().await;
+        assert_eq!(shares(&ended), [None, Some(0.0)]);
+        assert_eq!(ended[0].row.tick.outcome_reason.as_deref(), Some("timeout"));
+
+        // The row as the earlier process left it, with a probe field and the wanted rows.
+        let mut row = of_before[0].row.tick.clone();
+        (row.class, row.wanted) = (Some(relay_status::Class::Nip77), Some(12));
+        relay_status::upsert_changed(db.postgres(), s(3), std::slice::from_ref(&row))
+            .await
+            .unwrap();
+        let next = Collecting::start(&db).await;
+        next.tick(&[runs], s(4)).await;
+        row.seen_on_no_other = None;
+        let taken = rows().await;
+        assert_eq!((&taken[0].row.tick, taken[0].row.at), (&row, s(3)));
+        assert_eq!(taken[1].row.at, s(4));
+    }
+
+    // Property: the reject counts of a day do not count in a later one, also when a collect of the later day took the
+    // share out of the row: the relay had 8 false signatures on day d and left while collect was down; a collect of day
+    // d + 1 starts without it, and a later one of that day has its actor again. Source of truth:
+    // docs/spec/data.md#postgresql (`invalid`: counts by reject reason today), the counts planted here.
+    #[tokio::test]
+    async fn a_cleared_share_keeps_the_day_of_its_row() {
+        let db = TempDb::new().await;
+        let url = canonical("wss://a.example.net").unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap();
+        let relay = i32::try_from(id.0).unwrap();
+        let invalid = async || {
+            let rows = relay_status::list(db.postgres()).await.unwrap();
+            let t = &rows[0].row.tick;
+            (t.invalid.clone(), t.seen_on_no_other)
+        };
+        let (d, bad) = (20_000, serde_json::json!({"bad_sig": 8}));
+
+        let collect = Collecting::start(&db).await;
+        collect.live(&[relay], 100_000, at(day_ms(d, 0)));
+        collect
+            .0
+            .board
+            .rejected(id, day_ms(d, 1), &counts(&[("bad_sig", 8)]));
+        collect.tick(&[relay], at(day_ms(d, 10_000))).await;
+        assert_eq!(invalid().await, (Some(bad.clone()), Some(1.0)));
+
+        let next = Collecting::start(&db).await;
+        next.tick(&[], at(day_ms(d + 1, 10_000))).await;
+        assert_eq!(invalid().await, (Some(bad), None));
+        let last = Collecting::start(&db).await;
+        last.tick(&[relay], at(day_ms(d + 1, 20_000))).await;
+        assert_eq!(invalid().await, (None, None));
     }
 
     /// `n` whole days and `ms` more after 1970-01-01, UTC.

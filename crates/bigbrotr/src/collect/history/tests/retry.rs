@@ -53,7 +53,7 @@ async fn blocked_403_drops_actor() {
     assert_eq!(running(), all);
 
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let rows = Rows::start(
+    let mut rows = Rows::start(
         Coordination::connect(&db.postgres_url()).await.unwrap(),
         role.table.clone(),
         role.board.clone(),

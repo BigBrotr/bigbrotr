@@ -657,6 +657,13 @@ fn no_other_of_the_last_24_hours() {
         shares.above(SEEN_ON_NO_OTHER_HIGH, start + hour),
         [RelayId(1)].into()
     );
+    // Since its first copy, however far it is; the floor of this sample is 1 id.
+    let sample = |ms: i64| shares.sample(ms);
+    let since = |enough| NoOther {
+        since_ms: start,
+        enough,
+    };
+    assert_eq!(sample(start + hour), since(true));
     // 24 h after the first hour it leaves: 2 and 2 of 4 are 50% each.
     assert_eq!(
         shares.above(SEEN_ON_NO_OTHER_HIGH, start + 24 * hour),
@@ -671,17 +678,20 @@ fn no_other_of_the_last_24_hours() {
         start + 24 * hour,
     );
     assert_eq!(shares.day.lock().unwrap().ids.len(), 5);
+    // No live body for a day: under the floor, and still since the same time.
+    assert_eq!(shares.sample(start + 48 * hour), since(false));
     // One of 4 is exactly 25%: not above.
     let even = Shares::new(Sample { every: 1, floor: 1 }, SAMPLE);
     for r in 1..=4 {
         even.copy(RelayId(r), &id(u64::from(r)), Method::Live, Some(0), start);
     }
     assert!(even.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
-    assert!(
-        Shares::default()
-            .above(SEEN_ON_NO_OTHER_HIGH, start)
-            .is_empty()
-    );
+    let empty = Shares::default();
+    assert!(empty.above(SEEN_ON_NO_OTHER_HIGH, start).is_empty());
+    // With no copy, since its first tick.
+    for now in [start, start + hour] {
+        assert_eq!(empty.sample(now), since(false));
+    }
 }
 
 // Property: the share of the 7 days counts the bodies created in those 7 days, by whatever method they came: a relay
