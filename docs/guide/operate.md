@@ -45,9 +45,9 @@ The same second line applies a change of `.env` or a new file in `secrets/`.
 `relays = "discovered"` finds new relays by itself. By hand:
 
 - `./bigbrotr relay add wss://nos.lol` checks a relay now and adds it.
-- `./bigbrotr relay block nos.lol` stops all reads and checks of a relay. What it gave stays. `--dry-run` says what the block
-  ends, and `./bigbrotr relay unblock nos.lol` ends the block.
-- A list of URLs in `relays` collects from those relays and from no other.
+- `./bigbrotr relay block nos.lol` stops all reads and checks of a relay, after you type its name. What it gave stays.
+  `--dry-run` says what the block ends, and `./bigbrotr relay unblock nos.lol` ends the block.
+- A list of URLs in `relays` collects from those relays and from no other. `relay add` then prints the line for the list.
 
 ## Stop and start
 

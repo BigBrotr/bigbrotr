@@ -31,7 +31,7 @@ SEEDS = "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\n
 ANSWERS = ["2", "", "", "7d", ""]
 PROMPT = re.compile(r"\[[^\]\n]*\] $")
 # restore asks for the id of the backup that it names above the question.
-CONFIRM = re.compile(r"Type [^\n]* to confirm: $")
+CONFIRM = re.compile(r"Type the backup id to confirm: $")
 BACKUP = re.compile(r"\d{4}-\d\d-\d\dT\d{4}Z")
 # A command that reads what a person pastes: cat > secrets/notify_url
 PASTED = re.compile(r"cat > (secrets/\w+)")
@@ -66,6 +66,8 @@ def release_image(image, root, work):
         yield repository + ":guide", repository + ":"
     finally:
         subprocess.run(["docker", "rmi", repository + ":guide", repository + ":guide-runtime"], capture_output=True)
+        for by_digest in docker("image", "ls", "--digests", "--format", "{{.Repository}}@{{.Digest}}", repository).split():
+            subprocess.run(["docker", "rmi", by_digest], capture_output=True)  # the services pull it so
         subprocess.run(["docker", "rm", "--force", registry], capture_output=True)
 
 
@@ -233,6 +235,11 @@ def run(commands, image, root):
                 try:
                     error = play(list(blocks.items()), folder, env, receiver, repository)
                 finally:
+                    # The container of a command that was cut is none of a service, so `down` leaves it.
+                    of_project = "label=com.docker.compose.project=" + project
+                    cut = docker("ps", "--quiet", "--filter", of_project, "--filter", "label=com.docker.compose.oneoff=True")
+                    if cut:
+                        subprocess.run(["docker", "rm", "--force", *cut.split()], capture_output=True)
                     subprocess.run(["docker", "compose", "-p", project, "down", "--volumes", "--remove-orphans"],
                                    capture_output=True, cwd=work)
                 if error:

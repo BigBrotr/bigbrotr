@@ -21,8 +21,8 @@ the list has the counts, and names the flags for the relays that wait to be chec
 ```
 
 Take a URL that your `relay list` prints. The first line says whether the relay is up and whether it is read. Below it: how
-much it gave, how much of its history is covered, and the last checks. `--sessions` lists each read of the relay, `--checks`
-each check.
+much it gave, how much of its history is covered, and the last checks. A read is counted when it ends, so a new installation
+shows 0 for a while. `--sessions` lists each read of the relay, `--checks` each check.
 
 ## Where is this event?
 
