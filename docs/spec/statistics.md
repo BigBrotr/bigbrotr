@@ -34,7 +34,7 @@ Release: v0.4
 
 **Discovery.** The census reads the links in the events of day *d* itself, once the day is closed by this rule ([census.md#sources](census.md#sources)).
 
-**Order.** Let L be the last closed day. The job takes the oldest day first: day *x* is the lowest `done_ins + 1` of all tables, up to L. <a id="days-together"></a>One run makes one pass, for the days *x* to *y* that wait together: *y* is the last day that every table with `done_ins = x − 1` can take, not after the `done_ins` of a table that is ahead or left out, and the days have at most 32 K rows together in `batch`, or the pass has the one day *x* (start value). A pass costs one read of the months that its days touch, so ten waiting days cost about what one costs. For these days it builds the working tables once (the day pass below), then runs the step of every table whose `done_ins = x − 1`, each followed by its checkpoint with *y* ([#checkpoint](#checkpoint)). When more days wait, the run ends and `maintain` starts the next one after the other heavy job that is due, so a long catch-up holds back no backup. The result is that of one day at a time: a step file takes a range of insert days, as in a rebuild (tests `day::several_at_once`, `day::copy_equals_slices`); only `relay_lag` and `relay_removal_month` read the lists and `current` as of *y*, as a rebuild does. The pass checks the invariants of its days too, with a position of their own, `invariant_day` ([data.md#write-chain](data.md#write-chain)): a day whose checks are stored is closed, so when the closure gives no day, L is the newest checked day. While a prune runs, the checks wait and the tables go on; a later pass fills the working tables for the checks alone. A table never runs a day at or below its `done_ins`, so a plain repeat of the job changes nothing. The steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `relay_lag` and `relay_first` after `write_relay_span`; `gone_month` after `relay_removal_month`; `day_tags` is filled in the pass, so `facet_month` and `facet_day` wait for no table. A table in state `rebuilding` is left out until its rebuild ends. <a id="whole-last"></a>The two tables made whole, `relay_declared` and `relay_list_stats`, are made once, at the end of the run after which no day waits: they need `write_relay_span`, `author_relay`, `current` and `author_day` at day L, and an answer for a day before L is never read.
+**Order.** Let L be the last closed day. The job takes the oldest day first: day *x* is the lowest `done_ins + 1` of all tables, up to L. <a id="days-together"></a>One run makes one pass, for the days *x* to *y* that wait together: *y* is the last day that every table with `done_ins = x − 1` can take, not after the `done_ins` of a table that is ahead or left out, and the days have at most 32 K rows together in `batch`, or the pass has the one day *x* (start value). A pass costs one read of the months that its days touch, so ten waiting days cost about what one costs. For these days it builds the working tables once (the day pass below), then runs the step of every table whose `done_ins = x − 1`, each followed by its checkpoint with *y* ([#checkpoint](#checkpoint)). When more days wait, the run ends and `maintain` starts the next one after the other heavy job that is due, so a long catch-up holds back no backup. The result is that of one day at a time: a step file takes a range of insert days, as in a rebuild (tests `day::several_at_once`, `day::copy_equals_slices`); only `relay_lag` and `relay_removal_month` read the lists and `current` as of *y*, as a rebuild does. The pass checks the invariants of its days too, with a position of their own, `invariant_day` ([data.md#write-chain](data.md#write-chain)): a day whose checks are stored is closed, so when the closure gives no day, L is the newest checked day. While a prune runs, the checks wait and the tables go on; a later pass fills the working tables for the checks alone. A table never runs a day at or below its `done_ins`, so a plain repeat of the job changes nothing. The steps run in the order of this file, with these dependencies: `active_authors` after `author_day`; `relay_lag` and `relay_first` after `write_relay_span`; `gone_month` after `relay_removal_month`; `day_tags` is filled in the pass, so `facet_month`, `facet_day` and `cited_day` wait for no table. A table in state `rebuilding` is left out until its rebuild ends. <a id="whole-last"></a>The two tables made whole, `relay_declared` and `relay_list_stats`, are made once, at the end of the run after which no day waits: they need `write_relay_span`, `author_relay`, `current` and `author_day` at day L, and an answer for a day before L is never read.
 
 **Lock.** The job holds the job lock `day_pass` while it uses the working tables; a rebuild uses them too and holds the same lock ([#rebuild](#rebuild)). The step of each table runs under the job lock `day:<table>` ([data.md#postgresql](data.md#postgresql)), which the roll-up of the table also takes ([#roll-up](#roll-up)); while another session holds it, the run leaves out that table and the tables that read it. One PostgreSQL session holds these locks and writes the checkpoints, and it never connects again: a run that lost its session writes no checkpoint. Each statement that fills a table is sent after the go-ahead, which can take hours, and after a proof on that session, so a run that lost the lock sends nothing into a table of the run that has it now. A statement that the engine works on when the session ends is neither waited for nor killed: its rows follow the table that it opened, and the other run drops that table before its own first fill ([#working-new](#working-new), [#in-place](#in-place)).
 
@@ -221,7 +221,7 @@ Run on a fixture (ClickHouse 26.8.59.11; 60,000 events, 83,741 sighting rows, 11
 
 A failure before that statement leaves the table as it was, and the step runs again from the drop. A `<table>_next` kept from before a migration would not match the table: an attach from it is refused (code 122), and an exchange swaps the old columns in with no error (measured). An attach from an empty `<table>_next` changes nothing. A table that a day step attaches to has no partition key: on a table with one the engine refuses `ATTACH PARTITION tuple()` (code 248, "Wrong number of fields in the partition expression", measured), and the day would never go in place. Measured on ClickHouse 26.8.59.11: 3,000 reads during 300 partition replaces saw each time one whole version, and 3,000 reads during 300 attaches of a source of 3 parts never saw a part of it.
 
-<a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement. So their file runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says. Two slices can have rows of one key, and the engine of the table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
+<a id="parts"></a>**A step in slices.** `delay_first` and `relay_lag` join two working tables, and that join of a whole day does not fit one statement, no more than the authors of every cited event of a day do (`cited_day`). So their file runs once per slice of the pass, cut as [#slice-cut](#slice-cut) says. Two slices can have rows of one key, and the engine of the table would keep one of the two. So the slices go into `<table>_part`, a plain `MergeTree` that no migration holds and that each run makes new as it makes `<table>_next`; then `<table>_sum.sql` writes `<table>_next` from it, and `<table>_part` is dropped. A rebuild does the same over all of its months ([#rebuild](#rebuild), step 4). <a id="range-slices"></a>`arrival_spread` and `relay_removal_month` read the record itself and no working table. Their slices count the rows that the step starts from, so a day of few rows is one statement and a cut halves what the statement holds: for `arrival_spread` the sightings with an insert day 8 to 7 days before the pass, for `relay_removal_month` the `transitions` of its days (test `range::cut_by_the_day`). Their rows go the same way. The horizons and the audits of `relay_removal_month` are windows, which no id cuts: a second statement, `relay_removal_month_windows.sql`, adds them once.
 
 <a id="working-new"></a>**A working table is made new, never truncated.** A statement whose client is gone runs on in the engine, and `TRUNCATE` does not stop it: its later blocks land in the truncated table, and the next run counts them with its own rows. Measured on ClickHouse 26.8.59.11: a fill of 400 rows whose client was killed after 40 rows, then `TRUNCATE`, wrote the other 360 rows into the table; into a table made new it wrote none. So a run makes each working table new before its first fill, as a `<table>_next`: it makes `<table>_next` new, then `EXCHANGE TABLES <table>_next AND <table>`, then `DROP TABLE <table>_next`, with the drop settings of [data.md#drop-limits](data.md#drop-limits). The late blocks follow the old table, which is dropped, and the schema file stays the one place of the columns. The day job does it at the start of each pass, a rebuild before each month, a monthly run at its start: `day_bodies`, `day_known`, `day_pairs`, `day_events`, `day_new`, `day_tags`, `day_faults`, `list_versions`, `month_bodies`, `month_events`, `author_month_work`, `holder_groups` and `absence_pairs`.
 
@@ -265,7 +265,7 @@ Release: v0.4
 
 | Form | Tables | Why a re-run is safe |
 |---|---|---|
-| `ReplacingMergeTree` with `ins` in the key | `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts`, `seen_day`, `facet_month`, `facet_day`, `relay_first`, `restricted_served` | a re-run writes the same key with the same value |
+| `ReplacingMergeTree` with `ins` in the key | `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts`, `seen_day`, `facet_month`, `facet_day`, `cited_day`, `relay_first`, `restricted_served` | a re-run writes the same key with the same value |
 | `ReplacingMergeTree` keyed by the day of the fact | `relay_reach`, `relay_census_day` | the day is closed when the census round in progress at its end has finished ([#reach-cut](#reach-cut)); a re-run writes the same row |
 | Idempotent aggregates or sets | `relay_span`, `deletion`, `author_day`, `active_authors`, `zap_invoice` | `min`, `max` and a set of the same rows give the same result |
 | `sum`, written once | `author_kind`, `current` | the mark below |
@@ -351,7 +351,7 @@ When a table is rebuilt:
 | a relay map reload ([data.md#canonical](data.md#canonical)) | every table with a relay column: `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `seen_only_here`, `replication_month`, `holder_month`, `author_relay`, `relay_declared`, `relay_list_stats`, `delay_first` (its bursts and its sessions of another relay), `relay_lag`, `relay_first`, `restricted_served`, `overlap`, `coverage_span`, `coverage_month`, `relay_removal_month`, `gone_month`, `relay_census_day`, `arrival_spread`, `id_checks`, `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author`; and `seen_day` (its `events_on_relays`) and the `seen_on_relays` rows of `author_dist` |
 | a `refetch` of kind 5 or 62 that ended ([A level raise](#level-raise), rule 5) | `deletion` |
 | a `refetch` of kind 3, 10000 or 10002 that ended (rule 5 too), and a prune action that took events or sightings of these kinds ([#changed-authors](#changed-authors)) | `list_span`, `write_relay_span` |
-| a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
+| a level raise from `meta` ([A level raise](#level-raise)) | `deletion`, `author_counts`, `cited_day`, `zap_invoice`, `zap_month`, `zap_signer_month`, `facet_month`, `facet_day` |
 | a raise of a kind from `lean` to `full` ([A level raise](#level-raise)) | `facet_month` |
 | a release that moves a kind to another family or NIP of the kind registry ([data.md#kind-registry](data.md#kind-registry)) | `author_volume_month`, for the months with events of that kind |
 | a restore | every table but `rank`, `rank_runs` and `headline_log`, which the backup brings back ([#rank](#rank)) |
@@ -372,7 +372,7 @@ A table keyed by `(…, ins)` grows with the insert days times the cells each da
 
 Once a month `maintain` rolls each per-period table up. It rolls only whole insert months that ended before today − 90 days: the rows with `ins` in such a month become one row per key and insert month, with `ins` = the last day of that month, and `rolled` in the table's `derived` row is the last day of the newest rolled month. It builds `<table>_next` with the rolled rows and the newer rows unchanged, swaps it in with `EXCHANGE TABLES` (drop settings of [data.md#drop-limits](data.md#drop-limits)), and holds the job lock of the table's day step and `rebuild:<table>` from the build to the swap, so no day is attached to the old table between the two.
 
-Tables: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` (its counts are summed and `first_ca` takes the minimum), `facet_month`, `relay_first`, `restricted_served`. `facet_day` keeps `keys` per insert day and `seen_day` is small: neither is rolled up.
+Tables: `kind_day`, `relay_day`, `relay_kind_month`, `replication`, `delay_first`, `relay_lag`, `author_relay`, `relay_removal_month`, `arrival_spread`, `id_checks`, `zap_month`, `zap_signer_month`, `author_counts` (its counts are summed and `first_ca` takes the minimum), `facet_month`, `relay_first`, `restricted_served`. `facet_day` keeps `keys` per insert day, `cited_day` is of the day alone and `seen_day` is small: none of them is rolled up.
 
 What it keeps: a value "as of insert day T" stays exact for any T after `rolled`, so for any T in the last 90 days, and for the last day of every month up to `rolled` ([#reads](#reads)); a cut in the middle of a month would break this. A rebuild writes the same rolled rows ([#rebuild](#rebuild)).
 
@@ -395,6 +395,7 @@ A raise from `meta` to `lean` or `full` gives a row the tags that `meta` left ou
 | `list_span` | the `p` tags of kinds 3 and 10000, from `events` | marked for rebuild when K is 3 or 10000, raised from `meta` |
 | `write_relay_span` | the `r` tags of kind 10002, from `events` | marked for rebuild when K is 10002, raised from `meta` |
 | `author_counts` | kinds 1 (`e` tags), 7 and 1984 (`p` tags), from the `facets` of `day_new` | marked for rebuild when K is 1, 7 or 1984 |
+| `cited_day` | kinds 1, 6, 7, 16, 1111 and 9735 (`e` and `q` tags), from the `facets` of `day_new` | marked for rebuild when K is one of them |
 | `facet_month` | the level of every kind, from `day_new` (v0.4); the tags of every kind and the content of the content kinds, from `day_tags` (v0.8) | marked for rebuild for any K, raised from `meta` or from `lean` |
 | `facet_day` | the tags of every kind, from `day_tags` (v0.8) | marked for rebuild for any K raised from `meta` |
 | `zap_invoice`, `zap_month`, `zap_signer_month` | kind 9735 (`bolt11`, `p`, `P` and `description` tags), from `day_new` (v0.10, [#zap-month](#zap-month)) | marked for rebuild when K is 9735 |
@@ -413,7 +414,7 @@ The rule:
 
 `config check` names, for each raise, the tables that will be rebuilt ([config.md#config-check](config.md#config-check)), and no time: none is measured.
 
-Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`), v0.10 (`author_counts`, the zap tables)
+Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_month`), v0.5 (the wait for `refetch`), v0.8 (`facet_day`, `cited_day`), v0.10 (`author_counts`, the zap tables)
 
 <a id="monthly"></a>
 ## Monthly jobs
@@ -497,7 +498,7 @@ Four sets, by release. Every table reads only the record, so a set follows what 
 |---|---|---|---|---|
 | first | v0.4 | `kind_day`, `relay_day`, `relay_kind_month`, `relay_span`, `replication`, `author_kind`, `coverage_span`, `coverage_month`, `author_day`, `active_authors`, `current`, `deletion`, `list_span`, `write_relay_span`, `author_relay`, `relay_declared`; monthly: `overlap`, `seen_only_here`, `replication_month` (its `content_groups` count); `seen_day`, `facet_month` (`size`, `hour`, `level`), `relay_list_stats`, the record table `headline_log`; monthly `holder_month`, `author_volume_month`; at the month end `author_cohort`, `author_dist` | 6.80 GB, 40.6 B per event (measured on an earlier definition of the set: a daily table of 0.42 MB of the events seen on one relay in place of the monthly `seen_only_here`, and `author_day` with kind 1059 rows; coverage tables, `write_relay_span`, `relay_declared`, `seen_only_here` and `replication_month` not measured) | shared pass 45.4 s + steps 7.22 s (measured on that earlier definition of the set: 0.05 + 0.43 + 0.55 + 0.13 + 0.07 + 0.02 + 0.67 + 0.47 + 1.31 + 0.55 + 2.97, the 0.02 s of its daily one-relay step included), plus 26 s to rebuild `follows` and `relay_list` after `current` (measured); `write_relay_span` and `relay_declared` not measured |
 | second | v0.5 | `delay_first`, `relay_lag`, `relay_removal_month`; the `held_at_last_audit` count of `replication_month`; `relay_first`, `restricted_served`, `gone_month`, `relay_census_day`, the census dims of `holder_month`, and `relay_reach` | 0.02 GB, 0.1 B per event (measured on the earlier definitions of `delay_first` and `relay_lag`; `relay_removal_month` not measured) | steps 1.65 s (measured on the earlier definitions: 0.03 + 1.62) |
-| third | v0.8 | `arrival_spread`, `id_checks` (daily); `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` (monthly); the facets and `day_tags`, the tag and content facets of `facet_month`, `facet_day` | not measured | not measured; the monthly steps read whole months ([#monthly](#monthly)) |
+| third | v0.8 | `arrival_spread`, `id_checks` (daily); `deletion_compliance`, `no_holder_left`, `selective_absence`, `selective_absence_author` (monthly); the facets and `day_tags`, the tag and content facets of `facet_month`, `facet_day`, `cited_day` | not measured | not measured; the monthly steps read whole months ([#monthly](#monthly)) |
 | fourth | v0.10 | `zap_invoice`, `zap_month`, `zap_signer_month`, `author_counts` (daily); the graph metrics of `author_dist`; `rank`, `rank_runs` (the daily ranking job) | not measured | one ranking run within 2 min (start value) |
 
 Why `relay_reach` is in the second set: it needs only the census, and the reachable time is the first thing that a person who chooses a relay asks. Why `list_span`, `write_relay_span`, `author_relay` and `relay_declared` are in the first set: the v0.4 author document and its outbox check read them ([api.md#res-author](api.md#res-author)), and they cost little: `author_relay` 2.97 s per day (measured), the two tables of lists what the authors of the day cost ([#changed-authors](#changed-authors)). `delay_first` and `relay_lag` stay in the second set, so `stats delay` and the lag part of `stats relay` are v0.5.
@@ -2292,6 +2293,7 @@ A facet is a name and a rule that gives an event zero or more values. The pass c
 | `nsec` | `form`: the content holds a string of the form `nsec1` and 58 bech32 characters | kinds 0, 1, 42, 1111 and 30023 stored at `full` | `facet_month` |
 | `reacted` (v0.10) | the key of the last `p` tag, 32 bytes, when it is not the author | kind 7 | `author_counts` |
 | `reported` (v0.10) | each key of a `p` tag, 32 bytes, once, when it is not the author | kind 1984 | `author_counts` |
+| `cited` | an event that this one refers to: a letter for the kind of reference, then the 32 bytes of the id ([#cited-day](#cited-day)) | kinds 1, 6, 7, 16, 1111 and 9735 | `cited_day` |
 
 ```sql
 -- {facets}: the facets of one event, over tg = its tags at its richest level
@@ -2314,7 +2316,14 @@ if(kind IN bigbrotr.one_time_kinds, [], arrayDistinct(arrayConcat(
   if(kind = 7, arrayMap(t -> ('reacted', unhex(t[2])), arrayFilter(t -> unhex(t[2]) != pubkey, arraySlice(arrayReverse(
        arrayFilter(t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$'), tg)), 1, 1))), []),
   if(kind = 1984, arrayMap(t -> ('reported', unhex(t[2])), arrayFilter(
-       t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$') AND unhex(t[2]) != pubkey, tg)), []))))
+       t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$') AND unhex(t[2]) != pubkey, tg)), []),
+  -- refs = the e and q tags of the six kinds with a well-formed id, cites = the e tags among them
+  arrayMap(x -> ('cited', x), arrayConcat(
+    arrayMap(t -> concat(multiIf(kind = 7, '+', kind IN (6, 16), 'x', kind = 9735, 'z', 'r'), unhex(t[2])), arraySlice(multiIf(
+      kind IN (1, 1111), arrayConcat(arrayFilter(t -> t[4] = 'reply', cites), arrayFilter(t -> t[4] = 'root', cites),
+                                     arrayReverse(arrayFilter(t -> t[4] != 'mention', cites))),
+      kind = 7, arrayReverse(cites), cites), 1, 1)),
+    arrayMap(t -> concat('q', unhex(t[2])), arrayFilter(t -> t[1] = 'q' AND kind IN (1, 1111), refs)))))))
 
 -- {content_facets}: the two facets that read content; computed only in the send with {content} true
 arrayConcat(
@@ -2337,7 +2346,7 @@ INSERT INTO bigbrotr.day_tags
 SELECT f.1 AS facet, f.2 AS value, toFixedString(substring(pubkey, 1, 8), 8) AS pk8,
        toDate(toDateTime(least(created_at, 4294967295))) AS day, kind, fi, count()
 FROM bigbrotr.day_new ARRAY JOIN facets AS f
-WHERE created_at >= {a} AND created_at <= {b} AND readded = 0 AND f.1 NOT IN ('reacted', 'reported')
+WHERE created_at >= {a} AND created_at <= {b} AND readded = 0 AND f.1 NOT IN ('reacted', 'reported', 'cited')
 GROUP BY facet, value, pk8, day, kind, fi;
 ```
 
@@ -2367,7 +2376,7 @@ The denominators. A tag facet counts among the events of the kind and month stor
 
 Questions: q-123 (`tag`), q-124 (`client`, `bridge`), q-126 (`note`, `reaction`), q-131 (`media_host`), q-132 (`report_type`), q-134 (`nsec`); q-18 and q-77. Needs: `lean` or `full` for the tag facets, `full` for `reaction` and `nsec`. Measured on one test corpus day as one insert day (10,466,541 events; own engine, 7 threads, host under load, with the gift wraps not yet left out): the facets add 8.2 s, 6.6 s and 23.0 s to the fill of `day_new` in three pairs of runs, as one statement for the day with the memory limit lifted; `facets` holds 32,529,406 values, 3.11 per event, in 146 MiB. `day_tags`: 13,039,528 rows, about 110 MiB, filled in 8.4 s with a peak of 999 MiB at a limit of 1.83 GB. The step: 1.09 s with a peak of 648 MiB, and 1.74 s with 387 MiB at the limit of 0.80 GB; 51,631 rows for a day that spreads over 247 months. Not measured: the fill in slices.
 
-Release: v0.8 (the facets, `day_tags`, the tag and content facets of `facet_month`); v0.10 (`reacted`, `reported`)
+Release: v0.8 (the facets, `day_tags`, the tag and content facets of `facet_month`, `cited`); v0.10 (`reacted`, `reported`)
 
 <a id="facet-day"></a>
 ### facet_day
@@ -2398,6 +2407,54 @@ GROUP BY facet, day, v, fi;
 The facets that are read by key and by day: which hashtags the notes of a day carry, how many keys used each client and each bridge on a day, how many keys wrote notes, replies and quotes. `events` adds up over `ins`. `keys` is a distinct count inside one insert day: the keys among the events of the day that were first stored on that insert day. It does not add up, over insert days or over values. So the row `''` has no `keys` (0 in the table, NULL in the view), and `bb.facet_day` gives two bounds per (facet, day, value): `keys_min`, the largest `keys` of one insert day, and `keys_max`, their sum over the insert days, with `insert_days` beside them. On a live day the events of a day arrive on that day and the two are equal; in a history walk they move apart, and the keys of the day lie between them. The exact set per day would be a table of (day, value, key), as `author_day` is for the authors ([#later](#later)). A list of hashtags orders by `keys_min`.
 
 Questions: q-125 (the hashtags of a day), q-124 (keys per client and bridge), q-126 (keys that wrote notes, replies and quotes); q-15 stays a read of `tags`. Needs: `lean` or `full`. Measured on the same day: 0.74 s with a peak of 702 MiB, and 0.99 s with 392 MiB at the limit of 0.80 GB; 64,399 rows, 0.63 MiB, for a day that spreads over 4,171 created days.
+
+Release: v0.8
+
+<a id="cited-day"></a>
+### cited_day
+
+```sql
+CREATE TABLE bigbrotr.cited_day (
+  ins       UInt16,            -- the insert day of the references
+  ref       Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5),   -- what gives the event its place
+  target    FixedString(32),   -- the id that the references name; the event can be unknown here
+  authors   UInt64,            -- different authors of the references of the kind ref, or of all of them
+  replies   UInt64,            -- the same of each kind of reference, whatever ref is
+  quotes    UInt64,
+  reactions UInt64,
+  reposts   UInt64,
+  zaps      UInt64
+) ENGINE = ReplacingMergeTree ORDER BY (ins, ref, target)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+```
+
+The most cited events of an insert day: those that the most different authors referred to. It is a count of what the collected relays gave, not a recommendation, and it never says "best" or "trending".
+
+| Reference | The event it names | Kinds |
+|---|---|---|
+| `reply` | the parent: the `e` tag with the marker `reply`, else `root`, else the last one that is no `mention` (NIP-10); of a comment its `e` tag (NIP-22) | 1, 1111 |
+| `quote` | each id in a `q` tag; an address there is no event | 1, 1111 |
+| `reaction` | the last `e` tag (NIP-25) | 7 |
+| `repost` | the first `e` tag (NIP-18) | 6, 16 |
+| `zap` | the first `e` tag (NIP-57) | 9735 |
+
+Rules:
+
+- One author counts once for an event, a day and a kind of reference, and once in `authors` of `any`. So 10,000 replies of one key are one. The order is `authors`, then the id. It is never the number of events, which one key can make alone, and never a score that mixes the kinds.
+- An author who refers to an own event does not count. `id_index` gives the author of an event by 4 bytes of the key ([data.md#locators](data.md#locators)). So an own reference to an event that the record does not hold counts; a rebuild knows the authors of the events that came since.
+- The author of a zap receipt is the service that signed it. The payer that a receipt names is a claim that anyone can write 10,000 times, so it counts for nothing, and `zaps` is a small number.
+- The day is the insert day of the reference, as in `seen_day`. A reference dated long ago counts on the day that it came.
+- An event that the record does not hold has its row, and so has one that its author deleted.
+- Authors are keys, not people, and one person can hold many.
+
+The table keeps for each insert day the 1,000 events with the most authors of each kind of reference and of all of them: ten times the 100 that a page shows, so one key more or less at the edge moves no event that a reader sees.
+
+How: the facet `cited` holds the references of each new event, so the step reads no table for them ([#day-tags](#day-tags)). `cited_day.sql` writes one row for a target and an author into `cited_day_part`, with the kinds of reference as bits, slice by slice; `cited_day_sum.sql` counts them for each insert day ([#parts](#parts)). An own reference takes one author from a count at most. So only the events whose count is at most one below that of the last place can have a place, and only their authors are looked up: the result is exact, and a day of a million targets costs some thousand lookups.
+
+Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one; the day job in slices and a rebuild), `cited::one_key_cannot_lead`.
+
+Question: q-127. Needs: `lean` or `full` for the six kinds.
 
 Release: v0.8
 
@@ -2849,7 +2906,6 @@ Each row has its trigger; nothing here is built before it. The rows that change 
 | NIP-85 event, address and identifier assertions (kinds 30383, 30384, 30385) | no count of this record is defined for them yet | a user asks, with the counts it needs |
 | A NIP-85 service key per user (the view byte 0x02 of [nip85.md#service-key](nip85.md#service-key), a rank from the user's own key) | the NIP asks for one key per user point of view, and each user's floor set is a full run | a user asks |
 | What other monitors publish about a relay beside own checks, and the assertions of other NIP-85 providers (q-122) | a comparison with other observers is not a goal of the product; their events are stored, `tags` reads them (q-55, q-56), and `author_volume_month` counts their authors and events by kind | a user asks, with a question about the network that the comparison answers |
-| The events with the most interactions (q-127) | a list of events is a feed, and the product is not a client | a user asks |
 | Current profiles by NIP-05 domain, by lightning address domain and by the `bot` field (q-130) | it reads the content of every current kind 0 (282 B a profile on the test corpus, measured): a pass over content for one question | a second question needs the content of the current profiles |
 | Repeated text (q-133) | a pass over the content of a month of notes for one question | a user asks, with the measured cost of one month |
 | The writing script of notes (q-135) | a pass over the content of notes for one question; it is not the language | a user asks |
@@ -2893,7 +2949,7 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-18 | Multi-letter tags | the tag names in use per kind and month: `facet_month` (`tag`, q-123); the values of a multi-letter tag stay in the body | v0.8 |
 | q-19 | Tag plus kind plus author | `tags` key, then `kind` and `pk4` | v0.1 |
 | q-20 | Full thread of root X | direct: `tags` #e, then bodies (NIP-10 markers in the body) | v0.1 |
-| q-21 | Interaction counts of one event | `tags` #e count (2–3 ms); the events with the most interactions: later row (q-127) | v0.1 |
+| q-21 | Interaction counts of one event | `tags` #e count (2–3 ms); the events with the most different authors on a day: `cited_day` (q-127) | v0.1, v0.8 |
 | q-22 | Reports and mutes against P | `tags` #p with kind 1984 or 10000 (v0.1); the counts beside the rank: reports received and sent from `author_counts`, muted by N from `bb.mutes` | v0.1, v0.10 |
 | q-23 | Latest kind 0 / 3 / 10002 of P | direct with the future rule (1–4 ms); `current` | v0.1, v0.4 |
 | q-24 | Latest for 10 k–100 k pubkeys | `current` (22–26 ms for 10 k) | v0.4 |
@@ -2995,7 +3051,7 @@ Every question of the catalogue: the table that serves it, a direct query, or wh
 | q-124 | Clients and bridges: events that state them, keys per day | `facet_month`, `facet_day` (`client`, `bridge`) | v0.8 |
 | q-125 | The hashtags of a day, by keys | `facet_day` (`hashtag`) | v0.8 |
 | q-126 | Interactions per day: reposts, reactions, comments and zap receipts; notes, replies and quotes; reactions by their content | `kind_day` (v0.4); `facet_month` and `facet_day` (`note`), `facet_month` (`reaction`) | v0.4; v0.8 |
-| q-127 | The events with the most interactions | later row | later |
+| q-127 | The events that the most different authors replied to, quoted, reacted to, reposted or zapped on a day | `cited_day` ([#cited-day](#cited-day)) | v0.8 |
 | q-128 | Content size per kind | `facet_month` (`size`) | v0.4 |
 | q-129 | Activity by hour of the week | `facet_month` (`hour`) | v0.4 |
 | q-130 | Current profiles by NIP-05 domain, lightning address domain and the `bot` field | later row | later |

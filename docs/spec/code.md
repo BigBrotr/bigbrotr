@@ -822,7 +822,7 @@ Tests that other files of this specification define, by release. The owner file 
 | v0.3 | `samples::one_row_per_asked_id`, `samples::written_with_final_row`, `samples::no_row_without_request`, `samples::restricted_never_written` | [data.md#samples](data.md#samples) |
 | v0.3 | `spot::samples_rows_match_outcomes`, `spot::missing_known_counts_all` | [collect.md#spot-checks](collect.md#spot-checks) |
 | v0.8 | `spot::deleted_target_after_request` | [collect.md#spot-checks](collect.md#spot-checks) |
-| v0.8 | `arrival_spread_equals_direct`, `id_checks_equals_direct`, `id_checks_rates_never_pooled`, `deletion_compliance_equals_direct`, `no_holder_left_equals_direct`, `selective_absence_equals_direct`, `facets_say_what_was_tagged` | [statistics.md#v08](statistics.md#v08), [Confounding cases](#confounding-cases) |
+| v0.8 | `arrival_spread_equals_direct`, `id_checks_equals_direct`, `id_checks_rates_never_pooled`, `deletion_compliance_equals_direct`, `no_holder_left_equals_direct`, `selective_absence_equals_direct`, `facets_say_what_was_tagged`, `cited::equals_direct_count`, `cited::one_key_cannot_lead` | [statistics.md#v08](statistics.md#v08), [Confounding cases](#confounding-cases) |
 | v0.9 | `search::analyzer_v1_vectors` | [api.md#search](api.md#search) |
 | v0.9 | `config::search_cost`, `maintain::search_memory_stop` | [config.md#search-cost](config.md#search-cost), [config.md#search-guard](config.md#search-guard) |
 | v0.9 | `config::search_kinds`, `search::kinds_text`, `search::kinds_all`, `search::kinds_list`, `search::kinds_change_rebuilds` | [config.md#search-kinds](config.md#search-kinds) |

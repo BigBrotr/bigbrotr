@@ -16,6 +16,7 @@ fills the view: before it, the view is missing or has no row.
 | Of which months are the events that arrived on a day | `bb.seen_day` | ms | v0.4 |
 | The sizes, hours and levels of the events of a month and kind | `bb.facet_month` (`facet`) | ms | v0.4 |
 | Which tag names, clients, media hosts and report types the events use, per month and kind; which hashtags, clients and bridges the notes use, per day | `bb.facet_month`; `bb.facet_day` (`facet`) | ms | v0.8 |
+| Which events the most different authors replied to, quoted, reacted to, reposted or zapped on a day | `bb.cited_day` (`insert_day`, `reference`) | ms | v0.8 |
 | On how many relays the events of a month were seen at any time, held at the last audit, or over distinct content groups, with the relays that covered it | `bb.replication`, `bb.replication_month`; each relay: `bb.coverage_month` | under 1 s | v0.4 |
 | On how many relays an event of a month and kind is, in one row: mean, median, 90th percentile, share on one relay | `bb.replication_summary` | under 1 s | v0.4 |
 | How many relays hold half of the events of a month; which events are on relays of one host or one network only | `bb.relay_cover`; `bb.holder_month` | ms; under 1 s for `bb.holder_month` | v0.4 |
