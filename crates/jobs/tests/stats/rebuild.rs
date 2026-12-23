@@ -28,13 +28,14 @@ const MONTHLY: [&str; 4] = [
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 17] = [
+const OF_RELAYS: [&str; 18] = [
     "author_dist",
     "author_relay",
     "coverage_month",
     "coverage_span",
     "delay_first",
     "holder_month",
+    "id_checks",
     "overlap",
     "relay_day",
     "relay_declared",
@@ -470,7 +471,7 @@ fn read_month(month: u32) -> Said {
 }
 
 /// `prune --before month`.
-async fn prune_before(rig: &Rig, month: &str) {
+pub(crate) async fn prune_before(rig: &Rig, month: &str) {
     let until = Month::parse(month).unwrap();
     prune::before(rig.db.store(), until, History::LiveOnly, Some(month), false)
         .await
@@ -1019,7 +1020,7 @@ async fn removed_provenance() {
 }
 
 /// `rebuild::trigger`, which finds work exactly when `rebuild::due` says so.
-async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
+pub(crate) async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
     let queued = async || {
         let rows = job_rows(rig).await;
         rows.iter()
