@@ -38,6 +38,9 @@ pub enum Item {
     /// epoch that writes them is acknowledged; a cold row moves those bytes to the total quota instead, unless the
     /// total holds (docs/spec/flow.md#permits, item 2; docs/spec/flow.md#cold-quota).
     Copy(Admitted, Seen, Permit),
+    /// A body that is richer than the stored row of its id, which has this insert day, with the permit of its bytes: it
+    /// goes as a copy (`Epoch::push_stored`).
+    Raised(Admitted, u16, Permit),
     /// A `neg` sighting: the relay announced the id, whose body is stored or in an open epoch (`Epoch::push_announced`).
     Announced {
         id: KnownId,
@@ -204,6 +207,9 @@ pub async fn run(
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
+                    Some(Item::Raised(a, ins, permit)) => {
+                        cold.raised(&mut open, a, ins, permit, now);
+                    }
                     // No `neg` sighting, no sample and no gone record with provenance `off`
                     // (docs/spec/collect.md#nip77): a producer that sends one has a bug, and the chain ends before the
                     // row reaches an epoch, as a kill would.

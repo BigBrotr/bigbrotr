@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_core::doc::{HeavyMigration, NextJob};
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::keep::{self, Keep};
+use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
 use bigbrotr_jobs::stats::{day, rebuild as tables};
@@ -84,6 +85,7 @@ enum Work {
     Compaction,
     Scrub,
     Migration,
+    Refetch,
 }
 
 /// When a job is due.
@@ -127,10 +129,12 @@ impl Job {
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
 /// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. The marked days,
 /// seconds each, are before the whole rebuilds, so the marks of a whole locator wait for no more than the run of
-/// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal ends:
-/// so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is last: it runs one
-/// partition at a time for hours or days, and each other job that is due goes before the next one.
-pub(crate) const TABLE: [Job; 13] = [
+/// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal
+/// ends: so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is the last heavy
+/// one: it runs one partition at a time for hours or days, and each other job that is due goes before the next one.
+/// `refetch` is last, as it is due again at the tick after each step: before the others it would take the start of
+/// every tick from them.
+pub(crate) const TABLE: [Job; 14] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -172,6 +176,12 @@ pub(crate) const TABLE: [Job; 13] = [
     Job {
         every: Every::Needed,
         ..daily("migration", Work::Migration)
+    },
+    Job {
+        every: Every::Needed,
+        heavy: false,
+        go_ahead: false,
+        ..daily("refetch", Work::Refetch)
     },
 ];
 
@@ -314,6 +324,8 @@ pub(crate) struct Jobs {
     lacking: Lacking,
     /// The heavy migrations whose rewrite has not ended, at the last `start` that read them; `None` before the first.
     rewrites: Option<rewrite::Open>,
+    /// A refetch waited or ran at the last `start`.
+    refetch: bool,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
     cancel: Option<JoinHandle<()>>,
 }
@@ -349,6 +361,7 @@ impl Jobs {
             backed_up: false,
             lacking: Lacking::default(),
             rewrites: None,
+            refetch: false,
             cancel: None,
         }
     }
@@ -397,7 +410,8 @@ impl Jobs {
     }
 
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the
-    /// two of the locators only while these lack rows, and the rewrite of a heavy migration only while one is queued.
+    /// two of the locators only while these lack rows, the rewrite of a heavy migration only while one is queued, and
+    /// `refetch` only while a kind waits for it.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
@@ -406,6 +420,7 @@ impl Jobs {
             Work::Locators => !self.lacking.whole.is_empty(),
             Work::MarkedDays => self.lacking.days,
             Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
+            Work::Refetch => self.refetch,
             _ => true,
         }
     }
@@ -493,8 +508,8 @@ impl Jobs {
         self.last.insert(job, last);
     }
 
-    /// Starts the first due job that may run at `now`. What the locators lack, the heavy migrations and the go-ahead are
-    /// read on `store`, the one of the tick.
+    /// Starts the first due job that may run at `now`. What the locators lack, the heavy migrations, the refetches and
+    /// the go-ahead are read on `store`, the one of the tick.
     pub(crate) async fn start(&mut self, store: &Store, now: SystemTime) {
         let now_ms = unix_ms(now);
         self.lacking = rebuild::lacking(store).await.unwrap_or_else(|e| {
@@ -510,6 +525,10 @@ impl Jobs {
                 }
             }
         }
+        self.refetch = refetch::waits(store).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
+            false
+        });
         let mut bulk = None;
         for job in self.table {
             let busy = self.running.iter().any(|r| r.job.heavy == job.heavy);
@@ -785,6 +804,26 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             );
             Ok(End::Again(MARKED_EVERY_MS))
         }
+        Work::Refetch => loop {
+            match refetch::step(with.job(store), now).await? {
+                Step::Idle => return Ok(End::Done),
+                // At the next tick: collect asks the rows of the step meanwhile.
+                Step::Runs(_) => return Ok(End::Again(0)),
+                Step::Ended {
+                    kind,
+                    events,
+                    no_holder,
+                    end,
+                } => tracing::info!(
+                    kind,
+                    events,
+                    no_holder,
+                    raised = end.raised,
+                    not_served = end.not_served,
+                    "a refetch ended"
+                ),
+            }
+        },
         Work::Compaction => {
             let r = compact::run(store, config.disk_free_min).await?;
             tracing::info!(
