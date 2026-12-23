@@ -5,6 +5,7 @@
 use bigbrotr_core::doc::{Health, RelayState};
 use bigbrotr_store::census::RelayCount;
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
+use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
@@ -58,6 +59,10 @@ pub struct CensusMetrics {
     pub last_round_timestamp_seconds: Gauge,
     /// 1 when the canary of the last finished round passed.
     pub canary_ok: Gauge,
+    /// The events with more URLs than discovery reads of one, each once a UTC day.
+    pub discover_capped: Counter,
+    /// The URLs over the cap of new candidates of their host, each once a UTC day.
+    pub discover_host_capped: Counter,
 }
 
 /// Every state and every health of the registry: the pairs that `bb_census_relays` can have.
@@ -119,6 +124,16 @@ pub fn register(r: &mut Registry) -> CensusMetrics {
         "canary_ok",
         "1 when the canary of the last finished census round passed: the network of this host was sound",
         m.canary_ok.clone(),
+    );
+    r.register(
+        "discover_capped",
+        "Events that name more relay URLs than discovery reads of one event, each once per UTC day",
+        m.discover_capped.clone(),
+    );
+    r.register(
+        "discover_host_capped",
+        "Discovered relay URLs dropped over the daily cap of new candidates of their host, each once per UTC day",
+        m.discover_host_capped.clone(),
     );
     m
 }

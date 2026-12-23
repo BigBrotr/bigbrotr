@@ -47,19 +47,21 @@ Release: v0.3 (minimal loop), v0.5 (full census).
 | NIP-65 | `event` | `r` tags of kind 10002 | `full` or `lean` | every 10 min over the current insert day, and once when the insert day closes |
 | Old contacts | `event` | the JSON relay map in the content of kind 3 | `full` | same |
 | Other monitors | `nip66` | `d` tags of kind 30166 from any author | `full` or `lean` | same |
-| Links in events | `event` | each tag value of any other kind that is a valid `ws://` or `wss://` URL (covers NIP-51 lists and `e`/`p`/`a` relay hints) | `full` or `lean` | once per insert day, in the job of that insert day |
+| Links in events | `event` | each tag value of every kind but 10002 and 30166 that is a valid `ws://` or `wss://` URL (covers NIP-51 lists and `e`/`p`/`a` relay hints) | `full` or `lean` | once per insert day, when it closes |
 | Seed | `seed` | `config/seeds.txt`, shipped in the binary ([seed list](#seeds)) | none | first start and each upgrade |
 | User | `operator` | `bigbrotr relay add URL` or `--file` | none | by hand |
 | External directory | `directory:<name>` | an HTTP API that returns URLs | none | off by default; daily when configured |
 
 Rules:
 
-- **Insert day, never `created_at`.** Discovery selects source events by insert day (`ins`), so an old event imported today is read today. The position is a job row in PostgreSQL (`job`: name `discover:<source>`, last insert day, last pass time). The per-insert-day job that builds the statistics also runs the "links in events" pass ([statistics.md](statistics.md)).
-- **Cap per source event:** at most 100 URLs from one event (start value). An event with 10,000 `r` tags gives its first 100. The cap is counted (`bb_census_discover_capped_total`).
-- **Cap per host per day:** at most 50 new candidates per host name per UTC day (start value). URLs over the cap are dropped and counted (`bb_census_discover_host_capped_total`; no host label, the hosts show in `relay discover --dry-run`). A real path that is dropped comes back at its next mention. Why: one spammer who publishes random paths on a real host must not fill the queue.
-- **Known URLs are skipped.** A URL already in the registry or in the candidate table only updates `last_mentioned_at` of that row.
-- **Own small subscription.** When kinds 10002 and 30166 are both stored at `meta` or `skip`, or are not collected (always the case in a monitor-only installation, [scope](#scope)), the census opens one live subscription for kinds 10002 and 30166 on at most 20 `active` relays (the ones with the most answered rounds), reads the URLs and drops the events. It is a few tens of KB/s (estimate). `config check` reports when this subscription is on and why.
-- **External directories** are off by default. Each one is a TOML entry `{ name, url, path }` in `[census] directories`; `path` is a JSON path to the URL list. One HTTP GET per day, through the dial guard. Why off: a third-party service can change its format or disappear, and the Nostr sources already cover the same relays.
+- **Insert day, never `created_at`.** Discovery selects source events by insert day (`ins`), so an old event imported today is read today. A position is a job row in PostgreSQL (`job`: last closed insert day read, last pass time): `discover:event` for kinds 10002 and 3, `discover:nip66`, `discover:links`, and `discover:directory:<name>`. A source with no position starts at its first insert day. A day is closed as for the statistics ([statistics.md](statistics.md)).
+- **One pass at a time.** The census makes a pass at its start and 10 min after each pass; `relay discover` makes one when called. The job lock `discover` lets one of them write.
+- **Cap per source event:** at most 100 URLs from one event (start value). An event with 10,000 `r` tags gives its first 100. The cap is counted (`bb_census_discover_capped_total`): an open day is read again at each pass, and an event counts once a UTC day.
+- **Cap per read:** at most 50,000 different URL texts of one source in one read (start value), those that the most events name first, so the memory of a pass has a bound.
+- **Cap per host per day:** at most 50 new candidates per host name per UTC day (start value). URLs over the cap are dropped and counted (`bb_census_discover_host_capped_total`, each once a UTC day; no host label, the hosts show in `relay discover --dry-run`). The URLs of the user and of the seed list count in no cap. A real path that is dropped comes back at its next mention. Why: one spammer who publishes random paths on a real host must not fill the queue.
+- **Known URLs are skipped.** A URL already in the registry or in the candidate table only updates `last_mentioned_at` of that row; an `expired` candidate can wait again ([validation](#validation)).
+- **Own small subscription.** When kinds 10002 and 30166 are both stored at `meta` or `skip`, or are not collected (always the case in a monitor-only installation, [scope](#scope)), the census opens one live subscription for kinds 10002 and 30166 on at most 20 `active` relays (the ones with the most answered rounds of the last 7 days; with a `[collect] relays` list, only listed ones), reads the URLs and drops the events. Each asks for the last 500 stored events, then the live ones; an event counts when its id and signature are right, and at most 100 a second are read of one relay (start values). A subscription that ends, or is silent for 30 min, gives its place to the next relay, and its relay is not asked again for 1 h (start values). It is a live socket for the budgets, so it takes no place of the checks. It is a few tens of KB/s (estimate). `config check` reports when this subscription is on and why.
+- **External directories** are off by default. Each one is a TOML entry `{ name, url, path }` in `[census] directories`; `path` is a JSON path to the URL list: `$`, then steps of the forms `.name`, `['name']` and `[*]`, as `$.relays[*].url`. One HTTP GET per day, through the dial guard, of at most 4 MiB (start value); an answer that gives no list is a line in the log, and the next GET comes a day later. Why off: a third-party service can change its format or disappear, and the Nostr sources already cover the same relays.
 - **Seeds.** `config/seeds.txt` is made as [seed list](#seeds) says. Seeds enter as candidates with `source = seed` and the census validates them at once ([validation](#validation)), at its first start and at its first start after an upgrade. A seed URL that is already a relay or a candidate is skipped.
 - **Excluded URLs.** Placeholder relays of an import (`network = import`, [data.md](data.md)) are never candidates, never measured, never published, never counted as relays. From v0.9 the installation's own archive relay URL (`[serve] url`, [config.md#serve](config.md#serve)) is never a candidate.
 - **Discovery provenance.** Each registry row keeps `discovered_at`, `discovered_source` and `discovered_from` (the id of the first source event, empty for seed, operator and directory). No later job can rebuild these facts.
@@ -68,23 +70,26 @@ Example: a pass that writes nothing.
 
 ```
 $ bigbrotr relay discover --dry-run --since 24h
-discovery pass over rows inserted 2026-12-08 14:00 → 2026-12-09 14:00 UTC
+discovery pass over rows inserted 2026-12-08 → 2026-12-09 UTC
   source              events read   urls found   distinct
   nip65 (10002)            41,207      388,912      9,114
   kind 3 content            2,016       21,544      1,903
   nip66 (30166)            34,880       34,880      1,977
   links in tags           611,402       73,018      3,446
-  after URL rules v1                                11,602
+  after URL rules v1                                12,742
   rejected                                           1,388
-    private or reserved address 612 · bad host 401 · userinfo 97
-    bad scheme 203 · invalid overlay name 75
+    private or reserved address 612 · bad host 401 · bad scheme 203
+    userinfo 97 · invalid overlay name 75
   capped per event        2 events (kept the first 100 URLs)
-  capped per host         3 hosts, 1,140 URLs dropped (bot paths)
+  capped per host         3 hosts, 1,140 URLs dropped
+    bots.example.com 1,020 · relay.example.net 88 · many.example.org 32
   already known                                     11,077
   new candidates                                       525
     clearnet 503 · tor 19 · i2p 3 · loki 0
 dry run: nothing written.
 ```
+
+The command reads whole insert days: `--since D` starts at the day that holds D, reads every source from there to now, and moves no position; without it the pass goes on from the positions, as a pass of the census. Each URL counts once after the rules, whatever sources name it: `after URL rules v1` is `already known`, the URLs dropped per host and `new candidates` together. It does not read the directories nor the own subscription. While another pass writes, it exits 1 with the problem `busy`; with `--dry-run` it takes no lock. `--json` prints `bigbrotr.relay.discover/1`.
 
 At v0.3 and v0.4 the registry grows only from the seed list, `relay add`, a `[collect] relays` list and (from v0.4) `import`. So at v0.3 and v0.4 the answer `"discovered"` means the seed list plus the relays the user adds; discovery from events arrives at v0.5. An installation of these releases reads every `active` relay of that registry.
 
@@ -455,7 +460,7 @@ A `refused` answer ([check result](#check-result)) is neither a pass nor a failu
 
 NIP-11 is fetched and recorded but not required: many valid relays have none (`hypertuna.com`: 295 paths, no NIP-11 on any of them, measured; most Tor relays). A relay that requires AUTH for everything is still a relay, because the AUTH challenge is a NIP-01/NIP-42 answer.
 
-Attempts: at +0, +10 min, +1 h, +1 day, +7 days after discovery (5 attempts, start values). After the fifth failure the candidate is `expired`. An expired candidate is `waiting` again when a discovery source mentions it 30 days or more after it expired, or at once on `relay add`. Each attempt stores its reason in `last_reason`; validation results are not rows of `checks`, because a candidate is not a relay.
+Attempts: at +0, +10 min, +1 h, +1 day, +7 days after discovery (5 attempts, start values). After the fifth failure the candidate is `expired`. An expired candidate is `waiting` again when a discovery source mentions it 30 days or more after it expired, or at once on `relay add`; its `next_attempt_at` holds the time from which a mention counts. Each attempt stores its reason in `last_reason`; validation results are not rows of `checks`, because a candidate is not a relay.
 
 `relay add URL` creates a candidate with `source = operator` and makes its first attempt at once, in the CLI process. The command prints the result. `relay add` on a URL that is already in the registry changes nothing and prints its state; a `blocked` URL needs `relay unblock`.
 

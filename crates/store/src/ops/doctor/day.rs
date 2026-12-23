@@ -253,7 +253,7 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 ///
 /// The mark is read before the `batch` rows: a writer that starts after a true mark writes rows of its own seal days
 /// only, which are after every closed day, and a `batch` row read later is only newer.
-pub(super) async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
+pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
     let row = store
         .postgres()

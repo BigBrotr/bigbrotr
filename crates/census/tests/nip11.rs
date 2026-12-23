@@ -23,6 +23,7 @@ mod nip11 {
 
     use bigbrotr_census::checks::{Checks, Net};
     use bigbrotr_census::cycle::{self, Held};
+    use bigbrotr_census::discover::Options;
     use bigbrotr_census::epochs::Epochs;
     use bigbrotr_census::metrics::CensusMetrics;
     use bigbrotr_census::places::Places;
@@ -1332,6 +1333,7 @@ mod nip11 {
             &dialer,
             None,
             Places::default(),
+            Options::default(),
             canary,
             &jump,
             &metrics,

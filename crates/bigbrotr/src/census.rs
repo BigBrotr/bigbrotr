@@ -11,9 +11,11 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
+use bigbrotr_census::discover::Options;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
+use bigbrotr_core::Level;
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -37,7 +39,8 @@ use heartbeat::{Heartbeat, WRITE_WAIT};
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
 /// the metrics port is bound: a second census binds nothing and prints nothing else. The role paces its opens at the
 /// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
-/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). Its
+/// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). It finds
+/// new candidates in both cases, and asks relays itself when the file stores no kind that names relays. Its
 /// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
@@ -48,6 +51,13 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     };
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
+    // The two kinds that name relays: with neither stored with its tags, the census reads them itself.
+    let discovery = Options {
+        directories: Vec::new(),
+        subscribe: [10_002, 30_166]
+            .iter()
+            .all(|k| matches!(config.kinds.level(*k), Level::Meta | Level::Skip)),
+    };
     let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -116,6 +126,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     Relays::Listed(list) => Some(list.as_slice()),
                 },
                 Places::default(),
+                discovery,
                 Canary::new(&config.canary, &list, Box::new(Resolver::new)),
                 &Wall,
                 &handles.census,

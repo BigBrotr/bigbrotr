@@ -313,7 +313,12 @@ async fn attempt_ladder() {
     }
     assert_eq!(
         candidate(&db, &failing).await,
-        Some((5, None, Some("http 502".into()), "expired".into()))
+        Some((
+            5,
+            Some(T0 + 10_080 * MIN + 30 * 1_440 * MIN),
+            Some("http 502".into()),
+            "expired".into()
+        ))
     );
     census.pass_at(T0 + 60 * 1_440 * MIN).await;
     assert_eq!(tries(), 5, "an expired candidate was tried");

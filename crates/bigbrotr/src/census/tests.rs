@@ -10,6 +10,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, PoisonError};
 
+use bigbrotr_census::discover::Options;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::dial::Dns;
 use bigbrotr_replay::{Config, Rate, Server};
@@ -178,6 +179,7 @@ async fn checks_dial() {
         &net,
         None,
         bigbrotr_census::places::Places::default(),
+        Options::default(),
         canary,
         &Jump(AtomicI64::new(now)),
         &metrics,

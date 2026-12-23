@@ -102,7 +102,7 @@ const REDIRECT_MS: i64 = 120_000;
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the check.
 const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
-const SEND_WAIT: Duration = Duration::from_secs(10);
+pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
 const HOUR_MS: i64 = 3_600_000;
 /// A refused upgrade at most this long after a success of the relay is refused after a success
 /// (docs/spec/collect.md#limits, the refusal measure).
@@ -212,7 +212,7 @@ impl<R> Net<R> {
     /// came. The turn holds from before the waits of the table to the end of the open, so the gap between two real
     /// starts is at least `gap` whatever those waits were. Host names are those of the URL rules. It asks for no
     /// request room: a `GET` is no request (docs/spec/collect.md#limits).
-    async fn host_turn(&self, url: &RelayUrl, gap: Duration) -> Turn {
+    pub(crate) async fn host_turn(&self, url: &RelayUrl, gap: Duration) -> Turn {
         let host = {
             let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
             // A host that nobody holds or waits for, and whose gap has passed, has nothing left to keep.

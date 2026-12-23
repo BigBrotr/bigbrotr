@@ -27,6 +27,7 @@ mod monitor {
     use bigbrotr_census::canary::Canary;
     use bigbrotr_census::checks::{Checks, Net};
     use bigbrotr_census::cycle::{self, Held};
+    use bigbrotr_census::discover::Options;
     use bigbrotr_census::epochs::Epochs;
     use bigbrotr_census::metrics::CensusMetrics;
     use bigbrotr_census::places::{Places, Vantage};
@@ -800,6 +801,7 @@ mod monitor {
                 &dialer,
                 None,
                 places,
+                Options::default(),
                 canary,
                 &jump,
                 &metrics,

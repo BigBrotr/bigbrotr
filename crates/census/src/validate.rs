@@ -24,6 +24,7 @@ use bigbrotr_net::validate::{self as steps, Failure, Validation as Step};
 use bigbrotr_store::Store;
 use bigbrotr_store::census::CensusLock;
 use bigbrotr_store::chain;
+use bigbrotr_store::discover::candidate;
 use bigbrotr_store::pg::rows::candidate::{Attempt, Candidate, Status};
 use bigbrotr_store::registry::Validation;
 use futures_util::StreamExt;
@@ -37,6 +38,9 @@ pub const LADDER_MS: [i64; 5] = [0, 600_000, 3_600_000, 86_400_000, 604_800_000]
 /// A URL that this census does not dial (an overlay network before v0.5), or an attempt that found no route on this
 /// host, is no evidence on the relay: it does not count, and it is made again this much later.
 pub const AGAIN_MS: i64 = 3_600_000;
+/// A discovery source that names an `expired` candidate this much after it expired makes it `waiting` again (start value,
+/// docs/spec/census.md#validation).
+pub const MENTION_MS: i64 = 30 * 86_400_000;
 /// The candidates of one pass at most: the oldest due ones first.
 pub const PASS_MAX: u32 = 1_000;
 
@@ -152,8 +156,9 @@ pub(crate) async fn write_pause<R>(
 /// `None` writes nothing. A failure counts, and the next step of the ladder comes its gap after this attempt; the last
 /// one makes the candidate `expired`. `attempts` counts every written failure of the URL: a failure made on a count
 /// that another attempt changed meanwhile (one of `relay add`) is written by neither writer (`CensusLock::validated`),
-/// so it does not count. The ladder starts again after each fifth: `relay add` makes an `expired` candidate `waiting`
-/// with its count, and its next failure is the first of a new ladder.
+/// so it does not count. The next attempt of an `expired` candidate is the time from which a mention makes it `waiting`
+/// again. The ladder starts again after each fifth: a mention then, or `relay add` at any time, makes it `waiting` with
+/// its count, and its next failure is the first of a new ladder.
 pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validation> {
     match outcome {
         Outcome::Passed => Some(Validation::Passed),
@@ -170,7 +175,10 @@ pub fn written(attempts: i16, outcome: &Outcome, at_ms: i64) -> Option<Validatio
                         at_ms.saturating_add(step - LADDER_MS[failed - 1]),
                     )),
                 ),
-                None => (Status::Expired, None),
+                None => (
+                    Status::Expired,
+                    Some(system_time(at_ms.saturating_add(MENTION_MS))),
+                ),
             };
             Some(Validation::Failed(Attempt {
                 attempts: attempts.saturating_add(1),
@@ -204,17 +212,7 @@ pub(crate) fn word(reason: CheckReason) -> String {
 pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
     let at = system_time(at_ms);
     urls.iter()
-        .map(|url| Candidate {
-            url: url.clone(),
-            discovered_at: at,
-            discovered_source: "seed".to_owned(),
-            discovered_from: None,
-            last_mentioned_at: at,
-            attempts: 0,
-            next_attempt_at: Some(at),
-            last_reason: None,
-            status: Status::Waiting,
-        })
+        .map(|url| candidate(url.clone(), "seed", None, at))
         .collect()
 }
 
@@ -346,10 +344,11 @@ mod tests {
     }
 
     // Property: five failures in a row from a new candidate are written with the next attempt at +10 min, +1 h, +1 day
-    // and +7 days after the first, then `expired` with no next attempt; the sixth failure (after `relay add` made the
-    // candidate `waiting` again) is the first of a new ladder, next at +10 min. A refused answer moves the next attempt
+    // and +7 days after the first, then `expired`, for a mention from 30 days later; the sixth failure (after `relay add`
+    // or a mention made the candidate `waiting` again) is the first of a new ladder, next at +10 min. A refused answer moves the next attempt
     // and does not count; a late attempt writes nothing; a pass enters the relay. Source of truth: the ladder of
-    // docs/spec/census.md#validation ("+0, +10 min, +1 h, +1 day, +7 days", "a refused answer ... does not count"),
+    // docs/spec/census.md#validation ("+0, +10 min, +1 h, +1 day, +7 days", "30 days or more after it expired", "a refused
+    // answer ... does not count"),
     // the sums worked out here.
     #[test]
     fn ladder_steps() {
@@ -363,21 +362,15 @@ mod tests {
             };
             assert_eq!(a.attempts, attempts + 1);
             assert_eq!(a.last_reason.as_deref(), Some("timeout"));
-            match a.next_attempt_at {
-                Some(next) => {
-                    assert_eq!(a.status, Status::Waiting);
-                    at = i64::try_from(
-                        next.duration_since(SystemTime::UNIX_EPOCH)
-                            .unwrap()
-                            .as_millis(),
-                    )
-                    .unwrap();
-                    nexts.push((at - T) / 60_000);
-                }
-                None => assert_eq!((attempts, a.status), (4, Status::Expired)),
-            }
+            let last = attempts == 4;
+            assert_eq!(a.status == Status::Expired, last);
+            let next = a.next_attempt_at.unwrap();
+            let next = next.duration_since(SystemTime::UNIX_EPOCH).unwrap();
+            let next = i64::try_from(next.as_millis()).unwrap();
+            nexts.push((next - if last { at } else { T }) / 60_000);
+            at = next;
         }
-        assert_eq!(nexts, [10, 60, 24 * 60, 7 * 24 * 60]);
+        assert_eq!(nexts, [10, 60, 24 * 60, 7 * 24 * 60, 30 * 24 * 60]);
         let Some(Validation::Failed(again)) = written(5, &failed(CheckReason::Http, Some(404)), T)
         else {
             panic!("a failure writes an attempt");

@@ -12,6 +12,7 @@ pub mod config_log;
 pub mod coordination;
 pub mod coverage;
 pub mod dedupe;
+pub mod discover;
 pub mod disk;
 pub mod evidence;
 pub mod governor;

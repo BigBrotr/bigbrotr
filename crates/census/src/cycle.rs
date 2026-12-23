@@ -50,6 +50,7 @@ use crate::Error;
 use crate::canary::{self, Canary, Probe, Tally};
 use crate::catch_all::Tester;
 use crate::checks::{Checks, DORMANT_MS, Net, Seen, system_time};
+use crate::discover::{Discoverer, Options};
 use crate::epochs::{Epochs, OpenRound};
 use crate::installation::Installation;
 use crate::judge::Judge;
@@ -406,8 +407,10 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
-/// stored epoch once the passes before have ended. `places` holds the address databases and the vantage. `canary` makes the probe at the end of each round. After the stop
-/// the chain commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock
+/// stored epoch once the passes before have ended. Discovery runs beside them too, with a list as without one, as
+/// `discovery` says (`discover::Discoverer::run`). `places` holds the address databases and the vantage. `canary`
+/// makes the probe at the end of each round. After the stop the chain commits the last closed round, then the run
+/// ends. `Err(LockLost)` as soon as the session of the lock
 /// ends, whatever the run waits for then: an open round or its checks, a held chain, a read of the registry counts, a
 /// validation pass or a pass of step 1, the chain that sends an epoch again, or a pause. The chain is stopped first, so
 /// the run sends no insert after the loss; an insert that the server took before it still lands
@@ -430,6 +433,7 @@ pub async fn run<R: Resolve + Sync>(
     net: &Net<R>,
     listed: Option<&[RelayUrl]>,
     places: Places,
+    discovery: Options,
     mut canary: Canary<R>,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
@@ -441,6 +445,14 @@ pub async fn run<R: Resolve + Sync>(
     let mut checks = Checks::new(net, held.of, listed).with_places(places);
     // Kept over a pause, as the checks are: the waits of the endpoints with no result.
     let tester = Tester::new(net);
+    let discoverer = Discoverer {
+        store,
+        net,
+        clock,
+        metrics,
+        options: &discovery,
+        listed,
+    };
     let mut held = held;
     if let Some(urls) = listed {
         tokio::select! {
@@ -454,7 +466,7 @@ pub async fn run<R: Resolve + Sync>(
         let paused = stretch(
             store,
             &held,
-            &tester,
+            (&tester, &discoverer),
             (&mut checks, &mut canary),
             (validate, clock, metrics),
             &mut ticks,
@@ -518,7 +530,7 @@ async fn enter(store: &Store, urls: &[RelayUrl]) -> Result<(), Error> {
 async fn stretch<R: Resolve + Sync>(
     store: &Store,
     held: &Held,
-    tester: &Tester<'_, R>,
+    (tester, discoverer): (&Tester<'_, R>, &Discoverer<'_, R>),
     (checks, canary): (&mut Checks<'_, R>, &mut Canary<R>),
     (validate, clock, metrics): (bool, &dyn Clock, &CensusMetrics),
     ticks: &mut impl governor::Clock,
@@ -552,6 +564,9 @@ async fn stretch<R: Resolve + Sync>(
         ));
         let read = counts(store, clock, metrics, &held.fields);
         let pass = passes(store, &held.lock, tester, clock);
+        // It never ends, so its branch below only drives it.
+        let (ticked, to_discovery) = watch::channel(());
+        let mut discovering = Box::pin(discoverer.run(to_discovery));
         tokio::pin!(read, pass);
         let mut reading = true;
         let mut passing = validate;
@@ -561,6 +576,7 @@ async fn stretch<R: Resolve + Sync>(
                 ended = &mut looped => return ended.map(|()| paused),
                 () = &mut read, if reading => reading = false,
                 () = &mut pass, if passing => passing = false,
+                () = &mut discovering => {}
                 Ok(()) = acked.changed() => {
                     read.set(counts(store, clock, metrics, &held.fields));
                     reading = true;
@@ -574,20 +590,23 @@ async fn stretch<R: Resolve + Sync>(
                         ticking = false;
                         pause.notify_one();
                     }
-                    Some(_) => match schema.announced().await {
-                        Ok(None) => {}
-                        Ok(Some(_)) => {
-                            paused = true;
-                            pause.notify_one();
+                    Some(_) => {
+                        ticked.send_replace(());
+                        match schema.announced().await {
+                            Ok(None) => {}
+                            Ok(Some(_)) => {
+                                paused = true;
+                                pause.notify_one();
+                            }
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "the schema lock is not read: the census ends with no clean stop"
+                                );
+                                return Err(Error::SchemaLost);
+                            }
                         }
-                        Err(e) => {
-                            tracing::error!(
-                                error = %e,
-                                "the schema lock is not read: the census ends with no clean stop"
-                            );
-                            return Err(Error::SchemaLost);
-                        }
-                    },
+                    }
                 },
                 () = schema.lost() => return Err(Error::SchemaLost),
             }

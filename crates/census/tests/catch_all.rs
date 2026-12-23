@@ -18,6 +18,7 @@ use bigbrotr_census::canary::Canary;
 use bigbrotr_census::catch_all::Tester;
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::cycle;
+use bigbrotr_census::discover;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::places::Places;
 use bigbrotr_core::RelayId;
@@ -640,6 +641,7 @@ async fn in_the_run() {
                     &dialer,
                     listed,
                     Places::default(),
+                    discover::Options::default(),
                     no_canary(),
                     &clock,
                     &metrics,
@@ -771,6 +773,7 @@ async fn two_connections_per_host_at_most() {
                 &dialer,
                 None,
                 Places::default(),
+                discover::Options::default(),
                 no_canary(),
                 &clock,
                 &metrics,
@@ -864,6 +867,7 @@ async fn no_result_waits_over_a_pause() {
                 &dialer,
                 None,
                 Places::default(),
+                discover::Options::default(),
                 no_canary(),
                 &clock,
                 &metrics,

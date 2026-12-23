@@ -19,6 +19,7 @@ use std::time::{Duration, Instant, SystemTime};
 use bigbrotr_census::Error;
 use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
+use bigbrotr_census::discover;
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::places::Places;
@@ -239,6 +240,7 @@ impl Run {
                 &net,
                 Some(&listed),
                 Places::default(),
+                discover::Options::default(),
                 canary,
                 &run,
                 &of_run,

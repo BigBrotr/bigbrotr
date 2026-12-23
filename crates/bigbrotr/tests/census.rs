@@ -961,6 +961,7 @@ mod health {
                     &net,
                     None,
                     bigbrotr_census::places::Places::default(),
+                    bigbrotr_census::discover::Options::default(),
                     bigbrotr_census::canary::Canary::new(
                         &[],
                         &[],
