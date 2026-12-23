@@ -302,7 +302,7 @@ async fn deletion_follows_a_refetch() {
     };
     let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     let targets = async || {
-        rig.read("SELECT concat(tk, ' ', lower(hex(target))) FROM deletion ORDER BY ALL")
+        rig.read("SELECT concat(tk, ':', scope, ':', lower(hex(target))) FROM deletion ORDER BY tk")
             .await
     };
     rig.write(&[deletion.tag(&["e", &hex32(3, 3)])]).await;
@@ -312,13 +312,15 @@ async fn deletion_follows_a_refetch() {
     }
     refetch(5, "done").await;
     assert!(trigger().await.unwrap().failed.is_empty());
-    let deleted = format!("e {}", hex32(3, 3));
-    assert_eq!(targets().await, std::slice::from_ref(&deleted));
+    let deleted = format!("e::{}", hex32(3, 3));
+    // a vanish with no relay tag marks nothing
+    let vanished = |scope: &str| format!("v:{scope}:{}", hex32(1, 2));
+    assert_eq!(targets().await, [deleted.clone(), vanished("none")]);
     assert!(trigger().await.is_none());
 
     rig.write(&[vanish.tag(&["relay", "ALL_RELAYS"])]).await;
     refetch(62, "done").await;
     assert!(trigger().await.is_some());
-    assert_eq!(targets().await.len(), 2);
+    assert_eq!(targets().await, [deleted, vanished("")]);
     assert!(trigger().await.is_none());
 }
