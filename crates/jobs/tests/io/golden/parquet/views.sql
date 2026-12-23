@@ -39,10 +39,11 @@ FROM read_parquet('samples/*.parquet');
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
 WITH checks AS (SELECT host, url, relay, type, port, checked_at, status, reason, ms
                 FROM read_parquet('checks/*.parquet') WHERE type <> 'live'),
-     -- an ssl row is of the wss relays of its port; the one with no port of the relays with no public certificate
+     -- an ssl row is of the wss relays of its port; the one with no port of the relays with no public certificate. The
+     -- port is the digits before the path or the end: the last group of an IPv6 host has a bracket after it
      hosts AS (SELECT DISTINCT c.host, c.relay,
                       CASE WHEN r.network = 'clearnet' AND c.url LIKE 'wss://%'
-                           THEN coalesce(TRY_CAST(regexp_extract(c.url, '^wss://(?:\[[^]]*\]|[^/:]*):([0-9]+)', 1)
+                           THEN coalesce(TRY_CAST(regexp_extract(c.url, '^wss://[^/]*:([0-9]+)(?:/|$)', 1)
                                                   AS INTEGER), 443) END AS tls_port
                FROM checks AS c LEFT JOIN read_parquet('relays/*.parquet') AS r ON r.url = c.url
                WHERE c.relay IS NOT NULL),

@@ -231,7 +231,8 @@ impl Places {
 type Found<'a> = LookupResult<'a, Vec<u8>>;
 
 impl File {
-    /// Reads the file when it changed since the last read.
+    /// Reads the file when it changed since the last read. A file that could not be read at all has no last read: its
+    /// permissions can change and its time stay the same. One that is no database waits for its next change.
     async fn refresh(&mut self) {
         let (path, before) = (self.path.clone(), self.modified);
         // The time comes before the bytes: a file that is still written while it is read changes after this time.
@@ -244,6 +245,7 @@ impl File {
             }
             match Reader::open_readfile(&path) {
                 Ok(reader) => Ok(Some((modified, reader))),
+                Err(e @ MaxMindDbError::Io(_)) => Err((before, e.to_string())),
                 Err(e) => Err((Some(modified), e.to_string())),
             }
         };

@@ -334,8 +334,9 @@ fn copy(from: &Path, to: &Path) {
 }
 
 // Property: an `ssl` check, whose key has the port of the handshake, is a check of the relays of that port alone, and one
-// with no port of the relays with no public certificate: two `wss` relays of a host on two ports, an IPv6 literal, a
-// `ws` relay and an overlay relay have one `ssl` row each. Source of truth: docs/spec/census.md#checks ("Not
+// with no port of the relays with no public certificate: two `wss` relays of a host on two ports, one with a port in its
+// path, an IPv6 literal with a port and two with none, whose last group is no port, a `ws` relay and two overlay relays
+// have one `ssl` row each. Source of truth: docs/spec/census.md#checks ("Not
 // applicable"), on copies of the rows of the golden folder.
 #[test]
 fn an_ssl_check_is_of_its_port() {
@@ -346,8 +347,11 @@ fn an_ssl_check_is_of_its_port() {
     copy(&golden("parquet"), &folder);
     let relays = "(VALUES ('wss://p.example:8443', 'p', 'clearnet'), ('wss://p.example', 'p', 'clearnet'), \
                   ('ws://p.example', 'p', 'clearnet'), ('wss://[2001:db8::1]:444', 'v6', 'clearnet'), \
-                  ('wss://x.onion', 'x', 'tor')) AS n (address, name, net)";
-    let ssl = "(VALUES ('p', 443, 'ok'), ('p', 8443, 'fail'), ('p', NULL, 'skip'), ('v6', 444, 'ok'), ('x', NULL, 'skip')) \
+                  ('wss://x.onion', 'x', 'tor'), ('wss://[2a01:4f8::1]', 'v6-a', 'clearnet'), \
+                  ('wss://[2606:4700::1111]/x', 'v6-b', 'clearnet'), ('wss://x.onion:444', 'x', 'tor'), \
+                  ('wss://p.example/a:8443', 'p', 'clearnet')) AS n (address, name, net)";
+    let ssl = "(VALUES ('p', 443, 'ok'), ('p', 8443, 'fail'), ('p', NULL, 'skip'), ('v6', 444, 'ok'), ('x', NULL, 'skip'), \
+               ('v6-a', 443, 'ok'), ('v6-b', 443, 'fail')) \
                AS n (name, tls, result)";
     for (file, rows) in [
         (
@@ -385,9 +389,13 @@ fn an_ssl_check_is_of_its_port() {
         [
             "ws://p.example,skip",
             "wss://[2001:db8::1]:444,ok",
+            "wss://[2606:4700::1111]/x,fail",
+            "wss://[2a01:4f8::1],ok",
             "wss://p.example,ok",
+            "wss://p.example/a:8443,ok",
             "wss://p.example:8443,fail",
             "wss://x.onion,skip",
+            "wss://x.onion:444,skip",
         ]
     );
     std::fs::remove_dir_all(&folder).unwrap();

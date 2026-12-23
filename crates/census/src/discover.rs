@@ -22,7 +22,7 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::refusal::SPREAD_PERMILLE;
-use bigbrotr_core::url::{Network, RelayUrl, UrlError, canonical};
+use bigbrotr_core::url::{MAX_CHARS, Network, RelayUrl, UrlError, canonical};
 use bigbrotr_core::{Event, EventId, Kind as EventKind, RelayId, parse, verify};
 use bigbrotr_net::addr::Kind;
 use bigbrotr_net::dial::{self, DialError, Resolve, Socket};
@@ -58,6 +58,10 @@ const DAY_MS: i64 = 86_400_000;
 /// The largest answer of a directory: about 100,000 URLs (start value).
 const DIRECTORY_MAX: usize = 4 << 20;
 const JSON: &str = "application/json";
+
+/// The bytes of the URL texts that the subscription keeps between two passes (start value,
+/// docs/spec/census.md#sources): `READ_URLS` texts of a usual length take 2 MB, of the longest one 400 MB.
+const HEARD_BYTES: usize = 16 << 20;
 
 /// The relays of the own subscription at most (docs/spec/census.md#sources).
 pub const SUBSCRIPTIONS: usize = 20;
@@ -495,6 +499,8 @@ pub(crate) struct Discoverer<'a, R> {
 struct Heard {
     /// The URL texts, at most `READ_URLS`, each with its source and its first event.
     urls: HashMap<String, (&'static str, EventId)>,
+    /// The bytes of `urls`, at most `HEARD_BYTES`.
+    bytes: usize,
     capped: Vec<EventId>,
 }
 
@@ -879,7 +885,8 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
     }
 }
 
-/// The URLs of an event of the subscription, as `Store::mentions` reads those of a stored one.
+/// The URLs of an event of the subscription, as `Store::mentions` reads those of a stored one, but for a text longer
+/// than any URL of the rules: it takes no room here, as a relay can send one in every tag.
 fn note(heard: &mut Heard, event: &Event) {
     let (source, tag) = match event.kind.0 {
         RELAY_LIST => ("event", "r"),
@@ -892,10 +899,16 @@ fn note(heard: &mut Heard, event: &Event) {
         .filter(|t| t.first().is_some_and(|name| name == tag))
         .filter_map(|t| t.get(1));
     for text in urls.by_ref().take(EVENT_URLS) {
-        if heard.urls.len() >= READ_URLS {
+        // As `canonical` reads it (R1).
+        let text = text.trim_matches(|c: char| c <= ' ');
+        if text.chars().nth(MAX_CHARS).is_some() || heard.urls.contains_key(text) {
+            continue;
+        }
+        if heard.urls.len() >= READ_URLS || heard.bytes + text.len() > HEARD_BYTES {
             return;
         }
-        heard.urls.entry(text.clone()).or_insert((source, event.id));
+        heard.bytes += text.len();
+        heard.urls.insert(text.to_owned(), (source, event.id));
     }
     if urls.next().is_some() && heard.capped.len() < READ_URLS {
         heard.capped.push(event.id);
@@ -904,4 +917,95 @@ fn note(heard: &mut Heard, event: &Event) {
 
 fn lock(heard: &Mutex<Heard>) -> std::sync::MutexGuard<'_, Heard> {
     heard.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use bigbrotr_core::PubKey;
+
+    use super::*;
+
+    /// The longest URL, R1 of docs/spec/census.md#url-rules, and the room of docs/spec/census.md#sources.
+    const LONGEST: usize = 2_048;
+    const ROOM: usize = 16 << 20;
+
+    fn list(n: u32, urls: impl IntoIterator<Item = String>) -> Event {
+        let mut id = [0; 32];
+        id[..4].copy_from_slice(&n.to_be_bytes());
+        Event {
+            id: EventId(id),
+            pubkey: PubKey([1; 32]),
+            created_at: 0,
+            kind: EventKind(RELAY_LIST),
+            tags: urls.into_iter().map(|u| vec!["r".to_owned(), u]).collect(),
+            content: String::new(),
+            sig: [0; 64],
+        }
+    }
+
+    /// `wss://h.example/`, then `n` and `pad` up to `len` characters.
+    fn long(n: usize, len: usize, pad: &str) -> String {
+        let head = format!("wss://h.example/{n}-");
+        let rest = len - head.len();
+        head + &pad.repeat(rest)
+    }
+
+    // Property: a text that no URL rule can accept takes no room, whatever its size, in characters and not in bytes, and
+    // the blanks around a URL take none; the longest URL is kept. Hostile: one `r` tag of 500 KB, about the longest that
+    // a message allows. Source of truth: docs/spec/census.md#url-rules (R1).
+    #[test]
+    fn heard_text_has_a_bound() {
+        let mut heard = Heard::default();
+        let (fits, wide) = (long(1, LONGEST, "a"), long(2, LONGEST, "\u{e9}"));
+        let blanks = " ".repeat(500_000);
+        let event = list(
+            1,
+            [
+                long(3, 500_000, "a"),
+                long(4, LONGEST + 1, "a"),
+                fits.clone(),
+                wide.clone(),
+                format!("{blanks}wss://blanks.example{blanks}"),
+            ],
+        );
+        note(&mut heard, &event);
+        // Lengths in place of the texts: a failure prints no 500 KB.
+        let mut kept: Vec<usize> = heard.urls.keys().map(|u| u.chars().count()).collect();
+        kept.sort_unstable();
+        assert_eq!(kept, ["wss://blanks.example".len(), LONGEST, LONGEST]);
+        for text in [fits.as_str(), &wide, "wss://blanks.example"] {
+            assert!(heard.urls.contains_key(text));
+        }
+    }
+
+    // Property: what the subscription heard between two passes has one bound in bytes, whatever relays send: here 12,000
+    // different URLs of the longest size. A text that is heard again takes no room twice, and a pass gives the room
+    // back. Source of truth: docs/spec/census.md#sources (cap per read).
+    #[test]
+    fn heard_texts_have_one_room() {
+        let mut heard = Heard::default();
+        let events: Vec<Event> = (0..120)
+            .map(|n| {
+                let urls =
+                    (0..100).map(|i| long(usize::try_from(n).unwrap() * 100 + i, LONGEST, "a"));
+                list(n, urls)
+            })
+            .collect();
+        let size = |heard: &Heard| heard.urls.keys().map(String::len).sum::<usize>();
+        for _ in 0..3 {
+            note(&mut heard, &events[0]);
+        }
+        assert_eq!(size(&heard), 100 * LONGEST);
+        for event in &events {
+            note(&mut heard, event);
+        }
+        let full = size(&heard);
+        assert!(full <= ROOM && full > ROOM - LONGEST, "{full}");
+        // As a pass takes it.
+        drop(std::mem::take(&mut heard));
+        note(&mut heard, &events[1]);
+        assert_eq!(size(&heard), 100 * LONGEST);
+    }
 }

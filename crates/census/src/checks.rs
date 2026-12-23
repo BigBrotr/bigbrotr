@@ -728,27 +728,40 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// gets no second `open` in that round. A failure that says nothing of the relay (`unknown`) is no result, nor
     /// is the `open` `ok` before it: a relay that takes the `REQ` and never answers is still to be judged. The `http`
     /// rows leave `rows`: the round takes the one of a relay when it is due (`periodic`).
+    ///
+    /// A probe can ask a relay twice, the second time over the other address family (`canary`): an answer over one is
+    /// an answer, and the `http` row is the best of the two, of two alike the first.
     pub fn probed(&mut self, rows: &mut Vec<CheckRow>) {
-        let mut https: HashMap<u32, CheckRow> = rows
-            .extract_if(.., |r| r.kind == CheckKind::Http)
-            .map(|r| (r.relay, r))
-            .collect();
-        self.probed = rows
-            .iter()
-            .filter(|r| match r.status {
-                CheckStatus::Fail => true,
-                CheckStatus::Ok => r.kind == CheckKind::Read,
-                CheckStatus::Unknown | CheckStatus::Skip => false,
-            })
-            .map(|r| {
-                let answered = monitor::answered(r.status, r.reason, r.auth_challenge);
-                let probed = Probed {
-                    answered: r.kind == CheckKind::Read && answered,
+        let rank = |r: &CheckRow| match r.status {
+            CheckStatus::Ok => 0,
+            CheckStatus::Fail => 1,
+            CheckStatus::Unknown | CheckStatus::Skip => 2,
+        };
+        let mut https: HashMap<u32, CheckRow> = HashMap::new();
+        for row in rows.extract_if(.., |r| r.kind == CheckKind::Http) {
+            if https
+                .get(&row.relay)
+                .is_none_or(|had| rank(&row) < rank(had))
+            {
+                https.insert(row.relay, row);
+            }
+        }
+        self.probed.clear();
+        for r in rows.iter().filter(|r| match r.status {
+            CheckStatus::Fail => true,
+            CheckStatus::Ok => r.kind == CheckKind::Read,
+            CheckStatus::Unknown | CheckStatus::Skip => false,
+        }) {
+            let probed = self
+                .probed
+                .entry(RelayId(r.relay))
+                .or_insert_with(|| Probed {
+                    answered: false,
                     http: https.remove(&r.relay),
-                };
-                (RelayId(r.relay), probed)
-            })
-            .collect();
+                });
+            probed.answered |= r.kind == CheckKind::Read
+                && monitor::answered(r.status, r.reason, r.auth_challenge);
+        }
     }
 
     /// `pool` is the canary pool from now on.

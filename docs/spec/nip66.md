@@ -264,8 +264,8 @@ Principles: flat two-element tags (except the NIP-32 labels), one fact per tag, 
 | `dns-aaaa` | one IPv6 address per tag, sorted, at most 4 | | `dns` | `["dns-aaaa","2001:db8::45"]` |
 | `dns-cname` | CNAME target, at most 128 characters | | `dns` | `["dns-cname","relay.example.net"]` |
 | `net-ip` | the address `open` connected to | | `net` | `["net-ip","203.0.113.45"]` |
-| `net-prefix` | announced prefix of that address | CIDR | `net` | `["net-prefix","203.0.113.0/24"]` |
-| `net-asn-org` | AS organisation | | `net` | `["net-asn-org","Hetzner Online GmbH"]` |
+| `net-prefix` | announced prefix of that address; no tag for a text over 128 characters or with a control character | CIDR | `net` | `["net-prefix","203.0.113.0/24"]` |
+| `net-asn-org` | AS organisation; no tag for a text over 128 characters or with a control character | | `net` | `["net-asn-org","Hetzner Online GmbH"]` |
 | `L` / `l`, ASN namespace | AS number, decimal, no `AS` prefix | | `net` | `["L","IANA-asn"]`, `["l","24940","IANA-asn"]` |
 | `L` / `l`, country namespace | alpha-2 country of `net-ip`; never for an address in the CDN ranges | | `geo` | `["L","ISO-3166-1"]`, `["l","DE","ISO-3166-1"]` |
 | `net-cdn` | the CDN provider when `net-ip` is in the shipped CDN ranges: the ASN and the prefix are then those of the edge network, not of the relay's host | | `net` | `["net-cdn","cloudflare"]` |

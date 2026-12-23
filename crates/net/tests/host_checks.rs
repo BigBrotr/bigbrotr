@@ -9,7 +9,6 @@ mod common;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
-use std::time::Duration;
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Table, TokioClock};
@@ -31,7 +30,8 @@ fn name(text: &str) -> Name {
     Name::from_ascii(text).unwrap()
 }
 
-/// A DNS server on 127.0.0.1 that answers from `zone`.
+/// A DNS server on 127.0.0.1 that answers from `zone`. A question with no entry gets no answer: the clock of the test
+/// stands from then on and goes to the next deadline when nothing else is left to do.
 async fn dns(zone: Zone) -> SocketAddr {
     let socket = UdpSocket::bind("127.0.0.1:0").await.unwrap();
     let addr = socket.local_addr().unwrap();
@@ -42,7 +42,10 @@ async fn dns(zone: Zone) -> SocketAddr {
             let query = message.queries[0].clone();
             let key = (query.name().to_ascii(), query.query_type());
             match zone.get(&key) {
-                None => continue,
+                None => {
+                    tokio::time::pause();
+                    continue;
+                }
                 Some(Err(code)) => message.metadata.response_code = *code,
                 Some(Ok(records)) => {
                     for data in records {
@@ -184,13 +187,13 @@ async fn records_that_do_not_come() {
     assert_eq!(got.ptr, Err(Unanswered::Failed));
     assert!(!got.no_name);
 
-    let mut silent = zone("relay.test", &[]);
-    silent.remove(&("relay.test.".to_owned(), RecordType::AAAA));
-    let start = tokio::time::Instant::now();
-    let got = records_of(silent).await;
-    assert_eq!(got.aaaa, Err(Unanswered::Timeout));
-    assert_eq!(got.a, Ok(Vec::new()));
-    assert!(start.elapsed() < records::TIMEOUT + Duration::from_secs(2));
+    // The PTR question goes out when the other four have their answers: none of them can be late on the clock of the test.
+    let first = std::net::Ipv4Addr::new(198, 51, 100, 9);
+    let rows = [(RecordType::A, Ok(vec![RData::A(A(first))]))];
+    let got = records_of(zone("relay.test", &rows)).await;
+    assert_eq!(got.ptr, Err(Unanswered::Timeout));
+    assert_eq!((got.a, got.aaaa), (Ok(vec![first]), Ok(Vec::new())));
+    assert_eq!((got.cname, got.ns), (Ok(None), Ok(Vec::new())));
 }
 
 fn table() -> Table {

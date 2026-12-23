@@ -1151,7 +1151,7 @@ mod census_status {
 /// while every check in flight waits for its turn (`Turns`). Each relay has a host and an address of its own, so only
 /// the pace spaces the opens.
 mod pace {
-    use std::collections::BTreeMap;
+    use std::collections::{BTreeMap, BTreeSet};
     use std::future::Future;
     use std::net::{IpAddr, Ipv4Addr};
     use std::pin::Pin;
@@ -1412,14 +1412,24 @@ mod pace {
             .get(0)
     }
 
-    /// Every check of the round has its `open` and `read` rows, both `ok`, and its `nip11` row, HTTP 404: no relay has
-    /// a document.
+    /// Every relay of the round, each on a host of its own, has its six rows once: `open` and `read`, both `ok`, `http`
+    /// with the 101 of its upgrade, `nip11`, HTTP 404, as no relay has a document, and of its host `dns`, `ok`, and `ssl`,
+    /// `skip`, as a `ws` relay has no certificate. `net` and `geo` come when the round is stored (`Checks::settle`).
     pub(super) fn all_ok(checked: &Checked, relays: usize) {
-        assert_eq!(checked.rows.len(), 3 * relays);
+        let each: BTreeSet<(u32, String)> = checked
+            .rows
+            .iter()
+            .map(|r| (r.host, format!("{:?}", r.kind)))
+            .collect();
+        assert_eq!(each.len(), checked.rows.len(), "a row is there twice");
+        assert_eq!(checked.rows.len(), 6 * relays);
         for (kind, status, http) in [
             (CheckKind::Open, CheckStatus::Ok, None),
             (CheckKind::Read, CheckStatus::Ok, None),
+            (CheckKind::Http, CheckStatus::Ok, Some(101)),
             (CheckKind::Nip11, CheckStatus::Fail, Some(404)),
+            (CheckKind::Dns, CheckStatus::Ok, None),
+            (CheckKind::Ssl, CheckStatus::Skip, None),
         ] {
             let ok = checked
                 .rows
@@ -1441,8 +1451,8 @@ mod pace {
 
 // Property: at the key 20 (the census gap of 200 ms), a round with 302 due replay relays, each on an address of its
 // own, opens them, and gets their documents, at least 200 ms apart and all within 121.2 s (603 gaps of 200 ms are 120.6
-// s, and a timer of tokio ends each up to 1 ms late), and every check has its `ok` `open` and `read` rows and its
-// `nip11` row: the 200 parallel checks of the round never start in one second. Source of truth:
+// s, and a timer of tokio ends each up to 1 ms late), and every relay has its six rows once: the 200 parallel checks of
+// the round never start in one second. Source of truth: docs/spec/census.md#checks (the types and their status) and
 // docs/spec/census.md#pace, rule 6 (one open every ⌈4,000 / value⌉ ms, 200 ms at 20) and rule 5 (200 parallel checks),
 // and the instants of the upgrades that the replay relays counted, on the test clock.
 #[tokio::test]

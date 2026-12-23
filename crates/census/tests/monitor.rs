@@ -43,6 +43,7 @@ mod monitor {
     use bigbrotr_store::testkit::{Manual, TempDb};
     use bigbrotr_store::writer::RoundRow;
     use bigbrotr_store::{Store, chain, governor};
+    use tokio::io::AsyncWriteExt;
     use tokio::net::{TcpListener, TcpStream};
     use tokio::sync::{mpsc, watch};
 
@@ -296,10 +297,11 @@ mod monitor {
 
     // Property: one `ssl` check per port of a host reads the certificate, the verdict and the protocol from one
     // handshake: an expired, a self-signed and a wrong-host certificate give `fail` `tls` with their `verify` word, a
-    // valid one `ok`. A port that takes no connection fails with the reason of the dial and no `verify`; a paused host
-    // gives `skip` `monitor`. Each certificate has one `certs` row with its fields, also when two checks and a check of
-    // the next interval of 6 h got it. Source of truth: the DER files and their README; the word list of
-    // docs/spec/census.md#checks; SHA-256 of the files, by the test.
+    // valid one `ok`. A port that answers plain HTTP ends the handshake with no certificate: `tls` with `error`. A port
+    // that takes no connection fails with the reason of the dial and no `verify`; a paused host gives `skip` `monitor`.
+    // Each certificate has one `certs` row with its fields, also when two checks and a check of the next interval of
+    // 6 h got it. Source of truth: the DER files and their README; the word list of docs/spec/census.md#checks; SHA-256
+    // of the files, by the test.
     #[tokio::test]
     async fn ssl_one_handshake() {
         let net = replay(1).await;
@@ -315,6 +317,21 @@ mod monitor {
         let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         ports.push(closed.local_addr().unwrap().port());
         drop(closed);
+        let plain = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        ports.push(plain.local_addr().unwrap().port());
+        tokio::spawn(async move {
+            loop {
+                let (mut stream, _) = plain.accept().await.unwrap();
+                tokio::spawn(async move {
+                    // The client can be gone before the answer.
+                    let _ = stream
+                        .write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n")
+                        .await;
+                    // A close with bytes unread is a reset, which can take the answer from the client.
+                    let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+                });
+            }
+        });
 
         let w = World::new(Guard::default().with_roots(roots()), "").await;
         let names = [
@@ -324,6 +341,7 @@ mod monitor {
             "other.test",
             "paused.test",
             "relay.test",
+            "plain.test",
         ];
         let mut ids = Vec::new();
         for (name, port) in names.into_iter().zip(&ports) {
@@ -348,6 +366,7 @@ mod monitor {
             format!("fail tls hostname TLSv1.3 {leaf}"),
             "skip monitor  - -".to_owned(),
             "fail port-closed  - -".to_owned(),
+            "fail tls error - -".to_owned(),
         ];
         let mut want: Vec<String> = want
             .iter()
@@ -386,7 +405,7 @@ mod monitor {
         ];
         assert_eq!(w.texts(certs).await, stored);
         w.round(&mut checks, 2, T0 + 6 * HOUR).await;
-        assert_eq!(w.texts(SSL).await.len(), 12);
+        assert_eq!(w.texts(SSL).await.len(), 14);
         assert_eq!(w.texts(certs).await, stored);
     }
 
@@ -593,13 +612,50 @@ mod monitor {
         assert!(proxy.requests().iter().all(|r| r.name == ONION));
     }
 
+    // Property: a database that the census may not open is read as soon as it may, though the time of the file is the same:
+    // no restart and no new file is asked for. Source of truth: `chmod` changes no modification time (POSIX);
+    // docs/spec/census.md#geo.
+    #[tokio::test]
+    async fn a_closed_database_is_read_once_it_opens() {
+        use std::os::unix::fs::PermissionsExt;
+        let net = replay(1).await;
+        let w = World::new(Guard::default(), "").await;
+        w.relay(&format!("ws://one.test:{}", net.addr(0).port()), "up")
+            .await;
+        let dir = directory("closed");
+        let geo = dir.join("geo.mmdb");
+        let places = [(lo(0), 24, place("IT", 41.9, 12.5, 20))];
+        write(&geo, &mmdb::file("Test-City", DECEMBER, &places), 1);
+        let mode = |bits| {
+            std::fs::set_permissions(&geo, std::fs::Permissions::from_mode(bits)).unwrap();
+        };
+        mode(0o000);
+        assert!(std::fs::read(&geo).is_err(), "root reads every file");
+        let mut checks = w.checks(Places::new(Some(geo.clone()), None, Vantage::Off));
+        let looked = |round: u32| {
+            format!(
+                "SELECT DISTINCT concat(toString(status), toString(reason), ' ', ifNull(ip_edition, '-')) AS row \
+                 FROM checks WHERE type = 'geo' AND round = {round} ORDER BY row"
+            )
+        };
+        w.round(&mut checks, 1, T0).await;
+        assert_eq!(w.texts(&looked(1)).await, ["skipno-database -"]);
+        mode(0o644);
+        w.round(&mut checks, 2, T0 + 6 * HOUR).await;
+        assert_eq!(w.texts(&looked(2)).await, ["ok Test-City 2026-12-01"]);
+    }
+
     // Property: a relay that is `down` and that collect reads gets no `open` of the census, and the checks of its host
     // go on: the expired certificate that stops collect has its `ssl` row, and the host its copy. The probe of the
-    // canary gives a relay its `http` row, with no second `open`. Source of truth: docs/spec/census.md#cadence; SQL.
+    // canary gives a relay its `http` row, with no second `open`, also when it asked the relay twice, once per address
+    // family: the first of two rows alike, and the one with a verdict before one with none. An answer over one family is
+    // an answer, so a `down` relay that did not answer over the other one has its `nip11` check. Source of truth:
+    // docs/spec/census.md#cadence and #canary; SQL.
     #[tokio::test]
     async fn host_of_a_relay_not_opened() {
         use bigbrotr_census::monitor::METHOD;
         use bigbrotr_core::doc::CheckStatus;
+        use bigbrotr_core::relay_state::CheckReason;
         use bigbrotr_store::writer::{CheckKind, CheckRow};
         let net = replay(1).await;
         let front = Front::spawn(EXPIRED, net.addr(0)).await.unwrap();
@@ -613,43 +669,64 @@ mod monitor {
             )
             .await
             .unwrap();
-        let plain = format!("ws://probed.test:{}", net.addr(0).port());
-        let probed = w.relay(&plain, "up").await;
-        let host: i32 =
-            w.db.postgres()
-                .query_one(
-                    "SELECT host FROM relay WHERE id = $1",
-                    &[&probed.cast_signed()],
-                )
-                .await
-                .unwrap()
-                .get(0);
+        let (yes, no, none) = (CheckStatus::Ok, CheckStatus::Fail, CheckStatus::Unknown);
+        let mut of_probe = Vec::new();
+        let mut ids = Vec::new();
+        // Each relay with its health and the `open`, the `read` and the `http` of its two questions.
+        for (name, health, sets) in [
+            ("probed", "up", [[yes, yes, yes], [yes, yes, yes]]),
+            ("half", "up", [[yes, yes, yes], [none, none, none]]),
+            ("late", "up", [[none, none, none], [yes, yes, yes]]),
+            ("once", "down", [[yes, yes, yes], [yes, no, yes]]),
+        ] {
+            let relay = w
+                .relay(&format!("ws://{name}.test:{}", net.addr(0).port()), health)
+                .await;
+            let host: i32 =
+                w.db.postgres()
+                    .query_one(
+                        "SELECT host FROM relay WHERE id = $1",
+                        &[&relay.cast_signed()],
+                    )
+                    .await
+                    .unwrap()
+                    .get(0);
+            for (n, set) in (0..).zip(sets) {
+                let kinds = [CheckKind::Open, CheckKind::Read, CheckKind::Http];
+                for (kind, status) in kinds.into_iter().zip(set) {
+                    let mut row = CheckRow::new(kind, host.cast_unsigned(), relay, T0 + n, status);
+                    row.method = METHOD;
+                    row.reason = match status {
+                        CheckStatus::Fail => Some(CheckReason::Timeout),
+                        CheckStatus::Unknown => Some(CheckReason::Monitor),
+                        CheckStatus::Ok | CheckStatus::Skip => None,
+                    };
+                    of_probe.push(row);
+                }
+            }
+            ids.push(relay);
+        }
         let mut checks = w.checks(Places::default());
-        let mut of_probe = [CheckKind::Open, CheckKind::Read, CheckKind::Http]
-            .map(|kind| {
-                let host = host.cast_unsigned();
-                let mut row = CheckRow::new(kind, host, probed, T0, CheckStatus::Ok);
-                row.method = METHOD;
-                row
-            })
-            .to_vec();
         checks.probed(&mut of_probe);
-        assert_eq!(of_probe.len(), 2);
+        assert_eq!(of_probe.len(), 4 * 2 * 2);
         w.round(&mut checks, 1, T0).await;
         let rows = "SELECT concat(h.name, ' ', toString(c.type), ' ', toString(c.relay), ' ', toString(c.status), \
              toString(c.reason), ' ', toString(c.verify)) AS row FROM checks AS c JOIN hosts AS h ON h.id = c.host \
              WHERE c.type NOT IN ('net', 'geo') ORDER BY row";
-        assert_eq!(
-            w.texts(rows).await,
-            [
-                "probed.test dns 0 ok ".to_owned(),
-                format!("probed.test http {probed} ok "),
-                format!("probed.test nip11 {probed} failhttp "),
-                "probed.test ssl 0 skipnot-applicable ".to_owned(),
-                "relay.test dns 0 ok ".to_owned(),
-                "relay.test ssl 0 failtls expired".to_owned(),
-            ]
-        );
+        let mut want = vec![
+            "relay.test dns 0 ok ".to_owned(),
+            "relay.test ssl 0 failtls expired".to_owned(),
+        ];
+        for (name, id) in ["probed", "half", "late", "once"].into_iter().zip(ids) {
+            want.extend([
+                format!("{name}.test dns 0 ok "),
+                format!("{name}.test http {id} ok "),
+                format!("{name}.test nip11 {id} failhttp "),
+                format!("{name}.test ssl 0 skipnot-applicable "),
+            ]);
+        }
+        want.sort_unstable();
+        assert_eq!(w.texts(rows).await, want);
         assert_eq!(net.counters(0).upgrades.len(), 0);
     }
 
