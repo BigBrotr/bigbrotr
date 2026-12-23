@@ -1944,7 +1944,7 @@ async fn locators_state_ends_by_whole_rebuild() {
     let derived = derived.join("\n");
     for words in [
         "maintain rebuilds each one whole,\n           id_index first and by_arrival last",
-        "a search that misses and a\n           walk by arrival answer \"index incomplete\", never \"not found\"",
+        "a search that\n           misses and a walk by arrival answer \"index incomplete\", never\n           \"not found\"",
         "to rebuild one now: bigbrotr rebuild <locator>",
     ] {
         assert!(derived.contains(words), "{text}");
@@ -2060,6 +2060,100 @@ async fn arrival_walk_waits_for_its_rebuild() {
     let row = |epoch, e: &Event| (epoch, hex::encode(&e.id.0[..8]));
     assert_eq!(rows().await, [row(1, &old), row(2, &new)]);
     clean(&target).await;
+}
+
+/// Restores, into a new pair, a backup of a record with a `derived` row for each name of `tables`: the pair, the
+/// document and the rows of `job` (name, args, state) in the order of the names.
+async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, String, String)>) {
+    let (a, _, _) = old_and_new().await;
+    for tbl in tables {
+        a.postgres()
+            .execute(
+                "INSERT INTO derived (tbl, done_ins, state, updated) VALUES ($1, 20000, 'ok', now())",
+                &[tbl],
+            )
+            .await
+            .unwrap();
+    }
+    let target = target(&a).await;
+    let backup = run(a.store(), &target, plan(start())).await.unwrap();
+    let b = TempDb::unmigrated().await;
+    let doc = onto(&b, &target, &backup.id).await.unwrap();
+    clean(&target).await;
+    let rows = b
+        .postgres()
+        .query(
+            "SELECT name, args::text, state FROM job WHERE name LIKE 'rebuild:%' ORDER BY name",
+            &[],
+        )
+        .await
+        .unwrap();
+    let rows = rows.iter().map(|r| (r.get(0), r.get(1), r.get(2)));
+    (b, doc, rows.collect())
+}
+
+// Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
+// a locator (its state asks for the rebuild), of the runs of the ranking and the log of the headline (no rebuild makes
+// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. A name that the
+// schema does not have as a table queues nothing, and the document names it apart. Source of truth: the row "a restore" of
+// the triggers in docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queues_statistics_rebuild() {
+    let rows = ["relay_day", "id_index", "rank_runs", "marked", "current"];
+    let more = ["rank", "headline_log", "kind_day", "gone_since"];
+    let (_b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
+    let cause = r#"{"cause": "restore"}"#.to_owned();
+    let queued = |tbl: &str| (format!("rebuild:{tbl}"), cause.clone(), "queued".to_owned());
+    let statistics = ["current", "kind_day", "relay_day"];
+    assert_eq!(jobs, statistics.map(queued));
+    assert_eq!(doc.statistics_queued, statistics);
+    assert_eq!(doc.statistics_unknown, ["gone_since"]);
+}
+
+// Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job, and the line
+// `derived` of the text names the locators only. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_statistics_no_row() {
+    let (_b, doc, jobs) = with_derived(&["id_index", "marked"]).await;
+    assert_eq!(jobs, []);
+    assert!(doc.statistics_queued.is_empty() && doc.statistics_unknown.is_empty());
+    let text = doc.render(Marks::PIPE);
+    assert!(text.contains("\nderived    no backup holds the locators"));
+    assert!(!text.contains("statistics"), "{text}");
+}
+
+// Property (#2539): the block `derived` of the text says that maintain rebuilds the statistics tables, names a table that
+// no rebuild makes, with its control characters escaped, and stays in 80 columns; the document validates against the
+// committed schema with no key beyond it. Source of truth: the block `derived` of docs/spec/cli.md#backup, typed here;
+// crates/store/schemas/restore-1.json.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn text_names_statistics() {
+    let (_b, doc, _) = with_derived(&["kind_day", "gone\u{1b}[2J"]).await;
+    let text = doc.render(Marks::PIPE);
+    let derived: Vec<&str> = text
+        .lines()
+        .skip_while(|l| !l.starts_with("derived"))
+        .take_while(|l| l.starts_with("derived") || l.starts_with(' '))
+        .collect();
+    assert_eq!(
+        derived,
+        [
+            "derived    no backup holds the locators: maintain rebuilds each one whole,",
+            "           id_index first and by_arrival last; until then a search that",
+            "           misses and a walk by arrival answer \"index incomplete\", never",
+            "           \"not found\"",
+            "           to rebuild one now: bigbrotr rebuild <locator>",
+            "           statistics: maintain rebuilds them after start",
+            "           not rebuilt: the schema has no table gone\\u{1b}[2J",
+        ],
+        "{text}"
+    );
+    assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
+    let schema = super::backup::committed("restore-1.json");
+    let text = super::json(&OpsReport::Restore(Box::new(doc)));
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let errors = super::schema_errors(&schema, &schema, &value, "restore-1.json");
+    assert_eq!(errors, Vec::<String>::new(), "{text}");
 }
 
 // Property (edge: an empty backup): a backup of an installation with no event restores; an id that no event has answers

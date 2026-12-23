@@ -77,7 +77,7 @@ What a surface does when something stops:
 | `day_checks`: the invariant checks of the oldest closed insert day with none, one day a run ([data.md#write-chain](data.md#write-chain)) | from 00:15 UTC, every 5 min; at once while another day waits | yes | yes |
 | `backup`: the daily backup and its expiry, when there is a target; it has no tag, so it never takes the place of a tagged backup that the expiry keeps ([deploy.md#backup](deploy.md#backup)) | daily | yes | yes |
 | `backup_verify`: one verify step, once there is a backup ([deploy.md#backup-verify](deploy.md#backup-verify)) | daily | yes | yes |
-| `locators`: the whole rebuild of one locator, the first due one of `id_index`, `tags`, `by_time` and `by_author` ([statistics.md#rebuild](statistics.md#rebuild), "Locators") | at once, while the `state` of a locator in `derived` is not `ok`, or its `job` row `rebuild:<locator>` is `queued` or was left `running` | yes | yes |
+| `locators`: the whole rebuild of one locator, the first due one of `id_index`, `tags`, `by_time`, `by_author` and `by_arrival` ([statistics.md#rebuild](statistics.md#rebuild), "Locators") | at once, while the `state` of a locator in `derived` is not `ok`, or its `job` row `rebuild:<locator>` is `queued` or was left `running` | yes | yes |
 | `marked_days`: the marked insert days of the locators ([data.md#locators](data.md#locators)) | at once, while a day is marked for a locator that waits for no whole rebuild; a minute after its last run | yes | yes |
 | `compaction`: the rewrites on harm and the part snapshot ([data.md#compaction](data.md#compaction)) | daily | yes | no: it asks before each rewrite, and writes the snapshot also in a pause |
 | `scrub`: a sample of 100,000 rows | daily | yes | yes |

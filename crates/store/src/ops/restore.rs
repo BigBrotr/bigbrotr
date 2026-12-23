@@ -907,8 +907,8 @@ impl RestoreDoc {
         }
         s.push_str(
             "derived    no backup holds the locators: maintain rebuilds each one whole,\n           id_index first and \
-             by_arrival last; until then a search that misses and a\n           walk by arrival answer \"index \
-             incomplete\", never \"not found\"\n           to rebuild one now: bigbrotr rebuild <locator>\n",
+             by_arrival last; until then a search that\n           misses and a walk by arrival answer \"index \
+             incomplete\", never\n           \"not found\"\n           to rebuild one now: bigbrotr rebuild <locator>\n",
         );
         if !self.statistics_queued.is_empty() {
             s.push_str("           statistics: maintain rebuilds them after start\n");
