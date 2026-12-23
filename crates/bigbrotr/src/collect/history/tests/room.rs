@@ -681,40 +681,54 @@ async fn covered(db: &TempDb, role: &mut Role, relays: &[RelayId], from: u64) {
     .await;
 }
 
-// room::slow_bodies_stop_no_other_relay. Property: a NIP-77 relay that names 2,000 new ids and then gives no body stops
-// no other relay: beside its session, a paged and a second NIP-77 relay cover three months. The session keeps the 500
-// ids that are its own and no more. Hostile: its body request never ends. Race: the three are ready at the same step.
-// Restricted: room for two walks, a quarter of what all its ids take. Source of truth: docs/spec/flow.md#history-memory
+// room::slow_bodies_stop_no_other_relay. Property: three NIP-77 relays that name 2,000 new ids each and then give no
+// body stop no other relay: beside their sessions, a paged and a fourth NIP-77 relay cover three months. Each of the
+// three keeps the 500 ids that are its own and no more. Hostile: none of their bodies reaches the stage. Race: the five
+// are ready at the same step. Restricted: the part of the NIP-77 sessions, at most 1.65 MB, has no room for a fourth,
+// so it starts only because the actors of the three are at rest. Source of truth: docs/spec/flow.md#history-memory
 // (rules 1 to 4), `sessions FINAL`, 500 × 630 B by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_bodies_stop_no_other_relay() {
     let db = TempDb::new().await;
-    let named = synthetic_at(2_000, DEC_1 + DAY);
-    let (_a, slow) = a_relay(&db, 0, named, Class::Nip77, None).await;
-    let (_b, paged) = a_relay(&db, 1, one_a_month(), Class::Paged, None).await;
-    let (_c, neg) = a_relay(&db, 2, one_a_month(), Class::Nip77, None).await;
+    // The fetch asks one relay at a time for an id, so each has its own.
+    let named = synthetic_at(6_000, DEC_1 + DAY);
+    let (mut nets, mut relays, mut hold_from) = (Vec::new(), Vec::new(), Vec::new());
+    for (i, own) in named.chunks(2_000).enumerate() {
+        let (net, relay) = a_relay(&db, i, own.to_vec(), Class::Nip77, None).await;
+        hold_from.extend(own.iter().map(|e| (relay.0, Trigger::Copy(e.id))));
+        nets.push(net);
+        relays.push(relay);
+    }
+    let slow: Vec<RelayId> = relays.iter().map(|(r, _)| *r).collect();
+    let (_paged, paged) = a_relay(&db, 3, one_a_month(), Class::Paged, None).await;
+    let (_neg, neg) = a_relay(&db, 4, one_a_month(), Class::Nip77, None).await;
+    let others = [paged.0, neg.0];
+    relays.extend([paged, neg]);
     let wiring = Wiring {
         room: Room {
-            sessions: 1_600_000,
+            sessions: 2_200_000,
             ..ROOM
         },
-        hold_from: vec![(slow.0, Trigger::Fetched)],
+        hold_from,
         ..Wiring::default()
     };
-    let relays = [slow.clone(), paged.clone(), neg.clone()];
     let mut role = Role::start_with(&db, &relays, HISTORY[1], wiring).await;
     let (account, tapped) = (role.account.clone(), Arc::clone(&role.tapped));
-    role.until("the slow relay holds a body request", || async {
-        !tapped.lock().unwrap().held_from.is_empty()
+    role.until("no body of the three comes", || async {
+        let tapped = tapped.lock().unwrap();
+        let waits = |r: &RelayId| tapped.held_from.iter().any(|(of, _)| of == r);
+        slow.iter().all(waits)
     })
     .await;
-    covered(&db, &mut role, &[paged.0, neg.0], HISTORY[1]).await;
-    role.until("the ids of the slow session alone", || {
+    covered(&db, &mut role, &others, HISTORY[1]).await;
+    role.until("the ids of the three slow sessions alone", || {
         let held = [Lists::Walks, Lists::Neg].map(|of| account.lists(of));
-        async move { held == [0, 500 * 630] }
+        async move { held == [0, 3 * 500 * 630] }
     })
     .await;
-    role.release(slow.0);
+    for relay in slow {
+        role.release(relay);
+    }
     role.stop().await;
 }
 

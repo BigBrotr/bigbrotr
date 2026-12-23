@@ -166,13 +166,14 @@ impl Drop for Limited {
     }
 }
 
-// memory::over_its_share_history_stops. Property: when the memory of the cgroup passes 7/8 of its limit, collect logs a
-// `governor` line of its own with credit 0 whose reason names the memory, its running NIP-77 session ends `no_credit`,
-// then its idle window closes, and no session starts and no window opens while the epochs go on; once the limit leaves
-// room, a second line ends the hold and history goes on. The limit moves under the running process (`docker update`), while the session fetches 20,000
-// bodies: the budget of a host, 18 requests a minute, keeps it from its end. Hostile: the limit leaves a tenth above the
-// memory in use, so a role that does not stop is killed. Restricted: the role has no right but to read its own cgroup.
-// Sources of truth: docs/spec/flow.md#history-memory; the cgroup; `sessions` and `batch` read with SQL.
+// memory::over_its_share_history_stops. Property: when the memory of the cgroup passes 7/8 of its limit, collect logs
+// a `governor` line of its own with credit 0 whose reason names the memory, its running NIP-77 session ends
+// `no_credit`, then its idle window closes, and no session starts and no window opens while the epochs go on; once the
+// limit leaves room, a second line ends the hold and history goes on. The limit moves under the running process
+// (`docker update`), while the session fetches 20,000 bodies: the budget of a host, 18 requests a minute, keeps it
+// from its end. Hostile: the limit leaves a tenth above the memory in use, so a role that does not stop is killed.
+// Restricted: the role has no right but to read its own cgroup. Sources of truth: docs/spec/flow.md#history-memory;
+// the cgroup; `sessions` and `batch` read with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn over_its_share_history_stops() {
     let db = TempDb::new().await;
@@ -250,7 +251,7 @@ struct Shape {
     secs: u64,
 }
 
-/// What the gate runs: it ends once live and both history methods are in the record.
+/// What the gate runs: it ends once live and both history methods are in the record, and a history session of each relay.
 const SMALL: Shape = Shape {
     stored: 10_000,
     relays: 10,
@@ -280,8 +281,9 @@ fn neg(relay: usize) -> bool {
     relay % 5 < 2
 }
 
-/// The relays of one loopback address: collect opens at most 25 sockets to an address.
-const PER_ADDRESS: usize = 25;
+/// The relays of one loopback address: collect opens at most 12 sockets to an address beside those of live
+/// (`net::addr::OTHER_SOCKETS`), so each relay can have its history socket at the same time.
+const PER_ADDRESS: usize = 12;
 
 fn now_s() -> u64 {
     u64::try_from(super::start::now_ms() / 1_000).unwrap()
@@ -392,14 +394,15 @@ fn store(dir: &Path, shape: &Shape, base: u64) -> Store {
     store
 }
 
-// memory::stays_inside_its_share. Property: with history and live collection together, the memory of collect stays below
-// 7/8 of its share, the `mem_limit` of its container: there the hold of history starts, and the account of history keeps
-// a run of this shape from it, so the hold is only for what no account counts. And it never touches the limit (`max` of
-// `memory.events`). The gate runs `SMALL`; with `BB_MEM_RUN=<folder>` the same test runs `STAGING` on the store and into
-// the `memory.csv` of that folder, and `BB_MEM_BIN` names another binary to compare (built with `test-dial`). Hostile:
-// no copy of an id that a NIP-77 relay names is stored, so each is wanted. Race: the live events come while the windows
-// load. Sources of truth: the cgroup files, read each second; docs/spec/config.md#shares and flow.md#history-memory;
-// `sightings` read with SQL.
+// memory::stays_inside_its_share. Property: with history and live collection together, the memory of collect stays
+// below 7/8 of its share, the `mem_limit` of its container: there the hold of history starts, and the account of
+// history keeps a run of this shape from it, so the hold is only for what no account counts. And it never touches the
+// limit (`max` of `memory.events`). Each relay has history in it: a run that leaves some out measures less. The gate
+// runs `SMALL`; with `BB_MEM_RUN=<folder>` the same test runs `STAGING` on the store and into the `memory.csv` of that
+// folder, and `BB_MEM_BIN` names another binary to compare (built with `test-dial`). Hostile: no copy of an id that a
+// NIP-77 relay names is stored, so each is wanted. Race: the live events come while the windows load. Sources of
+// truth: the cgroup files, read each second; docs/spec/config.md#shares and flow.md#history-memory; `sightings` read
+// with SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]
 async fn stays_inside_its_share() {
     let db = TempDb::new().await;
@@ -472,11 +475,11 @@ async fn stays_inside_its_share() {
     let keys = keys();
     let (mut n, mut peak) = (0_u64, 0);
     let mut second = tokio::time::interval(Duration::from_secs(1));
-    let (mut s, mut both) = (0, false);
-    while s < shape.secs || !both {
+    let (mut s, mut all) = (0, false);
+    while s < shape.secs || !all {
         assert!(
             s < shape.secs + DEADLINE.as_secs(),
-            "live, req and neg rows"
+            "live, req and neg rows, and history of each relay"
         );
         s += 1;
         second.tick().await;
@@ -514,7 +517,9 @@ async fn stays_inside_its_share() {
         );
         if s >= shape.secs {
             let methods = "SELECT uniqExact(method) FROM sightings WHERE relay !=";
-            both = count(&db, &format!("{methods} {}", elsewhere.0)).await == 3;
+            let relays = "SELECT uniqExact(relay) FROM sessions WHERE method IN ('req', 'neg')";
+            all = count(&db, &format!("{methods} {}", elsewhere.0)).await == 3
+                && count(&db, relays).await == u64::try_from(shape.relays).unwrap();
         }
     }
     if run.is_none() {
