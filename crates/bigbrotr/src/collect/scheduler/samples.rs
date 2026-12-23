@@ -122,14 +122,15 @@ pub(crate) struct After {
 /// its last probe at `probed_at`, and before them those of the last `RECENT_OK_S`, which only show the windows that it
 /// serves. `class` is the one of its row: the class that the probe gave, or the one that this rule left there, which
 /// the same sessions leave again; and a probe clears the depth limit. `IN_A_ROW` sessions in a row of the method of the
-/// class that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`; any other final status
-/// ends the run. The revisits of the recent window have a run of their own: an `ok` of the newest hours says nothing of
-/// older windows that fail each time. An `inconsistent` `req` session of history whose asked window lies below the
+/// class that end `violation` or `inconsistent` move `nip77` to `paged` and `paged` to `live`. The failures of history and
+/// of the revisits count together, and any other final status takes only those of its own kind out: an `ok` of the
+/// newest hours says nothing of older windows that fail each time. An `inconsistent` `req` session of history whose asked window lies below the
 /// window of an `ok` `req` session that ended in the `RECENT_OK_S` before it does not count: its top becomes the depth
 /// limit and the class stays (docs/spec/collect.md#spot-checks).
 pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> After {
     let mut class = class;
-    let (mut of_history, mut of_revisits) = (0, 0);
+    // Of history, and of the revisits.
+    let mut failed = [0; 2];
     let mut depth_limit: Option<u64> = None;
     for (i, e) in ends.iter().enumerate() {
         if e.ended < probed_at {
@@ -156,25 +157,21 @@ pub(crate) fn class_after(class: Class, probed_at: u64, ends: &[HistoryEnd]) -> 
         if e.method != method {
             continue;
         }
-        let run = if e.revisit {
-            &mut of_revisits
-        } else {
-            &mut of_history
-        };
+        let own = &mut failed[usize::from(e.revisit)];
         match e.status {
             Status::Violation | Status::Inconsistent => {
-                *run += 1;
-                if *run == IN_A_ROW {
+                *own += 1;
+                if failed.iter().sum::<u32>() == IN_A_ROW {
                     class = if class == Class::Nip77 {
                         Class::Paged
                     } else {
                         Class::Live
                     };
-                    (of_history, of_revisits) = (0, 0);
+                    failed = [0; 2];
                 }
             }
             Status::Open => {}
-            _ => *run = 0,
+            _ => *own = 0,
         }
     }
     After { class, depth_limit }
@@ -453,8 +450,8 @@ mod tests {
     // and `paged` to `live`; any other final status ends the run; an `inconsistent` `req` window below a recent `ok`
     // `req` window writes a depth limit (the highest top), keeps the class and does not count in the run. A session
     // that ended before the probe, 10 days ago here, counts in no run and gives no depth limit; an `ok` one of the 7
-    // days before the inconsistent window still says what the relay serves. The revisits of the recent window have a run
-    // of their own.
+    // days before the inconsistent window still says what the relay serves. The failures of the
+    // revisits count too, and an `ok` ends only those of its own kind.
     // Source of truth: docs/spec/collect.md#spot-checks ("What a failed check does", "Depth limit") and #class.
     #[test]
     fn class_after_case_table() {
@@ -693,15 +690,25 @@ mod tests {
                 after(Class::Live, None),
             ),
             (
-                "an ok revisit ends the run of revisits, and 2 of each make no 3",
+                "the failures of both count together",
+                Class::Nip77,
+                vec![
+                    s(neg, bad, deep, NOW),
+                    again(s(neg, odd, recent, NOW)),
+                    s(neg, bad, deep, NOW),
+                ],
+                after(Class::Paged, None),
+            ),
+            (
+                "an ok takes only the failures of its own kind out",
                 Class::Nip77,
                 vec![
                     again(s(neg, bad, recent, NOW)),
                     s(neg, bad, deep, NOW),
-                    s(neg, bad, deep, NOW),
                     again(s(neg, ok, recent, NOW)),
                     again(s(neg, bad, recent, NOW)),
-                    again(s(neg, bad, recent, NOW)),
+                    s(neg, ok, deep, NOW),
+                    s(neg, bad, deep, NOW),
                 ],
                 after(Class::Nip77, None),
             ),
