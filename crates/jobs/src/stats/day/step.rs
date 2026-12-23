@@ -7,10 +7,10 @@ use bigbrotr_store::pg::rows::derived::State;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
-use super::pass::{EVENTS, NEW, PAIRS, RECORD};
+use super::pass::{EVENTS, FACETS, NEW, PAIRS, RECORD, TAGS};
 use crate::Error;
 use crate::stats::run::place::Target;
-use crate::stats::run::{self, Job, Params, Session, Slice, Sliced, place, sliced};
+use crate::stats::run::{self, Job, Limits, Params, Session, Slice, Sliced, place, sliced};
 use crate::stats::sql;
 
 /// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
@@ -29,6 +29,8 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
+    /// The statements of a table of facets, with the bound of free text.
+    Facets(&'static [&'static str]),
     /// One statement per slice of the working tables, for a step that joins two of them: the join of a whole day does not
     /// fit one statement. The rows go into `<table>_part` (docs/spec/statistics.md#parts).
     Slices(&'static str),
@@ -52,7 +54,8 @@ enum Fill {
 #[derive(Debug)]
 pub(in crate::stats) struct Step {
     pub(in crate::stats) table: &'static str,
-    /// The working tables that hold what the step reads, with those that they are made from.
+    /// The working tables that hold what the step reads, with those that they are made from, and `FACETS` for the facets
+    /// of `day_new`.
     pub(in crate::stats) pass: &'static [&'static str],
     /// The rows count canonical relays, or compare them, so another relay map gives other rows.
     pub(in crate::stats) relays: bool,
@@ -81,6 +84,7 @@ impl Step {
     pub(in crate::stats) fn part(&self) -> Option<&'static str> {
         match self.table {
             "author_relay" => Some("AS author_relay ENGINE = MergeTree ORDER BY (pk8, relay, ins)"),
+            "author_counts" => Some("AS author_counts ENGINE = MergeTree ORDER BY (pubkey, ins)"),
             "delay_first" => Some(
                 "(month UInt32, kind UInt16, b Int8, ins UInt16, relay UInt32, minute UInt32, second UInt64, n UInt64) \
                  ENGINE = MergeTree ORDER BY (ins, relay, minute)",
@@ -122,6 +126,7 @@ pub(in crate::stats) struct Rows<'a> {
     pub(in crate::stats) into: &'a str,
     /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
     pub(in crate::stats) without: &'a [u32],
+    pub(in crate::stats) limits: Limits,
     /// The slices of the working tables.
     pub(in crate::stats) slices: &'a [Slice],
 }
@@ -331,12 +336,30 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
     Step {
         table: "facet_month",
-        pass: &[NEW],
+        pass: &[NEW, FACETS, TAGS],
         relays: false,
         month: Some(OF_DATE),
         after: &[],
         place: Place::Attach,
-        fill: Fill::File("facet_month"),
+        fill: Fill::Facets(&["facet_month", "facet_month_tags"]),
+    },
+    Step {
+        table: "facet_day",
+        pass: &[NEW, FACETS, TAGS],
+        relays: false,
+        month: Some(OF_DAY),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Facets(&["facet_day"]),
+    },
+    Step {
+        table: "author_counts",
+        pass: &[NEW, FACETS],
+        relays: false,
+        month: None,
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("author_counts"),
     },
 ];
 
@@ -349,8 +372,9 @@ pub(super) async fn run(
     step: &Step,
     (day, done): (u16, i32),
     slices: &[Slice],
+    limits: Limits,
 ) -> Result<(), Error> {
-    let Err(error) = in_place(job, session, step, (day, done), slices).await else {
+    let Err(error) = in_place(job, session, step, (day, done), slices, limits).await else {
         return Ok(());
     };
     if step.place != Place::Once {
@@ -369,6 +393,7 @@ async fn in_place(
     step: &Step,
     (day, done): (u16, i32),
     slices: &[Slice],
+    limits: Limits,
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
     // A whole table reads its rows up to `done`, as far as the tables of `after` go.
@@ -377,6 +402,7 @@ async fn in_place(
         days: (day, last),
         into: &format!("{}_next", step.table),
         without: &[],
+        limits,
         slices,
     };
     match (step.fill, step.part()) {
@@ -426,6 +452,16 @@ pub(in crate::stats) async fn fill(
         Fill::File(file) => {
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
+        }
+        Fill::Facets(files) => {
+            let params = [
+                ("least_keys", rows.limits.least_keys.into()),
+                ("most_values", rows.limits.most_values.into()),
+            ];
+            for file in files {
+                send(job, session, file, &params).await?;
+            }
+            Ok(())
         }
         Fill::Slices(file) => {
             for &slice in rows.slices {
@@ -634,8 +670,8 @@ async fn insert<T: Serialize>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::super::pass::{EVENTS, NEW, PAIRS, TABLES};
-    use super::STEPS;
+    use super::super::pass::{EVENTS, FACETS, NEW, PAIRS, TABLES, TAGS};
+    use super::{Fill, STEPS};
     use crate::stats::sql;
 
     // Property: a table is in the order once, and below every table that its step reads, so one walk of the list runs
@@ -666,15 +702,17 @@ mod tests {
 
     // Property: a step names in `pass` each working table that a file of it reads, so a rebuild never runs a file on a
     // working table that it left empty, and it fills no table for nothing; a file that reads `day_events` also needs the
-    // table that it is made from, and `current` those that give an event its arrival. Source of truth: the files of
-    // `sql/`, and docs/spec/statistics.md#rebuild.
+    // table that it is made from, `current` those that give an event its arrival, and the tables of the facets what
+    // `day_tags` is made from. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
     #[test]
     fn a_step_names_the_working_tables_of_its_files() {
         for step in STEPS {
-            let mut files = vec![sql::load(step.table).unwrap()];
-            if step.table == "deletion" {
-                files.push(sql::load("deletion_vanish").unwrap());
-            }
+            let names = match (step.fill, step.table) {
+                (Fill::Facets(files), _) => files,
+                (_, "deletion") => &["deletion", "deletion_vanish"],
+                (_, table) => &[table][..],
+            };
+            let files: Vec<&str> = names.iter().map(|n| sql::load(n).unwrap()).collect();
             let code: Vec<&str> = files
                 .iter()
                 .flat_map(|file| file.lines())
@@ -688,11 +726,15 @@ mod tests {
             let expected: &[&str] = match step.table {
                 "current" => &[PAIRS, EVENTS, NEW],
                 "replication" => &[PAIRS, EVENTS],
+                "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
+                "author_counts" => &[NEW, FACETS],
                 "delay_first" => &[PAIRS, EVENTS, NEW],
                 _ => &read,
             };
             assert_eq!(step.pass, expected, "{}", step.table);
             assert!(read.iter().all(|t| step.pass.contains(t)), "{}", step.table);
+            let facets = code.iter().any(|line| line.contains("facets")) || read.contains(&TAGS);
+            assert_eq!(step.pass.contains(&FACETS), facets, "{}", step.table);
         }
     }
 }

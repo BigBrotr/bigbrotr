@@ -9,6 +9,7 @@ mod fixture;
 mod format;
 mod import;
 mod keep;
+mod recipes;
 // The record as the statistics tests write it.
 #[path = "../stats/rig.rs"]
 #[allow(dead_code)]

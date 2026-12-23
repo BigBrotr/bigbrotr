@@ -1,4 +1,4 @@
-//! The SQL recipes of v0.3 (docs/spec/api.md#sql-recipes), run from their one copy, docs/guide/sql-recipes.md, as the
+//! The SQL recipes of v0.3 (docs/spec/api.md#sql-recipes), run from the page of the guide, docs/guide/sql-recipes.md, as the
 //! user `reader` on the engines of compose.yaml. The fixture is written through the writer of collect, so the lookup
 //! keys (`id_index`, `by_author`, `tags`) exist; the sightings that the writer of v0.3 cannot write (after AUTH, of an
 //! import) are SQL rows. Each expected answer is computed in Rust from the fixture definition, never by a query.
@@ -15,9 +15,6 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::testkit::{self, TempDb};
 use sha2::{Digest, Sha256};
-
-/// The recipes that v0.3 ships, by number.
-const RECIPES: [u32; 8] = [1, 2, 4, 5, 6, 8, 10, 14];
 
 const DAY: u64 = 86_400;
 const WEEK: u64 = 7 * DAY;
@@ -879,12 +876,15 @@ async fn check(n: u32, answer: fn(&Fixture) -> Vec<Vec<String>>) {
     assert_eq!(run(&db, &recipe(&db, &f, n)).await, want, "recipe {n}");
 }
 
-// Property: the page holds exactly the recipes of v0.3, each a fenced sql block that starts with its `-- N.` line, and
-// the fixture holds 200 events on 6 relays. Source of truth: docs/spec/api.md#sql-recipes (v0.3 ships 1, 2, 4, 5, 6,
-// 8, 10 and 14).
+// Property: the page holds exactly the fourteen recipes, each a fenced sql block that starts with its `-- N.` line, and
+// the fixture holds 200 events on 6 relays. Those of v0.4 run in the tests of the export, whose record the jobs have
+// filled. Source of truth: docs/spec/api.md#sql-recipes.
 #[test]
-fn page_holds_the_v03_recipes() {
-    assert_eq!(page().keys().copied().collect::<Vec<_>>(), RECIPES);
+fn page_holds_the_recipes() {
+    assert_eq!(
+        page().into_keys().collect::<Vec<_>>(),
+        Vec::from_iter(1..=14)
+    );
     let f = Fixture::new();
     assert_eq!((f.events.len(), f.relays.len()), (200, 6));
 }

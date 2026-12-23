@@ -1322,6 +1322,97 @@ mod chain {
         assert_eq!(repeats(&db).await, [("events".to_owned(), 202_311, 1)]);
     }
 
+    // Property: a richer body of a stored id adds 1 to `late` of each mark of its kind whose rebuild is done, in the
+    // transaction of W: a commit that failed in ClickHouse or in the transaction adds nothing, and the epoch counts once
+    // when it is sent again, also after its ack. A new id, a second copy of the id in one epoch, a mark that waits and a
+    // kind with no mark add nothing. Source of truth: docs/spec/statistics.md#level-raise, rule 4, and the bodies that
+    // the test sent.
+    #[tokio::test]
+    async fn late_richer_row_counted() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let mut w = db.writer().await;
+        let mut events = synthetic(6);
+        for (e, kind) in events.iter_mut().zip([5, 5, 5, 7, 62, 5]) {
+            e.kind = bigbrotr_core::Kind(kind);
+            e.id = e.computed_id();
+        }
+        let mut poorer = testkit::epoch(1);
+        for e in &events[..5] {
+            poorer.push(known_copy_at(e, relays[0], 1, Level::Meta), Seen::New);
+        }
+        testkit::seal(&mut poorer, SEAL_MS, W_MS);
+        w.commit(&poorer).await.unwrap();
+        // `deletion` was rebuilt for the raised kind 5, and still waits for the raised kind 62
+        db.postgres()
+            .batch_execute(
+                "INSERT INTO level_raise (tbl, kind, raised, state, rebuilt_at) VALUES \
+                 ('deletion', 5, now(), 'done', now()), ('facet_month', 5, now(), 'done', now()), \
+                 ('deletion', 62, now(), 'waiting', NULL)",
+            )
+            .await
+            .unwrap();
+        let late = async || -> Vec<(String, i64)> {
+            let sql = "SELECT tbl || ' ' || kind, late FROM level_raise ORDER BY tbl, kind";
+            let rows = db.postgres().query(sql, &[]).await.unwrap();
+            rows.iter().map(|r| (r.get(0), r.get(1))).collect()
+        };
+        let want = |n: i64| {
+            [("deletion 5", n), ("deletion 62", 0), ("facet_month 5", n)]
+                .map(|(mark, late)| (mark.to_owned(), late))
+        };
+
+        let mut richer = testkit::epoch(2);
+        richer.push_stored(
+            known_copy_at(&events[0], relays[0], 1, Level::Full),
+            SEAL_DAY,
+        );
+        richer.push_stored(
+            known_copy_at(&events[0], relays[1], 1, Level::Full),
+            SEAL_DAY,
+        );
+        richer.push_stored(
+            known_copy_at(&events[3], relays[0], 1, Level::Full),
+            SEAL_DAY,
+        );
+        richer.push_stored(
+            known_copy_at(&events[4], relays[0], 1, Level::Full),
+            SEAL_DAY,
+        );
+        richer.push(
+            known_copy_at(&events[5], relays[0], 1, Level::Full),
+            Seen::New,
+        );
+        testkit::seal(&mut richer, SEAL_MS + 86_400_000, W_MS);
+        for step in ["events", "id_index", "batch"] {
+            refuse(&db, step).await;
+            assert!(w.commit(&richer).await.is_err(), "{step}");
+            assert_eq!(late().await, want(0), "{step}");
+            allow(&db, step).await;
+        }
+        w.commit(&richer).await.unwrap();
+        assert_eq!(late().await, want(1));
+        w.commit(&richer).await.unwrap();
+        assert_eq!(late().await, want(1));
+        let row = "SELECT concat(toString(level), ' ', toString(ins)) FROM events FINAL WHERE id = unhex(?)";
+        let row: String = db
+            .clickhouse()
+            .query(row)
+            .bind(id_hex(&events[0]))
+            .fetch_one()
+            .await
+            .unwrap();
+        assert_eq!(row, format!("full {SEAL_DAY}"));
+
+        let mut next = testkit::epoch(3);
+        for e in &events[1..3] {
+            next.push_stored(known_copy_at(e, relays[0], 1, Level::Full), SEAL_DAY);
+        }
+        testkit::seal(&mut next, SEAL_MS + 86_400_000, W_MS);
+        w.commit(&next).await.unwrap();
+        assert_eq!(late().await, want(3));
+    }
+
     /// The reads of the `events` key that the user `collect` started in this database (the fallback read,
     /// docs/spec/collect.md#dedupe-map), as the admin user reads `system.query_log`; `n` must be there. A `QueryStart`
     /// row is logged before the answer, so a read that answered is never missing.

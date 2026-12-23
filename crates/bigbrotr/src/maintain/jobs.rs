@@ -9,7 +9,7 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::NextJob;
+use bigbrotr_core::doc::{HeavyMigration, NextJob};
 use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::stats::monthly::{self, whole};
@@ -18,7 +18,8 @@ use bigbrotr_jobs::stats::{day, rebuild as tables};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk};
-use bigbrotr_store::migrations::SchemaLock;
+use bigbrotr_store::migrations::rewrite::{self, Ran as Rewritten};
+use bigbrotr_store::migrations::{Files, SchemaLock};
 use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
 use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
@@ -82,6 +83,7 @@ enum Work {
     Monthly,
     Compaction,
     Scrub,
+    Migration,
 }
 
 /// When a job is due.
@@ -126,8 +128,9 @@ impl Job {
 /// behind at most; then the backup, before the jobs that can run for hours, and its verify after it. The marked days,
 /// seconds each, are before the whole rebuilds, so the marks of a whole locator wait for no more than the run of
 /// `locators` that goes on. `keep` waits for the go-ahead itself, but not under a disk guard, which only a removal ends:
-/// so it never waits behind a heavy job that the guard holds.
-pub(crate) const TABLE: [Job; 12] = [
+/// so it never waits behind a heavy job that the guard holds. The rewrite of a heavy migration is last: it runs one
+/// partition at a time for hours or days, and each other job that is due goes before the next one.
+pub(crate) const TABLE: [Job; 13] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -166,6 +169,10 @@ pub(crate) const TABLE: [Job; 12] = [
         ..daily("compaction", Work::Compaction)
     },
     daily("scrub", Work::Scrub),
+    Job {
+        every: Every::Needed,
+        ..daily("migration", Work::Migration)
+    },
 ];
 
 /// The last run of a job, by the clock of the ticks.
@@ -258,6 +265,8 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    /// The migrations of this binary, or in a test those and a heavy file after them.
+    files: Files<'static>,
 }
 
 impl With {
@@ -278,6 +287,13 @@ impl With {
     fn k(&self) -> u64 {
         slice_rows(self.config.clickhouse_share)
     }
+
+    /// Cancels the bulk statements of maintain in the engine, those of a killed run too, and ends the rewrite of a heavy
+    /// migration, which goes on after the cancel of its statement (docs/spec/cli.md#migrate).
+    async fn cancel(&self) -> Result<(), bigbrotr_store::Error> {
+        bulk::cancel(&self.store).await?;
+        rewrite::end(&self.store, self.files).await
+    }
 }
 
 struct Running {
@@ -296,6 +312,8 @@ pub(crate) struct Jobs {
     backed_up: bool,
     /// What the locators lacked at the last `start`.
     lacking: Lacking,
+    /// The heavy migrations whose rewrite has not ended, at the last `start` that read them; `None` before the first.
+    rewrites: Option<rewrite::Open>,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
     cancel: Option<JoinHandle<()>>,
 }
@@ -323,12 +341,14 @@ impl Jobs {
                 config,
                 facts,
                 keep,
+                files: Files::BINARY,
             }),
             loaded: false,
             last: BTreeMap::new(),
             running: Vec::new(),
             backed_up: false,
             lacking: Lacking::default(),
+            rewrites: None,
             cancel: None,
         }
     }
@@ -366,8 +386,18 @@ impl Jobs {
         }
     }
 
-    /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, and
-    /// the two of the locators only while these lack rows.
+    /// `maintain.migration` of `bigbrotr.status/1` as `start` last read it; `None` before the first read.
+    pub(crate) fn migration(&self) -> Option<Option<&HeavyMigration>> {
+        self.rewrites.as_ref().map(|r| r.first.as_ref())
+    }
+
+    /// Takes `migration` of the last row of maintain, which stands until ClickHouse answers.
+    pub(crate) fn restore_migration(&mut self, first: Option<HeavyMigration>) {
+        self.rewrites = Some(rewrite::Open { first, due: false });
+    }
+
+    /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the
+    /// two of the locators only while these lack rows, and the rewrite of a heavy migration only while one is queued.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
@@ -375,6 +405,7 @@ impl Jobs {
             Work::BackupVerify => target && self.backed_up,
             Work::Locators => !self.lacking.whole.is_empty(),
             Work::MarkedDays => self.lacking.days,
+            Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
             _ => true,
         }
     }
@@ -462,14 +493,23 @@ impl Jobs {
         self.last.insert(job, last);
     }
 
-    /// Starts the first due job that may run at `now`. What the locators lack and the go-ahead are read on `store`, the
-    /// one of the tick.
+    /// Starts the first due job that may run at `now`. What the locators lack, the heavy migrations and the go-ahead are
+    /// read on `store`, the one of the tick.
     pub(crate) async fn start(&mut self, store: &Store, now: SystemTime) {
         let now_ms = unix_ms(now);
         self.lacking = rebuild::lacking(store).await.unwrap_or_else(|e| {
             tracing::warn!(error = %e, "what the locators lack was not read; the next tick reads it");
             Lacking::default()
         });
+        match rewrite::read(store, self.with.files, self.with.config.disk_free_min).await {
+            Ok(open) => self.rewrites = Some(open),
+            Err(e) => {
+                tracing::warn!(error = %e, "the heavy migrations were not read; the next tick reads them");
+                if let Some(last) = &mut self.rewrites {
+                    last.due = false;
+                }
+            }
+        }
         let mut bulk = None;
         for job in self.table {
             let busy = self.running.iter().any(|r| r.job.heavy == job.heavy);
@@ -549,7 +589,7 @@ impl Jobs {
         let tries = if announced || heavy { CANCEL_TRIES } else { 0 };
         let mut cancel = tokio::spawn(async move {
             for _ in 0..tries {
-                let Err(e) = bulk::cancel(&with.store).await else {
+                let Err(e) = with.cancel().await else {
                     break;
                 };
                 tracing::warn!(error = %e, "the bulk statements were not cancelled");
@@ -574,7 +614,7 @@ impl Jobs {
         if self.halt(now_ms).await {
             let with = Arc::clone(&self.with);
             self.cancel = Some(tokio::spawn(async move {
-                if let Err(e) = bulk::cancel(&with.store).await {
+                if let Err(e) = with.cancel().await {
                     tracing::warn!(error = %e, "the bulk statements were not cancelled");
                 }
             }));
@@ -771,6 +811,37 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                 );
             }
             Ok(End::Scrubbed(doc.bad))
+        }
+        Work::Migration => {
+            let ran = rewrite::run(store, with.files, config.disk_free_min);
+            Ok(match Box::pin(ran).await? {
+                Rewritten::Nothing => End::Done,
+                Rewritten::Partition { name, partition } => {
+                    tracing::info!(migration = name, partition, "a partition is rewritten");
+                    End::Done
+                }
+                Rewritten::Done { name } => {
+                    tracing::info!(migration = name, "the rewrite of a heavy migration is done");
+                    End::Done
+                }
+                Rewritten::Waits => End::Again(MINUTE_MS),
+                Rewritten::NoRoom { name, missing } => {
+                    tracing::warn!(
+                        migration = name,
+                        missing,
+                        "no room for the next partition of a heavy migration"
+                    );
+                    End::Again(AGAIN_MS)
+                }
+                Rewritten::Held => End::Again(AGAIN_MS),
+                Rewritten::Failed { name, error } => {
+                    tracing::error!(
+                        %error,
+                        "the rewrite of a heavy migration failed; bigbrotr migrate --confirm={name} goes on with it"
+                    );
+                    End::Done
+                }
+            })
         }
     }
 }
