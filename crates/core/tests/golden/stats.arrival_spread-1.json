@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.arrival_spread/1",
-  "meaning": "\"Arrival spread across relays\": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one.",
+  "meaning": "\"Arrival spread across relays\": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one.",
   "params": {},
   "items": [
     {

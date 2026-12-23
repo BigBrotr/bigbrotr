@@ -2081,7 +2081,7 @@ Release: v0.8
 <a id="arrival-spread"></a>
 ### arrival_spread
 
-"Arrival spread across relays": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one. It is not propagation: it does not say how an event came to each relay. Clients send to several relays, other clients send again, and some relays copy events from others. It is measured from this host, on the relays it holds live sockets to.
+"Arrival spread across relays": for one published event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one. It is not propagation: it does not say how an event came to each relay. Clients send to several relays, other clients send again, and some relays copy events from others. It is measured from this host, on the relays it holds live sockets to.
 
 ```sql
 CREATE TABLE bigbrotr.arrival_spread (
@@ -2164,7 +2164,7 @@ Release: v0.8
 <a id="deletion-compliance"></a>
 ### deletion_compliance
 
-For each valid deletion request and each relay R that held a target before the request reached R: what R did after it. R counts only when R has a sighting of the request itself, because a relay that never received the request cannot comply with it. Targets are those of the same author only ([#deletion](#deletion)): the event of an `e` tag, every version of an `a` coordinate at or before the request, and for a kind 62 scoped to R or to all relays (`ALL_RELAYS`) the author's events at or before it, with the gift wraps (kind 1059) that tag the author with `p` (NIP-62); those are restricted, so they count in `told` and read unknown.
+For each valid deletion request and each relay R that held a target, a published event, before the request reached R: what R did after it. R counts only when R has a sighting of the request itself, because a relay that never received the request cannot comply with it. Targets are those of the same author only ([#deletion](#deletion)): the event of an `e` tag, every version of an `a` coordinate at or before the request, and for a kind 62 scoped to R or to all relays (`ALL_RELAYS`) the author's events at or before it, with the gift wraps (kind 1059) that tag the author with `p` (NIP-62); those are restricted, so they count in `told` and read unknown.
 
 | Class | Latest evidence on R after `t_req` + 1 h (`t_req`: the first sighting of the request on R) |
 |---|---|
@@ -2255,7 +2255,7 @@ Release: v0.8
 <a id="no-holder-left"></a>
 ### no_holder_left
 
-"No audited holder still has it": events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and on every holder a removal of cause `unexplained` (the removal causes of this file) is in force ([data.md#presence](data.md#presence)). An event with a holder that was never audited is `not_audited` (unknown); an event with a removal of any other cause in force on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
+"No audited holder still has it": published events whose copy is gone from every relay seen holding them, each holder audited after its first sighting there. A holder is a canonical relay with a sighting of the event, from any source, no pseudo relay. An event counts in `none_left` only when every holder had an `ok` audit whose window holds the event after the first sighting there, and on every holder a removal of cause `unexplained` (the removal causes of this file) is in force ([data.md#presence](data.md#presence)). An event with a holder that was never audited is `not_audited` (unknown); an event with a removal of any other cause in force on a holder (retention, superseded, deleted, expired) is `caused` and out of the set. It does not say that the event is gone from Nostr: relays outside this installation may hold it.
 
 ```sql
 CREATE TABLE bigbrotr.no_holder_left (
@@ -2317,7 +2317,7 @@ Release: v0.8
 <a id="selective-absence"></a>
 ### selective_absence and selective_absence_author
 
-"Author-selective absence": events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out. This measurement cannot show censorship: the author's client may not have sent the events to R, R may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits), and a removal can have a cause that no event records. BigBrotr never sends another person's event to a relay to learn R's own answer ([#later](#later)).
+"Author-selective absence": standing events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out. This measurement cannot show censorship: the author's client may not have sent the events to R, R may admit writes per author (payment, allow lists, proof of work, NIP-70 protected events, size, rate or clock limits), and a removal can have a cause that no event records. BigBrotr never sends another person's event to a relay to learn R's own answer ([#later](#later)).
 
 **Expected on R.** An event E of month M is expected on the canonical relay R when all of these hold:
 
@@ -2822,7 +2822,7 @@ Release: v0.10
 <a id="zap-month"></a>
 ### zap_month
 
-"Receipt amounts (unverified)": the amounts that kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender. A receipt is a claim of the receipt's publisher; BigBrotr does not fetch the receiver's LNURL server, so it cannot show that the receiver's wallet signed it, and it does not check the signature of the embedded zap request. Every surface says so.
+"Receipt amounts (unverified)": the amounts that published kind 9735 zap receipts state, per month and per receiver, zapped event and stated sender. A receipt is a claim of the receipt's publisher; BigBrotr does not fetch the receiver's LNURL server, so it cannot show that the receiver's wallet signed it, and it does not check the signature of the embedded zap request. Every surface says so.
 
 **Which receipts count.** A receipt counts when all of these hold, checked in SQL:
 
@@ -2953,17 +2953,17 @@ A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `aut
 
 **The relay of a row** of a table that counts distinct events is the one that the table counted, until its rebuild with a new relay map ([data.md#views](data.md#views), "Canonical relays"). `relay` in `bb.relay_list` and `bb.write_relay_span` is no count: it takes the loaded map at the read.
 
-**The sentence of each document.** `meaning` of a statistics document says in one sentence what is counted, on which axis and among what ([api.md#res-stats](api.md#res-stats)). `core` holds the sentences in one list; those of the documents of v0.8 and v0.10 are in the sections of their tables.
+**The sentence of each document.** `meaning` of a statistics document says in one sentence what is counted, on which axis and among what ([api.md#res-stats](api.md#res-stats)). A sentence of a question that counts events says whether they are published or standing ([api.md#published-standing](api.md#published-standing)). `core` holds the sentences in one list, with the theme of each question; those of the documents of v0.8 and v0.10 are in the sections of their tables.
 
 | Document | `meaning` |
 |---|---|
-| `stats.events` | Events by kind and by the day or month of their created_at, among the events that this installation stored. |
-| `stats.replication` | Events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
-| `stats.authors` | Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author. |
-| `stats.delay` | Events by kind and month of created_at, by the time from created_at to their first live arrival at this installation. |
-| `stats.deletions` | Deletion and vanish requests by month of created_at, among the events that this installation stored. |
-| `stats.overlap` | Pairs of relays by month of created_at, by the events that this installation saw on both. |
-| `stats.relay` | One relay, by the events that this installation saw on it. |
+| `stats.events` | Published events by kind and by the day or month of their created_at, among the events that this installation stored. |
+| `stats.replication` | Published events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
+| `stats.authors` | Authors with a published event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author. |
+| `stats.delay` | Published events by kind and month of created_at, by the time from created_at to their first live arrival at this installation. |
+| `stats.deletions` | Published deletion and vanish requests by month of created_at, among the events that this installation stored. |
+| `stats.overlap` | Pairs of relays by month of created_at, by the published events that this installation saw on both. |
+| `stats.relay` | One relay, by the published events that this installation saw on it. |
 
 **The cut.** Every statistics answer names the cut it rests on: `as_of` (the insert day of the table's `done_ins`), the installation that counted (`source`), the relay map version (`canon`), the oldest map version of the rows kept for removed months (`canon_removed`, `null` when a rebuild kept none, [#rebuild](#rebuild)), the import runs whose rows are in the counts (`imports`, the `src` values), the configuration hash of `config_log` and the schema version. The same query with the same cut gives the same number. Relay numbers depend on the relay map, so `canon` is part of the cut. The `cite` string that prints a cut has one format, owned by [api.md#cut](api.md#cut).
 

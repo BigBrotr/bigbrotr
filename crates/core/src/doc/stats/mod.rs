@@ -46,9 +46,10 @@ pub use deletion_compliance::{
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorsMeaning, DelayMeaning, DeletionComplianceMeaning,
-    DeletionsMeaning, EventsMeaning, MEANINGS, NoHolderLeftMeaning, OverlapMeaning, RelayMeaning,
-    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning, ZapsMeaning,
+    ArrivalSpreadMeaning, AuthorsMeaning, Counted, DelayMeaning, DeletionComplianceMeaning,
+    DeletionsMeaning, EventsMeaning, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS, RelayMeaning,
+    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning,
+    StatsQuestion, Theme, ZapsMeaning,
 };
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,

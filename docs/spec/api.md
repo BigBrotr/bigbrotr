@@ -262,6 +262,16 @@ A count of what BigBrotr saw depends on what it asked. Such a count always comes
 | an author's events on a declared relay | the author's events of the last 90 days that the relay was expected to hold: declared at their `created_at`, arrived while provenance was on, removed by no prune, proved by a session of the relay, above its retention horizon, kind not restricted | `seen`, `expected`; `share` is `null` with a `reason` when `expected` is 0 |
 | the arrival delay of copies on a relay | the copies of authors that declare the relay, with a live arrival on it | the `events` of each bucket |
 
+<a id="published-standing"></a>**Published or standing.** A request to delete, a newer version and an expiration change what an event means now, not that it was published. So a count of events answers one of two questions, and says which:
+
+| Word | What it counts | Where |
+|---|---|---|
+| published | every event that this installation observed, also when it was later replaced, deleted, vanished or expired | every count of volume and activity: [Counting](#counts), the counts of an author, a relay and a kind, and every statistics question but those of the next two rows |
+| standing | the current versions with no deletion, vanish or expiration mark at the time of the read | a profile, a follow list, a relay list and each number built on them; `stats.selective_absence` |
+| no events | the question counts something else | `stats.spot_checks` (answers), `stats.relay_reach` (time) |
+
+The `meaning` of a statistics document holds the word (test `stats::meaning_names_published_or_standing`). No number subtracts marked events in silence: an author has the published count and, beside it, how many of these events carry each mark ([Author](#res-author)).
+
 When `relays_covered / relays_collected` or `weighted_share` (the same ratio weighted by the relays' events in the 3 months before) is below `low_coverage_ratio` (0.8, start value, the one constant of [statistics.md#coverage](statistics.md#coverage)), the document sets `"low_coverage": true` and every text and page prints "low coverage" next to the number. The rule is month-wide, never per relay. The number is never hidden and never replaced by zero. The four values are those at the cut of the answer. They come from `coverage_month` and `relay_day`, whose steps do not wait for each other; while one of the two is behind that cut, they are those of the last insert day that both have closed, never the relays of one day over the coverage or the events of another. The core reads the denominators of all the counts of an answer together, inside what is left of its budget, and with them comes the insert day that they are of. A count of a month that history does not ask for has none of them. Neither has a count of a month that begins after that day, or any count while `relay_day` has closed no day: its denominators are not known yet, which is another answer than "not asked". The coverage source is `coverage_month` and `coverage_span`.
 
 Release: v0.3 (presence of one event); v0.4 (replication, seen on no other relay, events, active authors, the outbox check, the coverage tables); v0.5 (removals, the arrival delay of copies).

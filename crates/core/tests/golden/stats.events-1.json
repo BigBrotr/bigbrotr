@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.events/1",
-  "meaning": "Events by kind and by the day or month of their created_at, among the events that this installation stored.",
+  "meaning": "Published events by kind and by the day or month of their created_at, among the events that this installation stored.",
   "params": {
     "period": "day"
   },

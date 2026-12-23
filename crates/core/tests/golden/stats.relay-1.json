@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.relay/1",
-  "meaning": "One relay, by the events that this installation saw on it.",
+  "meaning": "One relay, by the published events that this installation saw on it.",
   "params": {},
   "relay": "wss://relay.example.com",
   "since": "2024-03",

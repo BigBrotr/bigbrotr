@@ -20,17 +20,17 @@ use std::time::Duration;
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorsDoc,
     CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
-    CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
-    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts,
+    CountBy, CountDoc, CountError, Counted, CoverageDoc, Cut, DOCUMENTS, DelayBucket,
+    DeletionCompliance, DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay,
+    EventRelaysDoc, EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MonthRelayCounts,
     MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
     NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
-    ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc,
-    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
-    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
-    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
-    keys, params_slot,
+    ProblemType, Proof, QUESTIONS, Question, RankDoc, RankState, RankSurface, RelayDoc,
+    RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication,
+    ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
+    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, Theme, UnknownByReason, WriteRelayCounts,
+    WriteRelays, ZapsDoc, keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -2748,13 +2748,13 @@ fn v04_examples_of_api_md() {
             text = whole;
         }
         // The examples of the statistics leave out their sentence: `core` has it.
-        if let Some((_, sentence)) = MEANINGS
+        if let Some(question) = QUESTIONS
             .iter()
-            .find(|(question, _)| name.strip_prefix("stats.") == Some(question))
+            .find(|question| name.strip_prefix("stats.") == Some(question.name))
         {
             text = text.replace(
                 r#""meaning": "…""#,
-                &format!(r#""meaning": {}"#, json!(sentence)),
+                &format!(r#""meaning": {}"#, json!(question.meaning)),
             );
         }
         let back = round_trip(name, &text).unwrap_or_else(|e| panic!("{anchor} {name}: {e}"));
@@ -4444,9 +4444,9 @@ fn meanings_are_one_list() {
         .iter()
         .filter_map(|d| d.name.strip_prefix("stats."))
         .collect();
-    let listed: BTreeSet<&str> = MEANINGS.iter().map(|(question, _)| *question).collect();
+    let listed: BTreeSet<&str> = QUESTIONS.iter().map(|question| question.name).collect();
     assert_eq!(listed, documents);
-    assert_eq!(MEANINGS.len(), documents.len());
+    assert_eq!(QUESTIONS.len(), documents.len());
     let specified: BTreeMap<String, String> = section("statistics.md", "reads")
         .lines()
         .filter_map(|l| l.strip_prefix("| `stats."))
@@ -4457,16 +4457,83 @@ fn meanings_are_one_list() {
         })
         .collect();
     assert_eq!(specified.len(), 7, "{specified:?}");
-    for (question, sentence) in MEANINGS {
-        let name = format!("stats.{question}");
+    for question in QUESTIONS {
+        let (sentence, name) = (question.meaning, format!("stats.{}", question.name));
         let doc: Value = serde_json::from_str(&golden(&name)).unwrap();
-        assert_eq!(doc["meaning"], *sentence, "{name}");
-        if let Some(specified) = specified.get(*question) {
+        assert_eq!(doc["meaning"], sentence, "{name}");
+        if let Some(specified) = specified.get(question.name) {
             assert_eq!(specified, sentence, "{name}");
         }
         let mut other = doc.clone();
         other["meaning"] = json!("Events.");
         assert!(round_trip(&name, &other.to_string()).is_err(), "{name}");
+    }
+}
+
+mod stats {
+    use super::*;
+
+    /// Property: the `meaning` of each statistics document that counts events says "published" or "standing", one of
+    /// the two, and that of a document that counts no events says neither. Source of truth: the table of
+    /// docs/spec/api.md#published-standing, whose first row is every question that no other row names.
+    #[test]
+    fn meaning_names_published_or_standing() {
+        let text = section("api.md", "published-standing");
+        let named = |word: &str| -> BTreeSet<&str> {
+            let row = text.lines().find(|l| l.starts_with(&format!("| {word} |")));
+            let names = row.unwrap().split('`').skip(1).step_by(2);
+            names.filter_map(|n| n.strip_prefix("stats.")).collect()
+        };
+        let (standing, none) = (named("standing"), named("no events"));
+        assert!(!standing.is_empty() && !none.is_empty());
+        for question in QUESTIONS {
+            let want = match question.name {
+                name if standing.contains(name) => (Counted::Standing, vec!["standing"]),
+                name if none.contains(name) => (Counted::NoEvents, vec![]),
+                _ => (Counted::Published, vec!["published"]),
+            };
+            let doc: Value =
+                serde_json::from_str(&golden(&format!("stats.{}", question.name))).unwrap();
+            let meaning = doc["meaning"].as_str().unwrap().to_lowercase();
+            let words = meaning.split(|c: char| !c.is_alphanumeric());
+            let said: Vec<&str> = words
+                .filter(|w| ["published", "standing"].contains(w))
+                .collect();
+            assert_eq!(
+                (question.counted, said),
+                want,
+                "{}: {meaning}",
+                question.name
+            );
+        }
+    }
+
+    /// Property: a question has the theme under which the statistics index shows it. Source of truth: the table of
+    /// docs/spec/web.md#stats-index, which names the page of a question in the row of its theme.
+    #[test]
+    fn themes_of_the_index() {
+        let text = section("web.md", "stats-index");
+        let rows = text.lines().filter(|l| l.starts_with("| ")).skip(1);
+        let rows: Vec<(&str, &str)> = rows
+            .map(|row| (row.split('`').nth(1).unwrap(), row))
+            .collect();
+        assert_eq!(rows.len(), 9, "{rows:?}");
+        for (token, _) in &rows {
+            assert!(
+                serde_json::from_value::<Theme>(json!(token)).is_ok(),
+                "{token}"
+            );
+        }
+        let mut found = 0;
+        for question in QUESTIONS {
+            let page = format!("`/stats/{}`", question.name.replace('_', "-"));
+            let theme = json!(question.theme);
+            for (token, _) in rows.iter().filter(|(_, row)| row.contains(&page)) {
+                assert_eq!(theme, *token, "{page}");
+                found += 1;
+            }
+        }
+        assert!(found >= 8, "{found} pages of the table have a document");
     }
 }
 

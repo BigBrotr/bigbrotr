@@ -1,6 +1,6 @@
 {
   "format": "bigbrotr.stats.deletions/1",
-  "meaning": "Deletion and vanish requests by month of created_at, among the events that this installation stored.",
+  "meaning": "Published deletion and vanish requests by month of created_at, among the events that this installation stored.",
   "params": {},
   "targets": {
     "id": 301442,
