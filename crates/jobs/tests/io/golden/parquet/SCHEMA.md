@@ -127,7 +127,7 @@ One row per check of a relay URL or of its host. Files: `checks/part-NNNN.parque
 | `retry_after` | VARCHAR | open: the header Retry-After of a refusal. |
 | `cf_mitigated` | VARCHAR | open: the header cf-mitigated of a refusal. |
 | `via` | VARCHAR | open: the header Via of a refusal. |
-| `auth_challenge` | BOOLEAN | read: true when an AUTH challenge arrived. |
+| `auth_challenge` | BOOLEAN | read: true when an AUTH challenge arrived; write: true when the result is the answer after AUTH. |
 | `events` | UINTEGER | read: events before EOSE; live: EVENT messages in the bucket. |
 | `last_at` | TIMESTAMP WITH TIME ZONE | live: last message or pong of the bucket. |
 | `doc` | VARCHAR | nip11: SHA-256 of the raw document, lower-case hex. |

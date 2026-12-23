@@ -501,7 +501,7 @@ Open: the kind of the probe event and its AUTH behaviour wait for a test on live
 |---|---|---|---|
 | `seeds` | array of keys (`npub1…` or hex) | the keys whose point of view the ranking takes: the personalized PageRank restarts at these keys ([statistics.md#rank](statistics.md#rank)); empty: no ranking | v0.10 |
 
-With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds and their hash.
+With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
 
 `[rank.publish]` (v0.10, [nip85.md#enable](nip85.md#enable)):
 
@@ -854,7 +854,7 @@ $ bigbrotr config check
 [rank.publish]
   enabled       false                                     default
 [resources]
-  memory        11GB                                      bigbrotr.toml:45
+  memory        11GB                                      bigbrotr.toml:52
   connections   2,212 → 1,812 live + 400 history          computed
                 from: active relays, bandwidth
   disk_free_min 10GB                                      computed
@@ -905,7 +905,6 @@ A line comes with what it says. The binary leaves these out until then:
 | Lines of the example | From |
 |---|---|
 | `exposed` | v0.6 |
-| `[rank]`, `[rank.publish]` | v0.10 |
 
 While a role of a build does not apply a value yet, the line `not applied in this build: <what it does instead>` stands under the value; under a default there is none.
 
@@ -1051,7 +1050,7 @@ A container reads the file that it was made with, at each of its starts. So a re
 | `bandwidth`, `transfer_per_month` | new governor limits | collect |
 | `new_connections_per_second` | the new gap between two opens of each role ([resources](#resources)) | collect, census |
 | `[census]`, `[census.publish]` | probe, publishing, databases | census |
-| `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect (from v0.10), migrate (from v0.10) |
+| `[rank] seeds` | the seeds of the next run; from none to some or back, the shares change ([Shares](#shares)) | maintain, collect, migrate |
 | `[rank.publish]` | NIP-85 publication: maintain signs, the census pushes | maintain, census |
 | `[serve]` | access, origins, proxies, surfaces | serve |
 | `[serve] url` (v0.9) | the public URL of the relay interface: serve checks NIP-42 against it, census and collect keep it out of the registry and of collection | serve, census, collect |
@@ -1204,8 +1203,8 @@ An error stops: `config check` and `config env` exit 2, so nothing of the file i
 | a relay in a list of the file whose network `networks` does not hold; a secret key (`nsec1…`) in a value: the message never shows it | `memory` above the available RAM; `memory` below the computed need (names the relays out of live) |
 | `memory` below `"6GB"`; a collect share that cannot hold the message pool, the dedupe map, working memory, the pool floor and the history floor of 20 sockets (names the largest `seeds:N` whose computed need fits in `memory`); a `connections` number that the collect share cannot hold | expected live traffic above `transfer_per_month` |
 | `[census.publish] enabled = true` without `relays`, before v0.9 or without `"relay"` in `[serve] surfaces`; publishing without the identity key file and without `key_file`; `auth = "on"` without the identity key file; a `vantage` that is not `"auto"`, `""` or 2 geohash characters | a duplicate relay after normalization; a listed relay that the registry holds as `blocked`, `dormant` or an alias; publishing with `vantage = "auto"` and no place found ("vantage unknown: set [census.publish] vantage") |
-| `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
-| `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; `relays` with `enabled = false`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run) |
+| `write_probe = true` without `BIGBROTR_PROBE_KEY_FILE`; a key file that a value needs and that breaks a file rule or the key format ([security.md#secrets](security.md#secrets)): the message names the file and the rule; the same key in two of the roles identity key, probe key, `nip85_key`, `key_file` | `generated files stale`: the `.env` block or a file of `deploy/` differs from what `config env` writes now, or a bind folder is missing; the message names what changed |
+| `[rank.publish] enabled = true` without `BIGBROTR_NIP85_KEY_FILE` (names `bigbrotr key new nip85`) or without `[rank] seeds`; empty `relays` without `"relay"` in `[serve] surfaces`; a seed that is not a valid key | `[rank] seeds` differ from the seeds of the last run with publication on: a new service key (prints its npub); a `[rank.publish] relays` entry that is not the operator's own relay (prints the floor set of the last run); `relays` with `enabled = false`: nothing goes to them, as in a file that `restore` wrote |
 | no tokens file for serve | |
 | an alert target in the file (an `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table): the message names the secret file `notify_url` or `heartbeat_url` and never prints the value ([deploy.md#monitoring](deploy.md#monitoring)) | |
 | a bind source under `BIGBROTR_DATA`, or the folder of a `file://` backup target, that exists and is not owned by `BIGBROTR_UID`: the message names the folder and the fix `sudo chown -R <uid>:<gid> <folder>`; `config env` creates the missing ones, owned by the operator ([deploy.md#data-folder](deploy.md#data-folder)); one whose links lead in a circle | |
@@ -1264,7 +1263,7 @@ The smallest memory with the whole network (the error of [Shares](#shares)):
 
 ```
 $ bigbrotr config check
-error: bigbrotr.toml:45:10: memory = "6GB" gives collect 1.08 GB; with relays
+error: bigbrotr.toml:52:10: memory = "6GB" gives collect 1.08 GB; with relays
   = "discovered" (1,812 active relays, 3.0 M events a day) its fixed parts need
   1.16 GB: message pool 0.07, dedupe map 0.38, work 0.50, pool floor 0.20,
   history floor 20 × 576 KiB = 0.01. Write memory >= "7GB" (331 of 1,812 relays
@@ -1354,6 +1353,13 @@ relays = "discovered"                # every active relay; the census adds new o
 # extended = false                   # also publish the extended facts as extra tags
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
+[rank]
+# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+
+[rank.publish]
+# enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
+# relays = []                        # push them here; empty: served only by the relay interface
+
 [resources]
 memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
@@ -1367,17 +1373,6 @@ memory = "11GB"                      # the whole installation; computed need for
 # allowed_origins = []
 # trusted_proxies = []
 # surfaces = ["web", "api"]
-```
-
-From v0.10 `init` also writes these lines, after `[census.publish]`:
-
-```toml
-[rank]
-# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
-
-[rank.publish]
-# enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
-# relays = []                        # push them here; empty: served only by the relay interface
 ```
 
 Release: v0.3; the `[rank]` and `[rank.publish]` lines v0.10

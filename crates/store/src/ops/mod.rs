@@ -9,6 +9,7 @@ pub mod doctor;
 pub mod page;
 pub mod progress;
 pub mod prune;
+mod publication;
 pub mod rebuild;
 pub mod reconcile;
 pub mod repair;

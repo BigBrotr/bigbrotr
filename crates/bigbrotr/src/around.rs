@@ -6,18 +6,23 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use bigbrotr_core::doc::KeepNext;
+use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::{PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::{Registered, State};
+use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
 use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays};
-use crate::doc::KeepPlan;
+use crate::doc::{KeepPlan, RankPlan, RankPublishPlan};
 use crate::init::answers::shown;
+use crate::key::{identity, npub_text, secret_mode};
 use crate::login::{self, User};
-use crate::render::form::{disk_size, gb1};
+use crate::render::form::{disk_size, gb1, thousands};
 
 /// What the engines say to a valid file.
 pub(crate) struct Around {
@@ -25,7 +30,12 @@ pub(crate) struct Around {
     pub(crate) relays: Option<u64>,
     /// `None`: `keep` is `"off"`, or the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `None`: there is no seed, or the file has an error.
+    pub(crate) rank: Option<RankPlan>,
 }
+
+/// The bytes of one assertion with its nine tags (docs/spec/nip85.md#signing, measured).
+const ASSERTION: u64 = 604;
 
 /// Compares the file with the engines that `env` names and with the machine whose `/proc` and `/sys` are under `root`.
 /// An engine that `env` does not name is not asked.
@@ -42,9 +52,10 @@ pub(crate) fn compare(
     // The disk and the parts of the record are in system tables that `reader` has no grant for.
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
-    let keep = keep(checked, urls);
+    let keep = keep(checked, urls.clone());
+    let rank = rank(checked, urls, env);
     memory(checked, root);
-    Around { relays, keep }
+    Around { relays, keep, rank }
 }
 
 /// The number of relays that collect reads by the registry of `postgres_url`: the active ones in `networks`, and of a
@@ -222,6 +233,163 @@ impl KeepPlan {
             ));
         }
         said
+    }
+}
+
+/// What the ranking and its NIP-85 publication do with the seeds of the file, by the runs of the engines at `urls`,
+/// ClickHouse then PostgreSQL (docs/spec/nip85.md#enable). Runs that were not read are a note.
+fn rank(
+    checked: &mut Checked,
+    urls: Result<Option<(String, String)>, String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Option<RankPlan> {
+    let (config, derived) = checked.valid.as_ref()?;
+    let rank = &config.rank;
+    let view = rank.view()?;
+    let publish = &rank.publish;
+    let of_engines = urls.transpose().map(|urls| {
+        let (clickhouse, postgres) = urls?;
+        read(async {
+            let store = Store::connect(&clickhouse, &postgres).await;
+            let of_store = async {
+                let store = store?;
+                let owners = owners(&store, &publish.relays).await?;
+                Ok((store.last_rank_runs().await?, owners))
+            };
+            let title = |e: bigbrotr_store::Error| crate::store_problem(&e).title;
+            of_store.await.map_err(title)
+        })
+    });
+    let (runs, owners, unread) = match of_engines {
+        Some(Ok((runs, owners))) => (Some(runs), owners, None),
+        Some(Err(why)) => (None, HashMap::new(), Some(why)),
+        None => (None, HashMap::new(), None),
+    };
+    let last = runs.as_ref().and_then(|runs| runs.converged.as_ref());
+    let floor = last.map(|run| u64::from(run.floor));
+    let mut warnings = Vec::new();
+    let publish = match checked.service_key {
+        Some(service) if publish.enabled => {
+            let new = runs.as_ref().and_then(|runs| new_key(runs, view, service));
+            if let Some((why, Some(old))) = &new {
+                let message = format!(
+                    "the service key of the ranking is new, {}: {why}. A reader that names the old key {} in its kind \
+                     10040 has to change it",
+                    npub_text(service),
+                    npub_text(*old)
+                );
+                warnings.push(("rank.seeds", "service-key", message));
+            }
+            let own = [identity(&env), contact_key(config)];
+            for (i, relay) in publish.relays.iter().enumerate() {
+                let owner = owners.get(relay);
+                if owner.is_some_and(|owner| own.contains(&Some(*owner))) {
+                    continue;
+                }
+                let why = match owner {
+                    Some(_) => {
+                        "is not your own relay (its NIP-11 pubkey is not the identity key or [identity] contact)"
+                    }
+                    None => "is not known as your own relay (no NIP-11 pubkey of it was read)",
+                };
+                let first = match last {
+                    Some(run) => format!(
+                        "the floor set of run {} is {} events",
+                        run.run,
+                        thousands(u64::from(run.floor))
+                    ),
+                    None => "the first push is an event for each key of the floor set".to_owned(),
+                };
+                let message = format!(
+                    "[rank.publish] relays[{i}] = \"{}\" {why}: {first}; ask its operator first",
+                    shown(relay)
+                );
+                warnings.push(("rank.publish.relays", "not-own-relay", message));
+            }
+            let pushed = floor.filter(|_| !publish.relays.is_empty());
+            Some(RankPublishPlan {
+                secret_mode: secret_mode(&env),
+                service_key: npub_text(service),
+                service_key_new: new.map(|(why, _)| why),
+                relays: publish.relays.iter().map(shown).collect(),
+                first_push_events: pushed,
+                first_push_bytes: pushed.map(|events| events * ASSERTION),
+            })
+        }
+        _ => None,
+    };
+    let plan = RankPlan {
+        seeds: u64::try_from(rank.seeds.len()).unwrap_or(u64::MAX),
+        seeds_sha256: view.iter().map(|b| format!("{b:02x}")).collect(),
+        algorithm: RANK_ALGORITHM,
+        bound_bytes: derived.split.maintain - crate::config::MAINTAIN,
+        last_run: last.map(|run| run.run),
+        floor,
+        publish,
+    };
+    for (key, rule, message) in warnings {
+        warn(checked, key, rule, message);
+    }
+    if let Some(why) = unread {
+        checked.notes.push(format!(
+            "the runs of the ranking are not read: {why}; whether the service key is new is not known here"
+        ));
+    }
+    Some(plan)
+}
+
+/// Why `service`, the service key of `view`, is not the one of the newest run that has one, and that one; `None` when it
+/// is the same.
+fn new_key(runs: &LastRuns, view: [u8; 32], service: PubKey) -> Option<(String, Option<PubKey>)> {
+    let Some(run) = &runs.published else {
+        return Some(("no run has one yet".to_owned(), None));
+    };
+    let old = run.service_key;
+    let what = if old == service {
+        return None;
+    } else if run.seeds_hash != view {
+        "the seeds differ"
+    } else if run.algorithm != RANK_ALGORITHM {
+        "the algorithm differs"
+    } else {
+        "nip85_key differs"
+    };
+    Some((format!("{what} from run {}", run.run), Some(old)))
+}
+
+/// The NIP-11 `pubkey` of each of `relays`, as the census last read it; a relay with none is not here.
+async fn owners(
+    store: &Store,
+    relays: &[RelayUrl],
+) -> Result<HashMap<RelayUrl, PubKey>, bigbrotr_store::Error> {
+    if relays.is_empty() {
+        return Ok(HashMap::new());
+    }
+    let registry = store.relays().await?;
+    let listed: HashMap<RelayId, (&RelayUrl, u32)> = registry
+        .iter()
+        .filter_map(|r| Some((r.id, (relays.iter().find(|u| u.as_str() == r.url)?, r.host))))
+        .collect();
+    let keys: Vec<(RelayId, u32)> = listed.iter().map(|(id, (_, host))| (*id, *host)).collect();
+    let facts = store.nip11_facts(&keys).await?;
+    let owner = |facts: &str| {
+        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
+        match decode(facts.get("pubkey")?.as_str()?) {
+            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
+            _ => None,
+        }
+    };
+    Ok(facts
+        .iter()
+        .filter_map(|(relay, facts)| Some((listed.get(relay)?.0.clone(), owner(facts)?)))
+        .collect())
+}
+
+/// The key of a `nostr:npub1…` contact.
+fn contact_key(config: &Config) -> Option<PubKey> {
+    match decode(config.identity.contact.as_deref()?.strip_prefix("nostr:")?) {
+        Ok(Input::Author(key)) => Some(key),
+        _ => None,
     }
 }
 

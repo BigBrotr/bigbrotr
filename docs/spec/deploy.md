@@ -728,7 +728,7 @@ The gap between the backup and now is fetched again from the relays; those event
 
 **A restore brings back what was removed after the backup.** The record is as the backup holds it, so the rows of each later `prune` are there again, `prune --marked` included: `restore` ends with a line that says so, and the operator runs those prunes again.
 
-After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: `bigbrotr.toml.restored` holds `[census.publish] enabled = false` and, from v0.10, `[rank.publish] enabled = false`, each with a comment line that names the restore ([security.md#secrets](security.md#secrets)).
+After a restore, NIP-66 and NIP-85 publishing stay off until the operator turns them on again: a table `[census.publish]` or `[rank.publish]` that the backup has with `enabled = true` is in `bigbrotr.toml.restored` with `enabled = false`, below a comment line that names the restore; nothing else of the file changes ([security.md#secrets](security.md#secrets)).
 
 **Rollback on the same host** (after an upgrade that went wrong). The live data stays untouched until the rollback is proven:
 

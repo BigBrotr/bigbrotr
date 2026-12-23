@@ -54,11 +54,12 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         }
     };
     let seeds = config::seeds::Seeds::load();
-    let config::Start { config, derived } =
-        match config::start(&global.config, config::Service::Maintain, seeds, out) {
-            Ok(start) => start,
-            Err(code) => return code,
-        };
+    let config::Start {
+        config, derived, ..
+    } = match config::start(&global.config, config::Service::Maintain, seeds, out) {
+        Ok((start, _)) => start,
+        Err(code) => return code,
+    };
     // maintain reads `relays` and `memory`, so the `else` never runs.
     let Some(derived) = derived else {
         return Failure::internal("a valid file gives no shares".into(), String::new()).print(out);

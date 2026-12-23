@@ -1378,14 +1378,12 @@ fn stats_flags() {
     refuses(&["stats", "replication", "--count-by", "held"], "usage");
 }
 
-/// Property: each v0.5 row of the command tree in lane app parses with its flags and says that this build does not run
-/// it; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
+/// Property: each v0.5 row of the command tree in lane app that this build does not run parses with its flags and says
+/// so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
 /// asked for. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.5, #relay, #stats and #key.
 #[test]
 fn v05_app_tree() {
     for line in [
-        "key new probe",
-        "key new probe --confirm=probe",
         "relay check wss://relay.example.com --store",
         "stats delay",
         "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
@@ -1396,8 +1394,9 @@ fn v05_app_tree() {
         reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
     }
     for line in [
-        "key new nip85",
+        "key new nip86",
         "key import probe key.txt",
+        "key import nip85 key.txt",
         "relay check",
         "relay check wss://relay.example.com --store --store",
         "relay show wss://relay.example.com --store",
