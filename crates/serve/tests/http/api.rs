@@ -14,8 +14,8 @@ use bigbrotr_query::stats::{
     self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
 };
 use bigbrotr_query::{
-    Budget, By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter,
-    Scope, SessionFilter, Sort,
+    By, CheckFilter, CoverageFilter, EventRelayFilter, Filter, ReadError, RelayFilter, Scope,
+    SessionFilter, Sort,
 };
 use bigbrotr_serve::http::{self, Pages};
 use bigbrotr_store::ops::{Hooks, repair};
@@ -164,7 +164,7 @@ async fn data_routes_equal_query() {
     .await;
 
     // the limits are those of the token `ops`
-    let limits = meta::limits(Budget::OPERATOR, None, None);
+    let limits = meta::limits(ANSWER, None, None);
     let doc = q.meta(&app.installation.about, limits, ANSWER).await;
     same(addr, "/v1/meta", doc, "\"first_insert_day\":\"2026-12-09\"").await;
 

@@ -170,6 +170,7 @@ async fn home_before_first_day() {
         "Relays up",
         "Coverage of",
         "bigbrotr status",
+        "1970",
     ] {
         assert!(!text.contains(absent), "{absent}: {text}");
     }

@@ -18,6 +18,7 @@
 {%- if let Some(start) = start %}
 {{ start }}
 {%- endif %}
+{%- if !tiles.is_empty() %}
 <div class="home-lines">
 {%- if let (Some(day), Some(keys)) = (day.as_ref(), keys_day.as_ref()) %}<p class="say"><span class="d nowrap">{{ day }}</span>: {{ keys }} keys signed an event</p>{% endif -%}
 {%- if let Some(c) = covered -%}
@@ -25,6 +26,7 @@
 <p class="cap">{% for part in c.parts %}{% if !loop.first %}&nbsp;· {% endif %}{{ part.name }} {{ fmt::number(part.count) }}{% endfor %}{% if let Some(day) = day %}&nbsp;· complete to <span class="d nowrap">{{ day }}</span>{% endif %}</p>
 {%- endif %}
 {{ source }}</div>
+{%- endif %}
 <div class="home-more"><nav class="entries" aria-label="Where to go">
 {%- for (href, name, what) in [
   ("/relays", "Relays", ": find and compare"),

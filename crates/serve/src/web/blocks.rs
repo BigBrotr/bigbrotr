@@ -79,7 +79,7 @@ pub struct Notice {
 /// twin says so.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}<span>as of {{ as_of }}</span><span class="twins">
+    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}<span class="twins">
 {%- if let Some(json) = json %}<a href="{{ json }}">JSON</a>{% else %}<span class="w">no JSON</span>{% endif -%}
 {%- if let Some(sql) = sql %}<details><summary>SQL</summary><pre>{{ sql }}</pre></details>{% else %}<span class="w">no SQL</span>{% endif -%}
 </span></div>"#,
@@ -87,7 +87,8 @@ pub struct Notice {
 )]
 pub struct Source {
     pub views: Vec<String>,
-    pub as_of: Html,
+    /// `None` before the first acknowledged row.
+    pub as_of: Option<Html>,
     pub json: Option<String>,
     pub sql: Option<String>,
 }
@@ -97,7 +98,7 @@ impl Source {
     pub fn new(views: &[&str], as_of_ms: i64) -> Source {
         Source {
             views: views.iter().map(|v| (*v).to_owned()).collect(),
-            as_of: fmt::instant(as_of_ms, To::Minute),
+            as_of: (as_of_ms > 0).then(|| fmt::instant(as_of_ms, To::Minute)),
             json: None,
             sql: None,
         }

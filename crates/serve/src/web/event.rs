@@ -772,7 +772,7 @@ impl<'a> EventPage<'a> {
         let of_relays = Source {
             json: Some(format!("{json}/relays?presence=served,announced")),
             sql: Some(relays_sql),
-            as_of: fmt::instant(at, To::Second),
+            as_of: Some(fmt::instant(at, To::Second)),
             ..Source::new(&["bb.sightings_of", "bb.presence_of"], at)
         };
         let of_event = Source {

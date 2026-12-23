@@ -162,7 +162,7 @@ impl Tick {
 /// The source line of a block of the status rows.
 fn source(at_ms: i64) -> Html {
     Source {
-        as_of: fmt::instant(at_ms, To::Second),
+        as_of: Some(fmt::instant(at_ms, To::Second)),
         json: Some(JSON.to_owned()),
         ..Source::new(&["PostgreSQL: status rows"], at_ms)
     }
