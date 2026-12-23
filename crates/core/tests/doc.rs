@@ -1228,9 +1228,13 @@ fn value_without_source_is_null() {
                 "/generated_current",
                 "/schema/clickhouse",
                 "/schema/postgres",
-                "/roles/collect/governor/credit_ratio",
+                "/seen",
+                "/traffic/month_bytes",
+                "/roles/collect/history/days_left",
+                "/roles/collect/history/end",
+                "/roles/collect/governor/credit_share",
                 "/roles/collect/governor/parts_max",
-                "/roles/collect/governor/merge_pool_ratio",
+                "/roles/collect/governor/merge_pool_share",
                 "/roles/collect/governor/delayed_inserts",
                 "/lag/admit_s",
                 "/lag/epoch_s",
@@ -1244,6 +1248,7 @@ fn value_without_source_is_null() {
                 "/notify",
                 "/heartbeat",
                 "/alerts",
+                "/alerts_ended",
                 "/warnings",
             ],
         ),
@@ -1315,6 +1320,9 @@ fn value_without_source_is_null() {
         "/lag/chain_s",
         "/roles/collect/governor/parts_max",
         "/memory/collect/used_bytes",
+        "/seen",
+        "/traffic",
+        "/alerts_ended",
     ] {
         let (parent, key) = path.rsplit_once('/').unwrap();
         let mut without: Value = serde_json::from_str(&golden("status")).unwrap();
@@ -1482,7 +1490,7 @@ fn example(file: &str, anchor: &str, command: &str) -> String {
 /// unchanged, a role that does not run and an engine with no reading absent.
 #[test]
 fn status_of_cli_md() {
-    let text = example("cli.md", "status", "$ ./bigbrotr status --json");
+    let text = example("cli.md", "status", "$ bigbrotr status --json");
     let back = round_trip("status", &text).unwrap();
     assert_eq!(
         serde_json::from_str::<Ordered>(&back).unwrap(),
@@ -1491,7 +1499,46 @@ fn status_of_cli_md() {
     let value: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(schema_errors("status", &value), Vec::<String>::new());
     assert!(value["roles"].get("serve").is_none());
-    assert_eq!(value["alerts"][0]["name"], "BackupLate");
+    assert_eq!(value["alerts"], json!([]));
+}
+
+/// The status document takes the words of the vocabulary: a share of a counted whole is `*_share`, a guard is a guard,
+/// and the paused collect of api.md#res-status is a state of its own. Source of truth: docs/spec/api.md#res-status (the
+/// sentence on the words) and docs/spec/README.md#vocabulary.
+#[test]
+fn status_takes_the_words_of_the_vocabulary() {
+    let status: Value = serde_json::from_str(&golden("status")).unwrap();
+    for path in [
+        "/roles/collect/ingest/dedupe_hit_share",
+        "/roles/collect/ingest/repeated_bodies_share",
+        "/roles/collect/ingest/received_per_s",
+        "/roles/collect/governor/credit_share",
+        "/roles/collect/governor/merge_pool_share",
+        "/disk/collection_guard_bytes",
+        "/disk/history_guard_bytes",
+        "/disk/days_to_history_guard",
+        "/roles/serve/access_mode",
+    ] {
+        assert!(status.pointer(path).is_some(), "{path}");
+    }
+    let path = format!("{}/schemas/status-1.json", env!("CARGO_MANIFEST_DIR"));
+    let schema: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    for key in keys(&schema).keys() {
+        let name = key.rsplit('.').next().unwrap();
+        assert!(
+            !name.ends_with("_ratio") && !name.contains("_stop_"),
+            "{key}"
+        );
+    }
+    assert_eq!(status["roles"]["collect"]["state"], "paused");
+    let heartbeat = &status["setup"][0];
+    assert_eq!(heartbeat["id"], "heartbeat");
+    assert!(
+        heartbeat["fix"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("bigbrotr config env"))
+    );
 }
 
 /// Every key of `bigbrotr.status/1` at v0.2, objects and their keys; `[]` stands for the items of an array. The
@@ -1521,13 +1568,13 @@ const V02: &[(&str, &str)] = &[
     ("roles.collect.relays.history_done", "integer"),
     ("roles.collect.ingest", "object"),
     ("roles.collect.ingest.events_per_s", "number"),
-    ("roles.collect.ingest.copies_per_s", "number"),
-    ("roles.collect.ingest.dedupe_hit_ratio", "number"),
-    ("roles.collect.ingest.repeated_bodies_ratio", "number"),
+    ("roles.collect.ingest.received_per_s", "number"),
+    ("roles.collect.ingest.dedupe_hit_share", "number"),
+    ("roles.collect.ingest.repeated_bodies_share", "number"),
     ("roles.collect.governor", "object"),
-    ("roles.collect.governor.credit_ratio", "null|number"),
+    ("roles.collect.governor.credit_share", "null|number"),
     ("roles.collect.governor.parts_max", "integer|null"),
-    ("roles.collect.governor.merge_pool_ratio", "null|number"),
+    ("roles.collect.governor.merge_pool_share", "null|number"),
     ("roles.collect.governor.wanted", "integer"),
     ("roles.collect.governor.delayed_inserts", "integer|null"),
     ("lag", "object"),
@@ -1540,9 +1587,9 @@ const V02: &[(&str, &str)] = &[
     ("disk.used_bytes", "integer"),
     ("disk.free_bytes", "integer"),
     ("disk.refuse_bytes", "integer"),
-    ("disk.collection_stop_bytes", "integer"),
-    ("disk.history_stop_bytes", "integer"),
-    ("disk.days_to_history_stop", "integer|null"),
+    ("disk.collection_guard_bytes", "integer"),
+    ("disk.history_guard_bytes", "integer"),
+    ("disk.days_to_history_guard", "integer|null"),
     ("memory", "object"),
     ("memory.collect", "object"),
     ("memory.collect.used_bytes", "integer|null"),
@@ -1581,7 +1628,13 @@ fn status_keeps_the_keys_of_v02() {
         "generated_current",
         "roles.collect.bottleneck",
         "roles.census.relays.addresses_cdn",
-        "roles.serve.access",
+        "roles.serve.access_mode",
+        "roles.collect.history.days_left",
+        "seen.events_today",
+        "traffic.cap_reached_ms",
+        "disk.volume_bytes",
+        "alerts[].severity",
+        "alerts_ended[].ended_ms",
         "roles.maintain.next[].job",
         "roles.maintain.text_index",
         "roles.maintain.rank",

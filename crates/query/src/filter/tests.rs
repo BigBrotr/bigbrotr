@@ -36,8 +36,8 @@ fn parsed(json: &Value) -> Filter {
 
 // Property: every list over 1,000 values, a tag name that is not one letter and a limit over 500 are refused with
 // `400 invalid-filter` naming the field, a list of exactly 1,000 values and a limit of 500 are taken, and an absent
-// limit is 100. Source of truth: docs/spec/security.md#input-limits ("Filter lists": 1,000 values per list, `limit` at
-// most 500) and docs/spec/api.md#pagination (default 100).
+// limit is 100; a page by arrival has at least 1 event. Source of truth: docs/spec/security.md#input-limits ("Filter
+// lists": 1,000 values per list, `limit` at most 500), docs/spec/api.md#pagination (default 100) and #arrival.
 #[test]
 fn limits() {
     let ids = |n: usize| Value::from((0..n).map(hex64).collect::<Vec<_>>());
@@ -100,6 +100,12 @@ fn limits() {
         );
     }
     assert_eq!(parsed(&json!({ "limit": 500 })).limit, 500);
+    assert_eq!(parsed(&json!({ "limit": 0 })).limit, 0);
+    // the read of a page refuses it, not the parser: a count takes the same filter and has no page
+    let page = |limit: u16| parsed(&json!({ "limit": limit, "order": "arrival" }));
+    let problem = page(0).check().unwrap_err().problem();
+    assert_eq!((problem.status, &*problem.errors[0].field), (400, "limit"));
+    assert!(page(1).check().is_ok());
     assert_eq!(parsed(&json!({ "limit": 0 })).limit, 0);
     assert_eq!(parsed(&json!({ "kinds": [1] })).limit, DEFAULT_LIMIT);
     assert_eq!(DEFAULT_LIMIT, 100);

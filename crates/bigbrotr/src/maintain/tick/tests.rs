@@ -90,7 +90,7 @@ fn collect(row_ms: i64, part_ms: i64) -> row::Governor {
 fn counting(ms: i64, rejected: i64, bodies: f64) -> row::Governor {
     let mut g = collect(ms, ms);
     g.rejected = rejected;
-    g.stages["collect"]["ingest"]["repeated_bodies_ratio"] = bodies.into();
+    g.stages["collect"]["ingest"]["repeated_bodies_share"] = bodies.into();
     g
 }
 

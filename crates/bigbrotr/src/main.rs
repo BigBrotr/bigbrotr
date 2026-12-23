@@ -27,8 +27,11 @@ mod status;
 
 use std::process::ExitCode;
 
+use bigbrotr_census::CensusCmd;
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
 use bigbrotr_jobs::JobsCmd;
+use bigbrotr_jobs::io::{self, IoCmd, export};
+use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::migrations::Machine;
 use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::backup::list::{ListDoc, NOT_ITS_CURSOR};
@@ -48,8 +51,11 @@ fn main() -> ExitCode {
         Ok(cli) => cli,
         Err(e) => return ExitCode::from(usage(e)),
     };
-    logs::init(&cli.global, cli.command.is_role());
+    logs::init(&cli.global, cli.command.role().is_some());
     let out = Out::new(&cli.global);
+    if let Some(role) = cli.command.role() {
+        out.role(role);
+    }
     ExitCode::from(run(cli.command, &cli.global, &out))
 }
 
@@ -134,10 +140,10 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health {
             role: Role::Collect,
         } => collect::health(out),
-        Command::Census(cmd) => census::command(&cmd, global, out),
+        Command::Census(CensusCmd::Census) => census::role(global, out),
         Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
-        Command::Status(args) => status::command(&args, global, out),
+        Command::Status(args) => status::command(args, global, out),
         Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
         Command::Completions { shell } => ended(deploy::completions(shell), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
@@ -158,8 +164,57 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Coverage(args) => ended(read::coverage(&args), out),
         Command::Query(args) => ended(read::query(&args), out),
         Command::Stats(cmd) => ended(read::stats(&cmd), out),
-        // No command yet: the first one of `IoCmd` (#712, #2005) gets its arm here.
-        Command::Jobs(JobsCmd::Io(cmd)) => match cmd {},
+        Command::Jobs(JobsCmd::Io(IoCmd::Export(cmd))) => {
+            let Some(file) = file_of_store(global, config::seeds::Seeds::load()) else {
+                return Failure::config(
+                    "export does not start".into(),
+                    "export needs disk_free_min of [resources], and the configuration file was not read or did not \
+                     pass its check"
+                        .into(),
+                    vec![
+                        "run it with the file of this install: -c <file> or BIGBROTR_CONFIG; bigbrotr config check -c \
+                         <file> names its errors"
+                            .into(),
+                    ],
+                )
+                .print(out);
+            };
+            let ((ch, pg), runtime) = match engines_and_runtime(out) {
+                Ok(ready) => ready,
+                Err(code) => return code,
+            };
+            let version = bigbrotr_net::VERSION;
+            let (version, commit) = version.split_once('+').unwrap_or((version, ""));
+            let mut done = String::new();
+            let ran = runtime.block_on(async {
+                let store = Store::connect(&ch, &pg).await?;
+                let job = Job {
+                    store: &store,
+                    postgres_url: &pg,
+                    disk_free_min: file.disk_free_min,
+                };
+                let now_ms = bigbrotr_core::unix_ms(std::time::SystemTime::now());
+                let run = export::Run {
+                    job,
+                    version,
+                    commit,
+                    now_ms,
+                };
+                cmd.run(run, &mut |said| match said {
+                    export::Said::Done { .. } => done = said.to_string(),
+                    _ => out.step(|_| said.to_string()),
+                })
+                .await
+            });
+            match ran {
+                Ok(Some(manifest)) => out.document(&manifest, |_| done),
+                Ok(None) => 0,
+                Err(io::Error::Job(bigbrotr_jobs::Error::Store(e))) => {
+                    Failure::store(&e).print(out)
+                }
+                Err(e) => out.problem(&e.problem(), e.exit_code()),
+            }
+        }
         // #638: upgrade.
         Command::Upgrade(_) => ended(unbuilt("upgrade"), out),
         Command::Maintain => maintain::role(global, out),

@@ -97,3 +97,43 @@ fn month_across_days() {
         (DEC_1 + 31, 0, 2 * GB, 310 * GB / 31 - 2 * GB)
     );
 }
+
+// Property: the next day with a quota is tomorrow when tomorrow has one, by the same formula as tomorrow itself; else the
+// 1st of the next month, when that day has one; else none. The live of the day in progress counts as the larger of its
+// bytes so far and those of the day before. Source of truth: the formula of docs/spec/flow.md#transfer, by hand for a cap
+// of 310 GB, 10 GB a day of December 2026 and January 2027; February 2027 has 28 days.
+#[test]
+fn next_quota_cases() {
+    let cap = 310 * GB;
+    // (day of December, used, live today, history today, live of the last day; GB) and the next day from December 1.
+    for (day, [used, live, history, last], want) in [
+        (0, [11, 1, 10, 0], Some(1)),
+        (9, [100, 1, 10, 1], Some(10)),
+        // The cap is reached, by a byte or by far, also on the last day.
+        (9, [310, 1, 10, 1], Some(31)),
+        (9, [400, 1, 10, 1], Some(31)),
+        (30, [400, 1, 10, 1], Some(31)),
+        (30, [200, 1, 10, 1], Some(31)),
+        // 1 GB a day left for 21 days, and live takes 2: so far today, or yesterday.
+        (9, [288, 2, 0, 0], Some(31)),
+        (9, [288, 0, 0, 2], Some(31)),
+        // Live takes as much as a day of January has.
+        (9, [400, 10, 0, 0], None),
+        (9, [400, 0, 0, 10], None),
+        (30, [10, 10, 0, 0], None),
+    ] {
+        let count = MonthCount {
+            day: DEC_1 + day,
+            used: used * GB,
+            live_today: live * GB,
+            history_today: history * GB,
+            live_last_day: last * GB,
+        };
+        let next = count.next_quota(cap);
+        assert_eq!(next, want.map(|day| DEC_1 + day), "{day}: {count:?}");
+        if next == Some(DEC_1 + day + 1) && live >= last {
+            assert!(count.at(at(DEC_1 + day + 1, 0)).quota(cap) > 0, "{count:?}");
+        }
+    }
+    assert_eq!(MonthCount::start(at(DEC_1, 0)).next_quota(0), None);
+}

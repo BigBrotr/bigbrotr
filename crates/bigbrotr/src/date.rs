@@ -90,6 +90,16 @@ impl Date {
         }
     }
 
+    /// The first day of its month.
+    pub(crate) fn month_start(self) -> Date {
+        Date { day: 1, ..self }
+    }
+
+    /// Its first instant, Unix ms.
+    pub(crate) fn start_ms(self) -> i64 {
+        self.days() * 86_400_000
+    }
+
     /// Days since 1970-01-01.
     pub(crate) fn days(self) -> i64 {
         let y = i64::from(self.year) - i64::from(self.month <= 2);

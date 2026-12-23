@@ -22,7 +22,7 @@ use bigbrotr_core::doc::{ProblemDoc, ProblemType};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::{Network, RelayUrl};
-use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId};
+use bigbrotr_core::{Class, EventId, KindPolicy, Level, RelayId, SessionId, shell_word};
 use bigbrotr_net::actor::{self, Ids, Limits, Report, Shared, Stop};
 use bigbrotr_net::addr::{CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Table, TokioClock};
 use bigbrotr_net::dial::{DialError, Guard, Resolve};
@@ -33,7 +33,7 @@ use schemars::JsonSchema;
 use serde::Serialize;
 use tokio::sync::mpsc;
 
-use crate::cli::{Class as Exit, Failure, Out, Style, shell_word};
+use crate::cli::{Class as Exit, Failure, Out, Style};
 use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::MESSAGE_POOL;
 use crate::date::unix_ms;

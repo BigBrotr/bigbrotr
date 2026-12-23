@@ -1,0 +1,162 @@
+//! The marks of a level raise and the rebuild that each brings (docs/spec/statistics.md#level-raise).
+
+use bigbrotr_jobs::stats::rebuild;
+
+use crate::overlap::monthly_rows;
+use crate::rig::{D, Ev, ONE, Rig, T, after, hex32};
+
+/// The rows of `level_raise` of the table `of`: table, kind, state, late, the raise in Unix seconds, and whether it was
+/// rebuilt.
+async fn marks(rig: &Rig, of: &str) -> Vec<String> {
+    let rows = rig
+        .db
+        .postgres()
+        .query(
+            "SELECT concat_ws(' ', tbl, kind, state, late, extract(epoch FROM raised)::bigint, \
+                              (rebuilt_at IS NOT NULL)::text) \
+             FROM level_raise WHERE tbl = $1 ORDER BY kind",
+            &[&of],
+        )
+        .await
+        .unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+/// Writes a `config_log` row of the second `at`.
+async fn levels(rig: &Rig, at: u64, levels: &str) {
+    rig.ch(&format!(
+        "INSERT INTO config_log (at, config_hash, provenance, levels) \
+         VALUES (toDateTime64({at}, 3, 'UTC'), unhex(repeat('00', 32)), 'all', '{levels}')"
+    ))
+    .await;
+}
+
+// Property: a `config_log` row that raises kind 5 from `meta` marks `deletion` as `waiting` with the time of that row,
+// through a rule of the kind, a range or the default; a `skip` or an unreadable row between the two hides no raise; a
+// raise of kind 30023 or kind 1 from `meta` and one of kind 62 from `lean` do not mark it, and no raise marks `current`. A
+// mark is written once: a rebuilt one stays `done` at the next run, and a new raise makes it wait again and keeps the
+// time of its last rebuild. A raise of `default` marks `facet_month` for every kind that is stored, all but the 10,000
+// ephemeral ones. Source of truth: the rows of `config_log` written here, docs/spec/statistics.md#level-raise.
+#[tokio::test]
+async fn level_raise_marks() {
+    let rig = Rig::new().await;
+    levels(
+        &rig,
+        T,
+        r#"{"1":"meta","30023":"meta","5":"meta","62":"lean","default":"full"}"#,
+    )
+    .await;
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "deletion").await, Vec::<String>::new());
+    levels(
+        &rig,
+        T + 1,
+        r#"{"5":"meta","62":"full","default":"full","encrypted":"lean"}"#,
+    )
+    .await;
+    rig.run(D).await;
+    assert_eq!(
+        marks(&rig, "deletion").await,
+        Vec::<String>::new(),
+        "kinds 1, 30023, 62"
+    );
+
+    levels(
+        &rig,
+        T + 2,
+        r#"{"0-9":"lean","62":"skip","default":"meta","encrypted":"lean"}"#,
+    )
+    .await;
+    rig.run(D).await;
+    let raised = format!("deletion 5 waiting 0 {} false", T + 2);
+    assert_eq!(marks(&rig, "deletion").await, [raised]);
+    rig.pg("UPDATE level_raise SET state = 'done', rebuilt_at = now(), late = 4")
+        .await;
+    rig.run(D).await;
+    let done = format!("deletion 5 done 4 {} true", T + 2);
+    assert_eq!(marks(&rig, "deletion").await, std::slice::from_ref(&done));
+
+    levels(&rig, T + 3, r#"{"default":"meta","regular":"meta"}"#).await;
+    levels(&rig, T + 4, r#"{"5":"skip","default":"meta"}"#).await;
+    levels(&rig, T + 5, "no levels").await;
+    rig.run(D).await;
+    assert_eq!(marks(&rig, "deletion").await, [done]);
+    levels(&rig, T + 6, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    let both = [
+        format!("deletion 5 waiting 0 {} true", T + 6),
+        format!("deletion 62 waiting 0 {} false", T + 6),
+    ];
+    assert_eq!(marks(&rig, "deletion").await, both);
+    assert_eq!(marks(&rig, "current").await, Vec::<String>::new());
+    let facet = marks(&rig, "facet_month").await;
+    let of_default = facet
+        .iter()
+        .filter(|mark| mark.contains(&format!(" waiting 0 {} ", T + 6)));
+    assert_eq!((facet.len(), of_default.count()), (55_536, 55_536));
+}
+
+// Property: a raise of kind 1 from `lean` to `full` writes one mark, for `facet_month`, and one of kind 5 from `meta`
+// writes one for `facet_month` beside that of `deletion`; a raise with its mark is not marked again, and a lowered level
+// marks nothing. One day after the raise the trigger rebuilds the two tables: an event whose richer row came meanwhile
+// moves to its new level in the facet `level`, and stays in the cells of the other facets; every mark is `done`. Source
+// of truth: docs/spec/statistics.md#level-raise, and the rows written here.
+#[tokio::test]
+async fn facet_month_marked() {
+    let rig = Rig::new().await;
+    monthly_rows(&rig).await;
+    rig.pg("UPDATE derived SET canon = 0").await;
+    let note = Ev::new(1, &hex32(1, 1), T, &hex32(1, 1), D);
+    let request = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D);
+    rig.write(&[note.clone().level("lean"), request.clone().level("meta")])
+        .await;
+    let low = r#"{"1":"lean","5":"meta","7":"full","default":"lean","encrypted":"lean"}"#;
+    levels(&rig, T, low).await;
+    rig.run(D).await;
+    for table in ["deletion", "facet_month"] {
+        assert_eq!(marks(&rig, table).await, Vec::<String>::new());
+    }
+    let cells = "SELECT facet, kind, value, sum(events) FROM facet_month FINAL GROUP BY ALL ORDER BY facet, kind, value";
+    // 2026-12-09 is a Wednesday.
+    let with_levels = |note: &str, request: &str| {
+        [
+            "hour 1 48 1".to_owned(),
+            "hour 5 48 1".to_owned(),
+            format!("level 1 {note} 1"),
+            format!("level 5 {request} 1"),
+            "size 1 1 1".to_owned(),
+            "size 5 1 1".to_owned(),
+        ]
+    };
+    assert_eq!(rig.read(cells).await, with_levels("lean", "meta"));
+
+    let one = r#"{"1":"full","5":"meta","7":"lean","default":"lean","encrypted":"lean"}"#;
+    levels(&rig, T + 1, one).await;
+    rig.run(D).await;
+    let first = format!("facet_month 1 waiting 0 {} false", T + 1);
+    assert_eq!(marks(&rig, "facet_month").await, [first.as_str()]);
+    assert_eq!(marks(&rig, "deletion").await, Vec::<String>::new());
+    let five = r#"{"1":"full","5":"lean","7":"lean","default":"lean","encrypted":"lean"}"#;
+    levels(&rig, T + 2, five).await;
+    rig.run(D).await;
+    let second = format!("facet_month 5 waiting 0 {} false", T + 2);
+    assert_eq!(marks(&rig, "facet_month").await, [first, second]);
+    let request_mark = format!("deletion 5 waiting 0 {} false", T + 2);
+    assert_eq!(marks(&rig, "deletion").await, [request_mark]);
+
+    rig.write(&[note, request.level("lean")]).await;
+    let report = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    assert!(report.unwrap().failed.is_empty());
+    assert_eq!(rig.read(cells).await, with_levels("full", "lean"));
+    let left = "SELECT count(*) FROM level_raise WHERE state != 'done' OR rebuilt_at IS NULL";
+    let left = rig.db.postgres().query_one(left, &[]).await.unwrap();
+    assert_eq!(left.get::<_, i64>(0), 0);
+    let epochs = "SELECT array_agg(tbl ORDER BY tbl) FROM derived WHERE epoch > 3";
+    let rebuilt = rig.db.postgres().query_one(epochs, &[]).await.unwrap();
+    assert_eq!(
+        rebuilt.get::<_, Vec<String>>(0),
+        ["deletion", "facet_month"]
+    );
+    let again = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    assert!(again.is_none(), "{again:?}");
+}

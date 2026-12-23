@@ -1,9 +1,9 @@
 //! Property: each v0.3 read document renders to the text of its example in docs/spec/cli.md, with the lines of v0.4
 //! and v0.5 left out as the release columns of docs/spec/cli.md#relay and #event say. Source of truth: the examples
 //! of the specification, read from docs/spec/cli.md and docs/spec/api.md at test time (the documents of api.md as
-//! `crates/core/tests/golden/` holds them, checked equal to api.md by the core tests). The comparison is line by
-//! line with each run of spaces as one: docs/spec/cli.md fixes the content of a text, not its look; `table_columns`
-//! below checks the look of the tables.
+//! `crates/core/tests/golden/` holds them, checked equal to api.md by the core tests). `status` is compared space by
+//! space, as docs/spec/cli.md#first-screen asks; the texts of `relay` and `event` line by line with each run of spaces
+//! as one, and `table_columns` below checks the look of the tables.
 
 use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
@@ -51,11 +51,12 @@ fn assert_content(got: &str, want: &str) {
 #[test]
 fn status_of_cli_md() {
     let doc: StatusDoc = serde_json::from_value(cli_status()).unwrap();
-    let want = output("cli.md", "status", "$ ./bigbrotr status");
-    assert_content(&status(&doc, &TTY), &want);
+    let want = output("cli.md", "status", "$ bigbrotr status");
+    let got = status(&doc, &TTY);
+    assert!(got == want, "\n--- got\n{got}--- want\n{want}");
     // `-q`: the verdict line alone (docs/spec/cli.md#output).
     let quiet = Style { quiet: true, ..TTY };
-    assert_content(&status(&doc, &quiet), want.lines().next().unwrap());
+    assert_eq!(status(&doc, &quiet), "verdict   ok\n");
 }
 
 /// The lines of `relay show` whose fields come at v0.4 or v0.5 (docs/spec/cli.md#relay, the table of lines), with

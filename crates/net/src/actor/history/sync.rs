@@ -220,7 +220,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut served = 0;
         while let Some(mut p) = todo.pop() {
             if counts && p.count.is_none() {
-                match self.count(&p).await {
+                match self.count(&p, s).await {
                     Counted::Of(c) => {
                         p.count = Some(c);
                         if !c.approximate {
@@ -270,7 +270,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     if age(&p, top) {
                         // The set can grow past the proof between its `COUNT` and its `NEG-OPEN`: its count of now
                         // must prove it again. One request, at the end of the session.
-                        match self.count(&p).await {
+                        match self.count(&p, s).await {
                             Counted::Of(c) => {
                                 p.count = Some(c);
                                 if !c.approximate {
@@ -304,7 +304,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     }
 
     /// The relay's `COUNT` of the piece, inside the host ceiling.
-    async fn count(&mut self, p: &Piece) -> Counted {
+    async fn count(&mut self, p: &Piece, s: &mut Running) -> Counted {
         if let Err(status) = self.may_ask() {
             return Counted::End(status);
         }
@@ -325,7 +325,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut deadline = self.deadline();
         let mut none = None;
         loop {
-            let read = self.read(&mut socket, None, &mut none, &mut deadline).await;
+            let read = self
+                .read(&mut socket, Some(s), &mut none, &mut deadline)
+                .await;
             let (text, _permit) = match read {
                 Read::Text(text, permit, _) => (text, permit),
                 Read::Silent => {
@@ -334,7 +336,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Counted::Unsupported;
                 }
                 // At credit 0 the answer does not wait for credit, and the socket drops with it.
-                Read::NoCredit(_) => return Counted::End(Status::NoCredit),
+                Read::NoCredit => return Counted::End(Status::NoCredit),
                 Read::Closed | Read::Limit | Read::Stopped => {
                     return Counted::End(Status::Interrupted);
                 }
@@ -392,8 +394,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One reconciliation of the piece against the local ids inside it. Its `NEG-OPEN` counts in the host ceiling,
     /// its `NEG-MSG` rounds do not; each goes out with the permit for its answer: twice the last answer, at most
     /// the NIP-77 message limit (docs/spec/flow.md#permits, item 3). At credit 0 that permit does not come, and an
-    /// answer past it is not read: `no_credit`. `messages` and `bytes` count the `NEG-OPEN` and `NEG-MSG` frames both
-    /// ways, the traffic of the bytes per remote id (docs/spec/collect.md#nip77).
+    /// answer past it is not read: `no_credit`.
     pub(super) async fn reconcile(
         &mut self,
         p: &Piece,
@@ -417,12 +418,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
         let open = client.open(self.ctx.history_kinds.asked()).encode();
-        let sent = open.len();
         let mut socket = match self.request(open, &mut reserve).await {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),
         };
-        s.frame(sent);
         s.sent = Some(self.ctx.shared.clock.now());
         // No frame of the relay came since our last NIP-77 frame: a close or a `NOTICE` now answers that frame.
         let mut fresh = true;
@@ -448,7 +447,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     return Reconciled::End(Status::Interrupted);
                 }
                 // At credit 0 a frame past the reservation is not read, and the socket drops with it.
-                Read::NoCredit(_) => return Reconciled::End(Status::NoCredit),
+                Read::NoCredit => return Reconciled::End(Status::NoCredit),
                 Read::Limit | Read::Stopped => {
                     return Reconciled::End(Status::Interrupted);
                 }
@@ -490,9 +489,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             match &msg {
                 RelayMsg::NegMsg { sub: of, payload } if *of == sub => {
-                    s.frame(text.len());
                     largest = largest.max(u64::try_from(payload.len()).unwrap_or(u64::MAX));
                     rounds = rounds.saturating_add(1);
+                    s.cost.pages += 1;
                 }
                 RelayMsg::NegErr { sub: of, .. } if *of == sub => {}
                 // A late frame of an earlier reconciliation.
@@ -521,9 +520,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         return Reconciled::End(Status::Interrupted);
                     };
                     reserve = Some(permit);
-                    let next = next.encode();
-                    s.frame(next.len());
-                    if write(&mut socket, Message::text(next)).await.is_err() {
+                    if write(&mut socket, Message::text(next.encode()))
+                        .await
+                        .is_err()
+                    {
                         return Reconciled::End(Status::Interrupted);
                     }
                     if let Some(take) = take {
@@ -679,6 +679,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         drop(reserve);
         self.unsubscribe(&sub).await;
+        s.cost += r.cost;
         s.found = s.found.saturating_add(r.found);
         for (reason, n) in r.rejected {
             let count = s.rejected.entry(reason).or_default();
