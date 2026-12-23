@@ -3081,3 +3081,146 @@ async fn list_from_before_env() {
     std::fs::remove_file(&credentials_file).unwrap();
     clean(&target).await;
 }
+
+/// The run `run` of the ranking at insert day 20,800, `converged` or not, with two keys in `rank` when it converged: as
+/// the ranking job leaves them (docs/spec/statistics.md#rank).
+pub(crate) async fn ranking_run(db: &TempDb, run: u32, converged: bool) {
+    let mut sql = vec![format!(
+        "INSERT INTO rank_runs SELECT {run}, 20800, '2026-12-13 02:00:00.000', '2026-12-13 02:00:1{run}.500', \
+         [unhex(repeat('01', 32)), unhex(repeat('02', 32))], unhex(repeat('ee', 32)), 1, 3, 2, 1, 4, 1, 80, 0.5, \
+         {}, 2, 0.625, unhex(repeat('00', 32))",
+        u8::from(converged)
+    )];
+    if converged {
+        sql.push(format!(
+            "INSERT INTO rank SELECT {run}, unhex(repeat('0{n}', 32)), number, 0.625 - number / 4, 100 - number * 50, \
+             number + 1, {run}, 77, 3, 2, 1, 1, 4 FROM numbers(2)",
+            n = 1 + run % 2
+        ));
+    }
+    for q in sql {
+        db.clickhouse().query(&q).execute().await.unwrap();
+    }
+}
+
+/// The rows of `rank_runs`, of `rank` and of `bb.rank` on `db`, each in hex: the keys in them are no text.
+async fn ranking(db: &TempDb) -> [Vec<String>; 3] {
+    let target = bigbrotr_store::migrations::Target {
+        database: db.name().to_owned(),
+        reads_threads: 1,
+    };
+    let mut out = [const { Vec::new() }; 3];
+    for (rows, from) in out.iter_mut().zip([
+        "bigbrotr.rank_runs ORDER BY run",
+        "bigbrotr.rank ORDER BY run, node",
+        "bb.rank ORDER BY position",
+    ]) {
+        *rows = db
+            .clickhouse()
+            .query(&target.statement(&format!(
+                "SELECT hex(formatRowNoNewline('JSONCompactEachRow', *)) FROM (SELECT * FROM {from})"
+            )))
+            .fetch_all()
+            .await
+            .unwrap();
+    }
+    out
+}
+
+// Property (docs/spec/deploy.md#backup, "What a backup holds"): a backup holds the ranking, by the storage policy of its
+// tables: `rank_runs` with a run that did not converge, and the kept runs of `rank`. A restore on empty engines gives
+// the same rows and the same answer of `bb.rank`. A partition that maintain dropped between two backups is in the second
+// one no more, and the kept one stays on its piece. Restricted: a backup of an installation with no run, and one whose
+// manifest names neither table (as a build before them wrote it), verify and restore, and give no ranking. Source of
+// truth: the rows of A, read before the restore; the runs written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rank_runs_come_back() {
+    use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
+    let a = TempDb::new().await;
+    let target = target(&a).await;
+    let t0 = start();
+    let verified = async |id: &str| {
+        let v = Verify {
+            disk_free_min: DiskFreeMin::Bytes(1),
+            lock_wait: Duration::from_secs(5),
+            sample: 1,
+        };
+        let ended = verify::run(a.store(), &target, Some(id), Scope::All, &v)
+            .await
+            .unwrap();
+        assert!(matches!(&ended, Ended::Done(doc) if doc.ok), "{ended:?}");
+    };
+    let restored = async |id: &str| {
+        let b = TempDb::unmigrated().await;
+        let doc = super::restore::onto(&b, &target, id).await.unwrap();
+        assert!(doc.ok, "{doc:?}");
+        ranking(&b).await
+    };
+    let named = |m: &Manifest| -> Vec<(String, String)> {
+        m.tables
+            .iter()
+            .filter(|e| e.table.starts_with("rank"))
+            .map(|e| (e.table.clone(), e.partition.clone()))
+            .collect()
+    };
+    let parts = |list: &[(&str, &str)]| -> Vec<(String, String)> {
+        list.iter()
+            .map(|(t, p)| ((*t).to_owned(), (*p).to_owned()))
+            .collect()
+    };
+
+    let none = run(a.store(), &target, plan(t0)).await.unwrap();
+    assert_eq!(named(&manifest(&target, &none.id).await), parts(&[]));
+    verified(&none.id).await;
+    assert_eq!(
+        restored(&none.id).await,
+        [const { Vec::<String>::new() }; 3]
+    );
+
+    for (n, converged) in [(1, true), (2, false), (3, true)] {
+        ranking_run(&a, n, converged).await;
+    }
+    let first = run(a.store(), &target, plan(t0 + 60)).await.unwrap();
+    let m1 = manifest(&target, &first.id).await;
+    assert_eq!(
+        named(&m1),
+        parts(&[("rank", "1"), ("rank", "3"), ("rank_runs", "all")])
+    );
+    let before = ranking(&a).await;
+    assert_eq!(before.each_ref().map(Vec::len), [3, 4, 2]);
+    verified(&first.id).await;
+    assert_eq!(restored(&first.id).await, before);
+
+    ranking_run(&a, 4, true).await;
+    a.clickhouse()
+        .query("ALTER TABLE rank DROP PARTITION 1")
+        .execute()
+        .await
+        .unwrap();
+    let second = run(a.store(), &target, plan(t0 + 120)).await.unwrap();
+    let m2 = manifest(&target, &second.id).await;
+    assert_eq!(
+        named(&m2),
+        parts(&[("rank", "3"), ("rank", "4"), ("rank_runs", "all")])
+    );
+    assert_eq!(entry(&m2, "rank", "3"), entry(&m1, "rank", "3"));
+    let after = ranking(&a).await;
+    assert_eq!(after.each_ref().map(Vec::len), [4, 4, 2]);
+    assert_eq!(restored(&second.id).await, after);
+
+    let mut old = m2.clone();
+    old.tables.retain(|e| !e.table.starts_with("rank"));
+    target
+        .put(
+            &format!("backups/{}/BACKUP.json", second.id),
+            serde_json::to_vec(&old).unwrap(),
+        )
+        .await
+        .unwrap();
+    verified(&second.id).await;
+    assert_eq!(
+        restored(&second.id).await,
+        [const { Vec::<String>::new() }; 3]
+    );
+    clean(&target).await;
+}

@@ -2677,45 +2677,43 @@ On that run the keys at positions 1, 10, 100, 1,000 and 10,000 have rank 100, 99
 
 ```sql
 CREATE TABLE bigbrotr.rank_runs (                -- one row per computation, kept for ever
-  run          UInt32,                           -- a PostgreSQL sequence, never reused
-  as_of        UInt16,                           -- the cut C: an insert day
-  started      DateTime64(3),
-  ended        DateTime64(3),
-  seeds        Array(FixedString(32)),           -- sorted in byte order, no duplicates
-  seeds_hash   FixedString(32),                  -- sha256 of the concatenated sorted seeds
-  algorithm    UInt16,                           -- 1: this section
-  nodes        UInt32,                           -- n: keys of an edge and the seeds
-  listed       UInt32,                           -- nodes whose winner at the cut has known tags
-  dangling     UInt32,                           -- nodes with no out-edge
-  edges        UInt64,
-  aged_lists   UInt32,                           -- listed winners with created_at before T - 365 days
-  passes       UInt16,
-  l1           Float64,                          -- the last L1 change
-  converged    UInt8,
-  floor        UInt32,                           -- keys with a score above 1/n
-  max_score    Float64,                          -- s_max
-  service_key  FixedString(32)                   -- NIP-85 service key of this view; zeros: publication is off
+  run          UInt32 CODEC(ZSTD(3)),                   -- a PostgreSQL sequence, never reused
+  as_of        UInt16 CODEC(ZSTD(3)),                   -- the cut C: an insert day
+  started      DateTime64(3) CODEC(ZSTD(3)),
+  ended        DateTime64(3) CODEC(ZSTD(3)),
+  seeds        Array(FixedString(32)) CODEC(ZSTD(3)),   -- sorted in byte order, no duplicates
+  seeds_hash   FixedString(32) CODEC(ZSTD(3)),          -- sha256 of the concatenated sorted seeds
+  algorithm    UInt16 CODEC(ZSTD(3)),                   -- 1: this section
+  nodes        UInt32 CODEC(ZSTD(3)),                   -- n: keys of an edge and the seeds
+  listed       UInt32 CODEC(ZSTD(3)),                   -- nodes whose winner at the cut has known tags
+  dangling     UInt32 CODEC(ZSTD(3)),                   -- nodes with no out-edge
+  edges        UInt64 CODEC(ZSTD(3)),
+  aged_lists   UInt32 CODEC(ZSTD(3)),                   -- listed winners with created_at before T - 365 days
+  passes       UInt16 CODEC(ZSTD(3)),
+  l1           Float64 CODEC(ZSTD(3)),                  -- the last L1 change
+  converged    UInt8 CODEC(ZSTD(3)),
+  floor        UInt32 CODEC(ZSTD(3)),                   -- keys with a score above 1/n
+  max_score    Float64 CODEC(ZSTD(3)),                  -- s_max
+  service_key  FixedString(32) CODEC(ZSTD(3))           -- NIP-85 service key of this view; zeros: publication is off
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 CREATE TABLE bigbrotr.rank (                     -- the last 2 converged runs in full
-  run            UInt32,
-  pubkey         FixedString(32),
-  node           UInt32,                         -- the node number: position of the key in byte order
-  score          Float64,
-  rank           UInt8,                          -- the scaled rank, 0 to 100
-  position       UInt32,                         -- 1 = the largest score; ties by pubkey ascending
-  followers      UInt32,                         -- in-degree in the run's graph
-  first_ca       UInt64,                         -- author_counts at the cut; 18446744073709551615: none
-  posts          UInt64,
-  replies        UInt64,
-  reactions_recd UInt64,
-  reports_recd   UInt64,
-  reports_sent   UInt64
+  run            UInt32 CODEC(ZSTD(3)),
+  pubkey         FixedString(32) CODEC(ZSTD(3)),
+  node           UInt32 CODEC(ZSTD(3)),                 -- the node number: position of the key in byte order
+  score          Float64 CODEC(ZSTD(3)),
+  rank           UInt8 CODEC(ZSTD(3)),                  -- the scaled rank, 0 to 100
+  position       UInt32 CODEC(ZSTD(3)),                 -- 1 = the largest score; ties by pubkey ascending
+  followers      UInt32 CODEC(ZSTD(3)),                 -- in-degree in the run's graph
+  first_ca       UInt64 CODEC(ZSTD(3)),                 -- author_counts at the cut; 18446744073709551615: none
+  posts          UInt64 CODEC(ZSTD(3)),
+  replies        UInt64 CODEC(ZSTD(3)),
+  reactions_recd UInt64 CODEC(ZSTD(3)),
+  reports_recd   UInt64 CODEC(ZSTD(3)),
+  reports_sent   UInt64 CODEC(ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
 After a converged run is written, maintain drops every `rank` partition but the two newest (with the drop settings of [data.md#drop-limits](data.md#drop-limits)). `rank_runs` is never truncated or rebuilt; the backup copies it with the statistics tables. Every surface that prints a rank prints its run: as_of, the seeds and their hash, nodes, listed, dangling, edges, passes, converged. A rank without its seeds and cut cannot be cited. Measured on the test corpus beside the rank: 94% of the kind 3 winners (6,035,340) are older than one year (`aged_lists`), and 527,115 nodes are dangling.

@@ -79,6 +79,7 @@ Release: v0.1
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
+| `rank_runs`, `rank` | ClickHouse | record | one computation of the ranking; one key of one of the two newest converged runs ([statistics.md#rank](statistics.md#rank)): no rebuild gives them again, so a backup holds them | — | — | v0.10 |
 | `derived_state` | ClickHouse | derived | a copy of the checkpoint of one derived table, for SQL readers ([statistics.md#checkpoint](statistics.md#checkpoint)) | — | — | v0.3 |
 | `host`, `endpoint`, `relay`, `candidate` | PostgreSQL | coordination | a host name; a scheme, port and parent path of a host; a relay URL with its state; a URL waiting for validation | — | — | `host` and `relay` v0.1; `endpoint` and `candidate` v0.3 |
 | `cursor`, `batch` | PostgreSQL | coordination | where one stream got to; one acknowledged epoch | — | — | v0.1 |
@@ -1393,7 +1394,7 @@ Every 2 s the writer closes an epoch and writes it in a fixed order: `relays` an
 | Progress is never newer than the data | cursors and W move only in the last transaction; a cursor move waits with its final row | `doctor`: cursors beyond acknowledged = 0 |
 | The moves of one cursor are written in the order they were reported (from v0.2) | the final rows that move one cursor keep their report order from the actor to the commit ([flow.md#move-order](flow.md#move-order)) | `admit::final_rows_keep_order`, `chain::held_moves_keep_order`, `chain::moves_never_go_back` |
 | A relay or host has its copy before its first row | the copy is inserted synchronously before the first insert that cites it | `doctor`; `reconcile` copies missing rows both ways |
-| A relay, session or import id is never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse (`import_id` above `imports.id` and `sightings.src`: an import that was cut has sightings and no `imports` row) | restore test with the two stores at different times |
+| A relay, session or import id and the number of a ranking run are never reused | PostgreSQL sequences; after a restore `reconcile` moves them above the maximum in ClickHouse (`import_id` above `imports.id` and `sightings.src`: an import that was cut has sightings and no `imports` row; `rank_run` above `rank_runs.run`) | restore test with the two stores at different times |
 | `events.ins` is the first insert day of the id | the writer copies the stored `ins` from the dedupe map or the body store ([#events](#events)) | statistics validation against the record |
 | No record part was set aside by the engine | fsync on the record tables | `doctor`: no row of `system.detached_parts` for a record table |
 
@@ -1570,7 +1571,7 @@ On the merged test corpus month 2026-03 (157 M rows): `id` 2.79, `first_seen` 1.
 
 Relay ids at import are given in descending order of sightings, so the busy relays have small ids.
 
-<a id="codec-rule"></a>**Every column of a record table names its codec** in the DDL of this file and in its migration: a measured codec (the tables above, `transitions`, `retention`, the `String` and array columns of the small tables), or `CODEC(LZ4)`, which is ClickHouse's default codec written out, so that `system.columns.compression_codec` names it and the test `every_column_names_a_codec` can read it. `LZ4` means "default", and its reason is one of these:
+<a id="codec-rule"></a>**Every column of a record table names its codec** in the DDL of this file and in its migration: a measured codec (the tables above, `transitions`, `retention`, the `String` and array columns of the small tables), the `ZSTD(3)` of the statistics tables (`rank`, `rank_runs`), or `CODEC(LZ4)`, which is ClickHouse's default codec written out, so that `system.columns.compression_codec` names it and the test `every_column_names_a_codec` can read it. `LZ4` means "default", and its reason is one of these:
 
 | Tables | Why the default |
 |---|---|

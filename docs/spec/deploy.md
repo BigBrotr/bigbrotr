@@ -594,7 +594,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 
 | What | How | When |
 |---|---|---|
-| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention` and `headline_log` from v0.4, `transitions` from v0.5) and the statistics tables, `rank_runs` included | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
+| ClickHouse: every record table of [data.md#tables](data.md#tables) (events, sightings, sessions, samples, relays, the census tables, `relay_state_log`, `relay_canon`; `retention` and `headline_log` from v0.4, `transitions` from v0.5, `rank_runs` and `rank` from v0.10); the other statistics tables are built again after a restore ([statistics.md#rebuild](statistics.md#rebuild)) | native `BACKUP` of each partition that changed, as a piece: incremental on the piece that the newest complete manifest names for that partition | daily |
 | PostgreSQL (registry, cursors, jobs, own events, alert state, `backup_proof`) | the binary copies every table but `part_snapshot` itself in one `REPEATABLE READ READ ONLY` transaction, so all tables come from one instant (`COPY … TO STDOUT`, text format, zstd), with the schema version; no `pg_dump` in the image. The text format, not the binary one, because PostgreSQL documents the binary format as less portable across server versions | with each backup |
 | `part_snapshot` | not copied: it holds block numbers of this ClickHouse, and `RESTORE` gives each part new ones; maintain writes it again each day ([data.md#postgresql](data.md#postgresql)) | — |
 | `bigbrotr.toml` and your lines of `.env` | copied as the last `config env` read them: the two files of `deploy/config/` ([The copy for the backup](#install-files)) | with each backup |
@@ -613,7 +613,7 @@ An archive holds what no relay returns: first sighting times, provenance, events
 <target>/backups/<backup id>/BACKUP.json             written last: if it is there, the backup is complete
 ```
 
-`BACKUP.json` (`bigbrotr.backup/1`) names, for every record and statistics table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
+`BACKUP.json` (`bigbrotr.backup/1`) names, for every record table, every partition that exists at backup time (`system.parts`, active parts), the piece that holds its data, the chain of pieces that piece depends on, and the row count of that piece; then the PostgreSQL files with rows and BLAKE3; the config files; the BigBrotr version, the schema version of both engines, the last acknowledged epoch and the insert day of the cut. The keys:
 
 ```json
 { "format": "bigbrotr.backup/1", "id": "2027-02-02T0300Z", "tag": null, "bigbrotr": "0.3.0",

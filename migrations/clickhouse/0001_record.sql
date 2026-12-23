@@ -1057,49 +1057,47 @@ CREATE TABLE IF NOT EXISTS author_counts (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- One row per computation of the ranking, kept for ever: never truncated, never built again. run comes from the
--- PostgreSQL sequence rank_run
+-- One row per computation of the ranking, kept for ever: never truncated, never built again, so a table of the record,
+-- as rank is: a backup holds both. run comes from the PostgreSQL sequence rank_run
 CREATE TABLE IF NOT EXISTS rank_runs (
-  run          UInt32 COMMENT 'Number of the run; a larger one is newer.',
-  as_of        UInt16 COMMENT 'The cut of the graph: an insert day.',
-  started      DateTime64(3) COMMENT 'Start of the computation.',
-  ended        DateTime64(3) COMMENT 'Its end; the latest replaces the others.',
-  seeds        Array(FixedString(32)) COMMENT 'The seed keys, in byte order, none twice.',
-  seeds_hash   FixedString(32) COMMENT 'SHA-256 of the seeds one after the other.',
-  algorithm    UInt16 COMMENT '1: docs/spec/statistics.md#rank.',
-  nodes        UInt32 COMMENT 'Keys of an edge and the seeds.',
-  listed       UInt32 COMMENT 'Nodes whose follow list at the cut has known tags.',
-  dangling     UInt32 COMMENT 'Nodes that follow nobody.',
-  edges        UInt64 COMMENT 'Follows at the cut.',
-  aged_lists   UInt32 COMMENT 'Listed nodes whose list is older than 365 days at the cut.',
-  passes       UInt16 COMMENT 'Passes of the computation.',
-  l1           Float64 COMMENT 'Change of the scores in the last pass.',
-  converged    UInt8 COMMENT '0: the run stopped at its limit of passes and has no row in rank.',
-  floor        UInt32 COMMENT 'Keys with a score above 1 / nodes.',
-  max_score    Float64 COMMENT 'The largest score.',
-  service_key  FixedString(32) COMMENT 'NIP-85 service key of the run; 32 zero bytes: publication is off.'
+  run          UInt32 COMMENT 'Number of the run; a larger one is newer.' CODEC(ZSTD(3)),
+  as_of        UInt16 COMMENT 'The cut of the graph: an insert day.' CODEC(ZSTD(3)),
+  started      DateTime64(3) COMMENT 'Start of the computation.' CODEC(ZSTD(3)),
+  ended        DateTime64(3) COMMENT 'Its end; the latest replaces the others.' CODEC(ZSTD(3)),
+  seeds        Array(FixedString(32)) COMMENT 'The seed keys, in byte order, none twice.' CODEC(ZSTD(3)),
+  seeds_hash   FixedString(32) COMMENT 'SHA-256 of the seeds one after the other.' CODEC(ZSTD(3)),
+  algorithm    UInt16 COMMENT '1: docs/spec/statistics.md#rank.' CODEC(ZSTD(3)),
+  nodes        UInt32 COMMENT 'Keys of an edge and the seeds.' CODEC(ZSTD(3)),
+  listed       UInt32 COMMENT 'Nodes whose follow list at the cut has known tags.' CODEC(ZSTD(3)),
+  dangling     UInt32 COMMENT 'Nodes that follow nobody.' CODEC(ZSTD(3)),
+  edges        UInt64 COMMENT 'Follows at the cut.' CODEC(ZSTD(3)),
+  aged_lists   UInt32 COMMENT 'Listed nodes whose list is older than 365 days at the cut.' CODEC(ZSTD(3)),
+  passes       UInt16 COMMENT 'Passes of the computation.' CODEC(ZSTD(3)),
+  l1           Float64 COMMENT 'Change of the scores in the last pass.' CODEC(ZSTD(3)),
+  converged    UInt8 COMMENT '0: the run stopped at its limit of passes and has no row in rank.' CODEC(ZSTD(3)),
+  floor        UInt32 COMMENT 'Keys with a score above 1 / nodes.' CODEC(ZSTD(3)),
+  max_score    Float64 COMMENT 'The largest score.' CODEC(ZSTD(3)),
+  service_key  FixedString(32) COMMENT 'NIP-85 service key of the run; 32 zero bytes: publication is off.' CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The keys of the two newest converged runs, one partition each
 CREATE TABLE IF NOT EXISTS rank (
-  run            UInt32 COMMENT 'The run (rank_runs).',
-  pubkey         FixedString(32) COMMENT 'The key.',
-  node           UInt32 COMMENT 'Place of the key in byte order, from 0.',
-  score          Float64 COMMENT 'Score of the key; the scores of a run sum to 1.',
-  rank           UInt8 COMMENT 'The scaled rank, 0 to 100.',
-  position       UInt32 COMMENT '1: the largest score; equal scores by key.',
-  followers      UInt32 COMMENT 'Followers in the graph of the run.',
-  first_ca       UInt64 COMMENT 'The columns of author_counts at the cut; 18446744073709551615: no event.',
-  posts          UInt64 COMMENT 'Notes that are no reply.',
-  replies        UInt64 COMMENT 'Replies.',
-  reactions_recd UInt64 COMMENT 'Reactions of other authors.',
-  reports_recd   UInt64 COMMENT 'Reports by other authors.',
-  reports_sent   UInt64 COMMENT 'Reports of the key.'
+  run            UInt32 COMMENT 'The run (rank_runs).' CODEC(ZSTD(3)),
+  pubkey         FixedString(32) COMMENT 'The key.' CODEC(ZSTD(3)),
+  node           UInt32 COMMENT 'Place of the key in byte order, from 0.' CODEC(ZSTD(3)),
+  score          Float64 COMMENT 'Score of the key; the scores of a run sum to 1.' CODEC(ZSTD(3)),
+  rank           UInt8 COMMENT 'The scaled rank, 0 to 100.' CODEC(ZSTD(3)),
+  position       UInt32 COMMENT '1: the largest score; equal scores by key.' CODEC(ZSTD(3)),
+  followers      UInt32 COMMENT 'Followers in the graph of the run.' CODEC(ZSTD(3)),
+  first_ca       UInt64 COMMENT 'The columns of author_counts at the cut; 18446744073709551615: no event.' CODEC(ZSTD(3)),
+  posts          UInt64 COMMENT 'Notes that are no reply.' CODEC(ZSTD(3)),
+  replies        UInt64 COMMENT 'Replies.' CODEC(ZSTD(3)),
+  reactions_recd UInt64 COMMENT 'Reactions of other authors.' CODEC(ZSTD(3)),
+  reports_recd   UInt64 COMMENT 'Reports by other authors.' CODEC(ZSTD(3)),
+  reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3))
 ) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The zap tables of v0.10 (docs/spec/statistics.md#zap-month): the amounts that kind 9735 receipts state. A receipt is
 -- a claim of its publisher: nothing here is verified.

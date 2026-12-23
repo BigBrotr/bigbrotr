@@ -56,6 +56,10 @@ pub(crate) const V010: [&str; 8] = [
     "zap_signer_month",
 ];
 
+/// The two of them that no rebuild gives again: tables of the record, each column with its codec
+/// (docs/spec/data.md#tables).
+const RANKING: [&str; 2] = ["rank", "rank_runs"];
+
 /// The working tables of the day pass (docs/spec/statistics.md#day-job) and of the month step of `selective_absence`,
 /// which each run makes new.
 pub(crate) const WORKING: [&str; 4] = ["absence_pairs", "day_events", "day_new", "day_pairs"];
@@ -118,7 +122,12 @@ async fn stats_tables_sync() {
         .chain(V08)
         .chain(V010)
     {
-        assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
+        if !RANKING.contains(&table) {
+            assert_eq!(of(table), ["derived", "1", "1", "", "ZSTD(3)"], "{table}");
+        }
+    }
+    for table in RANKING {
+        assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
     }
     for table in WORKING.into_iter().chain(["author_month_work", "kinds"]) {
         assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
