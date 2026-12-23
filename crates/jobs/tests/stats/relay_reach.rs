@@ -325,7 +325,7 @@ async fn a_census_day_takes_no_headline_day() {
         .unwrap()
         .unwrap();
     rig.checkpoint("relay_reach", D - 1, "ok").await;
-    let headlines = "SELECT concat(toString(insert_day), ' ', name) FROM headline_log \
+    let headlines = "SELECT concat(toString(toUInt16(insert_day)), ' ', name) FROM headline_log \
                      WHERE name = 'events_total' ORDER BY ALL";
     let ran = rig.run(D).await;
     assert_eq!((ran.closed, ran.days.len()), (None, 1));
