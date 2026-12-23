@@ -465,32 +465,16 @@ mod tests {
         }
     }
 
-    // Property: the views that the files make are the base and lookup views of v0.3 and bb.relay_health_day of v0.5.
-    // Source of truth: the list of docs/spec/data.md#views, written by hand.
+    // Property: the files make each view of the reference and no other. Source of truth: the headings of SCHEMA.md, whose
+    // views are those that the engine lists in a migrated database (test `docs::schema_md_is_fresh`).
     #[test]
     fn made_names_the_views_of_the_files() {
-        assert_eq!(
-            made(),
-            [
-                "coverage",
-                "derived_state",
-                "event",
-                "event_by_id",
-                "events_of",
-                "feed",
-                "help",
-                "presence",
-                "presence_of",
-                "relay",
-                "relay_check_latest",
-                "relay_health_day",
-                "session",
-                "sighting",
-                "sightings_of",
-                "spot_check",
-                "tagged",
-            ]
-        );
+        let reference = include_str!("../../../../migrations/clickhouse/SCHEMA.md");
+        let views: Vec<&str> = reference
+            .lines()
+            .filter_map(|l| l.strip_prefix("## bb."))
+            .collect();
+        assert_eq!(made(), views);
     }
 
     // Property: the column list of a CREATE text reads back each name, type and comment, with quotes, brackets, commas

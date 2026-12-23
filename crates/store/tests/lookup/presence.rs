@@ -243,7 +243,9 @@ fn case_table(rec: &Rec, e: &Ev, relay: u32, t: i64) -> Option<Answer> {
     let unserved = |s: &Ss| {
         s.method == "neg" && (s.unserved.contains(&e.id) || s.missing > n64(s.unserved.len()))
     };
-    let asked = |s: &Ss| s.since <= ca && s.until.is_none_or(|u| ca <= u);
+    // The asked window is since and until of the filter, both included. A session whose filter has no until asked no
+    // window (docs/spec/statistics.md#coverage), whatever its end: it is no reason for refused or not_provable.
+    let asked = |s: &Ss| s.since <= ca && s.until.is_some_and(|u| ca <= u);
     // Row `absent`: a closed req or neg session whose written window covers created_at outside a saturated second,
     // ended by T, the kind not skipped, E not unserved; absent_as_of is the end of the latest such session.
     let proving = closed

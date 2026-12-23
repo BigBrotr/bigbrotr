@@ -593,13 +593,32 @@ pub(crate) async fn export(
     db: &TempDb,
     cmd: ExportCmd,
 ) -> Result<(Option<Manifest>, String), Error> {
-    export_beside(db, cmd, "", async {}).await
+    export_run(db, cmd, NOON, "", async {}).await
+}
+
+/// `export` at the instant `now_ms`.
+pub(crate) async fn export_at(
+    db: &TempDb,
+    cmd: ExportCmd,
+    now_ms: i64,
+) -> Result<(Option<Manifest>, String), Error> {
+    export_run(db, cmd, now_ms, "", async {}).await
 }
 
 /// `export`, which stands still while `then` runs, once it has written the table `at`.
 pub(crate) async fn export_beside(
     db: &TempDb,
     cmd: ExportCmd,
+    at: &str,
+    then: impl Future<Output = ()>,
+) -> Result<(Option<Manifest>, String), Error> {
+    export_run(db, cmd, NOON, at, then).await
+}
+
+async fn export_run(
+    db: &TempDb,
+    cmd: ExportCmd,
+    now_ms: i64,
     at: &str,
     then: impl Future<Output = ()>,
 ) -> Result<(Option<Manifest>, String), Error> {
@@ -614,7 +633,7 @@ pub(crate) async fn export_beside(
         },
         version: "0.4.0",
         commit: "3f9c2ab",
-        now_ms: NOON,
+        now_ms,
     };
     let manifest = cmd
         .run(run, &mut |line| {

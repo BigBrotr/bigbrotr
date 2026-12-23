@@ -20,13 +20,17 @@ const DUCKDB_WORDS: &str = "all analyse analyze and any array as asc asymmetric 
 
 /// The type of each column name, by the rule "Names and types" of the section: one name has one type in every view.
 const TYPES: &[(&str, &str)] = &[
+    ("a_in_b", "Float64"),
     ("absent_as_of", "Nullable(DateTime64(3))"),
     ("access", "String"),
     ("alias_of", "Nullable(String)"),
     ("answered", "UInt16"),
     ("answers", "String"),
     ("as_of", "Nullable(Date)"),
+    ("asked", "Enum8"),
     ("asked_at", "DateTime64(3)"),
+    ("authors", "UInt64"),
+    ("b_in_a", "Float64"),
     ("canon", "UInt32"),
     ("canon_removed", "Nullable(UInt32)"),
     ("cause", "Nullable(String)"),
@@ -35,66 +39,113 @@ const TYPES: &[(&str, &str)] = &[
     ("content", "Nullable(String)"),
     ("content_bytes", "UInt32"),
     ("cost", "String"),
+    ("count_by", "Enum8"),
+    ("covered_s", "UInt32"),
     ("created_at", "UInt64"),
+    ("d", "String"),
     ("day", "Date"),
+    ("declared", "Enum8"),
+    ("declared_authors", "UInt64"),
+    ("declared_events", "UInt64"),
+    ("declared_share", "Nullable(Float64)"),
     ("delay_ms", "Nullable(Int64)"),
+    ("deletion_requested", "Nullable(Bool)"),
     ("discovered_at", "DateTime64(3)"),
     ("discovered_source", "String"),
     ("doc", "Nullable(String)"),
     ("doc_norm", "Nullable(String)"),
     ("epoch", "UInt32"),
+    ("events", "UInt64"),
+    ("events_a", "UInt64"),
+    ("events_b", "UInt64"),
     ("example", "String"),
+    ("expired", "Bool"),
     ("failed", "UInt16"),
     ("family", "Enum8"),
+    ("first_created_at", "UInt64"),
+    ("first_insert_day", "Date"),
     ("first_seen", "DateTime64(3)"),
+    ("followed", "String"),
+    ("follower", "String"),
     ("health", "Nullable(Enum8)"),
     ("id", "String"),
     ("import_id", "Nullable(UInt16)"),
     ("insert_day", "Date"),
+    ("jaccard", "Float64"),
     ("kept_months", "Array(Date)"),
     ("kind", "UInt16"),
+    ("kinds_skipped", "Array(Tuple(UInt16, UInt16))"),
+    ("last_created_at", "UInt64"),
+    ("last_seen", "Nullable(DateTime64(3))"),
     ("level", "Enum8"),
     ("limited", "UInt16"),
+    ("list_id", "String"),
+    ("low_coverage", "Nullable(Bool)"),
+    ("marker", "Nullable(String)"),
     ("method", "String"),
+    ("month", "Date"),
     ("ms", "Nullable(UInt32)"),
     ("network", "Enum8"),
     ("open_ok", "UInt16"),
     ("open_p50_ms", "Nullable(UInt32)"),
     ("outcome", "Enum8"),
     ("parameters", "Nullable(String)"),
+    ("period", "Enum8"),
     ("presence", "String"),
     ("proof", "String"),
     ("pubkey", "String"),
+    ("pubkey_prefix", "String"),
     ("read_ok", "UInt16"),
     ("read_p50_ms", "Nullable(UInt32)"),
     ("reason", "Nullable(String)"),
     ("refused", "UInt16"),
     ("relay", "String"),
+    ("relay_a", "String"),
+    ("relay_b", "String"),
     ("relay_id", "UInt32"),
+    ("relays", "UInt32"),
+    ("relays_collected", "Nullable(UInt64)"),
+    ("relays_covered", "Nullable(UInt64)"),
     ("round_outcome", "Nullable(Enum8)"),
     ("rounds", "UInt16"),
+    ("scope", "Nullable(String)"),
     ("session", "UInt64"),
     ("sessions", "UInt64"),
+    ("shared", "UInt64"),
     ("sig", "Nullable(String)"),
+    ("start", "Date"),
     ("state", "Nullable(Enum8)"),
     ("state_reason", "Nullable(String)"),
     ("status", "Enum8"),
+    ("statuses", "Map(String, UInt32)"),
     ("t_from", "UInt64"),
     ("t_to", "UInt64"),
     ("table_name", "String"),
     ("tags", "Array(Array(String))"),
+    ("tags_known", "Bool"),
+    ("target", "String"),
     ("type", "Enum8"),
     ("unknown", "UInt16"),
     ("updated", "DateTime64(3)"),
     ("url", "String"),
+    ("vanish_requested", "Nullable(Bool)"),
+    ("versions", "UInt64"),
     ("view", "String"),
+    ("weighted_share", "Nullable(Float64)"),
+    ("window_s", "UInt32"),
     ("write_ok", "UInt16"),
 ];
 
 /// The columns of a view whose type is not the one of `TYPES`: the state of a derived table is never missing, the id of
-/// a session is its number, and `bb.session` keeps the enums of its table.
+/// a session is its number, and `bb.session` keeps the enums of its table; the content of a day is a sum; only imports
+/// brought the events of some relays; a list with no relay has a row, and the newest list has no end.
 const OTHER_TYPES: &[(&str, &str, &str)] = &[
     ("derived_state", "state", "Enum8"),
+    ("kind_day", "content_bytes", "UInt64"),
+    ("relay_span", "first_seen", "Nullable(DateTime64(3))"),
+    ("write_relay_span", "url", "Nullable(String)"),
+    ("write_relay_span", "relay", "Nullable(String)"),
+    ("write_relay_span", "t_to", "Nullable(UInt64)"),
     ("session", "id", "UInt64"),
     ("session", "access", "Enum8"),
     ("session", "method", "Enum8"),
@@ -132,8 +183,8 @@ fn section_of_views() -> String {
 }
 
 /// The columns that the table of docs/spec/data.md#views gives each view of `built`. A row of another view, and a
-/// row that adds the columns of a later release (`gains`), are left out; so are the three marks of `bb.event`, which
-/// the row dates v0.4. `bb.session` has the columns of the table, `sessions`, with `url` and `relay_id` for `relay`.
+/// row that adds the columns of a later release (`gains`), are left out. `bb.session` has the columns of the table,
+/// `sessions`, with `url` and `relay_id` for `relay`.
 fn specified(
     section: &str,
     built: &BTreeSet<String>,
@@ -152,7 +203,7 @@ fn specified(
         let cells: Vec<&str> = line.trim_matches('|').split(" | ").map(str::trim).collect();
         let views = quoted(cells[0]);
         let name = |v: &str| v["bb.".len()..].split('(').next().unwrap().to_owned();
-        if cells[2].starts_with("gains") || !built.contains(&name(&views[0])) {
+        if cells[2].starts_with("gains") {
             continue;
         }
         // the first list of the cell: what follows in brackets explains a column
@@ -164,14 +215,13 @@ fn specified(
                 columns.splice(at..=at, ["url".to_owned(), "relay_id".to_owned()]);
                 columns
             }
-            cell => quoted(cell.split(" (").next().unwrap())
-                .into_iter()
-                .filter(|c| {
-                    !["deletion_requested", "expired", "vanish_requested"].contains(&c.as_str())
-                })
-                .collect(),
+            cell => quoted(cell.split(" (").next().unwrap()),
         };
-        out.insert(name(&views[0]), columns);
+        for view in views.iter().filter(|v| v.starts_with("bb.")) {
+            if built.contains(&name(view)) {
+                out.insert(name(view), columns.clone());
+            }
+        }
     }
     out
 }
@@ -358,10 +408,11 @@ async fn no_sentinel() {
     );
 }
 
-// Property: `bb.help` has one row for each view of `bb`, itself too, and no other; the family is `lookup` exactly for
-// a view that takes parameters, and the row names those parameters with their types; the example of each row reads its
-// view and runs as the user `reader`, on an empty record and on the fixture. Source of truth: `system.tables` of the
-// engine (the views and their parameters).
+// Property: `bb.help` has one row for each view of `bb`, itself too, and no other (a view of the database `bigbrotr`
+// that views of `bb` share is no view of `bb`); the family is `lookup` exactly for a view that takes parameters, and
+// the row names those parameters with their types; the example of each row reads its view and runs as the user
+// `reader`, on an empty record and on the fixture. Source of truth: `system.tables` of the engine (the views and their
+// parameters).
 #[tokio::test]
 async fn help_lists_every_view() {
     let db = TempDb::new().await;
@@ -371,7 +422,7 @@ async fn help_lists_every_view() {
         .query(
             "SELECT name, arrayStringConcat(arraySort(arrayMap(p -> concat(p.1, ' ', p.2), \
              CAST(parameterized_view_parameters, 'Array(Tuple(String, String))'))), ', ') FROM system.tables \
-             WHERE database = currentDatabase() AND engine = 'View' ORDER BY name",
+             WHERE database = currentDatabase() AND engine = 'View' AND startsWith(name, 'bb_') ORDER BY name",
         )
         .fetch_all()
         .await

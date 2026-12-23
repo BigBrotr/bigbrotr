@@ -125,7 +125,9 @@ impl Rig {
         writer.commit(&epoch).await.unwrap();
         // A slow engine makes the writer skip a locator insert and mark its day; maintain builds it again. Presence
         // knows a removed id by its locator row alone, so the rows must be there before a removal.
-        repair::rebuild_marked(db.store()).await.unwrap();
+        repair::rebuild_marked_with(db.store(), None, Hooks::default())
+            .await
+            .unwrap();
         let rig = Rig {
             db,
             url,

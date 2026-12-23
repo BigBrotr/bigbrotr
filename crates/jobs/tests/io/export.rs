@@ -1026,6 +1026,14 @@ async fn filters() {
             ("bb.sighting", held.is_empty()),
             ("bb.relay", false),
             ("bb.relay_check_latest", false),
+            ("bb.kind_day", held.is_empty()),
+            ("bb.relay_day", held.is_empty()),
+            ("bb.relay_kind_month", held.is_empty()),
+            ("bb.relay_span", held.is_empty()),
+            ("bb.author_kind", held.is_empty()),
+            ("bb.author_day", held.is_empty()),
+            ("bb.active_authors", held.is_empty()),
+            ("bb.author_relay", held.is_empty()),
         ] {
             assert_eq!(
                 duckdb(&folder, &format!("SELECT count(*) = 0 FROM {view}")),
