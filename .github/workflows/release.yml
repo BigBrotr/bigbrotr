@@ -47,7 +47,9 @@ jobs:
           else
             repository=ghcr.io/bigbrotr/bigbrotr
             [ "$GITHUB_REF" = "refs/tags/v$version" ] || { echo "$GITHUB_REF is not the tag v$version of this workspace"; exit 1; }
-            ! gh release view "v$version" > /dev/null 2>&1 || { echo "the tag v$version has a release already"; exit 1; }
+            # A call that fails ends the step here: it does not say that there is no release.
+            releases=$(gh release list --limit 1000 --json tagName --jq '.[].tagName')
+            ! printf '%s\n' "$releases" | grep -Fqx "v$version" || { echo "the tag v$version has a release already"; exit 1; }
           fi
           printf '%s\n' "VERSION=$version" "REPOSITORY=$repository" >> "$GITHUB_ENV"
       # An image has its digest from a push, so a dry run pushes to a registry of its own.

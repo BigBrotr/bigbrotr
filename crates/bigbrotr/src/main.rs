@@ -608,11 +608,11 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "an engine URL cannot be read".into(),
             "check BIGBROTR_CLICKHOUSE_URL and BIGBROTR_POSTGRES_URL",
         ),
-        // A refused login is not an engine that does not answer: the fix is the URL, not the engine.
+        // A refused login is not an engine that does not answer: the fix is the URL or the secret file, not the engine.
         Error::ClickHouse { source, .. } if clickhouse_refused(&source.to_string()) => (
             ProblemType::StoreUnavailable,
             "ClickHouse refused the login".into(),
-            "check the user and password in BIGBROTR_CLICKHOUSE_URL",
+            "check the user and password in BIGBROTR_CLICKHOUSE_URL; when it names no user, the password in secrets/ch_<user>",
         ),
         // The user logs in but lacks a grant that a migration gives (found in #1180).
         Error::ClickHouse { source, .. } if clickhouse_denied(&source.to_string()) => (
@@ -626,7 +626,7 @@ fn store_problem(e: &Error) -> ProblemDoc {
         Error::Postgres { .. } if postgres_refused(e) => (
             ProblemType::StoreUnavailable,
             "PostgreSQL refused the login".into(),
-            "check the user and password in BIGBROTR_POSTGRES_URL",
+            "check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr",
         ),
         // The engine answered, so no way forward looks at its container (docs/spec/cli.md#errors).
         Error::ClickHouse { source, .. } if clickhouse_answered(&source.to_string()) => {
