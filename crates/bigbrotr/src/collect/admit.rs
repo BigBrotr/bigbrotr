@@ -48,7 +48,7 @@ use super::flow::Shares;
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
-use super::scheduler::unserved::{Sums, Tallies, Tally};
+use super::scheduler::unserved::{Sums, Tallies, Tally, WANTED_BYTES};
 use super::scheduler::{fetch, share};
 use super::spot::{self, AskedKinds, Claims, Named, Sampled, Stretch, Verdict};
 use super::stages::{self, Decided};
@@ -186,9 +186,7 @@ pub(super) struct Hub {
 struct HubState {
     /// The runner has ended (`Hub::close`).
     closed: bool,
-    /// The sessions of the sweep, one per relay (`Hub::sweep`): they have no row of their own.
-    sweeps: HashSet<SessionId>,
-    /// Those of `sweeps` that ask the ids of a refetch (`Hub::refetch`).
+    /// The sessions of the sweep that ask the ids of a refetch (`Hub::refetch`).
     refetches: HashSet<SessionId>,
     /// The bodies that are in the chain or in the record and whose rows no delivery (`Delivery`) has taken yet: those
     /// that a body fetch brought, and those of `Hub::known`.
@@ -206,6 +204,9 @@ struct HubState {
     queued: HashSet<SessionId>,
     /// The NIP-77 sessions whose window the runner closed (`Hub::unload`).
     unloaded: HashSet<SessionId>,
+    /// The most ids that a NIP-77 session may want of each relay whose connections ended before its bodies came
+    /// (`Hub::narrow`).
+    rooms: HashMap<RelayId, u64>,
     tallies: Tallies,
     /// The cursor moves that the runner attached to each final row that waits.
     endings: HashMap<SessionId, Vec<CursorMove>>,
@@ -311,16 +312,39 @@ impl Hub {
     }
 
     /// The ids that the NIP-77 session `session` may still want, by the memory of history
-    /// (docs/spec/flow.md#history-memory).
+    /// (docs/spec/flow.md#history-memory) and by what its relay can serve (`narrow`).
     pub(super) fn for_wanted(&self, session: SessionId) -> u64 {
-        let own = {
+        let (own, served) = {
             let s = self.state();
             if s.unloaded.contains(&session) {
                 return 0;
             }
-            s.tallies.bytes(session)
+            let own = s.tallies.bytes(session);
+            let relay = s.tallies.relay(session);
+            let room = relay.and_then(|r| s.rooms.get(&r));
+            let left = |room: &u64| room.saturating_sub(own / WANTED_BYTES);
+            (own, room.map_or(u64::MAX, left))
         };
-        self.account.for_wanted(own)
+        self.account.for_wanted(own).min(served)
+    }
+
+    /// `relay` could be asked no more after `came` bodies of a NIP-77 session, which covers nothing: its next one wants
+    /// at most half as many, but one body request in any case (docs/spec/collect.md#nip77, "What the relay can serve").
+    pub(super) fn narrow(&self, relay: RelayId, came: u64) {
+        let least = u64::try_from(fetch::IDS_PER_REQUEST).unwrap_or(u64::MAX);
+        self.state().rooms.insert(relay, (came / 2).max(least));
+    }
+
+    /// Each body of a NIP-77 session of `relay` that its room cut came: the next one may want twice as many, and with
+    /// `most`, the part of the relay in `wanted`, this room binds no more.
+    pub(super) fn widen(&self, relay: RelayId, most: u64) {
+        let mut s = self.state();
+        if let Some(room) = s.rooms.get_mut(&relay) {
+            *room = room.saturating_mul(2);
+            if *room >= most {
+                s.rooms.remove(&relay);
+            }
+        }
     }
 
     /// The window of the NIP-77 session `session` is closed, so the map does not know the ids of its range that the
@@ -334,11 +358,9 @@ impl Hub {
         self.state().unloaded.contains(&session)
     }
 
-    /// `session` is the sweep session of a relay: its fetch reports go to the runner.
+    /// `session` is the sweep session of a relay, with no row of its own: its fetch reports go to the runner.
     pub(super) fn sweep(&self, session: SessionId) {
-        let mut s = self.state();
-        s.sessions.insert(session);
-        s.sweeps.insert(session);
+        self.state().sessions.insert(session);
     }
 
     /// `session` asks one relay for the bodies of a refetch: ids that the store holds at a lower level
@@ -950,7 +972,7 @@ struct Open {
     /// (`Hub::end`).
     runner: bool,
     /// Its row is open. Else a body made this entry: of the sweep, which has no row, or of a NIP-77 session whose final
-    /// row went before it came (docs/spec/flow.md#history-memory, "The hold").
+    /// row went before it came (docs/spec/flow.md#history-memory, "The hold"), as one whose relay has no connection left.
     opened: bool,
     asked: Asked,
     /// The row at open of a history session that asked its relay nothing yet (`Report::Asked`).
@@ -2044,11 +2066,11 @@ impl Stage {
         }
     }
 
-    /// Whether the bodies of `session` are those that a body fetch asked: it is a NIP-77 session or one of the sweep.
+    /// Whether the bodies of `session` are those that a body fetch asked: it is a NIP-77 session, also one whose final
+    /// row went before its last request came back, or one of the sweep (`Open::opened`).
     fn fetches(&self, session: SessionId) -> bool {
         let open = self.sessions.get(&session);
-        let of_sweep = |hub: &Hub| hub.state().sweeps.contains(&session);
-        open.is_some_and(|o| o.claims.is_some()) || self.hub.as_ref().is_some_and(of_sweep)
+        self.hub.is_some() && open.is_none_or(|o| !o.opened || o.claims.is_some())
     }
 
     /// `came_rows` once the bodies fill a batch.

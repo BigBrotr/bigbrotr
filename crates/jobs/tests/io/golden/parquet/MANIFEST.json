@@ -87,10 +87,10 @@
   "files": [
     {
       "path": "SCHEMA.md",
-      "bytes": 9592,
+      "bytes": 9601,
       "rows": null,
       "created_at": null,
-      "sha256": "fd157044135bd1f82b3268cfcfcf823d092a14d03d413024822e73ca28c1a6fd"
+      "sha256": "1671bfb077c07f415abc0a678e52d73e3d17565308761a30d09a97b62136af2e"
     },
     {
       "path": "checks/part-0000.parquet",

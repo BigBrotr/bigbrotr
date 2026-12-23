@@ -285,7 +285,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "remote_ids",
                 "UBIGINT",
-                "neg: size of the set of the relay for the window; NULL for req and live.",
+                "neg: size of the set of the relay for the finished pieces; NULL for req and live.",
             ),
             col("bytes", "UBIGINT", "Bytes received in the session."),
             col("messages", "UBIGINT", "Relay messages received."),

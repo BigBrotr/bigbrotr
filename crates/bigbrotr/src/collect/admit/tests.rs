@@ -893,6 +893,10 @@ async fn skipped_forged_id_not_held() {
     let map: SharedMap = Arc::default();
     let (mut s, mut chain, hub, _toward) = hub_stage(&map, vec![d]);
     let now = now_ms();
+    assert!(
+        s.report(open(1, r, Method::Live, "{}", now)).await.is_ok(),
+        "the live socket of R"
+    );
     assert!(s.report(skipped_copy(&forged, r, 1, now)).await.is_ok());
     assert!(s.report(skipped_copy(&skipped, r, 1, now)).await.is_ok());
     assert!(
@@ -2065,8 +2069,8 @@ async fn fetch_rejects_counted_once() {
 
 // Property: a session has an entry in the stage from its open row to its final row, and no longer. A body of its fetch
 // that comes after the final row makes one again, which the end of that body request takes; so does a body of the sweep,
-// which has no row. Race: a hold of the memory ends the session with its request in flight
-// (docs/spec/flow.md#history-memory). Source of truth: the reports that this test sends, in the order of the actor.
+// which has no row. The rows of both bodies go, so nobody asks their ids again. Race: a hold of the memory ends the
+// session with its request in flight (docs/spec/flow.md#history-memory). Source of truth: the reports that this test sends, in the order of the actor.
 #[tokio::test]
 async fn late_body_leaves_no_session() {
     let (map, a) = (SharedMap::default(), RelayId(1));
@@ -2106,6 +2110,9 @@ async fn late_body_leaves_no_session() {
         assert!(s.sessions.contains_key(&SessionId(session)));
         assert!(s.report(fetched(session)).await.is_ok());
         assert!(s.sessions.is_empty(), "session {session}");
+        // It still waits for its fallback read, in no map.
+        let id = bodies[i].id;
+        assert_eq!(hub.leaving(&[id]), HashSet::from([id]), "{session}");
     }
 }
 

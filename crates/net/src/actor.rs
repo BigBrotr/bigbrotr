@@ -161,7 +161,7 @@ pub struct SessionEnd {
     pub found: u64,
     /// `neg`: ids announced and never served.
     pub missing: u64,
-    /// `neg`: the size of the relay's set for the window; 0 for `live` and `req`.
+    /// `neg`: the size of the relay's set for the finished pieces; 0 for `live` and `req`.
     pub remote_ids: u64,
     /// The payload bytes of `messages`, the text messages of the relay that count in this session
     /// (docs/spec/data.md#session-bytes).
@@ -1049,7 +1049,7 @@ struct Running {
     cost: Cost,
     received: u64,
     invalid: u64,
-    /// `neg`: the size of the relay's set for the window, summed over its pieces.
+    /// `neg`: the size of the relay's set for the pieces that it finished.
     remote_ids: u64,
     rejected: BTreeMap<String, u32>,
     /// `Ctx::skips_stored`.

@@ -2582,7 +2582,8 @@ impl Runner {
         let relay = run.relay;
         run.ended = Some(e);
         run.waits_ms = now_ms();
-        let wanted = match session_wanted(&self.parts.store, &self.parts.map, relay, &ids).await {
+        let parts = &self.parts;
+        let wanted = match session_wanted(&parts.store, &parts.hub, &parts.map, relay, &ids).await {
             Ok(w) => w,
             Err(err) => {
                 tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
@@ -2670,6 +2671,9 @@ impl Runner {
         let Some(e) = run.ended.as_mut() else {
             return;
         };
+        if end == fetch::End::Interrupted && !run.stopped {
+            self.parts.hub.narrow(run.relay, run.came);
+        }
         e.status = match end {
             fetch::End::Done => e.status,
             fetch::End::Interrupted => Status::Interrupted,
@@ -2792,6 +2796,7 @@ impl Runner {
         if covered {
             self.written.entry(run.relay).or_default().push(e.window);
             if e.method == Method::Neg && e.status == Status::NoCredit {
+                self.parts.hub.widen(run.relay, self.setup.wanted.per_relay);
                 self.cuts.entry(run.relay).or_default().push(Cut {
                     window: e.window,
                     missing: e.missing,
@@ -3757,6 +3762,7 @@ async fn session_rows(
 /// the relays that want each.
 async fn session_wanted(
     store: &Store,
+    hub: &Hub,
     map: &SharedMap,
     relay: RelayId,
     ids: &[EventId],
@@ -3767,10 +3773,12 @@ async fn session_wanted(
         holders.entry(id).or_default().push(r);
     }
     let mut seen = HashSet::new();
+    // Before the map: a body whose fallback read is out is in no map yet, and leaves this set only once the map has it.
+    let leaving = hub.leaving(ids);
     let map = super::admit::read_map(map);
     Ok(ids
         .iter()
-        .filter(|id| seen.insert(**id))
+        .filter(|id| seen.insert(**id) && !leaving.contains(id))
         .filter_map(|id| {
             // Its body came since: nothing to fetch. Its row goes with its sighting, which can still wait for the
             // samples of the session (`spot::Claims::hold`), so the row can still be there. So does a copy of a kind

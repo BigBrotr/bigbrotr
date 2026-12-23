@@ -1439,7 +1439,7 @@ SELECT method, status, count() AS sessions FROM bb.session WHERE relay_id = 1 GR
 | ended | Nullable(DateTime64(3)) | When the session ended; NULL while it is open. |
 | found | UInt64 | Copies or ids found. |
 | missing | UInt64 | neg: ids unserved by the relay (docs/spec/collect.md#nip77). |
-| remote_ids | Nullable(UInt64) | neg: size of the set of the relay for the window; NULL for req and live. |
+| remote_ids | Nullable(UInt64) | neg: size of the set of the relay for the finished pieces; NULL for req and live. |
 | bytes | UInt64 | Bytes received in the session. |
 | messages | UInt64 | Relay messages received. |
 | pages | UInt32 | REQ pages or NEG-MSG rounds. |
