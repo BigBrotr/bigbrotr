@@ -2,6 +2,7 @@
 //! core picks the read path, estimates its cost against the `Budget` before it reads, and gives the document of the
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
+mod author;
 pub mod cursor;
 pub mod denominator;
 mod doors;
