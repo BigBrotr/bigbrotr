@@ -891,11 +891,11 @@ impl Governor {
 }
 
 /// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median (the nearest rank) of the last
-/// `CHAIN_RECENT` of `chains` and half the age of the chain that took its epoch at `running`, / the epoch length. So L is
-/// above 0.5 with 4 slow chains of 6, or with one that is older than its epoch, never with one slow chain that ended. A
-/// chain stuck in a disk stall writes no part and delays no insert, so only its age shows it. With no chain in flight and
-/// none `ended` since the last tick nothing waits on the disk (a paused or closed writer keeps its old times), and L is
-/// 0. A wall clock set back gives an age of 0.
+/// `CHAIN_RECENT` of `chains` and half the age of the chain that took its epoch at `running`, / the epoch length. So L
+/// is above 0.5 with 4 slow chains of 6, or with one that is older than its epoch, never with one slow chain that
+/// ended. A chain stuck in a disk stall writes no part and delays no insert, so only its age shows it. With no chain in
+/// flight and none `ended` since the last tick nothing waits on the disk (a paused or closed writer keeps its old
+/// times), and L is 0. A wall clock set back gives an age of 0.
 fn chain_ratio(
     chains: &VecDeque<Duration>,
     ended: bool,
@@ -1197,12 +1197,12 @@ mod tests {
         }
     }
 
-    // Property: L is the longer of the median of the last 6 chain times and half the age of the chain in flight, over the
-    // epoch length: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is older than its epoch,
-    // and still calm at a third of it; fewer than 6 times have no median; older times than the last 6 do not count; 0
-    // with no chain in flight and none ended (a paused writer, or no writer at all), whatever the old times are.
-    // Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor, by hand per
-    // case.
+    // Property: L is the longer of the median of the last 6 chain times and half the age of the chain in flight, over
+    // the epoch length: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is older than its
+    // epoch, and still calm at a third of it; fewer than 6 times have no median; older times than the last 6 do not
+    // count; 0 with no chain in flight and none ended (a paused writer, or no writer at all), whatever the old times
+    // are. Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor, by
+    // hand per case.
     #[test]
     fn chain_ratio_cases() {
         let at = UNIX_EPOCH + Duration::from_secs(1_000);

@@ -1764,9 +1764,9 @@ mod chain {
 
     // Property: the read of the `Unsure` keys of an epoch runs once, before any body of the epoch, and its answer holds
     // over the attempts of the epoch. As the user `collect` without SELECT on `events`, the one grant it needs, the
-    // attempt fails before any body. An attempt that failed after the engine took its bodies is sent again with no second
-    // read, so the rows that it left count as no repeat. Source of truth: the key that
-    // the epoch before stored, `events` by SQL, and `system.query_log`.
+    // attempt fails before any body. An attempt that failed after the engine took its bodies is sent again with no
+    // second read, so the rows that it left count as no repeat. Source of truth: the key that the epoch before stored,
+    // `events` by SQL, and `system.query_log`.
     #[tokio::test]
     async fn unsure_read_once_before_any_body() {
         let db = TempDb::without_fsync().await;
@@ -2280,8 +2280,8 @@ mod chain {
         assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 1);
     }
 
-    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on. Each start is 31 days after the one before, so with a shift under a day the drift
-    /// stays under 28 days and no month is skipped.
+    /// `n` events in each of `months` months from 2023-01-01 plus `shift` seconds on. Each start is 31 days after the
+    /// one before, so with a shift under a day the drift stays under 28 days and no month is skipped.
     fn months(months: u64, n: usize, shift: u64) -> Vec<Event> {
         (0..months)
             .flat_map(|m| {
@@ -2291,9 +2291,9 @@ mod chain {
     }
 
     // Property: epochs whose bodies span 40 months, committed one after another by one writer with no retry, are each
-    // acknowledged by their first `commit`: the server lists an answered insert until a moment after its answer (#1518),
-    // and the insert of the next epoch carries the same chain id. Source of truth: the batch rows and the months of
-    // `events`, read by SQL.
+    // acknowledged by their first `commit`: the server lists an answered insert until a moment after its answer
+    // (#1518), and the insert of the next epoch carries the same chain id. Source of truth: the batch rows and the
+    // months of `events`, read by SQL.
     #[tokio::test]
     async fn epochs_of_many_months_acknowledged_at_once() {
         let db = TempDb::without_fsync().await;

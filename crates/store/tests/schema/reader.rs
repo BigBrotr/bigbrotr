@@ -628,12 +628,12 @@ fn want_of_jobs(memory: u64, threads: u64) -> (Vec<(String, String)>, String) {
 // and `"24GB"` (13,548,560,138 B), with 4 and 28 cores, `system.settings_profile_elements` holds the memory of one
 // query min(4 GB, share / 4), of all queries share / 2 and the concurrency all / 256 MiB from 4 to 16, each CONST,
 // for the anonymous queries min(1 GB, share / 8) and share / 8, and `system.workloads` the CPU share max(1, cores / 2)
-// and half of it for the anonymous reads; the users then run with them. A statement of a job gets share / 3, its spill at
-// half of that, and max(1, cores / 4), which is 1 on one core too. A start with no share from the binary leaves
-// the profiles and the workloads of the schema file. Source of truth: the formulas of
-// docs/spec/flow.md#reader-limits, docs/spec/flow.md#jobs-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system
-// tables of the engine and the settings of a reader session. A case of `users::earlier_objects_take_the_file`, on its
-// server at `url` with the secret files of `dir`.
+// and half of it for the anonymous reads; the users then run with them. A statement of a job gets share / 3, its spill
+// at half of that, and max(1, cores / 4), which is 1 on one core too. A start with no share from the binary leaves the
+// profiles and the workloads of the schema file. Source of truth: the formulas of docs/spec/flow.md#reader-limits,
+// docs/spec/flow.md#jobs-limits and the shares of docs/spec/config.md#shares, worked by hand, against the system tables
+// of the engine and the settings of a reader session. A case of `users::earlier_objects_take_the_file`, on its server
+// at `url` with the secret files of `dir`.
 pub(crate) async fn limits_follow_the_machine(url: &str, db: &TempDb, dir: &Path) {
     let store = Store::connect(
         &(url.replace("http://", "http://bigbrotr:bigbrotr@") + "/bigbrotr"),

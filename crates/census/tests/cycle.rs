@@ -907,9 +907,9 @@ async fn until(what: &str, done: impl Fn() -> bool) {
 
 // Property: a governor tick that comes while a check waits for its budget statement stops nothing: the check goes on
 // once the statement has its answer, the round ends, and the tick after it writes the `REQ` of the check into the day
-// counters of the relay. Both statements have the one connection of the run. Source of truth: docs/spec/collect.md#limits
-// (the refusal measure: written at each tick); the lock that this test holds on the row of the relay (`pg_locks`); the
-// `REQ`s that the replay relay counted.
+// counters of the relay. Both statements have the one connection of the run. Source of truth:
+// docs/spec/collect.md#limits (the refusal measure: written at each tick); the lock that this test holds on the row of
+// the relay (`pg_locks`); the `REQ`s that the replay relay counted.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tick_beside_a_waiting_statement() {
     let db = TempDb::new().await;

@@ -77,10 +77,11 @@ fn without_later_lines(text: &str) -> String {
     out
 }
 
-// render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line after
-// `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document whose
-// `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed inert.
-// Source of truth: docs/spec/cli.md#relay (the row `asked` of the table of lines), the lines written here by hand.
+// render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
+// after `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document
+// whose `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed
+// inert. Source of truth: docs/spec/cli.md#relay (the row `asked` of the table of lines), the lines written here by
+// hand.
 #[test]
 fn relay_asked_line() {
     let mut doc: RelayDoc = golden("relay");

@@ -319,9 +319,9 @@ async fn every<W: Write>(
 }
 
 /// `n` of the stored rows, in runs of neighbours at up to `PLACES` places, spread evenly over the parts from a random
-/// start. It reads the granules of these places alone, by their position in the part, so its cost does not grow with the
-/// record. A row is read as it is stored; one that is bad counts only when it is the copy that `FINAL` keeps: a repair
-/// writes a good copy beside a bad one, which a merge then takes away.
+/// start. It reads the granules of these places alone, by their position in the part, so its cost does not grow with
+/// the record. A row is read as it is stored; one that is bad counts only when it is the copy that `FINAL` keeps: a
+/// repair writes a good copy beside a bad one, which a merge then takes away.
 ///
 /// A place can give fewer rows than its run (`meta` rows, the end of a part, a part that a merge took away since the
 /// list): more places follow, twice as many each time, until `n` rows are checked or every place of the record is read.
@@ -361,8 +361,8 @@ async fn some<W: Write>(
     Ok(())
 }
 
-/// `take` of the `places` runs of `len` rows of `parts`, each once, by part, in no order. The step is the golden section
-/// of the places: whatever their number, the places taken lie evenly over all of them.
+/// `take` of the `places` runs of `len` rows of `parts`, each once, by part, in no order. The step is the golden
+/// section of the places: whatever their number, the places taken lie evenly over all of them.
 fn spread(parts: &[Part], len: u64, places: u64, take: u64) -> HashMap<&Part, Vec<u64>> {
     let start = u128::from(RandomState::new().hash_one(take));
     let (all, step) = (u128::from(places.max(1)), u128::from(coprime(places)));
@@ -387,8 +387,8 @@ fn spread(parts: &[Part], len: u64, places: u64, take: u64) -> HashMap<&Part, Ve
     out
 }
 
-/// The number nearest above the golden section of `n` that shares no divisor with it: its multiples modulo `n` give each
-/// number below `n` once.
+/// The number nearest above the golden section of `n` that shares no divisor with it: its multiples modulo `n` give
+/// each number below `n` once.
 fn coprime(n: u64) -> u64 {
     let gcd = |mut a: u64, mut b: u64| {
         while b > 0 {
@@ -489,8 +489,8 @@ async fn keys(ch: &clickhouse::Client, ids: &Ids, rows: Rows<'_>) -> Result<Vec<
         .map_err(ch_error("read the keys"))
 }
 
-/// The verdict of each row of `page`, the keys that `rows` gave, in its order. `None`: a row of the page is no longer in
-/// an active part.
+/// The verdict of each row of `page`, the keys that `rows` gave, in its order. `None`: a row of the page is no longer
+/// in an active part.
 async fn bodies(
     ch: &clickhouse::Client,
     ids: &Ids,
@@ -620,10 +620,10 @@ mod tests {
             .collect()
     }
 
-    // Property: a sample takes each place at most once, and all of them when it takes as many as there are; each place is
-    // one of its part; a sample of 1,000 places gives each part its share of the rows, but for 5 places. Source of truth:
-    // the places of the parts, numbered here by hand. Cases: one row, a part of a few rows beside a large one, numbers of
-    // places with a divisor in common with the step, a run longer than a part.
+    // Property: a sample takes each place at most once, and all of them when it takes as many as there are; each place
+    // is one of its part; a sample of 1,000 places gives each part its share of the rows, but for 5 places. Source of
+    // truth: the places of the parts, numbered here by hand. Cases: one row, a part of a few rows beside a large one,
+    // numbers of places with a divisor in common with the step, a run longer than a part.
     #[test]
     fn each_place_once() {
         for (rows, len) in [

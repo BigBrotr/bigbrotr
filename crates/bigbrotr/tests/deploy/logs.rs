@@ -157,9 +157,9 @@ fn the_ttl_keeps_the_last_14_days_under_reads(project: &Project) {
 }
 
 // Property: query_log grows with the queries, not with their text: a query of a user that SQL made, as the users of the
-// roles, has one row, at its end, with the first 2,000 bytes of its text, also when the text is 60 KB; and an insert that
-// the engine refuses, for too many parts or for a row that breaks a constraint, has its row with the error code. Source
-// of truth: the queries that the test sends, each under an id of its own, and docs/spec/deploy.md#system-logs.
+// roles, has one row, at its end, with the first 2,000 bytes of its text, also when the text is 60 KB; and an insert
+// that the engine refuses, for too many parts or for a row that breaks a constraint, has its row with the error code.
+// Source of truth: the queries that the test sends, each under an id of its own, and docs/spec/deploy.md#system-logs.
 fn query_log_has_one_short_row_per_query(project: &Project) {
     let role = |id: &str, sql: &str| {
         project.exec(&[

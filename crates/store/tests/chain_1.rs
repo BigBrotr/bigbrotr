@@ -224,11 +224,11 @@ async fn ack_line_follows_the_transaction() {
     }
 }
 
-// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert of
-// events, which makes one part for each month partition, then sightings and the four locators, then sessions; each
-// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT
-// of the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the
-// DDL partitions them).
+// Property: the inserts of one commit run in the order of the chain: hosts and relays, then by_arrival, then one insert
+// of events, which makes one part for each month partition, then sightings and the four locators, then sessions; each
+// starts after the one before finished. Source of truth: the query log of ClickHouse (start and end of every INSERT of
+// the user collect in this database) and its part log (the partition and rows of the parts of each INSERT, as the DDL
+// partitions them).
 #[tokio::test]
 async fn chain_order_events_first() {
     let db = TempDb::without_fsync().await;
@@ -1170,9 +1170,9 @@ async fn newest_id_is_the_newest_own_sighting() {
 }
 
 // Property: for a relay with a large history, the read takes the newest sighting from the end of the key order and
-// stops there: it reads fewer rows than the relay has, while the sightings of another relay with newer times lie
-// above them; the answer is the fold of the copies. Source of truth: `read_rows` of the query in `system.query_log`,
-// and the fold `newest_of`.
+// stops there: it reads at most two granules, also when the sightings of another relay with newer times lie above it,
+// which the skip index of the relays passes unread; the answer is the fold of the copies. Source of truth: `read_rows`
+// of the query in `system.query_log` with the granule of 8,192 rows of the DDL, and the fold `newest_of`.
 #[tokio::test]
 async fn newest_id_reads_backwards() {
     const N: usize = 40_000;
@@ -1204,13 +1204,9 @@ async fn newest_id_reads_backwards() {
         )
         .await;
     assert_eq!(read.len(), 3, "{read:?}");
-    let n = u64::try_from(N).unwrap();
-    // a: its newest lies below the N rows of b, which the read passes, and it stops there, before a's other rows.
-    // b: its newest is the last row. b below `start + 100`: the key skips the rows above it, then the read stops.
-    assert!(
-        read[0] >= n && read[0] < 2 * n && read[1] < n / 4 && read[2] < n / 4,
-        "{read:?}"
-    );
+    // a: its newest lies below the N rows of b, and one granule can hold rows of both. b: its newest is the last row.
+    // b below `start + 100`: it has none there.
+    assert!(read.iter().all(|rows| *rows <= 2 * 8_192), "{read:?}");
 }
 
 mod writer {

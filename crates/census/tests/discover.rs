@@ -519,8 +519,8 @@ fn asked(net: &Handle, i: usize) -> usize {
 // none. The URLs of a stored event, a live event and a kind 30166 become candidates, that of an event with a wrong
 // signature does not, and `events` stays empty. When a relay closes its subscription, the next relay of the order takes
 // its place, and the closed one gets no second `REQ` within the hour. The tick writes each `REQ` and the refusal of the
-// `CLOSED` into the day counters of the relay. Source of truth: docs/spec/census.md#sources (own small subscription) and
-// #scope; docs/spec/collect.md#limits (the refusal measure); the `REQ`s that the replay relays counted and SQL.
+// `CLOSED` into the day counters of the relay. Source of truth: docs/spec/census.md#sources (own small subscription)
+// and #scope; docs/spec/collect.md#limits (the refusal measure); the `REQ`s that the replay relays counted and SQL.
 #[tokio::test]
 async fn own_subscription() {
     let db = TempDb::new().await;

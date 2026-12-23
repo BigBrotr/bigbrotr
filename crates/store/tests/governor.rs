@@ -1433,9 +1433,9 @@ async fn one_slow_chain_holds_nothing() {
 // Property: in a disk stall the chain of a real writer feeds the governor its age: while a second session holds
 // `batch`, the epoch transaction waits, `Writer::chain_running` keeps the time of the take, and with the clock 3 s
 // past it a tick reads L = 0.75, half that age over the 2 s epoch, and halves the credit; after the hold ends the value
-// goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor` row read
-// by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first tick at which the
-// chain is older than an epoch"; the hot threshold 0.5 and the credit law).
+// goes at the acknowledgement. Source of truth: the clock the test sets, the lock wait in `pg_locks`, the `governor`
+// row read by SQL, and docs/spec/flow.md#governor ("only the age of the stuck chain shows it, at the first tick at
+// which the chain is older than an epoch"; the hot threshold 0.5 and the credit law).
 #[tokio::test]
 async fn held_epoch_halves_credit() {
     /// 2026-12-10 00:00:00 UTC.

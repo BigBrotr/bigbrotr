@@ -2566,9 +2566,9 @@ async fn requests_refusals(db: &TempDb, relay: RelayId) -> (i32, i32) {
 
 // Property: a count whose answer is lost after PostgreSQL committed it is not sent again: the call returns its error,
 // the row counted it once, and the next call counts on a new connection; so for each door that counts, a connection,
-// the requests and refusals of a role, and those of the tick of collect. Source of truth: a TCP proxy between the `Coordination` and PostgreSQL that passes the
-// count and closes both sockets once PostgreSQL has answered it whole (`ReadyForQuery`: committed), and the counts by
-// SQL.
+// the requests and refusals of a role, and those of the tick of collect. Source of truth: a TCP proxy between the
+// `Coordination` and PostgreSQL that passes the count and closes both sockets once PostgreSQL has answered it whole
+// (`ReadyForQuery`: committed), and the counts by SQL.
 #[tokio::test]
 async fn no_second_count() {
     let db = TempDb::postgres_only().await;

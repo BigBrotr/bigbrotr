@@ -656,8 +656,8 @@ async fn job_query_select() {
     assert!(bulk_id_of(&db, "read", ids[0]), "{}", ids[0]);
 }
 
-// Property (docs/spec/flow.md#jobs-limits): a statement through `Store::job_query` runs in the workload `jobs` under the
-// memory limit and the spill of the profile `bb_jobs`. Source of truth: the settings of the statement in
+// Property (docs/spec/flow.md#jobs-limits): a statement through `Store::job_query` runs in the workload `jobs` under
+// the memory limit and the spill of the profile `bb_jobs`. Source of truth: the settings of the statement in
 // `system.query_log`, against `system.settings_profile_elements`, both as the admin user.
 #[tokio::test]
 async fn job_query_in_workload() {

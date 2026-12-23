@@ -1,9 +1,10 @@
-//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here with statements that may take
-//! little memory, so the real engine refuses a real slice.
+//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here with statements that may
+//! take little memory, so the real engine refuses a real slice.
 
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
+use std::time::Duration;
 
 use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
@@ -11,15 +12,17 @@ use bigbrotr_jobs::stats::{day, monthly};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
+use crate::authors::three_days;
 use crate::day_job::{all_at, bounds, session as pg, working};
 use crate::monthly::{self as months, TABLE};
+use crate::overlap::{REPLICATION, REPLICATION_DIRECT};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const LOWEST: [u8; 32] = [0; 32];
 const HIGHEST: [u8; 32] = [0xff; 32];
 
-/// A store of `rig` whose jobs run under `settings`, with two threads and an exact count of the memory: with the threads
-/// of the host a statement takes more, and by up to 4 MiB each unseen.
+/// A store of `rig` whose jobs run under `settings`, with two threads and an exact count of the memory: with the
+/// threads of the host a statement takes more, and by up to 4 MiB each unseen.
 pub(crate) async fn limited(rig: &Rig, settings: &str) -> Store {
     let settings = format!("max_threads = 2, max_untracked_memory = 0, {settings}");
     rig.db.store_limited(&settings).await
@@ -473,4 +476,72 @@ async fn end_of(rig: &Rig, name: &str) {
         .await
         .unwrap();
     assert_eq!(ended.len(), 1);
+}
+
+/// The day job of three insert days on a workload of `slots` CPU slots, while a join of all sightings runs in the same
+/// workload again and again. Each statement of both ends, the job used the workload, and `replication` is the direct
+/// query.
+async fn day_job_in(slots: u8) {
+    let rig = Rig::new().await;
+    rig.write(&three_days()).await;
+    let workload = format!("{}_slots", rig.db.name());
+    rig.ch(&format!(
+        "CREATE WORKLOAD {workload} IN all SETTINGS max_concurrent_threads = {slots}"
+    ))
+    .await;
+    let settings = format!("max_threads = 8, workload = '{workload}'");
+    let store = rig.db.store_limited(&settings).await;
+    let (ended, end) = tokio::sync::watch::channel(false);
+    let job = async {
+        let report = day::run(rig.job_on(&store), after(D + 2), ONE).await;
+        ended.send_replace(true);
+        report
+    };
+    let beside = async {
+        let pairs = "SELECT a.relay, b.relay, count() FROM sightings AS a INNER JOIN sightings AS b USING (id) \
+                     GROUP BY ALL ORDER BY ALL FORMAT Null";
+        let mut ran = 0;
+        while !*end.borrow() {
+            store.clickhouse().query_raw(pairs).execute().await.unwrap();
+            ran += 1;
+        }
+        ran
+    };
+    // Far above the time of the job: only a statement that stands gets there.
+    let both = async { tokio::join!(job, beside) };
+    let both = tokio::time::timeout(Duration::from_secs(300), both).await;
+    rig.ch(&format!("DROP WORKLOAD {workload}")).await;
+    let (report, ran) = both.unwrap_or_else(|_| panic!("{slots} slots: a statement stands"));
+    let report = report.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(rig.checkpoints().await, all_at(D + 2));
+    assert!(ran > 0);
+    rig.ch("SYSTEM FLUSH LOGS").await;
+    let used = format!(
+        "SELECT uniqExact(Settings['workload']), any(Settings['workload']) FROM system.query_log \
+         WHERE current_database = '{}' AND type = 'QueryFinish' AND query_kind = 'Insert' \
+           AND has(tables, '{0}.day_new')",
+        rig.db.name()
+    );
+    assert_eq!(rig.read(&used).await, [format!("1 {workload}")]);
+    let at = |sql: &str| sql.replace("{x}", &(D + 2).to_string());
+    assert_eq!(
+        rig.read(&at(REPLICATION)).await,
+        rig.read(&at(REPLICATION_DIRECT)).await
+    );
+}
+
+// Property: every statement of the day job ends in a workload of one CPU slot, with another statement of the workload
+// beside it: one that waits for a slot that it holds itself would never end. Source of truth: the direct query over
+// `sightings`, the checkpoints of the job, and the workload of each statement in `system.query_log`;
+// docs/spec/flow.md#jobs-limits.
+#[tokio::test]
+async fn day_job_ends_in_one_slot() {
+    day_job_in(1).await;
+}
+
+// Property: as `day_job_ends_in_one_slot`, with the two slots that `jobs` has on a host of 8 cores.
+#[tokio::test]
+async fn day_job_ends_in_two_slots() {
+    day_job_in(2).await;
 }

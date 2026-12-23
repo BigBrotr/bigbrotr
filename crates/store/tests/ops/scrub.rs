@@ -268,10 +268,10 @@ async fn sample_reads_its_places_only() {
     );
 }
 
-// Property: a row of a sample is bad only when it is the copy that `FINAL` keeps: of 300 events, each with a `lean` copy
-// under a wrong signature that its good `full` row replaces, no sample has a bad row, and each event is checked at most
-// once; once the only copy of each event is bad, every row of a sample is. Source of truth: the rows planted here, the
-// order of the levels in docs/spec/config.md#levels, and the `nostr` crate on the rows of `events FINAL`.
+// Property: a row of a sample is bad only when it is the copy that `FINAL` keeps: of 300 events, each with a `lean`
+// copy under a wrong signature that its good `full` row replaces, no sample has a bad row, and each event is checked at
+// most once; once the only copy of each event is bad, every row of a sample is. Source of truth: the rows planted here,
+// the order of the levels in docs/spec/config.md#levels, and the `nostr` crate on the rows of `events FINAL`.
 #[tokio::test]
 async fn sample_judges_the_kept_copy() {
     let events = synthetic(300);
@@ -440,8 +440,8 @@ async fn reads_in_bounded_memory() {
     assert_eq!(again.bad_ids, doc.bad_ids);
     let (_, doc) = scrub(&db, Some(150)).await;
     assert_eq!((doc.checked, doc.bad), (150, 150));
-    // Each whole read is one page of keys and its bodies; the sample is a read of a part and the page of its bad rows, in
-    // at least one part.
+    // Each whole read is one page of keys and its bodies; the sample is a read of a part and the page of its bad rows,
+    // in at least one part.
     let peak = reads_of_scrub(&db, 7).await.iter().map(|r| r.0).max();
     let peak = peak.unwrap();
     assert!(peak < 64 << 20, "a scrub read used {peak} B");

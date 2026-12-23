@@ -1,8 +1,9 @@
 //! The limits of the reads (docs/spec/flow.md#reader-limits) and of the jobs (docs/spec/flow.md#jobs-limits): the
-//! memory of one query, the memory of all queries of one reader user, the reader concurrency, the spill of a job and the
-//! CPU shares follow the ClickHouse share of `memory` and the cores. The user step of `migrate` writes them into the
-//! profiles `bb_reader`, `bb_public` and `bb_jobs` and the workloads `reads`, `reads_public` and `jobs` at each start,
-//! after it made the users again (`users::set_users`), so a resize or a restore takes the new values at the next start.
+//! memory of one query, the memory of all queries of one reader user, the reader concurrency, the spill of a job and
+//! the CPU shares follow the ClickHouse share of `memory` and the cores. The user step of `migrate` writes them into
+//! the profiles `bb_reader`, `bb_public` and `bb_jobs` and the workloads `reads`, `reads_public` and `jobs` at each
+//! start, after it made the users again (`users::set_users`), so a resize or a restore takes the new values at the next
+//! start.
 //!
 //! The profiles and the workloads are global on the engine. A start with no share from the binary writes no limit: they
 //! are those of the schema file again. `TempDb` runs no user step, so
@@ -59,10 +60,10 @@ pub(super) struct Limits {
 }
 
 impl Limits {
-    /// The formulas of docs/spec/flow.md#reader-limits and docs/spec/flow.md#jobs-limits: per query min(4 GB, share / 4), at least 256 MiB; all queries
-    /// share / 2, at least one query; the concurrency all queries / 256 MiB, from 4 to 16; the threads cores / 2, at
-    /// least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of them share / 8, at least one query.
-    /// Per statement of a job share / 3, at least 256 MiB.
+    /// The formulas of docs/spec/flow.md#reader-limits and docs/spec/flow.md#jobs-limits: per query min(4 GB, share /
+    /// 4), at least 256 MiB; all queries share / 2, at least one query; the concurrency all queries / 256 MiB, from 4
+    /// to 16; the threads cores / 2, at least 1. Per anonymous query min(1 GB, share / 8), at least 256 MiB; all of
+    /// them share / 8, at least one query. Per statement of a job share / 3, at least 256 MiB.
     pub(super) fn of(m: Machine) -> Limits {
         let query_bytes = (m.clickhouse_share / 4).clamp(SMALL_READ, QUERY_CAP);
         let user_bytes = (m.clickhouse_share / 2).max(query_bytes);

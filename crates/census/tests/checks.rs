@@ -457,12 +457,12 @@ mod counters {
     }
 
     // Property: each `REQ` of a check counts one request of its relay that day, and each refused answer one refusal by
-    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice_rate` for a `NOTICE` about the
-    // rate, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A failed upgrade (HTTP 502) and a
+    // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice_rate` for a `NOTICE` about
+    // the rate, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A failed upgrade (HTTP 502) and a
     // closed port count no request and no refusal. The checks send no statement for them: the rows get them with
-    // `Net::write_asks`. Hostile: the refusals themselves; restricted: the census store is the
-    // ClickHouse user `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted);
-    // the day counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
+    // `Net::write_asks`. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
+    // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted); the day
+    // counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
     #[tokio::test]
     async fn day_counters() {
         let db = TempDb::new().await;

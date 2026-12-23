@@ -1,7 +1,7 @@
 //! What one process asked of its relays and how the relays refused, for the day counters of the per-relay status row
 //! (docs/spec/collect.md#limits, the refusal measure). A count goes in where the request goes out and where the refusal
-//! is read; the role takes all of them at each 10 s tick and writes them in one statement. So a request costs no message
-//! and no statement, and a process that dies loses the counts since its last tick.
+//! is read; the role takes all of them at each 10 s tick and writes them in one statement. So a request costs no
+//! message and no statement, and a process that dies loses the counts since its last tick.
 
 use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};

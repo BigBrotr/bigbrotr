@@ -23,8 +23,9 @@ const PROFILE: &str = "bb_jobs";
 
 /// `ch` for the `SELECT`s and the `INSERT … SELECT`s of a job: each one runs under the limits of `PROFILE`, or of the
 /// profile that `ch` names (`TempDb::store_limited`). The settings of a client reach the engine in no order, so a
-/// statement with a memory limit of its own names it in its text, which the engine reads last. A `BACKUP`, a `RESTORE` and an `OPTIMIZE` go on the client of the store: the engine runs
-/// them outside the query, where no setting of it reaches.
+/// statement with a memory limit of its own names it in its text, which the engine reads last. A `BACKUP`, a `RESTORE`
+/// and an `OPTIMIZE` go on the client of the store: the engine runs them outside the query, where no setting of it
+/// reaches.
 pub(crate) fn limited(ch: &clickhouse::Client) -> clickhouse::Client {
     match ch.get_setting("profile") {
         Some(_) => ch.clone(),

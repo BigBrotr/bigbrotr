@@ -120,9 +120,9 @@ async fn all_live(role: &mut Role, relays: &[(RelayId, RelayUrl)]) {
     }
 }
 
-// chain::slow_chain_keeps_reading. Property: a chain that PostgreSQL holds for 30 s stops no read: each copy that a live
-// relay sends in that time is admitted while the chain is held, no read of the relay pauses, its live session goes on,
-// and after the hold every copy is in the record, in the one epoch that filled meanwhile. Source of truth:
+// chain::slow_chain_keeps_reading. Property: a chain that PostgreSQL holds for 30 s stops no read: each copy that a
+// live relay sends in that time is admitted while the chain is held, no read of the relay pauses, its live session goes
+// on, and after the hold every copy is in the record, in the one epoch that filled meanwhile. Source of truth:
 // docs/spec/flow.md#epoch (an epoch past its length takes rows until it is full); the copies that this test publishes,
 // more than the channels between the socket and the chain hold (512 each); `batch`, `events` and `sessions` by SQL.
 // Hostile: a session that holds `LOCK TABLE batch`. Race: the epoch is due before, while and after the copies come. The

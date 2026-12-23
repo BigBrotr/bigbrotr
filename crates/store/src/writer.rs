@@ -1340,8 +1340,8 @@ impl Writer {
         // Before any row of the epoch: the writer of collect holds the collect lock on its connection now.
         self.pg.lock().await.client().await?;
         // The journal row goes on the connection of the lock, before any body, at each attempt that sends a row, the
-        // first time with the number: a writer that finds the lock taken, or its lock session ended, sends no row of the
-        // epoch. The same row again changes nothing. The copies are skipped by the copied sets.
+        // first time with the number: a writer that finds the lock taken, or its lock session ended, sends no row of
+        // the epoch. The same row again changes nothing. The copies are skipped by the copied sets.
         let journaled = std::mem::take(&mut w.journaled);
         let mut copies = Copies::default();
         let (copied, journal, found) = tokio::join!(
@@ -1661,9 +1661,9 @@ impl Writer {
             .await
     }
 
-    /// Step 2, after `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill can
-    /// leave the parts of some months: the attempt that follows, or the next start, sends or asks every body again. A row
-    /// of an id in `found` is a copy with the first insert day, for the time of the insert.
+    /// Step 2, after `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill
+    /// can leave the parts of some months: the attempt that follows, or the next start, sends or asks every body again.
+    /// A row of an id in `found` is a copy with the first insert day, for the time of the insert.
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
         let rows: Vec<Cow<'_, EventRow>> = epoch
             .bodies

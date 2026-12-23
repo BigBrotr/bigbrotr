@@ -2233,13 +2233,13 @@ mod chain {
         }
     }
 
-    // chain::months_together. Property: the one INSERT of `events` makes one part for each month, one after the other, so a
-    // kill leaves the parts of some months and no sighting. After any of these cuts nothing is lost and nothing is there
-    // twice, both when the epoch is sent again under its number (an answer that got lost) and when collect starts again:
-    // the start writes the sightings of the bodies that landed, the relay serves every event again, and each body keeps
-    // the insert day of its first row. Every invariant of `doctor` is 0. The cut is made by dropping the parts of the
-    // months that did not land. Source of truth: the input list, compared by SQL with the rows FINAL; docs/spec/data.md#events
-    // ("`ins` of a stored id").
+    // chain::months_together. Property: the one INSERT of `events` makes one part for each month, one after the other,
+    // so a kill leaves the parts of some months and no sighting. After any of these cuts nothing is lost and nothing is
+    // there twice, both when the epoch is sent again under its number (an answer that got lost) and when collect starts
+    // again: the start writes the sightings of the bodies that landed, the relay serves every event again, and each
+    // body keeps the insert day of its first row. Every invariant of `doctor` is 0. The cut is made by dropping the
+    // parts of the months that did not land. Source of truth: the input list, compared by SQL with the rows FINAL;
+    // docs/spec/data.md#events ("`ins` of a stored id").
     #[tokio::test]
     async fn months_together() {
         const MONTHS: usize = 4;
@@ -2248,7 +2248,8 @@ mod chain {
         let relay = relays(&db, 1).await[0];
         let cases: Vec<(usize, bool)> =
             (0..=MONTHS).flat_map(|n| [(n, false), (n, true)]).collect();
-        // Each case has months of its own, and two days of its own; the tables hold the rows of the cases before it too.
+        // Each case has months of its own, and two days of its own; the tables hold the rows of the cases before it
+        // too.
         let all = many_months(&db, cases.len() * MONTHS).await;
         for (c, (&(landed, restart), sent)) in cases.iter().zip(all.chunks(MONTHS)).enumerate() {
             let at = format!("{landed} months landed, restart: {restart}");

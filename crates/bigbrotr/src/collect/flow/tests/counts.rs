@@ -6,8 +6,8 @@ use serde_json::{Value, json};
 use super::*;
 
 /// One relay that refuses with each of `refusals`, on a host of its own: its actor runs until the tick has a refusal of
-/// each relay in its row; the role then stops. Gives (`requests_day`, `refusals_day`, `outcome_reason`) of each row, and
-/// the requests that each relay got.
+/// each relay in its row; the role then stops. Gives (`requests_day`, `refusals_day`, `outcome_reason`) of each row,
+/// and the requests that each relay got.
 async fn refused(refusals: Vec<Refusal>) -> Vec<(i32, Value, Option<String>, usize)> {
     let db = TempDb::new().await;
     let n = refusals.len();
@@ -67,9 +67,9 @@ async fn refused_in_one_day(refusals: Vec<Refusal>) -> Vec<(i32, Value, Option<S
     }
 }
 
-// counts::refusals_by_answer. Property: each answer of the refused class counts one refusal under its own name, which is
-// the reason of the outcome too: HTTP 429, 403, and 503 with `Retry-After` on the upgrade, where no request went out,
-// and a `CLOSED rate-limited:` on the live request, which counts as one request. Source of truth: the names of
+// counts::refusals_by_answer. Property: each answer of the refused class counts one refusal under its own name, which
+// is the reason of the outcome too: HTTP 429, 403, and 503 with `Retry-After` on the upgrade, where no request went
+// out, and a `CLOSED rate-limited:` on the live request, which counts as one request. Source of truth: the names of
 // docs/spec/data.md#postgresql (`refusals_day`), by hand; the request log of the replay relay.
 #[tokio::test]
 async fn refusals_by_answer() {

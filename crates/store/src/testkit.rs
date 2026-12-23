@@ -864,9 +864,9 @@ impl Names {
         }
     }
 
-    /// Drops the databases, the users and the profiles, and revokes the grants of the users that stay. PostgreSQL comes first: the
-    /// database there is what shows that a pair is at work (`leftovers`), so a removal that stops half way is finished
-    /// by the next one.
+    /// Drops the databases, the users and the profiles, and revokes the grants of the users that stay. PostgreSQL comes
+    /// first: the database there is what shows that a pair is at work (`leftovers`), so a removal that stops half way
+    /// is finished by the next one.
     async fn remove(
         &self,
         ch: &clickhouse::Client,

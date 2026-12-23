@@ -187,10 +187,10 @@ async fn key_order_reads_little() {
     assert_eq!(reads.len(), 13, "{reads:?}");
 }
 
-// Property: the page of a relay with 3 events, hours apart among those of the other relays, reads the granules that hold
-// them and nothing else, in one statement, under a budget that the range of all the relays does not fit. Source of truth:
-// `system.query_log`, as admin, with the granule of 8,192 rows of the DDL of `sightings` (150,003 rows in one part), and
-// a direct query over `events`.
+// Property: the page of a relay with 3 events, hours apart among those of the other relays, reads the granules that
+// hold them and nothing else, in one statement, under a budget that the range of all the relays does not fit. Source of
+// truth: `system.query_log`, as admin, with the granule of 8,192 rows of the DDL of `sightings` (150,003 rows in one
+// part), and a direct query over `events`.
 #[tokio::test]
 async fn quiet_relay_reads_its_granules() {
     let db = fixture().await;
