@@ -4,7 +4,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{Document, Network};
+use bigbrotr_core::doc::{Document, Network, schema_of};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -18,7 +18,7 @@ use crate::{Store, count, pg_error};
 pub(crate) const DOCUMENT: Document = Document {
     name: "candidates",
     major: 1,
-    schema: || schemars::schema_for!(Candidates),
+    schema: schema_of::<Candidates>,
 };
 
 /// One URL of the queue.
