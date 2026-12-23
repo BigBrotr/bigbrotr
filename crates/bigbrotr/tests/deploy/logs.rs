@@ -6,6 +6,8 @@
 //! fresh data folder, one on the data folder of an older start, one on a migrated server.
 
 use std::collections::BTreeMap;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -154,16 +156,92 @@ fn the_ttl_keeps_the_last_14_days_under_reads(project: &Project) {
     }
 }
 
-// Property: the two cases above, on one release ClickHouse with a fresh data folder, after SYSTEM FLUSH LOGS made the
+// Property: query_log grows with the queries, not with their text: a query of a user that SQL made, as the users of the
+// roles, has one row, at its end, with the first 2,000 bytes of its text, also when the text is 60 KB; and an insert that
+// the engine refuses, for too many parts or for a row that breaks a constraint, has its row with the error code. Source
+// of truth: the queries that the test sends, each under an id of its own, and docs/spec/deploy.md#system-logs.
+fn query_log_has_one_short_row_per_query(project: &Project) {
+    let role = |id: &str, sql: &str| {
+        project.exec(&[
+            "clickhouse",
+            "clickhouse-client",
+            "--user",
+            "a_role",
+            "--query_id",
+            id,
+            "-q",
+            sql,
+        ])
+    };
+    project.query(
+        "CREATE TABLE default.t (n UInt8, CONSTRAINT small CHECK n < 9) ENGINE = MergeTree ORDER BY n
+           SETTINGS parts_to_throw_insert = 1;
+         SYSTEM STOP MERGES default.t;
+         CREATE USER a_role IDENTIFIED WITH no_password;
+         GRANT INSERT ON default.t TO a_role",
+    );
+    let text = format!("SELECT length('{}')", "x".repeat(60_000));
+    assert_eq!(role("long", &text).stdout, b"60000\n");
+    assert!(
+        !role("broken", "INSERT INTO default.t SELECT 9")
+            .status
+            .success()
+    );
+    assert!(
+        role("written", "INSERT INTO default.t SELECT 1")
+            .status
+            .success()
+    );
+    assert!(
+        !role("refused", "INSERT INTO default.t SELECT 2")
+            .status
+            .success()
+    );
+    project.query("SYSTEM FLUSH LOGS query_log");
+    let rows = project.query(
+        "SELECT query_id, type, exception_code, length(query) <= 2000 FROM system.query_log
+         WHERE user = 'a_role' ORDER BY event_time_microseconds",
+    );
+    let refused = 252; // TOO_MANY_PARTS
+    let broken = 469; // VIOLATED_CONSTRAINT
+    assert_eq!(
+        rows,
+        format!(
+            "long\tQueryFinish\t0\t1\n\
+             broken\tExceptionWhileProcessing\t{broken}\t1\n\
+             written\tQueryFinish\t0\t1\n\
+             refused\tExceptionWhileProcessing\t{refused}\t1\n"
+        )
+    );
+}
+
+// Property: the cases above, on one release ClickHouse with a fresh data folder, after SYSTEM FLUSH LOGS made the
 // table of every log that is on.
 #[test]
 fn release_clickhouse_keeps_two_logs_with_a_ttl() {
     let install = generated();
-    let project = Project::new(&clickhouse(&install, "", ""));
+    // The generated file is for the user of the release container only; the server of this one runs as another user.
+    let users = install.dir.join("users.xml");
+    fs::copy(
+        install.dir.join("deploy/clickhouse/users.d/users.xml"),
+        &users,
+    )
+    .unwrap();
+    fs::set_permissions(&users, fs::Permissions::from_mode(0o644)).unwrap();
+    let mount = format!(
+        "{}:/etc/clickhouse-server/users.d/users.xml:ro",
+        users.display()
+    );
+    let services = clickhouse(&install, "", "")
+        .replace("    volumes: [", &format!("    volumes: [{mount:?}, "));
+    let project = Project::new(&services);
     project.up(&["clickhouse"]);
     project.query("SYSTEM FLUSH LOGS");
     let mut cases = Cases::default();
     cases.run("two_logs_with_a_ttl", || two_logs_with_a_ttl(&project));
+    cases.run("query_log_has_one_short_row_per_query", || {
+        query_log_has_one_short_row_per_query(&project);
+    });
     cases.run("the_ttl_keeps_the_last_14_days_under_reads", || {
         the_ttl_keeps_the_last_14_days_under_reads(&project);
     });
