@@ -27,6 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use self::keys::Select;
 use super::{Hooks, LOCATORS, Marks, gigabytes, thousands};
+use crate::calendar::{BEFORE_2020, FROM_2040, partition_name};
 use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
@@ -43,10 +44,6 @@ pub use crate::calendar::Month;
 /// drop removes a partition whole, never a part of it.
 const FIRST: Month = Month::new(2020, 1);
 const LAST: Month = Month::new(2040, 1);
-/// The partition of every `created_at` before 2020.
-const BEFORE_2020: u32 = 0;
-/// The partition of every `created_at` from 2040.
-const FROM_2040: u32 = 1;
 
 /// What `since` of `bigbrotr.toml` asks history for, resolved at the call: the binary reads the file
 /// (docs/spec/config.md#time-window).
@@ -601,13 +598,13 @@ fn first_form(plans: &[Plan]) -> Option<(usize, &Form)> {
 /// did. Each that removes events has a pause of collect of its own: the free of it is the proof that lets its row say
 /// `done` (docs/spec/collect.md#prune-pause, step 4). Before the step 0 of each, and before its row, the room of a
 /// rewrite is read (docs/spec/flow.md#disk); an action that gives up in the wait for collect has written nothing
-/// either. `Some`: an action stopped for room; the plans before it are done, and it and the ones after it are not.
+/// either. `Some`: an action stopped; the plans before it are done, and it and the ones after it are not.
 async fn carry_out(
     store: &Store,
     lock: &Lock,
     plans: &mut [Plan],
     hooks: &mut Hooks<'_, u8>,
-) -> Result<Option<NoRoom>, Error> {
+) -> Result<Option<Stopped>, Error> {
     let mut changed = false;
     for (at, plan) in plans.iter_mut().enumerate() {
         let Some(form) = plan.form.clone() else {
@@ -619,12 +616,12 @@ async fn carry_out(
             continue;
         };
         if let Some(why) = room::refuses(store, &form).await? {
-            return Ok(Some(NoRoom {
+            return Ok(Some(Stopped::NoRoom(NoRoom {
                 at,
                 changed,
                 run: None,
                 why,
-            }));
+            })));
         }
         let pause = Pause::of(store, &form, hooks.bound).await?;
         let mut run = Run::start(store, lock, form).await?;
@@ -636,17 +633,48 @@ async fn carry_out(
             Ok(Some(rebuilds)) => plan.rebuilds = rebuilds,
             Ok(None) => return Ok(None),
             Err(Stop::NoRoom(why)) => {
-                return Ok(Some(NoRoom {
+                return Ok(Some(Stopped::NoRoom(NoRoom {
                     at,
                     changed,
                     run: Some(run),
                     why,
-                }));
+                })));
             }
+            Err(Stop::IndexIncomplete) => return Ok(Some(Stopped::IndexIncomplete(run))),
             Err(Stop::Failed(e)) => return Err(e),
         }
     }
     Ok(None)
+}
+
+/// An action that stopped with nothing broken: it goes on once its cause is gone.
+enum Stopped {
+    NoRoom(NoRoom),
+    /// `Stop::IndexIncomplete`, with its row.
+    IndexIncomplete(Run),
+}
+
+impl Stopped {
+    /// Exit 1, as the same prune later goes on (docs/spec/cli.md#exit-codes).
+    fn error(&self, action: &Action) -> Error {
+        match self {
+            Stopped::NoRoom(stopped) => stopped.error(action),
+            Stopped::IndexIncomplete(run) => Error::PruneIndexIncomplete {
+                detail: format!(
+                    "prune {} waits for id_index: the index is being rebuilt and hides the event. Nothing is removed, \
+                     and the event is still stored; its prune_log row {} stays running at step {} of 3",
+                    run.form.describe(),
+                    run.id,
+                    run.step
+                ),
+                fix: format!(
+                    "bigbrotr rebuild id_index, if no rebuild of it runs; then the same prune, which goes on where it \
+                     stopped: bigbrotr prune {}",
+                    action.flags()
+                ),
+            },
+        }
+    }
 }
 
 /// A rewrite that found no room (docs/spec/flow.md#disk) at the plan `at` of its action.
@@ -696,6 +724,9 @@ pub(super) enum Stop {
     /// A rewrite found no room for its next partition (docs/spec/flow.md#disk): the row stays `running` at its last
     /// step, and the next prune or start of maintain with room goes on from there.
     NoRoom(String),
+    /// Step 1 of `--id` found no event while `id_index` can hide it (docs/spec/data.md#prune-restart): the row stays
+    /// `running` at step 0. No error, which would end the start of maintain, the role that rebuilds the index.
+    IndexIncomplete,
 }
 
 impl From<Error> for Stop {
@@ -1155,8 +1186,8 @@ async fn freed(
 struct Lock(JobLock);
 
 impl Lock {
-    /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room
-    /// waits, and no process runs it (docs/spec/data.md#prune-restart).
+    /// `Err(PruneRunning)` while another process holds it, which names each `running` row: a rewrite with no room waits,
+    /// and so does an `--id` whose event the index hides, and no process runs them (docs/spec/data.md#prune-restart).
     async fn take(store: &Store) -> Result<Lock, Error> {
         if let Some(lock) = JobLock::try_take(store, Key::PRUNE).await? {
             return Ok(Lock(lock));
@@ -1166,6 +1197,8 @@ impl Lock {
         for r in Run::running(store).await? {
             if room::waits(store, &r).await?.is_some() {
                 named.push(format!("{}, waits for room", r.progress()));
+            } else if keys::waits(store, &r).await? {
+                named.push(format!("{}, waits for id_index", r.progress()));
             } else {
                 runs = true;
                 named.push(format!("{}, in another process", r.progress()));
@@ -1236,6 +1269,15 @@ async fn finish_locked(
             tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
             continue;
         }
+        // Before the pause of collect, which would be for nothing. Step 1 looks again: a rebuild can begin in the wait
+        // for the writer.
+        if keys::waits(store, &run).await? {
+            tracing::warn!(
+                id = run.id,
+                "a prune waits for id_index: its row stays running"
+            );
+            continue;
+        }
         let pause = Pause::of(store, &run.form, hooks.bound).await?;
         tracing::info!(
             id = run.id,
@@ -1246,6 +1288,13 @@ async fn finish_locked(
             Ok(_) => finished.push(run.id),
             Err(Stop::NoRoom(reason)) => {
                 tracing::warn!(id = run.id, step = run.step, %reason, "a prune waits for room: its row stays running");
+            }
+            Err(Stop::IndexIncomplete) => {
+                tracing::warn!(
+                    id = run.id,
+                    step = run.step,
+                    "a prune waits for id_index: its row stays running"
+                );
             }
             Err(Stop::Failed(e)) => return Err(e),
         }
@@ -1852,15 +1901,6 @@ pub(crate) fn window(p: u32) -> String {
                 m.next().start_s()
             )
         }
-    }
-}
-
-/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
-fn partition_name(v: u32) -> String {
-    match v {
-        BEFORE_2020 => "before 2020".to_owned(),
-        FROM_2040 => "from 2040".to_owned(),
-        _ => Month::of_value(v).to_string(),
     }
 }
 

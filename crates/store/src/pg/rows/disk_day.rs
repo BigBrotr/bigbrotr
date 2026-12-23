@@ -108,7 +108,7 @@ impl Coordination {
     }
 
     /// The growth of the ClickHouse tables in the last 7 days at `now`, bytes a day (`growth`): what `DiskLow` and
-    /// `disk.days_to_history_stop` of `status` count with.
+    /// `disk.days_to_history_guard` of `status` count with.
     pub async fn growth_per_day(&self, now: SystemTime) -> Result<Option<u64>, Error> {
         let readings = self
             .run(Again::Always, |c| async move {
