@@ -778,7 +778,7 @@ SELECT relays, events FROM bb.replication_month WHERE month = '2026-11-01' AND k
 |---|---|---|
 | month | Date | Month of created_at, UTC, as its first day; 1970-01-01: every month before 2020. |
 | kind | UInt16 | Event kind. |
-| count_by | Enum8('held_at_last_audit' = 1, 'content_groups' = 2) | What relays counts: relays that held the event at the last audit (from v0.5), or groups of relays that hold the same events. |
+| count_by | Enum8('held_at_last_audit' = 1, 'content_groups' = 2) | What relays counts: the relays seen holding the event, less those with a removal of it in force (held_at_last_audit, from v0.5), or groups of relays that hold the same events (content_groups). |
 | relays | UInt32 | Relays, or content groups, that hold the event. |
 | events | UInt64 | Events on exactly that many. |
 | relays_collected | Nullable(UInt64) | Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for, and for the months before 2020. |
