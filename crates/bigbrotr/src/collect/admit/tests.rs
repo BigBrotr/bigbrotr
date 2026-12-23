@@ -2966,6 +2966,47 @@ mod dedupe {
         chain.await.unwrap().unwrap();
     }
 
+    // Property: a history copy of an event created in the 48 h before it came, both ends included, holds its id 48 h from
+    // its arrival, with no window over it; an older one leaves once its row is written, and so does one dated after its
+    // arrival, a date that a hostile relay is free to choose. A second history copy an hour later adds no time. Source of
+    // truth: docs/spec/collect.md#dedupe-map ("How long an id stays"), the seconds by hand.
+    #[tokio::test]
+    async fn recent_history_copy_holds_as_live() {
+        let relay = RelayId(1);
+        let map: SharedMap = Arc::default();
+        let (mut s, _chain, hub, _toward) = hub_stage(&map, Vec::new());
+        let came_s = 1_800_000_000_u64;
+        let came = i64::try_from(came_s).unwrap() * 1_000;
+        let at = |created_at: u64| synthetic_at(1, created_at).remove(0);
+        let recent = [at(came_s - 48 * 3_600), at(came_s)];
+        let others = [at(came_s - 48 * 3_600 - 1), at(came_s + 1)];
+        let known = |id: &EventId| matches!(read_map(&map).lookup(id), Seen::Known { .. });
+        hub.run(SessionId(3), relay, false);
+        s.report(open(3, relay, Method::Req, "{}", came))
+            .await
+            .ok()
+            .unwrap();
+        for e in recent.iter().chain(&others) {
+            s.report(copy(e, relay, 3, Method::Req, came))
+                .await
+                .ok()
+                .unwrap();
+            assert!(s.next_read().is_some());
+            s.answered(Vec::new()).await.ok().unwrap();
+        }
+        let again = copy(&recent[0], relay, 3, Method::Req, came + HOUR_MS);
+        s.report(again).await.ok().unwrap();
+        s.advance(came + HOUR_MS + 1_000).await.ok().unwrap();
+        s.confirm(came + HOUR_MS + 1_000);
+        // An id leaves at the first expiry past the one that last kept it.
+        let expire = |t: i64| (0..3).for_each(|n| write_map(&map).expire(t + n * 2_000));
+        expire(came + 47 * HOUR_MS);
+        assert_eq!(recent.each_ref().map(|e| known(&e.id)), [true; 2]);
+        assert_eq!(others.each_ref().map(|e| known(&e.id)), [false; 2]);
+        expire(came + 48 * HOUR_MS + 2_000);
+        assert_eq!(recent.each_ref().map(|e| known(&e.id)), [false; 2]);
+    }
+
     // dedupe::open_epoch_holds_a_history_copy, at the stage (#2070). Property: the id that a history copy brought, a
     // body of the sweep (a session with no open row), stays in the map until an acknowledged epoch holds its row.
     // An acknowledgement whose W is not above the last W sent before the copy does not confirm it: that epoch was

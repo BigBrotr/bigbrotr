@@ -838,11 +838,12 @@ impl Open {
     /// for a `req` copy of the live socket, the recovery after a reconnection; a history copy, of a session that the
     /// runner named, only by its window. With no runner every `req` session is of the live socket. A history copy that
     /// brings an event of the last 48 h, an id not `known`, holds as one of live: the revisits of these hours run in no
-    /// window, and their checks ask only ids whose kind the map knows.
+    /// window, and their checks ask only ids whose kind the map knows. No revisit asks an event dated after its arrival.
     fn hold(&self, copy: &Admitted, known: bool) -> Hold {
         let recent = || {
             let created_ms = i64::try_from(copy.event().created_at.saturating_mul(1_000));
-            created_ms.is_ok_and(|at| at >= copy.recv_ms() - MAP_HOLD_MS)
+            let at = copy.recv_ms();
+            created_ms.is_ok_and(|c| (at - MAP_HOLD_MS..=at).contains(&c))
         };
         match copy.method() {
             Method::Live => Hold::Arrival,
