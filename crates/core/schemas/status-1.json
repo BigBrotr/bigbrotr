@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.status/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "StatusDoc",
   "description": "The installation's roles, lag, disk, memory and alerts, built from the status rows in PostgreSQL\n(docs/spec/flow.md#status), so it works with ClickHouse down.",
@@ -186,26 +187,26 @@
     "bigbrotr",
     "as_of_ms",
     "verdict",
+    "setup",
+    "config_hash",
+    "config_applied",
+    "generated_current",
+    "config_fix",
     "schema",
     "collects",
     "roles",
+    "seen",
+    "traffic",
     "lag",
     "disk",
     "memory",
+    "backup",
+    "notify",
+    "heartbeat",
     "alerts",
     "alerts_ended",
-    "backup",
-    "config_applied",
-    "config_fix",
-    "config_hash",
-    "generated_current",
-    "heartbeat",
-    "notify",
-    "pending",
-    "seen",
-    "setup",
-    "traffic",
     "warnings",
+    "pending",
     "wrong_values"
   ],
   "$defs": {
@@ -285,6 +286,8 @@
         }
       },
       "required": [
+        "target",
+        "last_ok_ms",
         "verify"
       ]
     },
@@ -351,13 +354,13 @@
         }
       },
       "required": [
-        "addresses",
-        "addresses_cdn",
-        "down",
+        "up",
         "flaky",
-        "refusing",
+        "down",
         "unknown",
-        "up"
+        "refusing",
+        "addresses",
+        "addresses_cdn"
       ]
     },
     "CensusStatus": {
@@ -397,11 +400,11 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
-        "relays",
-        "config_applied",
-        "last_check_ms"
+        "last_check_ms",
+        "relays"
       ]
     },
     "CollectRelays": {
@@ -513,15 +516,15 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
+        "held_by",
         "relays",
         "ingest",
         "governor",
         "history",
-        "bottleneck",
-        "config_applied",
-        "held_by"
+        "bottleneck"
       ]
     },
     "Delivery": {
@@ -546,7 +549,9 @@
         }
       },
       "required": [
-        "on"
+        "on",
+        "last_sent_ms",
+        "last_error"
       ]
     },
     "Disk": {
@@ -679,11 +684,11 @@
         }
       },
       "required": [
-        "wanted",
         "credit_share",
-        "delayed_inserts",
+        "parts_max",
         "merge_pool_share",
-        "parts_max"
+        "wanted",
+        "delayed_inserts"
       ]
     },
     "HeavyMigration": {
@@ -730,7 +735,8 @@
         "state",
         "partitions",
         "partitions_done",
-        "bytes"
+        "bytes",
+        "missing_free_bytes"
       ]
     },
     "HeavyState": {
@@ -878,9 +884,9 @@
       },
       "required": [
         "admit_s",
+        "epoch_s",
         "chain_s",
         "derived_s",
-        "epoch_s",
         "live_p95_s"
       ]
     },
@@ -983,14 +989,14 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "next",
-        "config_applied",
         "keep",
-        "migration",
+        "text_index",
         "rank",
-        "text_index"
+        "migration"
       ]
     },
     "Memory": {
@@ -1047,8 +1053,8 @@
         }
       },
       "required": [
-        "limit_bytes",
-        "used_bytes"
+        "used_bytes",
+        "limit_bytes"
       ]
     },
     "NextJob": {
@@ -1130,6 +1136,7 @@
         "as_of",
         "passes",
         "converged",
+        "in_force",
         "state"
       ]
     },
@@ -1286,12 +1293,12 @@
       },
       "required": [
         "state",
+        "config_applied",
         "since_ms",
         "heartbeat_age_s",
         "listen",
         "access_mode",
-        "requests",
-        "config_applied"
+        "requests"
       ]
     },
     "SetupGap": {
@@ -1383,7 +1390,8 @@
       },
       "required": [
         "state",
-        "progress"
+        "progress",
+        "stop"
       ]
     },
     "TextIndexStop": {
@@ -1440,9 +1448,9 @@
         }
       },
       "required": [
+        "month_bytes",
         "cap_bytes",
-        "cap_reached_ms",
-        "month_bytes"
+        "cap_reached_ms"
       ]
     },
     "Verdict": {
@@ -1475,6 +1483,8 @@
       },
       "required": [
         "state",
+        "reason",
+        "value",
         "fix"
       ]
     },
@@ -1511,7 +1521,8 @@
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms"
       ]
     }
   }

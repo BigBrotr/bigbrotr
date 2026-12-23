@@ -459,7 +459,7 @@ client accepts a value that it does not know.
 | key of an item | `by` of `events` and `author-volume` | `kind`, `nip`, `family`, `all` | yes |
 | headline change | `what` of `changes` | `revised`, `coverage_fell` | yes |
 | replication count | `count_by` | `seen_at_any_time`, `held_at_last_audit`, `content_groups` | yes |
-| count basis | `basis` | `distinct_ids`, `statistics` | yes |
+| count basis | `basis` | `distinct_ids`, `locator`, `statistics` | yes |
 | provenance | `provenance` | `all`, `off` | no |
 | role | the keys of `roles` | `collect`, `census`, `serve`, `maintain` | no |
 | role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `late`, `stale` | yes |

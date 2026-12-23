@@ -51,15 +51,26 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         let core = open(&ch, &pg, &config).await;
         let core = core.map_err(|e| Failure::read(&e))?;
         if args.count {
-            let doc = core.count(&filter, Budget::OPERATOR).await;
+            let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
+            let doc = doc.await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
         }
         out.pages(
             &args.page,
-            async |cursor| events(&core, &filter, cursor).await,
+            async |cursor| {
+                let page = events(&core, &filter, cursor).await?;
+                // A pipe has the rows alone, so there a short page would look like the last one.
+                let style = out.style();
+                if !(out.json() || style.tty || style.quiet || args.page.all)
+                    && let Some(short) = render::query::short(&page, filter.limit)
+                {
+                    out.line(&short);
+                }
+                Ok(page)
+            },
             |page| page.page.next.as_ref(),
-            render::query::events,
+            |page, style, listing| render::query::events(page, filter.limit, style, listing),
         )
         .await
     });
@@ -75,10 +86,10 @@ pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, R
 pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query, ReadError> {
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(config);
-    // No page of events, no count of them and no route of serve names the installation.
+    let npub = std::env::var(crate::deploy::env::NPUB).ok();
     let source = Source {
-        name: None,
-        npub: None,
+        name: config.identity.name.clone(),
+        npub: npub.filter(|npub| !npub.is_empty()),
     };
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await

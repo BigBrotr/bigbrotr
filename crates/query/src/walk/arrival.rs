@@ -11,8 +11,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    Absent, BATCH, Body, Group, IN_ORDER, Loc, Member, Read, Reads, body_reads, one_of, prefix,
-    sightings, unhex, window,
+    Absent, BATCH, Body, FINAL, Group, IN_ORDER, Loc, Member, Read, Reads, body_reads, one_of,
+    prefix, sightings, unhex, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -166,10 +166,10 @@ impl Conditions<'_> {
         )
     }
 
-    /// The oldest `n` of them, and the others of the last position.
-    fn oldest(&self, span: &Span, n: usize) -> String {
+    /// The oldest `n` of them, and the others of the last position, with the `settings` of a read in key order.
+    fn oldest(&self, span: &Span, n: usize, settings: &str) -> String {
         format!(
-            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {IN_ORDER}",
+            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {settings}",
             self.range(span)
         )
     }
@@ -210,6 +210,7 @@ impl Reads<'_> {
                     budget,
                     cause,
                     fix: fix(f, cause, page.is_some()),
+                    fits: None,
                 });
             }
             done => done?,
@@ -220,6 +221,7 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            plan: self.plan,
         })
     }
 
@@ -228,9 +230,9 @@ impl Reads<'_> {
     /// passes at the next one too.
     async fn looked_up(&mut self, f: &Filter) -> Result<Option<Absent>, ReadError> {
         let half = self.budget.max_rows_to_read / 2;
-        let kept = std::mem::replace(&mut self.kept, half);
+        let kept = std::mem::replace(&mut self.kept.0, half);
         let absent = self.absent(f, &HashSet::new()).await?;
-        self.kept = kept;
+        self.kept.0 = kept;
         Ok(absent)
     }
 
@@ -295,7 +297,9 @@ impl Reads<'_> {
             // with an estimate of 0 no granule can hold a row of the slice
             let mut left = (estimate > 0).then_some(span);
             while let Some(part) = left {
-                let rows: Vec<Arrival> = self.fetch(&c.oldest(&part, n), f).await?;
+                let rows: Vec<Arrival> = self
+                    .fetch(&c.oldest(&part, n, self.q.settings(IN_ORDER)), f)
+                    .await?;
                 let mut rest = rows.as_slice();
                 while !rest.is_empty() {
                     let (now, later) = rest.split_at(whole_groups(rest, batch));
@@ -380,15 +384,16 @@ impl Reads<'_> {
         want: usize,
         out: &mut Arrivals,
     ) -> Result<bool, ReadError> {
-        let (f, plan, relay) = (c.f, self.plan, self.relay.clone());
+        let (f, relay) = (c.f, self.relay.clone());
         let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
-        let bodies = |n: usize| body_reads::<Body>(plan, f, None, &locs[..n], &member);
+        let settings = self.q.settings(FINAL);
+        let bodies = |n: usize| body_reads::<Body>(f, None, &locs[..n], &member, settings);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let n = self
-            .fitting(f, &groups, 1, |n| {
+            .fitting(f, &groups, |n| {
                 bodies(n).into_iter().chain(seen(n)).collect()
             })
             .await?;
@@ -419,7 +424,7 @@ impl Reads<'_> {
         items.sort_by_key(|(key, _)| *key);
         items.truncate(want - out.items.len());
         let of_items: Vec<&Body> = items.iter().map(|(_, b)| *b).collect();
-        let marks = self.marks(f, &of_items, 1).await?;
+        let marks = self.marks(f, &of_items).await?;
         let is_cut = marks.len() < items.len();
         items.truncate(marks.len());
         let last = items.last().map(|(key, _)| *key);

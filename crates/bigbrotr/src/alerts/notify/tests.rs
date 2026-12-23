@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{VerdictState, schema_of};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -216,7 +216,7 @@ async fn notify_delivers() {
         .unwrap(),
     )
     .unwrap();
-    let printed = serde_json::to_value(schemars::schema_for!(NotifyDoc)).unwrap();
+    let printed = serde_json::to_value(schema_of::<NotifyDoc>()).unwrap();
     assert_eq!(
         schema, printed,
         "schemas/notify-1.json is not the schema of the body"

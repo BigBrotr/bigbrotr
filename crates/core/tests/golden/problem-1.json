@@ -12,6 +12,10 @@
     "rows": 1900000000,
     "plan": "tags"
   },
+  "fits": {
+    "since": 1782442800,
+    "estimate": true
+  },
   "fix": [
     "add authors",
     "narrow since/until",
