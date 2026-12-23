@@ -50,6 +50,7 @@ use crate::canary::{self, Canary, Probe, Tally};
 use crate::catch_all::Tester;
 use crate::checks::{Checked, Checks, DORMANT_MS, Net, Seen, system_time};
 use crate::epochs::{Epochs, OpenRound};
+use crate::installation::Installation;
 use crate::judge::{Judge, Span};
 use crate::metrics::CensusMetrics;
 use crate::{status, validate};
@@ -84,7 +85,8 @@ pub fn next_start(finished: i64, now_ms: i64) -> i64 {
 }
 
 /// Runs the rounds of `held` into the chain of `epochs` until `stop` resolves. A round runs the checks of its due relays
-/// (`Checks::round`) from its start and waits for its end; then the canary makes its probe, and collect has
+/// (`Checks::round`) and waits for its end; then the canary makes its probe, after the delay of the installation
+/// (`Installation::probe_delay_ms`), and collect has
 /// `EVIDENCE_WAIT_MS` to commit its last rows of the slice. So the deadline of `clock` is the end of the open round
 /// once its checks have ended, then the time of its judgement. The judgement comes once the chain has committed the
 /// round before (`Epochs::open`): the evidence of the slice (`Judge::read`), the changes into the registry on the
@@ -144,9 +146,10 @@ pub async fn rounds<R: Resolve + Sync>(
         }
         let closed = async {
             let checked = checks.round(store, clock, started, finished).await;
-            clock.until(finished).await;
+            let delay = checks.installation().probe_delay_ms();
+            clock.until(finished.saturating_add(delay)).await;
             let proved = std::mem::replace(&mut sound, false);
-            let mut probe = canary.probe(checks, store, clock).await?;
+            let mut probe = canary.probe(checks, store, clock, finished).await?;
             sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
@@ -284,10 +287,11 @@ async fn close(
 }
 
 /// The census lock of a database, the schema lock in shared mode, and of the run that holds them the number of its
-/// first round and the counts that it read last.
+/// first round, the value of the installation and the counts that it read last.
 pub struct Held {
     lock: CensusLock,
     schema: SchemaLock,
+    of: Installation,
     first: u32,
     fields: watch::Sender<Map<String, Value>>,
 }
@@ -296,6 +300,11 @@ impl Held {
     /// The number of the first round of the run: one above the last round of the database.
     pub fn first(&self) -> u32 {
         self.first
+    }
+
+    /// The installation of the run.
+    pub fn installation(&self) -> Installation {
+        self.of
     }
 
     /// The census lock, on whose session a round reads its copies and writes its judgement.
@@ -322,15 +331,21 @@ impl Held {
 
 /// Takes the census lock of the database of `store`, which stops every insert of an earlier census
 /// (`Store::census_lock`), then the schema lock in shared mode (`schema`, which waits on `clock` for `migrate`), then
-/// reads the number of its last round. `Err(CensusLocked)` when another census holds the lock: the census exits 1, and
-/// it waits for no `migrate`. `Err(Newer)` or `Err(Changed)` on a schema that this binary does not know: exit 2.
-pub async fn start(store: &Store, clock: &dyn Clock) -> Result<Held, bigbrotr_store::Error> {
+/// reads the number of its last round, for a run of the installation `of`. `Err(CensusLocked)` when another census
+/// holds the lock: the census exits 1, and it waits for no `migrate`. `Err(Newer)` or `Err(Changed)` on a schema that
+/// this binary does not know: exit 2.
+pub async fn start(
+    store: &Store,
+    clock: &dyn Clock,
+    of: Installation,
+) -> Result<Held, bigbrotr_store::Error> {
     let lock = store.census_lock().await?;
     let schema = schema(store, clock).await?;
     let last = store.last_round().await?;
     Ok(Held {
         lock,
         schema,
+        of,
         // u32 rounds of 5 min last 40,000 years.
         first: last.saturating_add(1),
         fields: watch::Sender::new(Map::new()),
@@ -412,7 +427,7 @@ pub async fn run<R: Resolve + Sync>(
 ) -> Result<(), Error> {
     tokio::pin!(stop);
     let validate = listed.is_none();
-    let mut checks = Checks::new(net, listed);
+    let mut checks = Checks::new(net, held.of, listed);
     // Kept over a pause, as the checks are: the waits of the endpoints with no result.
     let tester = Tester::new(net);
     let mut held = held;
@@ -441,6 +456,7 @@ pub async fn run<R: Resolve + Sync>(
         let Held {
             lock,
             schema: hold,
+            of,
             fields,
             ..
         } = held;
@@ -461,6 +477,7 @@ pub async fn run<R: Resolve + Sync>(
         held = Held {
             lock,
             schema: hold,
+            of,
             first: last.saturating_add(1),
             fields,
         };

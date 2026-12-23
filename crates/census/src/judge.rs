@@ -12,13 +12,19 @@
 //! state log, and its counters come from the stored rounds and checks since its state began (`Judge::load`): so a
 //! census that starts again judges as one that never stopped. Evidence from before the state of a relay began is not
 //! evidence of it.
+//!
+//! The run of refusals (docs/spec/census.md#refusals) is a counter that a table holds, `refused_since` of
+//! `relay_status`, as other surfaces read it; its two facts, whether each refusal was HTTP 403 and had `cf-mitigated`,
+//! come from the stored checks of the run. A round that is HTTP 403 in such a run of 7 days or more gives the host the
+//! pause of the 403 rule, and the first round that is not ends it (`Rule403`).
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{
-    self, Attempt, CheckReason, DOWN_DORMANT_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
+    self, Attempt, ChangeReason, CheckReason, DOWN_DORMANT_MS, Open, Outcome, Read, Relay, Round,
+    Slice, Words, Writer,
 };
 use bigbrotr_core::url::{Network, RelayUrl};
 use bigbrotr_core::{RelayId, unix_ms};
@@ -143,7 +149,10 @@ fn stored(c: &CheckRow) -> Option<CensusRow> {
 #[derive(Clone, Debug)]
 struct Known {
     url: RelayUrl,
+    host: u32,
     relay: Relay,
+    /// `refused_since` of `relay_status` at the last read of the registry.
+    refused_since: Option<SystemTime>,
     /// `relay.state_at` of the registry row that the census last read or wrote: another value is a change by another
     /// writer, also one that ended in the same state.
     state_at: SystemTime,
@@ -216,12 +225,36 @@ pub fn judge(
     (after, rounds, judged)
 }
 
-/// What a round decided: each relay that it judged as it is after it, the changes to write, and how the relays that
-/// were `up` before it did.
+/// What a round of a relay does to the pause of its host by the 403 rule (docs/spec/census.md#refusals).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rule403 {
+    /// HTTP 403 in a run of 7 days or more that holds no other refusal: 24 h from that round.
+    Pauses,
+    /// The first round that is no HTTP 403 after such a run.
+    Ends,
+}
+
+impl Rule403 {
+    /// What `rounds`, which took a relay from `before` to `after`, do, with the time of the round that does it.
+    fn of(before: &Relay, after: &Relay, rounds: &[Round]) -> Option<(i64, Rule403)> {
+        let holds = |r: &Relay, at_ms| relay_state::words(r, at_ms).is_some_and(Words::daily);
+        let refused = rounds.iter().rfind(|r| r.outcome == Outcome::Refused);
+        if let Some(refused) = refused.filter(|r| holds(after, r.at_ms)) {
+            return Some((refused.at_ms, Rule403::Pauses));
+        }
+        let last = rounds.last()?.at_ms;
+        (holds(before, last) && !holds(after, last)).then_some((last, Rule403::Ends))
+    }
+}
+
+/// What a round decided: each relay that it judged as it is after it, the changes to write, the hosts whose pause the
+/// 403 rule begins, renews or ends, and how the relays that were `up` before it did.
 #[derive(Debug, Default)]
 pub struct Decision {
     after: HashMap<RelayId, Relay>,
     judged: Vec<Judged>,
+    /// By the time of the round, with the host.
+    rules: Vec<(i64, u32, Rule403)>,
     pub tally: Tally,
 }
 
@@ -264,6 +297,9 @@ impl Judge {
                 (r.state, r.health, r.state_at) == (k.relay.state, k.relay.health, k.state_at)
             })
         });
+        for (id, k) in &mut self.known {
+            k.refused_since = registry.get(id).and_then(|r| r.refused_since);
+        }
         found.retain(|id, _| registry.contains_key(id));
         let load: Vec<&CensusRelay> = found
             .keys()
@@ -277,7 +313,8 @@ impl Judge {
     /// Reads `relays` as the rule left them at `until_ms`: state, health and the last outcome from the registry and
     /// the heads of the state log; the counters of an `active` relay from the rounds and checks stored since its state
     /// began, at most `WINDOW_MS` back. A `dormant` relay has none: one answered round brings it back, if it was ever
-    /// `active` or an alias.
+    /// `active` or an alias. A run of refusals that began before those rounds, and that of a `dormant` relay, comes
+    /// from the checks of that relay since its first refusal (`refusals`).
     async fn load(
         &mut self,
         store: &Store,
@@ -296,11 +333,15 @@ impl Judge {
             .map(|h| (h.relay, h))
             .collect();
         let floor = until_ms.saturating_sub(WINDOW_MS);
-        let (mut active, mut loaded): (HashMap<RelayId, Known>, HashMap<RelayId, Known>) = relays
+        let mut loaded: HashMap<RelayId, Known> = relays
             .iter()
             .map(|r| (r.id, known(r, heads.get(&r.id), floor)))
+            .collect();
+        refusals(store, &mut loaded, floor, until_ms).await?;
+        let (mut active, mut loaded): (HashMap<RelayId, Known>, HashMap<RelayId, Known>) = loaded
+            .into_iter()
             .partition(|(_, k)| k.relay.state == RelayState::Active);
-        replay(store, &mut active, floor, until_ms).await?;
+        replay(store, &mut active, floor, until_ms, None).await?;
         loaded.extend(active);
         for r in relays {
             let Some(k) = loaded.get_mut(&r.id) else {
@@ -384,17 +425,45 @@ impl Judge {
                 out.tally.up += 1;
                 out.tally.failed += usize::from(last.outcome == Outcome::Failed);
             }
+            if let Some((at_ms, rule)) = Rule403::of(&k.relay, &after, &rounds) {
+                out.rules.push((at_ms, k.host, rule));
+            }
             out.after.insert(id, after);
             out.judged.extend(judged);
         }
+        // Two relays of one host can say the opposite in one round: the later one holds.
+        out.rules
+            .sort_unstable_by_key(|(at_ms, host, _)| (*at_ms, *host));
         out
     }
 
-    /// Writes the changes of `decision` on the session of the census lock (`CensusLock::judge`), in one transaction,
-    /// and keeps the relays as it left them. A relay whose registry row changed since the read has no change written
-    /// (`Stale`): it is forgotten, and read again with its next row. `Err`: nothing is written.
+    /// Writes `decision` on the session of the census lock and keeps the relays as it left them: `refused_since` of
+    /// each relay whose run of refusals began or ended, the pauses of the 403 rule, then the changes, in one
+    /// transaction (`CensusLock::judge`). A relay whose registry row changed since the read has no change written
+    /// (`Stale`): it is forgotten, and read again with its next row. `Err`: no change is written. What was written of
+    /// the refusals before it stays until the next round of the relay, which compares `refused_since` with the registry
+    /// again.
     pub async fn write(&mut self, lock: &CensusLock, decision: Decision) -> Result<(), Error> {
-        let Decision { after, judged, .. } = decision;
+        let Decision {
+            after,
+            judged,
+            rules,
+            ..
+        } = decision;
+        for (id, relay) in &after {
+            let since = relay.refused_since_ms.map(system_time);
+            if self.known.get(id).is_some_and(|k| k.refused_since != since) {
+                lock.refused_since(*id, since).await.map_err(Error::Store)?;
+            }
+        }
+        for (at_ms, host, rule) in rules {
+            let at = system_time(at_ms);
+            match rule {
+                Rule403::Pauses => lock.pause_403(host, at).await,
+                Rule403::Ends => lock.end_403(host, at).await,
+            }
+            .map_err(Error::Store)?;
+        }
         let written = match judged.is_empty() {
             true => Vec::new(),
             false => lock.judge(&judged).await.map_err(Error::Store)?,
@@ -436,7 +505,9 @@ impl Judge {
 }
 
 /// `r` before its stored rounds are read (`replay`), from its registry row and the head `h` of its log: the
-/// last answered round is the change that made it `active`, or `floor` when that is older.
+/// last answered round is the change that made it `active`, or `floor` when that is older. A run of refusals from
+/// before its state is no evidence of it, as every other row (a relay that a user blocked for a month and took back),
+/// but the run whose 30 days made it `dormant`.
 fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
     let entry = h.and_then(|h| h.state_change.as_ref());
     let entered_ms = unix_ms(entry.map_or(r.state_at, |c| c.at));
@@ -450,14 +521,21 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
         RelayState::Active => Some(entered_ms.max(floor)),
         _ => h.filter(|h| h.ever_active_or_alias).map(|_| entered_ms),
     };
+    let made_dormant = entry.is_some_and(|c| c.reason == ChangeReason::Refused30d.as_str());
+    let refused_since_ms = r
+        .refused_since
+        .map(unix_ms)
+        .filter(|since| made_dormant || *since >= since_ms);
     Known {
         url: r.url.clone(),
+        host: r.host,
+        refused_since: r.refused_since,
         relay: Relay {
             state: r.state,
             health: r.health,
             reason: entry.map(|c| c.reason.clone()).unwrap_or_default(),
             last_answered_ms,
-            refused_since_ms: r.refused_since.map(unix_ms),
+            refused_since_ms,
             refused_403_only: false,
             cf_mitigated: false,
             failed_rounds: 0,
@@ -470,12 +548,56 @@ fn known(r: &CensusRelay, h: Option<&LogHead>, floor: i64) -> Known {
     }
 }
 
-/// Runs `active`, relays that are `active`, through the stored rounds of `[floor, until_ms)` since their state began.
+/// Gives each relay of `loaded` whose run of refusals `replay` cannot give, as it began before the rounds of
+/// `[floor, until_ms)` or the relay is `dormant`, that run as the rule has it from its first refusal on; an `active`
+/// relay with a later run starts with none.
+async fn refusals(
+    store: &Store,
+    loaded: &mut HashMap<RelayId, Known>,
+    floor: i64,
+    until_ms: i64,
+) -> Result<(), Error> {
+    let mut runs: HashMap<RelayId, Known> = HashMap::new();
+    for (id, k) in loaded.iter_mut() {
+        let Some(since_ms) = k.relay.refused_since_ms.take() else {
+            continue;
+        };
+        if k.relay.state == RelayState::Active && since_ms >= k.since_ms.max(floor) {
+            continue;
+        }
+        // Never validated and `dormant`: no round moves its state, so the rule gives the run alone.
+        let relay = Relay {
+            state: RelayState::Dormant,
+            last_answered_ms: None,
+            ..k.relay.clone()
+        };
+        let run = Known {
+            relay,
+            since_ms,
+            ..k.clone()
+        };
+        runs.insert(*id, run);
+    }
+    let only: Vec<(RelayId, u32)> = runs.iter().map(|(id, k)| (*id, k.host)).collect();
+    replay(store, &mut runs, i64::MIN, until_ms, Some(&only)).await?;
+    for (id, run) in runs {
+        if let Some(k) = loaded.get_mut(&id) {
+            k.relay.refused_since_ms = run.relay.refused_since_ms;
+            k.relay.refused_403_only = run.relay.refused_403_only;
+            k.relay.cf_mitigated = run.relay.cf_mitigated;
+        }
+    }
+    Ok(())
+}
+
+/// Runs the relays of `active` through the stored rounds of `[floor, until_ms)` since their state began; with `only`,
+/// those relays and their hosts, the read is of their rows alone.
 async fn replay(
     store: &Store,
     active: &mut HashMap<RelayId, Known>,
     floor: i64,
     until_ms: i64,
+    only: Option<&[(RelayId, u32)]>,
 ) -> Result<(), Error> {
     let since = active.values().map(|k| k.since_ms.max(floor)).min();
     let Some(since) = since.filter(|s| *s < until_ms) else {
@@ -494,12 +616,18 @@ async fn replay(
         })
         .collect();
     spans.sort_by_key(|s| s.from_ms);
-    for part in spans.chunks(ROUNDS_A_READ) {
-        let (from, to) = (part[0].from_ms, part[part.len() - 1].to_ms);
-        let rows = store
-            .census_rows(system_time(from), system_time(to))
-            .await
-            .map_err(Error::Store)?;
+    let rounds_a_read = match only {
+        None => ROUNDS_A_READ,
+        Some(_) => spans.len().max(1),
+    };
+    for part in spans.chunks(rounds_a_read) {
+        let from = system_time(part[0].from_ms);
+        let to = system_time(part[part.len() - 1].to_ms);
+        let rows = match only {
+            None => store.census_rows(from, to).await,
+            Some(only) => store.census_rows_of(only, from, to).await,
+        }
+        .map_err(Error::Store)?;
         for (span, found) in part.iter().zip(evidence(part, &rows)) {
             for (id, k) in active.iter_mut() {
                 let e = found.get(id);
@@ -655,6 +783,8 @@ mod tests {
     fn evidence_starts_with_the_state() {
         let known = Known {
             url: canonical("wss://r.example").unwrap(),
+            host: 1,
+            refused_since: None,
             relay: Relay::validated(T),
             state_at: UNIX_EPOCH,
             since_ms: T + 100,

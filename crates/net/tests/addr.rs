@@ -1436,6 +1436,40 @@ mod addr {
         assert_eq!(refused(), 120);
     }
 
+    /// The end of the 403 rule: the run of refusals ends at once, with no quiet time, in its pause of 24 h and after
+    /// it, and the next refusal of the host waits 60 s. A request that waited for its host goes on, and the host leaves
+    /// the paused hosts once. Source of truth: docs/spec/collect.md#backoff, rule 7 ("ends the run of refusals of the
+    /// host ... with no quiet time (the one exception)"), by hand.
+    #[test]
+    fn a_run_ends_at_once() {
+        let clock = FakeClock::new();
+        let (table, metrics) = table(&clock);
+        let r = relay(0, 0);
+        let day = || Pause {
+            until_ms: clock.unix_ms() + 86_400_000,
+            wait_s: 86_400,
+        };
+        let refused = || table.refused(&r, Refusal::Http(429), None, 0).wait_s;
+        table.pause(&r, day());
+        assert!(table.try_request(&r).is_err());
+        table.end_refusals(&r);
+        assert_eq!(table.paused(&r), None);
+        assert_eq!(metrics.hosts_paused.get(), 0);
+        assert!(table.try_request(&r).is_ok());
+        assert_eq!(refused(), 60);
+        assert_eq!(metrics.hosts_paused.get(), 1);
+
+        // The pause of 24 h ran out before the answer that ends the rule.
+        table.pause(&r, day());
+        clock.advance(24 * HOUR);
+        table.end_refusals(&r);
+        assert_eq!(metrics.hosts_paused.get(), 0);
+        assert_eq!(refused(), 60);
+        // A host with no refusal has nothing to end.
+        table.end_refusals(&relay(0, 1));
+        assert_eq!(metrics.hosts_paused.get(), 1);
+    }
+
     /// `bb_net_hosts_paused` counts the hosts whose pause runs: a host leaves it at the first call of the table at
     /// or after its end, and a pause that a refusal made longer keeps it in until the longer end.
     #[test]

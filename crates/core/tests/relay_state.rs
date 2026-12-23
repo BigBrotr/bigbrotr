@@ -724,8 +724,7 @@ fn refusal_run() {
     assert_eq!(words(&r, t + 7 * DAY), Some(Words::Refuses));
     assert_eq!(words(&u, t), None);
 
-    // bot_protection only when every refused round is HTTP 403 with cf-mitigated; `refused_403_only` keeps whether
-    // every one was HTTP 403, for the census's "(HTTP 403)" line.
+    // One connection a day only when every refused round is HTTP 403, bot_protection only when each has cf-mitigated.
     let cases = [
         (
             vec![
@@ -740,7 +739,7 @@ fn refusal_run() {
                 http(t, 403, false, false, 0),
                 http(t + DAY, 403, false, false, 0),
             ],
-            Words::Refuses,
+            Words::RefusesDaily,
             true,
         ),
         (
@@ -748,7 +747,7 @@ fn refusal_run() {
                 http(t, 403, false, true, 0),
                 http(t + DAY, 403, false, false, 0),
             ],
-            Words::Refuses,
+            Words::RefusesDaily,
             true,
         ),
         (
@@ -769,7 +768,8 @@ fn refusal_run() {
     for (attempts, expected, only_403) in cases {
         let (r, _) = steps(&u, &attempts);
         assert_eq!(words(&r, t + 7 * DAY), Some(expected), "{attempts:?}");
-        assert_eq!(r.refused_403_only, only_403, "{attempts:?}");
+        assert_eq!(expected.daily(), only_403, "{attempts:?}");
+        assert!(expected.refuses(), "{attempts:?}");
     }
     // `CLOSED rate-limited:` or a rate `NOTICE` on the read is refused too.
     let rate = Attempt {
