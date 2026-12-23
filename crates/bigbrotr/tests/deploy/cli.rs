@@ -192,9 +192,12 @@ fn restore_sets_each_user_from_its_file() {
     }
     // The S3 key, which the `cli` of the specification reads from the install folder, as each password.
     secret(&dir, "backup_credentials", &format!("{KEY} {SECRET}\n"));
-    // The file that backup run copies into the backup and restore writes back as bigbrotr.toml.restored.
     let toml = read("config/tracer.toml");
     std::fs::write(dir.join("bigbrotr.toml"), &toml).unwrap();
+    // The copies that `config env` makes: backup run puts them into the backup, and restore writes them back.
+    std::fs::create_dir_all(dir.join("deploy/config")).unwrap();
+    std::fs::write(dir.join("deploy/config/bigbrotr.toml"), &toml).unwrap();
+    std::fs::write(dir.join("deploy/config/env"), "BIGBROTR_DATA=./data\n").unwrap();
 
     let mut cli = release_cli(&dir);
     // The binary of this build over the entry point of the release image.

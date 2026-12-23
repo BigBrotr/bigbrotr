@@ -2,7 +2,9 @@
 //! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
 //! own: the word of its mark, the group, the check and its value.
 
-use bigbrotr_store::ops::doctor::{Data, DoctorDoc, Finding, InvariantsPart, Severity};
+use bigbrotr_store::ops::doctor::{
+    ConfigState, Data, DoctorDoc, Finding, InvariantsPart, Severity,
+};
 
 use super::form::{count, counted, disk_size, minute, span, thousands};
 use super::inert::inert;
@@ -183,6 +185,7 @@ fn draw(s: &mut Screen<'_>, group: &Group, doc: &DoctorDoc, style: &Style) {
 
 fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
     let mut groups = vec![engines(doc), schema(doc)];
+    groups.extend(doc.config.as_ref().map(|c| config(doc, c)));
     groups.extend(doc.data.as_ref().map(data));
     groups.extend(invariants(doc));
     groups.extend(doc.invariants_part.map(|part| open_day(part, style)));
@@ -286,6 +289,45 @@ fn schema(doc: &DoctorDoc) -> Group {
                 differ.is_empty(),
             ),
         ]],
+    }
+}
+
+/// The file and whether the roles run it (docs/spec/config.md#reload). What is not so is a warning, whose finding has its
+/// mark and names the roles; with one that waits, the generated files stand under it, so that four roles fit 80 columns.
+fn config(doc: &DoctorDoc, c: &ConfigState) -> Group {
+    let item = |key, good, text: &str| match good {
+        true => Item::check(key, text.to_owned(), "true".to_owned(), true),
+        false => Item::fact(key, inert(text), format!("false\t{}", inert(text))),
+    };
+    let finding = doc.findings.iter().find(|f| f.key == "config");
+    let named = finding.and_then(|f| f.detail.split(" · ").find(|d| d.starts_with("not applied")));
+    let valid = if c.valid { "valid" } else { "not valid" };
+    let mut first = vec![item("valid", c.valid, valid)];
+    first.extend(c.config_applied.map(|applied| {
+        let text = if applied {
+            "applied to every role"
+        } else {
+            named.unwrap_or("not applied")
+        };
+        item("applied", applied, text)
+    }));
+    let files = c.generated_current.map(|current| {
+        let text = if current {
+            "generated files current"
+        } else {
+            "generated files stale"
+        };
+        item("generated", current, text)
+    });
+    let mut lines = vec![first];
+    match c.config_applied {
+        Some(false) => lines.extend(files.map(|item| vec![item])),
+        _ => lines[0].extend(files),
+    }
+    Group {
+        name: "config",
+        keys: &["config"],
+        lines,
     }
 }
 

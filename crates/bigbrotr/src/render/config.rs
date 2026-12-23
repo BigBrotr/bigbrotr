@@ -7,12 +7,14 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{
-    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, runway, table,
-    thousands,
+    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, minute, runway,
+    table, thousands,
 };
 use super::inert::{inert, wide};
+use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
+use crate::config::exposed::{ExposedDoc, MARKED};
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -25,6 +27,8 @@ use crate::site::here;
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
 const VALUE: usize = 16;
 const ORIGIN: usize = 58;
+/// The column of the values of a change, whose key has its table: `collect.kinds."30000-30099"` fits.
+const CHANGE: usize = 30;
 /// The column of the text of a summary line, after its label.
 const SUMMARY: usize = 12;
 /// The most characters of an origin in the table of `--kinds`: `bigbrotr.toml:999`.
@@ -48,6 +52,12 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         return s;
     }
     header(&mut s, doc, style);
+    changes(&mut s, doc, style);
+    if let Some(x) = &doc.exposed {
+        exposed(&mut s, x, style);
+    }
+    apply(&mut s, doc, style);
+    then(&mut s, doc, style);
     if doc.kinds.is_empty() {
         effects(&mut s, doc, style);
         values(&mut s, doc, style);
@@ -66,6 +76,8 @@ fn answer(doc: &ConfigCheckDoc, style: &Style) -> String {
         inert(file(doc, style))
     );
     let next = match (doc.errors.is_empty(), doc.warnings.is_empty()) {
+        (true, _) if !doc.not_applied.is_empty() => " It is not applied yet.",
+        (true, _) if !doc.apply.is_empty() => " The files that config env made of it are old.",
         (true, true) => " Nothing to do.",
         (true, false) => " The roles run with it.",
         (false, _) => {
@@ -92,21 +104,39 @@ fn file<'a>(doc: &'a ConfigCheckDoc, style: &Style) -> &'a str {
     name.and_then(|n| n.to_str()).unwrap_or(&doc.file)
 }
 
+/// `text` on a terminal in lines of 80 columns that start at `indent`.
+fn paragraph(s: &mut String, indent: usize, text: &str) {
+    for line in words(text, WIDTH - indent) {
+        let _ = writeln!(s, "{:indent$}{line}", "");
+    }
+}
+
 fn header(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     let set = doc.values.iter().filter(|v| v.set).count();
     let hash = doc.hash.as_deref().unwrap_or_default();
     let set = plural(set, "key");
-    if style.tty {
-        let mut lines = vec![format!(
+    let roles = (!doc.not_applied.is_empty())
+        .then(|| format!("not applied: {}", doc.not_applied.join(", ")));
+    if !style.tty {
+        let what = roles.unwrap_or_else(|| format!("{set} set"));
+        let _ = writeln!(s, "file\t{}\thash {hash}\t{what}", inert(&doc.file));
+        return;
+    }
+    let mut lines = Vec::new();
+    if let Some(roles) = roles {
+        lines.push(format!("hash {hash}{DOT}{roles}"));
+    } else {
+        lines.push(format!(
             "hash {hash}{DOT}{set} set, every other one a default"
-        )];
+        ));
         if !style.detail && doc.kinds.is_empty() {
             lines.push("bigbrotr config check -v has them all".to_owned());
         }
-        summary(s, style, "file", &lines);
-    } else {
-        let _ = writeln!(s, "file\t{}\thash {hash}\t{set} set", inert(&doc.file));
     }
+    if let Some(since) = doc.collect_since_ms {
+        lines.push(format!("collect has run since {} UTC", minute(since)));
+    }
+    summary(s, style, "file", &lines);
 }
 
 /// The values that the file sets under the table that holds the key of each; with `-v` every value.
@@ -153,29 +183,29 @@ fn values(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
                 .iter()
                 .map(|why| format!("not applied yet: {why}")),
         );
-        row(s, key, &value, origin, &below);
+        row(s, key, VALUE, &value, origin, &below);
     }
 }
 
-/// One value on a terminal. A key that is wider than its column stands on a line of its own.
-fn row(s: &mut String, key: &str, value: &str, origin: &str, below: &[String]) {
+/// One value on a terminal, from the column `at`. A key that is wider than its column stands on a line of its own.
+fn row(s: &mut String, key: &str, at: usize, value: &str, origin: &str, below: &[String]) {
     let mut key = format!("  {key}");
-    if key.chars().count() >= VALUE {
+    if key.chars().count() >= at {
         let _ = writeln!(s, "{key}");
         key.clear();
     }
-    let width = ORIGIN - VALUE;
+    let width = ORIGIN - at;
     let origin = end_of(origin, WIDTH - ORIGIN);
     for (i, line) in words(value, width - 2).iter().enumerate() {
         // `{:<width$}` counts a wide character as one column.
         let width = width - line.chars().filter(|c| wide(*c)).count();
         let _ = match i {
-            0 => writeln!(s, "{key:<VALUE$}{line:<width$}{origin}"),
-            _ => writeln!(s, "{:VALUE$}{line}", ""),
+            0 => writeln!(s, "{key:<at$}{line:<width$}{origin}"),
+            _ => writeln!(s, "{:at$}{line}", ""),
         };
     }
-    for line in below.iter().flat_map(|b| words(b, WIDTH - VALUE)) {
-        let _ = writeln!(s, "{:VALUE$}{line}", "");
+    for line in below.iter().flat_map(|b| words(b, WIDTH - at)) {
+        let _ = writeln!(s, "{:at$}{line}", "");
     }
 }
 
@@ -218,6 +248,7 @@ fn value_text(v: &Setting, relays: &str, style: &Style) -> (String, Vec<String>)
             return (v.written.clone(), vec![kinds]);
         }
         ("ephemeral kinds", Value::String(level)) => format!("{level} → 20000-29999"),
+        ("resources.cores", _) if v.written == "auto" => "every core but one".to_owned(),
         ("resources.connections", _) => format!(
             "{} → {} live + {} history",
             n("sockets"),
@@ -294,6 +325,220 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         } else {
             summary(s, style, "files", &[lines.join(DOT)]);
         }
+    }
+}
+
+/// The block `exposed`: a label and its lines; in a pipe one row for each label.
+fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
+    if style.tty {
+        s.push_str("exposed\n");
+    }
+    for (label, lines) in exposed_lines(x, style) {
+        if !style.tty {
+            let _ = writeln!(s, "exposed\t{label}\t{}", lines.join(" "));
+            continue;
+        }
+        let lines = lines.iter().flat_map(|l| words(l, WIDTH - VALUE));
+        for (i, line) in lines.enumerate() {
+            let head = if i == 0 {
+                format!("  {label}")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(s, "{head:<VALUE$}{line}");
+        }
+    }
+}
+
+fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
+    let on = |surface: &str| x.surfaces.iter().any(|s| s == surface);
+    let (surfaces, operators) = match (on("web"), on("api")) {
+        (true, true) => ("pages, api", "the status and configuration pages,"),
+        (true, false) => ("pages", "the status and configuration pages,"),
+        (false, _) => ("api", "the status and the configuration,"),
+    };
+    let published = [("NIP-66", x.publishes_nip66), ("NIP-85", x.publishes_nip85)];
+    let (Some(limits), Some(proxy)) = (&x.anonymous, &x.proxy) else {
+        let mut lines = vec![(surfaces, vec!["with a token only".to_owned()])];
+        let on = published.iter().filter(|(_, on)| *on);
+        let on: Vec<String> = on.map(|(name, _)| format!("{name} on")).collect();
+        if !on.is_empty() {
+            lines.push(("published", vec![on.join(DOT)]));
+        }
+        return lines;
+    };
+    let (mark, proxy) = match (proxy.profile, proxy.domain) {
+        (true, true) => (
+            Mark::Done,
+            "COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set",
+        ),
+        (true, false) => (
+            Mark::Attention,
+            "COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (false, _) if proxy.trusted_proxies > 0 => {
+            (Mark::Done, "your own, by [serve] trusted_proxies")
+        }
+        (false, _) => (
+            Mark::Attention,
+            "none, so no HTTPS: COMPOSE_PROFILES does not hold proxy",
+        ),
+    };
+    let published = published.map(|(name, on)| format!("{name} {}", if on { "on" } else { "off" }));
+    let mut lines = vec![
+        (
+            surfaces,
+            vec![
+                "to anyone, read-only: the record as it is stored".to_owned(),
+                format!("with a token only: {operators}"),
+                "the path of a relay with a secret path".to_owned(),
+                "never on this port: SQL, /metrics".to_owned(),
+            ],
+        ),
+        (
+            "one request",
+            vec![format!(
+                "at most {} rows, {} s, {} GB",
+                rounded(limits.request_rows),
+                limits.request_s,
+                gb_short(limits.request_memory_bytes)
+            )],
+        ),
+        (
+            "one address",
+            vec![format!(
+                "{} rows a minute, {} requests at once",
+                rounded(limits.address_rows_per_minute),
+                limits.address_requests
+            )],
+        ),
+        (
+            "all readers",
+            vec![
+                format!(
+                    "with no token, together: {} rows a minute (then 429),",
+                    rounded(limits.rows_per_minute)
+                ),
+                format!(
+                    "{} requests at once and {} waiting (then 503)",
+                    limits.requests, limits.waiting
+                ),
+            ],
+        ),
+    ];
+    if x.events.is_some() {
+        lines.push(("events", MARKED.map(str::to_owned).to_vec()));
+    }
+    lines.extend([
+        (
+            "relay",
+            vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+        ),
+        ("published", vec![published.join(DOT)]),
+        ("proxy", vec![format!("{} {proxy}", mark.show(style))]),
+    ]);
+    lines
+}
+
+/// A limit as docs/spec/api.md writes it: `20 M`, `2 G`.
+fn rounded(n: u64) -> String {
+    [(1_000_000_000, "G"), (1_000_000, "M")]
+        .into_iter()
+        .find(|(unit, _)| n >= *unit && n.is_multiple_of(*unit))
+        .map_or_else(
+            || thousands(n),
+            |(unit, sign)| format!("{} {sign}", n / unit),
+        )
+}
+
+/// Each key that changes against the file of the last `config env`, and what the change does; no line with none.
+fn changes(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    if !doc.changes.is_empty() && style.tty {
+        let _ = writeln!(s, "changes since the last bigbrotr config env");
+    }
+    for change in &doc.changes {
+        let values = format!("{} → {}", side(&change.old), side(&change.new));
+        if !style.tty {
+            let effects = change.effects.iter();
+            let effects = effects.flat_map(|e| [Some(e.text.as_str()), e.run.as_deref()]);
+            let effects: Vec<&str> = effects.flatten().collect();
+            let _ = writeln!(
+                s,
+                "change\t{}\t{values}\t{}\t{}",
+                change.key,
+                change.origin,
+                effects.join(DOT)
+            );
+            continue;
+        }
+        row(s, &change.key, CHANGE, &values, &change.origin, &[]);
+        for effect in &change.effects {
+            paragraph(s, 6, &effect.text);
+            if let Some(run) = &effect.run {
+                paragraph(s, 8, run);
+            }
+        }
+    }
+}
+
+/// One side of a change: a text bare, a list with more than one item as its count.
+fn side(value: &Value) -> String {
+    match value {
+        Value::Null => "not set".to_owned(),
+        Value::String(text) if text.is_empty() => "not set".to_owned(),
+        Value::String(text) => inert(text),
+        Value::Array(list) => match list.as_slice() {
+            [] => "none".to_owned(),
+            [Value::String(one)] => inert(one),
+            _ => plural(list.len(), "item"),
+        },
+        other => other.to_string(),
+    }
+}
+
+/// The one way to apply the file, and what it starts again; no line with nothing to apply.
+fn apply(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    if doc.apply.is_empty() {
+        return;
+    }
+    let mut lines = vec![doc.apply.join(" && ")];
+    if let Some((last, others)) = doc.not_applied.split_last() {
+        let roles = if others.is_empty() {
+            last.clone()
+        } else {
+            format!("{} and {last}", others.join(", "))
+        };
+        // Only collect holds live sockets.
+        let gap = if doc.not_applied.iter().any(|r| r == "collect") {
+            ": live sockets close for a few seconds, and the gap is fetched again as req"
+        } else {
+            ""
+        };
+        lines.push(format!("it restarts {roles}{gap}"));
+    }
+    if style.tty {
+        summary(s, style, "apply", &lines);
+    } else {
+        summary(s, style, "apply", &[lines.join(DOT)]);
+    }
+}
+
+/// The checks from another network after `apply`: each command whole, for a copy.
+fn then(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
+    let from = "from another network:";
+    let checks = doc.then.iter().map(|p| (inert(&p.run), p.status));
+    let checks: Vec<(String, u16)> = checks.collect();
+    let Some(width) = checks.iter().map(|(run, _)| run.chars().count()).max() else {
+        return;
+    };
+    if !style.tty {
+        let checks: Vec<String> = checks.iter().map(|(r, n)| format!("{r} → {n}")).collect();
+        let _ = writeln!(s, "then\t{from} {}", checks.join(DOT));
+        return;
+    }
+    summary(s, style, "then", &[from.to_owned()]);
+    for (run, status) in checks {
+        let _ = writeln!(s, "{:14}{run:<width$} → {status}", "");
     }
 }
 

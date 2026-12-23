@@ -24,6 +24,7 @@ use crate::coverage::unix_ms;
 use crate::pg::Again;
 use crate::pg::rows::candidate::{self, Candidate};
 use crate::pg::rows::relay_state::Change;
+use crate::reading::Reading;
 use crate::writer::{CheckKind, CheckRow, ProbeSlot};
 use crate::{Error, Store, ch_error, pg_error};
 
@@ -405,12 +406,12 @@ impl Store {
     /// The `rounds` rows whose slice `[started, finished)` overlaps `[from, to)`, in round order: the rule that every
     /// reader of the evidence of the range applies (docs/spec/census.md#canary).
     pub async fn rounds(&self, from: SystemTime, to: SystemTime) -> Result<Vec<Round>, Error> {
-        Store::rounds_by(self.clickhouse(), from, to).await
+        Store::rounds_by(&self.reading(), from, to).await
     }
 
     /// `rounds` by the client of a lookup, which carries the limits of its request.
     pub(crate) async fn rounds_by(
-        ch: &clickhouse::Client,
+        ch: &Reading,
         from: SystemTime,
         to: SystemTime,
     ) -> Result<Vec<Round>, Error> {

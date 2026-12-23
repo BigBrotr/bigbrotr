@@ -1,0 +1,321 @@
+//! How a change of the files of an installation reaches its roles (docs/spec/config.md#reload): one stack of the release
+//! Compose with an object store beside it, on which each case makes an edit and runs the commands of an operator.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::MetadataExt;
+use std::path::Path;
+
+use bigbrotr_replay::cases::Cases;
+use serde_json::{Value, json};
+
+use super::stack::{BUCKET, KEY, Release, docker, text, with_object_store};
+use super::{EXEC, until};
+
+const SERVICES: [&str; 6] = [
+    "clickhouse",
+    "postgres",
+    "migrate",
+    "collect",
+    "census",
+    "maintain",
+];
+const ROLES: [&str; 3] = ["collect", "census", "maintain"];
+
+fn containers(release: &Release) -> BTreeMap<&'static str, String> {
+    SERVICES.map(|s| (s, release.container(s))).into()
+}
+
+/// The services whose container `act` made again.
+fn made_by(release: &Release, act: impl FnOnce()) -> BTreeSet<&'static str> {
+    let before = containers(release);
+    act();
+    let after = containers(release);
+    let changed = after.into_iter().filter(|(s, id)| before[s] != *id);
+    changed.map(|(service, _)| service).collect()
+}
+
+/// The one way (docs/spec/config.md#reload).
+fn one_way(release: &Release) {
+    release.bigbrotr(&["config", "env"]);
+    release.up();
+}
+
+fn up_alone(release: &Release) {
+    text(&release.compose(&["up", "-d"]), "up");
+}
+
+/// Starts the roles again, as after a crash or a reboot, and waits until those with a short first round are healthy.
+fn restart(release: &Release) {
+    text(
+        &release.compose(&[&["restart"], &ROLES[..]].concat()),
+        "restart",
+    );
+    for role in ["collect", "maintain"] {
+        until(&format!("{role} is healthy again"), || {
+            release.inspect(role)["State"]["Health"]["Status"] == "healthy"
+        });
+    }
+    assert_eq!(release.inspect("census")["State"]["Running"], json!(true));
+}
+
+/// The file on the host that `service` has as its configuration.
+fn file_of(release: &Release, service: &str) -> String {
+    let of = release.inspect(service);
+    let mounts = of["Mounts"].as_array().unwrap();
+    let file = mounts
+        .iter()
+        .find(|m| m["Destination"] == "/etc/bigbrotr/bigbrotr.toml");
+    file.unwrap()["Source"].as_str().unwrap().to_owned()
+}
+
+/// `bigbrotr.toml` with the value of its line `key`.
+fn set(release: &Release, key: &str, value: &str) {
+    let path = release.dir.join("bigbrotr.toml");
+    let toml = fs::read_to_string(&path).unwrap();
+    let start = format!("{key} = ");
+    assert_eq!(toml.lines().filter(|l| l.starts_with(&start)).count(), 1);
+    let line = |l: &str| {
+        if l.starts_with(&start) {
+            format!("{key} = {value}\n")
+        } else {
+            format!("{l}\n")
+        }
+    };
+    fs::write(&path, toml.lines().map(line).collect::<String>()).unwrap();
+}
+
+/// Each file of `deploy/roles/`, with its inode and its bytes.
+fn role_files(release: &Release) -> BTreeMap<String, (u64, Vec<u8>)> {
+    let files = fs::read_dir(release.dir.join("deploy/roles")).unwrap();
+    files
+        .map(|e| e.unwrap())
+        .map(|e| {
+            let name = e.file_name().into_string().unwrap();
+            (
+                name,
+                (e.metadata().unwrap().ino(), fs::read(e.path()).unwrap()),
+            )
+        })
+        .collect()
+}
+
+/// The memory of one query of `reader`, which `migrate` sets from its file.
+fn reader_limit(release: &Release) -> String {
+    release.admin(
+        "SELECT value FROM system.settings_profile_elements \
+         WHERE profile_name = 'bb_reader' AND setting_name = 'max_memory_usage'",
+    )
+}
+
+/// The variable `name` of the container `id`.
+fn variable(id: &str, name: &str) -> Option<String> {
+    let env = docker(&["inspect", "--format", "{{json .Config.Env}}", id.trim()]);
+    let env: Vec<String> = serde_json::from_str(&env).unwrap();
+    let start = format!("{name}=");
+    env.iter()
+        .find_map(|v| v.strip_prefix(&start))
+        .map(str::to_owned)
+}
+
+/// The two files of the backup `id` in the folder `target` of the bucket.
+fn copies_in(release: &Release, target: &str, id: &str) -> [String; 2] {
+    let (user, secret) = KEY.split_once(' ').unwrap();
+    ["bigbrotr.toml", "env"].map(|name| {
+        let url = format!("http://s3:18333/{BUCKET}/{target}/backups/{id}/config/{name}");
+        release.admin(&format!(
+            "SELECT * FROM s3('{url}', '{user}', '{secret}', 'RawBLOB') FORMAT RawBLOB"
+        ))
+    })
+}
+
+/// What the two files are to hold: `bigbrotr.toml`, and the lines of `.env` before the block.
+fn own_files(release: &Release) -> [String; 2] {
+    let read = |name: &str| fs::read_to_string(release.dir.join(name)).unwrap();
+    let env = read(".env");
+    let own = env.split("# >>> bigbrotr config env").next().unwrap();
+    [read("bigbrotr.toml"), own.to_owned()]
+}
+
+/// The first backup of maintain holds the two files of the installation.
+fn nightly_copies_the_install_files(release: &Release) {
+    let mut id = String::new();
+    until("maintain made its backup", || {
+        let list = release.bigbrotr(&["backup", "list", "--json"]);
+        let list: Value = serde_json::from_str(&list).unwrap();
+        let first = list["items"][0]["id"].as_str();
+        id = first.unwrap_or_default().to_owned();
+        first.is_some()
+    });
+    assert_eq!(copies_in(release, "install", &id), own_files(release));
+}
+
+fn up_recreates_only_changed_roles(release: &Release) {
+    let first = file_of(release, "collect");
+    set(release, "since", "\"3 days\"");
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["collect"]));
+    assert_ne!(file_of(release, "collect"), first);
+    set(release, "since", "\"7 days\"");
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["collect"]));
+    assert_eq!(file_of(release, "collect"), first);
+}
+
+fn restart_keeps_the_applied_file(release: &Release) {
+    let files = || ROLES.map(|role| file_of(release, role));
+    let (applied, limit) = (files(), reader_limit(release));
+    let memory = release.inspect("collect")["HostConfig"]["Memory"].clone();
+    let toml = fs::read(release.dir.join("bigbrotr.toml")).unwrap();
+    let nothing_changes = |case: &str| {
+        restart(release);
+        assert_eq!(files(), applied, "{case}");
+        assert_eq!(reader_limit(release), limit, "{case}");
+    };
+    for (key, value) in [("since", "\"7 potatoes\""), ("memory", "\"9GB\"")] {
+        fs::write(release.dir.join("bigbrotr.toml"), &toml).unwrap();
+        set(release, key, value);
+        nothing_changes(key);
+        let made = made_by(release, || up_alone(release));
+        assert_eq!(made, BTreeSet::new(), "{key}");
+        until("migrate ended", || {
+            release.inspect("migrate")["State"]["Running"] == false
+        });
+        assert_eq!(reader_limit(release), limit, "{key}: up alone");
+    }
+    release.bigbrotr(&["config", "env"]);
+    nothing_changes("config env alone");
+
+    one_way(release);
+    assert_ne!(files(), applied);
+    assert_ne!(reader_limit(release), limit);
+    assert_ne!(release.inspect("collect")["HostConfig"]["Memory"], memory);
+}
+
+fn role_files_stay(release: &Release) {
+    let before = role_files(release);
+    for since in ["\"4 days\"", "\"5 days\"", "\"6 days\""] {
+        set(release, "since", since);
+        release.bigbrotr(&["config", "env"]);
+    }
+    let after = role_files(release);
+    assert_eq!(after.len(), before.len() + 3);
+    restart(release);
+    for (name, file) in &before {
+        assert_eq!(after.get(name), Some(file), "{name}");
+    }
+    assert_eq!(role_files(release), after);
+}
+
+fn missing_role_file(release: &Release) {
+    one_way(release);
+    let file = file_of(release, "collect");
+    let file = Path::new(&file);
+    let bytes = fs::read(file).unwrap();
+    text(&release.compose(&["stop", "collect"]), "stop");
+    fs::remove_file(file).unwrap();
+    let up = release.compose(&["up", "-d"]);
+    assert!(!up.status.success(), "up with no file of collect");
+    fs::symlink_metadata(file).expect_err("Docker made something at the name of the file");
+    release.bigbrotr(&["config", "env"]);
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    release.up();
+}
+
+/// What `status` says of the files: the roles that do not run them, and whether the generated files are current.
+fn said(release: &Release) -> (Vec<String>, bool) {
+    let doc: Value = serde_json::from_str(&release.bigbrotr(&["status", "--json"])).unwrap();
+    let roles = doc["roles"].as_object().unwrap().iter();
+    let not = roles.filter(|(_, role)| role["config_applied"] == false);
+    let not: Vec<String> = not.map(|(name, _)| name.clone()).collect();
+    assert_eq!(doc["config_applied"], not.is_empty(), "{doc}");
+    (not, doc["generated_current"].as_bool().unwrap())
+}
+
+fn env_lines_through_config_env(release: &Release) {
+    let maintain = || vec!["maintain".to_owned()];
+    assert_eq!(said(release), (Vec::new(), true));
+    let other = format!("BIGBROTR_BACKUP_URL=s3://{BUCKET}/other?endpoint=http://s3:18333\n");
+    release.write_env(&["BIGBROTR_BACKUP_URL"], &other);
+    let made = made_by(release, || up_alone(release));
+    assert_eq!(made, BTreeSet::new());
+    assert_eq!(said(release), (maintain(), false));
+    release.bigbrotr(&["config", "env"]);
+    assert_eq!(said(release), (maintain(), true));
+    let made = made_by(release, || release.up());
+    assert_eq!(made, BTreeSet::from(["maintain", "migrate"]));
+    assert_eq!(said(release), (Vec::new(), true));
+}
+
+fn env_value_as_written(release: &Release) {
+    const VALUE: &str = "a $b \"c\" #d";
+    release.write_env(
+        &["BIGBROTR_INSTANCE"],
+        &format!("BIGBROTR_INSTANCE='{VALUE}'\n"),
+    );
+    let made = made_by(release, || one_way(release));
+    assert_eq!(made, BTreeSet::from(["maintain"]));
+    let maintain = release.container("maintain");
+    let cli = release.compose(&["--progress", "quiet", "run", "-d", "cli", "--version"]);
+    for id in [maintain, text(&cli, "run -d cli")] {
+        assert_eq!(variable(&id, "BIGBROTR_INSTANCE").as_deref(), Some(VALUE));
+    }
+}
+
+/// `backup run` in the running container of maintain holds the files as the last `config env` read them: those of an
+/// edit after the start of the container, and not those of an edit that `config env` has not seen.
+fn run_copies_the_install_files(release: &Release) {
+    let maintain = release.container("maintain");
+    set(release, "since", "\"20 days\"");
+    release.write_env(&["BIGBROTR_INSTANCE"], "BIGBROTR_INSTANCE=attic\n");
+    release.bigbrotr(&["config", "env"]);
+    let copied = own_files(release);
+    set(release, "since", "\"30 days\"");
+    release.write_env(&["BIGBROTR_INSTANCE"], "BIGBROTR_INSTANCE=cellar\n");
+
+    let run = ["maintain", "bigbrotr", "backup", "run", "--json"];
+    let run = text(&release.compose(&[&EXEC[..], &run].concat()), "backup run");
+    let doc: Value = serde_json::from_str(&run).unwrap();
+    let id = doc["id"].as_str().unwrap();
+    assert_eq!(copies_in(release, "other", id), copied);
+    assert_eq!(release.container("maintain"), maintain);
+}
+
+/// Property: the files of an installation reach its roles by `config env` and `docker compose up -d` alone, and only the
+/// services that read a change are made again. A restart, or `up` alone, after an edit (a value with an error, another
+/// `memory`) keeps the file of each role and the reader limits of `migrate`; every file of an earlier `config env`
+/// stays, and one that is gone stops `up`, makes no folder and comes back with the next run. An edit of
+/// BIGBROTR_BACKUP_URL or BIGBROTR_INSTANCE is applied the same way, and a value with a space, `$`, `"` and `#` reaches
+/// maintain and the `cli` as it is. A backup, that of maintain and one by hand in its container, holds the two files
+/// that the last `config env` read. After a changed line of `.env` `status` names maintain until both commands have
+/// run. Sources of truth: the ids, the mounts and the variables that `docker inspect` gives, the files on the host, the
+/// settings of ClickHouse, the objects of the backup, docs/spec/config.md#reload, docs/spec/deploy.md#install-files.
+#[test]
+fn the_one_way_applies_a_change() {
+    let release = with_object_store(&["--relay", "wss://relay.example.com"], &[], &json!({}));
+    release.up();
+    let mut cases = Cases::default();
+    type Case = (&'static str, fn(&Release));
+    let all: [Case; 8] = [
+        (
+            "nightly_copies_the_install_files",
+            nightly_copies_the_install_files,
+        ),
+        (
+            "up_recreates_only_changed_roles",
+            up_recreates_only_changed_roles,
+        ),
+        (
+            "restart_keeps_the_applied_file",
+            restart_keeps_the_applied_file,
+        ),
+        ("role_files_stay", role_files_stay),
+        ("missing_role_file", missing_role_file),
+        ("env_lines_through_config_env", env_lines_through_config_env),
+        ("env_value_as_written", env_value_as_written),
+        ("run_copies_the_install_files", run_copies_the_install_files),
+    ];
+    for (name, case) in all {
+        cases.run(name, || case(&release));
+    }
+}

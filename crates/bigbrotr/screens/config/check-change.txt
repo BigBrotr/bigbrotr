@@ -1,0 +1,68 @@
+$ bigbrotr config check
+0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
+warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
+  keep kind 7, so every audit downloads those bodies again to drop them;
+  consider "meta" (about 42 B per event)
+file        hash 5be091c2 · not applied: collect, census
+            collect has run since 2027-11-02 08:14 UTC
+changes since the last bigbrotr config env
+  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
+        bigbrotr refetch --kinds 5
+      it asks the relays that served each id; an id that no relay serves any
+      more stays meta
+      then maintain rebuilds deletion, facet_day, facet_month
+  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored full
+      rows already stored stay lean. To make them full:
+        bigbrotr refetch --kinds 30023
+      it asks the relays that served each id; an id that no relay serves any
+      more stays lean
+      then maintain rebuilds facet_month
+  collect.kinds.encrypted     full → lean                 line removed: default
+      new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
+      30024, 31234 are stored without content
+      30,122,940 events are stored above lean and stay as they are; the file
+      never deletes. To free 9.8 GB (estimate):
+        bigbrotr prune --kinds 4,1059 --to lean
+  collect.kinds."7"           full → skip                 bigbrotr.toml:23
+      kind 7 is counted and dropped; sessions name it in their filter
+      past absence of kind 7 stays unknown, never zero
+      214,803,117 events of it are stored and stay; the file never deletes. To
+      free 41 GB (estimate):
+        bigbrotr prune --kinds 7
+exposed
+  pages, api    with a token only
+apply       bigbrotr config env && docker compose up -d
+            it restarts collect and census: live sockets close for a few
+            seconds, and the gap is fetched again as req
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    at most 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on · heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[collect.kinds]
+  "30023"       full                                      bigbrotr.toml:21
+  "5"           lean                                      bigbrotr.toml:22
+  "7"           skip                                      bigbrotr.toml:23
+[resources]
+  memory        11GB                                      bigbrotr.toml:19

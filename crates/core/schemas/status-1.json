@@ -47,13 +47,24 @@
       "type": "boolean"
     },
     "config_applied": {
-      "description": "The running roles use the configuration of `config_hash`.",
+      "description": "The files are applied to every role that is compared; null with none to compare.",
       "type": [
         "boolean",
         "null"
       ]
     },
+    "config_fix": {
+      "description": "The one way to apply the files; `[]`: nothing to do (docs/spec/config.md#reload).",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
     "config_hash": {
+      "description": "The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three\nafter it are null outside an install folder.",
       "type": [
         "string",
         "null"
@@ -185,6 +196,7 @@
     "alerts_ended",
     "backup",
     "config_applied",
+    "config_fix",
     "config_hash",
     "generated_current",
     "heartbeat",
@@ -352,6 +364,13 @@
       "description": "The status row of the census: its last check and the health of the active relays.",
       "type": "object",
       "properties": {
+        "config_applied": {
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
           "type": "integer",
           "format": "uint64",
@@ -380,7 +399,9 @@
         "state",
         "since_ms",
         "heartbeat_age_s",
-        "relays"
+        "relays",
+        "config_applied",
+        "last_check_ms"
       ]
     },
     "CollectRelays": {
@@ -451,6 +472,13 @@
           "description": "The stage that limits now: a name of the `STAGE` column of `status collect`, `bandwidth` for the history\nbandwidth, or `none` (docs/spec/flow.md#status).",
           "type": "string"
         },
+        "config_applied": {
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "governor": {
           "$ref": "#/$defs/Governor"
         },
@@ -492,6 +520,7 @@
         "governor",
         "history",
         "bottleneck",
+        "config_applied",
         "held_by"
       ]
     },
@@ -882,6 +911,13 @@
       "description": "The status row of maintain: its next jobs.",
       "type": "object",
       "properties": {
+        "config_applied": {
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
           "type": "integer",
           "format": "uint64",
@@ -949,27 +985,46 @@
         "state",
         "since_ms",
         "heartbeat_age_s",
-        "next"
+        "next",
+        "config_applied",
+        "keep",
+        "migration",
+        "rank",
+        "text_index"
       ]
     },
     "Memory": {
-      "description": "The cgroup reading and the limit per service: the three services are always present, each with its limit.",
+      "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "type": "object",
       "properties": {
         "clickhouse": {
-          "$ref": "#/$defs/MemoryUse"
+          "$ref": "#/$defs/MemoryLimit"
         },
         "collect": {
           "$ref": "#/$defs/MemoryUse"
         },
         "postgres": {
-          "$ref": "#/$defs/MemoryUse"
+          "$ref": "#/$defs/MemoryLimit"
         }
       },
       "required": [
         "collect",
         "clickhouse",
         "postgres"
+      ]
+    },
+    "MemoryLimit": {
+      "type": "object",
+      "properties": {
+        "limit_bytes": {
+          "description": "The share of `memory` of the service (docs/spec/config.md#shares).",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "limit_bytes"
       ]
     },
     "MemoryUse": {
@@ -1131,17 +1186,9 @@
       }
     },
     "SchemaVersions": {
-      "description": "The last migration applied to each engine.",
+      "description": "The last migration applied. The ledger of ClickHouse is in ClickHouse, which `status` does not ask: `doctor` reads\nit.",
       "type": "object",
       "properties": {
-        "clickhouse": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
         "postgres": {
           "type": [
             "integer",
@@ -1152,7 +1199,6 @@
         }
       },
       "required": [
-        "clickhouse",
         "postgres"
       ]
     },
@@ -1210,6 +1256,13 @@
         "access_mode": {
           "$ref": "#/$defs/AccessMode"
         },
+        "config_applied": {
+          "description": "The role runs the files of the install folder; null when it is stopped, late or stale: it is not compared.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "heartbeat_age_s": {
           "type": "integer",
           "format": "uint64",
@@ -1237,7 +1290,8 @@
         "heartbeat_age_s",
         "listen",
         "access_mode",
-        "requests"
+        "requests",
+        "config_applied"
       ]
     },
     "SetupGap": {

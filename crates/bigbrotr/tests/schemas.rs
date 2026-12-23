@@ -344,6 +344,7 @@ mod schema {
             ("keep", "months, years or bytes"),
             ("max_event_size", "bytes"),
             ("memory", "bytes"),
+            ("cores", "cores"),
             ("connections", "sockets"),
             ("disk_free_min", "bytes or percent"),
             ("bandwidth", "bytes per second"),

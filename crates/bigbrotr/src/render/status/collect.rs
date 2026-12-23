@@ -1,10 +1,10 @@
 //! `bigbrotr status collect` (docs/spec/flow.md#status): whether collect keeps up and what sets the speed of history;
 //! with `-v` each stage of the flow and the bottleneck, then what the engine feels of it.
 
-use bigbrotr_core::doc::{CollectStatus, MemoryUse, RoleState};
+use bigbrotr_core::doc::{CollectStatus, MemoryLimit, MemoryUse, RoleState};
 
 use super::super::form::{
-    DASH, age, age_between, bytes, clock, count, float, or_dash, percent, percent_whole, ratio,
+    DASH, age, age_between, bytes, clock, count, float, gb, or_dash, percent, percent_whole, ratio,
     whole, word,
 };
 use super::super::inert::{inert, inert_line};
@@ -209,7 +209,7 @@ fn plain(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     s.row("more", &[vec!["bigbrotr status collect -v".to_owned()]]);
 }
 
-/// The memory of the three services beside its limit.
+/// The memory of collect beside its limit, and the limits of the engines: no role reads the memory of an engine.
 fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
     let of = |name: &str, m: &MemoryUse| {
         let high = if memory_high(m) {
@@ -219,13 +219,15 @@ fn memory(s: &mut Screen<'_>, doc: &CollectDoc, style: &Style) {
         };
         vec![format!("{name} {}{high}", memory_use(m))]
     };
+    let limit =
+        |name: &str, m: MemoryLimit| vec![format!("{name} at most {} GB", gb(m.limit_bytes))];
     let m = &doc.memory;
     s.row(
         "memory",
         &[
             of("collect", &m.collect),
-            of("clickhouse", &m.clickhouse),
-            of("postgres", &m.postgres),
+            limit("clickhouse", m.clickhouse),
+            limit("postgres", m.postgres),
         ],
     );
 }

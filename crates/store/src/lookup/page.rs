@@ -11,11 +11,11 @@ use bigbrotr_core::doc::{
     UnknownByReason, UnknownReason,
 };
 use bigbrotr_core::time::Time;
-use bigbrotr_core::url::RelayUrl;
+use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Access, EventId, Method};
 use serde::Deserialize;
 
-use super::cursor::{self, Place};
+use super::cursor::{self, Place, RelayPlace};
 use super::{Body, LookupError, Reads, lists};
 use crate::{Error, ch_error};
 
@@ -34,8 +34,8 @@ impl Default for EventRelayFilter {
     }
 }
 
-/// The sort key of an item: its first sighting, `None` when it has none, and its URL.
-pub(super) type Key = (Option<i64>, String);
+/// The sort key of an item: its first sighting, `None` when it has none, and the place of its URL.
+pub(super) type Key = (Option<i64>, RelayPlace);
 
 /// The relays with a sighting come first.
 fn order(a: &Key, b: &Key) -> Ordering {
@@ -272,8 +272,7 @@ impl Sessions {
                      INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r \
                              ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
                      WHERE has(?, r.url) AND s.started <= fromUnixTimestamp64Milli(?) \
-                       AND (s.status = 'open' OR s.ended >= fromUnixTimestamp64Milli(?)) \
-                     SETTINGS do_not_merge_across_partitions_select_final = 1",
+                       AND (s.status = 'open' OR s.ended >= fromUnixTimestamp64Milli(?))",
                 )
                 .bind(list)
                 .bind(to)
@@ -381,11 +380,11 @@ pub(super) async fn relays(
         EventRelayFilter::Words(words) => words.contains(&a.word),
         EventRelayFilter::Relay(_) => one.as_ref() == Some(&a.relay),
     };
+    let numbers = numbers(reads, &answers).await?;
     let key = |a: &Answer| {
-        (
-            of(&a.relay).first().map(|r| r.first_seen_ms),
-            a.relay.clone(),
-        )
+        let first_seen_ms = of(&a.relay).first().map(|r| r.first_seen_ms);
+        let number = numbers.get(&a.relay).copied().unwrap_or_default();
+        (first_seen_ms, RelayPlace::of(&a.relay, number))
     };
     let mut page: Vec<(Key, &Answer)> = answers
         .iter()
@@ -430,10 +429,13 @@ pub(super) async fn relays(
             alias: aliases.get(&key).cloned(),
         })
     };
-    for ((first_seen_ms, relay), a) in page {
-        let sightings = of(&relay).iter().map(sighting).collect::<Result<_, _>>()?;
+    for ((first_seen_ms, _), a) in page {
+        let sightings = of(&a.relay)
+            .iter()
+            .map(sighting)
+            .collect::<Result<_, _>>()?;
         doc.items.push(EventRelay {
-            relay,
+            relay: a.relay.clone(),
             presence: a.word,
             reason: a.reason,
             absent_as_of_ms: a.absent_as_of_ms,
@@ -447,6 +449,27 @@ pub(super) async fn relays(
     Ok(doc)
 }
 
+/// The registry numbers of the relays of `answers` with a secret path: the others stand by their URLs alone.
+async fn numbers(
+    reads: &Reads<'_>,
+    answers: &[Answer],
+) -> Result<HashMap<String, u32>, LookupError> {
+    let is_secret = |url: &&str| canonical(url).is_ok_and(|relay| relay.secret_path());
+    let secret: BTreeSet<&str> = answers.iter().map(|a| a.relay.as_str()).collect();
+    let secret: BTreeSet<&str> = secret.into_iter().filter(is_secret).collect();
+    let mut numbers = HashMap::new();
+    for list in lists(secret) {
+        let rows: Vec<(String, u32)> = reads
+            .query("SELECT url, min(id) FROM bigbrotr.relays WHERE has(?, url) GROUP BY url")
+            .bind(list)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the numbers of the relays of an event"))?;
+        numbers.extend(rows);
+    }
+    Ok(numbers)
+}
+
 /// The canonical relay of `url` when it is one of `answers`; `NoRelay` for one that collect did not read up to their
 /// instant.
 async fn collected(
@@ -454,6 +477,7 @@ async fn collected(
     url: &RelayUrl,
     answers: &[Answer],
 ) -> Result<String, LookupError> {
+    reads.door.finds(url)?;
     let url = url.as_str().to_owned();
     let relays = reads
         .canonical_relays(&BTreeSet::from([url.clone()]))

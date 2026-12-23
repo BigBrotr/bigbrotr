@@ -25,6 +25,35 @@ const HOUR: i64 = 1_796_853_600_000;
 /// never comes reaches it.
 const DEADLINE: Duration = Duration::from_secs(180);
 
+// Property: with a list in `[collect] relays`, `relay add` ends with the lines to add to that list and the one way to
+// apply them, and a relay that is on the list needs none. Source of truth: the example of docs/spec/cli.md#relay.
+#[test]
+fn add_names_the_one_way() {
+    let doc = |add: &[&str]| add::AddDoc {
+        format: add::AddFormat::V1,
+        ok: true,
+        items: Vec::new(),
+        counts: add::Counts::default(),
+        listed: Some(add::Listed {
+            file: "bigbrotr.toml".into(),
+            relays: 100,
+            add: add.iter().map(|u| (*u).to_owned()).collect(),
+        }),
+    };
+    let spec = include_str!("../../../../docs/spec/cli.md");
+    let (_, example) = spec
+        .split_once("a list of 100 URLs. To collect the new relay,\n")
+        .unwrap();
+    let (example, _) = example.split_once("$ echo $?").unwrap();
+    let one = add::text(&doc(&["wss://relay.example.org"]), &TTY);
+    assert!(one.ends_with(example), "{one}");
+    assert!(example.ends_with("then: bigbrotr config env && docker compose up -d\n"));
+    let two = add::text(&doc(&["wss://a.example", "wss://b.example"]), &TTY);
+    let end = "    \"wss://a.example\",\n    \"wss://b.example\",\n  then: bigbrotr config env && docker compose up -d\n";
+    assert!(two.ends_with(end), "{two}");
+    assert!(!add::text(&doc(&[]), &TTY).contains("collect"));
+}
+
 /// The census gap of `[resources] new_connections_per_second = key`, from a file read as `config check` reads it.
 fn census_gap(key: usize) -> Duration {
     let example = std::fs::read_to_string(concat!(

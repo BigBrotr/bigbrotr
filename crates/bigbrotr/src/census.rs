@@ -50,10 +50,11 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
     // The keys of publication are loaded and not used: the census of this build publishes nothing (#751).
-    let (config, mut keys) = match config::start(&global.config, Service::Census, seeds, out) {
-        Ok((start, keys)) => (start.config, keys),
-        Err(code) => return code,
-    };
+    let (config, loaded, mut keys) =
+        match config::start(&global.config, Service::Census, seeds, out) {
+            Ok((start, keys)) => (start.config, start.loaded, keys),
+            Err(code) => return code,
+        };
     let probe = keys.take(KeyFile::Probe);
     let gap = config::census_gap(config.new_connections_per_second);
     let validate = matches!(config.relays, Relays::Discovered);
@@ -79,7 +80,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         let of = Installation::read(&store).await?;
         let held = cycle::start(&store, &Wall, of).await?;
         let coordination = Coordination::connect(&pg).await?;
-        let heartbeat = Heartbeat::connect(&pg, since, held.fields(), WRITE_WAIT).await?;
+        let heartbeat = Heartbeat::connect(&pg, since, loaded, held.fields(), WRITE_WAIT).await?;
         Ok::<_, Error>((store, held, coordination, heartbeat))
     });
     let (store, held, coordination, heartbeat) = match started {

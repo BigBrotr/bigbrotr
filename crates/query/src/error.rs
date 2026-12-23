@@ -240,7 +240,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
-                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
                     Sought::Relay,
                     "Not found".to_owned(),
@@ -248,6 +248,12 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
+                ProblemType::Busy,
+                "Too many requests at once".to_owned(),
+                "ClickHouse runs as many queries of this user as it may at once".to_owned(),
+                vec!["ask again in some seconds".to_owned()],
+            ),
             // The engine's text can hold bytes of the filter or of the record, and the address of an engine is no
             // answer for a reader of the API: the document has the type of the error and words of its own.
             ReadError::Store(e) if e.problem().is(ProblemType::StoreRefused) => ProblemDoc::new(

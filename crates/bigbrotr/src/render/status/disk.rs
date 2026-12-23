@@ -2,6 +2,7 @@
 //! free space, what a prune can drop now, and the ways forward.
 
 use bigbrotr_core::doc::RoleState;
+use bigbrotr_store::ops::APPLY;
 
 use super::super::form::{DOT, age_between, count, disk_size, percent_whole, ratio, word};
 use super::super::inert::{inert, inert_line};
@@ -296,8 +297,8 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
         ));
     }
     ways.push((
-        "a lower level in [collect.kinds], then bigbrotr config check".to_owned(),
-        "keep less from now on".to_owned(),
+        "a lower level in [collect.kinds]".to_owned(),
+        format!("keep less from now on, after\n{APPLY}"),
     ));
     ways.push((
         "move the data to a bigger disk".to_owned(),
@@ -309,9 +310,11 @@ fn ways(s: &mut Screen<'_>, style: &Style, doc: &DiskDoc) {
     for (way, effect) in ways {
         if style.tty {
             s.line(&format!("    {way}"));
-            s.text(&" ".repeat(EFFECT), &effect);
+            for part in effect.lines() {
+                s.text(&" ".repeat(EFFECT), part);
+            }
         } else {
-            s.line(&format!("way\t{way}\t{effect}"));
+            s.line(&format!("way\t{way}\t{}", effect.replace('\n', " ")));
         }
     }
 }

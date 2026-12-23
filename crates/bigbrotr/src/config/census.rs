@@ -9,7 +9,6 @@ use serde_json::{Value, json};
 use toml::de::DeValue;
 
 use super::{Config, File, Item, Relays};
-use crate::init::answers::shown as shown_url;
 use crate::key::{KeyFile, Need};
 
 /// The digits of a geohash: base 32 without `a`, `i`, `l` and `o`.
@@ -17,7 +16,7 @@ const GEOHASH: &str = "0123456789bcdefghjkmnpqrstuvwxyz";
 /// The longest `name` of a directory: it is the `discovered_source` of every relay that comes from it.
 const NAME_MAX: usize = 32;
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub(crate) struct Census {
     /// Empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
@@ -40,7 +39,7 @@ pub(crate) struct Directory {
     pub(crate) path: String,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Publish {
     pub(crate) enabled: bool,
     pub(crate) relays: Vec<RelayUrl>,
@@ -322,7 +321,7 @@ impl File {
                         "{} holds {}, {of}, and networks holds only \"{only}\", so nothing contacts it; write \
                          networks = [\"clearnet\", \"tor\"] in [collect], or remove the relay",
                         key.rsplit('.').next().unwrap_or(key),
-                        shown_url(relay)
+                        relay.shown()
                     );
                     let f = self.finding(key, self.at(key), "network", message);
                     self.errors.push(f);

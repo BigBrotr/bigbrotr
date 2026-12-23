@@ -42,8 +42,12 @@ impl Stopped {
 /// failure.
 pub(crate) fn starts(role: Role) -> SystemTime {
     let since = SystemTime::now();
-    // What the last run answered and evaluated says nothing of this one.
-    const PAST: [&str; 2] = [crate::maintain::health::ANSWERED, crate::status::EVALUATED];
+    // What the last run answered, evaluated and loaded says nothing of this one.
+    const PAST: [&str; 3] = [
+        crate::maintain::health::ANSWERED,
+        crate::status::EVALUATED,
+        bigbrotr_store::applied::LOADED,
+    ];
     noted(async |c: Coordination| c.start_role(role, since, &PAST).await);
     since
 }

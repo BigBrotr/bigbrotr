@@ -11,9 +11,9 @@ use serde_json::Value;
 
 use super::backup::{BUCKET, CREDENTIALS, target};
 use super::common::role::{clickhouse_admin_url, postgres_url};
-use super::common::{seeds, terminal};
+use super::common::{copies, seeds, terminal};
 use super::record::{self, Ev, HOUR, R};
-use super::{bigbrotr, problem, text};
+use super::{bigbrotr, bigbrotr_in, problem, text};
 
 const TAG: &str = "pre-0.3.0";
 const QUESTION: &str = "Type the backup id to confirm: ";
@@ -54,6 +54,7 @@ impl Hosts {
             "[collect]\nrelays = [\"wss://r001.example\"]\n[resources]\nmemory = \"8GB\"\ndisk_free_min = \"1GB\"\n",
         )
         .unwrap();
+        copies(&dir);
         let server =
             std::env::var("BB_TEST_S3").unwrap_or_else(|_| "http://127.0.0.1:18333".to_owned());
         let url = format!("s3://{BUCKET}/restore-{}?endpoint={server}", old.name());
@@ -90,7 +91,8 @@ impl Hosts {
 
     /// The document of `args --json` on `db`, exit 0.
     fn document(&self, db: &TempDb, args: &[&str]) -> Value {
-        let out = bigbrotr(&[args, &["--json"]].concat(), &self.env(db), "");
+        let args = [args, &["--json"]].concat();
+        let out = bigbrotr_in(&self.dir, &args, &self.env(db), "");
         assert_eq!(
             out.status.code(),
             Some(0),

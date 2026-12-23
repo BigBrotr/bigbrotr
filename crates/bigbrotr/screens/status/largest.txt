@@ -29,8 +29,6 @@ backup    s3 · last ok 31 h ago
           verified 4,294,967,295 of 4,294,967,295 partitions
           ✗ the verify of 1970-01-01 00:00 UTC failed
 memory    collect 1.6 of 1.64 GB !
-          clickhouse 3.6 of 3.63 GB !
-          postgres 0.2 of 0.18 GB !
 alerts    CollectionPaused · critical · since 1970-01-01 00:00 UTC
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show

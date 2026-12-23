@@ -25,10 +25,9 @@ mod schema;
 
 const HOUR: i64 = 3_600_000;
 
-/// The checked `config/example.toml` for the jobs of a test, with a guard that the disk of the test engine never meets.
+/// What the jobs of a test take from the configuration, with a guard that the disk of the test engine never meets.
 pub(in crate::maintain) fn checked() -> Checked {
     Checked {
-        path: concat!(env!("CARGO_MANIFEST_DIR"), "/../../config/example.toml").into(),
         disk_free_min: DiskFreeMin::Bytes(1),
         clickhouse_share: derived().split.clickhouse,
     }
@@ -60,6 +59,7 @@ pub(in crate::maintain) async fn maintain<'a>(
         disk_free_min: DiskFreeMin::Auto,
         boot_id: None,
         since: at(NOW - 60_000),
+        config: String::new(),
         previous: Previous::default(),
         courier,
         loaded: false,
@@ -80,7 +80,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             db.postgres_url(),
             checked(),
             Facts::default(),
-            bigbrotr_jobs::io::keep::Keep::default(),
+            Default::default(),
         ),
     }
 }
@@ -1858,7 +1858,13 @@ async fn keep_announcement() {
             .await
             .unwrap();
         m.status(at(NOW), State::Idle).await;
-        let view = crate::status::view(&db.postgres_url(), &derived(), NOW).await;
+        let view = crate::status::view(
+            &db.postgres_url(),
+            &derived(),
+            crate::status::tests::no_file(),
+            NOW,
+        )
+        .await;
         let doc = view.ok().unwrap().doc;
         let json = serde_json::to_value(&doc).unwrap();
         let mut errors = Vec::new();
@@ -1921,7 +1927,7 @@ async fn setup_gaps_do_not_set_verdict() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     m.tick(at(NOW)).await;
     unlock(m).await;
-    let v = crate::status::view(&url, &derived(), NOW)
+    let v = crate::status::view(&url, &derived(), crate::status::tests::no_file(), NOW)
         .await
         .ok()
         .unwrap();

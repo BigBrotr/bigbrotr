@@ -11,7 +11,7 @@ use super::Cli;
 use crate::alerts;
 
 /// What a placeholder of a command can stand for.
-const VALUES: [&str; 12] = [
+const VALUES: [&str; 14] = [
     "collect",
     "postgres",
     "0.5.0",
@@ -22,13 +22,15 @@ const VALUES: [&str; 12] = [
     "identity",
     "--yes",
     "--before 2025-01",
+    "4,30023",
+    " --to lean",
     " --out /mnt/x",
     "",
 ];
 
 /// The subcommands of Compose that the texts name, with the options that take no value and those that take one
 /// (docs.docker.com/reference/cli/docker/compose).
-const COMPOSE: [(&str, &[&str], &[&str]); 9] = [
+const COMPOSE: [(&str, &[&str], &[&str]); 10] = [
     (
         "up",
         &["-d", "--wait", "--force-recreate", "--no-recreate"],
@@ -39,6 +41,7 @@ const COMPOSE: [(&str, &[&str], &[&str]); 9] = [
     ("restart", &[], &[]),
     ("start", &[], &[]),
     ("stop", &[], &[]),
+    ("kill", &[], &["-s"]),
     ("pull", &[], &[]),
     ("down", &[], &[]),
     ("exec", &["-T"], &[]),

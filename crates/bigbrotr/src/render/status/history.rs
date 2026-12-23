@@ -1,6 +1,8 @@
 //! `bigbrotr status history` (docs/spec/cli.md#status, docs/spec/flow.md#governor): what history does now, how far it
 //! is, and each limit of its speed beside the value of the last tick.
 
+use bigbrotr_store::ops::APPLY;
+
 use super::super::form::{age_between, bytes, count, disk_size, minute, percent_whole, ratio};
 use super::super::inert::inert;
 use super::super::mark::Mark;
@@ -277,8 +279,15 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
         let reasons: Vec<&str> = why.iter().map(|(reason, _)| reason.as_str()).collect();
         let mut fixes: Vec<&str> = why.iter().filter_map(|(_, fix)| *fix).collect();
         fixes.dedup();
-        let more = match (fixes.is_empty(), style.detail) {
-            (true, _) => " A higher transfer_per_month in bigbrotr.toml gives it more.".to_owned(),
+        let edit = fixes.is_empty();
+        if edit {
+            fixes.push(APPLY);
+        }
+        let more = match (edit, style.detail) {
+            (true, _) => {
+                " A higher transfer_per_month in bigbrotr.toml gives it more, once the file is applied."
+                    .to_owned()
+            }
             (false, true) => format!(
                 " Full speed comes back below {PARTS_CALM:.0} parts, {:.0} % of the merge threads and {:.0} % of \
                  the time of a write.",

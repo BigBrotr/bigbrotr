@@ -18,7 +18,7 @@ use super::cursor::{self, Place};
 use super::registry::{self, Registered};
 use super::{Door, LookupError, Reads};
 use crate::census_reads::word;
-use crate::{Store, ch_error};
+use crate::ch_error;
 
 /// The filters of `-/checks`: the check type, and the window of `at`, both ends included.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -39,11 +39,12 @@ pub struct SessionFilter {
 
 /// The relay of a page; the filter `fields` gains it, so a cursor of the page holds for no other relay.
 async fn subject(
-    store: &Store,
+    door: Door<'_>,
     url: &RelayUrl,
     fields: &mut cursor::Fields,
 ) -> Result<Registered, LookupError> {
-    let r = registry::one(store, url.as_str())
+    door.finds(url)?;
+    let r = registry::one(door.store, url.as_str())
         .await?
         .ok_or(LookupError::NoRelay)?;
     fields.insert("relay", r.url.as_str().into());
@@ -81,7 +82,7 @@ pub(super) async fn checks(
     if let Some(k) = filter.kind {
         fields.insert("type", serde_word(&k).into());
     }
-    let r = subject(door.store, url, &mut fields).await?;
+    let r = subject(door, url, &mut fields).await?;
     let times = [("since", filter.since), ("until", filter.until)];
     let place = Place::<CheckKey, 2>::of(fields, times, after, now_ms)?;
     // the type of a cursor is a word of the enum, never text of the client in the statement
@@ -186,7 +187,7 @@ pub(super) async fn sessions(
     if let Some(s) = filter.status {
         fields.insert("status", serde_word(&s).into());
     }
-    let r = subject(door.store, url, &mut fields).await?;
+    let r = subject(door, url, &mut fields).await?;
     let times = [("since", filter.since), ("until", filter.until)];
     let place = Place::<(i64, u64), 2>::of(fields, times, after, now_ms)?;
     let reads = Reads::of(door).await?;

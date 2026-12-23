@@ -152,7 +152,7 @@ fn second(s: u64, axis: Axis, end: End) -> u64 {
 /// `YYYY-MM-DDTHH:MM:SS[.fraction]Z`.
 fn instant(text: &str, axis: Axis, end: End) -> Result<Time, String> {
     let unknown = || {
-        "not Unix seconds, a day 2026-11-28, a month 2026-11, a UTC time 2026-11-28T14:03:11Z or a span 24h or \"30 days\""
+        "not Unix seconds, a day 2026-11-28, a month 2026-11, a UTC time 2026-11-28T14:03:11Z or a span 24h or \"7 days\""
             .to_owned()
     };
     let (day, clock) = text.split_once('T').ok_or_else(unknown)?;

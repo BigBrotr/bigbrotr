@@ -35,6 +35,8 @@ fn healthy() -> Value {
                      "postgres": { "reachable": true, "version": "18.1" } },
         "schema": { "clickhouse": { "applied": 14, "expected": 14, "hashes_match": true },
                     "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
+        "config": { "path": "bigbrotr.toml", "hash": "5e1d07c2", "valid": true, "config_applied": true,
+                    "generated_current": true },
         "data": { "exact": true, "events": 857_204_118, "sightings": 8_301_557_004_u64, "relays_with_sightings": 1688,
                   "first_seen_min": "2027-05-12T09:11:41Z", "first_seen_max": "2027-05-18T07:40:09Z",
                   "span_s": 512_308 },
@@ -125,6 +127,19 @@ fn sampled() -> Value {
     )
 }
 
+/// An edit of the file that no role runs yet (docs/spec/config.md#reload).
+fn not_applied() -> Value {
+    let mut doc = healthy();
+    doc["config"]["config_applied"] = false.into();
+    doc["config"]["generated_current"] = false.into();
+    let left = "not applied: collect, census, serve, maintain · generated files stale";
+    let fix = bigbrotr_store::ops::apply_steps();
+    doc["findings"] =
+        json!([{ "key": "config", "severity": "warning", "detail": left, "fix": fix }]);
+    doc["summary"]["warn"] = 1.into();
+    doc
+}
+
 /// `sampled` with its folder right.
 fn sampled_well() -> Value {
     let mut doc = sampled();
@@ -183,6 +198,7 @@ fn doctors() -> Vec<Reference> {
         of("doctor/first", first_doctor()),
         of("doctor/problem", problem()),
         of("doctor/sample", sampled_well()),
+        of("doctor/not-applied", not_applied()),
         of("doctor/wrong-folder", sampled()),
         of("doctor/largest", largest_doctor()),
     ]
@@ -575,6 +591,9 @@ ok\tengines\tpostgres\t18.1
 ok\tschema\tclickhouse\t14\t14
 ok\tschema\tpostgres\t9\t9
 ok\tschema\thashes_match\ttrue
+ok\tconfig\tvalid\ttrue
+ok\tconfig\tapplied\ttrue
+ok\tconfig\tgenerated\ttrue
 data\tevents\t857204118
 data\tsightings\t8301557004
 data\trelays_with_sightings\t1688

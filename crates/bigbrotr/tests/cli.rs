@@ -26,6 +26,10 @@ type Env<'a> = &'a [(&'a str, &'a str)];
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
 const POSTGRES: &str = "postgres://bigbrotr:bigbrotr@127.0.0.1:15432/postgres";
 
+/// The file of `migrate`, which sets the reader limits of the engine from its `memory`: one with which the limits of a
+/// query are those of the schema file, because every test shares the engine.
+const MIGRATE_CONFIG: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/migrate.toml");
+
 /// The binary with `args` and the variables `env` only: none of the engines, the configuration or the secret files
 /// comes from the environment of the test process.
 fn command(args: &[&str], env: &[(&str, &str)]) -> Command {
@@ -42,6 +46,9 @@ fn only(cmd: &mut Command, env: &[(&str, &str)]) {
         .env_remove("BIGBROTR_CONFIG")
         .env_remove("BIGBROTR_SECRETS_DIR")
         .env("BIGBROTR_SEEDS", common::seeds(3_000_000));
+    if cmd.get_args().any(|arg| arg == "migrate") {
+        cmd.env("BIGBROTR_CONFIG", MIGRATE_CONFIG);
+    }
     for (k, v) in env {
         cmd.env(k, v);
     }

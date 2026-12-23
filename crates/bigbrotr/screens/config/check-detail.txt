@@ -1,6 +1,8 @@
 $ bigbrotr config check -v
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 37016f27 · 2 keys set, every other one a default
+file        hash a9b3a445 · 2 keys set, every other one a default
+exposed
+  pages, api    with a token only
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
@@ -56,6 +58,7 @@ files       .env generated block matches
   enabled       false                                     default
 [resources]
   memory        11GB                                      bigbrotr.toml:49
+  cores         every core but one                        default
   connections   2,212 → 1,812 live + 400 history          computed
                 from: active relays, bandwidth
   disk_free_min 10GB                                      computed
@@ -66,3 +69,4 @@ files       .env generated block matches
   new_connections_per_second
                 20 → collect 67 ms · census 200 ms        default
                 between opens
+  quiet_hour    03:00                                     default

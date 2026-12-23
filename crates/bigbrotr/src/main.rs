@@ -35,6 +35,7 @@ mod restore;
 mod serve;
 mod site;
 mod status;
+mod token;
 mod transfer;
 #[cfg(test)]
 mod turns;
@@ -62,6 +63,7 @@ use cli::{
     Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
 };
 use config::Service;
+use config::exposed::ExposedDoc;
 use doc::ConfigCheckDoc;
 use login::User;
 use render::screen::{WIDTH, words};
@@ -176,7 +178,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             let path = file.unwrap_or_else(|| global.config.clone());
             let seeds = config::seeds::Seeds::load();
             let root = std::path::Path::new("/");
-            let doc = config_check(&path, seeds, env, root, strict, &kinds);
+            let doc = config_check(&path, seeds, deploy::env::variable, root, strict, &kinds);
             match out.document(&doc, |style| render::config_check(&doc, style)) {
                 0 => doc.exit(),
                 failed => failed,
@@ -237,6 +239,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Discover(args)) => relay::discover(&args, out),
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, global, out),
+        Command::Token(cmd) => ended(token::command(&cmd, out), out),
         Command::Open { token } => ended(open::command(token.as_deref(), out), out),
         Command::Notify(NotifyCmd::Test) => alerts::notify::by_hand::command(global, out),
         // #705: the decision and the reload of the relay map.
@@ -264,17 +267,29 @@ fn config_check(
     strict: bool,
     kinds: &[u16],
 ) -> ConfigCheckDoc {
-    let mut checked = config::check(path, date::today(), seeds);
+    let mut checked = config::check(path, date::today(), seeds.clone());
     checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
-    let (setup, secret_files) = config::setup_gaps(env);
+    let (setup, secret_files) = config::setup_gaps(&env);
     let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
-    let files = deploy::check(&mut checked);
+    let install = deploy::check(&mut checked).map(|(files, now)| doc::Install {
+        files,
+        applied: around::applied(&now, &env, &mut checked.notes),
+        changes: around::changed(&mut checked, deploy::last_file(seeds), &env),
+        public_name: deploy::env::public_name(),
+    });
+    let exposed = checked.valid.as_ref().map(|(config, _)| {
+        let (proxied, name) = (deploy::env::proxied(), deploy::env::public_name());
+        ExposedDoc::of(config, proxied, name.is_some())
+    });
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
+    ConfigCheckDoc {
+        exposed,
+        ..ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, install)
+    }
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
@@ -368,8 +383,9 @@ fn with_file(
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
     if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
-        facts.setup = Some(config::setup_gaps(|name| std::env::var(name).ok()).0);
+        facts.setup = Some(config::setup_gaps(deploy::env::variable).0);
         facts.folders = deploy::wrong_folders(&global.config);
+        facts.file = deploy::file(&global.config).map(Box::new);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
@@ -381,55 +397,41 @@ fn with_file(
     facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
-    facts.config = of_store(global, checked);
+    facts.config = of_store(checked);
     cmd
 }
 
-/// What the store takes from the file of `-c`: its path, the `disk_free_min` that collect's governor runs with, read by
-/// the same check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
+/// What the store takes from the file of `-c`: the `disk_free_min` that collect's governor runs with, read by the same
+/// check, and the ClickHouse share. `None`: the file was not read or did not pass its check.
 fn file_of_store(
     global: &Global,
     seeds: Option<Result<config::seeds::Seeds, String>>,
 ) -> Option<bigbrotr_store::ops::Checked> {
-    of_store(global, config::check(&global.config, date::today(), seeds))
+    of_store(config::check(&global.config, date::today(), seeds))
 }
 
-fn of_store(global: &Global, checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
+fn of_store(checked: config::Checked) -> Option<bigbrotr_store::ops::Checked> {
     checked.valid.map(|(c, d)| bigbrotr_store::ops::Checked {
-        path: global.config.clone(),
         disk_free_min: c.disk_free_min.of_store(),
         clickhouse_share: d.split.clickhouse,
     })
 }
 
 /// What the user step of `migrate` sets the reader limits from (docs/spec/flow.md#reader-limits): the ClickHouse share
-/// of the file of `-c`, read as every service reads its keys, and the cores of this process. `None` with no file (the
-/// development stack gives `migrate` none) and with one that has an error: the step then keeps the limits of the schema
-/// file, because the record needs its schema also when `bigbrotr.toml` is wrong. `None` for every other command.
-fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
+/// of the file of `-c` and the cores that `config env` gives ClickHouse. `migrate` starts from its keys as every role:
+/// `Err` is the exit code of one that does not start. `None` for every other command.
+fn machine(cmd: &StoreCmd, global: &Global, out: &Out) -> Result<Option<Machine>, u8> {
     if !matches!(cmd, StoreCmd::Migrate(m) if !m.dry_run) {
-        return None;
+        return Ok(None);
     }
-    let path = &global.config;
-    let errors = match config::for_role(path, Service::Migrate, date::today(), None) {
-        Ok(start) => {
-            let helpers = start.config.helpers();
-            return start.config.memory.map(|memory| Machine {
-                clickhouse_share: config::Split::of(memory, helpers).clickhouse,
-                cores: std::thread::available_parallelism()
-                    .map_or(1, |n| u64::try_from(n.get()).unwrap_or(u64::MAX)),
-            });
-        }
-        Err(errors) => errors,
-    };
-    for error in errors.iter().filter(|f| f.rule != config::NO_FILE) {
-        tracing::warn!(
-            file = %path.display(),
-            "the reader limits stay those of the schema file: {}",
-            error.message
-        );
-    }
-    None
+    let (file, today) = (&global.config, date::today());
+    let config = config::for_role(file, Service::Migrate, today, None)
+        .map_err(|errors| config::refused(file, &errors).print(out))?
+        .config;
+    Ok(config.memory.map(|memory| Machine {
+        clickhouse_share: config::Split::of(memory, config.helpers()).clickhouse,
+        cores: config::Cpus::of(config.cores.of(machine::cores())).of_clickhouse(),
+    }))
 }
 
 /// A database command: the engines from `BIGBROTR_CLICKHOUSE_URL` and `BIGBROTR_POSTGRES_URL`, never from the file
@@ -439,7 +441,10 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
 /// test database, and SQL users are global on the shared engine (docs/spec/code.md#isolation).
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
-    let machine = machine(&cmd, global);
+    let machine = match machine(&cmd, global, out) {
+        Ok(machine) => machine,
+        Err(code) => return code,
+    };
     let wrong_folder = match &cmd {
         StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) => facts.folders.first().cloned(),
         _ => None,
@@ -929,8 +934,8 @@ mod tests {
     // as `backup verify` does: "200GB" gives 200 × 10^9 bytes; no file and a file with a malformed value give none, and
     // `Facts::disk_free_min` then refuses with exit 2 and names the key. The `-c` of each parse wins over a
     // `BIGBROTR_CONFIG` of the test process. Source of truth: the files written here, docs/spec/config.md#resources
-    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), the path
-    // written here, and the exit 2 of a refusal in docs/spec/cli.md#exit-codes.
+    // ("`GB` = 10^9 bytes", "A bare number is an error"), its row `"6GB"` of the shares (ClickHouse 2.39 GB), and the
+    // exit 2 of a refusal in docs/spec/cli.md#exit-codes.
     #[test]
     fn backup_run_takes_disk_free_min_of_the_file() {
         use bigbrotr_store::disk::DiskFreeMin;
@@ -967,7 +972,6 @@ mod tests {
                     "backup {command} -c {file:?}"
                 );
                 if let Some(checked) = &facts.config {
-                    assert_eq!(checked.path, file);
                     assert_eq!((checked.clickhouse_share + 5_000_000) / 10_000_000, 239);
                 }
                 if want.is_none() {
@@ -981,11 +985,12 @@ mod tests {
         std::fs::remove_file(bare).unwrap();
     }
 
-    // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores of
-    // this process; with a file that has an error, with no file and for `--dry-run`, which writes nothing, it gives none. A
-    // key of another service is not its business, so a wrong one changes nothing. Source of truth: the shares of
-    // docs/spec/config.md#shares, 62 % of memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and
-    // 13,548,560,138 for 24 GB, by hand; the files written here.
+    // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores
+    // that `config env` gives ClickHouse. With no file, or one that has an error for it, as no `memory`, it does not
+    // start: exit 2, as every role. A key of another service is not its business, so a wrong one changes nothing.
+    // `--dry-run` writes nothing and reads no file. Source of truth: the shares of docs/spec/config.md#shares, 62 % of
+    // memory less 2 GiB: (6 × 10^9 − 2,147,483,648) × 0.62 = 2,388,560,138, and 13,548,560,138 for 24 GB, by hand; the
+    // cores of docs/spec/config.md#cores; the files written here.
     #[test]
     fn migrate_takes_the_clickhouse_share_of_the_file() {
         let file = |case: &str, text: &str| {
@@ -1000,50 +1005,64 @@ mod tests {
             let Command::Store(cmd) = cli.command else {
                 panic!("migrate is not a store command");
             };
-            machine(&cmd, &cli.global)
+            machine(&cmd, &cli.global, &Out::new(&cli.global))
         };
         let relays = "[collect]\nrelays = [\"wss://relay.example.com\"]\n";
-        let cores = u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+        // "auto" is every core but one, and ClickHouse has three quarters of them, which it rounds up.
+        let machine_cores =
+            u64::try_from(std::thread::available_parallelism().unwrap().get()).unwrap();
+        let cores = (3 * (machine_cores - 1).max(1)).div_ceil(4);
         for (case, text, want) in [
             (
                 "6gb",
                 format!("{relays}[resources]\nmemory = \"6GB\"\n"),
-                Some(2_388_560_138),
+                Ok(2_388_560_138),
             ),
             (
                 "24gb",
                 format!("{relays}[resources]\nmemory = \"24GB\"\n"),
-                Some(13_548_560_138),
+                Ok(13_548_560_138),
             ),
             (
                 "own",
                 "[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Some(2_388_560_138),
+                Ok(2_388_560_138),
             ),
-            ("small", "[resources]\nmemory = \"5GB\"\n".to_owned(), None),
-            ("none", relays.to_owned(), None),
+            (
+                "small",
+                "[resources]\nmemory = \"5GB\"\n".to_owned(),
+                Err(2),
+            ),
+            ("none", relays.to_owned(), Err(2)),
             (
                 "unknown",
                 format!("{relays}relay = 1\n[resources]\nmemory = \"6GB\"\n"),
-                None,
+                Err(2),
             ),
-            ("syntax", "[resources\nmemory = \"6GB\"\n".to_owned(), None),
+            (
+                "syntax",
+                "[resources\nmemory = \"6GB\"\n".to_owned(),
+                Err(2),
+            ),
             (
                 "since",
                 "[collect]\nsince = 5\n[resources]\nmemory = \"6GB\"\n".to_owned(),
-                Some(2_388_560_138),
+                Ok(2_388_560_138),
             ),
         ] {
             let path = file(case, &text);
-            let want = want.map(|clickhouse_share| Machine {
-                clickhouse_share,
-                cores,
+            let want = want.map(|clickhouse_share| {
+                Some(Machine {
+                    clickhouse_share,
+                    cores,
+                })
             });
             assert_eq!(share(&path, &[]), want, "{case}");
-            assert_eq!(share(&path, &["--dry-run"]), None, "{case} --dry-run");
+            assert_eq!(share(&path, &["--dry-run"]), Ok(None), "{case} --dry-run");
             std::fs::remove_file(path).unwrap();
         }
         let missing = std::env::temp_dir().join("bigbrotr-share-missing.toml");
-        assert_eq!(share(&missing, &[]), None);
+        assert_eq!(share(&missing, &[]), Err(2));
+        assert_eq!(share(&missing, &["--dry-run"]), Ok(None));
     }
 }

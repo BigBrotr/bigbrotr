@@ -3,15 +3,21 @@
 
 use std::path::Path;
 
+use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::ops::backup::target::Address;
 use sha2::{Digest, Sha256};
 
 use super::keys::{KEYS, Service};
 use super::seeds::Seeds;
 use super::{Config, Derived, File, Finding, NO_FILE};
+use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::cli::{Failure, Out};
 use crate::date::Date;
 use crate::key::{Keys, Needs};
+
+/// The two lines of `.env` that a service can have as a variable.
+pub(crate) const BACKUP_URL: &str = "BIGBROTR_BACKUP_URL";
+pub(crate) const INSTANCE: &str = "BIGBROTR_INSTANCE";
 
 /// What a service starts from.
 #[derive(Debug)]
@@ -20,6 +26,9 @@ pub(crate) struct Start {
     pub(crate) config: Config,
     /// `None` for a service that does not read both `relays` and `memory`: the census and `migrate`.
     pub(crate) derived: Option<Derived>,
+    /// `role_hash` of what this process has: `config`, the lines of its environment and the alert targets that it was
+    /// given. A role writes it into its status row at each tick (`bigbrotr_store::applied::LOADED`).
+    pub(crate) loaded: String,
     /// The keys that its values need.
     pub(crate) needs: Needs,
 }
@@ -36,18 +45,37 @@ pub(crate) fn for_role(
     let mut file = File::read(path, today, Some(service));
     let start = file.config().map(|config| {
         let derived = file.derived(&config, seeds);
-        (config, derived)
+        let loaded = loaded(&config, service);
+        (config, derived, loaded)
     });
     // Serve reads the values that need a key, to show them, and signs with none.
     file.needs.all.retain(|need| need.role == service.name());
     match start {
-        Some((config, derived)) if file.errors.is_empty() => Ok(Start {
+        Some((config, derived, loaded)) if file.errors.is_empty() => Ok(Start {
             config,
             derived,
+            loaded,
             needs: file.needs,
         }),
         _ => Err(File::sorted(file.errors)),
     }
+}
+
+fn loaded(config: &Config, service: Service) -> String {
+    let [backup_url, instance] = [BACKUP_URL, INSTANCE].map(crate::env);
+    let secrets = [
+        ("notify_url", NOTIFY_FILE),
+        ("heartbeat_url", HEARTBEAT_FILE),
+    ];
+    let secrets = secrets
+        .into_iter()
+        .filter(|(_, file)| crate::env(file).is_some());
+    let given = Given {
+        backup_url: backup_url.as_deref(),
+        instance: instance.as_deref(),
+        secrets: &secrets.map(|(name, _)| name).collect::<Vec<_>>(),
+    };
+    role_hash(config, service, &given)
 }
 
 /// `for_role` at the start of a role, with the keys that the role signs with, each logged by its npub. `Err` is the exit
@@ -60,34 +88,44 @@ pub(crate) fn start(
     out: &Out,
 ) -> Result<(Start, Keys), u8> {
     let started = for_role(path, service, crate::date::today(), seeds).and_then(|start| {
-        let keys = start.needs.of_role(|name| std::env::var(name).ok())?;
+        let keys = start.needs.of_role(crate::env)?;
         keys.log();
         Ok((start, keys))
     });
     started.map_err(|errors| {
-        let fix = if errors.iter().any(|f| f.rule == NO_FILE) {
-            "bigbrotr config env && docker compose up -d"
-        } else {
+        if !no_file(&errors) {
             tracing::error!(errors = errors.len(), file = %path.display(), "configuration invalid");
-            "bigbrotr config check"
-        };
-        let messages: Vec<&str> = errors.iter().map(|f| f.message.as_str()).collect();
-        for message in &messages {
-            tracing::error!("{message}");
         }
-        tracing::info!("not started; run: {fix}");
+        for error in &errors {
+            tracing::error!("{}", error.message);
+        }
+        let problem = refused(path, &errors).problem;
+        tracing::info!("not started; run: {}", problem.fix.join(" "));
         if out.json() {
-            let title = format!("{} is not valid", path.display());
-            let failure = Failure::config(title, messages.join("; "), vec![fix.to_owned()]);
-            crate::cli::usage_doc(&failure.problem);
+            crate::cli::usage_doc(&problem);
         }
         2
     })
 }
 
+/// The problem of a service whose file `path` has `errors`: exit 2.
+pub(crate) fn refused(path: &Path, errors: &[Finding]) -> Failure {
+    let messages: Vec<&str> = errors.iter().map(|f| f.message.as_str()).collect();
+    let fix = if no_file(errors) {
+        APPLY
+    } else {
+        "bigbrotr config check"
+    };
+    let title = format!("{} is not valid", path.display());
+    Failure::config(title, messages.join("; "), vec![fix.to_owned()])
+}
+
+fn no_file(errors: &[Finding]) -> bool {
+    errors.iter().any(|f| f.rule == NO_FILE)
+}
+
 /// The file of `service`: the keys of its rows that are not at their default, in the order of the table. Equal values
 /// give equal bytes, and `for_role` reads them back.
-#[cfg_attr(not(test), expect(dead_code, reason = "config env writes it (#2414)"))]
 pub(crate) fn role_file(config: &Config, service: Service) -> String {
     let default = Config::default();
     let mut text = String::new();
@@ -113,29 +151,19 @@ pub(crate) struct Given<'a> {
     pub(crate) backup_url: Option<&'a str>,
     /// The line `BIGBROTR_INSTANCE`; a blank one is none.
     pub(crate) instance: Option<&'a str>,
-    /// The names of the secret files that exist.
+    /// The names of the alert targets that maintain is given. The credentials of the backup are no input: an `s3://`
+    /// target has them, and no other.
     pub(crate) secrets: &'a [&'a str],
 }
 
 /// The hash of `service`, 64 hex digits: SHA-256 over its file, its lines of `.env` and the names of its optional
 /// secret files. It holds no credential: the backup target counts as parsed, and a line that the rules of the target
 /// refuse is the word `refused`, whatever it says.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "config env names the file of a role with it (#2414)"
-    )
-)]
 pub(crate) fn role_hash(config: &Config, service: Service, given: &Given<'_>) -> String {
     let (backup, instance, secrets): (bool, bool, &[&str]) = match service {
         Service::Collect | Service::Census | Service::Serve => (false, false, &[]),
         Service::Migrate => (true, false, &[]),
-        Service::Maintain => (
-            true,
-            true,
-            &["backup_credentials", "notify_url", "heartbeat_url"],
-        ),
+        Service::Maintain => (true, true, &["notify_url", "heartbeat_url"]),
     };
     let line = |read: bool, line: Option<&str>| {
         line.filter(|l| read && !l.trim().is_empty())
