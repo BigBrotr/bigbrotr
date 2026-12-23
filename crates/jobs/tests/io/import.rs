@@ -1347,6 +1347,54 @@ async fn jsonl_folder_keeps_sightings() {
     );
 }
 
+// Property: a small file of a folder of JSON lines that holds far more wrong lines than its manifest names ends the
+// import with a message, and writes nothing of them: no reject, no event. Source of truth: the files written here, of
+// which the folder says that it has one row, with the right checksum.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn more_lines_than_the_manifest_names() {
+    let event = (stored(1, NOV + 1, 1, &[], "text", CUT), 1);
+    let (dir, folder) = folder_of(std::slice::from_ref(&event)).await;
+    let mut manifest = manifest_of(&folder);
+    let files = manifest["files"].as_array().unwrap();
+    let path = "events/month=2026-11/part-0000";
+    let at = files
+        .iter()
+        .position(|f| f["path"] == format!("{path}.parquet"))
+        .unwrap();
+    let packed = {
+        write_dump(&dir.join("text"), &vec![String::new(); 3_000_000]);
+        std::fs::read(pack(&dir.join("text"))).unwrap()
+    };
+    assert!(packed.len() < 10_000, "{}", packed.len());
+    manifest["files"][at]["path"] = json!(format!("{path}.jsonl.zst"));
+    exchange(&folder, &mut manifest, at, &packed);
+    // the JSON lines form of the sightings of that month: none
+    let at = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|f| f["path"].as_str().unwrap().starts_with("sightings/"))
+        .unwrap();
+    manifest["files"].as_array_mut().unwrap().remove(at);
+    manifest["tables"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sightings");
+    tell(&folder, &manifest);
+
+    let here = Here::new().await;
+    let e = here.import(&folder, None).await.unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    assert!(
+        e.to_string().contains(&format!(
+            "{path}.jsonl.zst has more rows than the MANIFEST.json names"
+        )),
+        "{e}"
+    );
+    assert!(!here.file("rejects").exists());
+    assert_eq!(here.ch("SELECT toString(count()) FROM events").await, ["0"]);
+}
+
 // Property: a line of a folder of JSON lines that is not as `export` writes it never ends the import and is never a
 // false row. A line of a sighting with a time that is no number, below zero or after the cut, of an unknown event, of
 // no method, on an address that the URL rules refuse or that is no JSON is left out and counted, and the good line
@@ -2287,6 +2335,7 @@ fn prints_the_examples() {
             sightings: 402_881_940,
         }),
         rejects: None,
+        rejects_full: false,
     };
     let file = Plan {
         import_id: 2,

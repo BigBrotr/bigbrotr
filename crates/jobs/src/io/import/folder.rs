@@ -467,6 +467,13 @@ impl Source {
         let (mut block, mut tally) = (Block::default(), Tally::default());
         let mut read = 0_u64;
         let mut take = |rows: Vec<admit::Read>| -> Result<u64, Stop> {
+            // Before a row of them goes to the rejects: a small packed file can hold a billion lines.
+            if read + super::count(rows.len()) > file.rows.unwrap_or_default() {
+                return Err(Stop::Text(format!(
+                    "{} has more rows than the {MANIFEST} names",
+                    file.path
+                )));
+            }
             for row in rows {
                 read += 1;
                 match row {

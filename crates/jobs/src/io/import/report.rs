@@ -43,6 +43,8 @@ pub struct Report {
     pub manifest: Option<ManifestRows>,
     /// The file of the rejected rows, below the folder of the report; `null` with none.
     pub rejects: Option<String>,
+    /// That file is at its largest size: it holds the first of the rejected rows, and `events` counts all of them.
+    pub rejects_full: bool,
 }
 
 /// `read` = `new` + `known` + `skipped` + `rejected`.
@@ -278,6 +280,9 @@ impl fmt::Display for Report {
         }
         if let Some(rejects) = &self.rejects {
             write!(f, "\n            → {rejects}")?;
+            if self.rejects_full {
+                write!(f, ", the first of them: the file is full")?;
+            }
         }
         writeln!(f)?;
         writeln!(

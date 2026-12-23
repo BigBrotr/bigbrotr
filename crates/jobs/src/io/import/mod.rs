@@ -599,6 +599,7 @@ impl<'s> Work<'s> {
             ended_ms,
             stop: may_stop(),
             rejects: (events.rejected > 0).then(|| rejects::name(self.number.get())),
+            rejects_full: self.rejects.is_full(),
             events,
             sightings,
             relays: found.counts.clone(),
