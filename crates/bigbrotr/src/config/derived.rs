@@ -10,8 +10,8 @@ use super::seeds::{self, Seeds};
 use super::size::{GB, GIB, KIB, MIB};
 
 // The constants of docs/spec/config.md#shares and #constants (start values).
-const CENSUS: u64 = GIB;
-const MAINTAIN: u64 = GIB;
+pub(crate) const CENSUS: u64 = GIB;
+pub(crate) const MAINTAIN: u64 = GIB;
 /// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
 const SHARES: [u64; 4] = [62, 28, 7, 3];
 /// R: 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB.

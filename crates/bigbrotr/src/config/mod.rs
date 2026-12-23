@@ -32,8 +32,8 @@ use crate::date::Date;
 use derived::Load;
 pub(crate) use derived::WantedRows;
 pub(crate) use derived::{
-    COLD_PER_RELAY, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR,
-    SOCKET, Split, WORKING_MEMORY, census_gap,
+    CENSUS, COLD_PER_RELAY, Collect, Connections, DiskFreeMin, HISTORY_FLOOR, MAINTAIN,
+    MESSAGE_POOL, POOL_FLOOR, SOCKET, Split, WORKING_MEMORY, census_gap,
 };
 use filters::Filters;
 pub(crate) use keys::Service;
@@ -249,7 +249,8 @@ pub(crate) struct Finding {
     /// `url-rules`, `credentials`, `empty-relays`, `required`, `alert-target`, `time-window`, `short-duration`,
     /// `since-future`, `disk-free-min`, `level`, `kind`, `ephemeral-class`, `ephemeral-lean`, `overlap`, `all-skip`,
     /// `seeds`, `collect-share`, `duplicate-relay`, `out-of-live`, `transfer`, `provenance`, `skip-refetch`,
-    /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `this-build`, `secret-file`.
+    /// `deletions`, `identity-name`, `licence`, `toml`, `file`, `no-file`, `this-build`, `secret-file`,
+    /// `install-folder`, `bind-folder`, `generated-files`.
     pub(crate) rule: String,
     pub(crate) message: String,
 }
@@ -347,6 +348,12 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<String>, 
     (gaps, errors)
 }
 
+/// The hash that names the content of a file to a person: the first 8 hex digits of its SHA-256.
+pub(crate) fn hash(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    digest.iter().take(4).map(|b| format!("{b:02x}")).collect()
+}
+
 /// The `User-Agent` that relays see (docs/spec/config.md#identity): no operator contact before `[identity] contact`.
 pub(crate) fn relays_see() -> String {
     format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
@@ -436,8 +443,7 @@ impl File {
         };
         match std::fs::read_to_string(path) {
             Ok(text) => {
-                let digest = Sha256::digest(text.as_bytes());
-                file.hash = Some(digest.iter().take(4).map(|b| format!("{b:02x}")).collect());
+                file.hash = Some(hash(text.as_bytes()));
                 file.text = text;
             }
             Err(e) => {

@@ -125,11 +125,18 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
             backup_list(from.as_deref(), &page, &facts, out)
         }
-        Command::Store(cmd) => store(
-            with_disk_free_min(cmd, global, config::seeds::Seeds::load),
-            global,
-            out,
-        ),
+        Command::Store(cmd) => {
+            if matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }))
+                && let Some(refused) = deploy::foreign_folder(&global.config)
+            {
+                return refused.print(out);
+            }
+            store(
+                with_disk_free_min(cmd, global, config::seeds::Seeds::load),
+                global,
+                out,
+            )
+        }
         Command::Collect => metrics::serving(Role::Collect, out, |handles| {
             collect::role(&global.config, out, handles)
         }),
@@ -140,8 +147,8 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Health { role: Role::Census } => census::health(out),
         Command::Relay(RelayCmd::Check { relay }) => probe::command(&relay, out),
         Command::Status(args) => status::command(&args, global, out),
-        Command::Config(ConfigCmd::Env) => ended(deploy::config_env(), out),
-        Command::Completions { shell } => ended(deploy::completions(shell), out),
+        Command::Config(ConfigCmd::Env) => ended(deploy::config_env(global, out), out),
+        Command::Completions { shell } => ended(deploy::completions(shell, out), out),
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
         // run them yet; the work of each is the issue named on its line.
         Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, out),
@@ -233,7 +240,9 @@ fn config_check(
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
     }
-    ConfigCheckDoc::new(path.display().to_string(), checked, strict, kinds, setup)
+    let files = deploy::check(&mut checked);
+    let path = path.display().to_string();
+    ConfigCheckDoc::new(path, checked, strict, kinds, setup, files)
 }
 
 fn unbuilt(command: &str) -> Result<u8, Failure> {

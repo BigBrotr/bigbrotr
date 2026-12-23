@@ -5,7 +5,7 @@
 
 mod eval;
 pub(crate) mod notify;
-mod rules_file;
+pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
 

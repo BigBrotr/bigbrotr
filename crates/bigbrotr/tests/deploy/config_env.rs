@@ -1,26 +1,962 @@
-//! The entry point of `config env` (docs/spec/cli.md#short-commands): the command tree sends it to
-//! `deploy::config_env`, whose work is #559.
+//! `bigbrotr config env` on an install folder (docs/spec/deploy.md#compose, #data-folder, docs/spec/cli.md
+//! #short-commands): the files that it generates, what it leaves alone, what it refuses, the stale line of
+//! `config check`, and what Docker Compose and the engines make of the result. The release compose.yaml is the block of
+//! docs/spec/deploy.md#compose-yaml until the file exists (#564).
 
-use std::process::Command;
+use std::collections::BTreeMap;
+use std::fs::{self, File, Permissions};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output, Stdio};
 
+use bigbrotr_store::testkit::fresh_name;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
-// Property: `bigbrotr config env` reaches `deploy::config_env`: the problem names that command and no other, and
-// nothing in the working folder changes. Source of truth: the title that `deploy::config_env` alone gives
-// ("bigbrotr config env is not in this build") and the listing of an empty folder before and after.
+use super::cli::spec_compose;
+use super::{Removed, root, until};
+
+/// The limits of `memory = "11GB"`, as docs/spec/deploy.md#compose writes them: 62, 3, 28 and 7% of what two times 1 GiB
+/// leave, each rounded down (docs/spec/config.md#shares).
+const LIMITS: &str = "\
+BIGBROTR_MEM_CLICKHOUSE=5488560138          # the memory limits in bytes, from memory (config.md#shares)
+BIGBROTR_MEM_POSTGRES=265575490
+BIGBROTR_MEM_COLLECT=2478704578
+BIGBROTR_MEM_CENSUS=1073741824
+BIGBROTR_MEM_MAINTAIN=1073741824
+BIGBROTR_MEM_SERVE=619676144
+";
+
+/// The path of each file and folder, with its mode and its bytes.
+type Tree = BTreeMap<PathBuf, (u32, Vec<u8>)>;
+
+/// An install folder with the files that `init` leaves: `bigbrotr.toml`, `.env` with the three facts of the machine, and
+/// `secrets/ch_admin`. It goes with the test.
+pub(super) struct Install {
+    pub(super) dir: PathBuf,
+    _removed: Removed,
+}
+
+impl Install {
+    pub(super) fn new() -> Install {
+        let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+        let dir = at.join("install");
+        fs::create_dir_all(dir.join("secrets")).unwrap();
+        let install = Install {
+            dir,
+            _removed: Removed(at),
+        };
+        install.memory("11GB");
+        install.set_env("");
+        install.secret("ch_admin", "a password of the admin");
+        install
+    }
+
+    /// `bigbrotr.toml` with `memory`.
+    pub(super) fn memory(&self, memory: &str) {
+        let toml = format!(
+            "[collect]\nrelays = [\"wss://relay.example.com\"]\n[resources]\nmemory = \"{memory}\"\n"
+        );
+        self.write("bigbrotr.toml", &toml);
+    }
+
+    fn uid(&self) -> u32 {
+        fs::metadata(&self.dir).unwrap().uid()
+    }
+
+    fn gid(&self) -> u32 {
+        fs::metadata(&self.dir).unwrap().gid()
+    }
+
+    /// The three facts of the machine, then `more`.
+    pub(super) fn set_env(&self, more: &str) {
+        self.write(".env", &self.facts(more));
+    }
+
+    fn facts(&self, more: &str) -> String {
+        let (uid, gid) = (self.uid(), self.gid());
+        format!("BIGBROTR_DATA=./data\nBIGBROTR_UID={uid}\nBIGBROTR_GID={gid}\n{more}")
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.dir.join(name)
+    }
+
+    pub(super) fn write(&self, name: &str, text: &str) {
+        fs::write(self.path(name), text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.path(name)).unwrap_or_else(|e| panic!("{name}: {e}"))
+    }
+
+    pub(super) fn secret(&self, name: &str, text: &str) {
+        let name = format!("secrets/{name}");
+        self.write(&name, &format!("{text}\n"));
+        self.mode(&name, 0o600);
+    }
+
+    fn mode(&self, name: &str, mode: u32) {
+        fs::set_permissions(self.path(name), Permissions::from_mode(mode)).unwrap();
+    }
+
+    fn command(&self, args: &[&str]) -> Command {
+        let mut cmd = Command::new(env!("CARGO_BIN_EXE_bigbrotr"));
+        for (name, _) in std::env::vars().filter(|(name, _)| name.starts_with("BIGBROTR_")) {
+            cmd.env_remove(name);
+        }
+        cmd.args(["-c", "bigbrotr.toml"])
+            .args(args)
+            .current_dir(&self.dir)
+            .env("BIGBROTR_SEEDS", root().join("config/tracer-seeds.txt"))
+            .stdin(Stdio::null());
+        cmd
+    }
+
+    /// The exit code and the text (stdout, then stderr) of a command in the folder.
+    fn run(&self, args: &[&str]) -> (i32, String) {
+        ended(&self.command(args).output().unwrap())
+    }
+
+    /// `config env`, which has to end well; its document.
+    pub(super) fn config_env(&self) -> Value {
+        let (code, text) = self.run(&["config", "env", "--json"]);
+        assert_eq!(code, 0, "config env: {text}");
+        serde_json::from_str(&text).unwrap()
+    }
+
+    /// Every file and folder by its path in the folder of the test: the mode, and the bytes of a file or the target of a
+    /// link.
+    fn tree(&self) -> Tree {
+        fn walk(at: &Path, base: &Path, tree: &mut Tree) {
+            for entry in fs::read_dir(at).unwrap() {
+                let path = entry.unwrap().path();
+                let meta = fs::symlink_metadata(&path).unwrap();
+                let bytes = if meta.is_dir() {
+                    walk(&path, base, tree);
+                    Vec::new()
+                } else if meta.is_symlink() {
+                    let target = fs::read_link(&path).unwrap();
+                    target.to_str().unwrap().into()
+                } else {
+                    fs::read(&path).unwrap()
+                };
+                let name = path.strip_prefix(base).unwrap().to_owned();
+                tree.insert(name, (meta.mode() & 0o7777, bytes));
+            }
+        }
+        let mut tree = Tree::new();
+        walk(&self.dir, &self.dir, &mut tree);
+        tree
+    }
+
+    /// `docker compose config` in the folder, as `docker compose up -d` reads it: the files come from `.env`.
+    fn compose(&self) -> Value {
+        self.write("compose.yaml", &spec_compose());
+        let out = Command::new("docker")
+            .args(["compose", "--profile", "*", "config", "--format", "json"])
+            .current_dir(&self.dir)
+            .env_clear()
+            .envs(["PATH", "HOME"].map(|name| (name, std::env::var(name).unwrap_or_default())))
+            .output()
+            .unwrap();
+        let (code, text) = ended(&out);
+        assert_eq!(code, 0, "docker compose config: {text}");
+        serde_json::from_slice(&out.stdout).unwrap()
+    }
+}
+
+fn ended(out: &Output) -> (i32, String) {
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    (out.status.code().unwrap(), text)
+}
+
+/// The SHA-256 of `text` in hex.
+fn sha256(text: &str) -> String {
+    let digest = Sha256::digest(text.as_bytes());
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// The names of a list of a document.
+fn names(doc: &Value, key: &str) -> Vec<String> {
+    let list = doc[key]
+        .as_array()
+        .unwrap_or_else(|| panic!("{key}: {doc}"));
+    list.iter()
+        .map(|v| v.as_str().unwrap().to_owned())
+        .collect()
+}
+
+// Property: `memory = "11GB"`, a `file://` target and both alert files give these files, with the limits of the shares
+// in bytes; `docker compose config` reads them beside the release compose.yaml, and each service has its limit,
+// maintain the two alert files with their variables, and clickhouse, maintain and the cli the backup folder. The hash of
+// the password is in one file, which only its owner reads, and no file or output holds a secret. Sources of truth: the
+// texts here, written from docs/spec/deploy.md#compose, #compose-yaml, #sizing and #monitoring and
+// docs/spec/security.md#secrets; the hashes, computed here; Compose's own reading of the folder.
 #[test]
-fn config_env_reaches_deploy() {
-    let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("config-env-entry");
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
-        .args(["config", "env", "--json"])
-        .current_dir(&dir)
-        .env_remove("BIGBROTR_CONFIG")
-        .output()
+fn config_env_golden() {
+    let install = Install::new();
+    let backups = install.dir.with_file_name("back ups");
+    let backups = backups.to_str().unwrap();
+    let own = format!("BIGBROTR_INSTANCE=attic\nBIGBROTR_BACKUP_URL=file://{backups}\n");
+    install.set_env(&own);
+    install.secret("notify_url", "https://chat.example/hook/of-notify");
+    install.secret("heartbeat_url", "https://ping.example/of-heartbeat");
+    let doc = install.config_env();
+    assert_eq!(doc["format"], "bigbrotr.config.env/1");
+    assert_eq!(
+        names(&doc, "folders"),
+        ["./data/clickhouse", "./data/postgres", backups]
+    );
+    assert_eq!(names(&doc, "then"), ["docker compose up -d"]);
+    let wrote = names(&doc, "files");
+    let last = wrote.iter().rev().take(2).collect::<Vec<_>>();
+    assert_eq!(
+        last,
+        [".env", "deploy/compose.yaml"],
+        "the block comes last"
+    );
+
+    let version = env!("CARGO_PKG_VERSION");
+    let toml = &sha256(&install.read("bigbrotr.toml"))[..8];
+    let env = &sha256(&install.facts(&own))[..8];
+    let text = install.read(".env");
+    let (start, generated) = text.split_once("BIGBROTR_GENERATED=").unwrap();
+    assert_eq!(
+        start,
+        format!(
+            "{}# >>> bigbrotr config env · generated · do not edit between these lines\n\
+             COMPOSE_FILE=compose.yaml:deploy/compose.yaml\n{LIMITS}",
+            install.facts(&own)
+        )
+    );
+    let (inputs, end) = generated.split_once(" secrets:").unwrap();
+    assert_eq!(inputs, format!("{version} toml:{toml} env:{env}"));
+    assert_eq!(&end[8..], "\n# <<< bigbrotr config env\n");
+
+    assert_eq!(
+        install.read("deploy/compose.yaml"),
+        format!(
+            r#"# deploy/compose.yaml · generated by bigbrotr config env {version} · bigbrotr.toml {toml} · .env {env} · do not edit
+services:
+  clickhouse:
+    volumes:
+      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: false}}}}
+  maintain:
+    environment:
+      BIGBROTR_NOTIFY_URL_FILE: /run/secrets/notify_url
+      BIGBROTR_HEARTBEAT_URL_FILE: /run/secrets/heartbeat_url
+    secrets:
+      - notify_url
+      - heartbeat_url
+    volumes:
+      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: false}}}}
+  cli:
+    volumes:
+      - {{type: bind, source: "{backups}", target: "/backups", bind: {{create_host_path: true}}}}
+      - {{type: bind, source: "{backups}", target: "{backups}", bind: {{create_host_path: true}}}}
+secrets:
+  notify_url: {{file: ./secrets/notify_url}}
+  heartbeat_url: {{file: ./secrets/heartbeat_url}}
+"#
+        )
+    );
+    assert_eq!(
+        install.read("deploy/clickhouse/config.d/storage.xml"),
+        "<clickhouse>
+  <storage_configuration>
+    <disks><backups><type>local</type><path>/backups/</path></backups></disks>
+    <policies>
+      <record><volumes><main><disk>default</disk></main></volumes></record>
+      <derived><volumes><main><disk>default</disk></main></volumes></derived>
+    </policies>
+  </storage_configuration>
+  <backups><allowed_disk>backups</allowed_disk></backups>
+</clickhouse>
+"
+    );
+    let rules = install.read("deploy/observe/rules/bigbrotr.yml");
+    assert!(rules.contains("- alert: BackupLate"), "{rules}");
+
+    let hash = sha256("a password of the admin");
+    let holds = |what: &str| -> Vec<String> {
+        let tree = install.tree();
+        let of = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(what);
+        let files = tree.iter().filter(|(_, (_, bytes))| of(bytes));
+        files
+            .map(|(path, (mode, _))| format!("{mode:o} {}", path.display()))
+            .collect()
+    };
+    assert_eq!(holds(&hash), ["600 deploy/clickhouse/users.d/users.xml"]);
+    let secrets = [
+        ("ch_admin", "a password of the admin"),
+        ("notify_url", "of-notify"),
+        ("heartbeat_url", "of-heartbeat"),
+    ];
+    for (name, secret) in secrets {
+        assert_eq!(holds(secret), [format!("600 secrets/{name}")]);
+        assert!(!doc.to_string().contains(secret));
+    }
+    assert!(!doc.to_string().contains(&hash));
+
+    let stack = install.compose();
+    let limits: BTreeMap<String, String> = LIMITS
+        .lines()
+        .map(|line| line.split(' ').next().unwrap().split_once('=').unwrap())
+        .map(|(key, bytes)| (key["BIGBROTR_MEM_".len()..].to_lowercase(), bytes.into()))
+        .collect();
+    for (service, bytes) in &limits {
+        assert_eq!(
+            stack["services"][service]["mem_limit"],
+            bytes.as_str(),
+            "{service}"
+        );
+    }
+    let mounts = |service: &str| -> Vec<(String, String)> {
+        let volumes = stack["services"][service]["volumes"].as_array().unwrap();
+        let text = |v: &Value| v.as_str().unwrap().to_owned();
+        volumes
+            .iter()
+            .map(|v| (text(&v["source"]), text(&v["target"])))
+            .collect()
+    };
+    for service in ["clickhouse", "maintain", "cli"] {
+        let mount = (backups.to_owned(), "/backups".to_owned());
+        assert!(
+            mounts(service).contains(&mount),
+            "{service}: {:?}",
+            mounts(service)
+        );
+    }
+    assert!(mounts("cli").contains(&(backups.to_owned(), backups.to_owned())));
+    assert!(
+        !mounts("collect")
+            .iter()
+            .any(|(_, target)| target == "/backups")
+    );
+    let maintain = &stack["services"]["maintain"];
+    for (name, variable) in [
+        ("notify_url", "BIGBROTR_NOTIFY_URL_FILE"),
+        ("heartbeat_url", "BIGBROTR_HEARTBEAT_URL_FILE"),
+    ] {
+        assert_eq!(
+            maintain["environment"][variable],
+            format!("/run/secrets/{name}")
+        );
+        let given = maintain["secrets"].as_array().unwrap();
+        assert!(
+            given.iter().any(|s| s["source"] == name),
+            "{name}: {given:?}"
+        );
+        assert!(stack["services"]["collect"]["environment"][variable].is_null());
+    }
+}
+
+// Property: only the block of `.env`, `deploy/` and the folders change. The lines of the operator keep every byte
+// (a comment, a value with a space, `$`, `#` and quotes, no line end at the end, the line ends of Windows), and so do
+// `compose.override.yaml` and `local/`; the override is in COMPOSE_FILE while it exists. `.env` keeps its mode, and a
+// link stays a link. A second run writes no file, and a link that stands at the name of a new file is not followed.
+// Source of truth: the bytes, the modes and the inodes before and after.
+#[test]
+fn config_env_touches_only_its_block() {
+    let mark = "# >>> bigbrotr config env";
+    for (more, end) in [
+        ("", ""),
+        ("# mine · é\nMY_KEY='a b $c #d' # \"quoted\"\n\n", ""),
+        ("OTHER=\"it's\"", "\n"),
+        ("OTHER=1\r\nMY_KEY=a b\r\n", ""),
+    ] {
+        let install = Install::new();
+        let facts = install.facts(more);
+        let facts = if more.contains('\r') {
+            facts.replace("\r\n", "\n").replace('\n', "\r\n")
+        } else {
+            facts
+        };
+        install.write("env-of-mine", &facts);
+        install.mode("env-of-mine", 0o640);
+        fs::remove_file(install.path(".env")).unwrap();
+        symlink("env-of-mine", install.path(".env")).unwrap();
+        install.write("compose.override.yaml", "services: {}  # mine\n");
+        fs::create_dir_all(install.path("local/observe/rules")).unwrap();
+        install.write("local/observe/rules/mine.yml", "groups: []\n");
+        let victim = install.dir.with_file_name("victim");
+        fs::write(&victim, "not of config env\n").unwrap();
+        fs::create_dir_all(install.path("deploy/clickhouse/users.d")).unwrap();
+        let new = install.path("deploy/clickhouse/users.d/.users.xml.new");
+        symlink(&victim, &new).unwrap();
+        let before = install.tree();
+
+        install.config_env();
+        let after = install.tree();
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "not of config env\n");
+        assert!(!new.exists(), "the name of the new file is free again");
+        for (path, was) in &before {
+            if path == Path::new("env-of-mine") || path.starts_with("deploy") {
+                continue;
+            }
+            assert_eq!(after.get(path), Some(was), "{}", path.display());
+        }
+        for path in after.keys().filter(|p| !before.contains_key(*p)) {
+            let made = path.starts_with("deploy") || path.starts_with("data");
+            assert!(made, "{} is new", path.display());
+        }
+        let (mode, bytes) = &after[Path::new("env-of-mine")];
+        assert_eq!(*mode, 0o640);
+        let text = String::from_utf8(bytes.clone()).unwrap();
+        let (outside, block) = text.split_at(text.find(mark).unwrap());
+        assert_eq!(outside, format!("{facts}{end}"));
+        let line_end = if more.contains('\r') { "\r\n" } else { "\n" };
+        assert!(block.lines().count() == 10 && block.matches(line_end).count() == 10);
+        let files = "COMPOSE_FILE=compose.yaml:deploy/compose.yaml:compose.override.yaml";
+        assert!(block.lines().any(|l| l == files), "{block}");
+
+        // A line that the operator adds after the block stays after it.
+        fs::write(install.path(".env"), format!("{text}AFTER=1{line_end}")).unwrap();
+        fs::remove_file(install.path("compose.override.yaml")).unwrap();
+        install.config_env();
+        let text = install.read(".env");
+        assert!(
+            text.starts_with(outside) && text.ends_with(&format!("{line_end}AFTER=1{line_end}"))
+        );
+        assert!(!text.contains("compose.override.yaml"), "{text}");
+
+        let inodes = || -> Vec<_> {
+            let tree = install.tree();
+            let ino = |p: &PathBuf| fs::symlink_metadata(install.path(p.to_str().unwrap()));
+            tree.keys()
+                .map(|p| (p.clone(), ino(p).unwrap().ino()))
+                .collect()
+        };
+        let (tree, was) = (install.tree(), inodes());
+        let doc = install.config_env();
+        assert_eq!(
+            (names(&doc, "files").len(), names(&doc, "folders").len()),
+            (0, 0)
+        );
+        assert_eq!((install.tree(), inodes()), (tree, was));
+    }
+}
+
+// Property: a run that is refused names the reason and the way forward, changes no byte and makes no folder, and prints
+// no value that a rule refuses; `config check` exits 2 on the same folder wherever the reason is in the folder. Source
+// of truth: docs/spec/cli.md#short-commands (exit 2) and docs/spec/config.md#errors; the tree before and after.
+#[test]
+fn config_env_refuses_before_it_writes() {
+    type Case = (&'static str, fn(&Install), &'static str);
+    let cases: &[Case] = &[
+        ("an invalid file", |i| i.memory("11 potatoes"), "memory"),
+        (
+            "a block with no end",
+            |i| i.set_env("# >>> bigbrotr config env\nA=1\n"),
+            "line 4 begins has no line that ends it",
+        ),
+        (
+            "two blocks",
+            |i| {
+                let block = "# >>> bigbrotr config env\n# <<< bigbrotr config env\n";
+                i.set_env(&block.repeat(2));
+            },
+            "line 6 begins a second block",
+        ),
+        (
+            "a key of the block outside it",
+            |i| i.set_env("COMPOSE_FILE=compose.yaml\n"),
+            "line 4 of .env sets COMPOSE_FILE",
+        ),
+        (
+            "a value of the shell",
+            |i| i.set_env("BIGBROTR_BACKUP_URL=file://$HOME/backups\n"),
+            "line 4 of .env gives BIGBROTR_BACKUP_URL a value that only the shell",
+        ),
+        (
+            "a folder that is a volume",
+            |i| i.set_env("BIGBROTR_DATA=data\n"),
+            "BIGBROTR_DATA of .env is not a folder",
+        ),
+        (
+            "a folder above",
+            |i| i.set_env("BIGBROTR_DATA=./../data\n"),
+            "BIGBROTR_DATA of .env is not a folder",
+        ),
+        (
+            "a uid that is a name",
+            |i| i.set_env("BIGBROTR_UID=me\n"),
+            "BIGBROTR_UID of .env is not a number",
+        ),
+        (
+            "a refused target",
+            |i| i.set_env("BIGBROTR_BACKUP_URL=s3://bucket/x?password=hunter2\n"),
+            "BIGBROTR_BACKUP_URL",
+        ),
+        (
+            "an s3:// target with no credentials",
+            |i| i.set_env("BIGBROTR_BACKUP_URL=s3://bucket/x\n"),
+            "secrets/backup_credentials is missing",
+        ),
+        (
+            "no ch_admin",
+            |i| fs::remove_file(i.path("secrets/ch_admin")).unwrap(),
+            "secrets/ch_admin cannot be used: missing",
+        ),
+        (
+            "a ch_admin that others read",
+            |i| i.mode("secrets/ch_admin", 0o644),
+            "secrets/ch_admin cannot be used: mode 0644",
+        ),
+        (
+            "a .env that is not text",
+            |i| fs::write(i.path(".env"), b"BIGBROTR_DATA=./data\n\xff\n").unwrap(),
+            ".env cannot be read",
+        ),
+    ];
+    for (case, prepare, reason) in cases {
+        let install = Install::new();
+        prepare(&install);
+        let before = install.tree();
+        for args in [&["config", "env"][..], &["config", "check"]] {
+            let (code, text) = install.run(args);
+            assert_eq!(code, 2, "{case}: {args:?}: {text}");
+            assert!(text.contains(reason), "{case}: {args:?}: {text}");
+            assert!(!text.contains("hunter2"), "{case}: {args:?}: {text}");
+        }
+        assert_eq!(install.tree(), before, "{case}");
+    }
+
+    // The cases of config env alone: no install folder yet, another file than the one of the services, another uid.
+    let install = Install::new();
+    fs::remove_file(install.path(".env")).unwrap();
+    let before = install.tree();
+    let (code, text) = install.run(&["config", "env"]);
+    assert!(
+        code == 2 && text.contains(".env sets no BIGBROTR_DATA"),
+        "{text}"
+    );
+    assert_eq!(install.run(&["config", "check"]).0, 0, "no install folder");
+    assert_eq!(install.tree(), before);
+
+    let install = Install::new();
+    install.write(
+        "draft.toml",
+        &install.read("bigbrotr.toml").replace("11GB", "12GB"),
+    );
+    let before = install.tree();
+    let (code, text) = install.run(&["-c", "draft.toml", "config", "env"]);
+    assert_eq!(code, 2, "{text}");
+    let (code, text) = install.run(&["config", "check", "draft.toml"]);
+    assert!(
+        code == 0 && !text.contains("generated files"),
+        "a draft: {text}"
+    );
+    assert_eq!(install.tree(), before);
+
+    let other = install.uid() + 1;
+    install.set_env(&format!("BIGBROTR_UID={other}\n"));
+    let before = install.tree();
+    let (code, text) = install.run(&["config", "env"]);
+    let reason = format!("BIGBROTR_UID of .env is {other}");
+    assert!(code == 2 && text.contains(&reason), "{text}");
+    assert_eq!(install.tree(), before);
+}
+
+// Property: what config env may not write ends the run with exit 1 and names it: a `.env` that its owner made read-only
+// stays as it is, with nothing else written; a folder of deploy/ with no right to write leaves deploy/compose.yaml and
+// `.env` as they were, and config check says stale until a run ends. Source of truth: docs/spec/deploy.md#one-run and
+// docs/spec/cli.md#short-commands (exit 1).
+#[test]
+fn config_env_with_no_right_to_write() {
+    let install = Install::new();
+    install.mode(".env", 0o444);
+    let before = install.tree();
+    let (code, text) = install.run(&["config", "env"]);
+    assert!(code == 1 && text.contains(".env was not written"), "{text}");
+    assert_eq!(install.tree(), before);
+
+    install.mode(".env", 0o600);
+    install.config_env();
+    install.memory("32GB");
+    install.mode("deploy/clickhouse/config.d", 0o555);
+    let before = install.tree();
+    let (code, text) = install.run(&["config", "env"]);
+    let file = "deploy/clickhouse/config.d/memory.xml was not written";
+    assert!(code == 1 && text.contains(file), "{text}");
+    assert_eq!(install.tree(), before);
+    let (code, text) = install.run(&["config", "check"]);
+    assert!(
+        code == 0 && text.contains("generated files stale"),
+        "{text}"
+    );
+    install.mode("deploy/clickhouse/config.d", 0o755);
+    install.config_env();
+    let (_, text) = install.run(&["config", "check", "--strict"]);
+    assert!(!text.contains("generated files stale"), "{text}");
+}
+
+// Property: every bind folder that is missing is made with the owner of `.env`, mode 0700: the data folders, that of
+// Prometheus with its profile on, and the folder of a `file://` target; the folder of your own Prometheus rules too, so
+// that Docker does not make it as root. A bind folder of another uid ends config env, config check and doctor with
+// exit 2 and the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner
+// and the mode of each folder as the kernel gives them; /usr, a folder of root on every host.
+#[test]
+fn config_env_bind_folders() {
+    let install = Install::new();
+    let (uid, gid) = (install.uid(), install.gid());
+    assert_ne!(uid, 0, "the case of a user that is not root");
+    let backups = install.dir.with_file_name("disk").join("backups");
+    install.set_env(&format!(
+        "COMPOSE_PROFILES=proxy,observe\nBIGBROTR_BACKUP_URL='file://{}'\n",
+        backups.display()
+    ));
+    let doc = install.config_env();
+    assert_eq!(names(&doc, "not_mounted"), [""; 0]);
+    for (path, mode) in [
+        (install.path("data/clickhouse"), 0o700),
+        (install.path("data/postgres"), 0o700),
+        (install.path("data/prometheus"), 0o700),
+        (backups, 0o700),
+        (install.path("local/observe"), 0o755),
+    ] {
+        let meta = fs::metadata(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert!(meta.is_dir());
+        assert_eq!((meta.uid(), meta.gid()), (uid, gid), "{}", path.display());
+        let others = meta.mode() & 0o777 & !mode;
+        assert_eq!(others, 0, "{}: {:o}", path.display(), meta.mode());
+    }
+    let (code, text) = install.run(&["config", "check"]);
+    let owned = format!("bind sources under ./data owned by uid {uid}");
+    assert!(code == 0 && text.contains(&owned), "{text}");
+
+    install.set_env("BIGBROTR_BACKUP_URL=file:///usr\n");
+    let before = install.tree();
+    for args in [&["config", "env"][..], &["config", "check"], &["doctor"]] {
+        let (code, text) = install.run(args);
+        assert_eq!(code, 2, "{args:?}: {text}");
+        let owner = format!("the folder /usr is owned by uid 0, not by BIGBROTR_UID {uid}");
+        assert!(text.contains(&owner), "{args:?}: {text}");
+        let fix = format!("sudo chown -R {uid}:{gid} /usr");
+        assert!(text.contains(&fix), "{args:?}: {text}");
+    }
+    assert_eq!(install.tree(), before);
+}
+
+// Property: after a change of each input of config env, and of a generated file, config check prints the stale line with
+// what changed, as a warning (exit 3 with --strict, `generated_current` false); after config env it prints that the
+// files match. Source of truth: the inputs that docs/spec/deploy.md#compose names, and docs/spec/config.md#errors.
+#[test]
+fn stale_after_each_input() {
+    let install = Install::new();
+    let check = |stale: Option<&str>, case: &str| {
+        let (code, text) = install.run(&["config", "check", "--strict"]);
+        assert_eq!(code, if stale.is_some() { 3 } else { 0 }, "{case}: {text}");
+        assert_eq!(
+            text.contains("generated files stale"),
+            stale.is_some(),
+            "{case}: {text}"
+        );
+        assert_eq!(
+            text.contains(".env generated block matches"),
+            stale.is_none(),
+            "{case}"
+        );
+        if let Some(what) = stale {
+            let warning = text.lines().find(|l| l.starts_with("warning:")).unwrap();
+            assert!(warning.contains(what), "{case}: {warning}");
+            assert!(warning.ends_with("bigbrotr config env && docker compose up -d"));
+        }
+        let (_, json) = install.run(&["config", "check", "--json"]);
+        let doc: Value = serde_json::from_str(&json).unwrap();
+        assert_eq!(doc["files"]["generated_current"], stale.is_none(), "{case}");
+        assert!(doc["files"]["free_bytes"].as_u64().unwrap() > 0, "{case}");
+    };
+    type Case = (&'static str, fn(&Install), &'static str);
+    let cases: &[Case] = &[
+        ("no run yet", |_| (), "config env has not run"),
+        ("memory", |i| i.memory("20GB"), "bigbrotr.toml changed"),
+        (
+            "BIGBROTR_BACKUP_URL",
+            |i| {
+                let folder = i.dir.with_file_name("backups");
+                i.append_env(&format!(
+                    "BIGBROTR_BACKUP_URL=file://{}\n",
+                    folder.display()
+                ));
+            },
+            "your lines of .env changed",
+        ),
+        (
+            "BIGBROTR_INSTANCE",
+            |i| i.append_env("BIGBROTR_INSTANCE=attic\n"),
+            "your lines of .env changed",
+        ),
+        (
+            "COMPOSE_PROFILES",
+            |i| i.append_env("COMPOSE_PROFILES=observe\n"),
+            "your lines of .env changed",
+        ),
+        (
+            "ch_admin",
+            |i| i.secret("ch_admin", "another password"),
+            "secrets/ch_admin",
+        ),
+        (
+            "an added notify_url",
+            |i| i.secret("notify_url", "https://chat.example/hook"),
+            "notify_url",
+        ),
+        (
+            "a removed notify_url",
+            |i| fs::remove_file(i.path("secrets/notify_url")).unwrap(),
+            "notify_url",
+        ),
+        (
+            "a new compose.override.yaml",
+            |i| i.write("compose.override.yaml", "services: {}\n"),
+            "compose.override.yaml is new",
+        ),
+        (
+            "an edited block",
+            |i| {
+                let text = i
+                    .read(".env")
+                    .replace("MEM_CENSUS=1073741824", "MEM_CENSUS=5");
+                i.write(".env", &text);
+            },
+            "the block of .env was edited",
+        ),
+        (
+            "an edited generated file",
+            |i| i.write("deploy/clickhouse/config.d/logs.xml", "<clickhouse/>\n"),
+            "deploy/clickhouse/config.d/logs.xml is not the generated file",
+        ),
+        (
+            "a users file that others read",
+            |i| i.mode("deploy/clickhouse/users.d/users.xml", 0o644),
+            "deploy/clickhouse/users.d/users.xml",
+        ),
+        (
+            "a removed data folder",
+            |i| fs::remove_dir(i.path("data/postgres")).unwrap(),
+            "the folder ./data/postgres is missing",
+        ),
+    ];
+    for (case, change, what) in cases {
+        change(&install);
+        check(Some(what), case);
+        install.config_env();
+        check(None, case);
+    }
+}
+
+impl Install {
+    /// Adds `lines` before the block.
+    fn append_env(&self, lines: &str) {
+        self.write(".env", &format!("{lines}{}", self.read(".env")));
+    }
+}
+
+// Property: a part that is taken away since the last run leaves nothing behind: after a run with every optional part
+// and one with none, each file is byte for byte that of a folder that never had one. The memory overlay of ClickHouse
+// is there below 16 GB only. Source of truth: the tree of the first run.
+#[test]
+fn a_removed_part_leaves_nothing() {
+    let install = Install::new();
+    install.config_env();
+    let generated = |tree: Tree| -> Tree {
+        let ours = |path: &Path| path.starts_with("deploy") || path == Path::new(".env");
+        tree.into_iter().filter(|(path, _)| ours(path)).collect()
+    };
+    let bare = generated(install.tree());
+    let files = install.compose();
+    assert!(files["secrets"]["notify_url"].is_null());
+
+    let backups = install.dir.with_file_name("backups");
+    let own = format!(
+        "COMPOSE_PROFILES=observe\nBIGBROTR_BACKUP_URL=file://{}\n",
+        backups.display()
+    );
+    install.set_env(&own);
+    install.memory("16GB");
+    install.write("compose.override.yaml", "services: {}\n");
+    install.secret("notify_url", "https://chat.example/hook");
+    install.secret("heartbeat_url", "https://ping.example/x");
+    install.config_env();
+    let full = generated(install.tree());
+    let memory = Path::new("deploy/clickhouse/config.d/memory.xml");
+    assert_eq!(full[memory].1, b"<clickhouse></clickhouse>\n");
+    assert!(String::from_utf8_lossy(&bare[memory].1).contains("<background_pool_size>4<"));
+    install.compose();
+
+    install.set_env("BIGBROTR_BACKUP_URL=s3://bucket/prefix?endpoint=https://s3.example\n");
+    install.secret("backup_credentials", "id secret");
+    install.config_env();
+    let stack = install.compose();
+    let given = stack["services"]["maintain"]["secrets"].to_string();
+    assert!(given.contains("backup_credentials"), "{given}");
+    assert!(
+        !install
+            .read("deploy/clickhouse/config.d/storage.xml")
+            .contains("backups")
+    );
+
+    install.set_env("");
+    install.memory("11GB");
+    for name in [
+        "compose.override.yaml",
+        "secrets/notify_url",
+        "secrets/heartbeat_url",
+    ] {
+        fs::remove_file(install.path(name)).unwrap();
+    }
+    install.config_env();
+    assert_eq!(generated(install.tree()), bare);
+}
+
+// Property: config env reads a value of `.env` as Docker Compose does, whatever its quotes, its comment and its line
+// end, and what it writes into YAML comes back as the same text: the folder that it mounts for a `file://` target is the
+// one that Compose gives to the roles in BIGBROTR_BACKUP_URL, and the data folder that it made is the one that Compose
+// mounts. Source of truth: `docker compose config`, whose reader of `.env` is its own.
+#[test]
+fn config_env_reads_the_values_of_compose() {
+    let install = Install::new();
+    let base = install.dir.with_file_name("b");
+    let base = base.to_str().unwrap();
+    for (line, folder) in [
+        (
+            format!("BIGBROTR_BACKUP_URL=file://{base}/a b#c # note"),
+            "a b#c",
+        ),
+        (
+            format!("BIGBROTR_BACKUP_URL='file://{base}/a $b #c \"d\"'  # note"),
+            "a $b #c \"d\"",
+        ),
+        (
+            format!("BIGBROTR_BACKUP_URL='file://{base}/it\\'s'"),
+            "it's",
+        ),
+        (
+            format!("BIGBROTR_BACKUP_URL=\"file://{base}/it's #1\" # note"),
+            "it's #1",
+        ),
+        (
+            format!("export BIGBROTR_BACKUP_URL = file://{base}/x\\y  \r"),
+            "x\\y",
+        ),
+        (format!("BIGBROTR_BACKUP_URL: file://{base}/yaml"), "yaml"),
+        (
+            format!(
+                "BIGBROTR_BACKUP_URL=file://{base}/first\nBIGBROTR_BACKUP_URL=file://{base}/é last"
+            ),
+            "é last",
+        ),
+        ("BIGBROTR_BACKUP_URL=   ".to_owned(), ""),
+    ] {
+        install.set_env(&format!("BIGBROTR_DATA='./my data $1'\n{line}\n"));
+        let doc = install.config_env();
+        let stack = install.compose();
+        let url = &stack["services"]["maintain"]["environment"]["BIGBROTR_BACKUP_URL"];
+        // Compose prints a `$` of a value as `$$`.
+        let plain = |v: &Value| v.as_str().unwrap().replace("$$", "$");
+        let volumes = stack["services"]["clickhouse"]["volumes"]
+            .as_array()
+            .unwrap();
+        let source = |target: &str| {
+            let volume = volumes.iter().find(|v| v["target"] == target);
+            volume.map(|v| plain(&v["source"]))
+        };
+        if folder.is_empty() {
+            assert_eq!(
+                (plain(url), source("/backups")),
+                (String::new(), None),
+                "{line}"
+            );
+        } else {
+            let path = format!("{base}/{folder}");
+            assert_eq!(
+                plain(url),
+                format!("file://{path}"),
+                "{line}: the test itself"
+            );
+            assert_eq!(source("/backups"), Some(path.clone()), "{line}");
+            assert!(names(&doc, "folders").contains(&path), "{line}: {doc}");
+        }
+        // Compose names it from the real path of the folder.
+        let data = fs::canonicalize(install.path("my data $1/clickhouse")).unwrap();
+        assert_eq!(
+            source("/var/lib/clickhouse"),
+            Some(data.display().to_string())
+        );
+    }
+}
+
+// Property: two runs take turns, and the second reads its inputs after the first has ended: while the lock on deploy/ is
+// held, a run waits, and an edit made meanwhile is in what it then writes. Eight runs at once on one folder all end well
+// and leave the files of one run, with no new file left over. Sources of truth: /proc/locks, where the kernel lists the
+// run as a waiter, and the tree after one run alone.
+#[test]
+fn two_runs_take_turns() {
+    let install = Install::new();
+    install.config_env();
+    let held = File::open(install.path("deploy")).unwrap();
+    held.lock().unwrap();
+    let mut waiter = install
+        .command(&["config", "env"])
+        .stdout(Stdio::null())
+        .spawn()
         .unwrap();
-    assert_eq!(out.status.code(), Some(1));
-    let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(doc["title"], "bigbrotr config env is not in this build");
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    let pid = waiter.id().to_string();
+    until("the second run waits for the lock", || {
+        let locks = fs::read_to_string("/proc/locks").unwrap();
+        locks
+            .lines()
+            .any(|l| l.contains("-> FLOCK") && l.split_whitespace().any(|word| word == pid))
+    });
+    install.memory("20GB");
+    drop(held);
+    assert!(waiter.wait().unwrap().success());
+    let limit = "BIGBROTR_MEM_CLICKHOUSE=11068560138 ";
+    assert!(
+        install.read(".env").contains(limit),
+        "{}",
+        install.read(".env")
+    );
+
+    let alone = install.tree();
+    fs::remove_dir_all(install.path("deploy")).unwrap();
+    install.set_env("");
+    let runs: Vec<_> = (0..8)
+        .map(|_| {
+            let mut cmd = install.command(&["config", "env"]);
+            cmd.stdout(Stdio::null()).spawn().unwrap()
+        })
+        .collect();
+    for mut run in runs {
+        assert!(run.wait().unwrap().success());
+    }
+    assert_eq!(install.tree(), alone);
+}
+
+// Property: the system logs of the release have one home: the logs.xml that config env writes is, byte for byte, the
+// file that the staging stack mounts there, and the staging stack holds no copy. What the settings do is tested on a
+// server with the generated folder (logs.rs). Source of truth: `docker compose config` of the staging stack.
+#[test]
+fn config_env_logs_xml() {
+    let install = Install::new();
+    install.config_env();
+    let staging = super::stack(&["compose.yaml", "deploy/staging/compose.override.yaml"]);
+    let configs = staging["services"]["clickhouse"]["configs"]
+        .as_array()
+        .unwrap();
+    let target = "/etc/clickhouse-server/config.d/logs.xml";
+    let source = &configs.iter().find(|c| c["target"] == target).unwrap()["source"];
+    let config = &staging["configs"][source.as_str().unwrap()];
+    assert!(
+        config["content"].is_null(),
+        "a copy in the staging stack: {config}"
+    );
+    let mounted = fs::read_to_string(config["file"].as_str().unwrap()).unwrap();
+    assert_eq!(install.read("deploy/clickhouse/config.d/logs.xml"), mounted);
 }

@@ -33,7 +33,7 @@ const BINARY: &str = "/usr/local/bin/bigbrotr";
 const SEEDS: &str = "/etc/bigbrotr/seeds.txt";
 
 /// The block of the release compose.yaml in docs/spec/deploy.md#compose-yaml.
-fn spec_compose() -> String {
+pub(super) fn spec_compose() -> String {
     let text = read("docs/spec/deploy.md");
     let start = text
         .find("```yaml\n# compose.yaml ·")
