@@ -976,6 +976,68 @@ mod history_dial {
         }
     }
 
+    /// Property: a relay that is silent on a set of more than `serves` hours costs a session at most two silences, so three
+    /// connections, the ones that live and the census leave history in an hour: its 48 h are covered in one session,
+    /// with `COUNT` or without. Else each session of the relay ends for want of a connection, covers nothing, and the next
+    /// one asks the same pieces again. Source of truth: docs/spec/collect.md#nip77 ("Windows"); the upgrades that the relay
+    /// counts.
+    #[tokio::test(start_paused = true)]
+    async fn silent_pieces_fit_the_hour() {
+        const HOUR: u64 = 3_600;
+        let w = Window {
+            t_from: SYNTHETIC_BASE,
+            t_to: SYNTHETIC_BASE + 48 * HOUR,
+        };
+        for (counts, serves) in [(true, 1), (true, 3), (true, 12), (false, 1), (false, 3)] {
+            let what = format!("COUNT: {counts}, {serves} h");
+            let net = replay(config(fixtures::synthetic(EVENTS), 1, Vec::new())).await;
+            let play = Play {
+                up: Box::new(move |text| {
+                    let bound = |key: &str| -> u64 {
+                        let rest = text.split_once(key).unwrap().1;
+                        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap();
+                        rest[..end].parse().unwrap()
+                    };
+                    if text.starts_with(r#"["COUNT""#) && !counts {
+                        let sub = text.split('"').nth(3).unwrap();
+                        return Up::Answer(format!(r#"["CLOSED","{sub}","unsupported: COUNT"]"#));
+                    }
+                    if text.starts_with(r#"["NEG-OPEN""#)
+                        && bound(r#""until":"#) + 1 - bound(r#""since":"#) > serves * HOUR
+                    {
+                        return Up::Later(Vec::new());
+                    }
+                    Up::Pass(text.to_owned())
+                }),
+                ..Play::pass()
+            };
+            let tap = Tap::play(net.addr(0), play).await;
+            let mut run = spawn_probe(tap.addr);
+            let mut ends = Vec::new();
+            for _ in 0..3 {
+                let at = run.clock.unix_ms();
+                let hour = at - at.rem_euclid(3_600_000);
+                run.table
+                    .others(&run.url, hour, CONNECTIONS_PER_RELAY - 3, 0);
+                let local = Some(LocalSet::from(Vec::new()));
+                run.actor.history(w, Class::Nip77, SESSION, local);
+                let end = loop {
+                    if let Report::SessionEnd(e) = run.next().await {
+                        break e;
+                    }
+                };
+                ends.push((end.status, end.window, net.counters(0).upgrades.len()));
+                if end.status == Status::Ok {
+                    break;
+                }
+                let now = run.clock.unix_ms();
+                let next = u64::try_from(hour + 3_600_000 - now).unwrap();
+                tokio::time::sleep(Duration::from_millis(next)).await;
+            }
+            assert_eq!(ends, [(Status::Ok, w, 3)], "{what}");
+        }
+    }
+
     /// Property: a history session whose request cannot go out says so (`SessionEnd::asked`), and collect hears of no
     /// request of it (`Report::Asked`), so it gets no row: the relay is down before the first request, or the socket that
     /// the work found open closes at it and the relay is gone. Source of truth: docs/spec/collect.md#sessions; the frames

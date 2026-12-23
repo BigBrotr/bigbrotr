@@ -174,8 +174,8 @@ impl Sized {
         self.room.max(more)
     }
 
-    /// The most length of the next piece on a relay with no `COUNT`, by the same rule on the density of the last piece;
-    /// `None` for no limit.
+    /// The most length of the next piece on a relay with no `COUNT`, or after a piece without an answer, by the same rule
+    /// on the density of the last piece; `None` for no limit.
     fn length(&self) -> Option<u64> {
         let (length, named) = self.last?;
         Some(
@@ -352,7 +352,10 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         // No piece is longer than half of one that the relay left without an answer.
         let mut longest = u64::MAX;
         while let Some(mut p) = todo.pop() {
-            let by_room = if counts { None } else { sized.length() };
+            // After a silence the pieces grow from the hour that follows it, also with `COUNT`: at most one more silence
+            // finds the length that the relay serves, and the session fits the connections of an hour.
+            let grows = !counts || longest < u64::MAX;
+            let by_room = if grows { sized.length() } else { None };
             let length = by_room.map_or(longest, |l| l.min(longest));
             if p.length() > length {
                 todo.extend(p.newest(length));
