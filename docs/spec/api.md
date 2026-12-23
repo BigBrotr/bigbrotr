@@ -926,6 +926,7 @@ $ curl -s http://localhost:7070/v1/authors/npub1wj67tmnqhygm8eejcpd66ns33qteh48w
   "counts": { "as_of": "2026-12-09", "followers": 1873, "muted_by": 12, "reports_recd": 3, "reports_sent": 0,
               "notes": 1203, "replies": 101, "reactions_recd": 4210, "first_created_at": 1672531201 },
   "follows_change": { "since": "2026-11-09", "gained": 41, "lost": 9 },
+  "complete_to": "2026-12-09",
   "missing": {},
   "as_of_ms": 1796812937104
 }
@@ -1386,7 +1387,7 @@ $ curl -s 'http://localhost:7070/v1/coverage?network=clearnet&limit=1'
 { "format": "bigbrotr.coverage/1", "items": [ { "relay": "wss://relay.nostr.bg", "method": "req", "covered_share": 0.41,
                "windows": [ { "t_from": 1704067200, "t_to": 1796083200, "status": "ok" },
                             { "t_from": 1688169600, "t_to": 1704067200, "status": "interrupted" } ],
-               "refused": 0, "next_window": { "t_from": 1577836800, "t_to": 1688169600, "queue_position": 212 } } ],
+               "refused": 0 } ],
   "complete_to": "2026-12-09", "next": "eyJrIjpb…", "plan": "coverage", "as_of_ms": 1796812937104 }
 $ curl -s 'http://localhost:7070/v1/coverage?by=month&month=2026-11'
 { "format": "bigbrotr.coverage/1", "items": [ { "month": "2026-11", "relays_collected": 1482, "relays_covered": 1294, "partial": 92,

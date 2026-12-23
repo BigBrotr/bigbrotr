@@ -2782,9 +2782,10 @@ fn last_state_null(name: &str, cited: &Cited<'_>, paths: &[&str], missing: &str)
 /// Property: every count of `AuthorDoc`, `CoverageDoc` and the statistics documents that the spec allows to be
 /// unknown is `null` with a reason, never `0`. Source of truth, each with its reason:
 /// - api.md#res-author: `seen`, `expected` and `share` of a `relay_list` row are `null` with `reason`
-///   (`not_declared_for_writes`, `not_collected`), or `0`, `0` and `null` with `reason` (`no_events`, `not_covered`,
-///   `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no kind 3 or 10002 is
-///   stored at `full` or `lean`, and `found_on` needs provenance `all`: `missing` names them (api.md#conventions).
+///   (`not_declared_for_writes`, `not_collected`), or `0`, `0` and `null` with `reason` (`no_events`, `not_recorded`,
+///   `removed`, `not_covered`, `below_retention`), by the reason table; `follows` and `relay_list` are `null` when no
+///   kind 3 or 10002 is stored at `full` or `lean`, `found_on` needs provenance `all`, `events` and `kinds` a closed
+///   insert day: `missing` names them (api.md#conventions).
 /// - api.md#cut: `targets` and `marked` of `deletions`, `seen_on_no_other` and `overlap` of `stats relay` are `null`
 ///   in an answer whose `as_of` is before the current cut, named `not_kept_per_insert_day` (the `missing` of the
 ///   example of api.md#cut), and the `relay` slot of its `cite` is `denominator none`.
@@ -2841,6 +2842,8 @@ fn unknown_is_never_zero() {
             json!("not_collected"),
         ),
         ("", json!(0), json!(0), json!(null), json!("no_events")),
+        ("", json!(0), json!(0), json!(null), json!("not_recorded")),
+        ("write", json!(0), json!(0), json!(null), json!("removed")),
         (
             "write",
             json!(0),
@@ -2871,6 +2874,7 @@ fn unknown_is_never_zero() {
         "not_measured",
     );
     null_with_word("author", |_| {}, &["/found_on"], "not_recorded");
+    null_with_word("author", |_| {}, &["/events", "/kinds"], "not_measured");
     null_with_word(
         "events",
         |d| {
