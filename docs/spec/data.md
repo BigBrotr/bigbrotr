@@ -236,15 +236,17 @@ One file names the kinds: `config/kinds.tsv`, shipped in the binary as the seed 
 
 | Field | Meaning |
 |---|---|
-| `kind` | a number, or a range `first-last`; a single kind wins over a range that holds it |
+| `kind` | a number, or a range `first-last`; a single kind wins over a range that holds it. The lines of one kind are in ascending order, and so are the ranges, which never overlap |
 | `name` | the name of the kind in its NIP, in lower case ("short text note") |
 | `nip` | the NIP that defines the kind, as its number or letters (`01`, `65`, `B0`); empty when no NIP of the NIPs repository defines it |
 | `family` | one word of a closed list, for a readable picture of the traffic: `profile`, `note`, `reaction`, `message`, `list`, `payment`, `relay`, `moderation`, `media`, `market`, `group`, `machine`, `other` (start list; the file is the authority) |
-| `marks` | zero or more of `encrypted` (the storage group of [config.md#encrypted](config.md#encrypted)) and `restricted` (the set of [collect.md#restricted](collect.md#restricted)) |
+| `marks` | zero or more of `encrypted` (the storage group of [config.md#encrypted](config.md#encrypted)) and `restricted` (the set of [collect.md#restricted](collect.md#restricted)), in this order, separated by a space; only on a line of one kind |
+
+The names come from the kind table of the NIPs README in its last form (commit `8efedb1263`, 2026-12-13) and from the list that replaced it, `nostr-protocol/registry-of-kinds` (read at `c3fb60fe13`), with the kinds of NIP-90, which neither lists, and the name of kind 9010 from NIP-29; a status that a list puts beside a name, such as "(deprecated)", is no part of the name. The NIP is the one whose text defines the kind: NIP-10 for kind 1, NIP-65 for kind 10002.
 
 A kind that no line names has the family `other`, no NIP, no name and no mark. The NIP-01 class of a kind (regular, replaceable, addressable, ephemeral) is not in the file: it follows from the number.
 
-**One list.** `core::kinds` reads the file at compile time and gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them, and `bigbrotr.kinds/1` is the file itself with the levels of the installation ([api.md#res-kinds](api.md#res-kinds)). The `encrypted` group and the `restricted` set are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, and the job SQL takes the restricted kinds as a parameter (`{restricted}`). The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), or when code outside `core::kinds` and the tests holds the `encrypted` or the `restricted` set as a list of its own. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
+**One list.** `core::kinds` reads the file at compile time, so a line that is not in this form, or a kind on two lines, stops the build and names the line; no run reads the file, and an installation cannot change it: an operator sets levels ([config.md#kinds](config.md#kinds)), never what a kind is. It gives every surface the name, the NIP and the family of a kind: the CLI, the documents of the API and the pages print a kind with them, and `bigbrotr.kinds/1` is the file itself with the levels of the installation ([api.md#res-kinds](api.md#res-kinds)). The `encrypted` group and the `restricted` set are the lines with that mark: `core::policy` and the configuration read them from here and hold no list of their own, the job SQL takes the restricted kinds as a parameter (`{restricted}`), and the view `bb.presence` reads the mark from the table `kinds` below. The test `kinds::one_list` reads the file and fails when the `encrypted` lines differ from the table of [config.md#encrypted](config.md#encrypted), when the `restricted` lines differ from the four kinds of [collect.md#restricted](collect.md#restricted), or when code outside `core::kinds` and the tests holds the `encrypted` or the `restricted` set as a list of its own. The `restricted` set is part of the logical model ([#freeze](#freeze)): the file changes it only by a plan pull request, as before.
 
 ```sql
 CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one per kind; ranges written out
@@ -257,7 +259,7 @@ CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one
 SETTINGS storage_policy = 'derived';
 ```
 
-`migrate` writes the table from the file of its build in its user step, at every run: after it the table holds exactly the kinds of the file. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-month](statistics.md#author-volume-month)).
+`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-month](statistics.md#author-volume-month)).
 
 Release: v0.4
 
@@ -1176,7 +1178,7 @@ CREATE TABLE marked_day (                -- an insert day whose locator rows wer
   PRIMARY KEY (tbl, ins)
 );
 
-CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind from meta
+CREATE TABLE level_raise (               -- a derived table to rebuild after a level raise of a kind
   tbl        text,                       -- 'deletion', or another table of statistics.md#level-raise
   kind       integer,
   raised     timestamptz NOT NULL,       -- the config_log time of the raise
