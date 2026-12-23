@@ -1208,6 +1208,10 @@ async fn counts(store: &Store, table: &str) -> Result<BTreeMap<String, u64>, Err
 /// of the piece are not known (`Parts`).
 const COPY_TRIES: usize = 3;
 
+/// How often the parts are read while a `BACKUP` runs (start value): far below the time that a replaced part stays in
+/// `system.parts`, the `old_parts_lifetime` of the engine (8 min).
+const PARTS_EVERY: Duration = Duration::from_secs(2);
+
 /// What one partition gave.
 struct Piece {
     /// The rows that a restore of the piece with its chain gives.
@@ -1220,8 +1224,8 @@ struct Piece {
 
 /// One partition copied to `piece`, chained on `base`, with the rows of the piece, and nothing of it restored
 /// (docs/spec/deploy.md#backup, "The rows of a piece"): `.backup` of the piece names its parts, and a part never
-/// changes, so its rows are those that ClickHouse gives for that part before or after the `BACKUP`. A part that is in
-/// neither read was written and replaced between them: the partition is copied again.
+/// changes, so its rows are those that ClickHouse gives for that part before, during or after the `BACKUP`. A part that
+/// is in no read was written and replaced between two of them: the partition is copied again.
 async fn copy_piece(
     store: &Store,
     target: &Target,
@@ -1235,7 +1239,14 @@ async fn copy_piece(
     for _ in 0..COPY_TRIES {
         let mut parts = Parts::default();
         parts.read(store, ids, p).await?;
-        let sizes = backup_piece(store, target, ids, p, piece, base).await?;
+        let mut copy = Box::pin(backup_piece(store, target, ids, p, piece, base));
+        let sizes = loop {
+            match tokio::time::timeout(PARTS_EVERY, &mut copy).await {
+                Ok(sizes) => break sizes?,
+                // A read that fails ends no copy: the next one, or the one after the copy, gives the same parts.
+                Err(_) => drop(parts.read(store, ids, p).await),
+            }
+        };
         written += sizes.compressed_size;
         hooks
             .reached(|at| matches!(at, Point::Copied(t) if *t == p.table))
@@ -1287,8 +1298,8 @@ async fn parts_of(target: &Target, piece: &str) -> Result<BTreeSet<String>, Erro
 struct Parts(BTreeMap<String, u64>);
 
 impl Parts {
-    /// Adds the parts of `p` that `system.parts` has now. An inactive part counts too: ClickHouse keeps the parts that
-    /// a `BACKUP` reads until it has copied them, and then for `old_parts_lifetime`. The rows of a part under a
+    /// Adds the parts of `p` that `system.parts` has now. An inactive part counts too: ClickHouse keeps a part that a
+    /// `BACKUP` reads until it has copied that part, and any for `old_parts_lifetime`. The rows of a part under a
     /// lightweight `DELETE` still count the hidden ones, so its mask is read, which only an active part allows.
     async fn read(&mut self, store: &Store, ids: &Ids, p: &Partition) -> Result<(), Error> {
         let ch = store.clickhouse();

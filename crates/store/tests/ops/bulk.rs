@@ -18,7 +18,9 @@ use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
-use super::backup::{DEC, clean, files, id_of, insert, plan, start, target};
+use super::backup::{
+    DEC, clean, entry, files, id_of, insert, manifest, plan, random_rows, restored, start, target,
+};
 use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::with_go_ahead;
@@ -246,6 +248,53 @@ async fn cancel_stops_a_throttled_backup() {
         .filter(|p| p.starts_with(&format!("backups/{run_id}/BACKUP.json")))
         .collect();
     assert_eq!(manifests, Vec::<String>::new());
+    clean(&target).await;
+}
+
+// Property (race): the rows of a piece are known also when its `BACKUP` takes longer than a replaced part stays in
+// `system.parts`, while rows come into the partition all the time: parts come between the first read and the `BACKUP`,
+// are merged while it runs, and are gone at its end. The partition is copied once, and the piece restores to its
+// `rows`. Sources of truth: `system.backups` and ClickHouse's RESTORE of the piece. A replaced part stays 5 s here, and
+// the `BACKUP` of 4.8 MB takes 24 s by `max_backup_bandwidth`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_backup_beside_inserts_is_one_copy() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let slow = Slow::new(&db).await;
+    let sql = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    sql(format!(
+        "ALTER SETTINGS PROFILE {} SETTINGS max_backup_bandwidth = 200000",
+        slow.name
+    ))
+    .await;
+    sql(
+        "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 5, cleanup_delay_period = 1, \
+         max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0"
+            .to_owned(),
+    )
+    .await;
+    random_rows(&db, 150_000, 0).await;
+    let store = slow.store(&db).await;
+    let writer = async {
+        for n in 1_000_000.. {
+            insert(&db, DEC, 1, n).await;
+        }
+    };
+    let done = tokio::select! {
+        done = run(&store, &target, plan(start())) => done.unwrap(),
+        () = writer => unreachable!("the writer goes on"),
+    };
+    let m = manifest(&target, &done.id).await;
+    let e = entry(&m, "events", "202412");
+    let copies: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.backups WHERE position(name, ?) > 0")
+        .bind(format!("{}/{}", db.name(), e.piece))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, 1);
+    assert_eq!(restored(&db, &e.piece, "r_long").await, e.rows);
     clean(&target).await;
 }
 

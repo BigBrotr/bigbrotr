@@ -1749,7 +1749,7 @@ async fn delete_after_the_piece_is_written() {
 
 /// `rows` rows of `events` from the second `DEC + from`, in one part, with ids that no codec makes smaller: 32 bytes a
 /// row at least.
-async fn random_rows(db: &TempDb, rows: u64, from: u64) {
+pub(crate) async fn random_rows(db: &TempDb, rows: u64, from: u64) {
     let id = "toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32)";
     db.clickhouse()
         .query(&format!(
