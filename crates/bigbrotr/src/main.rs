@@ -726,6 +726,11 @@ fn store_problem(e: &Error) -> ProblemDoc {
             "the disk has no room for this prune".into(),
             fix.as_str(),
         ),
+        Error::PruneIndexIncomplete { fix, .. } => (
+            ProblemType::IndexIncomplete,
+            "the prune cannot find the event now: the index is incomplete".into(),
+            fix.as_str(),
+        ),
         Error::CollectNotStopped { .. } => (
             ProblemType::CollectNotStopped,
             "collect did not stop for the prune".into(),
@@ -844,6 +849,23 @@ mod tests {
         );
         assert_eq!(p.fix, ["docker compose ps census"]);
         assert_eq!(store_exit(&e), 1);
+    }
+
+    // Property: a `prune --id` whose event the index can hide is `index-incomplete` with exit 1, as a retry later can
+    // succeed, never `prune-refused` (2: a retry fails again) nor `prune-no-room` (free space changes nothing), and its
+    // text and its fix are those of the store. Source of truth: docs/spec/cli.md#exit-codes and #prune,
+    // docs/spec/api.md#errors.
+    #[test]
+    fn prune_waits_for_the_index_problem() {
+        let e = Error::PruneIndexIncomplete {
+            detail: "the event is still stored".into(),
+            fix: "bigbrotr rebuild id_index".into(),
+        };
+        let p = store_problem(&e);
+        assert_eq!(p.kind, "/docs/problems#index-incomplete");
+        assert_eq!((p.status, store_exit(&e)), (503, 1));
+        assert_eq!(p.detail, "the event is still stored");
+        assert_eq!(p.fix, ["bigbrotr rebuild id_index"]);
     }
 
     /// The `Facts` of `bigbrotr -c <file> backup <command>` as `run` gives them to the store, with the header and first
