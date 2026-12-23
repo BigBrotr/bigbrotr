@@ -244,7 +244,8 @@ async fn report_has_no_secret() {
         let (login, _) = login.rsplit_once(':').unwrap();
         *url = format!("{login}:{MARK}@{host}");
     }
-    let (doc, text) = report(&env, 3);
+    // The exit of `doctor` for a refused login: the variable is wrong, and no retry changes that.
+    let (doc, text) = report(&env, 2);
     assert!(
         !text.contains(MARK) && !text.contains("relay.example.org"),
         "{text}"

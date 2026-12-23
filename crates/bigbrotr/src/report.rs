@@ -12,7 +12,7 @@ use bigbrotr_store::StoreCmd;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::doctor::DoctorDoc;
 use bigbrotr_store::ops::{Facts, OpsCmd};
-use schemars::JsonSchema;
+use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::Serialize;
 use serde_json::Value;
 
@@ -22,7 +22,8 @@ use crate::doc::ConfigCheckDoc;
 /// The last line on stderr: the one thing that a maintainer asks for and that no command here can read.
 const LOGS: &str = "add the logs: docker compose logs --since 1h --no-color > logs.txt";
 
-/// `bigbrotr.report/1`: what a maintainer asks for first, in one document.
+/// `bigbrotr.report/1`: what a maintainer asks for first, in one document. Every relay URL is `relay <number>`, or
+/// `relay ?` for one that the registry does not have.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct ReportDoc {
     // The first two keys of a command document: serde writes the fields in order.
@@ -30,13 +31,13 @@ pub(crate) struct ReportDoc {
     /// `doctor` gave its document and found no problem.
     ok: bool,
     versions: Versions,
-    #[schemars(with = "Part<DoctorDoc>")]
+    #[schemars(schema_with = "part::<DoctorDoc>")]
     doctor: Value,
-    #[schemars(with = "Part<StatusDoc>")]
+    #[schemars(schema_with = "part::<StatusDoc>")]
     status: Value,
-    #[schemars(with = "Part<CensusStatusDoc>")]
+    #[schemars(schema_with = "part::<CensusStatusDoc>")]
     status_census: Value,
-    #[schemars(with = "Part<ConfigCheckDoc>")]
+    #[schemars(schema_with = "part::<ConfigCheckDoc>")]
     config_check: Value,
 }
 
@@ -46,14 +47,11 @@ enum ReportFormat {
     V1,
 }
 
-/// The document of a command, or the problem that it ended with. Every relay URL in it is `relay <number>`, or
-/// `relay ?` for one that the registry does not have.
-#[derive(JsonSchema)]
-#[serde(untagged)]
-#[allow(dead_code)] // The shape of a part for `schema json`: the parts themselves are the output of the commands.
-enum Part<T> {
-    Document(T),
-    Problem(ProblemDoc),
+/// A part: the document of its command, or the problem that the command ended with.
+fn part<T: JsonSchema>(schemas: &mut SchemaGenerator) -> Schema {
+    json_schema!({
+        "anyOf": [schemas.subschema_for::<T>(), schemas.subschema_for::<ProblemDoc>()]
+    })
 }
 
 /// What runs here. An engine and its schema are as `doctor` read them: `null` when it gave no document.
@@ -169,7 +167,11 @@ fn without_text(mut config: Value) -> Value {
     {
         config["relays_see"] = format!("{software}; {TEXT})").into();
     }
-    let mut config = each_text(config, &no_quoted);
+    for list in ["errors", "warnings"] {
+        if let Some(findings) = config.get_mut(list) {
+            *findings = each_text(findings.take(), &no_quoted);
+        }
+    }
     if let Some(Value::Array(settings)) = values {
         let settings = settings.into_iter().map(|mut setting| {
             setting["value"] = shown(setting["value"].take());
