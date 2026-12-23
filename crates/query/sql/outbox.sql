@@ -78,12 +78,13 @@ WITH
     SELECT w.1 AS created_at, bitNot(w.2) AS id FROM (
       SELECT max(w) AS w FROM bigbrotr.current
       WHERE pubkey = {P} AND (kind, d) IN (SELECT kind, d FROM ev WHERE is_version) GROUP BY kind, d)),
-  -- the events that the author asked to delete, by id or by coordinate; no request deletes another one
+  -- the events that the author asked to delete, by id or by coordinate; no request deletes another one. An id is anywhere
+  -- in the key of `deletion`, so for an author with no request nothing is looked up.
   targets AS (
     SELECT id, created_at,
            arrayJoin([('e', if(kind = 5, '', substring(id, 1, 32))),
                       ('a', if(is_version, concat(toString(kind), ':', lower(hex({P})), ':', d), ''))]) AS target
-    FROM ev),
+    FROM ev WHERE (SELECT count() FROM bigbrotr.author_kind WHERE pubkey = {P} AND kind = 5) > 0),
   deleted AS (
     SELECT e.id AS id
     FROM targets AS e INNER JOIN (
@@ -91,23 +92,20 @@ WITH
       WHERE tk IN ('e', 'a') AND target != '' AND target IN (SELECT target.2 FROM targets) AND author = {P}) AS q
       ON q.tk = e.target.1 AND q.target = e.target.2
     WHERE q.tk = 'e' OR q.del_ca >= e.created_at),
-  -- the last request to vanish of each relay that one names, by any address of it; the name '' is every relay
+  -- the last request to vanish of each relay that one names, by any address of it; the name '' is every relay, and the
+  -- scope 'none' is the name of no relay
   vanished AS (
     SELECT if(v.url = '', '', if(k.relay = 0, v.url, toString(k.relay))) AS name, max(v.del_ca) AS until
     FROM (SELECT arrayJoin(splitByChar(' ', scope)) AS url, del_ca FROM bigbrotr.deletion
-          WHERE tk = 'v' AND target = {P} AND author = {P} AND scope != 'none') AS v
+          WHERE tk = 'v' AND target = {P} AND author = {P}) AS v
     LEFT JOIN known AS k ON k.url = v.url GROUP BY name),
-  -- each event with each relay that the version of its time names and that still has to hold it. `current` can lack the
-  -- coordinate of a removed event, which the test of the prunes takes out.
+  -- each event with each relay that the version of its time names
   declared AS (
-    SELECT ev.*, s.name AS name
+    SELECT ev.*, s.name AS name, s.until AS until
     FROM ev CROSS JOIN (
       SELECT s.*, v.until AS until FROM spans AS s LEFT JOIN vanished AS v ON v.name = s.name
       WHERE s.name IN (SELECT name FROM lst)) AS s
-    WHERE s.t_from <= ev.created_at AND ev.created_at < s.t_to AND ev.created_at > s.until
-      AND ev.created_at > assumeNotNull((SELECT max(until) FROM vanished WHERE name = ''))
-      AND NOT ev.is_expired AND ev.id NOT IN (SELECT id FROM deleted)
-      AND (NOT ev.is_version OR NOT ev.is_kept OR (ev.created_at, ev.id) IN (SELECT created_at, id FROM winners))),
+    WHERE s.t_from <= ev.created_at AND ev.created_at < s.t_to),
   -- the closed sessions that covered a part of the 90 days, any access: the kinds that the filter lists, as those kept or
   -- as those skipped, and what the session proves nothing of: its saturated seconds and the ids that the relay announced
   -- and did not serve, of which the row has the first 100
@@ -139,12 +137,17 @@ WITH
     SELECT DISTINCT s.created_at AS created_at, s.id AS event, toString(a.relay) AS name
     FROM bigbrotr.sightings AS s INNER JOIN addr AS a ON a.id = s.relay
     WHERE (s.created_at, s.id) IN (SELECT created_at, id FROM ev)),
+  -- those that the relay still has to hold. `current` can lack the coordinate of a removed event, which the test of the
+  -- prunes takes out. The filter is here and not in `ev`: each use of `ev` would read its tables again.
   passed AS (
     SELECT d.name AS name, d.is_recorded AS is_recorded, d.is_kept AS is_kept,
            (d.created_at, d.id, d.name) IN (SELECT created_at, event, name FROM covered) AS is_covered,
            NOT arrayExists(r -> r.1 <= d.created_at AND d.created_at < r.2, h.ranges) AS is_retained,
            (d.created_at, d.id, d.name) IN (SELECT created_at, event, name FROM held) AS is_seen
-    FROM declared AS d LEFT JOIN horizons AS h ON h.name = d.name),
+    FROM declared AS d LEFT JOIN horizons AS h ON h.name = d.name
+    WHERE NOT d.is_expired AND d.id NOT IN (SELECT id FROM deleted) AND d.created_at > d.until
+      AND d.created_at > assumeNotNull((SELECT max(until) FROM vanished WHERE name = ''))
+      AND (NOT d.is_version OR NOT d.is_kept OR (d.created_at, d.id) IN (SELECT created_at, id FROM winners))),
   counts AS (
     SELECT name, count() AS declared, countIf(is_recorded) AS recorded, countIf(is_recorded AND is_kept) AS kept,
            countIf(is_recorded AND is_kept AND is_covered) AS covered,

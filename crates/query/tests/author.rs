@@ -517,42 +517,36 @@ const Z: [u8; 32] = {
     key
 };
 
-/// A record in which r1 holds every event, and r2 and r3 hold none; each of them was read over the 90 days, and 8 is
-/// another address of r1.
-struct Held {
-    db: TempDb,
+/// A record in which collect read r1, r2 and r3 over the 90 days; r8 is another address of r1.
+async fn read_whole() -> TempDb {
+    let db = database().await;
+    relays(&db, [1, 2, 3, 8]).await;
+    for sql in [
+        "INSERT INTO relay_canon VALUES (8, 1, 1, now64(3), 'alias-test')".to_owned(),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    ] {
+        run(&db, &sql).await;
+    }
+    let end = start(0) + DAY;
+    let all = [1, 2, 3].map(|r| walk(r.into(), r, (0, end), D));
+    sessions(&db, all.into()).await;
+    db
 }
 
-impl Held {
-    async fn new() -> Held {
-        let db = database().await;
-        relays(&db, [1, 2, 3, 8]).await;
-        for sql in [
-            "INSERT INTO relay_canon VALUES (8, 1, 1, now64(3), 'alias-test')".to_owned(),
-            format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
-        ] {
-            run(&db, &sql).await;
-        }
-        let end = start(0) + DAY;
-        let all = [1, 2, 3].map(|r| walk(r.into(), r, (0, end), D));
-        sessions(&db, all.into()).await;
-        Held { db }
-    }
-
-    /// The events `(n, kind, created_at, tags)` of `key`, whose list from before the window names `writes`.
-    async fn author(
-        &self,
-        key: [u8; 32],
-        list: u8,
-        writes: &[u32],
-        events: &[(u8, u16, u64, impl AsRef<str>)],
-    ) {
-        event(&self.db, list, key, 10_002, ago(100), TAGS).await;
-        lists(&self.db, key, &[(ago(100), list, writes)], &[]).await;
-        for (n, kind, at, tags) in events {
-            event(&self.db, *n, key, *kind, *at, tags.as_ref()).await;
-            seen(&self.db, *n, 1, D).await;
-        }
+/// The events `(n, kind, created_at, tags)` of `key`, each seen on r1, under the list `list` from before the window,
+/// which names `writes`.
+async fn on_r1(
+    db: &TempDb,
+    key: [u8; 32],
+    list: u8,
+    writes: &[u32],
+    events: &[(u8, u16, u64, impl AsRef<str>)],
+) {
+    event(db, list, key, 10_002, ago(100), TAGS).await;
+    lists(db, key, &[(ago(100), list, writes)], &[]).await;
+    for (n, kind, at, tags) in events {
+        event(db, *n, key, *kind, *at, tags.as_ref()).await;
+        seen(db, *n, 1, D).await;
     }
 }
 
@@ -562,10 +556,10 @@ impl Held {
 // docs/spec/api.md#outbox-counted, counted by hand.
 #[tokio::test]
 async fn expected_is_the_current_version() {
-    let held = Held::new().await;
-    let db = &held.db;
+    let db = &read_whole().await;
     // five profiles and a note; r2 holds the note and an older profile; the ids are of zero bytes for the newest one
-    held.author(
+    on_r1(
+        db,
         Z,
         0xf0,
         &[1, 2],
@@ -585,7 +579,8 @@ async fn expected_is_the_current_version() {
     // two versions of the article `a` and one of `b`; r2 holds the current ones of both
     let b = [0xbb; 32];
     let [first, second] = ["a", "b"].map(|d| format!("[['d', '{d}'], ['d', 'c']]"));
-    held.author(
+    on_r1(
+        db,
         b,
         0xf1,
         &[1, 2, 3],
@@ -601,7 +596,8 @@ async fn expected_is_the_current_version() {
     }
     // at one second the lowest id is the current version
     let c = [0xcc; 32];
-    held.author(
+    on_r1(
+        db,
         c,
         0xf2,
         &[1, 2],
@@ -611,8 +607,7 @@ async fn expected_is_the_current_version() {
     seen(db, 0x21, 2, D).await;
     // a profile dated two days after its arrival, and one within a day of it
     let d = [0xdd; 32];
-    held.author(d, 0xf3, &[1, 2], &[(0x30, 0, ago(9), TAGS)])
-        .await;
+    on_r1(db, d, 0xf3, &[1, 2], &[(0x30, 0, ago(9), TAGS)]).await;
     insert(db, 0x31, d, 0, ago(1), TAGS, "full", D - 3).await;
     seen(db, 0x31, 1, D - 3).await;
     insert(db, 0x32, d, 3, ago(2), TAGS, "full", D - 3).await;
@@ -647,7 +642,7 @@ async fn expected_is_the_current_version() {
 // each case are read apart.
 #[tokio::test]
 async fn deleted_and_expired_leave_both_numbers() {
-    let held = Held::new().await;
+    let db = &read_whole().await;
     let hex = |n: u8| hex::encode([n; 32]);
     let e = |n: u8| format!("[['e', '{}']]", hex(n));
     let a =
@@ -786,10 +781,10 @@ async fn deleted_and_expired_leave_both_numbers() {
     ];
     for (i, (_, key, events, _)) in cases.iter().enumerate() {
         let list = 0xe0 + u8::try_from(i).unwrap();
-        held.author(*key, list, &[1, 2], events).await;
+        on_r1(db, *key, list, &[1, 2], events).await;
     }
-    close(&held.db, D).await;
-    let q = query(&held.db).await;
+    close(db, D).await;
+    let q = query(db).await;
     for (case, key, _, n) in cases {
         let doc = author(&q, key).await;
         let want = if n == 0 {
@@ -812,7 +807,7 @@ async fn deleted_and_expired_leave_both_numbers() {
 // holds every event and r2 none.
 #[tokio::test]
 async fn vanish_counts_by_its_relays() {
-    let held = Held::new().await;
+    let db = &read_whole().await;
     let relay = |urls: &[&str]| {
         let tags: Vec<String> = urls.iter().map(|u| format!("['relay', '{u}']")).collect();
         format!("[{}]", tags.join(", "))
@@ -849,13 +844,13 @@ async fn vanish_counts_by_its_relays() {
         ];
         // the list names r1 by its two addresses in turn
         let r1 = if i % 2 == 0 { 1 } else { 8 };
-        held.author(*key, 0xe0 + first / 5, &[r1, 2, 3], events)
-            .await;
+        on_r1(db, *key, 0xe0 + first / 5, &[r1, 2, 3], events).await;
     }
     // two requests of one author: the later one is for r2 alone; and one with nothing after it
     let (two, last) = ([0xb7; 32], [0xb8; 32]);
     let (all, one) = (relay(&["ALL_RELAYS"]), relay(&[r2]));
-    held.author(
+    on_r1(
+        db,
         two,
         0xf0,
         &[1, 2],
@@ -868,15 +863,16 @@ async fn vanish_counts_by_its_relays() {
         ],
     )
     .await;
-    held.author(
+    on_r1(
+        db,
         last,
         0xf1,
         &[1, 2],
         &[(0x45, 1, ago(30), TAGS), (0x46, 62, ago(20), &one)],
     )
     .await;
-    close(&held.db, D).await;
-    let q = query(&held.db).await;
+    close(db, D).await;
+    let q = query(db).await;
     for (i, (case, key, _, [on_1, on_2, on_3])) in cases.into_iter().enumerate() {
         let want = [
             format!("r2 0/{on_2}"),
@@ -896,9 +892,8 @@ async fn vanish_counts_by_its_relays() {
 // Source of truth: the checkpoints written here.
 #[tokio::test]
 async fn cut_waits_for_current_and_deletion() {
-    let held = Held::new().await;
-    let db = &held.db;
-    held.author(A, 0xf0, &[1], &[(1, 0, ago(9), TAGS)]).await;
+    let db = &read_whole().await;
+    on_r1(db, A, 0xf0, &[1], &[(1, 0, ago(9), TAGS)]).await;
     close(db, D).await;
     let q = query(db).await;
     // a profile of the next day, which `author_kind` counts and `current` does not know yet
