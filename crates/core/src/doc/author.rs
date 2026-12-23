@@ -22,9 +22,10 @@ pub struct AuthorDoc {
     pub pubkey: String,
     /// The current kind 0 (the winner of `current`); null when no kind 0 is stored.
     pub profile: Option<Profile>,
-    pub events: AuthorEvents,
-    /// The stored events per kind (`author_kind`).
-    pub kinds: Vec<KindEvents>,
+    /// The events up to `complete_to` (`author_kind`); null when each stored event of the key came after it.
+    pub events: Option<AuthorEvents>,
+    /// The same events per kind, the most first; null with `events`.
+    pub kinds: Option<Vec<KindEvents>>,
     /// The follow count of the current kind 3; null when no kind 3 is stored at `full` or `lean`.
     pub follows: Option<u64>,
     /// Every stored event of the key is a kind 1059 gift wrap: no author, and in no author statistic.
@@ -34,10 +35,12 @@ pub struct AuthorDoc {
     /// The relays of the current kind 10002, each with the outbox check; null when no kind 10002 is stored at `full`
     /// or `lean`.
     pub relay_list: Option<Vec<DeclaredRelay>>,
-    /// The relays where the author's events are found (`author_relay`); null without provenance `all`.
+    /// The relays where the author's events are found (`author_relay`), the most events first; null when one of the
+    /// events was first written on a day without provenance, for a gift-wrap key, and with `events`.
     pub found_on: Option<Vec<FoundOn>>,
-    /// The author's events per `created_at` month (`by_author`).
-    pub months: Vec<MonthEvents>,
+    /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
+    /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
+    pub months: Option<Vec<MonthEvents>>,
     /// The rank in the newest converged run; null with a `rank_state`, and before v0.10.
     pub rank: Option<AuthorRank>,
     /// Why `rank` is null; absent beside a rank, and before v0.10.
@@ -48,8 +51,23 @@ pub struct AuthorDoc {
     pub counts: Option<AuthorCounts>,
     /// Null before v0.10, and when no kind 3 is stored with its tags.
     pub follows_change: Option<FollowsChange>,
+    /// The last insert day, `YYYY-MM-DD`, that is whole in each statistics table of the document: the cut of its counts
+    /// and of the outbox check; null before the first one.
+    pub complete_to: Option<String>,
     pub missing: Missing,
     pub as_of_ms: i64,
+}
+
+impl AuthorDoc {
+    /// The items of `found_on` that a page or a text lists: no aggregator (docs/spec/api.md#res-author).
+    pub fn listed(&self) -> impl Iterator<Item = &FoundOn> {
+        let total = self.events.map_or(0, |e| e.total);
+        self.found_on.iter().flatten().filter(move |f| {
+            f.declared
+                || u128::from(f.events) * 10 < u128::from(total) * 9
+                || f.declared_share.is_some_and(|share| share >= 0.5)
+        })
+    }
 }
 
 /// The current kind 0; `content` is null at `lean` and `meta`.
@@ -74,7 +92,8 @@ pub struct AuthorEvents {
 pub struct KindEvents {
     pub kind: u16,
     pub events: u64,
-    pub level: Stored,
+    /// The level at which the newest of these events is stored; null when a prune took that event.
+    pub level: Option<Stored>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -196,7 +215,12 @@ pub enum OutboxReason {
     NotCollected,
     /// No event of the window has the relay as a declared write relay; the counts are 0.
     NoEvents,
-    /// Such events exist, and none is in a covered window of the relay; the counts are 0.
+    /// Such events exist, and provenance was off on or after the insert day of each, so no relay of a copy was written
+    /// then; the counts are 0.
+    NotRecorded,
+    /// Recorded events exist, and a prune or `keep` removed each or its month; the counts are 0.
+    Removed,
+    /// Events that are not removed exist, and no session of the relay proves one of them; the counts are 0.
     NotCovered,
     /// Covered events exist, and all are below a retention horizon of the relay; the counts are 0.
     BelowRetention,
@@ -208,9 +232,9 @@ pub enum OutboxReason {
 pub struct DeclaredRelayFields {
     pub relay: String,
     pub marker: Marker,
-    /// The events of `expected` with a sighting on the relay before the cut.
+    /// The events of `expected` with a sighting on the relay, at the time of the request.
     pub seen: Option<u64>,
-    /// The author's events of the last 90 days that the relay was expected to hold.
+    /// The author's events of the 90 days before the cut that the relay was expected to hold.
     pub expected: Option<u64>,
     /// `seen / expected`; null with a `reason`.
     pub share: Option<f64>,
@@ -264,7 +288,11 @@ impl TryFrom<DeclaredRelayFields> for DeclaredRelay {
                 }
             }
             Some(
-                OutboxReason::NoEvents | OutboxReason::NotCovered | OutboxReason::BelowRetention,
+                OutboxReason::NoEvents
+                | OutboxReason::NotRecorded
+                | OutboxReason::Removed
+                | OutboxReason::NotCovered
+                | OutboxReason::BelowRetention,
             ) => {
                 if f.seen != Some(0) || f.expected != Some(0) || f.share.is_some() {
                     return bad("the counts are 0 and the share is null");
@@ -297,6 +325,8 @@ impl fmt::Display for OutboxError {
             Some(OutboxReason::NotDeclaredForWrites) => "not_declared_for_writes",
             Some(OutboxReason::NotCollected) => "not_collected",
             Some(OutboxReason::NoEvents) => "no_events",
+            Some(OutboxReason::NotRecorded) => "not_recorded",
+            Some(OutboxReason::Removed) => "removed",
             Some(OutboxReason::NotCovered) => "not_covered",
             Some(OutboxReason::BelowRetention) => "below_retention",
         };

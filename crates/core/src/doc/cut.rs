@@ -144,6 +144,9 @@ pub struct Cited<'a> {
     /// The arguments of `bigbrotr stats <word>` that repeat the answer, `--as-of` left out:
     /// `--month 2026-11 --kinds 1`; empty for none.
     pub args: &'a str,
+    /// The insert day of the oldest run in an answer of the monthly job, when it is before `cut.as_of`, the day of the
+    /// newest one: the months of the answer end on more than one day.
+    pub oldest_run: Option<&'a str>,
     pub denominator: Denominator<'a>,
 }
 
@@ -175,18 +178,21 @@ impl Cut {
             Denominator::None => "denominator none".to_owned(),
             Denominator::Params(pairs) => pairs.to_owned(),
         };
+        let days = match cited.oldest_run {
+            Some(first) => format!("insert days {first} to {}", self.as_of),
+            None => format!("insert day {}", self.as_of),
+        };
         let repeat = if cited.question.per_insert_day() {
             format!(" --as-of {}", self.as_of)
         } else {
             String::new()
         };
         format!(
-            "{source} · bigbrotr {software} · {asked} · as of insert day {as_of} · map {canon}{removed} · \
+            "{source} · bigbrotr {software} · {asked} · as of {days} · map {canon}{removed} · \
              imports {imports} · config {config} · schema {schema} · {denominator} · {command}{repeat}",
             source = self.source,
             software = self.software,
             asked = joined(word, cited.filter),
-            as_of = self.as_of,
             canon = self.canon,
             config = self.config_hash,
             schema = self.schema,
@@ -244,6 +250,16 @@ pub struct KeptMonth {
     pub as_of: String,
     /// `computed on <as_of>, before the removal of its source`.
     pub note: String,
+}
+
+impl KeptMonth {
+    pub fn new(month: String, as_of: String) -> KeptMonth {
+        KeptMonth {
+            month,
+            note: format!("computed on {as_of}, before the removal of its source"),
+            as_of,
+        }
+    }
 }
 
 /// A table being rebuilt: the answer holds its last good state (docs/spec/statistics.md#rebuild).

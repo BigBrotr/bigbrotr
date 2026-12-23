@@ -14,6 +14,7 @@ use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::{Map, Value};
 
 use crate::ReadError;
+use crate::cursor::digest;
 
 /// The most values of one list: `ids`, `addresses`, `authors`, `kinds`, and each tag (start value).
 pub const MAX_VALUES: usize = 1_000;
@@ -275,12 +276,9 @@ impl Filter {
         Value::Object(map).to_string()
     }
 
-    /// The first 8 bytes of BLAKE3 over the canonical JSON (docs/spec/api.md#pagination).
+    /// The filter hash of its cursors (docs/spec/api.md#pagination).
     pub(crate) fn hash(&self) -> [u8; 8] {
-        let digest = blake3::hash(self.canonical().as_bytes());
-        let mut out = [0u8; 8];
-        out.copy_from_slice(&digest.as_bytes()[..8]);
-        out
+        digest(self.canonical().as_bytes())
     }
 }
 

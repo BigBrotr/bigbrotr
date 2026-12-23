@@ -18,6 +18,8 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::tungstenite::handshake::derive_accept_key;
 use tokio_tungstenite::tungstenite::protocol::Role;
 
+use super::actor::hold_clock;
+
 pub(crate) struct Raw {
     pub(crate) addr: SocketAddr,
     listener: TcpListener,
@@ -101,7 +103,9 @@ impl Conn {
         self.send(&frame(true, 1, br#"["EOSE","live"]"#)).await;
     }
 
+    /// The clock is held: a write larger than the buffers of the socket waits for its reader in real time.
     pub(crate) async fn send(&mut self, bytes: &[u8]) {
+        let _clock = hold_clock();
         self.write.write_all(bytes).await.unwrap();
     }
 }

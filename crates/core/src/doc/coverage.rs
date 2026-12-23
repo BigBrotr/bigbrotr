@@ -17,8 +17,8 @@ format_word!(CoverageFormat, "bigbrotr.coverage/1");
 pub struct CoverageDoc {
     pub format: CoverageFormat,
     pub items: CoverageItems,
-    /// The last insert day that the job finished, `YYYY-MM-DD`.
-    pub complete_to: String,
+    /// The last insert day that the job of the coverage tables finished, `YYYY-MM-DD`; null before the first one.
+    pub complete_to: Option<String>,
     #[serde(flatten)]
     pub page: Page,
 }
@@ -38,15 +38,14 @@ pub struct RelayCoverage {
     pub relay: String,
     /// `req` or `neg`.
     pub method: Method,
-    /// The share of the `created_at` axis that `ok` windows cover.
-    pub covered_share: f64,
+    /// The share of the asked time that `ok` windows cover, from the oldest `created_at` that history asks the relay
+    /// for to the end of `complete_to`; null when history asks for no time.
+    pub covered_share: Option<f64>,
     /// The covered and failed windows on the `created_at` axis, merged when adjacent with the same status; a gap was
     /// never asked and is unknown.
     pub windows: Vec<Window>,
-    /// The sessions of the relay that ended `refused_auth`, `refused_size` or `refused_age`.
+    /// The sessions of the relay by this method that ended `refused_auth`, `refused_size` or `refused_age`.
     pub refused: u64,
-    /// Null when the scheduler has nothing queued for the relay.
-    pub next_window: Option<NextWindow>,
 }
 
 /// A window of `created_at` seconds, `[t_from, t_to)`.
@@ -55,13 +54,6 @@ pub struct Window {
     pub t_from: u64,
     pub t_to: u64,
     pub status: Status,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct NextWindow {
-    pub t_from: u64,
-    pub t_to: u64,
-    pub queue_position: u64,
 }
 
 /// The collected relays of one month as given; `MonthRelays::try_from` checks that each is counted once.
@@ -79,7 +71,8 @@ pub struct MonthRelayCounts {
     pub refused: u64,
     /// No covering session, and a session over the month ended `refused` at a host pause.
     pub paused: u64,
-    /// No session over the month yet: counts that need these relays are unknown, not zero.
+    /// No session over the month yet, or only ones that covered nothing for another cause: counts that need these relays
+    /// are unknown, not zero.
     pub not_asked: u64,
     /// `relays_covered / relays_collected` weighted by the relays' events of the 3 months before; null when the
     /// collected relays have no events in those months (docs/spec/statistics.md#coverage).

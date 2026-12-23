@@ -123,7 +123,7 @@ fn relay_item(
     seen: Option<(u64, Option<f64>)>,
 ) -> Value {
     let no_other = seen.and_then(|(_, share)| share).map(|share| {
-        json!({ "month": "2026-11", "events": 0, "share": share,
+        json!({ "month": "2026-11", "as_of": "2026-12-09", "events": 0, "share": share,
                 "declared": { "yes": 0, "no": 0, "unknown": 0 },
                 "relays_covered": 1294, "relays_collected": 1482, "weighted_share": 0.91, "low_coverage": false })
     });

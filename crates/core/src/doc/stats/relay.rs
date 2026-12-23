@@ -4,10 +4,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::NoParams;
-use super::overlap::Form;
+use super::overlap::{Form, NotStored};
 use super::relay_reach::RelayReach;
-use crate::doc::{Citation, Complete, DayEvents, Missing, Removals, SeenOnNoOther};
+use super::{NoParams, RelayMeaning};
+use crate::doc::{Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther};
 
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 
@@ -16,16 +16,18 @@ format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsRelayDoc {
     pub format: StatsRelayFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: RelayMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub relay: String,
     /// The oldest month, `YYYY-MM`, that the entity table `relay_span` still covers after a rebuild with removed
-    /// months; the other parts follow the filter.
-    pub since: String,
-    pub days: Vec<DayEvents>,
-    pub kinds: Vec<KindMonth>,
+    /// months; the other parts follow the filter. Null when this installation saw no event on the relay.
+    pub since: Option<String>,
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known
+    /// (docs/spec/api.md#res-stats, "An empty answer").
+    pub days: Option<Vec<DayEvents>>,
+    /// Null as `days`.
+    pub kinds: Option<Vec<KindMonth>>,
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
     pub seen_on_no_other: Option<Vec<SeenOnNoOther>>,
     /// The arrival delay of copies on this relay, measured from this host (`relay_lag`); null before v0.5.
@@ -34,12 +36,21 @@ pub struct StatsRelayDoc {
     pub removals: Option<Vec<Removals>>,
     /// The pairs of this relay, `relay` the other one; null as `seen_on_no_other`: `overlap` keeps only its last state.
     pub overlap: Option<Vec<RelayOverlap>>,
+    /// The months that `overlap` lacks: the relay is outside the stored set and the direct count did not fit the
+    /// budget; `[]` when none.
+    pub not_stored: Vec<NotStored>,
     /// The item of `stats.relay_reach` for this relay with the default read parameters; null before v0.10, and as
     /// `seen_on_no_other`: `relay_reach` has no insert day.
     pub reach: Option<RelayReach>,
+    /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
+    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    pub not_recorded: Vec<String>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
+    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
+    /// `[]` when none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
     /// The read path the plan chose; one object is no page, so it has no `next`.
@@ -70,6 +81,8 @@ pub struct KindMonth {
 pub struct RelayOverlap {
     /// `YYYY-MM`.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
     pub relay: String,
     pub shared: u64,
     pub jaccard: f64,
