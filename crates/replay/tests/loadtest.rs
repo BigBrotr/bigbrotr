@@ -2550,7 +2550,7 @@ const MIGRATE_SHELL: &str =
 
 /// Inside the `migrate` container, for each secret file of the user step: it is owned by the uid of the process, has
 /// mode 0600, and that process reads it. Prints one line per file, without its content.
-const SECRET_CHECK: &str = "for u in collect census reader; do f=/run/secrets/ch_$u; \
+const SECRET_CHECK: &str = "for u in collect census reader reader_public; do f=/run/secrets/ch_$u; \
     [ \"$(stat -L -c '%u %a' \"$f\")\" = \"$(id -u) 600\" ] && cat \"$f\" > /dev/null && echo \"ch_$u ok\" \
     || echo \"ch_$u bad\"; done";
 
@@ -2560,8 +2560,9 @@ fn url_password(url: &str) -> &str {
     auth.split_once(':').unwrap().1
 }
 
-// Property: the stack gives `migrate` the secret files of its user step (#1888): `ch_collect`, `ch_census` and
-// `ch_reader` of docs/spec/deploy.md#secrets, each a regular file of mode 0600 owned by the uid of the harness, with
+// Property: the stack gives `migrate` the secret files of its user step (#1888): `ch_collect`, `ch_census`,
+// `ch_reader` and `ch_reader_public` of docs/spec/deploy.md#secrets, each a regular file of mode 0600 owned by the
+// uid of the harness, with
 // the one line of the password that the engine URLs of `migrate` and `collect` hold, so the step changes no login;
 // `migrate` runs as that uid and gid, and in its container, with its settings, each file is owned by the uid of the
 // process, has mode 0600 and is read. Hostile: a link at the name of a file (it is replaced, its target untouched) and
@@ -2626,7 +2627,7 @@ fn migrate_gets_its_secret_files() {
         .iter()
         .map(|s| s["source"].as_str().unwrap())
         .collect();
-    let users = ["collect", "census", "reader"];
+    let users = ["collect", "census", "reader", "reader_public"];
     assert_eq!(mounted, users.map(|u| format!("ch_{u}")));
     for user in users {
         let file = secrets.join(format!("ch_{user}"));
@@ -2676,9 +2677,15 @@ fn migrate_gets_its_secret_files() {
             ])
             .unwrap()
     };
-    assert_eq!(check(), "ch_collect ok\nch_census ok\nch_reader ok\n");
+    assert_eq!(
+        check(),
+        "ch_collect ok\nch_census ok\nch_reader ok\nch_reader_public ok\n"
+    );
     std::fs::set_permissions(&census, std::fs::Permissions::from_mode(0o640)).unwrap();
-    assert_eq!(check(), "ch_collect ok\nch_census bad\nch_reader ok\n");
+    assert_eq!(
+        check(),
+        "ch_collect ok\nch_census bad\nch_reader ok\nch_reader_public ok\n"
+    );
 }
 
 // Property: the reading of the row `idle` (`collect_container`, `collect_started_ms`) is equal at two reads with no

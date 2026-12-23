@@ -1025,7 +1025,7 @@ The DDL is in [data.md](data.md). The census needs these objects:
 | `relay_latest` | ClickHouse, derived | latest row per (relay or host, type); updated each round; read by every surface and by publication |
 | `relay_health_day` | ClickHouse, derived (written by the day job of maintain, [data.md#census-derived](data.md#census-derived)) | per day and relay: state and health at the end of the day, rounds, answered rounds of both writers, `open_ok`, `read_ok`, `write_ok`, median times, the NIP-11 document at the end of the day. (The statistics table `relay_day` is a different table: events per relay and day, [statistics.md](statistics.md#relay-day).) |
 | `bb.relay_check_latest` | ClickHouse view | the stable public view of `relay_latest`, with host-level results joined to each relay |
-| `bb.relay_health_day` | ClickHouse view | the stable public view of `relay_health_day`, with `relay`, the canonical URL, in place of the relay id: the SQL path of the 30-day health and latency trend that the web relay page shows (DDL in [data.md](data.md)) |
+| `bb.relay_health_day` | ClickHouse view | the stable public view of `relay_health_day`, one row per canonical relay and day, with `relay`, the canonical URL, in place of the relay id: the SQL path of the 30-day health and latency trend that the web relay page shows (DDL in [data.md](data.md)) |
 
 Release: v0.3 (`relay`, `candidate`, `host`, `endpoint`, `relay_state_log`, `relays`, `hosts`, `rounds`, `checks`, `relay_latest`, `bb.relay_check_latest`, the canonical mapping; `relay_status` exists from v0.2), v0.5 (`own_events`, `own_event_send`, `docs`, `certs`, `ip_info`, `alias_tests`, `relay_health_day`, `bb.relay_health_day`, discovery positions in `job`).
 
@@ -1082,12 +1082,12 @@ SELECT type, status, reason, checked_at FROM bb.relay_check_latest
 WHERE relay = 'wss://relay.example.com';
 
 -- health and median open time of one relay over 30 days (stable view)
-SELECT day, health, rounds, open_ok, open_ms_p50 FROM bb.relay_health_day
+SELECT day, health, rounds, open_ok, open_p50_ms FROM bb.relay_health_day
 WHERE relay = 'wss://relay.example.com' AND day >= today() - 30 ORDER BY day;
 
 -- share of active relays that declare NIP-77, per day
 SELECT h.day, round(100 * countIf(has(JSONExtract(d.body, 'supported_nips', 'Array(UInt16)'), 77)) / count(), 1) AS pct_nip77
-FROM bb.relay_health_day h JOIN bigbrotr.docs d ON d.sha256 = h.doc
+FROM bb.relay_health_day h JOIN bigbrotr.docs d ON d.sha256 = unhex(h.doc)
 WHERE h.state = 'active' GROUP BY h.day ORDER BY h.day;
 
 -- certificates that expire within 14 days (host level)

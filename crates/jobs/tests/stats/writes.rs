@@ -257,17 +257,11 @@ async fn a_list_that_came_again_has_its_spans() {
     }
 }
 
-// Property: `relay_declared` counts, per canonical relay, the pairs and the authors of `author_relay`, and those whose
-// current kind 10002 lists the relay with any marker: an aggregator that holds events of authors who do not list it has
-// a lower share than the relay that they list; a list that names the alias counts for the relay; an older list, and an
-// author with a list and no event, count for nothing. A day of `author_relay` that is there twice counts once. Source of
-// truth: the counts written here, and the direct query over `events` and `sightings`.
-#[tokio::test]
-async fn relay_declared_equals_direct() {
-    let rig = Rig::new().await;
+/// Four authors with three notes each on relay 1, copied by relay 2, and their lists: three name relay 1 in some way, and
+/// one of them relay 2 too. The author 5 has a list and no event on a relay.
+fn declared() -> Vec<Ev> {
     let author = |n: u8| hex32(n, u64::from(n));
     let mut events = Vec::new();
-    // Four authors write to relay 1, and relay 2 has a copy of each note; the fourth has no list.
     for n in 1..=4_u8 {
         for note in 0..3_u64 {
             let id = hex32(n, 100 + note);
@@ -285,7 +279,18 @@ async fn relay_declared_equals_direct() {
             .tag(&["r", A]),
         list(5, T + 5).tag(&["r", B]),
     ]);
-    rig.write(&events).await;
+    events
+}
+
+// Property: `relay_declared` counts, per canonical relay, the pairs and the authors of `author_relay`, and those whose
+// current kind 10002 lists the relay with any marker: an aggregator that holds events of authors who do not list it has
+// a lower share than the relay that they list; a list that names the alias counts for the relay; an older list, and an
+// author with a list and no event, count for nothing. A day of `author_relay` that is there twice counts once. Source of
+// truth: the counts written here, and the direct query over `events` and `sightings`.
+#[tokio::test]
+async fn relay_declared_equals_direct() {
+    let rig = Rig::new().await;
+    rig.write(&declared()).await;
     rig.run(D).await;
     let rows = "SELECT relay, events, declared, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
     let expected = ["1 12 9 4 3", "2 12 3 4 1"];
@@ -311,4 +316,34 @@ SELECT relay, count(), countIf((pubkey, relay) IN lists_of), uniqExact(pubkey),
        uniqExactIf(pubkey, (pubkey, relay) IN lists_of)
 FROM pairs GROUP BY relay ORDER BY relay";
     assert_eq!(rig.read(direct).await, expected);
+}
+
+// Property: `authors_seen` is the authors with an event seen on the relay, and `declared_authors` those of them whose
+// current list names it, whatever its marker, once per author; a key with gift wraps only on the relay is in neither,
+// though its list names the relay, and so is an author who lists it and was seen elsewhere only. Source of truth: the
+// counts written by hand.
+#[tokio::test]
+async fn relay_declared_counts_authors() {
+    const ROWS: &str =
+        "SELECT relay, authors_seen, declared_authors FROM relay_declared ORDER BY relay";
+    let rig = Rig::new().await;
+    let list = |n: u8, url: &str, marker: &str| {
+        let id = hex32(n, 200);
+        Ev::new(10_002, &hex32(n, u64::from(n)), T + 5, &id, D)
+            .unseen()
+            .tag(&["r", url, marker])
+    };
+    let mut events = declared();
+    let mut elsewhere = Ev::new(1, &hex32(7, 7), T, &hex32(7, 1), D);
+    elsewhere.seen[0].relay = 2;
+    events.extend([
+        Ev::new(1059, &hex32(6, 6), T, &hex32(6, 1), D),
+        Ev::new(1059, &hex32(6, 6), T + 1, &hex32(6, 2), D).seen(2, "req", T, D),
+        list(6, A, "write"),
+        elsewhere,
+        list(7, A, "read"),
+    ]);
+    rig.write(&events).await;
+    rig.run(D).await;
+    assert_eq!(rig.read(ROWS).await, ["1 4 3", "2 5 1"]);
 }

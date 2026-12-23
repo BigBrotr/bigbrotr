@@ -259,7 +259,7 @@ CREATE TABLE bigbrotr.kinds (               -- the rows of config/kinds.tsv, one
 SETTINGS storage_policy = 'derived';
 ```
 
-`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-month](statistics.md#author-volume-month)).
+`migrate` writes the table from the file of its build at every run but `--dry-run`, under its lock, with nothing pending too: after it the table holds exactly the kinds of the file. A run that finds them there writes nothing; else the new rows take the place of the old ones in one statement (`EXCHANGE TABLES`), so no reader finds a part of the list. `restore` writes it the same way, so the backup does not hold it. SQL readers join it by `kind`; `bb.kind_day` gives `name`, `nip` and `family` beside each kind, so events and content bytes by NIP and by family are one `GROUP BY` of a small read (q-109). A kind with no row reads `other`. A release that moves a kind to another family or NIP changes the answers that group by them from that release on; `author_volume_month` runs again for the months of that kind ([statistics.md#author-volume-rerun](statistics.md#author-volume-rerun)).
 
 Release: v0.4
 
@@ -954,8 +954,8 @@ CREATE TABLE bigbrotr.relay_health_day (
   open_ok      UInt16,
   read_ok      UInt16,
   write_ok     UInt16,
-  open_ms_p50  Nullable(UInt32),
-  read_ms_p50  Nullable(UInt32),
+  open_p50_ms  Nullable(UInt32),
+  read_p50_ms  Nullable(UInt32),
   state        Enum8('' = 0, 'active' = 1, 'dormant' = 2, 'alias' = 3, 'blocked' = 4),  -- at the end of the day
   health       Enum8('' = 0, 'up' = 1, 'flaky' = 2, 'down' = 3, 'unknown' = 4),  -- at the end of the day
   doc          Nullable(FixedString(32)),                                       -- NIP-11 at the end of the day: raw sha256 -> docs
@@ -1116,7 +1116,7 @@ CREATE UNIQUE INDEX job_queued ON job (name) WHERE state = 'queued';  -- one que
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
-  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; a run of a whole table reads it before and after (statistics.md#monthly-whole)
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
@@ -1621,7 +1621,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.relay` | scan | `relay_id, url, relay, network, state, state_reason, health, round_outcome, alias_of, discovered_at, discovered_source` | `relays` with the latest `relay_state_log` row per relay (`state` and `health` NULL when the URL has no log row, such as the placeholder relay of an import); `state_reason` is the reason of the latest row that changed the state (`down-7d` or `refused-30d` for a `dormant` relay); `relay` is the canonical relay of the URL, from the loaded relay map; `url` is the URL of the row |
 | `bb.coverage(relay, method, access)` | lookup | `t_from, t_to, sessions` | union of the covering intervals of the closed sessions of every address of the canonical relay (statuses and rules of [#sessions](#sessions)); from v0.4 read from `coverage_span` ([statistics.md#coverage](statistics.md#coverage)); a month that a `months`, `provenance` or `keep` row removed is left out of the intervals (`bb.presence` answers `unknown` with the reason `removed` there); the other forms remove some events of a window, and it stays covered |
 | `bb.relay_check_latest` | scan | `relay, type, checked_at, status, reason, ms, health` | from `relay_latest`; host checks joined to each relay of the host; `reason` is NULL for a check that is `ok`, `health` NULL while the relay itself has no check |
-| `bb.relay_health_day` | scan | `relay`, then the columns of `relay_health_day` after `relay` | from `relay_health_day`, the relay as canonical URL (v0.5) |
+| `bb.relay_health_day` | scan | `relay, day, rounds, answered, limited, failed, refused, unknown, open_ok, read_ok, write_ok, open_p50_ms, read_p50_ms, state, health, doc, doc_norm` | one row per canonical relay and day, from `relay_health_day` (v0.5): the row of the canonical address, and with none on that day the row of the alias with the most rounds (the lowest id of equal ones), because the medians and the rounds of two addresses do not add; `state` and `health` NULL when the relay had none; `doc` and `doc_norm` in lower-case hex, NULL with no document |
 | `bb.event_by_id(id)` | lookup | as `bb.event` | through `id_index` (up to 8 rows of one 8-byte prefix), then the `events` key range of each row (kind, `pk4` as the pubkey prefix, `created_at`); the full id decides |
 | `bb.sightings_of(id)` | lookup | `id, relay, method, access, import_id, first_seen, delay_ms` (`delay_ms` for a live sighting of this installation only, else NULL) | through `id_index`, then the `sightings` key; 0 rows when provenance was off: the caller tells "not recorded" from "no relay" with `config_log` |
 | `bb.events_of(author, kinds)` | lookup | as `bb.event` | `events` key per kind; `kinds = []` goes through `by_author` |
@@ -1631,7 +1631,7 @@ The `bb` database is the public SQL contract: correct by default, exact, ids in 
 | `bb.presence_of(id, at)` | lookup | `id, relay, presence, reason, absent_as_of, cause, proof` | the presence of one event on every collected canonical relay at once, one row per relay: the sightings through `id_index` and the `sightings` key, the sessions through `coverage_span` (v0.4) or the `sessions` key per relay (v0.3); the `event` summary reads it |
 | `bb.transition` | scan | `id, created_at, relay, change, observed_at, session` | one row per `transitions` key (`FINAL`), the relay as canonical URL (v0.5) |
 | `bb.retention` | scan | `relay, access, observed_at, session, t_from, t_min, gone_events` | the `retention` rows, the relay as canonical URL (v0.5) |
-| `bb.session` | scan | the columns of `sessions`, with `url` (the URL that was asked) and `relay_id` (its registry number, the column `relay` of the table) | one row per session (`FINAL`, per partition); `ended` is NULL while the session is open, and `remote_ids`, the size of the set of the relay, is NULL for a method other than `neg` (v0.3) |
+| `bb.session` | scan | the columns of `sessions`, with `url` (the URL that was asked) and `relay_id` (its registry number, the column `relay` of the table) | one row per session (`FINAL`, per partition); `ended` is NULL while the session is open, and `remote_ids`, the size of the set of the relay, is NULL for a method other than `neg` (v0.3); `compared` (v0.5) is NULL for a session that compared no local set: every session but an audit |
 | `bb.spot_check` | scan | `id, created_at, kind, relay, session, claim, outcome, asked_at, insert_day` | one row per spot check: the key of the raw table (`FINAL`, per partition), the relay as canonical URL (v0.3) |
 | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | scan | `pubkey, created_at, id, deletion_requested, content, tags` | winner per author ([#current-state](#current-state)), from `current` |
 | `bb.<statistics table>` | scan | the columns of the item of the document that reads the table, by the rule "Names and types" below: a count under the name of what it counts (`events`, `relays`, `authors`), summed over the insert days; `month` and `day` as dates; a bucket as its two bounds; `as_of` (the cut, a `Date`); `relay` for a table with a relay column. So `bb.replication` gives `month, kind, relays, events` with the denominators, and `bb.overlap` gives `month, relay_a, relay_b, shared, events_a, events_b, jaccard, a_in_b, b_in_a, as_of`. These names hold. Where a section of [statistics.md](statistics.md) lists the columns of a view under the storage names of its table (`k`, `n`, `b`, `relay_url`, `r2_url`, `ins`, a month as `YYYYMM`), that list is an earlier one: [api.md#names](api.md#names) gives the names and the issue | one view per statistics table ([statistics.md#reads](statistics.md#reads)); `relay_reach`, which has no `ins`, has the lookup view `bb.relay_reach(days)` ([statistics.md#relay-reach](statistics.md#relay-reach)) |

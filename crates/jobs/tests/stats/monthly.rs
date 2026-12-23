@@ -2,12 +2,12 @@
 //! `relay_month.sql` beside this one: when a month runs, how a run replaces it, and what a removal keeps. Its clock is
 //! the last insert day that `relay_day` holds, which each test writes.
 
-use bigbrotr_jobs::stats::monthly::{self, Run, Table};
+use bigbrotr_jobs::stats::monthly::{self, Run, Table, whole};
 use bigbrotr_jobs::stats::run::{Session, Slice};
 use bigbrotr_store::ops::prune::{self, History, Month};
 
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
-use crate::run::{apart, limited, memory, sent, slice};
+use crate::run::{apart, at_go_ahead, limited, memory, sent, slice};
 
 pub(crate) const TABLE: Table = Table {
     name: "relay_month",
@@ -402,4 +402,102 @@ async fn a_failed_month_stays_due() {
     rig.pg("DELETE FROM derived WHERE tbl = 'relay_month'")
         .await;
     assert_eq!(due(&rig, D).await, NONE);
+}
+
+// Property: a new installation computes both whole tables on its first closed day; then each runs on the first closed day
+// after a month ends, and not on a day of the month nor on the day after, and only once every table that it reads holds
+// that day. Before the first run a reader finds no row, and during a run, which the test holds at its first go-ahead, the
+// rows of the run before. A run during which a rebuild of a table that it reads began and ended puts nothing in place, and
+// the table stays due. The checkpoint is the month that the run served. Source of truth:
+// docs/spec/statistics.md#monthly-whole, the insert days counted by hand, and the author written for each run.
+#[tokio::test]
+async fn whole_tables_at_month_end() {
+    let rig = crate::author_cohort::rig().await;
+    let clock = async |day: i32| {
+        for table in ["author_day", "author_kind", "author_relay"] {
+            rig.checkpoint(table, day, "ok").await;
+        }
+    };
+    let mine = session(&rig).await;
+    let served = async |table: whole::Table| {
+        let sql = "SELECT checkpoint::text FROM job WHERE name = 'whole:' || $1";
+        let row = rig.db.postgres().query_one(sql, &[&table.name]).await;
+        row.unwrap().get::<_, String>(0)
+    };
+    // An author of 2026-11, in every table that the two read.
+    let author = async |n: u8| {
+        rig.ch(&format!(
+            "INSERT INTO author_day VALUES ('2026-11-05', toFixedString(char({n}), 8))"
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO author_kind VALUES (toFixedString(char({n}), 32), 1, 1, {T}, {T}, {D})"
+        ))
+        .await;
+        rig.ch(&format!(
+            "INSERT INTO author_relay VALUES (toFixedString(char({n}), 8), 1, {D}, 1)"
+        ))
+        .await;
+    };
+    // The authors that the table counts.
+    let total = async |table: whole::Table| {
+        let all = match table.name {
+            "author_dist" => "metric = 'events'",
+            _ => "class = 'cohort'",
+        };
+        let sql = format!("SELECT sum(authors) FROM {} WHERE {all}", table.name);
+        rig.read(&sql).await
+    };
+
+    author(1).await;
+    for table in whole::TABLES {
+        clock(D).await;
+        assert_eq!(total(table).await, ["0"]);
+        assert!(whole::due(&mine, table).await.unwrap());
+        let run = whole::run(rig.job(), &mine, table, &[], ONE).await;
+        assert_eq!(run.unwrap(), Some(D));
+        assert_eq!(total(table).await, ["1"]);
+        assert_eq!(served(table).await, "202611");
+        for day in [D, D + 1, JANUARY - 1] {
+            clock(day).await;
+            assert!(!whole::due(&mine, table).await.unwrap(), "{day}");
+        }
+    }
+    author(2).await;
+    for table in whole::TABLES {
+        // One input behind the others holds the table back.
+        clock(JANUARY).await;
+        rig.checkpoint(table.reads[table.reads.len() - 1], JANUARY - 1, "ok")
+            .await;
+        assert!(!whole::due(&mine, table).await.unwrap());
+        clock(JANUARY).await;
+        assert!(whole::due(&mine, table).await.unwrap());
+        let mut run = std::pin::pin!(whole::run(rig.job(), &mine, table, &[], ONE));
+        let held = at_go_ahead(&rig, run.as_mut()).await;
+        // A rebuild raises the epoch when it begins, and leaves the state as it was when it ends.
+        let read = table.reads[table.reads.len() - 1];
+        held.batch_execute(&format!(
+            "UPDATE derived SET epoch = epoch + 1 WHERE tbl = '{read}'; COMMIT"
+        ))
+        .await
+        .unwrap();
+        assert_eq!(run.await.unwrap(), None);
+        assert_eq!(total(table).await, ["1"]);
+        assert!(whole::due(&mine, table).await.unwrap());
+        let mut run = std::pin::pin!(whole::run(rig.job(), &mine, table, &[], ONE));
+        let held = at_go_ahead(&rig, run.as_mut()).await;
+        assert_eq!(total(table).await, ["1"], "the rows of the run before");
+        held.batch_execute("COMMIT").await.unwrap();
+        assert_eq!(run.await.unwrap(), Some(JANUARY));
+        assert_eq!(total(table).await, ["2"]);
+        assert_eq!(served(table).await, "202612");
+        for day in [JANUARY, JANUARY + 1] {
+            clock(day).await;
+            assert!(!whole::due(&mine, table).await.unwrap(), "{day}");
+        }
+    }
+    rig.checkpoint("author_dist", JANUARY, "rebuilding").await;
+    clock(JANUARY + 31).await;
+    let due = whole::due(&mine, whole::TABLES[1]).await;
+    assert!(!due.unwrap(), "a rebuild has it");
 }

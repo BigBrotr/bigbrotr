@@ -85,7 +85,7 @@ services:
     # (docs/spec/deploy.md#secrets). The harness writes the files (mode 0600) and runs migrate as their owner, the
     # uid:gid of BB_LOAD_USER, so the file rules of docs/spec/security.md#secrets hold.
     user: ${BB_LOAD_USER:?}
-    secrets: [ch_collect, ch_census, ch_reader]
+    secrets: [ch_collect, ch_census, ch_reader, ch_reader_public]
     restart: "no"
     depends_on:
       clickhouse: {condition: service_healthy}
@@ -115,6 +115,7 @@ secrets:
   ch_collect: {file: "${BB_LOAD_DIR:-.}/secrets/ch_collect"}
   ch_census: {file: "${BB_LOAD_DIR:-.}/secrets/ch_census"}
   ch_reader: {file: "${BB_LOAD_DIR:-.}/secrets/ch_reader"}
+  ch_reader_public: {file: "${BB_LOAD_DIR:-.}/secrets/ch_reader_public"}
 
 # The storage policies of docs/spec/data.md#conventions, as in the compose.yaml of the development engines.
 configs:
