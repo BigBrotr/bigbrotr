@@ -1,5 +1,5 @@
 //! The doors of the census role on the engines of compose.yaml: its lock, its last round number and the rows of
-//! `census status` (docs/spec/data.md#postgresql, docs/spec/census.md#check-result, docs/spec/census.md#reading). The
+//! `status census` (docs/spec/data.md#postgresql, docs/spec/census.md#check-result, docs/spec/census.md#reading). The
 //! census reads ClickHouse as its own user `census`. The lock is read in `pg_locks` with the SQL of this file, written
 //! from the PostgreSQL manual ("Advisory locks": a bigint key is `classid`, the high half, and `objid`, the low half,
 //! with `objsubid` 1); the rows are seeded and counted with SQL written here, never read from the store.
@@ -536,7 +536,7 @@ fn health(word: &str) -> Health {
     }
 }
 
-/// The rows of `census status` that the test counts with its own SQL: relays by state and health in the order of the
+/// The rows of `status census` that the test counts with its own SQL: relays by state and health in the order of the
 /// stored words, candidates waiting and expired, rounds `unknown`, `checks` rows.
 async fn counted(db: &TempDb) -> (Vec<RelayCount>, u64, u64, u64, u64) {
     let state = |w: &str| match w {
@@ -649,7 +649,7 @@ async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
         .unwrap();
 }
 
-// Property: each field of `census status` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
+// Property: each field of `status census` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
 // read by the census with the ClickHouse user `census`: the relays of every pair of state and health (an import pseudo
 // relay among them), the health and the start of each run of refusals of an `active` relay (the runs of `dormant` ones
 // are not among them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused
@@ -818,7 +818,7 @@ async fn waits(pg: &Client, name: &str) -> bool {
     n > 0
 }
 
-// Property: the PostgreSQL counts of `census status` come from one committed state (#1740: one REPEATABLE READ READ
+// Property: the PostgreSQL counts of `status census` come from one committed state (#1740: one REPEATABLE READ READ
 // ONLY transaction). The read stops before its count of candidates, on a table lock of the test; a relay and a
 // candidate committed meanwhile are in no count of that read, and in the next one. With a snapshot per statement (READ
 // COMMITTED) the count of candidates, read after the wait, would hold the new candidate. Source of truth: the rows the

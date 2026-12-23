@@ -1,33 +1,26 @@
 {
   "format": "bigbrotr.status/1",
   "bigbrotr": "0.6.0",
-  "as_of_ms": 1810112043000,
+  "as_of_ms": 1815126000000,
   "verdict": {
-    "state": "ok",
-    "reason": null,
-    "fix": []
+    "state": "fail",
+    "reason": "CollectionPaused",
+    "fix": [
+      "bigbrotr status disk"
+    ]
   },
   "setup": [
-    {
-      "id": "backup",
-      "state": "none",
-      "fix": [
-        "set BIGBROTR_BACKUP_URL in .env",
-        "bigbrotr config env",
-        "docker compose up -d"
-      ]
-    },
     {
       "id": "heartbeat",
       "state": "off",
       "fix": [
-        "write the secret file heartbeat_url (deploy.md#monitoring)",
+        "write the URL into the secret file secrets/heartbeat_url",
         "bigbrotr config env",
         "docker compose up -d"
       ]
     }
   ],
-  "config_hash": "3c1f9a02",
+  "config_hash": "5e1d07c2",
   "config_applied": true,
   "generated_current": true,
   "schema": {
@@ -36,65 +29,73 @@
   },
   "roles": {
     "collect": {
-      "state": "running",
-      "since_ms": 1810111862000,
+      "state": "paused",
+      "since_ms": 1810107600000,
       "heartbeat_age_s": 4,
       "relays": {
-        "live": 18,
+        "live": 0,
         "beyond_live_budget": 0,
-        "connecting": 1,
-        "backoff": 1,
-        "paused": 0,
-        "refusing": 0,
-        "history": 19,
-        "history_done": 0
+        "connecting": 1641,
+        "backoff": 159,
+        "paused": 9,
+        "refusing": 3,
+        "history": 1812,
+        "history_done": 1211
       },
       "ingest": {
-        "events_per_s": 6.4,
-        "copies_per_s": 43.1,
-        "dedupe_hit_ratio": 0.997,
-        "repeated_bodies_ratio": 0.0
+        "events_per_s": 0.0,
+        "received_per_s": 0.0,
+        "dedupe_hit_share": 0.0,
+        "repeated_bodies_share": 0.0
       },
       "governor": {
-        "credit_ratio": 1.0,
-        "parts_max": 7,
-        "merge_pool_ratio": 0.03,
-        "wanted": 1204,
+        "credit_share": 0.0,
+        "parts_max": 87,
+        "merge_pool_share": 0.31,
+        "wanted": 12408,
         "delayed_inserts": 0
       },
-      "bottleneck": "none"
+      "history": {
+        "days_left": null,
+        "end": null
+      },
+      "bottleneck": "permits"
     },
     "census": {
       "state": "running",
-      "since_ms": 1810111862000,
+      "since_ms": 1810107600000,
       "heartbeat_age_s": 7,
-      "last_check_ms": 1810111921000,
+      "last_check_ms": 1815125760000,
       "relays": {
-        "up": 19,
-        "flaky": 0,
-        "down": 1,
+        "up": 1640,
+        "flaky": 44,
+        "down": 125,
         "unknown": 0,
-        "refusing": 0,
-        "addresses": 17,
-        "addresses_cdn": 2
+        "refusing": 3,
+        "addresses": 1240,
+        "addresses_cdn": 61
       }
     },
     "serve": {
       "state": "running",
-      "since_ms": 1810111863000,
+      "since_ms": 1810107600000,
       "heartbeat_age_s": 0,
       "listen": "127.0.0.1:7070",
-      "access": "private",
-      "requests": 0
+      "access_mode": "private",
+      "requests": 1204
     },
     "maintain": {
       "state": "idle",
-      "since_ms": 1810111862000,
+      "since_ms": 1810107600000,
       "heartbeat_age_s": 9,
       "next": [
         {
           "job": "backup",
-          "at_ms": 1810198260000
+          "at_ms": 1815126720000
+        },
+        {
+          "job": "backup_verify",
+          "at_ms": 1815128520000
         }
       ],
       "keep": null,
@@ -102,20 +103,34 @@
       "rank": null
     }
   },
+  "seen": {
+    "events": 857204118,
+    "sightings": 8301402211,
+    "relays": 1702,
+    "since_ms": 1801563120000,
+    "events_today": 401220,
+    "events_yesterday": 1104871
+  },
+  "traffic": {
+    "month_bytes": 1500000000000,
+    "cap_bytes": 6000000000000,
+    "cap_reached_ms": null
+  },
   "lag": {
-    "admit_s": 0.03,
+    "admit_s": null,
     "epoch_s": 2.0,
-    "chain_s": 0.07,
+    "chain_s": 0.31,
     "derived_s": 0.9,
-    "live_p95_s": 1.8
+    "live_p95_s": null
   },
   "disk": {
-    "used_bytes": 312004118,
-    "free_bytes": 212118002176,
-    "refuse_bytes": 10000000000,
-    "collection_stop_bytes": 13300000000,
-    "history_stop_bytes": 16700000000,
-    "days_to_history_stop": null
+    "used_bytes": 412004118000,
+    "free_bytes": 41000000000,
+    "volume_bytes": 466000000000,
+    "refuse_bytes": 31000000000,
+    "collection_guard_bytes": 41300000000,
+    "history_guard_bytes": 51700000000,
+    "days_to_history_guard": 0
   },
   "memory": {
     "collect": {
@@ -123,26 +138,26 @@
       "limit_bytes": 1638924288
     },
     "clickhouse": {
-      "used_bytes": 2900000000,
+      "used_bytes": null,
       "limit_bytes": 3629046637
     },
     "postgres": {
-      "used_bytes": 120000000,
+      "used_bytes": null,
       "limit_bytes": 175599030
     }
   },
   "backup": {
-    "target": null,
-    "last_ok_ms": null,
+    "target": "s3",
+    "last_ok_ms": 1815014400000,
     "verify": {
-      "cycle_done": 0,
-      "cycle_total": 0,
+      "cycle_done": 41,
+      "cycle_total": 112,
       "last_failure_ms": null
     }
   },
   "notify": {
     "on": true,
-    "last_sent_ms": 1810111990000,
+    "last_sent_ms": 1815124320000,
     "last_error": null
   },
   "heartbeat": {
@@ -150,6 +165,55 @@
     "last_sent_ms": null,
     "last_error": null
   },
-  "alerts": [],
+  "alerts": [
+    {
+      "name": "CollectionPaused",
+      "severity": "critical",
+      "since_ms": 1815124320000,
+      "value": "41 GB free, live stops below 41 GB",
+      "fix": [
+        "bigbrotr status disk"
+      ],
+      "doc": "https://bigbrotr.com/docs/0.6/alerts#collection-paused"
+    },
+    {
+      "name": "DiskLow",
+      "severity": "warn",
+      "since_ms": 1814872800000,
+      "value": "41 GB free, below 62 GB",
+      "fix": [
+        "bigbrotr status disk"
+      ],
+      "doc": "https://bigbrotr.com/docs/0.6/alerts#disk-low"
+    },
+    {
+      "name": "HistoryCreditZero",
+      "severity": "warn",
+      "since_ms": 1815033480000,
+      "value": "credit 0 for 26 h",
+      "fix": [
+        "bigbrotr status history"
+      ],
+      "doc": "https://bigbrotr.com/docs/0.6/alerts#history-credit-zero"
+    },
+    {
+      "name": "BackupLate",
+      "severity": "warn",
+      "since_ms": 1815108000000,
+      "value": "last backup 31 h ago",
+      "fix": [
+        "bigbrotr backup run"
+      ],
+      "doc": "https://bigbrotr.com/docs/0.6/alerts#backup-late"
+    }
+  ],
+  "alerts_ended": [
+    {
+      "name": "RefusedHigh",
+      "severity": "warn",
+      "since_ms": 1815061200000,
+      "ended_ms": 1815084600000
+    }
+  ],
   "warnings": []
 }

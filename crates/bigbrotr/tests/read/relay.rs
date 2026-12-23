@@ -168,7 +168,7 @@ async fn header_names_url_and_number() {
         assert!(show.starts_with("wss://nos.lol:8080\trelay 18\t"), "{show}");
         let status = run(&["status", "relay", name], &no_clickhouse);
         assert!(
-            status.starts_with("wss://nos.lol:8080 · relay 18 · "),
+            status.starts_with("wss://nos.lol:8080\trelay 18\t"),
             "{status}"
         );
         let (code, question) = terminal::run(&["relay", "block", name], "", |script| {

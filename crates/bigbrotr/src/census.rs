@@ -1,4 +1,4 @@
-//! The census role, `census status` and `health census` (docs/spec/census.md#life-cycle, docs/spec/cli.md#census):
+//! The census role and `health census` (docs/spec/census.md#life-cycle, docs/spec/cli.md#short-commands):
 //! the file of `-c`, the engines of the environment, the census lock, the dialer of the role, the seed list, the
 //! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the status row beside it is
 //! `heartbeat`; the document and the readiness rule are `bigbrotr_census::status`.
@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::installation::Installation;
-use bigbrotr_census::{CensusCmd, cycle, status};
+use bigbrotr_census::{cycle, status};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
@@ -31,15 +31,6 @@ use crate::config::{self, Relays, Service};
 use crate::date::now_ms;
 use heartbeat::{Heartbeat, WRITE_WAIT};
 
-/// `bigbrotr census` or `bigbrotr census status`.
-pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
-    if cmd.is_role() {
-        role(global, out)
-    } else {
-        status_command(global, out)
-    }
-}
-
 /// `bigbrotr census`: exit 0 after SIGTERM once the last closed round is committed, 130 after SIGINT; 2 with a file
 /// that `config check` refuses, before any engine or relay is reached; 1 when another census holds the database (one
 /// line on stderr), when the lock is lost while it runs, or when an engine does not answer. The lock is taken before
@@ -47,7 +38,7 @@ pub(crate) fn command(cmd: &CensusCmd, global: &Global, out: &Out) -> u8 {
 /// census gap of the file, which its start line logs, enters the seed list of this release, and with `relays =
 /// "discovered"` validates the candidates; with a list it enters the listed URLs (docs/spec/census.md#scope). Its
 /// `role_status` row is written beside the rounds (`Heartbeat`): exit 0 and exit 130 leave it `stopped`.
-fn role(global: &Global, out: &Out) -> u8 {
+pub(crate) fn role(global: &Global, out: &Out) -> u8 {
     let seeds = Seeds::load();
     let list = urls(seeds.as_ref());
     let config = match config::start(&global.config, Service::Census, seeds, out) {
@@ -206,32 +197,22 @@ fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
     }
 }
 
-/// `bigbrotr census status`: the document `bigbrotr.census.status/1`, or its text. The file gives the canary pool: its
-/// `[census] canary`, or else the seed list. Exit 2 with a file that `config check` refuses.
-fn status_command(global: &Global, out: &Out) -> u8 {
-    let list = urls(Seeds::load().as_ref());
-    let config = match crate::checked_file(global, out, "census status does not run") {
-        Ok((config, _)) => config,
-        Err(code) => return code,
-    };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let read = runtime.block_on(async {
-        let store = Store::connect(&ch, &pg).await?;
-        let s = store.census_status().await?;
-        let (mut pools, as_of) = (Pools::new(&config.canary, &list), now_ms());
-        let beside = status::beside(&store, &s, &mut pools, as_of).await?;
-        Ok::<_, LookupError>(status::document(&s, &beside, as_of))
-    });
-    match read {
-        Ok(doc) => out.document(&doc, |style| crate::render::census::status(&doc, style)),
-        Err(LookupError::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
-        Err(e) => {
-            Failure::internal("census status has no document".into(), e.to_string()).print(out)
-        }
-    }
+/// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
+pub(crate) fn pools(config: &config::Config) -> Pools {
+    Pools::new(&config.canary, &urls(Seeds::load().as_ref()))
+}
+
+/// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives.
+pub(crate) async fn document(
+    ch: &str,
+    pg: &str,
+    pools: &mut Pools,
+) -> Result<status::CensusStatusDoc, LookupError> {
+    let store = Store::connect(ch, pg).await?;
+    let read = store.census_status().await?;
+    let as_of = now_ms();
+    let beside = status::beside(&store, &read, pools, as_of).await?;
+    Ok(status::document(&read, &beside, as_of))
 }
 
 /// `bigbrotr health census`: exit 0 when ready, else 1 with one line on stderr. One try: Compose runs it again.

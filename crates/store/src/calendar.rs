@@ -98,16 +98,30 @@ pub(crate) fn day(ms: i64) -> u16 {
     u16::try_from(ms.div_euclid(DAY_MS).clamp(0, i64::from(u16::MAX))).unwrap_or(u16::MAX)
 }
 
+/// The one partition of every `created_at` before 2020.
+pub(crate) const BEFORE_2020: u32 = 0;
+/// The one partition of every `created_at` from 2040.
+pub(crate) const FROM_2040: u32 = 1;
+
 /// The partition of `events` and `sightings`: `mon(created_at)` of docs/spec/data.md#conventions.
 pub(crate) fn partition(created_at: u64) -> u32 {
     if created_at < 1_577_836_800 {
-        return 0;
+        return BEFORE_2020;
     }
     if created_at >= 2_208_988_800 {
-        return 1;
+        return FROM_2040;
     }
     let (year, month, _) = civil(created_at / DAY_S);
     u32::try_from(year * 100 + month).unwrap_or(1)
+}
+
+/// The name of a partition value: `before 2020`, `from 2040` or `YYYY-MM`.
+pub(crate) fn partition_name(v: u32) -> String {
+    match v {
+        BEFORE_2020 => "before 2020".to_owned(),
+        FROM_2040 => "from 2040".to_owned(),
+        _ => Month::of_value(v).to_string(),
+    }
 }
 
 /// A month, `YYYY-MM`.
@@ -161,7 +175,8 @@ impl Month {
         }
     }
 
-    pub(crate) fn next(self) -> Month {
+    /// The month after it.
+    pub fn next(self) -> Month {
         if self.month == 12 {
             Month::new(self.year + 1, 1)
         } else {

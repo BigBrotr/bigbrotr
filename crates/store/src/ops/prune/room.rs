@@ -184,7 +184,7 @@ pub(super) fn stopped(run: &Run, why: &str) -> String {
 /// The way out of a rewrite with no room: a drop, then the same prune, `flags`, which goes on where it stopped.
 pub(super) fn fix(flags: &str) -> String {
     format!(
-        "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr status --why \
+        "free space first: bigbrotr prune --before YYYY-MM drops whole months under every guard (bigbrotr status \
          disk lists them), then run the same prune again, which goes on where it stopped: bigbrotr prune {flags}"
     )
 }
