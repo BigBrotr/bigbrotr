@@ -219,3 +219,65 @@ async fn marks_author_counts() {
         [mark(1), raised, mark(1984)]
     );
 }
+
+// Property: richer rows that came after the rebuild of a mark queue nothing while that rebuild is six days old. At seven
+// days, to the second, `deletion` is built again: it holds the targets of the richer request, as a rebuild of the same
+// record from nothing gives them, `late` is 0 and nothing runs again. The mark of another kind stays as it is. Source of truth: docs/spec/statistics.md#level-raise, rule 4, the request written here, and a
+// second record.
+#[tokio::test]
+async fn late_rebuild_after_7_days() {
+    let rows = "SELECT * FROM deletion FINAL ORDER BY ALL";
+    let request = |level: &'static str| {
+        let e = Ev::new(5, &hex32(1, 1), T, &hex32(2, 2), D).level(level);
+        let targets = [hex32(3, 3), hex32(3, 4)];
+        let tags = if level == "meta" { &[][..] } else { &targets };
+        tags.iter().fold(e, |e, id| e.tag(&["e", id]))
+    };
+    let rig = crate::rebuild::rig().await;
+    rig.write(&[
+        request("meta"),
+        Ev::new(1, &hex32(1, 1), T, &hex32(3, 3), D),
+    ])
+    .await;
+    rig.run(D).await;
+    assert_eq!(rig.read(rows).await, [""; 0]);
+    rig.write(&[request("full")]).await;
+    let secs = |day: i32| {
+        let at = after(day).duration_since(std::time::UNIX_EPOCH);
+        at.unwrap().as_secs()
+    };
+    rig.pg(&format!(
+        "INSERT INTO level_raise (tbl, kind, raised, state, late, rebuilt_at) VALUES \
+         ('deletion', 5, to_timestamp({T}), 'done', 3, to_timestamp({})), \
+         ('deletion', 62, to_timestamp({T}), 'done', 0, to_timestamp({}))",
+        secs(D - 6),
+        secs(D - 6)
+    ))
+    .await;
+    let trigger = async || rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
+    let mark = |kind: u16, late: u32| format!("deletion {kind} done {late} {T} true");
+    assert!(trigger().await.is_none());
+    rig.pg(
+        "UPDATE level_raise SET rebuilt_at = rebuilt_at - interval '1 day' + interval '1 second'",
+    )
+    .await;
+    assert!(trigger().await.is_none());
+    assert_eq!(marks(&rig, "deletion").await, [mark(5, 3), mark(62, 0)]);
+
+    rig.pg("UPDATE level_raise SET rebuilt_at = rebuilt_at - interval '1 second'")
+        .await;
+    assert!(trigger().await.unwrap().failed.is_empty());
+    assert_eq!(marks(&rig, "deletion").await, [mark(5, 0), mark(62, 0)]);
+    let fresh = Rig::new().await;
+    fresh
+        .write(&[
+            request("full"),
+            Ev::new(1, &hex32(1, 1), T, &hex32(3, 3), D),
+        ])
+        .await;
+    fresh.run(D).await;
+    let got = rig.read(rows).await;
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert_eq!(got, fresh.read(rows).await);
+    assert!(trigger().await.is_none());
+}

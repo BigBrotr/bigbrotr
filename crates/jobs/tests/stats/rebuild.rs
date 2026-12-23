@@ -52,7 +52,7 @@ fn all() -> Vec<&'static str> {
 }
 
 /// A rig whose tables of the month end have a checkpoint too, and every one names the loaded relay map.
-async fn rig() -> Rig {
+pub(crate) async fn rig() -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
     whole_rows(&rig).await;
@@ -1106,8 +1106,7 @@ async fn triggers() {
 }
 
 // Property: a raise of kind 5 from `meta` rebuilds `deletion` one day after it and not before, with the targets of the
-// request that is richer now; its mark is `done` then, and nothing runs again. Richer rows that came after that rebuild
-// run it again seven days after it, and not before, and the mark counts from 0. Source of truth:
+// request that is richer now; its mark is `done` then, and nothing runs again. Source of truth:
 // docs/spec/statistics.md#level-raise, with the times written here.
 #[tokio::test]
 async fn trigger_after_a_level_raise() {
@@ -1141,14 +1140,6 @@ async fn trigger_after_a_level_raise() {
     assert_eq!(rig.read(targets).await, [hex32(3, 3)]);
     assert_eq!(state().await, format!("done 0 {}", secs(at(D))));
     assert!(trigger(&rig, D).await.is_none());
-
-    rig.pg("UPDATE level_raise SET late = 3, rebuilt_at = rebuilt_at - interval '7 days' + interval '1 second'")
-        .await;
-    assert!(trigger(&rig, D).await.is_none());
-    rig.pg("UPDATE level_raise SET rebuilt_at = rebuilt_at - interval '1 second'")
-        .await;
-    assert!(trigger(&rig, D).await.is_some());
-    assert_eq!(state().await, format!("done 0 {}", secs(at(D))));
 }
 
 // Property: a table whose statement fails, in the fill of a month, in the run of a month of a monthly table or in a chunk
