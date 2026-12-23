@@ -26,6 +26,7 @@ use super::{Asks, Held, Rule, Side, measure};
 use crate::Error;
 use crate::catch_all::{NO_RESULT_MS, RETEST_MS, is_due, random_path};
 use crate::checks::{PARALLEL, system_time};
+use crate::part::Use;
 use crate::validate::{LADDER_MS, Outcome};
 
 /// A pass on a host starts no test, and a validation pass no attempt, this much after the pass began (start value): a
@@ -218,6 +219,10 @@ impl<'a, A: Asks> Tester<'a, A> {
                 plan::next(&view, &memory, now, &done)
             };
             let Some(task) = next else { return Ok(tally) };
+            let Some(_unit) = self.asks.unit(&host, Use::Alias) else {
+                tally.held += 1;
+                return Ok(tally);
+            };
             done.push(task.clone());
             // On the heap: the future of a test holds the dials of its steps.
             let ran = match &task {

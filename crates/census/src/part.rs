@@ -17,7 +17,7 @@ const WAITS_MS: i64 = 900_000;
 
 /// What takes a unit of the rest.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) enum Use {
+pub enum Use {
     /// The check of a `dormant` relay.
     Dormant,
     /// An attempt on a candidate, with its alias test.
@@ -81,9 +81,9 @@ pub(crate) struct Parts {
     hosts: Arc<Mutex<Hosts>>,
 }
 
-/// An open unit of the rest of a host; its drop ends it.
-#[derive(Debug)]
-pub(crate) struct Unit {
+/// An open unit of the rest of a host; its drop ends it. The default one is of no host.
+#[derive(Debug, Default)]
+pub struct Unit {
     host: String,
     hosts: Arc<Mutex<Hosts>>,
 }

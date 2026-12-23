@@ -32,6 +32,7 @@ use futures_util::StreamExt;
 use crate::Error;
 use crate::alias::{Asks, Entry, PASS_MS, Tester, turn_of};
 use crate::checks::{Net, PARALLEL, TOR_PARALLEL, system_time};
+use crate::part::{Share, Use};
 
 /// The attempts of a candidate, in ms after the first: +0, +10 min, +1 h, +1 day, +7 days (start values,
 /// docs/spec/census.md#validation). After the failure of the last one the candidate is `expired`.
@@ -78,7 +79,7 @@ pub async fn attempt<R: Resolve + Sync>(net: &Net<R>, url: &RelayUrl, at_ms: i64
     let _place = net.tor_place(url.network()).await;
     // The dial counts in the hour that it starts in, which a wait for the turn can have reached after `at_ms`.
     let at = system_time(net.clock.unix_ms());
-    match budget(net, url, at).await {
+    match budget(net, url, at, Share::Unit).await {
         Budget::Dial => {}
         Budget::Paused(until) => return Outcome::Later(until),
         Budget::Late => return Outcome::Late,
@@ -112,12 +113,19 @@ pub(crate) enum Budget {
     Late,
 }
 
-/// The budget of one dial to `url` at `at`: its room (`room`), then its count (`Coordination::count_url`).
-pub(crate) async fn budget<R>(net: &Net<R>, url: &RelayUrl, at: SystemTime) -> Budget {
+/// The budget of one dial to `url` at `at`: its room (`room`), then its count, in the part of the census with `share`
+/// and in the shared budget (`Coordination::count_url`).
+pub(crate) async fn budget<R>(
+    net: &Net<R>,
+    url: &RelayUrl,
+    at: SystemTime,
+    share: Share,
+) -> Budget {
     let room = room(net, url, at, (0, 0)).await;
     if room != Budget::Dial {
         return room;
     }
+    net.parts.count(url.host(), share, bigbrotr_core::unix_ms(at));
     match net.coordination.count_url(url, at).await {
         Ok(_) => Budget::Dial,
         Err(e) => {
@@ -246,7 +254,9 @@ pub fn seeds(urls: &[RelayUrl], at_ms: i64) -> Vec<Candidate> {
 
 /// One pass: the candidates due at the time of `clock` (`Store::due_candidates`) on the networks that the dialer dials,
 /// the URLs of one host one after the other in the order of `alias::turn_of`, each in the turn of the host, at
-/// most `PARALLEL` hosts at once, and `TOR_HOSTS` on Tor beside them; no attempt starts `PASS_MS` after the pass. An attempt is steps 1 to 3, then the
+/// most `PARALLEL` hosts at once, and `TOR_HOSTS` on Tor beside them; no attempt starts `PASS_MS` after the pass. The
+/// pass reads past the candidates of a host whose part of the hour is spent (`Asks::full`). An attempt is a unit of that
+/// part (`Asks::unit`): steps 1 to 3, then the
 /// alias test where one applies (`Tester::entry`). Each outcome is written as soon as its attempt ends, with the time
 /// of `clock` at the start of the attempt. A candidate that another writer took meanwhile (a `relay block`, a listed
 /// URL), or whose count another attempt changed meanwhile, gets no write (`CensusLock::validated`). Returns the tally
@@ -258,12 +268,13 @@ pub async fn pass<A: Asks>(
     clock: &dyn chain::Clock,
 ) -> Result<Tally, Error> {
     let start = clock.now_ms();
+    let full = tester.asks.full();
     let mut due = Vec::new();
     // Each network by itself: an attempt on Tor can take 40 s, and a backlog of them would leave no place to clearnet.
     for network in [Network::Clearnet, Network::Tor] {
         if tester.asks.dials(network) {
             let read = store
-                .due_candidates(system_time(start), &[network], PASS_MAX)
+                .due_candidates(system_time(start), &[network], &full, PASS_MAX)
                 .await;
             due.extend(read.map_err(Error::Store)?);
         }
@@ -321,6 +332,11 @@ async fn host<A: Asks>(
         if at_ms >= until {
             break;
         }
+        // With no room for one attempt the host has none for the next one.
+        let Some(_unit) = tester.asks.unit(c.url.host(), Use::Validation) else {
+            tally.late += 1;
+            break;
+        };
         let mut outcome = tester.asks.attempt(&c.url, at_ms).await;
         let mut held = false;
         if outcome == Outcome::Passed {

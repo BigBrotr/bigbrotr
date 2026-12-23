@@ -775,7 +775,11 @@ fn refusal_run() {
             false,
         ),
         (vec![http(t, 503, true, true, 0)], Words::Refuses, false),
-        (vec![http(t, 401, false, false, 0)], Words::RefusesDaily, true),
+        (
+            vec![http(t, 401, false, false, 0)],
+            Words::RefusesDaily,
+            true,
+        ),
         (
             vec![
                 http(t, 402, false, true, 0),
@@ -1037,9 +1041,8 @@ fn table_outcome(a: &Attempt) -> Option<Outcome> {
         CheckStatus::Unknown => Some(Outcome::Unknown),
         CheckStatus::Fail => Some(
             match (a.open.reason, a.open.http_status, a.open.retry_after) {
-                (Some(Http), Some(401 | 402 | 403 | 429 | 451), _) | (Some(Http), Some(503), true) => {
-                    Outcome::Refused
-                }
+                (Some(Http), Some(401 | 402 | 403 | 429 | 451), _)
+                | (Some(Http), Some(503), true) => Outcome::Refused,
                 _ => Outcome::Failed,
             },
         ),

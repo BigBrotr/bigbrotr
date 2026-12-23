@@ -181,10 +181,7 @@ pub struct Filter {
 impl Filter {
     /// It names no event: a time window and a `limit` at most.
     pub(crate) fn is_open(&self) -> bool {
-        self.ids.is_none()
-            && self.authors.is_none()
-            && self.kinds.is_none()
-            && self.tags.is_empty()
+        self.ids.is_none() && self.authors.is_none() && self.kinds.is_none() && self.tags.is_empty()
     }
 
     pub fn matches(&self, e: &Event) -> bool {

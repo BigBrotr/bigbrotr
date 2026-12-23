@@ -377,7 +377,10 @@ mod monitor {
         assert_eq!((read.ms.is_some(), read.events), (true, Some(1)));
         let asked = &net.counters(0).reqs[0].filters[0];
         let kinds = asked.kinds.as_ref().unwrap();
-        assert_eq!(kinds.iter().map(|k| k.0).collect::<Vec<_>>(), [0, 1, 3, 10002]);
+        assert_eq!(
+            kinds.iter().map(|k| k.0).collect::<Vec<_>>(),
+            [0, 1, 3, 10002]
+        );
         assert_eq!(asked.limit, Some(1));
     }
 

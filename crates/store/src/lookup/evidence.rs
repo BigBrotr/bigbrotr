@@ -125,6 +125,24 @@ pub(super) async fn lines(
         .map_err(ch_error(AT))
 }
 
+/// Whether the socket of collect delivered in each of `rounds` since the last census check of `lines`, that of the check
+/// included (docs/spec/census.md#cadence).
+pub(super) fn delivers(rounds: &[census_reads::Round], lines: &[Line]) -> bool {
+    let made = |l: &&Line| l.kind == "open" && l.census() && l.status != "skip";
+    let Some(last) = lines.iter().rev().find(made) else {
+        return false;
+    };
+    let live = |r: &census_reads::Round| {
+        let mut rows = lines.iter().filter(|l| l.kind == "live");
+        rows.any(|l| l.at_ms < r.finished_ms && l.last_at_ms >= r.started_ms)
+    };
+    let mut since = rounds
+        .iter()
+        .filter(|r| r.finished_ms > last.at_ms)
+        .peekable();
+    since.peek().is_some() && since.all(live)
+}
+
 /// The rows of `checks` that `facts` reads.
 pub(super) enum Rows<'r> {
     /// Every `open`, `read` and `live` row of one relay (id, host).

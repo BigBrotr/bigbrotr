@@ -115,12 +115,13 @@ pub async fn attempt(c: &impl GenericClient, url: &RelayUrl, a: &Attempt) -> Res
     Ok(changed == 1)
 }
 
-/// The `waiting` rows of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`. A row with
-/// no `next_attempt_at` has no attempt planned and is never due.
+/// The `waiting` rows of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`, past those of
+/// the hosts `without` (`RelayUrl::host`). A row with no `next_attempt_at` has no attempt planned and is never due.
 pub async fn due(
     c: &impl GenericClient,
     now: SystemTime,
     networks: &[Network],
+    without: &[String],
     limit: i64,
 ) -> Result<Vec<Candidate>, Error> {
     let at = "read the due candidates";
@@ -130,8 +131,9 @@ pub async fn due(
             "SELECT url, discovered_at, discovered_source, discovered_from, last_mentioned_at, attempts, \
                next_attempt_at, last_reason, status FROM candidate \
              WHERE status = 'waiting' AND next_attempt_at <= $1 AND network = ANY($2) \
-             ORDER BY next_attempt_at, url LIMIT $3",
-            &[&now, &networks, &limit],
+               AND substring(url FROM '^wss?://(\\[[^]]*\\]|[^:/]+)') <> ALL($3) \
+             ORDER BY next_attempt_at, url LIMIT $4",
+            &[&now, &networks, &without, &limit],
         )
         .await
         .map_err(pg_error(at))?;

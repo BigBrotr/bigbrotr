@@ -12,7 +12,13 @@ fn class_table() {
     // The refused row.
     assert_eq!(Refusal::from_upgrade(429, false), Some(Refusal::Http(429)));
     // A login, a payment, a block and a legal reason are a flat no; a rate and a 503 say "later".
-    for (status, no) in [(401, true), (402, true), (403, true), (451, true), (429, false)] {
+    for (status, no) in [
+        (401, true),
+        (402, true),
+        (403, true),
+        (451, true),
+        (429, false),
+    ] {
         let refusal = Refusal::from_upgrade(status, false).unwrap();
         assert_eq!((refusal, refusal.is_no()), (Refusal::Http(status), no));
     }

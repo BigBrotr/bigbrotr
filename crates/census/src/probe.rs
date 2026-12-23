@@ -34,9 +34,10 @@ use futures_util::stream::FuturesUnordered;
 use serde_json::Value;
 use tokio::sync::SemaphorePermit;
 
-use crate::checks::{HOST_GAP, Net, PARALLEL, Turn, system_time};
+use crate::checks::{Net, PARALLEL, Turn, system_time};
 use crate::installation::Installation;
 use crate::monitor::{self, METHOD, NOTICE_TEXT};
+use crate::part::{Share, Use};
 
 /// NIP-78, addressable: a write replaces the event of its slot.
 pub const KIND: Kind = Kind(30078);
@@ -412,6 +413,10 @@ impl Probes {
             self.past(w.relay.id, |p| p.take(&fact(&row)));
             return vec![row];
         }
+        let (host, now_ms) = (w.relay.url.host(), w.clock.now_ms());
+        let Some(_unit) = w.net.parts.unit(host, Use::Probe, now_ms) else {
+            return Vec::new();
+        };
         match step {
             Step::Stored(slot) => self.stored(&w, slot).await.into_iter().collect(),
             Step::Retained => self.retained(&w, ProbeSlot::H).await.into_iter().collect(),
@@ -436,7 +441,7 @@ impl Probes {
     /// `write`: the new event of `slot`, and the answer of the relay. `None`: it has to wait.
     async fn write<R: Resolve + Sync>(&self, w: &Work<'_, R>, slot: ProbeSlot) -> Option<CheckRow> {
         // An `EVENT` is no request of docs/spec/collect.md#limits: its turn asks for no room.
-        let turn = w.net.host_turn(&w.relay.url, HOST_GAP).await;
+        let turn = w.net.host_turn(&w.relay.url).await;
         let (at_ms, opened, _place) = w.open(turn).await?;
         let event = event(w.signer, slot, at_ms, w.declared.expiration);
         let mut row = w.row(CheckKind::Write, at_ms, slot, Some(event.id));
@@ -561,7 +566,8 @@ impl<R: Resolve + Sync> Work<'_, R> {
         if at_ms >= self.finished {
             return None;
         }
-        self.net.budget(&self.relay, at_ms, 0).await.ok()?;
+        let budget = self.net.budget(&self.relay, at_ms, 0, Share::Unit);
+        budget.await.ok()?;
         let net = self.net;
         let opened = turn
             .open(publish::open(

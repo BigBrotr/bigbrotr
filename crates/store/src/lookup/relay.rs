@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{
     Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
     RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
-use bigbrotr_core::pace::{HOST_PER_HOUR, OPEN_READ_S, host_interval_s};
+use bigbrotr_core::pace::{LIVE_OPEN_READ_S, OPEN_READ_S, host_part};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
 use bigbrotr_core::retry;
 use bigbrotr_core::time::Date;
@@ -89,7 +89,12 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: health(&r, measured.facts.as_ref(), host_active, now_ms),
+        health: health(
+            &r,
+            measured.facts.as_ref(),
+            collect.host_plan(host_active).interval_s,
+            now_ms,
+        ),
         collected,
         class: r.class,
         aliases: aliases(&reads, &r.url).await?,
@@ -221,7 +226,8 @@ impl Measured {
             now_ms,
         );
         let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
-        let pace = pace(r, collect, words, &lines, host_active)?;
+        let delivers = evidence::delivers(&rounds, &lines);
+        let pace = pace(r, collect, words, &lines, (host_active, delivers))?;
         Ok(Measured {
             refused: Refused {
                 last: "7d".to_owned(),
@@ -288,23 +294,18 @@ fn census_runs(r: &Registered, now_ms: i64) -> bool {
         .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS)
 }
 
-/// The health that a surface shows at `now_ms`, on a host with `host_active` active relays: the word of the census, or
+/// The health that a surface shows at `now_ms`, on a host with the interval `host_s`: the word of the census, or
 /// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
 /// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
 /// alike.
-pub(super) fn health(
-    r: &Registered,
-    facts: Option<&Facts>,
-    host_active: u64,
-    now_ms: i64,
-) -> Health {
+pub(super) fn health(r: &Registered, facts: Option<&Facts>, host_s: u32, now_ms: i64) -> Health {
     if r.state != RelayState::Active {
         return r.health;
     }
     let Some(f) = facts.filter(|_| census_runs(r, now_ms)) else {
         return Health::Unknown;
     };
-    if evidence_ms(r, f) >= Some(holds_from(r, f, host_active, now_ms)) {
+    if evidence_ms(r, f) >= Some(holds_from(r, f, host_s, now_ms)) {
         r.health
     } else {
         Health::Unknown
@@ -317,7 +318,7 @@ pub(super) fn health(
 pub(super) fn live_from(
     r: &Registered,
     facts: Option<&Facts>,
-    host_active: u64,
+    host_s: u32,
     now_ms: i64,
 ) -> Option<i64> {
     if r.state != RelayState::Active || r.health == Health::Unknown || !census_runs(r, now_ms) {
@@ -325,8 +326,8 @@ pub(super) fn live_from(
     }
     let no_row = Facts::default();
     let f = facts.unwrap_or(&no_row);
-    let outside_a_pause = now_ms - 3 * i64::from(interval_s(r, host_active)) * 1_000;
-    (evidence_ms(r, f) < Some(outside_a_pause)).then(|| holds_from(r, f, host_active, now_ms))
+    let outside_a_pause = now_ms - 3 * i64::from(interval_s(r, host_s)) * 1_000;
+    (evidence_ms(r, f) < Some(outside_a_pause)).then(|| holds_from(r, f, host_s, now_ms))
 }
 
 /// The newest evidence of `r`. The census does not check a `down` relay that collect reads, so the connections of
@@ -336,38 +337,38 @@ fn evidence_ms(r: &Registered, f: &Facts) -> Option<i64> {
     f.checked_ms.max(f.live_ms).max(collect_ms)
 }
 
-/// The longest interval of `r` outside a pause of its host.
-fn interval_s(r: &Registered, host_active: u64) -> u32 {
-    let host = host_interval_s(host_active);
+/// The longest interval of `r` outside a pause of its host, whose interval is `host_s`.
+fn interval_s(r: &Registered, host_s: u32) -> u32 {
     if r.health == Health::Down {
-        host.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX))
+        host_s.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX))
     } else {
-        host
+        host_s
     }
 }
 
 /// From when on evidence keeps the word of `r`: 3 times its longest interval before `now_ms`. The interval is at least
 /// 24 h while the end of a pause of its host, or a check that the pause skipped, is newer than its evidence and than
 /// its last contact.
-fn holds_from(r: &Registered, f: &Facts, host_active: u64, now_ms: i64) -> i64 {
+fn holds_from(r: &Registered, f: &Facts, host_s: u32, now_ms: i64) -> i64 {
     let paused_ms = r.refused_until_ms.max(f.paused_ms);
     let contact_ms = f
         .last_ms
         .max(f.contact_ms.filter(|_| r.health == Health::Down));
-    let mut longest_s = interval_s(r, host_active);
+    let mut longest_s = interval_s(r, host_s);
     if paused_ms > evidence_ms(r, f).max(contact_ms) {
         longest_s = longest_s.max(DAILY_S);
     }
     now_ms - 3 * i64::from(longest_s) * 1_000
 }
 
-/// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#pace, step 2).
+/// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#cadence and
+/// #host-part). `delivers`: the socket of collect does since the last check.
 fn pace(
     r: &Registered,
     collect: &Collect,
     words: Option<Words>,
     lines: &[evidence::Line],
-    host_active: u64,
+    (host_active, delivers): (u64, bool),
 ) -> Result<Option<Pace>, LookupError> {
     if matches!(r.state, RelayState::Alias | RelayState::Blocked) || !collect.holds(&r.url) {
         return Ok(None);
@@ -381,13 +382,13 @@ fn pace(
             u32::try_from(wait.as_secs().max(retry::FIRST_HOUR_MAX_S)).unwrap_or(u32::MAX)
         }
         _ if refuses_403 => DAILY_S,
+        (_, Health::Up) if delivers => LIVE_OPEN_READ_S,
         _ => OPEN_READ_S,
     };
-    // the host ceiling lengthens only the interval of an answering relay
-    let interval = if base == OPEN_READ_S {
-        host_interval_s(host_active)
-    } else {
-        base
+    // A dormant relay does not stand in the line of its host.
+    let interval = match r.state {
+        RelayState::Dormant => base,
+        _ => base.max(collect.host_plan(host_active).interval_s),
     };
     Pace::try_from(PaceFields {
         interval_s: interval,
@@ -395,7 +396,7 @@ fn pace(
         stretched: interval > base,
         host: r.host.1.clone(),
         host_active_relays: host_active,
-        host_ceiling_per_h: HOST_PER_HOUR,
+        host_ceiling_per_h: host_part(collect.runs),
     })
     .map(Some)
     .map_err(rule)

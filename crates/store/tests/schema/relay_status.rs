@@ -116,15 +116,9 @@ async fn list_equals_read() {
         relay_status::count_connection(pg, r, t(DAY_START + 12))
             .await
             .unwrap();
-        relay_status::count_refusal(
-            pg,
-            r,
-            t(DAY_START + 13),
-            Refusal::Http(429),
-            true,
-        )
-        .await
-        .unwrap();
+        relay_status::count_refusal(pg, r, t(DAY_START + 13), Refusal::Http(429), true)
+            .await
+            .unwrap();
     }
     let listed = list_matches_reads(&db, &relays, &[idle]).await;
     // The values are the written ones, so `read` is no second copy of a wrong decoder.

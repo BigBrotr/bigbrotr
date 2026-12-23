@@ -11,6 +11,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::pace::host_part;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, NewConnection, Table};
 use bigbrotr_store::coordination::Coordination;
@@ -26,14 +27,12 @@ const READ_EVERY: Duration = Duration::from_secs(10);
 /// The connections of the census to one relay in an hour, two checks and one NIP-11 `GET`
 /// (docs/spec/collect.md#limits): collect leaves them free, also before the census opens them.
 const CENSUS_PER_RELAY: usize = 3;
-/// What the census opens to one relay between two reads, at most: a `GET`, or a redirect to the relay, comes 20 s after
-/// the connection before it, and an open 1 s after that (docs/spec/census.md#pace, rule 2). A canary relay can get the
-/// two opens of a probe there (docs/spec/collect.md#limits).
-const CENSUS_PER_RELAY_READ: usize = 2;
-/// What the census opens to one host between two reads, at most: it starts one connection a second to a host
-/// (docs/spec/census.md#pace, rule 2). Only a host with more than 4 relays has a host ceiling below those of its
-/// relays.
-const CENSUS_PER_READ: usize = 10;
+/// Its part of the host in an hour (docs/spec/census.md#host-part): collect leaves it free too.
+const CENSUS_PER_HOST: usize = host_part(true) as usize;
+/// What the census opens to one relay or one host between two reads, at most: its connections to a host start 20 s apart
+/// (docs/spec/census.md#pace, rule 2), but a canary relay can get the two opens of a probe there
+/// (docs/spec/collect.md#limits).
+const CENSUS_PER_READ: usize = 2;
 
 /// The new connections of the others in one hour, by relay URL and by host.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -66,8 +65,8 @@ impl Others {
     fn told(&self, url: &str, host: &str) -> (usize, usize) {
         let of = |m: &HashMap<String, usize>, name| m.get(name).copied().unwrap_or(0);
         (
-            (of(&self.relays, url) + CENSUS_PER_RELAY_READ).max(CENSUS_PER_RELAY),
-            of(&self.hosts, host) + CENSUS_PER_READ,
+            (of(&self.relays, url) + CENSUS_PER_READ).max(CENSUS_PER_RELAY),
+            (of(&self.hosts, host) + CENSUS_PER_READ).max(CENSUS_PER_HOST),
         )
     }
 }

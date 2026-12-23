@@ -42,9 +42,10 @@ use tokio::sync::watch;
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::Error;
-use crate::checks::{HOST_GAP, Net, SEND_WAIT, system_time};
+use crate::checks::{Net, SEND_WAIT, system_time};
 use crate::metrics::CensusMetrics;
 use crate::monitor::{MESSAGE_MAX, SUB};
+use crate::part::{Share, Use};
 use crate::validate::{self, Budget};
 
 /// At most this many new candidates per host name and UTC day (start value, docs/spec/census.md#sources).
@@ -682,16 +683,19 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         let mut first = true;
         loop {
             let to = get.url().relay().clone();
-            let turn = net.host_turn(&to, HOST_GAP).await;
-            let at = system_time(net.clock.unix_ms());
-            let held = validate::budget(net, &to, at).await;
-            let step = match held {
-                Budget::Dial => {
+            let turn = net.host_turn(&to).await;
+            let now = net.clock.unix_ms();
+            let unit = net.parts.unit(to.host(), Use::Discovery, now);
+            let room = unit.is_some()
+                && validate::budget(net, &to, system_time(now), Share::Unit).await == Budget::Dial;
+            let step = match room {
+                true => {
                     let step = Box::pin(get.step(&net.guard, &net.resolver, &net.table));
                     turn.open(step).await
                 }
-                Budget::Paused(_) | Budget::Late => None,
+                false => None,
             };
+            drop(unit);
             match step {
                 None if first => return None,
                 None => {
@@ -790,9 +794,13 @@ impl<R: Resolve + Sync> Discoverer<'_, R> {
         let net = self.net;
         let turn = net.turn(&r.url).await;
         let at_ms = net.clock.unix_ms();
-        if validate::budget(net, &r.url, system_time(at_ms)).await != Budget::Dial {
+        // Its one connection counts at its dial; what stays open takes nothing more of the hour.
+        let unit = net.parts.unit(r.url.host(), Use::Discovery, at_ms);
+        let at = system_time(at_ms);
+        if unit.is_none() || validate::budget(net, &r.url, at, Share::Unit).await != Budget::Dial {
             return "no connection may go to its host now";
         }
+        drop(unit);
         let dialed = turn.open(dial::dial(
             &r.url,
             &net.guard,

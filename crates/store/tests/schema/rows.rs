@@ -9,9 +9,7 @@ use bigbrotr_store::pg::rows::level_raise::{State, Table};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
-use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, LiveFilter, Outcome, Socket, Tick,
-};
+use bigbrotr_store::pg::rows::relay_status::{self, Class, LiveFilter, Outcome, Socket, Tick};
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;

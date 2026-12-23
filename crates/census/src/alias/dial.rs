@@ -21,8 +21,9 @@ use tokio::time::timeout;
 
 use super::{Answer, Asks, Held, LIMIT, Side};
 use crate::catch_all::{access, reading};
-use crate::checks::{CLOSE_WAIT, GET_GAP, Net, ask, document, system_time};
+use crate::checks::{CLOSE_WAIT, Net, ask, document, system_time};
 use crate::monitor::{self, MESSAGE_MAX, Read, Reader, SUB};
+use crate::part::{Share, Unit, Use};
 use crate::validate::{self, Budget, Outcome};
 
 impl<R: Resolve + Sync> Asks for Net<R> {
@@ -66,7 +67,7 @@ impl<R: Resolve + Sync> Asks for Net<R> {
             if to.host() != url.host() {
                 return Ok(None);
             }
-            let turn = self.host_turn(&to, GET_GAP).await;
+            let turn = self.get_turn(&to).await;
             self.counted(&to).await?;
             let step = Box::pin(get.step(&self.guard, &self.resolver, &self.table));
             match turn.open(step).await.ok_or(Held::Late)? {
@@ -93,6 +94,14 @@ impl<R: Resolve + Sync> Asks for Net<R> {
             .ok_or(Held::Late)?
     }
 
+    fn unit(&self, host: &str, what: Use) -> Option<Unit> {
+        self.parts.unit(host, what, self.clock.unix_ms())
+    }
+
+    fn full(&self) -> Vec<String> {
+        self.parts.full(self.clock.unix_ms())
+    }
+
     fn changed(&self) -> HashSet<u32> {
         std::mem::take(&mut *self.changed.lock().unwrap_or_else(PoisonError::into_inner))
     }
@@ -102,7 +111,7 @@ impl<R: Resolve + Sync> Net<R> {
     /// The budget of one dial to `url`, counted now.
     async fn counted(&self, url: &RelayUrl) -> Result<(), Held> {
         let at = system_time(self.clock.unix_ms());
-        held(validate::budget(self, url, at).await)
+        held(validate::budget(self, url, at, Share::Unit).await)
     }
 
     /// The end of a test that the pause of the host of `url` stopped.

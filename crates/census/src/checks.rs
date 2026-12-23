@@ -622,8 +622,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             let left = finished.saturating_sub(begins).max(0);
             begins + (point - started) * left / (finished - started)
         };
-        let at_offset =
-            |relay, period| Some(in_round(of.point(relay, period, started, finished)?));
+        let at_offset = |relay, period| Some(in_round(of.point(relay, period, started, finished)?));
         // Owned by host: a stream of borrowed relays would make the future of the round `Send` for one lifetime only,
         // and the loop of rounds runs on a task of its own.
         let mut by_host: BTreeMap<u32, Vec<Due>> = BTreeMap::new();
@@ -698,7 +697,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
         }
         for (host, (plan, line)) in lines {
-            let count = i64::try_from(active_on.get(&host).copied().unwrap_or(1)).unwrap_or(i64::MAX);
+            let count =
+                i64::try_from(active_on.get(&host).copied().unwrap_or(1)).unwrap_or(i64::MAX);
             let every = (i64::from(plan.interval_s) * 1_000 / count).max(1);
             let first = of.point(RelayId(host), every, started, finished);
             let points = std::iter::successors(first, |p| Some(p + every));
@@ -1538,10 +1538,7 @@ fn share(r: &CensusRelay) -> Share {
 /// The relay for each of `points` from the line of a host: of those that may be checked then, the one whose last check
 /// is the oldest, and one with no check first of all (docs/spec/census.md#host-part). A step ends in the round in which
 /// it passes, so a start some seconds after its point does not move the next one.
-fn line_up(
-    mut line: Vec<Standing>,
-    points: impl Iterator<Item = i64>,
-) -> Vec<(i64, Standing)> {
+fn line_up(mut line: Vec<Standing>, points: impl Iterator<Item = i64>) -> Vec<(i64, Standing)> {
     line.sort_by_key(|s| (s.last, s.relay.id));
     let mut out = Vec::new();
     for point in points {

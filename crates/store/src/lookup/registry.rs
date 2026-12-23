@@ -6,6 +6,7 @@ use std::time::SystemTime;
 
 use bigbrotr_core::Class;
 use bigbrotr_core::doc::{Health, Network, RelayState};
+use bigbrotr_core::pace::{HostPlan, host_part};
 use bigbrotr_core::relay_state::{self, Relay, Words};
 use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
@@ -23,6 +24,13 @@ use crate::{Error, Store, pg_error};
 pub struct Collect {
     pub runs: bool,
     pub relays: Relays,
+}
+
+impl Collect {
+    /// The plan of the census for a host with `active` active relays (docs/spec/census.md#host-part).
+    pub(super) fn host_plan(&self, active: u64) -> HostPlan {
+        HostPlan::of(active, host_part(self.runs))
+    }
 }
 
 /// The value of `[collect] relays`.

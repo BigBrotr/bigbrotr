@@ -47,8 +47,7 @@ impl HostPlan {
             conns.div_ceil(u64::from(part) * 4).max(6)
         };
         let k = short.unwrap_or_else(long);
-        let interval_s =
-            u32::try_from(k.saturating_mul(OPEN_READ_S.into())).unwrap_or(u32::MAX);
+        let interval_s = u32::try_from(k.saturating_mul(OPEN_READ_S.into())).unwrap_or(u32::MAX);
         let get_s = SLOW_S.max(interval_s.saturating_mul(2));
         let an_hour = |every_s: u32| active.saturating_mul(3_600).div_ceil(every_s.into());
         let planned = u32::try_from(an_hour(interval_s).saturating_add(an_hour(get_s)));
@@ -83,7 +82,11 @@ mod tests {
             n * if unit == "h" { 3_600.0 } else { 60.0 }
         };
         let mut rows = 0;
-        for line in table.lines().skip(2).take_while(|l| l.trim().starts_with('|')) {
+        for line in table
+            .lines()
+            .skip(2)
+            .take_while(|l| l.trim().starts_with('|'))
+        {
             let cells: Vec<&str> = line.trim().trim_matches('|').split('|').collect();
             let last = cells[0].trim().rsplit(' ').next().unwrap_or_default();
             let relays: u64 = last.replace(',', "").parse().unwrap_or(0);
@@ -109,9 +112,15 @@ mod tests {
                 let plan = HostPlan::of(n, part);
                 let k = u64::from(plan.interval_s / OPEN_READ_S);
                 assert!(fits(n, k, part.into()), "{n} relays: {plan:?}");
-                assert!(k == 1 || !fits(n, k - 1, part.into()), "{n} relays: {plan:?}");
+                assert!(
+                    k == 1 || !fits(n, k - 1, part.into()),
+                    "{n} relays: {plan:?}"
+                );
                 assert_eq!(plan.get_s, SLOW_S.max(2 * plan.interval_s));
-                assert!(plan.rest >= part / 5 && plan.rest < part, "{n} relays: {plan:?}");
+                assert!(
+                    plan.rest >= part / 5 && plan.rest < part,
+                    "{n} relays: {plan:?}"
+                );
             }
         }
         let none = HostPlan::of(0, 10);

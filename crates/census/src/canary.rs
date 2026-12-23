@@ -42,6 +42,7 @@ use crate::checks::{Checks, Net, Turn, system_time};
 use crate::cycle::SLICE_MS;
 use crate::installation::{Installation, PROBE_DELAY_MAX_MS};
 use crate::monitor::{self, Check, Open, Read, Subject};
+use crate::part::Share;
 use crate::validate::{self, Budget};
 
 /// The relays of the pool (start value).
@@ -619,7 +620,7 @@ async fn allowed<R>(
         (_, RelayLookup::Row(s)) => Some(s),
         _ => None,
     };
-    if validate::budget(net, url, system_time(at_ms)).await != Budget::Dial {
+    if validate::budget(net, url, system_time(at_ms), Share::Outside).await != Budget::Dial {
         return Ok(None);
     }
     Ok(Some(Allowed {

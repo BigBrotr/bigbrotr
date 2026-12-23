@@ -275,17 +275,19 @@ impl Store {
             .collect()
     }
 
-    /// The `waiting` candidates of `networks` whose next attempt is due at `now`, the oldest first, at most `limit`
+    /// The `waiting` candidates of `networks` and of no host of `without` whose next attempt is due at `now`, the oldest
+    /// first, at most `limit`
     /// (`pg::rows::candidate::due`).
     pub async fn due_candidates(
         &self,
         now: SystemTime,
         networks: &[Network],
+        without: &[String],
         limit: u32,
     ) -> Result<Vec<Candidate>, Error> {
         let limit = i64::from(limit);
         self.postgres_run(Again::Always, |pg| async move {
-            candidate::due(pg, now, networks, limit).await
+            candidate::due(pg, now, networks, without, limit).await
         })
         .await
     }
@@ -576,7 +578,6 @@ impl Store {
         }
         Ok(out)
     }
-
 }
 
 /// A check that an interval asks for (docs/spec/census.md#cadence): of a relay, of a host, or of a port of a host.
@@ -598,8 +599,7 @@ impl Periodic {
     /// The check whose turn `row` took: none for a row of another type, nor for an `unknown` one, which says nothing. An
     /// `open` or a `nip11` that the pause of the host skipped was not made.
     pub fn of(row: &CheckRow) -> Option<Periodic> {
-        let paused =
-            row.status == CheckStatus::Skip && row.reason == Some(CheckReason::Monitor);
+        let paused = row.status == CheckStatus::Skip && row.reason == Some(CheckReason::Monitor);
         match row.kind {
             _ if row.status == CheckStatus::Unknown => None,
             CheckKind::Open | CheckKind::Nip11 if paused => None,
