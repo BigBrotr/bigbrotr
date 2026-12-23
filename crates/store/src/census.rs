@@ -1,7 +1,7 @@
 //! The doors of the census role, so `crates/census` builds on `store` alone (docs/spec/code.md#dependency-rules,
 //! rule 7): its lock (docs/spec/data.md#postgresql), the registry writes of its judgement on the session of that lock
 //! (docs/spec/census.md#registry-writes), the copies of `relay_state_log` and of the relays it checks (`copies`), the
-//! number of its last round (docs/spec/census.md#check-result) and the rows of `census status`
+//! number of its last round (docs/spec/census.md#check-result) and the rows of `status census`
 //! (docs/spec/census.md#reading).
 
 mod copies;
@@ -185,7 +185,7 @@ pub struct StoredRound {
     pub row: RoundRow,
 }
 
-/// The rows of `census status` (docs/spec/census.md#reading). The PostgreSQL fields come from one committed state.
+/// The rows of `status census` (docs/spec/census.md#reading). The PostgreSQL fields come from one committed state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CensusStatus {
     /// One item per pair of state and health that has relays, in the order of the stored words.
@@ -306,7 +306,7 @@ impl Store {
         Ok(registry.max(rounds).max(checks).max(copy))
     }
 
-    /// The rows of `census status`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state
+    /// The rows of `status census`: in one REPEATABLE READ READ ONLY transaction of PostgreSQL the relays by state
     /// and health, the candidates by status and the session that holds the census lock; from ClickHouse the newest
     /// `rounds` row, the `unknown` rounds, the `checks` rows and the newest census `open` or `read` of
     /// `relay_latest`.

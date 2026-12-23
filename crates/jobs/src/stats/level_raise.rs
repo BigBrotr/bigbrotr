@@ -1,58 +1,64 @@
 //! The marks of a level raise (docs/spec/statistics.md#level-raise): a richer row of a stored event keeps its insert
-//! day, so no step sees it, and a table of the day job that reads its tags is rebuilt.
+//! day, so no step sees it, and a table of the day job that reads its tags or its level is rebuilt.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use bigbrotr_store::config_log::policy;
-use bigbrotr_store::pg::rows::level_raise::{self as row, LevelRaise, State, Table};
+use bigbrotr_store::pg::rows::level_raise::{State, Table};
 
 use super::run::{self, Job, Session, pg_failed};
 use super::sql;
 use crate::Error;
 
-/// The kinds whose tags `deletion` reads. No raise changes `current`: `meta` keeps the `d` tag
-/// (docs/spec/data.md#levels).
-const DELETION: [Kind; 2] = [Kind(5), Kind(62)];
+/// The tables that a raise can mark.
+const TABLES: [Table; 2] = [Table::Deletion, Table::FacetMonth];
 
-/// Marks `deletion` for a rebuild for each of its kinds that `config_log` raises from `meta`, once per raise. The rows
-/// of `level_raise` say which raises have their mark, so a run that stops loses none.
+/// Whether a raise of `kind` from the level `from` to `to` changes rows of `table`. None changes `current`: `meta` keeps
+/// the `d` tag (docs/spec/data.md#levels).
+fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
+    match table {
+        // It reads the tags of the two kinds, which only `meta` leaves out.
+        Table::Deletion => matches!(kind, Kind(5 | 62)) && from == Level::Meta && to != Level::Meta,
+        // It counts the events of each level.
+        Table::FacetMonth => matches!(
+            (from, to),
+            (Level::Meta, Level::Lean | Level::Full) | (Level::Lean, Level::Full)
+        ),
+    }
+}
+
+/// Marks each table for a rebuild for each kind that `config_log` raises and the table reads, once per raise. The rows of
+/// `level_raise` say which raises have their mark, so a run that stops loses none. One statement per table: a raise of
+/// `default` marks 55,000 kinds.
 pub(super) async fn mark(job: Job<'_>, session: &Session) -> Result<(), Error> {
     const FILE: &str = "config_levels";
-    let rows: Vec<(i64, String)> = run::rows(job, sql::load(FILE)?, &[], FILE).await?;
+    let mut rows: Vec<(i64, String)> = run::rows(job, sql::load(FILE)?, &[], FILE).await?;
+    // Each start of collect writes a row, most of them with the levels of the row before.
+    rows.dedup_by(|row, before| row.1 == before.1);
     let policies: Vec<(SystemTime, KindPolicy)> = rows
         .iter()
         .filter_map(|(ms, levels)| Some((time(*ms), policy(levels)?)))
         .collect();
-    for kind in DELETION {
-        let Some(raised) = last_raise(&policies, kind) else {
-            continue;
-        };
-        let number = i32::from(kind.0);
-        let old = session
+    for table in TABLES {
+        let (kinds, raised): (Vec<i32>, Vec<SystemTime>) = (0..=u16::MAX)
+            .filter_map(|kind| {
+                let raised = last_raise(&policies, table, Kind(kind))?;
+                Some((i32::from(kind), raised))
+            })
+            .unzip();
+        session
             .pg
-            .query_opt(
-                "SELECT raised, rebuilt_at FROM level_raise WHERE tbl = $1 AND kind = $2",
-                &[&Table::Deletion.as_str(), &number],
+            .execute(
+                "INSERT INTO level_raise (tbl, kind, raised, state) \
+                 SELECT $1, kind, raised, $4 FROM unnest($2::integer[], $3::timestamptz[]) AS new (kind, raised) \
+                 WHERE NOT EXISTS (SELECT 1 FROM level_raise AS old \
+                                   WHERE old.tbl = $1 AND old.kind = new.kind AND old.raised >= new.raised) \
+                 ON CONFLICT (tbl, kind) DO UPDATE SET raised = EXCLUDED.raised, state = EXCLUDED.state, late = 0",
+                &[&table.as_str(), &kinds, &raised, &State::Waiting.as_str()],
             )
             .await
-            .map_err(pg_failed("read a level raise"))?;
-        let (marked, rebuilt_at) = match &old {
-            Some(old) => (Some(old.get::<_, SystemTime>(0)), old.get(1)),
-            None => (None, None),
-        };
-        if marked >= Some(raised) {
-            continue;
-        }
-        let mark = LevelRaise {
-            tbl: Table::Deletion,
-            kind: number,
-            raised,
-            state: State::Waiting,
-            late: 0,
-            rebuilt_at,
-        };
-        row::put(&session.pg, &mark).await?;
+            .map_err(pg_failed("mark the level raises"))?;
     }
     Ok(())
 }
@@ -90,22 +96,26 @@ pub(super) async fn end(
     marks: &[Mark],
     now: SystemTime,
 ) -> Result<(), Error> {
-    for (kind, late) in marks {
-        session
-            .pg
-            .execute(
-                "UPDATE level_raise SET state = 'done', late = late - $3, rebuilt_at = $4 WHERE tbl = $1 AND kind = $2",
-                &[&table, kind, late, &now],
-            )
-            .await
-            .map_err(pg_failed("end a level raise"))?;
-    }
+    let (kinds, late): (Vec<i32>, Vec<i64>) = marks.iter().copied().unzip();
+    session
+        .pg
+        .execute(
+            "UPDATE level_raise AS l SET state = 'done', late = l.late - ended.late, rebuilt_at = $4 \
+             FROM unnest($2::integer[], $3::bigint[]) AS ended (kind, late) WHERE l.tbl = $1 AND l.kind = ended.kind",
+            &[&table, &kinds, &late, &now],
+        )
+        .await
+        .map_err(pg_failed("end the level raises"))?;
     Ok(())
 }
 
-/// The last time that the level of `kind` went from `meta` to `lean` or `full`. A `skip` between the two is no level of
-/// a stored row, so it is passed over.
-fn last_raise(policies: &[(SystemTime, KindPolicy)], kind: Kind) -> Option<SystemTime> {
+/// The last raise of `kind` that marks `table`. A `skip` between two levels is no level of a stored row, so it is passed
+/// over.
+fn last_raise(
+    policies: &[(SystemTime, KindPolicy)],
+    table: Table,
+    kind: Kind,
+) -> Option<SystemTime> {
     let mut stored = None;
     let mut raised = None;
     for (at, policy) in policies {
@@ -113,7 +123,7 @@ fn last_raise(policies: &[(SystemTime, KindPolicy)], kind: Kind) -> Option<Syste
         if level == Level::Skip {
             continue;
         }
-        if stored == Some(Level::Meta) && level != Level::Meta {
+        if stored.is_some_and(|stored| changes(table, kind, stored, level)) {
             raised = Some(*at);
         }
         stored = Some(level);

@@ -3,13 +3,15 @@
 //! rows cannot answer.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
+use std::io::{BufRead, BufReader};
 use std::net::TcpListener;
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::go_ahead;
+use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
@@ -57,8 +59,8 @@ fn part(at_ms: i64) -> Value {
         "at_ms": at_ms, "since_ms": at_ms - 600_000,
         "relays": { "live": 18, "beyond_live_budget": 0, "connecting": 1, "backoff": 1, "paused": 0,
                     "refusing": 0, "history": 19, "history_done": 0 },
-        "ingest": { "events_per_s": 6.4, "copies_per_s": 43.1, "dedupe_hit_ratio": 0.997,
-                    "repeated_bodies_ratio": 0.0125 },
+        "ingest": { "events_per_s": 6.4, "received_per_s": 43.1, "dedupe_hit_share": 0.997,
+                    "repeated_bodies_share": 0.0125 },
         "lag": { "admit_s": 0.03, "derived_s": 0.9, "live_p95_s": 1.8 },
         "memory": { "used_bytes": 402_653_184u64, "limit_bytes": 1_638_924_288u64 },
         "history": { "since": "all", "open_from": "2026-11", "open_to": "2027-01" },
@@ -67,8 +69,8 @@ fn part(at_ms: i64) -> Value {
                          "history_requests": 19, "history_bytes_per_s": 1.0e6, "history_bytes_60s": 60_000_000u64 },
             "hosts": { "paused": 0, "refusing_24h": 0, "hosts": 17, "holding": 0 },
             "permits": { "live_bytes": 1_000_000u64, "history_bytes": 10_000_000u64 },
-            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "copies_per_s": 43.1, "new_ratio": 0.15,
-                           "verify_busy_ratio": 0.01 },
+            "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
+                           "verify_busy_share": 0.01 },
             "dedupe": { "fallback": 0, "oldest_ms": 0 },
             "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
@@ -95,7 +97,7 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         disk_free: 212_118_002_176,
         wanted: 1204,
         reason: "calm: credit up".to_owned(),
-        stages: json!({ "transfer": {}, "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+        stages: json!({ "transfer": {}, "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                                    "disk_free_min_bytes": 10_000_000_000u64 },
                         "collect": part(at_ms) }),
     };
@@ -149,7 +151,7 @@ fn assert_valid(doc: &Value) {
 // bottleneck is a name of the rule. Source of truth: crates/core/schemas/status-1.json (committed, settled) and the
 // values written here.
 #[tokio::test]
-async fn document_matches_schema() {
+async fn document_from_rows() {
     let db = TempDb::postgres_only().await;
     let now = SystemTime::now();
     rows(&db, now, ms(now)).await;
@@ -161,25 +163,68 @@ async fn document_matches_schema() {
     assert_eq!(collect["ingest"], part(0)["ingest"]);
     assert_eq!(collect["relays"], part(0)["relays"]);
     assert_eq!(collect["governor"]["wanted"], 1204);
-    assert_eq!(collect["governor"]["credit_ratio"], 0.5);
+    assert_eq!(collect["governor"]["credit_share"], 0.5);
     assert_eq!(collect["bottleneck"], "sockets");
     assert_eq!(doc["disk"]["used_bytes"], 312_004_118u64);
     assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
-    for variant in [&["--stages"][..], &["--why", "credit"], &["--why", "disk"]] {
-        let args: Vec<&str> = ["status", "--json"]
-            .iter()
-            .chain(variant)
-            .copied()
-            .collect();
-        let other: Value =
-            serde_json::from_str(&stdout(&bigbrotr(&args, &[("BIGBROTR_POSTGRES_URL", &pg)])))
-                .unwrap();
-        assert_eq!(other["format"], "bigbrotr.status/1", "{variant:?}");
-    }
+    assert_eq!(doc["disk"]["free_bytes"], 212_118_002_176u64);
+    assert_eq!(collect["ingest"]["received_per_s"], 43.1);
+    assert_eq!(doc["disk"]["days_to_history_guard"], Value::Null);
+}
+
+// Property: each part of `status` prints its own document, `bigbrotr.status.<part>/1`, valid under the schema that
+// `schema json status.<part>` prints, and `status` prints the values of the same rows as the parts: the governor and
+// the free space of the first screen are those of `status collect`, `status history` and `status disk`. Source of
+// truth: docs/spec/cli.md#status ("each part prints its own document") and the rows written here.
+#[tokio::test]
+async fn parts_print_their_documents() {
+    let db = TempDb::new().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let pg = db.postgres_url();
+    let ch = common::role::clickhouse_admin_url(&db);
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", pg.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", ch.as_str()),
+    ];
+    let part = |args: &[&str]| -> Value {
+        let doc: Value =
+            serde_json::from_str(&stdout(&bigbrotr(&[args, &["--json"]].concat(), &env))).unwrap();
+        let name = format!("status.{}", args[1]);
+        assert_eq!(doc["format"], format!("bigbrotr.{name}/1"));
+        let schema = bigbrotr(&["schema", "json", &name], &[]);
+        let schema: Value = serde_json::from_str(&stdout(&schema)).unwrap();
+        let mut errors = Vec::new();
+        common::schema::validate(&schema, &schema, &doc, "$", &mut errors);
+        assert!(errors.is_empty(), "{name}: {errors:#?}\n{doc:#}");
+        doc
+    };
+    let collect = part(&["status", "collect"]);
+    assert_eq!(collect["collect"]["relays"]["live"], 18);
+    assert_eq!(collect["collect"]["governor"]["wanted"], 1204);
+    assert_eq!(collect["collect"]["bottleneck"], "sockets");
+    let history = part(&["status", "history"]);
+    assert_eq!(
+        (&history["wanted"], &history["parts_max"]),
+        (&json!(1204), &json!(7))
+    );
+    assert_eq!(history["disk_free_bytes"], 212_118_002_176u64);
+    let disk = part(&["status", "disk"]);
+    assert_eq!(disk["free_bytes"], 212_118_002_176u64);
+    assert_eq!(disk["used_bytes"], 312_004_118u64);
+    assert_eq!(disk["disk_free_min"]["setting"], "auto");
+    let relay = part(&["status", "relay", "wss://relay.example.org"]);
+    assert_eq!(relay["socket"], "connected");
+    let census = part(&["status", "census"]);
+    assert_eq!(
+        (&census["ok"], &census["round"]),
+        (&json!(false), &Value::Null)
+    );
 }
 
 // Property: `status` reads PostgreSQL alone: with the ClickHouse address at a closed port, or not set, every variant
-// exits 0 and prints the last state of a collect that stopped (stale), and `status relay` its row. It runs in a
+// exits 0 and prints the last state of a collect that died (stale), and `status relay` its row; only `status census`,
+// whose counts are in ClickHouse, exits 1 with `store-unavailable`. It runs in a
 // read-only session (`default_transaction_read_only`), so it writes nothing, and the rows are as written after it.
 // Source of truth: docs/spec/cli.md#status ("it works when ClickHouse is down") and docs/spec/flow.md#status ("shows
 // the last state when collect is stopped").
@@ -207,25 +252,28 @@ async fn works_without_clickhouse() {
         ],
     ] {
         let text = stdout(&bigbrotr(&["status"], &env));
-        assert!(text.contains("collect\tstale\t18 relays live"), "{text}");
-        assert!(
-            text.contains("history\tsince all · 0 of 19 relays done"),
-            "{text}"
-        );
+        assert!(text.contains("\ncollect\tstale\t"), "{text}");
+        // 18 live, 1 connecting, 1 in backoff.
+        assert!(text.contains("\t18 of 20 relays live\t"), "{text}");
+        assert!(text.contains("\nhistory\t0 of 19 relays done\n"), "{text}");
         let json: Value =
             serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
         assert_eq!(json["roles"]["collect"]["state"], "stale");
         assert_eq!(json["roles"]["collect"]["since_ms"], stopped - 600_000);
-        for variant in [&["--stages"][..], &["--why", "credit"], &["--why", "disk"]] {
-            let args: Vec<&str> = ["status"].iter().chain(variant).copied().collect();
-            assert!(!stdout(&bigbrotr(&args, &env)).is_empty(), "{variant:?}");
+        for (part, first) in [
+            ("collect", "collect\tstale\t"),
+            ("history", "history\t0 of 19 relays done"),
+            ("disk", "disk\t212 GB free of 500 GB"),
+        ] {
+            let text = stdout(&bigbrotr(&["status", part], &env));
+            assert!(text.starts_with(first), "{part}: {text}");
         }
         let relay = stdout(&bigbrotr(
             &["status", "relay", "wss://RELAY.example.org/"],
             &env,
         ));
         assert!(
-            relay.starts_with("wss://relay.example.org · relay "),
+            relay.starts_with("wss://relay.example.org\trelay "),
             "{relay}"
         );
         assert!(
@@ -251,6 +299,16 @@ async fn works_without_clickhouse() {
         );
         assert_eq!(doc["seen_on_no_other"], json!(0.31), "{doc}");
     }
+    // The counts of the census checks are in ClickHouse: that part alone says that the engine does not answer.
+    let env = [
+        ("BIGBROTR_POSTGRES_URL", read_only.as_str()),
+        ("BIGBROTR_CLICKHOUSE_URL", closed.as_str()),
+    ];
+    let (code, kind, _) = problem(&["status", "census"], &env);
+    assert_eq!(
+        (code, kind.as_str()),
+        (Some(1), "/docs/problems#store-unavailable")
+    );
     let after = db
         .postgres()
         .query_one("SELECT stages::text, at FROM governor", &[])
@@ -369,6 +427,70 @@ async fn problems_when_rows_cannot_answer() {
     );
 }
 
+// Property: a collect whose ticks are older than 30 s is `stale`, the verdict fails with `RoleDown`, and the command that
+// starts it stands under the verdict and under its line; the mark of a clean stop changes nothing, because it stays
+// while each start after that stop fails (a wrong file, another schema). Source of truth: docs/spec/flow.md#status ("older
+// than 3 ticks (30 s) is stale") and docs/spec/code.md#errors ("the alert fires", for a fatal error at start).
+#[tokio::test]
+async fn a_collect_that_does_not_come_back() {
+    let db = TempDb::postgres_only().await;
+    let now = SystemTime::now();
+    rows(&db, now, ms(now) - 600_000).await;
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    for clean in [false, true] {
+        collect_stop::write(db.postgres(), clean).await.unwrap();
+        let doc: Value =
+            serde_json::from_str(&stdout(&bigbrotr(&["status", "--json"], &env))).unwrap();
+        assert_valid(&doc);
+        assert_eq!(doc["roles"]["collect"]["state"], "stale", "clean {clean}");
+        assert_eq!(doc["verdict"]["state"], "fail", "clean {clean}");
+        assert_eq!(doc["verdict"]["reason"], "RoleDown", "clean {clean}");
+        let text = stdout(&bigbrotr(&["status"], &env));
+        assert!(text.starts_with("verdict\tfail\tRoleDown"), "{text}");
+        let fix = "\nfix\tdocker compose up -d collect\n";
+        assert_eq!(text.matches(fix).count(), 2, "{text}");
+    }
+}
+
+// Property: `--watch --json` prints one document per reading, one on a line, until its end; a reading that fails after
+// one that did not prints its problem, and the next one is tried: no engine for a while does not end the watch. Before
+// the first document a problem ends the command with its exit code. Source of truth: docs/spec/cli.md#status
+// ("`--watch`") and #json-contract. No time is measured: each step waits for the line that it expects.
+#[tokio::test]
+async fn watch_goes_on() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres_url();
+    let env = [("BIGBROTR_POSTGRES_URL", pg.as_str())];
+    let (code, kind, _) = problem(&["status", "--watch"], &env);
+    assert_eq!((code, kind.as_str()), (Some(1), "/docs/problems#no-status"));
+
+    let now = SystemTime::now();
+    rows(&db, now, ms(now)).await;
+    let mut watch = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["-c", &example(), "status", "disk", "--watch", "--json"])
+        .env_remove("BIGBROTR_CLICKHOUSE_URL")
+        .env("BIGBROTR_POSTGRES_URL", &pg)
+        .env("BIGBROTR_SEEDS", common::seeds(3_000_000))
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(watch.stdout.take().unwrap()).lines();
+    let mut format = || -> String {
+        let doc: Value = serde_json::from_str(&lines.next().unwrap().unwrap()).unwrap();
+        doc["format"].as_str().unwrap().to_owned()
+    };
+    let (disk, problem) = ("bigbrotr.status.disk/1", "bigbrotr.problem/1");
+    assert_eq!((format(), format()), (disk.to_owned(), disk.to_owned()));
+    db.allow_connections(false).await;
+    while format() != problem {}
+    db.allow_connections(true).await;
+    while format() != disk {}
+    watch.kill().unwrap();
+    watch.wait().unwrap();
+}
+
 /// A PostgreSQL address that refuses each connection: a command that reads before its check ends with exit 1.
 fn closed_postgres() -> String {
     format!(
@@ -476,7 +598,7 @@ async fn relay_url_valid_unchanged() {
 /// `collect` as its part.
 fn unread_row(at: SystemTime, collect: Option<Value>) -> Governor {
     let mut stages = json!({ "transfer": {},
-                             "store": { "record_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
+                             "store": { "tables_bytes": 312_004_118u64, "volume_bytes": 500_000_000_000u64,
                                         "disk_free_min_bytes": 10_000_000_000u64 } });
     if let Some(c) = collect {
         stages["collect"] = c;
@@ -533,8 +655,8 @@ fn null_at(doc: &Value, paths: &[&str]) {
 // that could not read the engine (`p`, `m`, `l` NULL), with a cap of 0 and no `batch` row, the governor values and
 // `lag.chain_s` are null; without `stages.collect` the lags of collect and the memory reading of collect are null too;
 // the values with no v0.2 source are null on both; the document is valid under the committed schema, which refuses
-// it without one of these keys, and `--why credit` says "not read" for the same values. A `store` part without
-// `record_bytes`, `volume_bytes` or `disk_free_min_bytes` exits 1 with `status-row` and its title, never
+// it without one of these keys, and `status history` says "not read" for the same values. A `store` part without
+// `tables_bytes`, `volume_bytes` or `disk_free_min_bytes` exits 1 with `status-row` and its title, never
 // `disk.used_bytes` 0 nor the thresholds of the file. Source of truth:
 // docs/spec/api.md#res-status ("Not read is null"), the `DECISIONS.md` row of "not read", and the title as the binary
 // gave it before #1671 (a change with no change of behavior).
@@ -549,10 +671,10 @@ async fn not_read_is_null() {
         assert_valid(&doc);
         doc
     };
-    let credit = |db: &TempDb| -> String {
+    let history = |db: &TempDb| -> String {
         let pg = db.postgres_url();
         stdout(&bigbrotr(
-            &["status", "--why", "credit"],
+            &["status", "history"],
             &[("BIGBROTR_POSTGRES_URL", pg.as_str())],
         ))
     };
@@ -566,19 +688,19 @@ async fn not_read_is_null() {
     null_at(
         &doc,
         &[
-            "/roles/collect/governor/credit_ratio",
+            "/roles/collect/governor/credit_share",
             "/roles/collect/governor/parts_max",
-            "/roles/collect/governor/merge_pool_ratio",
+            "/roles/collect/governor/merge_pool_share",
             "/roles/collect/governor/delayed_inserts",
             "/lag/chain_s",
         ],
     );
     assert_eq!(doc["lag"]["live_p95_s"], 1.8);
     assert_eq!(doc["memory"]["collect"]["used_bytes"], 402_653_184u64);
-    let text = credit(&with_part);
-    for input in ["governor", "parts max", "merges", "chain"] {
+    let text = history(&with_part);
+    for input in ["parts max", "merges", "chain", "delayed"] {
         let line = text.lines().find(|l| l.starts_with(input)).unwrap();
-        assert!(line.contains("not read"), "{input}: {text}");
+        assert!(line.contains("\tnot read\t"), "{input}: {text}");
     }
 
     let no_part = TempDb::postgres_only().await;
@@ -614,9 +736,9 @@ async fn not_read_is_null() {
         assert!(!schema_errors(&without).is_empty(), "{path}");
     }
     assert_eq!(doc["lag"]["epoch_s"], 2.0);
-    assert!(credit(&no_part).starts_with("governor  credit not read"));
+    assert!(history(&no_part).starts_with("history\tcollect has not given a first tick yet\n"));
 
-    for key in ["record_bytes", "volume_bytes", "disk_free_min_bytes"] {
+    for key in ["tables_bytes", "volume_bytes", "disk_free_min_bytes"] {
         let db = TempDb::postgres_only().await;
         let mut g = unread_row(now, Some(part(ms(now))));
         g.stages["store"].as_object_mut().unwrap().remove(key);
@@ -645,7 +767,7 @@ async fn not_read_is_null() {
 
 // Property: `status` prints the thresholds of the row that a governor wrote on the engines, not those of the file, which
 // says "auto" (the shipped example file): 180 GB gives the first column of the table, and "auto" on a database with no
-// partition above 8.3 GB its floor. The text of `--why disk` has the alert threshold, which the document does not carry.
+// partition above 8.3 GB its floor. `status disk` has the threshold of the alert too.
 // A row of an older build (no `disk_free_min_bytes`) exits 1 until the next governor tick writes it.
 // Source of truth: the table of docs/spec/flow.md#disk (180, 240, 300 and 360 GB) and its 10 GB floor, x 4/3, x 5/3
 // and x 2 by hand; docs/spec/api.md#res-status (`status-row`).
@@ -690,14 +812,17 @@ async fn thresholds_a_governor_wrote() {
         assert_eq!(
             [
                 &doc["disk"]["refuse_bytes"],
-                &doc["disk"]["collection_stop_bytes"],
-                &doc["disk"]["history_stop_bytes"]
+                &doc["disk"]["collection_guard_bytes"],
+                &doc["disk"]["history_guard_bytes"]
             ],
             [refuse, collection, history],
             "{min:?}"
         );
-        let why = stdout(&bigbrotr(&["status", "--why", "disk"], &env));
-        assert!(why.contains(&format!("alert\t{alert}\t")), "{min:?}: {why}");
+        let disk = stdout(&bigbrotr(&["status", "disk"], &env));
+        assert!(
+            disk.contains(&format!("\nbelow\t{alert}\talert DiskLow\t")),
+            "{min:?}: {disk}"
+        );
     }
 }
 
@@ -794,7 +919,7 @@ async fn schema_and_memory_keys() {
 
 // Property: the delayed inserts of the last governor tick are null when `stages.store` has no `delayed_inserts` key
 // (the first tick of a governor, a tick that could not read the counter) and when the value is no count, never a
-// false 0: `--stages` prints `delayed inserts —`, `--why credit` "not read", `--json` has
+// false 0: `status collect` prints `delayed inserts —`, `status history` "not read", `--json` has
 // `roles.collect.governor.delayed_inserts` null (the key stays: the committed schema refuses the document without it),
 // and its bottleneck is not `engine` for them. The key 0 prints 0, and the key 3 prints 3, is 3 in `--json` and makes
 // the engine the bottleneck. The rows are
@@ -848,25 +973,25 @@ async fn delayed_inserts_not_read_without_key() {
 
     for value in [None, Some("\"3\""), Some("-1")] {
         set(value).await;
-        let engine = line(&["status", "--stages"], "engine");
+        let engine = line(&["status", "collect"], "engine");
         assert!(engine.ends_with("delayed inserts —"), "{value:?}: {engine}");
-        let why = line(&["status", "--why", "credit"], "delayed");
-        assert!(why.contains("not read inserts"), "{value:?}: {why}");
+        let delayed = line(&["status", "history"], "delayed");
+        assert!(delayed.contains("\tnot read\t"), "{value:?}: {delayed}");
         assert_eq!(json(), (json!("sockets"), Value::Null), "{value:?}");
     }
 
     set(Some("0")).await;
-    assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 0"));
-    assert!(line(&["status", "--why", "credit"], "delayed").contains("0 inserts in the last tick"));
+    assert!(line(&["status", "collect"], "engine").ends_with("delayed inserts 0"));
+    assert!(line(&["status", "history"], "delayed").contains("0 inserts in the last tick"));
     assert_eq!(json(), (json!("sockets"), json!(0)));
 
     set(Some("3")).await;
-    assert!(line(&["status", "--stages"], "engine").ends_with("delayed inserts 3"));
-    assert!(line(&["status", "--why", "credit"], "delayed").contains("3 inserts in the last tick"));
+    assert!(line(&["status", "collect"], "engine").ends_with("delayed inserts 3"));
+    assert!(line(&["status", "history"], "delayed").contains("3 inserts in the last tick"));
     assert_eq!(json(), (json!("engine"), json!(3)));
 }
 
-// Property (#1828): `status --stages` shows the global pace of new connections of the file (20 by default, 7 when the
+// Property: `status collect` shows the global pace of new connections of the file (20 by default, 7 when the
 // file says 7), and `status relay` the cold quota of one relay that `config check` derives from the same file: 1/8 of
 // the cold total, below it; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
 // docs/spec/flow.md#permits (row "cold per relay"), docs/spec/config.md#resources (the key and its default), the
@@ -898,10 +1023,10 @@ async fn shows_pace_and_relay_quota() {
     )
     .unwrap();
     for (config, pace) in [(example(), 20), (paced.clone(), 7)] {
-        let stages = stdout(&with_file(&config, &["status", "--stages"], &env));
+        let stages = stdout(&with_file(&config, &["status", "collect"], &env));
         let hosts = stages.lines().find(|l| l.starts_with("hosts")).unwrap();
         assert!(
-            hosts.ends_with(&format!("new connections at most {pace}/s")),
+            hosts.ends_with(&format!("at most {pace} connections/s")),
             "{hosts}"
         );
 
@@ -923,7 +1048,7 @@ async fn shows_pace_and_relay_quota() {
         assert_eq!(relay["cold_per_relay_bytes"].as_u64(), Some(per_relay));
     }
     for args in [
-        &["status", "--stages"][..],
+        &["status", "collect"][..],
         &["status", "relay", "wss://relay.example.org"],
     ] {
         let out = with_file(&broken, args, &env);

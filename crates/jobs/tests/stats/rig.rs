@@ -18,7 +18,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 18] = [
+pub(crate) const TABLES: [&str; 20] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -37,6 +37,8 @@ pub(crate) const TABLES: [&str; 18] = [
     "write_relay_span",
     "author_relay",
     "relay_declared",
+    "seen_day",
+    "facet_month",
 ];
 
 pub(crate) const A: &str = "wss://a.example";
@@ -213,6 +215,8 @@ pub(crate) struct Ev {
     pub(crate) at: u64,
     pub(crate) id: String,
     pub(crate) tags: Vec<Vec<String>>,
+    /// The bytes of its content.
+    pub(crate) content: u32,
     pub(crate) level: &'static str,
     pub(crate) ins: i32,
     pub(crate) seen: Vec<Seen>,
@@ -234,6 +238,7 @@ impl Ev {
             at,
             id: id.to_owned(),
             tags: Vec::new(),
+            content: 1,
             level: "full",
             ins,
             seen: vec![Seen {
@@ -248,6 +253,11 @@ impl Ev {
 
     pub(crate) fn tag(mut self, tag: &[&str]) -> Ev {
         self.tags.push(tag.iter().map(|&t| t.to_owned()).collect());
+        self
+    }
+
+    pub(crate) fn content(mut self, bytes: u32) -> Ev {
+        self.content = bytes;
         self
     }
 
@@ -291,12 +301,13 @@ impl Ev {
             })
             .collect();
         format!(
-            "({}, unhex('{}'), {}, unhex('{}'), [{}], 1, '{}', {})",
+            "({}, unhex('{}'), {}, unhex('{}'), [{}], {}, '{}', {})",
             self.kind,
             self.author,
             self.at,
             self.id,
             tags.join(", "),
+            self.content,
             self.level,
             self.ins
         )

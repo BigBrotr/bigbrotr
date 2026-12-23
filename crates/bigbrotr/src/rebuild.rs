@@ -23,8 +23,9 @@ use tokio::runtime::Runtime;
 use crate::cli::{Action, Class, Confirm, Failure, Global, Out, RebuildArgs, Style};
 use crate::config;
 use crate::date::Date;
-use crate::render::form::{DOT, span, thousands, wrap};
+use crate::render::form::{DOT, span, thousands};
 use crate::render::plan;
+use crate::render::screen::words;
 
 /// `bigbrotr.maintain.rebuild/1`: a rebuild that ended, or with `--dry-run` its plan (docs/spec/cli.md#rebuild).
 #[derive(Debug, Serialize, JsonSchema)]
@@ -632,7 +633,7 @@ pub(crate) fn plan_text(table: &str, drop: &Dropped, style: &Style) -> String {
         runs(&drop.months)
     );
     let mut s = String::new();
-    let lines = [what.as_str(), FOR_GOOD].map(|text| wrap(text, 71));
+    let lines = [what.as_str(), FOR_GOOD].map(|text| words(text, 71));
     for (i, line) in lines.iter().flatten().enumerate() {
         let _ = writeln!(s, "{:<9}{line}", if i == 0 { "plan" } else { "" });
     }
@@ -675,7 +676,7 @@ pub(crate) fn rebuilt_text(doc: &RebuildDoc, style: &Style) -> String {
     );
     if let Some(months) = not_counted {
         let text = format!("removed months that it counts no more: {}", runs(months));
-        for line in wrap(&text, 80) {
+        for line in words(&text, 80) {
             let _ = writeln!(s, "{line}");
         }
     }

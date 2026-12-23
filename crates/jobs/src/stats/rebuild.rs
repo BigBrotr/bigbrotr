@@ -797,10 +797,12 @@ impl Rebuild<'_> {
             }
         }
         for month in months_of(self.job, table.removals()).await? {
-            if self.removed.drops(month) {
+            if let Some(partition) = table.partition(month)
+                && self.removed.drops(month)
+            {
                 let none = place::next(self.job.store, table.name).await?;
                 self.session.prove().await?;
-                place::replace_partition(self.job.store, none, table.partition(month)).await?;
+                place::replace_partition(self.job.store, none, partition).await?;
             }
         }
         kept.retain(|&month| !self.removed.drops(month));
