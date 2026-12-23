@@ -9,13 +9,15 @@ mod common;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::EventId;
+use bigbrotr_core::doc::EventsDoc;
 use bigbrotr_core::nip19::Input;
 use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query, ReadError};
 use bigbrotr_store::ops::repair;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    A1, ALL, ANSWER, INS, T0, database, direct, filter, query, rebuild, run, too_broad, with_limit,
+    A1, ALL, ANSWER, INS, T0, database, direct, filter, ids_of, next_of, query, rebuild, run,
+    too_broad, with_limit,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -208,8 +210,8 @@ async fn fixture() -> TempDb {
     db
 }
 
-/// Every page of `f` from the first, each next cursor through its text, and the plan of the pages.
-async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
+/// Every page of `f` from the first, and the plan of the pages.
+async fn walk(q: &Query, f: &Filter) -> (Vec<String>, String) {
     let mut ids = Vec::new();
     let mut after: Option<Cursor> = None;
     let mut plans = Vec::new();
@@ -219,14 +221,17 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
             .events(f, after.as_ref(), ANSWER)
             .await
             .unwrap_or_else(|e| panic!("{}: {e:?}", f.canonical()));
-        plans.push(page.plan);
-        assert!(page.items.len() <= usize::from(f.limit));
-        ids.extend(page.items.iter().map(|e| e.event.id.clone()));
-        let Some(next) = page.next else { break };
+        let of_page = ids_of(&page);
+        after = next_of(&page);
+        plans.push(page.page.plan);
+        assert!(of_page.len() <= usize::from(f.limit));
         // a page with a next is full
-        assert_eq!(page.items.len(), usize::from(f.limit), "{}", f.canonical());
-        let text = next.to_string();
-        after = Some(Cursor::parse(&text).unwrap());
+        let is_full = of_page.len() == usize::from(f.limit);
+        assert!(after.is_none() || is_full, "{}", f.canonical());
+        ids.extend(of_page);
+        if after.is_none() {
+            break;
+        }
         if !replayed {
             // the same cursor twice gives the same page: the server keeps no state that a replay changes
             let once = q.events(f, after.as_ref(), ANSWER).await.unwrap();
@@ -238,7 +243,7 @@ async fn walk(q: &Query, f: &Filter) -> (Vec<String>, Plan) {
     }
     plans.dedup();
     assert_eq!(plans.len(), 1, "{}", f.canonical());
-    (ids, plans[0])
+    (ids, plans.remove(0))
 }
 
 // Property: for one filter per row of docs/spec/api.md#read-paths that this build reads, the pages of the core, walked
@@ -398,16 +403,16 @@ async fn paths_equal_direct() {
             let f = filter(&with_limit(json, n));
             assert_eq!(bigbrotr_query::plan::choose(&f), *plan, "{json}");
             let (ids, got) = walk(&q, &f).await;
-            assert_eq!(got, *plan, "{json}");
+            assert_eq!(got, plan.as_str(), "{json}");
             assert_eq!(ids, expected, "{json}, limit {n}");
         }
         let count = q.count(&filter(json), ANSWER).await.unwrap();
         assert_eq!(
             count.count,
-            u64::try_from(expected.len()).unwrap(),
+            Some(u64::try_from(expected.len()).unwrap()),
             "{json}"
         );
-        assert_eq!(count.plan, *plan);
+        assert_eq!(count.plan, plan.as_str());
     }
 
     // `addresses`: the current version of each coordinate, highest created_at, then lowest id (NIP-01)
@@ -449,7 +454,7 @@ async fn paths_equal_direct() {
             list.join(", ")
         ));
         let (ids, plan) = walk(&q, &f).await;
-        assert_eq!(plan, Plan::Address);
+        assert_eq!(plan, "address");
         assert_eq!(ids, expected, "limit {n}");
     }
 
@@ -485,13 +490,13 @@ async fn paths_equal_direct() {
         );
         for limit in [1, 500] {
             let (ids, plan) = walk(&q, &filter(&with_limit(&json, limit))).await;
-            assert_eq!(plan, Plan::IdIndex, "{json}");
+            assert_eq!(plan, "id_index", "{json}");
             assert_eq!(ids, both, "{json}, limit {limit}");
         }
         let count = q.count(&filter(&json), ANSWER).await.unwrap();
         assert_eq!(
-            (count.count, count.plan),
-            (u64::try_from(n).unwrap(), Plan::IdIndex),
+            (count.count, count.plan.as_str()),
+            (Some(u64::try_from(n).unwrap()), "id_index"),
             "{json}"
         );
     }
@@ -520,10 +525,11 @@ async fn pages_and_refusals() {
         )
         .await
         .unwrap();
-    assert_eq!(page.as_of_ms, 0);
+    assert_eq!(page.page.as_of_ms, 0);
     let by_id = |hex: String| {
         page.items
             .iter()
+            .flatten()
             .find(|e| e.event.id == hex)
             .cloned()
             .unwrap()
@@ -543,19 +549,19 @@ async fn pages_and_refusals() {
         .events(&filter(r#"{"kinds": [1], "limit": 0}"#), None, ANSWER)
         .await
         .unwrap();
-    assert!(empty.items.is_empty() && empty.next.is_none());
+    let is_empty = |page: &EventsDoc| page.items == Some(vec![]) && page.page.next.is_none();
+    assert!(is_empty(&empty));
     let none = q
         .events(&filter(r#"{"kinds": [9999]}"#), None, ANSWER)
         .await
         .unwrap();
-    assert!(none.items.is_empty() && none.next.is_none());
-    assert_eq!(none.plan, Plan::ByTime);
+    assert!(is_empty(&none));
     let none = q
         .events(&filter(r#"{"since": 5, "until": 9}"#), None, ANSWER)
         .await
         .unwrap();
-    assert!(none.items.is_empty() && none.next.is_none());
-    assert_eq!(none.plan, Plan::Window);
+    assert!(is_empty(&none));
+    assert_eq!(none.page.plan, "by_time");
 
     let refused = |r: Result<_, ReadError>| match r {
         Err(e) => {
@@ -583,7 +589,7 @@ async fn pages_and_refusals() {
             "search-unavailable",
         ),
         (
-            r#"{"kinds": [1], "order": "arrival"}"#,
+            r#"{"kinds": [1], "order": "arrival", "limit": 0}"#,
             400,
             "invalid-filter",
         ),
@@ -596,7 +602,7 @@ async fn pages_and_refusals() {
     }
     // a cursor of another filter, on the engine path too
     let a = filter(r#"{"kinds": [1], "limit": 2}"#);
-    let next = q.events(&a, None, ANSWER).await.unwrap().next.unwrap();
+    let next = next_of(&q.events(&a, None, ANSWER).await.unwrap()).unwrap();
     assert!(matches!(
         q.events(
             &filter(r#"{"kinds": [7], "limit": 2}"#),
@@ -616,13 +622,7 @@ async fn pages_and_refusals() {
         .await
         .unwrap();
     let all = direct(&db, "kind = 1").await;
-    assert_eq!(
-        rest.items
-            .into_iter()
-            .map(|e| e.event.id)
-            .collect::<Vec<_>>(),
-        all[2..]
-    );
+    assert_eq!(ids_of(&rest), all[2..]);
 }
 
 // Property: a filter with every list at its limit (1,000 values each, 64-character tag values) and `limit` 500 runs
@@ -704,9 +704,8 @@ async fn limits_run() {
             .events(&f, None, ANSWER)
             .await
             .unwrap_or_else(|e| panic!("{plan:?}: {e:?}"));
-        assert_eq!(page.plan, *plan);
-        let got: Vec<String> = page.items.into_iter().map(|e| e.event.id).collect();
-        assert_eq!(got, expected, "{plan:?}");
+        assert_eq!(page.page.plan, plan.as_str());
+        assert_eq!(ids_of(&page), expected, "{plan:?}");
     }
 
     // 1,000 addresses of one author, each with an older version, the first 10 with a version from the future: the
@@ -773,11 +772,10 @@ async fn limits_run() {
         list.join(", ")
     ));
     let page = q.events(&f, None, ANSWER).await.unwrap();
-    assert_eq!(page.plan, Plan::IdIndex);
-    assert!(page.next.is_none());
-    let got: Vec<String> = page.items.into_iter().map(|e| e.event.id).collect();
-    assert_eq!(got, both);
-    assert_eq!(q.count(&f, ANSWER).await.unwrap().count, 500);
+    assert_eq!(page.page.plan, "id_index");
+    assert!(page.page.next.is_none());
+    assert_eq!(ids_of(&page), both);
+    assert_eq!(q.count(&f, ANSWER).await.unwrap().count, Some(500));
 
     for extra in ["", r##", "#t": ["x"]"##] {
         let f = filter(&format!(
@@ -785,10 +783,10 @@ async fn limits_run() {
             list.join(", ")
         ));
         let (ids, plan) = walk(&q, &f).await;
-        assert_eq!(plan, Plan::Address);
+        assert_eq!(plan, "address");
         assert_eq!(ids, expected, "{extra}");
         let count = q.count(&f, ANSWER).await.unwrap();
-        assert_eq!(count.count, 1_000);
+        assert_eq!(count.count, Some(1_000));
     }
 
     // The address reads ran under the budget, on the path of `addresses` and on the path of `ids` with `addresses`:
@@ -797,9 +795,9 @@ async fn limits_run() {
     // does not follow the number of coordinates: a request of the 1,000 addresses is 8 estimates and 8 reads (the
     // versions of the one (kind, pubkey), the arrivals of the 2,010 versions in 5 chunks, the bodies of the 1,000
     // winners in 2), and there were 10 (for each of the two filters page 1, page 2 three times in `walk`, and the
-    // count).
+    // count); each of the 8 pages has 2 more of both for the marks of its 500 items.
     let reader = db.reader().await;
-    for (plan, n) in [("address", 160), ("id_index", 2)] {
+    for (plan, n) in [("address", 192), ("id_index", 2)] {
         let log: Vec<(String, String, String)> = db
             .query_log(
                 &format!(
@@ -814,21 +812,21 @@ async fn limits_run() {
         if plan == "address" {
             assert_eq!(log.len(), n);
         }
-        for pair in log.chunks(2) {
-            let steps: Vec<&str> = pair.iter().map(|r| r.0.as_str()).collect();
-            assert_eq!(
-                steps,
-                [
-                    format!("query {plan} estimate"),
-                    format!("query {plan} read")
-                ]
-            );
-            for (step, seconds, _) in pair {
-                let seconds: u64 = seconds.parse().unwrap_or(0);
-                assert!((601..=3_600).contains(&seconds), "{step}: {seconds} s");
+        // the estimates whose read did not come yet
+        let mut ahead = 0;
+        for (step, seconds, max_rows) in &log {
+            let seconds: u64 = seconds.parse().unwrap_or(0);
+            assert!((601..=3_600).contains(&seconds), "{step}: {seconds} s");
+            if *step == format!("query {plan} estimate") {
+                ahead += 1;
+            } else {
+                assert_eq!(*step, format!("query {plan} read"));
+                assert_eq!(*max_rows, ANSWER.max_rows_to_read.to_string());
+                assert!(ahead > 0, "a read with no estimate");
+                ahead -= 1;
             }
-            assert_eq!(pair[1].2, ANSWER.max_rows_to_read.to_string());
         }
+        assert_eq!(ahead, 0);
     }
 }
 
@@ -964,7 +962,7 @@ async fn budget_refuses_before_running() {
         .events(&filter(r#"{"kinds": [1]}"#), None, Budget::OPERATOR)
         .await
         .unwrap();
-    assert_eq!(page.items.len(), 100);
+    assert_eq!(ids_of(&page).len(), 100);
 
     let log: Vec<(String, String, u64, String, String)> = db
         .query_log(
@@ -974,15 +972,15 @@ async fn budget_refuses_before_running() {
                  WHERE current_database = ? AND user = '{reader}' AND type = 'QueryFinish' \
                  AND startsWith(log_comment, 'query ') ORDER BY event_time_microseconds"
             ),
-            40,
+            42,
         )
         .await;
     let comments: Vec<&str> = log.iter().map(|r| r.0.as_str()).collect();
     // each refusal (a page, then a count, of each filter) ran estimates and nothing else. A page: the whole range where
     // the path reads in key order, then the hour and its 12 halves down to one second; a count and `address`: one. The
     // page of `ids` with `addresses` read the `id_index` rows and the body of its id, and ended at the estimate of the
-    // versions; then the page inside the budget: the estimate of the range of `by_time`, its batch, the estimate of the
-    // bodies, their read
+    // versions; then the page inside the budget: the estimate of the range of `by_time`, its batch, then the bodies and
+    // their marks, each estimated and read
     let mut expected = vec!["query by_time estimate"; 1 + 13 + 1];
     expected.extend(["query events_key estimate"; 13 + 1]);
     expected.extend([
@@ -997,9 +995,11 @@ async fn budget_refuses_before_running() {
         "query by_time read",
         "query by_time estimate",
         "query by_time read",
+        "query by_time estimate",
+        "query by_time read",
     ]);
     assert_eq!(comments, expected, "{log:?}");
-    let page = &log[log.len() - 4..];
+    let page = &log[log.len() - 6..];
     // `SelectedRows`: the rows that a statement read. An estimate reads the row of its own answer and none of a table
     // (its bytes are no measure: the planner reads the statistics of the columns for it)
     for (comment, kind, rows, ..) in log.iter().filter(|r| r.0.ends_with(" estimate")) {
@@ -1085,7 +1085,8 @@ async fn incomplete_not_absent() {
     ));
     // a found id is no miss: the page answers while the day is marked
     let found = filter(&format!(r#"{{"ids": ["{}"]}}"#, id_of(1)));
-    assert_eq!(q.events(&found, None, ANSWER).await.unwrap().items.len(), 1);
+    let page = q.events(&found, None, ANSWER).await.unwrap();
+    assert_eq!(ids_of(&page), [id_of(1)]);
     let tagged = filter(r##"{"#t": ["nostr"]}"##);
     let err = q.events(&tagged, None, ANSWER).await.unwrap_err();
     assert!(
@@ -1098,13 +1099,7 @@ async fn incomplete_not_absent() {
     let err = q.event(&id(MISSING)).await.unwrap_err();
     assert_eq!((err.problem().status, err.exit_code()), (404, 4));
     let page = q.events(&ids, None, ANSWER).await.unwrap();
-    assert_eq!(
-        page.items
-            .iter()
-            .map(|e| e.event.id.clone())
-            .collect::<Vec<_>>(),
-        [id_of(2)]
-    );
+    assert_eq!(ids_of(&page), [id_of(2)]);
     let page = q.events(&tagged, None, ANSWER).await.unwrap();
-    assert_eq!(page.items.len(), 2);
+    assert_eq!(ids_of(&page).len(), 2);
 }

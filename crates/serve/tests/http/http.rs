@@ -7,7 +7,7 @@ use axum::Router;
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{Instead, Sought};
+use bigbrotr_core::doc::{CountDoc, Instead, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, ReadError};
@@ -72,9 +72,9 @@ async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Valu
         .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
         .await?;
     Ok(Document(json!({
-        "ids": page.items.iter().map(|e| &e.event.id).collect::<Vec<_>>(),
-        "next": page.next.map(|c| c.to_string()),
-        "as_of_ms": page.as_of_ms,
+        "ids": page.items.iter().flatten().map(|e| &e.event.id).collect::<Vec<_>>(),
+        "next": page.page.next,
+        "as_of_ms": page.page.as_of_ms,
     })))
 }
 
@@ -281,14 +281,15 @@ async fn problem_types() {
         }
     }
     #[utoipa::path(get, path = "/v1/probe/broad")]
-    async fn broad(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<u64>, Problem> {
+    async fn broad(
+        State(app): State<Arc<App>>,
+        asked: Asked,
+    ) -> Result<Document<CountDoc>, Problem> {
         let budget = Budget {
             max_rows_to_read: 1,
             ..ANSWER
         };
-        Ok(Document(
-            app.query.count(&asked.filter, budget).await?.count,
-        ))
+        Ok(Document(app.query.count(&asked.filter, budget).await?))
     }
 
     let db = TempDb::new().await;

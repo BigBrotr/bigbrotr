@@ -9,8 +9,8 @@ mod common;
 use bigbrotr_query::{Budget, Cursor, Filter, Plan, Query};
 use bigbrotr_store::testkit::TempDb;
 use common::{
-    A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, database, direct, estimated, filter, ids_of,
-    merge, now, query, rebuild, rows, run, too_broad,
+    A1, ALL, ANSWER, INS, Read, Reads, T0, bodies, budget, database, direct, estimated, filter,
+    ids_of, merge, next_of, now, query, rebuild, rows, run, too_broad,
 };
 
 const A2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
@@ -89,9 +89,9 @@ async fn paths_equal_direct() {
                     .events(&f, after.as_ref(), budget(rows_of_budget))
                     .await
                     .unwrap_or_else(|e| panic!("{field}, limit {n}: {e:?}"));
-                assert_eq!(page.plan, plan);
-                after = page.next.clone();
-                got.extend(ids_of(page));
+                assert_eq!(page.page.plan, plan.as_str());
+                after = next_of(&page);
+                got.extend(ids_of(&page));
                 let reads = reads.so_far(&db).await;
                 let estimate = estimated(&db, &reads, &f).await;
                 assert!(estimate <= rows_of_budget, "{field}: {estimate}: {reads:?}");
@@ -117,7 +117,7 @@ async fn bodies_keep_their_share() {
     let q = query(&db).await;
     let f = filter(&format!(r#"{{"kinds": [1], "until": {END}}}"#));
     let page = q.events(&f, None, budget(100_000)).await.unwrap();
-    assert_eq!(ids_of(page), direct(&db, "1").await[..100]);
+    assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let (estimate, fix) = too_broad(&q.events(&f, None, budget(50_000)).await.unwrap_err());
     assert!(estimate.unwrap() > 50_000, "{estimate:?}");
     assert_eq!(fix[0], "lower limit", "{fix:?}");
@@ -136,7 +136,7 @@ async fn key_order_reads_little() {
         .events(&filter(r#"{"kinds": [1]}"#), None, ANSWER)
         .await
         .unwrap();
-    assert_eq!(ids_of(page), direct(&db, "kind = 1").await[..100]);
+    assert_eq!(ids_of(&page), direct(&db, "kind = 1").await[..100]);
     let reads = reads.of(&db, "by_time").await;
     assert!(rows(&reads) <= 5_000, "{reads:?}");
 
@@ -159,7 +159,7 @@ async fn key_order_reads_little() {
         )
         .await
         .unwrap();
-    assert_eq!(ids_of(page), direct(&db, "kind = 7").await);
+    assert_eq!(ids_of(&page), direct(&db, "kind = 7").await);
     let reads = reads.of(&db, "by_author").await;
     assert_eq!(reads.len(), 1, "{reads:?}");
 
@@ -174,9 +174,9 @@ async fn key_order_reads_little() {
         r##"{{"authors": ["{A3}"], "#t": ["rare"], "limit": 1}}"##
     ));
     let page = q.events(&f, None, ANSWER).await.unwrap();
-    assert!(page.next.is_none());
+    assert!(page.page.next.is_none());
     assert_eq!(
-        ids_of(page),
+        ids_of(&page),
         direct(&db, &format!("kind = 3 AND created_at = {END} - 2999")).await
     );
     let reads = reads.of(&db, "by_author").await;
@@ -200,7 +200,7 @@ async fn sorted_read_starts_with_an_hour() {
         let f = filter(&format!(r#"{{{field}, "until": {END}}}"#));
         let reads = Reads::from_now(&db).await;
         let page = q.events(&f, None, ANSWER).await.unwrap();
-        assert_eq!(ids_of(page), expected[..100], "{field}");
+        assert_eq!(ids_of(&page), expected[..100], "{field}");
         let reads = reads.so_far(&db).await;
         assert!(rows(&reads) <= 20_000, "{field}: {reads:?}");
         if !field.contains("#t") {
@@ -236,11 +236,11 @@ async fn future_and_crowded_second() {
             let until = until.map_or(String::new(), |u| format!(r#", "until": {u}"#));
             let f = filter(&format!(r#"{{{field}{until}, "limit": 1}}"#));
             let page = q.events(&f, None, budget(40_000)).await.unwrap();
-            let next = page.next.clone();
-            assert_eq!(ids_of(page), expected[..1], "{field}{until}");
+            let next = next_of(&page);
+            assert_eq!(ids_of(&page), expected[..1], "{field}{until}");
             // the walk goes on from a cursor that is after the request
             let page = q.events(&f, next.as_ref(), budget(40_000)).await.unwrap();
-            assert_eq!(ids_of(page), expected[1..2], "{field}{until}");
+            assert_eq!(ids_of(&page), expected[1..2], "{field}{until}");
         }
     }
 
@@ -250,7 +250,7 @@ async fn future_and_crowded_second() {
     assert!((5_000..=6_024).contains(&estimate.unwrap()), "{estimate:?}");
     assert_eq!(fix[0], "add authors", "{fix:?}");
     let page = q.events(&f, None, budget(20_000)).await.unwrap();
-    assert_eq!(ids_of(page), direct(&db, "kind = 3").await[..100]);
+    assert_eq!(ids_of(&page), direct(&db, "kind = 3").await[..100]);
 
     let reads = Reads::from_now(&db).await;
     let f = filter(&format!(
@@ -258,7 +258,7 @@ async fn future_and_crowded_second() {
         END - 1
     ));
     let page = q.events(&f, None, budget(1_000)).await.unwrap();
-    assert!(page.items.is_empty() && page.next.is_none());
+    assert!(page.items == Some(vec![]) && page.page.next.is_none());
     q.events(&filter(r#"{"kinds": [9999]}"#), None, budget(20_000))
         .await
         .unwrap();
@@ -281,8 +281,8 @@ async fn walk(q: &Query, f: &Filter, budget: Budget) -> (Vec<String>, usize) {
             .events(f, after.as_ref(), budget)
             .await
             .unwrap_or_else(|e| panic!("{}: {e:?}", f.canonical()));
-        after = page.next.clone();
-        got.extend(ids_of(page));
+        after = next_of(&page);
+        got.extend(ids_of(&page));
         if after.is_none() {
             return (got, requests);
         }
@@ -356,18 +356,18 @@ async fn statements_of_a_request() {
     let oldest = END - 9_999 * 25_229;
     let none = r##""#t": ["none"], "limit": 1"##;
     // the filter, its answer, the rows of the budget, then the most reads of the locator and statements of any kind. A
-    // read in key order: an estimate, the read, the estimate of the bodies, the bodies. A sorted one: the estimate of the
-    // rest too, and with no `until` two estimates for each slice before its first row, at most six slices whatever the
-    // date is.
+    // read in key order: an estimate, the read, the estimate of the bodies, the bodies, and both for their marks. A
+    // sorted one: the estimate of the rest too, and with no `until` two estimates for each slice before its first row,
+    // at most six slices whatever the date is.
     for (json, cond, max_rows, locator, all) in [
         // a sparse key over a long range
-        (r#"{"kinds": [7]}"#.to_owned(), "kind = 7", 40_000, 1, 4),
+        (r#"{"kinds": [7]}"#.to_owned(), "kind = 7", 40_000, 1, 6),
         (
             r#"{"kinds": [5, 7]}"#.to_owned(),
             "kind = 7",
             40_000,
             2,
-            6 * 2 + 5,
+            6 * 2 + 7,
         ),
         // no row: a kind between two others, two of them, and nothing before the oldest event
         (r#"{"kinds": [5]}"#.to_owned(), "0", 40_000, 1, 2),
@@ -401,11 +401,12 @@ async fn statements_of_a_request() {
             .events(&f, None, budget(max_rows))
             .await
             .unwrap_or_else(|e| panic!("{json}: {e:?}"));
-        assert!(page.next.is_none());
-        assert_eq!(ids_of(page), direct(&db, cond).await, "{json}");
+        assert!(page.page.next.is_none());
+        assert_eq!(ids_of(&page), direct(&db, cond).await, "{json}");
         let statements = reads.statements(&db).await;
         let reads = reads.so_far(&db).await;
-        let locators = reads.iter().filter(|r| !r.reads("events")).count();
+        let of_items = |r: &&Read| r.reads("events") || r.reads("deletion");
+        let locators = reads.iter().filter(|r| !of_items(r)).count();
         assert!(locators <= locator, "{json}: {locators}: {reads:?}");
         assert!(statements <= all, "{json}: {statements}");
     }
@@ -419,13 +420,13 @@ async fn statements_of_a_request() {
         let first = q.events(&f, None, budget(40_000)).await.unwrap();
         let reads = Reads::from_now(&db).await;
         let last = q
-            .events(&f, first.next.as_ref(), budget(40_000))
+            .events(&f, next_of(&first).as_ref(), budget(40_000))
             .await
             .unwrap();
-        assert!(last.next.is_none());
-        assert_eq!(ids_of(last), direct(&db, "kind = 7").await[15..], "{json}");
+        assert!(last.page.next.is_none());
+        assert_eq!(ids_of(&last), direct(&db, "kind = 7").await[15..], "{json}");
         let statements = reads.statements(&db).await;
-        assert!(statements <= 5, "{json}: {statements}");
+        assert!(statements <= 7, "{json}: {statements}");
         let locators = reads.of(&db, "by_time").await.len();
         assert!(locators <= 1, "{json}: {locators}");
     }
@@ -460,7 +461,7 @@ async fn row_limit_of_the_user() {
         let f = filter(&format!(r#"{{{field}, "until": {END}}}"#));
         let page = q.events(&f, None, limited).await.unwrap();
         assert_eq!(
-            ids_of(page),
+            ids_of(&page),
             direct(&db, "kind = 1").await[..100],
             "{field}"
         );

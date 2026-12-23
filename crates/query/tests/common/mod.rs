@@ -5,7 +5,10 @@
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_query::{Budget, Event, Filter, Page, Query, ReadError};
+use bigbrotr_core::Level;
+use bigbrotr_core::doc::EventsDoc;
+use bigbrotr_core::policy::KindPolicy;
+use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::repair;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
@@ -86,14 +89,20 @@ pub(crate) fn now() -> u64 {
         .as_secs()
 }
 
-/// The core as the reader of the test database, as the CLI opens it.
+/// The core as the reader of the test database, as the CLI opens it; the installation stores every kind.
 pub(crate) async fn query(db: &TempDb) -> Query {
+    query_of(db, KindPolicy::all(Level::Full)).await
+}
+
+/// `query` of an installation with these levels.
+pub(crate) async fn query_of(db: &TempDb, kinds: KindPolicy) -> Query {
     let reader = db.reader().await;
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
     Query::new(
         db.store_as(&reader).await,
         db.clickhouse_as(&reader),
         coordination,
+        kinds,
     )
     .await
     .unwrap()
@@ -129,6 +138,40 @@ pub(crate) async fn bodies(db: &TempDb, salt: &str, n: u64, [kind, author, at, t
     .await;
 }
 
+/// The `by_arrival` rows of the stored bodies with `cond`, under the epoch number that the SQL `epoch` gives each, and
+/// the acknowledged `batch` row of each number.
+pub(crate) async fn arrive(db: &TempDb, epoch: &str, cond: &str) {
+    run(
+        db,
+        &format!(
+            "INSERT INTO by_arrival SELECT {epoch}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4) \
+             FROM events WHERE {cond}"
+        ),
+    )
+    .await;
+    let numbers: Vec<u64> = db
+        .clickhouse()
+        .query("SELECT DISTINCT epoch FROM by_arrival ORDER BY epoch")
+        .fetch_all()
+        .await
+        .unwrap();
+    acknowledge(db, &numbers).await;
+}
+
+/// Acknowledges the epochs of these numbers, as a writer does: the `batch` row in, the `open_epoch` row out.
+pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
+    let list: Vec<String> = numbers.iter().map(u64::to_string).collect();
+    let list = list.join(", ");
+    db.postgres()
+        .batch_execute(&format!(
+            "BEGIN; INSERT INTO batch SELECT n, 'collect', to_timestamp(n / 1000.0), {INS}, 0, 0 \
+             FROM unnest(ARRAY[{list}]::bigint[]) AS n ON CONFLICT DO NOTHING; \
+             DELETE FROM open_epoch WHERE epoch IN ({list}); COMMIT"
+        ))
+        .await
+        .unwrap();
+}
+
 /// One part for each partition of each of `tables`, as after the merges.
 pub(crate) async fn merge(db: &TempDb, tables: &[&str]) {
     for table in tables {
@@ -137,8 +180,15 @@ pub(crate) async fn merge(db: &TempDb, tables: &[&str]) {
 }
 
 /// The ids of a page, in its order.
-pub(crate) fn ids_of(page: Page<Event>) -> Vec<String> {
-    page.items.into_iter().map(|e| e.event.id).collect()
+pub(crate) fn ids_of(page: &EventsDoc) -> Vec<String> {
+    let items = page.items.iter().flatten();
+    items.map(|e| e.event.id.clone()).collect()
+}
+
+/// The cursor of the next page, read from its text as a client sends it.
+pub(crate) fn next_of(page: &EventsDoc) -> Option<Cursor> {
+    let next = page.page.next.as_deref();
+    next.map(|text| Cursor::parse(text).unwrap())
 }
 
 /// The estimate of a `422 query-too-broad`, and its `fix`.
@@ -186,9 +236,24 @@ impl Reads {
         )
     }
 
-    /// The reads so far, in their order. The engine logs the start of a statement before it answers, so every start is
-    /// there after a flush, and the ends are read until there is one for each.
+    /// The reads so far, in their order.
     pub(crate) async fn so_far(&self, db: &TempDb) -> Vec<Read> {
+        self.timed(db).await.into_iter().map(|(_, r)| r).collect()
+    }
+
+    /// The reads so far that started after each value of `starts`, up to the next one.
+    pub(crate) async fn of_each(&self, db: &TempDb, starts: &[Reads]) -> Vec<Vec<Read>> {
+        let mut each = vec![Vec::new(); starts.len()];
+        for (at, read) in self.timed(db).await {
+            let after = starts.iter().filter(|s| s.0 <= at).count();
+            each[after - 1].push(read);
+        }
+        each
+    }
+
+    /// The reads so far, each after its start. The engine logs the start of a statement before it answers, so every
+    /// start is there after a flush, and the ends are read until there is one for each.
+    async fn timed(&self, db: &TempDb) -> Vec<(String, Read)> {
         let of = |kind: &str| {
             format!(
                 "current_database = ? AND endsWith(log_comment, ' read') AND type = '{kind}' \
@@ -205,17 +270,17 @@ impl Reads {
                 1,
             )
             .await;
-        let rows: Vec<(String, u64)> = db
+        let rows: Vec<(String, String, u64)> = db
             .query_log(
                 &format!(
-                    "SELECT query, read_rows FROM system.query_log WHERE {} ORDER BY query_start_time_microseconds",
+                    "SELECT toString(query_start_time_microseconds), query, read_rows FROM system.query_log WHERE {} ORDER BY query_start_time_microseconds",
                     of("QueryFinish")
                 ),
                 usize::try_from(starts[0]).unwrap(),
             )
             .await;
         rows.into_iter()
-            .map(|(sql, rows)| Read { sql, rows })
+            .map(|(at, sql, rows)| (at, Read { sql, rows }))
             .collect()
     }
 
@@ -254,4 +319,46 @@ pub(crate) async fn estimated(db: &TempDb, reads: &[Read], f: &Filter) -> u64 {
         sum += rows.iter().map(|r| r.3).sum::<u64>();
     }
     sum
+}
+
+/// The quiet author `i` of 0 to 9.
+pub(crate) fn quiet(i: usize) -> String {
+    format!("{:02x}", i * 25 + 3).repeat(32)
+}
+
+/// 200,000 kind 1 events of one month, 600 of them of one author; 8 sightings an event, one of them on relay 1 for
+/// each second event; 2 parts a table.
+pub(crate) async fn relay_month() -> TempDb {
+    let db = database().await;
+    for table in ["events", "sightings"] {
+        run(&db, &format!("SYSTEM STOP MERGES {table}")).await;
+    }
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) VALUES \
+         (1, 'wss://r1.example.com', 'clearnet', 1, now64(3), 'test')",
+    )
+    .await;
+    for part in 0..2 {
+        let row = format!("(number * 2 + {part})");
+        // 2026-11-01 00:00:00 UTC, and an event each 12.96 s
+        let at = format!("1793491200 + intDiv({row} * 1296, 100)");
+        let author = format!(
+            "if({row} % 333 = 5 AND {row} < 199800, unhex('{}'), SHA256(toString({row} % 5000)))",
+            quiet(0)
+        );
+        bodies(&db, &part.to_string(), 100_000, ["1", &author, &at, "[]"]).await;
+        run(
+            &db,
+            &format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 SELECT created_at, id, \
+                 arrayJoin(arrayConcat([if(intDiv(created_at, 2) % 2 = 0, 1, 9)], range(2, 9))), 'live', 0, \
+                 fromUnixTimestamp64Milli(toInt64(created_at) * 1000), {INS}, kind FROM events \
+                 WHERE id IN (SELECT SHA256(concat('{part}', toString(number))) FROM numbers(100000))"
+            ),
+        )
+        .await;
+    }
+    db
 }

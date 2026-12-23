@@ -7,13 +7,17 @@
 //! Every statement on the record or a locator is estimated with `EXPLAIN ESTIMATE` before it runs: a slice before it is
 //! read, and every read that follows a batch before one of them is made. The estimates that are counted, one for each
 //! slice and one for each read that follows a batch, add up to at most the budget; a request that needs more is refused
-//! with `422 query-too-broad`. ClickHouse holds the same limits on each statement (`max_rows_to_read`,
-//! `max_execution_time`, each with the overflow mode `throw`).
+//! with `422 query-too-broad`, but for a walk by arrival, which ends there and keeps its rows (`arrival`). A page leaves
+//! a part of its budget for the marks of its items, read last (`marks`). ClickHouse holds the same limits on each
+//! statement (`max_rows_to_read`, `max_execution_time`, each with the overflow mode `throw`).
+
+mod arrival;
+mod marks;
 
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{EventBody, ProblemField, Sought, Stored};
+use bigbrotr_core::doc::{EventBody, EventItem, Marks, ProblemField, Sought, Stored};
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind};
@@ -21,9 +25,9 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use crate::cursor::Key;
-use crate::filter::{Filter, invalid};
+use crate::filter::{Filter, Order, invalid};
 use crate::slice::{Slice, Slicer};
-use crate::{Budget, Estimate, Event, Plan, Query, ReadError, TooBroad};
+use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
 
 /// The rows of one batch of a count, and of a statement of a sorted read after the first one of its request.
 const BATCH: usize = 500;
@@ -87,7 +91,11 @@ impl Body {
 
     /// The item of a page: `lean` has no content, `meta` neither tags nor signature
     /// (docs/spec/api.md#conventions).
-    pub(crate) fn event(self) -> Result<Event, ReadError> {
+    pub(crate) fn item(
+        self,
+        marks: Marks,
+        arrived_ms: Option<i64>,
+    ) -> Result<EventItem, ReadError> {
         let level = match self.level.as_str() {
             "full" => Stored::Full,
             "lean" => Stored::Lean,
@@ -99,7 +107,7 @@ impl Body {
                 });
             }
         };
-        Ok(Event {
+        Ok(EventItem {
             event: EventBody {
                 id: self.id,
                 pubkey: self.pubkey,
@@ -110,6 +118,8 @@ impl Body {
                 sig: self.sig,
             },
             level,
+            marks,
+            arrived_ms,
         })
     }
 }
@@ -353,6 +363,8 @@ pub(crate) struct Reads<'q> {
     budget: Budget,
     /// The sum of the estimates of the reads so far.
     spent: u64,
+    /// The rows of the budget that the other reads of a page leave for the marks of its items.
+    kept: u64,
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
     /// The end of the time of the budget.
@@ -379,10 +391,6 @@ pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadErro
         return Some(invalid(long));
     }
     match plan {
-        Plan::Arrival => Some(invalid(vec![ProblemField::new(
-            "order",
-            "arrival is not in this build: the arrival walk comes with by_arrival".to_owned(),
-        )])),
         Plan::Search => Some(ReadError::QueryTooBroad {
             budget,
             cause: TooBroad::NoPath,
@@ -407,8 +415,14 @@ fn param_bytes(values: &[String]) -> usize {
         .fold(1, usize::saturating_add)
 }
 
-/// The fields that would narrow `f`, for a `422`.
+/// The fields that would narrow `f`, for a `422`. No field narrows a walk by arrival, which goes on from its cursor.
 fn fix(f: &Filter) -> Vec<String> {
+    if f.order == Order::Arrival {
+        return vec![
+            "ask again with the same cursor".to_owned(),
+            "use SQL for scans".to_owned(),
+        ];
+    }
     let mut fix = Vec::new();
     if f.authors.is_empty() && f.ids.is_empty() && f.addresses.is_empty() {
         fix.push("add authors".to_owned());
@@ -450,22 +464,39 @@ impl<'q> Reads<'q> {
             plan,
             budget,
             spent: 0,
+            kept: 0,
             relay: Vec::new(),
             deadline: Instant::now() + budget.max_time,
         }
     }
 
-    /// The bodies of `f` after `page` in page order: the first `want`, or more, or all when the path has fewer.
-    pub(crate) async fn page(
-        &mut self,
+    /// The page of `f` after `page`, newest first, and the position of its last item when a next page is there.
+    pub(crate) async fn by_created_at(
+        mut self,
         f: &Filter,
         page: Option<Key>,
-        want: usize,
-    ) -> Result<Vec<Body>, ReadError> {
-        let mut items = Vec::new();
-        self.walk(f, page, Some(want), |rows| items.extend(rows))
+    ) -> Result<(Vec<EventItem>, Option<Key>), ReadError> {
+        let limit = usize::from(f.limit);
+        if limit == 0 {
+            return Ok((Vec::new(), None));
+        }
+        self.keep_for_marks();
+        let mut rows: Vec<Body> = Vec::new();
+        // one row more than the page shows whether a next page is there
+        self.walk(f, page, Some(limit + 1), |more| rows.extend(more))
             .await?;
-        Ok(items)
+        let next = if rows.len() > limit {
+            Some(rows[limit - 1].key()?)
+        } else {
+            None
+        };
+        rows.truncate(limit);
+        let marks = self
+            .marks(f, &rows.iter().collect::<Vec<_>>(), limit)
+            .await?;
+        let items = rows.into_iter().zip(marks);
+        let items = items.map(|(body, marks)| body.item(marks, None));
+        Ok((items.collect::<Result<_, _>>()?, next))
     }
 
     /// The number of the distinct events of `f`.
@@ -498,7 +529,7 @@ impl<'q> Reads<'q> {
             | Plan::ByTime
             | Plan::Window
             | Plan::RelaySightings => self.newest_first(f, page, want, take).await?,
-            // `refused` answered for these before the walk
+            // `by_arrival` reads the one, `refused` answered for the other
             Plan::Arrival | Plan::Search => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
         }
         Ok(())
@@ -838,7 +869,7 @@ impl<'q> Reads<'q> {
             }
             if asked <= need {
                 let mut fix = fix(f);
-                if need != usize::MAX {
+                if need != usize::MAX && self.plan != Plan::Arrival {
                     fix.insert(0, "lower limit".to_owned());
                 }
                 return Err(self.over(sum.map(|s| self.spent.saturating_add(s)), fix));
@@ -1060,9 +1091,9 @@ impl<'q> Reads<'q> {
         }
     }
 
-    /// Whether `rows` more fit the budget of the request.
+    /// Whether `rows` more fit the budget of the request, beside what it keeps for the marks.
     fn has_room(&self, rows: u64) -> bool {
-        self.spent.saturating_add(rows) <= self.budget.max_rows_to_read
+        self.spent.saturating_add(rows) <= self.budget.max_rows_to_read - self.kept
     }
 
     /// Adds the estimate of `sql` to the request, and gives it; past the budget, `422 query-too-broad`.
