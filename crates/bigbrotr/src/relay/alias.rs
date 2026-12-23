@@ -77,12 +77,11 @@ fn run(args: &RelayAliasArgs, out: &Out) -> Result<AliasDoc, u8> {
         command: &command,
         name: wanted.url.as_str(),
         also: Some(wanted.url.host()),
+        asks: "the address",
     };
     if action.confirm(args.confirm.as_deref()).map_err(stop)? == Confirm::Ask {
         let question = crate::with_store(out, async |store| wanted.question(&store).await)?;
-        action
-            .ask(out, |_| question, "Type the address to confirm: ")
-            .map_err(stop)?;
+        action.ask(out, |_| question).map_err(stop)?;
     }
     let (_, pg) = crate::engines(out)?;
     crate::with_store(out, async |store| wanted.decide(&store, &pg).await)

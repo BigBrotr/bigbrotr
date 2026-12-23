@@ -623,7 +623,7 @@ async fn removal_is_its_proof() {
     let page = lookup::event_relays(
         &store,
         &id,
-        at,
+        fixture::instant(S0 + DAY),
         NOW_MS,
         &EventRelayFilter::Words(vec![PresenceWord::Absent]),
         10,
