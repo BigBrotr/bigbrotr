@@ -1,7 +1,7 @@
 -- online
 -- The whole ClickHouse schema (docs/spec/data.md#fold): the record tables and the locators, the relay map, the
 -- census record, the statistics tables, the SQL users with their grants, the limits of reader, and the views of bb.
--- Until the tag 0.10.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
+-- Until the tag 0.1.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
 -- file, and no ALTER TABLE, DROP or RENAME. migrate refuses a database that an earlier content of this file made, and
 -- it is built again.
 -- A table name has no database: migrate runs each statement in the database of its engine URL (bigbrotr in an
@@ -263,7 +263,7 @@ CREATE TABLE IF NOT EXISTS derived_state (
   done_ins UInt16,
   epoch    UInt32,
   canon    UInt32,                         -- relay map version the table was built with
-  canon_removed UInt32,                    -- oldest map version of the rows kept for removed months; 0: none
+  canon_removed Nullable(UInt32),          -- oldest map version of the rows that a rebuild kept for removed months; NULL: none
   kept_months Array(UInt32),               -- months (YYYYMM) a monthly job keeps because their source was removed
   state    Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3),
   updated  DateTime64(3)
@@ -1087,13 +1087,12 @@ CREATE OR REPLACE VIEW bb.derived_state (
   as_of         Nullable(Date)   COMMENT 'The last insert day that the table holds, UTC; NULL before the first.',
   epoch         UInt32           COMMENT 'Build epoch; a rebuild starts a new one.',
   canon         UInt32           COMMENT 'Relay map version the table was built with.',
-  canon_removed Nullable(UInt32) COMMENT 'Oldest relay map version of the rows kept for removed months; NULL when none is kept.',
+  canon_removed Nullable(UInt32) COMMENT 'Oldest relay map version of the rows that a rebuild kept for removed months; NULL when it kept none.',
   kept_months   Array(Date)      COMMENT 'Months kept because their source was removed, each as its first day; 1970-01-01: every month before 2020; 2040-01-01: every month from 2040.',
   state         Enum8('ok' = 1, 'rebuilding' = 2, 'failed' = 3) COMMENT 'ok, rebuilding or failed.',
   updated       DateTime64(3)    COMMENT 'When the row was written, UTC milliseconds.'
 ) AS
-SELECT toString(tbl) AS table_name, toDate(nullIf(done_ins, 0)) AS as_of, epoch, canon,
-       nullIf(d.canon_removed, 0) AS canon_removed,
+SELECT toString(tbl) AS table_name, toDate(nullIf(done_ins, 0)) AS as_of, epoch, canon, canon_removed,
        arrayMap(m -> multiIf(m = 0, toDate('1970-01-01'), m = 1, toDate('2040-01-01'),
                              toDateOrZero(toString(m * 100 + 1))), d.kept_months) AS kept_months, state, updated
 FROM bigbrotr.derived_state AS d FINAL

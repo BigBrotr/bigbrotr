@@ -43,8 +43,8 @@ pub struct Job<'s> {
 }
 
 /// The named parameters of a statement: `("d", 20_796.into())` is `{d:UInt16}` in its SQL. The type is the one that
-/// the SQL names; a list is an `Array`. The engine refuses a value of more than 128 KiB as text
-/// (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
+/// the SQL names; a list is an `Array`, a null is the NULL of a `Nullable`. The engine refuses a value of more than
+/// 128 KiB as text (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
 pub type Params<'a> = &'a [(&'a str, Value)];
 
 /// Runs one block of a job: waits until the governor gives bulk work the go-ahead, proves that `session` still holds the
@@ -93,6 +93,10 @@ pub async fn may_start(job: Job<'_>) {
     }
 }
 
+/// The prune actions that remove a month whole from `events`, and those that remove one from `sightings`.
+pub(crate) const FROM_EVENTS: &[&str] = &["months", "keep"];
+pub(crate) const FROM_SIGHTINGS: &[&str] = &["months", "keep", "provenance"];
+
 /// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
 /// `running` action marks its months already (docs/spec/data.md#small-record).
 pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64)>, Error> {
@@ -106,7 +110,11 @@ fn open(store: &Store, sql: &str, params: Params<'_>, kind: &str) -> Result<Quer
     let query = store.job_query(&sql.replace('?', "??"), kind)?;
     Ok(params
         .iter()
-        .fold(query, |query, (name, value)| query.param(name, value)))
+        .fold(query, |query, (name, value)| match value {
+            // The client has a form for `None`, and none for the null of JSON.
+            Value::Null => query.param(name, None::<u32>),
+            value => query.param(name, value),
+        }))
 }
 
 fn failed(kind: &str) -> impl FnOnce(clickhouse::error::Error) -> Error {

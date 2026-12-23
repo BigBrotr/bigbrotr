@@ -1,0 +1,351 @@
+//! How many relays hold an event, and which relays hold the same ones: `replication`, `overlap` with its content groups,
+//! and `replication_month`.
+
+use bigbrotr_jobs::Error;
+use bigbrotr_jobs::stats::monthly::{self, Run, Table};
+use bigbrotr_jobs::stats::run::{Session, rows};
+use bigbrotr_jobs::stats::sql;
+
+use crate::authors::three_days;
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+
+/// 2026-11, with the first second of it.
+pub(crate) const MONTH: u32 = 202_611;
+pub(crate) const START: u64 = 20_758 * DAY;
+
+/// The monthly table `name` of the job.
+pub(crate) fn table(name: &str) -> Table {
+    let tables = monthly::tables().unwrap();
+    tables.into_iter().find(|t| t.name == name).unwrap()
+}
+
+/// Runs `month` of `name` with slices of `k` events up to the insert day of `relay_day`, for a table with a checkpoint.
+pub(crate) async fn run(rig: &Rig, name: &str, month: u32, k: u64) -> Result<Run, Error> {
+    let session = Session::open(rig.job()).await.unwrap();
+    let ran = monthly::run(rig.job(), &session, table(name), month, k).await;
+    ran.map(|ran| ran.unwrap())
+}
+
+/// Writes `n` events of `kind` in November 2026 with the numbers from `first`, one per second, each seen on every relay
+/// of `relays` on the insert day `D`.
+async fn on(rig: &Rig, kind: u16, first: u64, n: u64, relays: &[u32]) {
+    let event = format!(
+        "{START} + number % 2000000 AS created_at, unhex(leftPad(hex(number), 64, '0')) AS id FROM numbers({first}, {n})"
+    );
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+         SELECT {kind}, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, arrayJoin({relays:?}), 'live', 0, toDateTime64({T}, 3), {D}, {kind} \
+         FROM (SELECT {event})"
+    ))
+    .await;
+}
+
+/// Writes `relay_day` for the sightings on `D`, by the test's own count, and the checkpoints of the monthly tables.
+async fn relay_day(rig: &Rig) {
+    rig.ch(&format!(
+        "INSERT INTO relay_day SELECT if(relay = 3, 1, relay) AS r, toDate(toDateTime(created_at)) AS day, {D}, \
+                uniqExact(id), 0 FROM sightings WHERE relay != 4 GROUP BY r, day"
+    ))
+    .await;
+    rig.checkpoint("relay_day", D, "ok").await;
+    monthly_rows(rig).await;
+}
+
+/// The `derived` rows of the monthly tables, as a rebuild makes them.
+pub(crate) async fn monthly_rows(rig: &Rig) {
+    for table in monthly::tables().unwrap() {
+        rig.checkpoint(table.name, D, "ok").await;
+    }
+}
+
+/// The groups of `MONTH` by the start values, each one as its relays.
+async fn groups(rig: &Rig) -> Vec<Vec<u32>> {
+    let params = [
+        ("m", MONTH.into()),
+        ("group_containment", 0.99.into()),
+        ("group_min_shared", 10_000.into()),
+    ];
+    let file = sql::load("content_groups").unwrap();
+    let mut pairs: Vec<(u32, u32)> = rows(rig.job(), file, &params, "content_groups")
+        .await
+        .unwrap();
+    pairs.sort_unstable_by_key(|(relay, group)| (*group, *relay));
+    let groups = pairs.chunk_by(|a, b| a.1 == b.1);
+    groups
+        .map(|group| {
+            assert_eq!(group[0].0, group[0].1, "the lowest relay names its group");
+            group.iter().map(|(relay, _)| *relay).collect()
+        })
+        .collect()
+}
+
+const REPLICATION: &str = "\
+SELECT month, kind, k, sum(delta) AS n FROM replication FINAL WHERE ins <= {x} GROUP BY month, kind, k HAVING n != 0 \
+ORDER BY month, kind, k";
+/// Relay 3 is an alias of 1, and 4 a pseudo relay.
+const REPLICATION_DIRECT: &str = "\
+SELECT toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, k, count()
+FROM (SELECT created_at, id, any(kind) AS kind, uniqExact(if(relay = 3, 1, relay)) AS k
+      FROM sightings WHERE relay != 4 AND ins <= {x} GROUP BY created_at, id)
+GROUP BY month, kind, k ORDER BY month, kind, k";
+
+// Property: after the job over three insert days `replication` holds, at the end of each of them, the events per month,
+// kind and number of canonical relays that were seen holding them: a second address of a relay and the pseudo relay of
+// an import count for nothing, and a sighting that comes on a later day, in an old month too, moves its event. Source of
+// truth: the direct query over `sightings` at each cut.
+#[tokio::test]
+async fn replication_equals_direct() {
+    let rig = Rig::new().await;
+    let mut events = three_days();
+    events
+        .push(Ev::new(1, &hex32(9, 9), T - 400 * DAY, &hex32(0xee, 1), D).seen(2, "req", T, D + 2));
+    rig.write(&events).await;
+    rig.run(D + 2).await;
+    let mut before = Vec::new();
+    for day in D..=D + 2 {
+        let at = |sql: &str| sql.replace("{x}", &day.to_string());
+        let direct = rig.read(&at(REPLICATION_DIRECT)).await;
+        assert!(direct.len() > 10 && direct != before, "{day}: {direct:?}");
+        assert_eq!(rig.read(&at(REPLICATION)).await, direct, "{day}");
+        before = direct;
+    }
+    assert!(before.contains(&"202511 1 2 1".to_owned()), "{before:?}");
+}
+
+// Property: two relays are one content group only when each holds 99% of the events of the other one and they share
+// 10,000. A small relay inside an aggregator stays a group, and its events are on the aggregator; an aggregator that
+// contains three small relays joins none of them, so there are four groups; two relays with the same events are one, but
+// not with one event less than 10,000. Exactly 99% joins, one event less does not; and two relays below it are one group
+// through a third that each of them is a pair with. Source of truth: docs/spec/statistics.md#claim-tests and #overlap,
+// and the numbers of the events written here.
+#[tokio::test]
+async fn overlap_groups_two_way() {
+    let rig = Rig::new().await;
+    on(&rig, 1, 0, 10_000, &[10, 11]).await;
+    on(&rig, 1, 10_000, 10_000, &[11]).await;
+    on(&rig, 1, 100_000, 10_000, &[20, 21]).await;
+    on(&rig, 1, 200_000, 9_999, &[22, 23]).await;
+    for small in 0..3 {
+        on(
+            &rig,
+            1,
+            300_000 + 10_000 * small,
+            10_000,
+            &[30, 31 + u32::try_from(small).unwrap()],
+        )
+        .await;
+    }
+    for (first, a, shared) in [(400_000, 40, 19_800), (500_000, 42, 19_799)] {
+        let own = 20_000 - shared;
+        on(&rig, 1, first, shared, &[a, a + 1]).await;
+        on(&rig, 1, first + 30_000, own, &[a]).await;
+        on(&rig, 1, first + 60_000, own, &[a + 1]).await;
+    }
+    // 20,000 events each, moved on by 150: 19,850 are on 50 and 51 and on 51 and 52, 19,700 on 50 and 52.
+    on(&rig, 1, 600_000, 150, &[50]).await;
+    on(&rig, 1, 600_150, 150, &[50, 51]).await;
+    on(&rig, 1, 600_300, 19_700, &[50, 51, 52]).await;
+    on(&rig, 1, 620_000, 150, &[51, 52]).await;
+    on(&rig, 1, 620_150, 150, &[52]).await;
+    relay_day(&rig).await;
+    run(&rig, "overlap", MONTH, ONE).await.unwrap();
+
+    let expected: Vec<Vec<u32>> = vec![
+        vec![10],
+        vec![11],
+        vec![20, 21],
+        vec![22],
+        vec![23],
+        vec![30],
+        vec![31],
+        vec![32],
+        vec![33],
+        vec![40, 41],
+        vec![42],
+        vec![43],
+        vec![50, 51, 52],
+    ];
+    assert_eq!(groups(&rig).await, expected);
+    // The share of the events of `r1` that are also on `r2`.
+    let contained = "\
+        SELECT p.r1, p.r2, p.n / e.n FROM (SELECT r1, r2, sum(n) AS n FROM overlap GROUP BY r1, r2) AS p \
+        INNER JOIN (SELECT r1, sum(n) AS n FROM overlap WHERE r1 = r2 GROUP BY r1) AS e ON e.r1 = p.r1 \
+        WHERE p.r1 != p.r2 AND p.r1 IN (10, 11, 30, 31) ORDER BY p.r1, p.r2";
+    let third = 1.0 / 3.0;
+    let shares = [
+        "10 11 1".to_owned(),
+        "11 10 0.5".to_owned(),
+        format!("30 31 {third}"),
+        format!("30 32 {third}"),
+        format!("30 33 {third}"),
+        "31 30 1".to_owned(),
+    ];
+    assert_eq!(rig.read(contained).await, shares);
+}
+
+const OVERLAP: &str =
+    "SELECT r1, r2, month, sum(n), max(as_of) FROM overlap GROUP BY r1, r2, month ORDER BY r1, r2";
+
+/// Writes 5,000 events, each seen on 1 to 6 of the addresses 1 to 9, some of them on the insert day after `D`: one event
+/// one second before November, one in its first second, one in its last, one a second after it, and the others inside.
+async fn mixed(rig: &Rig) {
+    let event = format!(
+        "sipHash64(number) AS h, unhex(leftPad(hex(number), 64, '0')) AS id, \
+         {START} + multiIf(number = 0, -1, number = 1, 0, number = 2, 30 * 86400 - 1, number = 3, 30 * 86400, \
+                           number < 2500, 5000 + number % 7, h % (30 * 86400)) AS created_at FROM numbers(5000)"
+    );
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+         SELECT 1 + h % 3, toFixedString('p', 32), created_at, id, 'full', {D} FROM (SELECT {event})"
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+         SELECT created_at, id, 1 + (h + arrayJoin(range(1 + h % 6)) * 5) % 9 AS r, \
+                if(r = 4, 'import', 'live'), r = 4, toDateTime64({T}, 3), {D} + (h % 11 = 0 AND r % 2 = 0), 1 + h % 3 \
+         FROM (SELECT {event})"
+    ))
+    .await;
+}
+
+// Property: `overlap` of a month holds, for each two canonical relays, the events seen on both, both ways, and on the row
+// of a relay with itself its events; an event of the month before or after, one second away, a sighting after the insert
+// day of the run and a pseudo relay count for nothing. The month in slices of at most 1,000 events gives the same rows as
+// in one. Source of truth: the join of the pairs with themselves, written here.
+#[tokio::test]
+async fn overlap_equals_pair_join() {
+    let rig = Rig::new().await;
+    mixed(&rig).await;
+    relay_day(&rig).await;
+    let pairs = format!(
+        "SELECT DISTINCT created_at, id, if(relay = 3, 1, relay) AS r FROM sightings \
+         WHERE relay != 4 AND ins <= {D} AND created_at >= {START} AND created_at < {START} + 30 * 86400"
+    );
+    let direct = format!(
+        "SELECT a.r, b.r, {MONTH}, count(), {D} FROM ({pairs}) AS a INNER JOIN ({pairs}) AS b \
+         ON a.created_at = b.created_at AND a.id = b.id GROUP BY a.r, b.r ORDER BY a.r, b.r"
+    );
+    let direct = rig.read(&direct).await;
+    assert_eq!(direct.len(), 49, "the relays 1, 2 and 5 to 9: {direct:?}");
+    assert_eq!(
+        run(&rig, "overlap", MONTH, ONE).await.unwrap(),
+        Run::Done { as_of: D }
+    );
+    assert_eq!(rig.read(OVERLAP).await, direct);
+}
+
+// Property: as `overlap_equals_pair_join`, for the slices. Source of truth: the same month in one slice, and the number
+// of the rows of one relay with itself, one per slice.
+#[tokio::test]
+async fn monthly_slices_exact() {
+    let rig = Rig::new().await;
+    mixed(&rig).await;
+    relay_day(&rig).await;
+    let slices = "SELECT count() FROM overlap WHERE r1 = 1 AND r2 = 1";
+    for table in ["overlap", "replication_month"] {
+        let summed = format!("SELECT * EXCEPT n, sum(n) FROM {table} GROUP BY ALL ORDER BY ALL");
+        run(&rig, table, MONTH, ONE).await.unwrap();
+        let one = rig.read(&summed).await;
+        assert!(one.len() > 10, "{table}: {one:?}");
+        if table == "overlap" {
+            assert_eq!(rig.read(slices).await, ["1"]);
+        }
+        run(&rig, table, MONTH, 1_000).await.unwrap();
+        assert_eq!(rig.read(&summed).await, one, "{table}");
+    }
+    let slices: u64 = rig.read(slices).await[0].parse().unwrap();
+    assert!(slices >= 5, "{slices} slices of 4,998 events");
+}
+
+// Property: `overlap` covers the 1,000 relays with the most events of the month, and a tie goes to the lower id: the
+// relay after them is in no row, and an event that it shares with one of them is no pair. The time before 2020 is one
+// month, with its own set. Source of truth: the events written here.
+#[tokio::test]
+async fn overlap_keeps_the_largest_relays() {
+    let rig = Rig::new().await;
+    let relays: Vec<u32> = (101..=1_102).collect();
+    for (chunk, relays) in relays.chunks(100).enumerate() {
+        on(&rig, 1, 1_000 * u64::try_from(chunk).unwrap(), 1, relays).await;
+    }
+    on(&rig, 1, 90_000, 1, &[1_102, 1_101, 101]).await;
+    let old = Ev::new(1, &hex32(1, 1), 1_500_000_000, &hex32(1, 1), D);
+    rig.write(&[old.seen(2, "req", T, D)]).await;
+    relay_day(&rig).await;
+    run(&rig, "overlap", MONTH, ONE).await.unwrap();
+    run(&rig, "overlap", 0, ONE).await.unwrap();
+    // 101, 1101 and 1102 have two events, the others one: the set ends at 1098.
+    let set = "SELECT uniqExact(r1), minIf(r1, r1 != 101), maxIf(r1, r1 < 1101), max(r1) FROM overlap WHERE month > 0";
+    assert_eq!(rig.read(set).await, ["1000 102 1098 1102"]);
+    let pair = "SELECT r1, r2, sum(n) FROM overlap WHERE month > 0 AND r1 > 1100 GROUP BY r1, r2 ORDER BY r1, r2";
+    let shared = [
+        "1101 101 1",
+        "1101 1101 2",
+        "1101 1102 2",
+        "1102 101 1",
+        "1102 1101 2",
+        "1102 1102 2",
+    ];
+    assert_eq!(rig.read(pair).await, shared);
+    let old = "SELECT r1, r2, n FROM overlap WHERE month = 0 ORDER BY r1, r2";
+    assert_eq!(rig.read(old).await, ["1 1 1", "1 2 1", "2 1 1", "2 2 1"]);
+}
+
+// Property: `replication_month` counts each event by the distinct content groups among its relays: an event on the two
+// relays of one group has 1, while `replication` counts 2 relays that were seen holding it at any time; a third relay
+// makes it 2 groups, a second address and a pseudo relay add nothing, and a relay that is not in `overlap` is a group of
+// one. A month has no run before `overlap` ran for it, and is not due. Source of truth:
+// docs/spec/statistics.md#claim-tests, and the direct query with the one group of the relays 1 and 2 written here.
+#[tokio::test]
+async fn replication_month_equals_direct() {
+    let rig = Rig::new().await;
+    on(&rig, 1, 0, 10_000, &[1, 2, 4]).await;
+    on(&rig, 7, 20_000, 1, &[1, 2]).await;
+    on(&rig, 7, 20_001, 1, &[1, 3]).await;
+    on(&rig, 6, 20_002, 1, &[3, 2, 5]).await;
+    on(&rig, 6, 20_003, 1, &[5, 6]).await;
+    on(&rig, 6, 20_004, 1, &[4]).await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+
+    let session = Session::open(rig.job()).await.unwrap();
+    let due = async || {
+        monthly::due(rig.job(), &session, table("replication_month"))
+            .await
+            .unwrap()
+    };
+    assert!(due().await.is_empty());
+    let early = run(&rig, "replication_month", MONTH, ONE).await;
+    assert!(matches!(early, Err(Error::NoOverlap { month: MONTH })));
+    let state = "SELECT state FROM derived_state FINAL WHERE tbl = 'replication_month'";
+    assert_eq!(rig.read(state).await, ["failed"]);
+    run(&rig, "overlap", MONTH, ONE).await.unwrap();
+    assert_eq!(due().await, [MONTH]);
+    // The relay 6 is in the record and not in the stored set.
+    rig.ch("DELETE FROM overlap WHERE r1 = 6 OR r2 = 6").await;
+    run(&rig, "replication_month", MONTH, ONE).await.unwrap();
+    assert_eq!(rig.read(state).await, ["ok"]);
+
+    let rows = "SELECT month, kind, count_by, k, sum(n), as_of FROM replication_month GROUP BY ALL ORDER BY kind, k";
+    let direct = format!(
+        "SELECT {MONTH}, kind, 'content_groups', k, count(), {D} \
+         FROM (SELECT any(kind) AS kind, uniqExact(if(relay IN (1, 2, 3), 1, relay)) AS k \
+               FROM sightings WHERE relay != 4 GROUP BY id) GROUP BY kind, k ORDER BY kind, k"
+    );
+    let rows = rig.read(rows).await;
+    assert_eq!(rows, rig.read(&direct).await);
+    let by_hand = [
+        format!("{MONTH} 1 content_groups 1 10000 {D}"),
+        format!("{MONTH} 6 content_groups 2 2 {D}"),
+        format!("{MONTH} 7 content_groups 1 2 {D}"),
+    ];
+    assert_eq!(rows, by_hand);
+    let seen_at_any_time =
+        "SELECT kind, k, sum(delta) AS n FROM replication FINAL GROUP BY kind, k ORDER BY kind, k";
+    let relays = ["1 2 10000", "6 2 1", "6 3 1", "7 1 1", "7 2 1"];
+    assert_eq!(rig.read(seen_at_any_time).await, relays);
+}

@@ -4,10 +4,11 @@
 //! `bigbrotr.toml.restored`, the migrations up to the backup's schema (tables, users, grants, profiles and views that
 //! no backup holds), the user step (the passwords of the secret files), the PostgreSQL files, each partition from its
 //! piece and chain, `reconcile`, the sample check, and the removal of the events without a restored sighting and the
-//! marks of their insert days. `restore --list` prints the complete backups as `backup list` does.
+//! marks of their insert days. A restore does not continue: the table `restore_mark` names one that stopped.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::future::{Future, pending};
 use std::io::ErrorKind;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -18,35 +19,32 @@ use serde::Serialize;
 use super::backup::manifest::{Manifest, TableEntry};
 use super::backup::target::{Target, failed, safe_segment};
 use super::backup::verify::{PgFile, copy_files};
-use super::backup::{LOCK_WAIT, Lock, list, manifests, named};
+use super::backup::{LOCK_WAIT, Lock, manifests, named};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
-use super::{Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, thousands};
+use super::stop::Stop;
+use super::{Begin, Facts, LOCATORS, Marks, OFF_DAYS, OpsReport, Plan, doctor, thousands};
 use crate::migrations::users::{UserError, set_users};
 use crate::migrations::{self, Files, Options};
+use crate::pg::lock::{self, Key};
 use crate::pg::rows::{job, marked_day};
-use crate::{Engine, Error, Store, ch_error, pg_error};
+use crate::{Engine, Error, Store, ch_error, count, interrupt, pg_error};
 
-/// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL]` or `--list [--from URL]`.
+/// `bigbrotr restore` (docs/spec/cli.md#command-tree): `<ID> [--confirm=<id>] [--from URL] [--dry-run]`.
 #[derive(clap::Args, Debug)]
 pub struct Args {
     /// The backup id, or a tag: the newest backup with it
-    #[arg(
-        value_name = "ID",
-        required_unless_present = "list",
-        conflicts_with = "list",
-        value_parser = name
-    )]
-    pub id: Option<String>,
-    /// The complete backups at the target, newest first, as backup list prints them
-    #[arg(long)]
-    pub list: bool,
+    #[arg(value_name = "ID", value_parser = name)]
+    pub id: String,
     /// The id of the backup, also when <ID> is its tag: the confirmation in a script
-    #[arg(long, value_name = "ID", conflicts_with = "list", value_parser = name)]
+    #[arg(long, value_name = "ID", value_parser = name)]
     pub confirm: Option<String>,
     /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
     #[arg(long, value_name = "URL")]
     pub from: Option<String>,
+    /// Print the plan and write nothing
+    #[arg(long)]
+    pub dry_run: bool,
     #[arg(skip)]
     pub facts: Facts,
 }
@@ -60,38 +58,24 @@ fn name(s: &str) -> Result<String, String> {
 
 impl Args {
     /// The command of the binary: the target of `--from`, else of `Facts`; the secret files, the users and the path of
-    /// `bigbrotr.toml.restored` of `Facts`.
-    pub async fn run(self, store: &Store) -> Result<OpsReport, Error> {
+    /// `bigbrotr.toml.restored` of `Facts`. Ctrl-C stops it.
+    pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<OpsReport, Error> {
         let Args {
             id,
-            list: _,
             confirm,
             from,
-            mut facts,
+            dry_run,
+            facts,
         } = self;
-        let target = match from {
-            None => facts.target()?,
-            Some(url) => {
-                facts.backup_url = Some(from_target(url, facts.backup_url.as_deref())?);
-                // A refusal names the flag that gave the URL.
-                facts.target().map_err(|e| match e {
-                    Error::BackupRefused { reason, fix } => Error::BackupRefused {
-                        reason: reason.replace("BIGBROTR_BACKUP_URL", "--from"),
-                        fix: fix.replace("BIGBROTR_BACKUP_URL in .env", "--from"),
-                    },
-                    other => other,
-                })?
-            }
-        };
-        // clap takes an id or `--list`, never both and never neither.
-        let Some(id) = id.as_deref() else {
-            return list::run(store, &target)
+        let target = facts.target_from(from.as_deref())?;
+        if dry_run {
+            return plan(store, &target, &id)
                 .await
-                .map(|d| OpsReport::Backup(super::backup::Report::List(d)));
-        };
+                .map(|d| OpsReport::RestorePlan(Box::new(d)));
+        }
         let users: Vec<&str> = facts.users.iter().map(String::as_str).collect();
         let r = Restore {
-            id,
+            id: &id,
             confirm: confirm.as_deref(),
             secrets: &facts.secrets,
             users: &users,
@@ -99,37 +83,9 @@ impl Args {
             lock_wait: LOCK_WAIT,
             sample: SAMPLE,
         };
-        run(store, &target, &r)
+        run_until(store, &target, &r, begin, interrupt::ctrl_c())
             .await
             .map(|d| OpsReport::Restore(Box::new(d)))
-    }
-}
-
-/// `--from` names the target of a new host before `.env` does (docs/spec/cli.md#backup). Once `.env` names one, that is
-/// the target of the host: maintain backs up to it and writes it into the one collection `bb_backup` of the host
-/// before each backup. So another `--from` is refused, before any write. A `file://` target is the folder that
-/// `config env` mounts at `/backups` from `BIGBROTR_BACKUP_URL`, never the folder of a flag: with no
-/// `BIGBROTR_BACKUP_URL`, `--from` takes `s3://` only. An empty `BIGBROTR_BACKUP_URL` is no target, as `migrate` reads it.
-fn from_target(url: String, set: Option<&str>) -> Result<String, Error> {
-    let refused = |reason: &str, fix: &str| Error::BackupRefused {
-        reason: reason.to_owned(),
-        fix: fix.to_owned(),
-    };
-    match set.filter(|set| !set.is_empty()) {
-        Some(set) if set == url => Ok(url),
-        Some(_) => Err(refused(
-            "--from names another target than BIGBROTR_BACKUP_URL: every backup and restore of this host goes \
-             through the one ClickHouse collection bb_backup, and another target in it would move a backup that runs \
-             now",
-            "leave out --from: restore reads BIGBROTR_BACKUP_URL; to restore from another target, set \
-             BIGBROTR_BACKUP_URL to it in .env, then bigbrotr config env",
-        )),
-        None if url.starts_with("file://") => Err(refused(
-            "--from takes an s3:// target: a file:// target is the folder that bigbrotr config env mounts at /backups \
-             from BIGBROTR_BACKUP_URL",
-            "set BIGBROTR_BACKUP_URL to the file:// target in .env, then bigbrotr config env (docs/spec/deploy.md#backup)",
-        )),
-        None => Ok(url),
     }
 }
 
@@ -137,13 +93,15 @@ fn from_target(url: String, set: Option<&str>) -> Result<String, Error> {
 pub const SAMPLE: u64 = 100_000;
 
 /// The tables that `migrate` itself fills: the ledger of each engine, `kinds` of ClickHouse and the table that a stopped
-/// write of it leaves, and three of PostgreSQL with one row each. They are no sign of a running record. The test
-/// `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it fills another table.
-const SEEDED: [&str; 6] = [
+/// write of it leaves, and three of PostgreSQL with one row each; and the mark of a restore. They are no sign of a
+/// running record. The test `restore::refuses_non_empty` (a pair that only `migrate` filled restores) fails when it
+/// fills another table.
+const SEEDED: [&str; 7] = [
     "schema_migrations",
     "chain_token",
     "collect_fence",
     "collect_stop",
+    "restore_mark",
     "kinds",
     "kinds_next",
 ];
@@ -165,12 +123,42 @@ pub struct Restore<'a> {
     pub sample: u64,
 }
 
+/// `bigbrotr.restore.plan/1`: what a restore writes, before its question (`restore --dry-run`). Both engines are empty:
+/// for others the command is refused as the restore is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct PlanDoc {
+    pub format: PlanFormat,
+    pub ok: bool,
+    /// Whether a person may stop the restore, and what a stop leaves.
+    pub stop: Stop,
+    /// The id of the backup, which the confirmation takes.
+    pub id: String,
+    pub tag: Option<String>,
+    /// The schema of the backup.
+    pub schema_clickhouse: u32,
+    pub schema_postgres: u32,
+    /// The partitions of the record tables, and the bytes that they take in ClickHouse.
+    pub partitions: u64,
+    pub bytes: u64,
+    pub postgres_tables: u64,
+    /// The engines that the restore writes into.
+    pub engines: doctor::Engines,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub enum PlanFormat {
+    #[serde(rename = "bigbrotr.restore.plan/1")]
+    V1,
+}
+
 /// `bigbrotr.restore/1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct RestoreDoc {
     pub format: RestoreFormat,
     /// The sample check found no bad row.
     pub ok: bool,
+    /// What the plan said of a stop.
+    pub stop: Stop,
     pub id: String,
     pub tag: Option<String>,
     /// The schema of the backup, which the restored ledgers hold; `migrate` at the next start brings it to this binary.
@@ -204,28 +192,163 @@ pub struct TableRestored {
     pub rows: u64,
 }
 
-pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<RestoreDoc, Error> {
+/// The `stop` of a restore: the next one refuses engines that hold rows (`empty`).
+pub fn stop() -> Stop {
+    Stop::not_safe("a restore starts again at zero: run it in tmux")
+}
+
+/// The plan of a restore of the backup `id`: each check up to the question, and nothing written, the named collection
+/// of the target neither.
+pub async fn plan(store: &Store, target: &Target, id: &str) -> Result<PlanDoc, Error> {
     let (all, _) = manifests(target).await?;
-    let m = named(&all, r.id, target, "restore --list")?;
+    let m = named(&all, id, target)?;
+    m.same_schema_files()?;
+    // No lock is held here, so a mark can be of a restore that runs now.
+    let runs = lock::held(store.postgres(), &Key::BACKUP).await?;
+    empty(store, m, runs).await?;
+    PlanDoc::of(store, m).await
+}
+
+/// `run_until` with no plan to print and no stop.
+pub async fn run(store: &Store, target: &Target, r: &Restore<'_>) -> Result<RestoreDoc, Error> {
+    run_until(store, target, r, &mut |_| {}, pending()).await
+}
+
+/// One restore: `begin` gets the plan before the first write, and `stop` ends the restore where it stands: Ctrl-C in
+/// the binary.
+pub async fn run_until(
+    store: &Store,
+    target: &Target,
+    r: &Restore<'_>,
+    begin: Begin<'_>,
+    stop: impl Future<Output = ()>,
+) -> Result<RestoreDoc, Error> {
+    let (all, _) = manifests(target).await?;
+    let m = named(&all, r.id, target)?;
     confirmed(r, m)?;
     // Before the lock and the collection of the target: nothing is written for a backup of other schema files.
     m.same_schema_files()?;
     // The engines may be empty, so the lock writes no `job` row: there is no table for it yet.
     let lock = Lock::bare(store, r.lock_wait).await?;
-    // Under the lock (`Target::write_collection`).
-    let result = match target.write_collection(store.clickhouse()).await {
-        Ok(()) => restore(store, target, m, r, &lock).await,
-        Err(e) => Err(e),
+    let work = async {
+        // Under the lock (`Target::write_collection`).
+        target.write_collection(store.clickhouse()).await?;
+        restore(store, target, m, r, &lock, begin).await
     };
-    if let Ok(doc) = &result
-        && doc.ok
-    {
-        // The mark that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade).
-        let args = serde_json::json!({ "id": m.id });
-        job::done(lock.pg(), job::RESTORE, &args, SystemTime::now()).await?;
+    let Some(result) = interrupt::until(stop, work).await else {
+        // The session of the lock first: its open transaction would hold the reads of the check.
+        drop(lock);
+        return Err(interrupted(store, m).await);
+    };
+    let doc = result?;
+    ended(lock.pg(), &doc).await?;
+    Ok(doc)
+}
+
+/// The end of a restore in one transaction, so no reader sees a restore that is done and marked, or neither: the `job`
+/// row that `migrate` takes for the backup before a migration (docs/spec/deploy.md#upgrade), for a sample with no bad
+/// row, and the drop of the mark.
+async fn ended(pg: &tokio_postgres::Client, doc: &RestoreDoc) -> Result<(), Error> {
+    let at = || pg_error("write the end of the restore");
+    pg.batch_execute("BEGIN").await.map_err(at())?;
+    if doc.ok {
+        let args = serde_json::json!({ "id": doc.id });
+        job::done(pg, job::RESTORE, &args, SystemTime::now()).await?;
     }
-    lock.end(result.is_ok()).await?;
-    result
+    pg.batch_execute("DROP TABLE restore_mark; COMMIT")
+        .await
+        .map_err(at())
+}
+
+/// Marks the engines as those of a restore of backup `id` (docs/spec/cli.md#backup): a table beside the schema files,
+/// made in the transaction that writes the first rows of the backup (`load_postgres`) and dropped with the last write
+/// (`ended`). So engines with the mark hold a part of the backup, and a restore that failed before its first row leaves
+/// none: a new record can start there.
+async fn mark(pg: &tokio_postgres::Client, id: &str) -> Result<(), Error> {
+    let at = || pg_error("mark the restore");
+    pg.batch_execute("CREATE TABLE IF NOT EXISTS restore_mark (id text NOT NULL)")
+        .await
+        .map_err(at())?;
+    pg.execute(
+        "WITH old AS (DELETE FROM restore_mark) INSERT INTO restore_mark VALUES ($1)",
+        &[&id],
+    )
+    .await
+    .map_err(at())?;
+    Ok(())
+}
+
+/// The backup of the mark: its restore runs now, or it stopped and the record is a part of the backup. `None`: no mark.
+pub(crate) async fn marked(pg: &tokio_postgres::Client) -> Result<Option<String>, Error> {
+    let at = || pg_error("read the mark of a restore");
+    let there: bool = pg
+        .query_one("SELECT to_regclass('restore_mark') IS NOT NULL", &[])
+        .await
+        .map_err(at())?
+        .get(0);
+    if !there {
+        return Ok(None);
+    }
+    let id = pg
+        .query_opt("SELECT id FROM restore_mark LIMIT 1", &[])
+        .await
+        .map_err(at())?;
+    Ok(id.map(|r| r.get(0)))
+}
+
+/// Refuses engines whose record is a part of a backup: its restore stopped, or runs now. `migrate` of the binary asks
+/// this first, and every role waits for `migrate`, so none writes into such a record.
+pub async fn whole(store: &Store) -> Result<(), Error> {
+    let pg = store.postgres();
+    let Some(id) = marked(pg).await? else {
+        return Ok(());
+    };
+    let (reason, fix) = if lock::held(pg, &Key::BACKUP).await? {
+        (running(&id), WAIT)
+    } else {
+        (stopped(&id), AGAIN)
+    };
+    Err(Error::MigrateRefused {
+        reason,
+        fix: fix.to_owned(),
+    })
+}
+
+/// What a command says of a restore that stopped, and `AGAIN`, the way on.
+pub(crate) fn stopped(id: &str) -> String {
+    format!("a restore of {id} stopped here. A restore does not continue")
+}
+
+pub(crate) const AGAIN: &str = "docker compose down, delete the data folder (BIGBROTR_DATA in .env, ./data by default), \
+                                run bigbrotr config env, start the engines and run the restore again";
+
+/// What a command says of a restore that runs now, and `WAIT`, the way on.
+pub(crate) fn running(id: &str) -> String {
+    format!("a restore of {id} runs here now: the record is not whole until it ends")
+}
+
+const WAIT: &str = "wait for its end";
+
+/// What a stop left, by the check of the next restore: engines with no row, or a part of the backup.
+async fn interrupted(store: &Store, m: &Manifest) -> Error {
+    let (done, fix) = match empty(store, m, false).await {
+        Ok(()) => (
+            format!(
+                "the restore of {} stopped before its first row: the engines are still empty",
+                m.id
+            ),
+            "run it again".to_owned(),
+        ),
+        Err(Error::BackupRefused { reason, fix }) => (reason, fix),
+        Err(e) => (
+            format!(
+                "{}, and the check of the engines failed: {e}",
+                stopped(&m.id)
+            ),
+            AGAIN.to_owned(),
+        ),
+    };
+    Error::Interrupted { done, fix }
 }
 
 async fn restore(
@@ -234,8 +357,10 @@ async fn restore(
     m: &Manifest,
     r: &Restore<'_>,
     lock: &Lock,
+    begin: Begin<'_>,
 ) -> Result<RestoreDoc, Error> {
-    empty(store, m).await?;
+    empty(store, m, false).await?;
+    begin(&Plan::Restore(Box::new(PlanDoc::of(store, m).await?)));
     let config = write_config(target, m, r.config_out).await?;
     let files = known(m);
     migrations::run(
@@ -273,6 +398,7 @@ async fn restore(
     Ok(RestoreDoc {
         format: RestoreFormat::V1,
         ok: scrub.ok,
+        stop: stop(),
         id: m.id.clone(),
         tag: m.tag.clone(),
         schema_clickhouse: m.schema.clickhouse,
@@ -347,19 +473,34 @@ fn confirmed(r: &Restore<'_>, m: &Manifest) -> Result<(), Error> {
     })
 }
 
-const NOT_EMPTY_FIX: &str = "on a new host: docs/spec/deploy.md#restore; to roll back here, or after a restore that \
-                            stopped in the middle: a new data folder (BIGBROTR_DATA), then restore again";
+const NOT_EMPTY_FIX: &str = "on a new host: docs/spec/deploy.md#restore; to roll back here: a new data folder \
+                            (BIGBROTR_DATA), then restore again";
+
+/// The refusal of engines that are not empty, for `what` they hold: rows of a restore that stopped, or with `runs` of
+/// the one that runs now, or a record.
+async fn not_empty(store: &Store, runs: bool, what: String) -> Error {
+    let (reason, fix) = match marked(store.postgres()).await {
+        Err(e) => return e,
+        Ok(Some(id)) if runs => (running(&id), WAIT),
+        Ok(Some(id)) => (stopped(&id), AGAIN),
+        Ok(None) => (
+            format!(
+                "{what}. restore writes only into empty engines; it never merges into a running record"
+            ),
+            NOT_EMPTY_FIX,
+        ),
+    };
+    Error::BackupRefused {
+        reason,
+        fix: fix.to_owned(),
+    }
+}
 
 /// The empty check (docs/spec/cli.md#backup): no table of the ClickHouse database and none of the PostgreSQL schema holds
-/// a row but those that `migrate` writes itself, and no ledger is past the backup's schema. Else exit 2, and nothing was
-/// changed.
-async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
-    let refuse = |what: String| Error::BackupRefused {
-        reason: format!(
-            "{what}. restore writes only into empty engines; it never merges into a running record"
-        ),
-        fix: NOT_EMPTY_FIX.to_owned(),
-    };
+/// a row but those that `migrate` and a restore write themselves, and no ledger is past the backup's schema. Else exit
+/// 2, and nothing was changed (`not_empty`).
+async fn empty(store: &Store, m: &Manifest, runs: bool) -> Result<(), Error> {
+    let refuse = |what: String| not_empty(store, runs, what);
     let ch = store.clickhouse();
     let (database, table, rows): (String, String, u64) = ch
         .query(
@@ -375,7 +516,8 @@ async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
         return Err(refuse(format!(
             "clickhouse database {database} is not empty ({} rows in {table})",
             thousands(rows)
-        )));
+        ))
+        .await);
     }
     let pg = store.postgres();
     let tables: Vec<String> = pg
@@ -390,7 +532,7 @@ async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
         .collect();
     for table in tables.iter().filter(|t| !SEEDED.contains(&t.as_str())) {
         if !safe_segment(table) {
-            return Err(refuse(format!("postgres holds the table {table:?}")));
+            return Err(refuse(format!("postgres holds the table {table:?}")).await);
         }
         let any: bool = pg
             .query_one(&format!("SELECT EXISTS (SELECT 1 FROM \"{table}\")"), &[])
@@ -398,7 +540,7 @@ async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
             .map_err(pg_error(format!("read the PostgreSQL table {table}")))?
             .get(0);
         if any {
-            return Err(refuse(format!("postgres table {table} is not empty")));
+            return Err(refuse(format!("postgres table {table} is not empty")).await);
         }
     }
     let pending = migrations::migrate(store, migrations::Mode::Check).await?;
@@ -431,7 +573,8 @@ async fn empty(store: &Store, m: &Manifest) -> Result<(), Error> {
             return Err(refuse(format!(
                 "the {engine} ledger holds migration {applied:04}, past the schema {backup:04} of backup {}",
                 m.id
-            )));
+            ))
+            .await);
         }
     }
     Ok(())
@@ -468,8 +611,8 @@ BEGIN
   END LOOP;
 END $$";
 
-/// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction: a file that fails leaves
-/// no row of any. Returns the tables and the rows.
+/// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
+/// restore: a file that fails leaves no row of any. Returns the tables and the rows.
 async fn load_postgres(
     pg: &tokio_postgres::Client,
     target: &Target,
@@ -491,6 +634,7 @@ async fn load_postgres(
             .await
             .map_err(pg_error("read the schema"))?
             .get(0);
+        mark(pg, &m.id).await?;
         let loaded = copy_files(pg, &live, &files).await?;
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
@@ -656,6 +800,24 @@ async fn orphans(store: &Store, cut: i32) -> Result<(u64, u64), Error> {
         marked += 1;
     }
     Ok((removed, marked))
+}
+
+impl PlanDoc {
+    async fn of(store: &Store, m: &Manifest) -> Result<PlanDoc, Error> {
+        Ok(PlanDoc {
+            format: PlanFormat::V1,
+            ok: true,
+            stop: stop(),
+            id: m.id.clone(),
+            tag: m.tag.clone(),
+            schema_clickhouse: m.schema.clickhouse,
+            schema_postgres: m.schema.postgres,
+            partitions: count(m.tables.len()),
+            bytes: m.tables.iter().map(|e| e.bytes).sum(),
+            postgres_tables: count(m.postgres.len()),
+            engines: doctor::engines(store).await?,
+        })
+    }
 }
 
 impl RestoreDoc {

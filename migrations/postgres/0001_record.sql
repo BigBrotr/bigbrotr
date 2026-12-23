@@ -1,7 +1,7 @@
 -- online
 -- The whole PostgreSQL schema (docs/spec/data.md#fold, docs/spec/data.md#postgresql): the registry, the cursors, the
 -- epochs and their journal, the jobs, the coordination and status rows, and the fence of the batch row. Until the tag
--- 0.10.0 a schema change edits this file in place, with the DDL of docs/spec/: no second file, and no ALTER TABLE,
+-- 0.1.0 a schema change edits this file in place, with the DDL of docs/spec/: no second file, and no ALTER TABLE,
 -- DROP or RENAME. migrate refuses a database that an earlier content of this file made, and it is built again.
 -- The file and its ledger row commit in one transaction. It changes only objects of the search path, and takes no
 -- advisory lock: step 3 of backup verify runs it again in a scratch schema of the live database
@@ -196,7 +196,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   done_ins integer NOT NULL,             -- last insert day done
   epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
-  canon_removed integer NOT NULL DEFAULT 0,  -- oldest map version of the rows kept for removed months; 0: none (statistics.md#rebuild)
+  canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
   rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),

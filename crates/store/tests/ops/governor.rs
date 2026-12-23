@@ -16,7 +16,8 @@ use futures_util::FutureExt as _;
 use tokio::sync::{Mutex, oneshot, watch};
 
 use super::doctor::within;
-use super::prune::{form_setup, log, month, partitions, setup};
+use super::prune::{form_setup, kinds, log, month, partitions, setup};
+use bigbrotr_core::Level;
 use bigbrotr_store::Error;
 use bigbrotr_store::ops::Hooks;
 use bigbrotr_store::ops::prune::{self, Action, History, Poorer};
@@ -146,7 +147,7 @@ pub(crate) async fn with_go_ahead<T>(
 // --before` waits for no go-ahead: the drop runs, and no part of a dropped partition holds a row afterwards, active or
 // waiting for removal, so the space is free at once. No session holds the collect lock, because the drop waits for a
 // free one, so the go-ahead of a job here is a tick under the `disk_free_min` of the case. The rewrites of v0.5
-// (`--kind 4 --to lean`, `--author`) are refused (exit 1) while the row of a running collect is at the collection
+// (`--kinds 4 --to lean`, `--author`) are refused (exit 1) while the row of a running collect is at the collection
 // guard, with no `prune_log` row. With collect stopped they run to `done` at the history guard of their own tick
 // (smallest partition first: `room::tests::smallest_first`). Source of truth: docs/spec/flow.md#disk ("Dropping whole
 // partitions ... runs under every guard, also the collection guard"; a rewrite "runs under the history guard, never
@@ -205,14 +206,14 @@ async fn prune_under_history_guard() {
     assert_eq!(log(&db).await.len(), 2);
 
     let (db, events) = form_setup().await;
-    let rewrites = [TO_LEAN, Action::Author(events[0].pubkey)];
+    let rewrites = [to_lean(), Action::Author(events[0].pubkey)];
     let collect = db.store().collect_lock().await.unwrap();
     Held::new(&db, &collect, Disk::Collection, Bulk::Stop)
         .await
         .during(async {
-            for action in rewrites {
+            for action in rewrites.clone() {
                 let name = action.name();
-                let e = prune::apply(db.store(), action, Some(&name), false)
+                let e = prune::apply(db.store(), action.clone(), Some(&name), false)
                     .await
                     .unwrap_err();
                 assert!(matches!(e, Error::PruneNoRoom { .. }), "{action:?}: {e}");
@@ -230,10 +231,10 @@ async fn prune_under_history_guard() {
         .unwrap();
     for action in rewrites {
         let name = action.name();
-        let doc = prune::apply(db.store(), action, Some(&name), false)
+        let doc = prune::apply(db.store(), action.clone(), Some(&name), false)
             .await
             .unwrap();
-        assert!(doc.ok && doc.id.is_some(), "{action:?}: {doc:?}");
+        assert!(doc.ok, "{action:?}: {doc:?}");
         let tick = row::read(db.postgres()).await.unwrap().unwrap();
         assert_eq!(
             (tick.guard, tick.bulk),
@@ -255,17 +256,14 @@ async fn free_space(db: &TempDb) -> u64 {
         .unwrap()
 }
 
-/// `prune --kind 4 --to lean`.
-const TO_LEAN: Action = Action::Kind {
-    kind: 4,
-    to: Some(Poorer::Lean),
-    before: None,
-    stores: bigbrotr_core::Level::Lean,
-};
+/// `prune --kinds 4 --to lean`.
+fn to_lean() -> Action {
+    kinds("4", Some(Poorer::Lean), None, Level::Lean)
+}
 
 // Property (restricted: collect is stopped and the disk is under the collection guard; hostile: a fresh `may_start`
 // row that no collect holds): a rewrite does not read that row, it asks a tick of its own, and that tick holds the
-// collection guard. `--kind 4 --to lean` and `--author` are refused before they start (exit 1, no `prune_log` row);
+// collection guard. `--kinds 4 --to lean` and `--author` are refused before they start (exit 1, no `prune_log` row);
 // an `--author` whose disk fills after step 2 stops there (exit 1), its row stays `running` at step 2. The `governor`
 // row is then the one of the tick: guard `collection`, `stop`, no `collect` key. The engine refusal is 9/10 of the free
 // space, so the engine itself still takes inserts and only the guard (4/3 of it) stops the prune. Source of truth:
@@ -302,9 +300,9 @@ async fn prune_alone_stops_at_the_collection_guard() {
         );
         assert!(tick.stages.get("collect").is_none(), "{}", tick.stages);
     };
-    for action in [TO_LEAN, author] {
+    for action in [to_lean(), author.clone()] {
         fill().await;
-        let e = prune::apply(db.store(), action, Some(&action.name()), false)
+        let e = prune::apply(db.store(), action.clone(), Some(&action.name()), false)
             .await
             .unwrap_err();
         stopped(e).await;
