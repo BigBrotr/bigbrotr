@@ -1,9 +1,9 @@
 -- The denominators of counts of the created_at months {of}, each (month YYYYMM, true for a count with no kind, kind), at
 -- the end of the insert day {T} (docs/spec/statistics.md#coverage): one row for each. {since}: the oldest created_at
 -- that history asks for at the cut, before the end of each of the months; each of them has begun at the cut.
--- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last). The one value bound in the text is the
--- rows of collected.sql from the first month on. They come from a statement of their own, so that the rows of `checks`
--- and those of `relay_day` do not add up to one limit, and not as a parameter: ClickHouse ends one at 128 KiB.
+-- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last). {read}: the rows of collected.sql from
+-- the first month on, a statement of its own, so that the rows of `checks` and those of `relay_day` do not add up to
+-- one limit.
 WITH
   toDateTime64(toDate({T:UInt16}) + 1, 3, 'UTC') AS cut,
   dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
@@ -17,8 +17,8 @@ WITH
          FROM (SELECT arrayJoin({of:Array(Tuple(UInt32, Bool, UInt16))}) AS x))) AS months,
   arrayMin(x -> x.2, months) AS first_day,
   addMonths(arrayMax(x -> x.2, months), 1) AS last_day,
-  read AS (SELECT arrayJoin(x.2) AS r, x.1 AS last
-           FROM (SELECT arrayJoin(CAST(? AS Array(Tuple(UInt32, Array(UInt32))))) AS x)),
+  read AS (SELECT arrayJoin(bitmapToArray(CAST(unhex(x.2) AS AggregateFunction(groupBitmap, UInt32)))) AS r, x.1 AS last
+           FROM (SELECT arrayJoin({read:Array(Tuple(UInt32, String))}) AS x)),
   cov AS (
     SELECT month AS m, relay AS r, covered_s, kinds_skipped FROM coverage_month FINAL
     WHERE stored AND month IN (SELECT arrayJoin(months).1)

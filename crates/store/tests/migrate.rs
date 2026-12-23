@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bigbrotr_core::Kind as EventKind;
 use bigbrotr_core::kinds::{Family, LINES, Line};
+use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
     POSTGRES, SCHEMA_WAIT, SchemaLock, Target, TargetOf, migrate, statements,
@@ -1890,6 +1891,9 @@ async fn rewriting_alter_is_declared_heavy() {
                         m.file()
                     );
                     assert_eq!(marks, 1, "{engine}/{}", m.file());
+                    for s in statements(m.parts().1.unwrap()) {
+                        assert!(s.contains(PARTITION), "{}: {s}", m.file());
+                    }
                 }
             }
         }
@@ -1913,11 +1917,11 @@ async fn rewriting_alter_is_declared_heavy() {
 const HEAVY: &str = "-- heavy\n-- A test file.\n\
     ALTER TABLE config_log ADD COLUMN IF NOT EXISTS heavy_probe UInt8 DEFAULT 1 CODEC(LZ4);\n\
     -- rewrite\n\
-    ALTER TABLE config_log MATERIALIZE COLUMN heavy_probe;\n";
+    ALTER TABLE config_log MATERIALIZE COLUMN heavy_probe IN PARTITION ID {partition:String};\n";
 const HEAVY_TWO: &str = "-- heavy\n\
     ALTER TABLE config_log ADD COLUMN IF NOT EXISTS heavy_two UInt8 DEFAULT 1 CODEC(LZ4);\n\
     -- rewrite\n\
-    ALTER TABLE config_log MATERIALIZE COLUMN heavy_two;\n";
+    ALTER TABLE config_log MATERIALIZE COLUMN heavy_two IN PARTITION ID {partition:String};\n";
 
 async fn jobs(db: &TempDb) -> Vec<(String, String, String)> {
     db.postgres()
@@ -1937,7 +1941,9 @@ async fn mutations(db: &TempDb) -> u64 {
         .unwrap()
 }
 
-// Property: `--dry-run` prints a heavy file with its tables and the size of its rewrite; migrate applies the schema
+// Property: `--dry-run` prints a heavy file with its tables and the size of its rewrite, and the free space that the
+// rewrite of its largest partition starts with: the history guard, 5/3 of `disk_free_min_bytes` of the `governor` row,
+// and 1.4 × the partition; with no row the guard of `"auto"`, whose floor is 10 GB; migrate applies the schema
 // part of a heavy file and runs no rewrite; the rewrite waits until `--confirm=<full name>` queues one job row for
 // maintain, and a second confirm adds none; a rewrite that failed is queued again by the next confirm, one that runs or
 // is done is not, and the document says the state of the newest row; a confirm of an unknown or online name is exit 2
@@ -1983,10 +1989,18 @@ async fn heavy_waits_for_confirm() {
     let p = &doc.pending[0];
     assert_eq!((p.name.as_str(), p.kind), (name.as_str(), Kind::Heavy));
     assert_eq!(p.tables, ["config_log"]);
-    assert_eq!(
-        (p.partitions, p.rows, p.bytes, p.needs_free_bytes),
-        (partitions, rows, bytes, largest)
-    );
+    assert_eq!((p.partitions, p.rows, p.bytes), (partitions, rows, bytes));
+    let needs = |min: u64| min * 5 / 3 + largest * 7 / 5;
+    assert_eq!(p.needs_free_bytes, needs(10_000_000_000));
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO governor VALUES (1, now(), 0, 0, 2000, 'reading', 'may_start', 'none', 0, 0, 0, 0, 0, 0, 0, \
+             '', '{\"store\": {\"disk_free_min_bytes\": 30000000000}}')",
+        )
+        .await
+        .unwrap();
+    let governed = migrations::run(db.store(), &o).await.unwrap();
+    assert_eq!(governed.pending[0].needs_free_bytes, needs(30_000_000_000));
     assert!(
         p.free_bytes.is_some_and(|f| f > 0) && p.estimate_s >= 1,
         "{p:?}"
@@ -2095,9 +2109,60 @@ async fn heavy_waits_for_confirm() {
 
     // The source of truth of rewriting_alter_is_declared_heavy: the rewrite, run by hand, is a mutation.
     for s in statements(heavy.parts().1.unwrap()) {
-        db.clickhouse().query(s).execute().await.unwrap();
+        let s = s.replace(PARTITION, "'all'");
+        db.clickhouse().query_raw(&s).execute().await.unwrap();
     }
     assert_eq!(mutations(&db).await, 1);
+}
+
+// migrate::heavy_on_new_installation. Property: from an empty database the run writes the row of a heavy file `done`,
+// since its table holds no part, also when it stopped before that step and the next run has nothing pending; a second
+// run adds no row, and `--confirm` queues nothing. With parts in the table and no row the file reads `waiting`, and no
+// later run writes it `done`. `--dry-run` on engines with no table at all needs no space. Source of truth:
+// docs/spec/cli.md#migrate ("A new installation has nothing to rewrite"), the `job` rows read by SQL.
+#[tokio::test]
+async fn heavy_on_new_installation() {
+    let heavy = after(1, "heavy_probe", HEAVY);
+    let chain = with(&[heavy]);
+    let name = heavy.full_name();
+    let run = async |db: &TempDb, confirm: Option<&str>, dry_run: bool| {
+        let o = Options {
+            files: files(&chain),
+            confirm,
+            dry_run,
+            ..Options::new()
+        };
+        migrations::run(db.store(), &o).await.unwrap()
+    };
+    let state = |doc: &MigrateDoc| -> Vec<(String, String)> {
+        let rows = doc.rewrites.iter();
+        rows.map(|r| (r.name.clone(), r.state.clone())).collect()
+    };
+    let only = |state: &str| [(name.clone(), state.to_owned())];
+
+    let db = TempDb::unmigrated().await;
+    let plan = run(&db, None, true).await;
+    let planned = plan.pending.iter().find(|p| p.name == name).unwrap();
+    assert_eq!((planned.partitions, planned.needs_free_bytes), (0, 0));
+    assert_eq!(state(&run(&db, None, false).await), only("done"));
+    let row = jobs(&db).await;
+    assert_eq!(row.len(), 1);
+    assert_eq!(row[0].0, format!("migrate:clickhouse/{name}"));
+    assert_eq!(row[0].2, "done");
+    assert_eq!(state(&run(&db, Some(&name), false).await), only("done"));
+    assert_eq!(jobs(&db).await, row);
+    db.postgres().execute("DELETE FROM job", &[]).await.unwrap();
+    let again = run(&db, None, false).await;
+    assert!(again.applied.is_empty());
+    assert_eq!(state(&again), only("done"));
+
+    let filled = TempDb::new().await;
+    let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)";
+    filled.clickhouse().query(row).execute().await.unwrap();
+    for _ in 0..2 {
+        assert_eq!(state(&run(&filled, None, false).await), only("waiting"));
+    }
+    assert_eq!(jobs(&filled).await, []);
 }
 
 /// The key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").

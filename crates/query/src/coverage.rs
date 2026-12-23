@@ -510,7 +510,7 @@ impl Windows {
     }
 }
 
-/// The oldest `created_at` that a session of `rows` asked.
+/// The oldest `created_at` that a session of `rows` asked or covered.
 fn oldest(rows: &[Spans]) -> u64 {
     let spans = rows.iter().flat_map(|row| row.spans.iter().map(|w| w.0));
     let failed = rows.iter().flat_map(|row| row.failed.iter().map(|w| w.0));

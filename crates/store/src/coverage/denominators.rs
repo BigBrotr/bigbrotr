@@ -60,7 +60,7 @@ pub async fn denominators(
         let Some(first) = of.iter().map(|(month, ..)| *month).min() else {
             return Ok(BTreeMap::new());
         };
-        let read: Vec<(u32, Vec<u32>)> = door
+        let read: Vec<(u32, String)> = door
             .clickhouse()
             .query(include_str!("../../sql/collected.sql"))
             .param("first", first)
@@ -71,8 +71,8 @@ pub async fn denominators(
         let found: Vec<Found> = door
             .clickhouse()
             .query(include_str!("../../sql/denominators.sql"))
-            .bind(read)
             .param("of", of)
+            .param("read", read)
             .param("T", cut)
             .param("since", asked.since)
             .param("cfg_skipped", asked.skipped)

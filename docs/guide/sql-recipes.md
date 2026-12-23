@@ -12,6 +12,9 @@ scan with no kind and no range reads the whole archive and stops at the time lim
 `bb.event_by_id` or `bb.sightings_of`, one author `bb.events_of`, one tag value `bb.tagged`: these read a lookup key
 and answer in milliseconds.
 
+[Questions and views](sql-questions.md) lists the view for each question, and
+[Reference analyses](reference-analyses.md) are eight larger queries that also run on an export folder.
+
 ## One event by id
 
 The event with this id: its author, kind, time, storage level and the start of its content.
@@ -31,6 +34,18 @@ The relays that had the event, how each copy came, when it was first seen, and t
 SELECT relay, method, first_seen, round(delay_ms / 1000, 2) AS delay_s
 FROM bb.sightings_of(id = '9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b')
 ORDER BY first_seen LIMIT 6;
+```
+
+## The latest profile of an author
+
+The newest stored profile (kind 0) that is not dated more than a day ahead of now: the name and the NIP-05 address in it.
+
+```sql
+-- 3. The latest profile of an author (q-23)
+SELECT created_at, JSONExtractString(content, 'name') AS name, JSONExtractString(content, 'nip05') AS nip05
+FROM bb.events_of(author = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742', kinds = [0])
+WHERE created_at <= toUnixTimestamp(now()) + 86400
+ORDER BY created_at DESC, id LIMIT 1;
 ```
 
 ## Summary of an author
@@ -68,6 +83,19 @@ WHERE created_at >= 1796083200 AND created_at < 1796774400
 GROUP BY day ORDER BY day;
 ```
 
+## On how many relays the events of a month are
+
+For each kind and each number of relays, the events of the month that were seen on that many relays at any time.
+`relays_covered` are the relays whose sessions covered the month: read the numbers against it.
+
+```sql
+-- 7. On how many relays an event was seen at any time, by kind, in one month, with the relays that covered it (q-64)
+SELECT kind, relays, events, relays_covered, relays_collected
+FROM bb.replication
+WHERE month = '2026-11-01' AND kind IN (0, 1, 3, 7, 10002)
+ORDER BY kind, relays;
+```
+
 ## Publication delay
 
 How long events took from their `created_at` to the first live copy here, by kind. Only live copies of this
@@ -82,6 +110,18 @@ FROM (SELECT id, kind, (toUnixTimestamp64Milli(min(first_seen)) - any(created_at
 GROUP BY kind ORDER BY events DESC LIMIT 5;
 ```
 
+## How much history a relay gave
+
+The covered share of each month, by method: `req` is a walk with `REQ`, `neg` a NIP-77 sync. A month without an `ok`
+session is unknown, not empty, and NULL is a month that the history setting does not ask for.
+
+```sql
+-- 9. Coverage of a relay's history, per month (q-53, q-58): a month without an ok session is unknown, not empty
+SELECT month, method, covered_s / nullIf(window_s, 0) AS covered, statuses
+FROM bb.coverage_month WHERE relay = 'wss://relay.primal.net'
+ORDER BY month DESC, method LIMIT 12;
+```
+
 ## A word in the content
 
 The events of a kind whose content holds a word, in any case, and their authors.
@@ -91,6 +131,45 @@ The events of a kind whose content holds a word, in any case, and their authors.
 SELECT count() AS hits, uniqExact(pubkey) AS authors
 FROM bb.event WHERE kind = 1 AND created_at >= 1790812800
   AND positionCaseInsensitive(content, 'negentropy') > 0;
+```
+
+## Events that a request marks
+
+The events of one month that a deletion request (NIP-09) or a request to vanish (NIP-62) of their author marks, by
+kind. The record keeps them; the marks say what was asked.
+
+```sql
+-- 11. Events of one month in the record that a deletion (NIP-09) or vanish (NIP-62) request marks (q-29)
+SELECT kind, countIf(deletion_requested) AS deletion_requested, countIf(vanish_requested) AS vanish_requested,
+       count() AS events
+FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200
+GROUP BY kind ORDER BY events DESC LIMIT 10;
+```
+
+## Active authors at an earlier cut
+
+The authors with an event in the month, as the record was at the end of an insert day. Gift wraps (kind 1059) have a
+random key, so they are no authors. For the record as it is now, `bb.active_authors` answers in milliseconds.
+
+```sql
+-- 12. Monthly active authors of 2026-11 as of the end of insert day 2026-12-01 (q-78); gift wraps are not authors
+SELECT uniqExact(pubkey) AS authors
+FROM bb.event WHERE created_at >= 1793491200 AND created_at < 1796083200 AND kind != 1059
+  AND insert_day <= '2026-12-01';
+```
+
+## Events that two relays share, at an earlier cut
+
+The events of the month that both relays had, as this installation had seen it at the end of an insert day. For the
+record as it is now, `bb.overlap` answers in less than a second.
+
+```sql
+-- 13. Events of 2026-11 held by two relays, as of the end of insert day 2026-12-01 (q-72)
+SELECT count() AS shared FROM (
+  SELECT id FROM bb.sighting
+  WHERE created_at >= 1793491200 AND created_at < 1796083200 AND import_id IS NULL AND insert_day <= '2026-12-01'
+    AND relay IN ('wss://relay.damus.io', 'wss://nos.lol')
+  GROUP BY id HAVING uniqExact(relay) = 2);
 ```
 
 ## Restricted kinds served without AUTH

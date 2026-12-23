@@ -5,7 +5,7 @@ use bigbrotr_jobs::stats::monthly::{self, Run, Table};
 use bigbrotr_jobs::stats::run::Session;
 
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
-use crate::run::{limited, memory, sent};
+use crate::run::{Sent, limited, memory, sent};
 
 /// The first second of 2026-10 and of 2026-11.
 const OCTOBER: u64 = 20_727 * DAY;
@@ -335,10 +335,7 @@ async fn cut_ranges_equal_one() {
     assert_eq!(rig.read(ROWS).await, one);
     let sent = sent(&rig, "author_month_work", 5).await;
     assert_eq!((sent[0].code, sent[1].code), (0, 241));
-    assert!(
-        sent.iter().all(|s| s.code == 0 || s.code == 241),
-        "{sent:?}"
-    );
+    assert!(sent.iter().all(Sent::whole_or_cut), "{sent:?}");
     let done: Vec<Part> = sent[1..]
         .iter()
         .filter(|s| s.code == 0)

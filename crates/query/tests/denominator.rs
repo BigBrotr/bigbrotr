@@ -418,6 +418,22 @@ async fn largest_page() {
     }
 }
 
+// Property: every relay of a month counts, also when their numbers in digits are more than the 128 KiB that ClickHouse
+// takes as one parameter. Source of truth: 20,000 numbers of six digits, every fifth one, beside the ten of `record`.
+#[tokio::test]
+async fn relays_past_a_parameter() {
+    let db = record().await;
+    built(&db).await;
+    let started = u64::from(D) * DAY;
+    let more = format!(
+        "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+         SELECT 100000 + 5 * number AS id, id, 'anon', 'req', '{{}}', 0, 0, {started}, {started}, 'refused' FROM numbers(20000)"
+    );
+    run(&db, &more).await;
+    let want = at(D, [Denominator::Of(of_month((9, 20_010), 0.7, true))]);
+    assert_eq!(kindless(&query(&db).await, &[202_509], D).await, want);
+}
+
 // Property: a relay whose last event is years before the month could have held events of it, so its sessions cover it;
 // one whose first event is after the month could not, and one whose first event is in the last second of the month
 // could. At the current cut the answer reads of `relay_day` the days that weigh the months, and not the years before

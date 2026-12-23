@@ -43,6 +43,27 @@ pub struct Job<'s> {
     pub disk_free_min: DiskFreeMin,
 }
 
+/// The bounds of a run of a job. A number alone is `k`, with the start values of the others.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// The most rows of a slice (docs/spec/statistics.md#slices).
+    pub k: u64,
+    /// A facet keeps a value of free text that at least this many keys used, and of those the `most_values` with the
+    /// most keys; the uses of the others count together (docs/spec/statistics.md#day-tags).
+    pub least_keys: u64,
+    pub most_values: u64,
+}
+
+impl From<u64> for Limits {
+    fn from(k: u64) -> Limits {
+        Limits {
+            k,
+            least_keys: 3,
+            most_values: 1_000,
+        }
+    }
+}
+
 /// The named parameters of a statement: `("d", 20_796.into())` is `{d:UInt16}` in its SQL. The type is the one that
 /// the SQL names; a list is an `Array`, a null is the NULL of a `Nullable`. The engine refuses a value of more than
 /// 128 KiB as text (`http_max_field_value_size`), about 20,000 relay ids: a longer list is a table that the SQL reads.
