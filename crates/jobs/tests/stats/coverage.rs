@@ -23,13 +23,13 @@ const EARLY: &str = r#"{"limit":0,"skipped":[[20000,29999]]}"#;
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Walk {
     pub(crate) relay: u32,
-    access: &'static str,
-    method: &'static str,
+    pub(crate) access: &'static str,
+    pub(crate) method: &'static str,
     /// `[from, to)`, as every window here.
-    asked: (u64, u64),
+    pub(crate) asked: (u64, u64),
     pub(crate) written: (u64, u64),
     /// The member of `filter` with the kinds, or `""`.
-    note: &'static str,
+    pub(crate) note: &'static str,
     pub(crate) status: &'static str,
     /// The insert day on which it ended.
     pub(crate) day: i32,
@@ -121,7 +121,7 @@ pub(crate) async fn walks(rig: &Rig, first_id: usize, walks: &[Walk]) {
 }
 
 /// A start of collect at the second `at` with the `since` and the levels of its file.
-async fn config(rig: &Rig, at: u64, since: u64, levels: &str) {
+pub(crate) async fn config(rig: &Rig, at: u64, since: u64, levels: &str) {
     rig.ch(&format!(
         "INSERT INTO config_log (at, provenance, levels, since) VALUES ({at}, 'all', '{levels}', {since})"
     ))

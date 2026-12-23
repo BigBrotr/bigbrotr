@@ -1,5 +1,5 @@
-//! The denominators of the counts by month (docs/spec/statistics.md#coverage). Two of the tables that they read,
-//! `coverage_month` and `relay_day`, are steps of the day job.
+//! The denominators of the counts by month (docs/spec/statistics.md#coverage). Three of the tables that they read,
+//! `coverage_month`, `relay_day` and `relay_span`, are steps of the day job.
 
 use std::collections::BTreeMap;
 
@@ -38,9 +38,9 @@ struct Found {
 
 /// The denominators of `counts`, those of one answer (at most a page of 1,000), at the cut `cut`: an insert day that
 /// `relay_day` and `coverage_month` have closed. At a day before the last one of `coverage_month`, or while that table
-/// has none, the coverage is computed from the sessions. One statement reads them all. A count that is not in the
-/// result has a month outside the time window that the configuration asked for at the cut, or a number that names no
-/// month from 1970 on.
+/// has none, the coverage is computed from the sessions. One statement reads the relays, one the rest for all counts. A
+/// count that is not in the result has a month outside the time window that the configuration asked for at the cut, or
+/// a number that names no month from 1970 on.
 pub async fn denominators(
     door: impl Into<Door<'_>>,
     counts: &[Count],
@@ -57,12 +57,21 @@ pub async fn denominators(
             .filter(|(month, _)| is_asked(*month, asked.since, cut))
             .map(|&(month, kind)| (month, kind.is_none(), kind.unwrap_or(0)))
             .collect();
-        if of.is_empty() {
+        let Some(first) = of.iter().map(|(month, ..)| *month).min() else {
             return Ok(BTreeMap::new());
-        }
+        };
+        let read: Vec<(u32, Vec<u32>)> = door
+            .clickhouse()
+            .query(include_str!("../../sql/collected.sql"))
+            .param("first", first)
+            .param("T", cut)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the collected relays"))?;
         let found: Vec<Found> = door
             .clickhouse()
             .query(include_str!("../../sql/denominators.sql"))
+            .bind(read)
             .param("of", of)
             .param("T", cut)
             .param("since", asked.since)

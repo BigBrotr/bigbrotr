@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use bigbrotr_core::doc::{Collection, DayEvents, History, MissingWord, SeenOnNoOther, share};
+use bigbrotr_core::doc::{Collection, DayEvents, History, MissingWord, SeenOnNoOther};
 use bigbrotr_core::session::Status;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coverage::{HISTORY, REVISIT};
@@ -11,11 +11,12 @@ use bigbrotr_store::lookup::Collections;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use super::ask::first_day;
+use super::ask::{first_day, next_month};
 use super::frame::{Reads, newest, of_months};
 use super::relay::{NoOther, and_relay, no_other};
 use crate::denominator::month_of;
 use crate::error::date;
+use crate::windows::{Range, covered, covered_share, union, without};
 use crate::{Query, ReadError, Rest};
 
 /// The days of `events_30d` and `days`.
@@ -145,24 +146,25 @@ async fn on_no_other(
     Ok(Ok(rows.iter().filter_map(of).collect()))
 }
 
-/// The history sessions of one relay.
+/// The closed sessions of one relay, access and method that asked a window.
 #[derive(Row, Deserialize)]
 struct Sessions {
     canonical: u32,
-    /// The oldest `created_at` that one asked.
-    asked: u64,
-    /// The oldest one that a session covered, `u64::MAX` with none.
-    oldest: u64,
-    /// The seconds of the window that at least one session covered.
-    covered_s: u64,
-    last_status: u8,
+    /// The written windows, sorted, those that overlap or touch as one.
+    windows: Vec<Range>,
+    /// The seconds in them that a session could not read whole.
+    saturated: Vec<u64>,
+    /// The first second of the windows that a session asked and did not cover whole, `u64::MAX` with none.
+    failed: u64,
+    /// The end, the id and the status of the last session of history; with none, zeros, as no closed session has them.
+    last: (i64, u64, u8),
 }
 
-/// The closed history sessions of each relay, of every address of it: the window from `[collect] since`, or from the
-/// oldest `created_at` asked, to now, and the part of it that they covered. A session covered its written window
-/// without the seconds that it could not read whole (`saturated`), whatever its status: history never asks a covered
-/// window again (docs/spec/collect.md#sessions). So a revisit of the recent window covers too, and it is no history: it
-/// asks for none and has no say in the status, and a relay with nothing else has no row.
+/// The history of each relay, of every address of it: its sessions up to now, by the rule that `coverage_span` and the
+/// coverage document have for those up to the last closed day (docs/spec/statistics.md#coverage). What a session
+/// covered counts whatever its status and its reason, as history never asks a covered window again. But a revisit of the
+/// recent window and a live recovery are no history: neither has a say in the status, and a relay with nothing else has
+/// no history.
 async fn history(r: Reads<'_>, relay: Option<u32>) -> Result<HashMap<u32, History>, ReadError> {
     let now = u64::try_from(Wall.now_ms()).unwrap_or(0) / 1_000;
     let today = u16::try_from(now / 86_400).unwrap_or(u16::MAX);
@@ -174,37 +176,70 @@ async fn history(r: Reads<'_>, relay: Option<u32>) -> Result<HashMap<u32, Histor
              WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) = {id})"
         )
     });
-    // The events before the EOSE of a live REQ have a session with no `until`, which asked no window.
+    // The events before the EOSE of a live REQ have a session with no `until`, which asked no window. Two windows, one
+    // after the other, are apart where the start number n + 1 is after the end number n, each sorted by itself.
     let sql = format!(
-        "WITH JSONExtract(filter, 'Tuple(since UInt64, saturated Array(Tuple(second UInt64, kinds Array(UInt16))))') AS f, \
-              arraySort(arrayDistinct(arrayFilter(x -> t_from <= x AND x < t_to, f.saturated.second))) AS full, \
-              arrayFilter(p -> p.1 < p.2, arrayZip(arrayPushFront(arrayMap(x -> x + 1, full), t_from), \
-                                                   arrayPushBack(full, t_to))) AS held, \
-              arrayFilter(p -> p.1 < p.2, arrayMap(p -> (greatest(p.1, {since}), least(p.2, {now})), held)) AS inside \
+        "WITH JSONExtract(filter, 'Tuple(since UInt64, until UInt64, \
+                                         saturated Array(Tuple(second UInt64, kinds Array(UInt16))))') AS f, \
+              arraySort(groupArrayIf(t_from, t_from < t_to)) AS starts, \
+              arraySort(groupArrayIf(t_to, t_from < t_to)) AS ends, \
+              arrayFilter(n -> starts[n + 1] > ends[n], range(1, length(starts))) AS apart \
          SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical, \
-                minIf(f.since, NOT {REVISIT}) AS asked, min(if(empty(held), {none}, held[1].1)) AS oldest, \
-                intervalLengthSumArray(inside.1, inside.2) AS covered_s, \
-                toUInt8(argMaxIf(status, (ended, id), NOT {REVISIT})) AS last_status \
+                arrayZip(arrayConcat(arraySlice(starts, 1, 1), arrayMap(n -> starts[n + 1], apart)), \
+                         arrayConcat(arrayMap(n -> ends[n], apart), arraySlice(ends, -1))) AS windows, \
+                groupUniqArrayArray(arrayFilter(x -> t_from <= x AND x < t_to, f.saturated.second)) AS saturated, \
+                min(if(f.since < t_from OR t_to <= f.until, f.since, {none})) AS failed, \
+                maxIf((toUnixTimestamp64Milli(ended), id, toUInt8(status)), {HISTORY} AND NOT {REVISIT}) AS last \
          FROM bigbrotr.sessions FINAL \
-         WHERE {HISTORY} AND status != 'open' AND JSONHas(filter, 'until'){one} \
-         GROUP BY canonical HAVING countIf(NOT {REVISIT}) > 0",
+         WHERE method IN ('req', 'neg') AND status != 'open' AND JSONHas(filter, 'until'){one} \
+         GROUP BY canonical, access, method",
         none = u64::MAX
     );
-    let rows: Vec<Sessions> = r.rows("history sessions of the relays", &sql, &[]).await?;
-    let history = |s: Sessions| {
-        let status = Status::try_from(s.last_status);
-        let last_status = status.map_err(|e| ReadError::Row {
+    let rows: Vec<Sessions> = r.rows("sessions of the relays", &sql, &[]).await?;
+    let sql = "SELECT DISTINCT arrayJoin(JSONExtract(arg, 'Array(UInt32)')) FROM bigbrotr.prune_log FINAL \
+               WHERE what IN ('months', 'provenance', 'keep')";
+    let removed: Vec<u32> = r.rows("removed months", sql, &[]).await?;
+    let removed = union(removed.into_iter().map(of_partition));
+
+    let mut of: HashMap<u32, Vec<Sessions>> = HashMap::new();
+    for row in rows {
+        of.entry(row.canonical).or_default().push(row);
+    }
+    let mut all = HashMap::new();
+    for (relay, rows) in of {
+        let last = rows.iter().map(|row| row.last).max();
+        let Some((_, _, status)) = last.filter(|last| last.2 > 0) else {
+            continue;
+        };
+        let last_status = Status::try_from(status).map_err(|e| ReadError::Row {
             view: "sessions",
             detail: e.to_string(),
         })?;
-        // `since = "all"` is 0
-        let from = if since == 0 { s.asked } else { since };
+        let mut oldest = u64::MAX;
+        let mut held = Vec::new();
+        for row in rows {
+            let windows = without(&row.windows, &removed);
+            let first = windows.first().map_or(u64::MAX, |window| window.0);
+            oldest = oldest.min(first).min(row.failed);
+            held.push((windows, row.saturated));
+        }
+        let covered = covered(held);
         let history = History {
-            t_from: Some(s.oldest).filter(|t| *t < u64::MAX),
-            covered_share: share(s.covered_s, now.saturating_sub(from)),
+            t_from: covered.first().map(|window| window.0),
+            covered_share: covered_share(&covered, since, oldest, (0, now)),
             last_status,
         };
-        Ok((s.canonical, history))
-    };
-    rows.into_iter().map(history).collect()
+        all.insert(relay, history);
+    }
+    Ok(all)
+}
+
+/// The time of a partition of `events`: a month, or 0 and 1 for the times before 2020 and from 2040 on.
+fn of_partition(partition: u32) -> Range {
+    let start = |month| u64::from(first_day(month)) * 86_400;
+    match partition {
+        0 => (0, start(202_001)),
+        1 => (start(204_001), u64::MAX),
+        month => (start(month), start(next_month(month))),
+    }
 }

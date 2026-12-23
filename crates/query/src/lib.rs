@@ -16,6 +16,7 @@ pub mod resolve;
 mod slice;
 pub mod stats;
 mod walk;
+mod windows;
 
 use std::time::Duration;
 

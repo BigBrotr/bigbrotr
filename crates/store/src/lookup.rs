@@ -246,12 +246,16 @@ pub async fn relay_with(
         .await
 }
 
-/// The registry number of the relay of `url`; an alias has its own.
-pub async fn relay_id(door: impl Into<Door<'_>>, url: &RelayUrl) -> Result<u32, LookupError> {
+/// The registry number of the relay of `url`; `None` when `collect` does not read it now, as an alias.
+pub async fn collected_id(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    collect: &Collect,
+) -> Result<Option<u32>, LookupError> {
     let door = door.into();
     let one = async { Ok(registry::one(door.store, url.as_str()).await?) };
     let relay = door.within(one).await?.ok_or(LookupError::NoRelay)?;
-    Ok(relay.id)
+    Ok(relay.is_collected(collect).then_some(relay.id))
 }
 
 /// The page of the relays of `filter` at `now_ms` (docs/spec/api.md#res-relays), at most `limit` items after the

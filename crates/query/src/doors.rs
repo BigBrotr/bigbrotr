@@ -11,7 +11,7 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
-    self, CheckFilter, Door, Limit, Limits, LookupError, RelayFilter, SessionFilter,
+    self, CheckFilter, Collections, Door, Limit, Limits, LookupError, RelayFilter, SessionFilter,
 };
 
 use crate::filter::{MAX_LIMIT, invalid};
@@ -46,8 +46,11 @@ impl Query {
     pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
         let rest = Rest::of(budget);
         let refused = |e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]);
-        let id = lookup::relay_id(self.door(rest), url).await;
-        let all = collections(self, Some(id.map_err(refused)?), rest).await?;
+        let id = lookup::collected_id(self.door(rest), url, &self.collect).await;
+        let all = match id.map_err(refused)? {
+            Some(id) => collections(self, Some(id), rest).await?,
+            None => Collections::not_collected(),
+        };
         lookup::relay_with(self.door(rest), url, &self.collect, Wall.now_ms(), &all)
             .await
             .map_err(refused)

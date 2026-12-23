@@ -17,6 +17,21 @@ pub struct Collections {
 }
 
 impl Collections {
+    /// Those of a relay that collect does not read. Its document shows them when collect began to read it meanwhile.
+    pub fn not_collected() -> Collections {
+        let fields = [
+            "events_30d",
+            "days",
+            "seen_on_no_other",
+            "removals",
+            "history",
+        ];
+        Collections {
+            missing: fields.map(|f| (f, MissingWord::NotCollected)).to_vec(),
+            ..Collections::default()
+        }
+    }
+
     /// The `collection` of the relay with the number `relay`, and the paths that its document adds to `missing`.
     pub(super) fn object(&self, relay: u32) -> (Collection, Vec<(String, MissingWord)>) {
         let missing = self.missing.iter();

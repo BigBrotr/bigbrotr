@@ -3,15 +3,16 @@
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{DayEvents, RelayItem, Source, YesNoUnknown};
+use bigbrotr_core::doc::{CoverageItems, DayEvents, RelayItem, Source, YesNoUnknown};
+use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level};
-use bigbrotr_query::{Budget, Collect, Query, RelayFilter, Relays};
+use bigbrotr_query::{Budget, By, Collect, CoverageFilter, Query, RelayFilter, Relays};
 use bigbrotr_store::coordination::Coordination;
 use clickhouse::Row;
 use serde::Deserialize;
 
-use crate::coverage::{SINCE, Walk, on, sessions, walks};
+use crate::coverage::{SINCE, Walk, config, on, sessions, walks};
 use crate::overlap::{self, monthly_rows};
 use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
 
@@ -30,8 +31,13 @@ const ANSWER: Budget = Budget {
     ..Budget::OPERATOR
 };
 
-/// The registry of PostgreSQL for the relays of the test, whose copies are in ClickHouse.
+/// The relays of the test in both registries.
 async fn registry(rig: &Rig) {
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) VALUES (5, '{FIVE}', 'clearnet', 5), (6, '{SIX}', 'clearnet', 6), \
+         (7, '{NEVER}', 'clearnet', 7)"
+    ))
+    .await;
     let relays = [(1, A), (2, B), (3, ALIAS), (5, FIVE), (6, SIX), (7, NEVER)];
     for (id, url) in relays {
         let name = url.trim_start_matches("wss://");
@@ -138,6 +144,27 @@ async fn direct(rig: &Rig, relay: u32) -> Direct {
     }
 }
 
+/// The core as the reader of the test database; collect reads every active relay.
+async fn query(rig: &Rig) -> Query {
+    let reader = rig.db.reader().await;
+    Query::new(
+        rig.db.store_as(&reader).await,
+        rig.db.clickhouse_as(&reader),
+        Coordination::connect(&rig.db.postgres_url()).await.unwrap(),
+        Collect {
+            runs: true,
+            relays: Relays::Discovered,
+        },
+        KindPolicy::all(Level::Full),
+        Source {
+            name: None,
+            npub: None,
+        },
+    )
+    .await
+    .unwrap()
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -156,11 +183,6 @@ fn now() -> u64 {
 #[tokio::test]
 async fn relay_collection() {
     let rig = Rig::new().await;
-    rig.ch(&format!(
-        "INSERT INTO relays (id, url, network, host) VALUES (5, '{FIVE}', 'clearnet', 5), (6, '{SIX}', 'clearnet', 6), \
-         (7, '{NEVER}', 'clearnet', 7)"
-    ))
-    .await;
     registry(&rig).await;
     let mut all = sessions(&rig).await;
     // November has a relay that covered it: 2, with one of the four events of October
@@ -176,23 +198,7 @@ async fn relay_collection() {
         .await
         .unwrap();
 
-    let reader = rig.db.reader().await;
-    let q = Query::new(
-        rig.db.store_as(&reader).await,
-        rig.db.clickhouse_as(&reader),
-        Coordination::connect(&rig.db.postgres_url()).await.unwrap(),
-        Collect {
-            runs: true,
-            relays: Relays::Discovered,
-        },
-        KindPolicy::all(Level::Full),
-        Source {
-            name: None,
-            npub: None,
-        },
-    )
-    .await
-    .unwrap();
+    let q = query(&rig).await;
     let before = now();
     let list = q
         .relays(&RelayFilter::default(), 500, None, ANSWER)
@@ -277,4 +283,106 @@ async fn relay_collection() {
 
     let alias = q.relay(&canonical(ALIAS).unwrap(), ANSWER).await.unwrap();
     assert_eq!((alias.collected, alias.collection), (false, None));
+}
+
+/// The seconds from `from` to `to`, as a number to divide.
+fn seconds(from: u64, to: u64) -> f64 {
+    f64::from(u32::try_from(to - from).unwrap())
+}
+
+// Property: the `history` of a relay and its coverage say the same of the same sessions: the first second covered, the
+// seconds covered, and where the asked time starts. A month that `keep` removed is covered by nothing; a saturated
+// second is not covered; what a revisit and the other address of the relay covered is, also from before the first
+// window of history: with `since = "all"` the time starts at the first second asked or covered, so the part is never
+// more than the whole. A relay with revisits alone has windows and no history. Source of truth: the windows by hand, and
+// the wall clock before and after the answer.
+#[tokio::test]
+async fn history_equals_coverage() {
+    const OCTOBER: u64 = NOVEMBER - 31 * DAY;
+    const DECEMBER: u64 = NOVEMBER + 30 * DAY;
+    const REVISIT: &str = r#""revisit":true"#;
+    let rig = Rig::new().await;
+    registry(&rig).await;
+    config(&rig, T - DAY, OCTOBER, r#"{"default":"full"}"#).await;
+    let early = OCTOBER - 10 * DAY;
+    let late = DECEMBER + 5 * DAY;
+    let revisit = |relay| Walk {
+        note: REVISIT,
+        ..Walk::ok(relay, (late - 2 * DAY, late))
+    };
+    let all = [
+        Walk::ok(2, (OCTOBER, DECEMBER)),
+        // the second 100 of November, and a session that stopped after the last week of October
+        Walk {
+            note: r#""saturated":[{"second":1793491300,"kinds":[1]}]"#,
+            ..Walk::ok(5, (NOVEMBER, NOVEMBER + 10 * DAY))
+        },
+        Walk {
+            written: (NOVEMBER - 7 * DAY, NOVEMBER),
+            status: "interrupted",
+            ..Walk::ok(5, (early, NOVEMBER))
+        },
+        Walk::ok(6, (late - 600, late)),
+        revisit(6),
+        Walk::ok(1, (NOVEMBER, NOVEMBER + 2 * DAY)),
+        Walk::ok(3, (NOVEMBER + DAY, NOVEMBER + 4 * DAY)),
+        revisit(7),
+    ];
+    walks(&rig, 1, &all).await;
+    rig.ch(&format!(
+        "INSERT INTO prune_log (id, at, what, arg, tables, state, step, rows, updated) VALUES \
+         (1, {T}, 'keep', '[202610]', ['sightings', 'events'], 'done', 3, 0, {T})"
+    ))
+    .await;
+    rig.write(&[on(D, 1, T, &[1])]).await;
+    rig.run(D).await;
+    let q = query(&rig).await;
+
+    // the first second covered, the seconds covered, and the start of the asked time with "all"
+    let by_hand = [
+        (B, NOVEMBER, 30 * DAY, NOVEMBER),
+        (FIVE, NOVEMBER, 10 * DAY - 1, early),
+        (SIX, late - 2 * DAY, 2 * DAY, late - 2 * DAY),
+        (A, NOVEMBER, 4 * DAY, NOVEMBER),
+        (NEVER, late - 2 * DAY, 2 * DAY, late - 2 * DAY),
+    ];
+    for since in [OCTOBER, 0] {
+        config(&rig, T + DAY - 1, since, r#"{"default":"full"}"#).await;
+        for (url, first, covered, asked) in by_hand {
+            let start = if since == 0 { asked } else { since };
+            let url = canonical(url).unwrap();
+            let filter = CoverageFilter {
+                relay: Some(url.clone()),
+                ..CoverageFilter::default()
+            };
+            let doc = q.coverage(By::Relay, &filter, 500, None, ANSWER).await;
+            let CoverageItems::Relays(items) = doc.unwrap().items else {
+                panic!("one item per relay and method");
+            };
+            assert_eq!(items.len(), 1, "{url:?}");
+            let windows = items[0].windows.iter().filter(|w| w.status == Status::Ok);
+            let windows: Vec<(u64, u64)> = windows.map(|w| (w.t_from, w.t_to)).collect();
+            assert_eq!(windows.iter().map(|w| w.0).min(), Some(first), "{url:?}");
+            let sum: u64 = windows.iter().map(|w| w.1 - w.0).sum();
+            assert_eq!(sum, covered, "{url:?}");
+            let share = |now: u64| seconds(0, covered) / seconds(start, now);
+            let got = items[0].covered_share.unwrap();
+            assert!((got - share(T + DAY)).abs() < 1e-12, "{url:?}: {got}");
+
+            let before = now();
+            let history = q.relay(&url, ANSWER).await.unwrap().collection.unwrap();
+            if url == canonical(NEVER).unwrap() {
+                assert_eq!(history.history, None);
+                continue;
+            }
+            let history = history.history.unwrap();
+            assert_eq!(history.t_from, Some(first), "{url:?}");
+            let got = history.covered_share.unwrap();
+            let (least, most) = (share(now()), share(before));
+            assert!(
+                (least..=most).contains(&got) && got <= 1.0,
+                "{url:?}: {got} is not in {least} to {most}"
+            );
+        }
+    }
 }

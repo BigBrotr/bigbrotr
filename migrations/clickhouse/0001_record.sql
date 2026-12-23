@@ -1607,7 +1607,8 @@ WITH
      SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(address), address) AS r, max(at) AS last
      FROM (SELECT relay AS address, max(started) AS at FROM bigbrotr.sessions WHERE started < cut GROUP BY relay
            UNION ALL
-           SELECT relay, max(at) FROM bigbrotr.checks WHERE method = 128 AND relay != 0 AND at < cut GROUP BY relay)
+           SELECT relay, max(at) FROM bigbrotr.checks
+           WHERE type IN ('open', 'read') AND method = 128 AND relay != 0 AND at < cut GROUP BY relay)
      GROUP BY r)) AS collected,
   -- the months that have an event on a relay, with the part of each that history asks for up to the cut
   months AS (SELECT month, toUInt64(toUInt16(month)) * 86400 AS m_from,

@@ -179,16 +179,15 @@ async fn installation() -> TempDb {
         "interrupted",
     )
     .await;
-    // no history: a recovery up to its start, the events before the EOSE of a live subscription, an open session, and
-    // the live subscription
+    // no history: a recovery, which asks up to its start and claims no window, the events before the EOSE of a live
+    // subscription, an open session, and the live subscription
     let later = at + DAY;
-    let recovery = (later - DAY, later + 1);
-    let filter = asked(recovery.0, recovery.1);
+    let filter = asked(later - DAY, later + 1);
     session(
         &db,
         (4, 3, "req"),
         &filter,
-        recovery,
+        (later + 1, later + 1),
         (later, later + 5),
         "ok",
     )
@@ -395,10 +394,10 @@ async fn relay_list_v04_fields() {
 }
 
 // Property: the window of `covered_share` starts at `since` of the last start of collect; with "all" at the oldest
-// `created_at` that a history session of the relay asked, which one that covered nothing asked too, and with "none"
-// there is no share, and the rest of the history stays. What a revisit of the recent window covered counts; its status
-// and its window say nothing, and it alone is no history. Source of truth: docs/spec/api.md#res-relays and the sessions
-// of `installation`; the wall clock before and after each answer bounds its share.
+// `created_at` that a session of the relay asked, also one that covered nothing, and with "none" there is no share, and
+// the rest of the history stays. A revisit of the recent window asks and covers as any other session; its status says
+// nothing, and it alone is no history. Source of truth: docs/spec/api.md#res-relays and the sessions of `installation`;
+// the wall clock before and after each answer bounds its share.
 #[tokio::test]
 async fn history_window() {
     let db = installation().await;
@@ -439,7 +438,7 @@ async fn history_window() {
     }
     let before = now();
     let c = history(C).await;
-    covers(&c, COVERED_C + DAY, SINCE - DAY, before);
+    covers(&c, COVERED_C + DAY, SINCE - 2 * DAY, before);
     assert_eq!((c.t_from, c.last_status), (Some(SINCE), Status::Violation));
     assert_eq!(collection(&q, B).await.history, None);
 
@@ -685,5 +684,49 @@ async fn collection_over_the_budget() {
         q.relay(&url(C), small).await.unwrap_err(),
     ] {
         assert_eq!(too_broad(&e), (None, vec!["use SQL for scans".to_owned()]));
+    }
+}
+
+// Property: the list and the document of each relay answer over a record of any age: they read of `relay_day` the days
+// that the values are of, and not the years before them, so a table over the budget of the request is no error. The
+// document of a relay that collect does not read, a dormant one or an old address, reads nothing of the record: it
+// answers also where that of a collected relay needs all its days, as `relay_span` has no row of it. Source of truth: a
+// table of six times the rows of the budget.
+#[tokio::test]
+async fn collection_of_an_old_record() {
+    let db = installation().await;
+    let whole = format!("3, 202611, 'anon', 'req', {0}, {0}, [], {D}", 30 * DAY);
+    let columns = "relay, month, access, method, covered_s, window_s, kinds_skipped, as_of";
+    insert(&db, "coverage_month", columns, &[&whole]).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO relay_day (relay, day, ins, n) \
+             SELECT 1 + number % 4, toDate(intDiv(number, 16)), {D} - intDiv(number, 4) % 4, 1 FROM numbers(300000)"
+        ),
+    )
+    .await;
+    let spans = "INSERT INTO relay_span SELECT relay, min(toUInt64(toUInt16(day))) * 86400, 0, NULL, NULL \
+                 FROM relay_day GROUP BY relay";
+    run(&db, spans).await;
+    done(&db, "coverage_month", D, "ok").await;
+
+    let q = query(&db).await;
+    let small = budget(50_000);
+    let list = q.relays(&known(), 100, None, small).await.unwrap();
+    let c = list.items.iter().find(|i| i.url == C).unwrap();
+    let no_other = c.seen_on_no_other.as_ref().unwrap();
+    assert_eq!((c.events_30d, no_other.events), (Some(9), 5));
+    // A and C have a session, and C alone covered the month
+    let of = (no_other.relays_covered, no_other.relays_collected);
+    assert_eq!(of, (Some(1), Some(2)));
+    let doc = q.relay(&url(C), small).await.unwrap();
+    assert_eq!(doc.collection.unwrap().seen_on_no_other, c.seen_on_no_other);
+
+    run(&db, "TRUNCATE TABLE relay_span").await;
+    too_broad(&q.relay(&url(C), small).await.unwrap_err());
+    for of in [DORMANT, OLD_C] {
+        let doc = q.relay(&url(of), small).await.unwrap();
+        assert_eq!(doc.collection, None, "{of}");
     }
 }
