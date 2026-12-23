@@ -557,7 +557,7 @@ async fn on_r1(
 #[tokio::test]
 async fn expected_is_the_current_version() {
     let db = &read_whole().await;
-    // five profiles and a note; r2 holds the note and an older profile; the ids are of zero bytes for the newest one
+    // five profiles, the newest with an id of zero bytes, and a note; r2 holds the note and an older profile
     on_r1(
         db,
         Z,
