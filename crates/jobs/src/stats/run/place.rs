@@ -74,9 +74,10 @@ pub async fn attach(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &attach, table, "attach").await
 }
 
-/// The run of a month of a monthly table (`PARTITION BY month`, `YYYYMM`): the rows of `month` in `<table>_next`
-/// replace those of the table. With no such row the month of the table is dropped: the engine refuses to replace a
-/// partition from an empty one (docs/spec/statistics.md#month-replace).
+/// The run of a month of a monthly table (`PARTITION BY month`): the rows of the partition `month` in `<table>_next`
+/// replace those of the table. `month` is the id of the partition: `YYYYMM` where the table holds the number of the month,
+/// `YYYYMMDD` where it holds its first day. With no such row the month of the table is dropped: the engine refuses to
+/// replace a partition from an empty one (docs/spec/statistics.md#month-replace).
 pub async fn replace_partition(store: &Store, next: Next, month: u32) -> Result<(), Error> {
     let table = next.table;
     let kind = format!("{table}.month");

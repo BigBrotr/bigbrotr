@@ -2,7 +2,9 @@
 
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{Job, Session, Sliced, count, removed, sliced, slices};
+use crate::stats::run::{
+    FROM_EVENTS, FROM_SIGHTINGS, Job, Session, Sliced, count, removed, sliced, slices,
+};
 use crate::stats::sql;
 
 /// The working tables, each one after the tables that its file reads.
@@ -23,8 +25,8 @@ pub async fn pass(
     let months = async |what: &[&str]| -> Result<Vec<u32>, Error> {
         Ok(removed(job, what).await?.iter().map(|r| r.0).collect())
     };
-    let ev = months(&["months", "keep"]).await?;
-    let sg = months(&["months", "keep", "provenance"]).await?;
+    let ev = months(FROM_EVENTS).await?;
+    let sg = months(FROM_SIGHTINGS).await?;
     let params = [
         ("d1", d1.into()),
         ("d2", d2.into()),

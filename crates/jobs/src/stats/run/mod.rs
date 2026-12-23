@@ -26,6 +26,7 @@ use crate::stats::sql;
 pub use session::Session;
 pub(crate) use session::pg_failed;
 pub use sliced::{Sliced, sliced};
+pub(in crate::stats) use sliced::{Statement, halves, in_parts};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -92,6 +93,10 @@ pub async fn may_start(job: Job<'_>) {
         tokio::time::sleep(GO_AHEAD_POLL).await;
     }
 }
+
+/// The prune actions that remove a month whole from `events`, and those that remove one from `sightings`.
+pub(crate) const FROM_EVENTS: &[&str] = &["months", "keep"];
+pub(crate) const FROM_SIGHTINGS: &[&str] = &["months", "keep", "provenance"];
 
 /// The months, as partition values, that the prune actions `what` removed whole, each with the first action that did. A
 /// `running` action marks its months already (docs/spec/data.md#small-record).
