@@ -51,7 +51,7 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::dedupe::{Map, fallback};
+use bigbrotr_store::dedupe::{self, Map, fallback};
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::metrics::StoreMetrics;
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
@@ -88,9 +88,9 @@ const ENGINES_WAIT: Duration = Duration::from_secs(60);
 const SCHEMA_WAIT: Duration = Duration::from_secs(5);
 /// A session id that PostgreSQL did not give is asked again after this wait; the actor waits for it.
 const IDS_RETRY: Duration = Duration::from_secs(1);
-/// The dedupe map holds the ids of the last 48 h (docs/spec/collect.md#dedupe-map, fill rule 1): the start loads them,
-/// each held 48 h from the load.
-const MAP_HOLD_MS: i64 = 48 * 3_600_000;
+/// How often collect looks whether the live range of the dedupe map lacks a proof: its next hours, or all of it after an
+/// import (docs/spec/collect.md#proven-ranges).
+const LIVE_EVERY: Duration = Duration::from_secs(10);
 /// After an unclean stop, the start marks the insert days of this span for a rebuild of the locators
 /// (docs/spec/collect.md#start-stop-crash, step 3.2).
 const DAY_MS: i64 = 86_400_000;
@@ -380,7 +380,8 @@ impl Inputs<'_> {
         } = started;
         let store = Arc::new(store);
         let map: admit::SharedMap = Arc::new(RwLock::new(map));
-        let (map_of_runner, map_of_flow) = (Arc::clone(&map), Arc::clone(&map));
+        let (map_of_runner, map_of_flow, map_of_live) =
+            (Arc::clone(&map), Arc::clone(&map), Arc::clone(&map));
         let guard = self.identity.guard(engines);
         // Ends with this run of the role: a paused role writes no row.
         let mut listing = JoinSet::new();
@@ -553,7 +554,14 @@ impl Inputs<'_> {
             self.setup.clone(),
         );
         let (runner_stop, runner_stopped) = oneshot::channel();
-        let runner = tokio::spawn(runner.run(runner_stopped, checks));
+        let live = (Arc::clone(&store), map_of_live);
+        // One task: the load of the live range ends with the runner.
+        let runner = tokio::spawn(async move {
+            tokio::select! {
+                () = runner.run(runner_stopped, checks) => {}
+                () = keep_live(&live.0, &live.1) => {}
+            }
+        });
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
             reports_rx,
@@ -928,7 +936,7 @@ async fn start(
             ..logged.clone()
         })
         .await?;
-    let map = load_map(&store, now_ms, logged.provenance == Provenance::All).await?;
+    let map = load_map(&store, now_ms).await?;
     for url in urls {
         // A listed URL is the user's permission: it enters the registry as `active`, like `relay add`.
         store.relay_host(&url, "operator").await?;
@@ -1035,16 +1043,28 @@ async fn repair(store: &Store, writer: &mut Writer) -> Result<(), Error> {
     Ok(())
 }
 
-/// Step 4: one read of the ids with a `created_at` from 48 h before `now_ms` on, into a new map. They hold for 48 h as
-/// the ids that arrive (fill rule 1), so a copy of one that arrives again is known in RAM, never asked of the fallback
-/// read; the load keeps no window, so no sorted list beside the entries. With provenance `off` the read is on `events`
-/// (docs/spec/collect.md#dedupe-map).
-async fn load_map(store: &Store, now_ms: i64, provenance: bool) -> Result<Map, Error> {
-    let from = u64::try_from((now_ms - MAP_HOLD_MS).div_euclid(1_000)).unwrap_or(0);
+/// Step 4: a new map with the ids of `events` in the live range, proven unless an import can write
+/// (docs/spec/collect.md#proven-ranges). The collect lock is held by now, so an import that this read does not see waits
+/// for the ticks of this collect.
+async fn load_map(store: &Store, now_ms: i64) -> Result<Map, Error> {
     let mut map = Map::new();
-    map.load_held(store, from, now_ms + MAP_HOLD_MS, provenance)
-        .await?;
-    Ok(map)
+    map.importing(flow::import_can_write(store).await);
+    let map = RwLock::new(map);
+    dedupe::load_live(store, &map, now_ms).await?;
+    Ok(map.into_inner().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Keeps the live range of the dedupe map loaded and proven: its next hours, about once a day, and all of it after an
+/// import. It never ends.
+async fn keep_live(store: &Store, map: &admit::SharedMap) {
+    let mut tick = tokio::time::interval(LIVE_EVERY);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        tick.tick().await;
+        let failed = "the live range of the dedupe map is not loaded; loaded again after the wait";
+        let load = || dedupe::load_live(store, map, crate::date::now_ms());
+        admit::retry(0, failed, load).await;
+    }
 }
 
 /// Step 8 of the dial guard for collect: the addresses of the hosts of the two engine URLs, each tried again for

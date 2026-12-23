@@ -900,6 +900,7 @@ fn neg_limits() {
     let limits = Nip77 {
         max_sync: 300,
         frame_max: 4096,
+        count: true,
     };
     let mut cfg = config(corpus.clone(), 2, Rate::off());
     cfg.classes = vec![Class::Nip77(limits), Class::Paged];
@@ -976,6 +977,7 @@ fn neg_limits() {
     small.classes = vec![Class::Nip77(Nip77 {
         max_sync: 10,
         frame_max: 4095,
+        count: true,
     })];
     let err = rt.block_on(Server::spawn(small)).err().unwrap();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);

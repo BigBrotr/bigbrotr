@@ -5,7 +5,7 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use bigbrotr_core::url::canonical;
 
@@ -14,12 +14,15 @@ use bigbrotr_core::verify::{Admitted, Check, Reject, admit};
 use bigbrotr_core::{
     Event, EventId, Kind, KindPolicy, Level, Method, PubKey, Received, RelayId, SessionId, parse,
 };
-use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::fallback::{BATCH, Found, Key, resolve};
-use bigbrotr_store::dedupe::{Map, RelayIds, Seen, Window, relay_ids};
+use bigbrotr_store::dedupe::{
+    Map, RelayIds, Seen, WindowId, load_live, open_window, relay_ids, settle_window,
+};
 use bigbrotr_store::testkit::{self, TempDb};
-use bigbrotr_store::writer::Epoch;
+use bigbrotr_store::writer::{Epoch, Writer};
+use futures_util::FutureExt;
 use proptest::prelude::*;
 use proptest::test_runner::{Config, TestRunner};
 
@@ -47,17 +50,27 @@ fn admit_by(map: &Map, e: &Event, relay: RelayId, recv_ms: i64) -> Result<Admitt
         recv_ms,
         permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
     };
-    admit(&r, policy(), 1 << 20, |id| match map.lookup(id) {
-        Seen::Known { sig8 } => sig8,
-        Seen::New | Seen::Unsure => None,
-    })
+    admit(&r, policy(), 1 << 20, |id| map.fingerprint(id))
+}
+
+/// `map` with an open window over `range`, read by `store`.
+async fn with_window(
+    store: &Store,
+    map: Map,
+    range: (u64, u64),
+    relays: &[RelayId],
+    provenance: bool,
+) -> (Map, WindowId) {
+    let map = RwLock::new(map);
+    let opened = open_window(store, &map, range, relays, provenance, u64::MAX).await;
+    (map.into_inner().unwrap(), opened.unwrap().window)
 }
 
 /// The admission stage of collect for one copy, on the store side of docs/spec/collect.md#dedupe-map: a known id
 /// enters at once; an unknown one goes to the fallback read, then is a stray when `events` holds its key and new
 /// when it does not. The copy goes into the epoch with the answer.
 async fn stage(map: &mut Map, store: &Store, a: Admitted, epoch: &mut Epoch) -> Seen {
-    let seen = match map.lookup(&a.event().id) {
+    let seen = match map.lookup(&a.event().id, a.event().created_at) {
         Seen::Unsure => {
             let found = resolve(store, &[Key::of(a.event())]).await.unwrap();
             if found.is_empty() {
@@ -160,7 +173,7 @@ async fn false_first_copy_cannot_hide_the_real_one() {
         admit_by(&map, &forged, relays[0], NOW_MS).err(),
         Some(Reject::BadSig)
     );
-    assert_eq!(map.lookup(&e.id), Seen::Unsure);
+    assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
     let mut epoch = testkit::epoch(1);
     let real = admit_by(&map, &e, relays[1], NOW_MS + 1).unwrap();
     assert_eq!(
@@ -234,11 +247,14 @@ async fn failed_epoch_removes_its_ids() {
     map.drop_epoch(1);
 
     for e in first {
-        assert!(matches!(map.lookup(&e.id), Seen::Known { .. }), "{e:?}");
+        assert!(
+            matches!(map.lookup(&e.id, e.created_at), Seen::Known { .. }),
+            "{e:?}"
+        );
     }
     let mut epoch = testkit::epoch(3);
     for e in second {
-        assert_eq!(map.lookup(&e.id), Seen::Unsure);
+        assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
         let a = admit_by(&map, e, relays[1], NOW_MS + 1).unwrap();
         assert_eq!(stage(&mut map, db.store(), a, &mut epoch).await, Seen::New);
     }
@@ -444,64 +460,71 @@ async fn store_body_only(db: &TempDb, e: &Event, ins: u16) {
         .unwrap();
 }
 
+/// The causes of a stored body with no sighting.
+const UNSIGHTED: [&str; 4] = [
+    "provenance off then all",
+    "sightings of the month dropped",
+    "crash between events and sightings",
+    "import block cut before its sightings",
+];
+
+/// Stores the body of `e` with no sighting, by `case`; its `ins` and a writer that goes on after it.
+async fn store_unsighted(db: &TempDb, case: &str, e: &Event, relay: RelayId) -> (Writer, u16) {
+    let mut w = db.writer().await;
+    let mut epoch = testkit::epoch(1);
+    if case != UNSIGHTED[0] && case != UNSIGHTED[3] {
+        let mut map = Map::new();
+        let a = admit_by(&map, e, relay, NOW_MS).unwrap();
+        stage(&mut map, db.store(), a, &mut epoch).await;
+    }
+    match case {
+        "sightings of the month dropped" => {
+            w.commit(&sealed(epoch)).await.unwrap();
+            // What `prune --provenance` runs on a month (docs/spec/data.md#prune).
+            db.clickhouse()
+                .query("ALTER TABLE sightings DROP PARTITION 202311")
+                .execute()
+                .await
+                .unwrap();
+            (w, testkit_day(SEAL_MS))
+        }
+        "crash between events and sightings" => {
+            db.revoke_insert("sightings").await;
+            assert!(w.commit(&sealed(epoch)).await.is_err());
+            // The crash: the process, its map and its writer are gone.
+            db.grant_insert("sightings").await;
+            (db.writer().await, testkit_day(SEAL_MS))
+        }
+        // `events` has no column that names an import: a cut block leaves the same rows.
+        _ => {
+            store_body_only(db, e, 20_000).await;
+            (w, 20_000)
+        }
+    }
+}
+
 // Property: an event stored with no sighting is known: after provenance `off` then `all`, after the sightings of its
-// month are dropped, and after a crash between the `events` and `sightings` steps, a map that loaded the window
-// from `sightings` does not know it, the fallback read finds its key with its stored `ins`, and its returning copy
-// becomes a sighting with no second body row. Source of truth: the body rows and sightings of ClickHouse.
+// month are dropped, after a crash between the `events` and `sightings` steps and after a cut import block, a map that
+// loaded the window knows it, the fallback read finds its key with its stored `ins`, and its returning copy becomes a
+// sighting with no second body row. Source of truth: the body rows and sightings of ClickHouse.
 #[tokio::test]
 async fn stored_without_sighting_is_known() {
     let e = synthetic(1).remove(0);
     let window = (e.created_at - 10, e.created_at + 10);
-    for case in [
-        "provenance off then all",
-        "sightings of the month dropped",
-        "crash between events and sightings",
-    ] {
+    for case in UNSIGHTED {
         let db = TempDb::new().await;
         stop_merges(&db).await;
         let relays = relays(&db, 2).await;
-        let mut w = db.writer().await;
-        let stored_ins = match case {
-            "provenance off then all" => {
-                store_body_only(&db, &e, 20_000).await;
-                20_000
-            }
-            "sightings of the month dropped" => {
-                let mut map = Map::new();
-                let mut epoch = testkit::epoch(1);
-                let a = admit_by(&map, &e, relays[0], NOW_MS).unwrap();
-                stage(&mut map, db.store(), a, &mut epoch).await;
-                w.commit(&sealed(epoch)).await.unwrap();
-                // What `prune --provenance` runs on a month (docs/spec/data.md#prune).
-                db.clickhouse()
-                    .query("ALTER TABLE sightings DROP PARTITION 202311")
-                    .execute()
-                    .await
-                    .unwrap();
-                testkit_day(SEAL_MS)
-            }
-            _ => {
-                let mut map = Map::new();
-                let mut epoch = testkit::epoch(1);
-                let a = admit_by(&map, &e, relays[0], NOW_MS).unwrap();
-                stage(&mut map, db.store(), a, &mut epoch).await;
-                db.revoke_insert("sightings").await;
-                assert!(w.commit(&sealed(epoch)).await.is_err());
-                // The crash: the process, its map and its writer are gone.
-                db.grant_insert("sightings").await;
-                w = db.writer().await;
-                testkit_day(SEAL_MS)
-            }
-        };
+        let (mut w, stored_ins) = store_unsighted(&db, case, &e, relays[0]).await;
         assert_eq!(body_rows(&db, &e.id).await, 1, "{case}");
         assert!(sighting_relays(&db, &e.id).await.is_empty(), "{case}");
 
-        let mut map = Map::new();
-        let loaded = Window::read(db.store(), window.0, window.1, &relays, true)
-            .await
-            .unwrap();
-        map.load_window(loaded);
-        assert_eq!(map.lookup(&e.id), Seen::Unsure, "{case}");
+        let (mut map, _) = with_window(db.store(), Map::new(), window, &relays, true).await;
+        assert_eq!(
+            map.lookup(&e.id, e.created_at),
+            Seen::Known { sig8: None },
+            "{case}"
+        );
         assert_eq!(
             resolve(db.store(), &[Key::of(&e)]).await.unwrap(),
             vec![Found {
@@ -599,17 +622,8 @@ async fn map_evicts_after_window() {
     assert!(!low_ids.is_empty() && !high_ids.is_empty());
     assert_eq!(in_sightings(low).await, low_ids.iter().copied().collect());
 
-    let mut map = Map::new();
-    let a = map.load_window(
-        Window::read(db.store(), low.0, low.1, &relays, true)
-            .await
-            .unwrap(),
-    );
-    let b = map.load_window(
-        Window::read(db.store(), high.0, high.1, &relays, true)
-            .await
-            .unwrap(),
-    );
+    let (map, a) = with_window(db.store(), Map::new(), (low.0, low.1), &relays, true).await;
+    let (mut map, b) = with_window(db.store(), map, (high.0, high.1), &relays, true).await;
     // One more id of the low range arrives now, and one of its loaded ids is a stray found by the fallback read.
     let fresh = synthetic(400)
         .into_iter()
@@ -636,33 +650,36 @@ async fn map_evicts_after_window() {
     ));
     map.confirm(10);
     for id in low_ids.iter().chain(&high_ids) {
-        assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
+        assert!(map.known_id(id).is_some(), "{id:?}");
     }
 
     map.close_window(a);
     map.expire(NOW_MS);
     for id in &low_ids[2..] {
-        assert_eq!(map.lookup(id), Seen::Unsure, "{id:?}");
+        assert_eq!(map.lookup(id, low.0), Seen::Unsure, "{id:?}");
     }
     for id in high_ids.iter().chain([&fresh.id, &stray_id, &copied_id]) {
-        assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
+        assert!(map.known_id(id).is_some(), "{id:?}");
     }
     map.expire(NOW_MS + HOUR_MS + 1_000);
-    assert_eq!(map.lookup(&stray_id), Seen::Unsure);
-    assert!(matches!(map.lookup(&fresh.id), Seen::Known { .. }));
-    assert!(matches!(map.lookup(&copied_id), Seen::Known { .. }));
+    assert_eq!(map.lookup(&stray_id, low.0), Seen::Unsure);
+    assert!(matches!(
+        map.lookup(&fresh.id, fresh.created_at),
+        Seen::Known { .. }
+    ));
+    assert!(map.known_id(&copied_id).is_some());
     map.expire(NOW_MS + 48 * HOUR_MS + 1_000);
-    assert_eq!(map.lookup(&fresh.id), Seen::Unsure);
-    assert!(matches!(map.lookup(&copied_id), Seen::Known { .. }));
+    assert_eq!(map.lookup(&fresh.id, fresh.created_at), Seen::Unsure);
+    assert!(map.known_id(&copied_id).is_some());
     map.expire(NOW_MS + 49 * HOUR_MS + 1_000);
-    assert_eq!(map.lookup(&copied_id), Seen::Unsure);
+    assert_eq!(map.lookup(&copied_id, low.0), Seen::Unsure);
     for id in &high_ids {
-        assert!(matches!(map.lookup(id), Seen::Known { .. }), "{id:?}");
+        assert!(map.known_id(id).is_some(), "{id:?}");
     }
     map.close_window(b);
     map.expire(NOW_MS + 48 * HOUR_MS + 1_000);
     for id in &high_ids {
-        assert_eq!(map.lookup(id), Seen::Unsure, "{id:?}");
+        assert_eq!(map.lookup(id, high.0), Seen::Unsure, "{id:?}");
     }
     assert_eq!(map.local_set(b, relays[0]), None);
 }
@@ -712,12 +729,7 @@ async fn window_sets_equal_the_record() {
 
     let from = events.iter().map(|e| e.created_at).min().unwrap();
     let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
-    let mut map = Map::new();
-    let all = map.load_window(
-        Window::read(db.store(), from, to, &relays[..2], true)
-            .await
-            .unwrap(),
-    );
+    let (map, all) = with_window(db.store(), Map::new(), (from, to), &relays[..2], true).await;
     for r in &relays[..2] {
         let want = pairs(
             &db,
@@ -733,7 +745,7 @@ async fn window_sets_equal_the_record() {
     }
     assert_eq!(map.local_set(all, relays[2]), None);
     assert!(matches!(
-        map.lookup(&imported.id),
+        map.lookup(&imported.id, imported.created_at),
         Seen::Known { sig8: None }
     ));
     assert!(
@@ -748,12 +760,7 @@ async fn window_sets_equal_the_record() {
         (imported.id, imported.created_at, imported.kind)
     );
 
-    let mut off = Map::new();
-    let window = off.load_window(
-        Window::read(db.store(), from, to, &[], false)
-            .await
-            .unwrap(),
-    );
+    let (off, window) = with_window(db.store(), Map::new(), (from, to), &[], false).await;
     let want = pairs(
         &db,
         &format!(
@@ -816,12 +823,7 @@ async fn window_read_takes_each_id_once() {
     assert_eq!(stored, 6, "no part is merged");
 
     let collect = db.store_as("collect").await;
-    let mut map = Map::new();
-    let w = map.load_window(
-        Window::read(&collect, from, to, &relays, true)
-            .await
-            .unwrap(),
-    );
+    let (map, w) = with_window(&collect, Map::new(), (from, to), &relays, true).await;
     let range = format!("created_at >= {from} AND created_at < {to}");
     let ids = pairs(
         &db,
@@ -875,12 +877,7 @@ async fn window_read_takes_each_id_once() {
         );
     }
 
-    let mut none = Map::new();
-    let w = none.load_window(
-        Window::read(&collect, FROM + 6, FROM + 60, &relays, true)
-            .await
-            .unwrap(),
-    );
+    let (none, w) = with_window(&collect, Map::new(), (FROM + 6, FROM + 60), &relays, true).await;
     assert_eq!(none.len(), 0);
     assert_eq!(none.local_set(w, relays[0]), Some(Vec::new()));
 }
@@ -977,12 +974,7 @@ async fn local_set_excludes_removed() {
     let relays = [RelayId(1), RelayId(2)];
     let collect = db.store_as("collect").await;
     for (from, to) in [(FROM, FROM + 100), (FROM + 3, FROM + 9)] {
-        let mut map = Map::new();
-        let w = map.load_window(
-            Window::read(&collect, from, to, &relays, true)
-                .await
-                .unwrap(),
-        );
+        let (map, w) = with_window(&collect, Map::new(), (from, to), &relays, true).await;
         for (r, held, removed) in &lists {
             let part = |keys: &[(u64, EventId)]| -> Vec<(u64, EventId)> {
                 let inside = |k: &&(u64, EventId)| (from..to).contains(&k.0);
@@ -997,7 +989,7 @@ async fn local_set_excludes_removed() {
             assert_eq!(relay_ids(&collect, from, to, *r).await.unwrap(), want);
         }
         // A removed id stays known: the installation has its body.
-        assert!(from > FROM || matches!(map.lookup(&key(2).1), Seen::Known { .. }));
+        assert!(from > FROM || map.known_id(&key(2).1).is_some());
         assert_eq!(map.removed(w, RelayId(3)), None);
     }
 }
@@ -1039,12 +1031,7 @@ async fn relay_ids_reads_the_rows_of_one_relay() {
     let relays = [RelayId(1), RelayId(2), RelayId(3)];
     let (from, to) = (FROM + 1, FROM + 5);
     let collect = db.store_as("collect").await;
-    let mut map = Map::new();
-    let w = map.load_window(
-        Window::read(&collect, from, to, &relays, true)
-            .await
-            .unwrap(),
-    );
+    let (map, w) = with_window(&collect, Map::new(), (from, to), &relays, true).await;
     let mut want_rows = Vec::new();
     for (r, some) in relays.into_iter().zip([true, true, false]) {
         let set = relay_ids(&collect, from, to, r).await.unwrap();
@@ -1163,6 +1150,34 @@ fn need(map: &Map, id: &EventId) -> (bool, bool) {
     (known || map.skipped(id), known)
 }
 
+// Property: the id of an ephemeral event at `skip` is present for 1 h from its last copy, not for 48 h, so the ephemeral
+// ids of the NIP-77 sets, hundreds a second, do not fill the map. Hostile: a copy whose id is not that of its content
+// enters nothing. Source of truth: docs/spec/collect.md#dedupe-map, fill rule 4; the events are signed here.
+#[test]
+fn skipped_ephemeral_id_holds_1h() {
+    let key = &bigbrotr_replay::fixtures::keys()[0];
+    let signed = |kind: u16| {
+        bigbrotr_replay::fixtures::signed(key, 1_700_000_000, Kind(kind), Vec::new(), String::new())
+    };
+    let mut forged = signed(20_001);
+    forged.content = "another".to_owned();
+    let mut map = Map::new();
+    assert!(!skip_copy(&mut map, &forged, RelayId(1), NOW_MS));
+    assert!(!map.skipped(&forged.id));
+    let (first, last, stored) = (signed(20_000), signed(29_999), signed(30_000));
+    for e in [&first, &last, &stored] {
+        assert!(skip_copy(&mut map, e, RelayId(1), NOW_MS));
+    }
+    assert!(skip_copy(&mut map, &last, RelayId(2), NOW_MS + 1_000));
+    let held = |map: &Map| [&first, &last, &stored].map(|e| map.skipped(&e.id));
+    map.expire(NOW_MS + HOUR_MS - 1_000);
+    assert_eq!(held(&map), [true, true, true]);
+    map.expire(NOW_MS + HOUR_MS);
+    assert_eq!(held(&map), [false, true, true]);
+    map.expire(NOW_MS + HOUR_MS + 1_000);
+    assert_eq!(held(&map), [false, false, true]);
+}
+
 // Property: an id entered as skipped is no `KnownId` and not `Known` to `lookup`, the NIP-77 need split sees it as
 // present for 48 h from its last skipped copy, and `expire` removes it after 48 h, also inside an open window. A
 // repeated copy, the same copy from two relays in one instant, and a copy at the instant the hold ends keep one hold;
@@ -1200,7 +1215,7 @@ async fn skipped_ids_hold_48h() {
             NOW_MS + i64::try_from(i / 2).unwrap()
         ));
     }
-    assert_eq!(map.lookup(&id(0)), Seen::Unsure);
+    assert_eq!(map.lookup(&id(0), events[0].created_at), Seen::Unsure);
     assert_eq!(need(&map, &id(0)), (true, false));
     for i in [1, 3, 5, 6] {
         assert!(skip_copy(&mut map, &events[i], relays[0], NOW_MS));
@@ -1217,7 +1232,10 @@ async fn skipped_ids_hold_48h() {
     let a = admit_by(&map, &events[4], relays[0], NOW_MS).unwrap();
     assert_eq!(stage(&mut map, &collect, a, &mut epoch).await, Seen::New);
     assert!(skip_copy(&mut map, &events[4], relays[1], NOW_MS));
-    assert!(matches!(map.lookup(&id(4)), Seen::Known { sig8: Some(_) }));
+    assert!(matches!(
+        map.lookup(&id(4), events[4].created_at),
+        Seen::Known { sig8: Some(_) }
+    ));
     assert_eq!(need(&map, &id(4)), (true, true));
     // The level of the kind of event 3 changes to kept: its next copy gets the full check, the fallback read finds
     // no body, and it is new.
@@ -1239,17 +1257,17 @@ async fn skipped_ids_hold_48h() {
         Seen::New
     );
     map.drop_epoch(3);
-    assert_eq!(map.lookup(&id(5)), Seen::Unsure);
+    assert_eq!(map.lookup(&id(5), events[5].created_at), Seen::Unsure);
     assert_eq!(need(&map, &id(5)), (false, false));
 
     // A window over every event: it holds the record, so event 6 is known from now on, and event 0 is still skipped.
     let from = events.iter().map(|e| e.created_at).min().unwrap();
     let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
-    let window = Window::read(&collect, from, to, &relays, true)
-        .await
-        .unwrap();
-    map.load_window(window);
-    assert_eq!(map.lookup(&id(6)), Seen::Known { sig8: None });
+    let (mut map, _) = with_window(&collect, map, (from, to), &relays, true).await;
+    assert_eq!(
+        map.lookup(&id(6), events[6].created_at),
+        Seen::Known { sig8: None }
+    );
     assert_eq!(need(&map, &id(6)), (true, true));
     assert_eq!(need(&map, &id(0)), (true, false));
 
@@ -1260,7 +1278,8 @@ async fn skipped_ids_hold_48h() {
     assert_eq!(need(&map, &id(0)), (true, false));
     map.expire(last_0 + hold);
     assert_eq!(need(&map, &id(0)), (false, false));
-    assert_eq!(map.lookup(&id(0)), Seen::Unsure);
+    // The open window is proven.
+    assert_eq!(map.lookup(&id(0), events[0].created_at), Seen::New);
     assert_eq!(need(&map, &id(1)), (true, false));
     for i in [3, 4, 6] {
         assert_eq!(need(&map, &id(i)), (true, true), "{i}");
@@ -1269,12 +1288,7 @@ async fn skipped_ids_hold_48h() {
     assert_eq!(need(&map, &id(1)), (false, false));
 
     // A restart: the map loaded from its windows knows the stored ids and no skipped one.
-    let mut restarted = Map::new();
-    restarted.load_window(
-        Window::read(&collect, from, to, &relays, true)
-            .await
-            .unwrap(),
-    );
+    let (restarted, _) = with_window(&collect, Map::new(), (from, to), &relays, true).await;
     for i in [3, 4, 6] {
         assert_eq!(need(&restarted, &id(i)), (true, true), "{i}");
     }
@@ -1284,135 +1298,332 @@ async fn skipped_ids_hold_48h() {
     }
 }
 
-// Property: the start load holds each id of the record with a `created_at` from `from` on, read from `sightings`
-// (provenance `all`) or `events` (`off`), as an id of the arrival rule held to the second of `until`: known with no
-// fingerprint and citable until that second, gone at the first `expire` from it on. An id below `from` is not
-// loaded; an id of a restricted kind (1059) is held like any other, so its copy stays a sighting; a skipped id that
-// the record holds is known; a copy that arrives after the load holds its id 48 h from its arrival; an `until` past
-// 2106 holds to the last second of the map; a `from` after every `created_at` loads nothing. The reads run as the
-// user `collect`. Source of truth: the ids of each table, read with SQL written here.
+/// The statements that the user `collect` sent to `events`, oldest first, once there are at least `n`.
+async fn reads_of_events(db: &TempDb, n: usize) -> Vec<String> {
+    let sql = format!(
+        "SELECT query FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+         AND query_kind = 'Select' AND endsWith(user, '_collect') AND has(tables, '{}.events') \
+         ORDER BY event_time_microseconds",
+        db.name()
+    );
+    db.query_log(&sql, n).await
+}
+
+// Property: once a window below the live range is loaded, the map lacks no stored id of it: an id whose body has no
+// sighting, by each cause of `UNSIGHTED`, or a body row that no merge has joined yet, is known, and one that `events`
+// does not hold is new; outside the window and after its close such an id is `Unsure`. The ids that a window adds are
+// those that the map lacked. With no room for the ids that no sighting names there is no proof: the sighted ids are
+// known, every other one is `Unsure`, and nothing asks for the load again. A repeat adds no id, so it needs no room. The
+// reads run as the user `collect`. Source of truth: docs/spec/collect.md#proven-ranges; the bodies and sightings this
+// test stores.
 #[tokio::test]
-async fn start_load_holds_ids_to_a_second() {
-    const UNTIL_MS: i64 = NOW_MS + 48 * HOUR_MS;
-    let db = TempDb::new().await;
-    let relays = relays(&db, 2).await;
-    let collect = db.store_as("collect").await;
-    let events = synthetic(40);
-    let mut w = db.writer().await;
-    let mut epoch = testkit::epoch(1);
-    {
+async fn proven_range_lacks_no_body() {
+    let base = synthetic(1)[0].created_at;
+    let events = synthetic_at(6, base);
+    let (lacked, sighted) = events.split_first().unwrap();
+    let range = (base, events.iter().map(|e| e.created_at).max().unwrap() + 1);
+    let never = EventId([7; 32]);
+    for case in UNSIGHTED.into_iter().chain(["a repeat not merged"]) {
+        let db = TempDb::new().await;
+        stop_merges(&db).await;
+        let relays = relays(&db, 1).await;
+        let unsighted = UNSIGHTED.contains(&case);
+        let mut w = if unsighted {
+            store_unsighted(&db, case, lacked, relays[0]).await.0
+        } else {
+            db.writer().await
+        };
+        let mut epoch = testkit::epoch(w_next(&db).await);
         let mut writer_map = Map::new();
-        for (i, e) in events.iter().enumerate() {
-            for &relay in &relays[..1 + i % 2] {
-                let a = admit_by(&writer_map, e, relay, NOW_MS).unwrap();
-                stage(&mut writer_map, db.store(), a, &mut epoch).await;
-            }
+        for e in if unsighted { sighted } else { &events } {
+            let a = admit_by(&writer_map, e, relays[0], NOW_MS).unwrap();
+            stage(&mut writer_map, db.store(), a, &mut epoch).await;
         }
-    }
-    w.commit(&sealed(epoch)).await.unwrap();
-    let mut sorted: Vec<u64> = events.iter().map(|e| e.created_at).collect();
-    sorted.sort_unstable();
-    let from = sorted[sorted.len() / 2];
-    // A gift wrap, stored as body and sighting by SQL: its id is not the hash of this content, which no load checks.
-    let mut wrap = events[0].clone();
-    (wrap.kind, wrap.created_at, wrap.id.0[0]) = (Kind(1059), from + 5, !wrap.id.0[0]);
-    store_body_only(&db, &wrap, testkit_day(SEAL_MS)).await;
-    db.clickhouse()
-        .query(
-            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
-             SELECT ?, unhex(?), ?, 'live', 0, now64(3), ?, 1059",
-        )
-        .bind(wrap.created_at)
-        .bind(hex::encode(wrap.id.0))
-        .bind(relays[0].0)
-        .bind(testkit_day(SEAL_MS))
-        .execute()
-        .await
-        .unwrap();
+        w.commit(&sealed(epoch)).await.unwrap();
+        if !unsighted {
+            store_body_only(&db, lacked, 20_000).await;
+            assert_eq!(body_rows(&db, &lacked.id).await, 2);
+        }
 
-    for (provenance, table) in [(true, "sightings"), (false, "events")] {
-        let rows: Vec<(String, u64, u16)> = db
-            .clickhouse()
-            .query(&format!(
-                "SELECT DISTINCT hex(id), created_at, kind FROM {table} WHERE created_at >= ?"
-            ))
-            .bind(from)
-            .fetch_all()
+        let collect = db.store_as("collect").await;
+        let map = RwLock::new(Map::new());
+        let opened = open_window(&collect, &map, range, &relays, true, 1)
             .await
             .unwrap();
-        let held: Vec<(EventId, u64, Kind)> = rows
-            .iter()
-            .map(|(id, c, k)| (event_id(id), *c, Kind(*k)))
-            .collect();
-        assert!(held.iter().any(|h| h.0 == wrap.id && h.2 == Kind(1059)));
-        let below: Vec<EventId> = events
-            .iter()
-            .filter(|e| e.created_at < from)
-            .map(|e| e.id)
-            .collect();
-        assert!(held.len() >= 3 && !below.is_empty(), "{table}");
+        let no_sighting = u64::from(unsighted);
+        assert_eq!((opened.added, opened.unsighted), (6, no_sighting), "{case}");
+        let mut m = map.into_inner().unwrap();
+        for e in &events {
+            assert_eq!(
+                m.lookup(&e.id, e.created_at),
+                Seen::Known { sig8: None },
+                "{case}"
+            );
+        }
+        assert_eq!(m.lookup(&never, range.0), Seen::New, "{case}");
+        assert_eq!(m.lookup(&never, range.1 - 1), Seen::New, "{case}");
+        for outside in [range.0 - 1, range.1] {
+            assert_eq!(m.lookup(&never, outside), Seen::Unsure, "{case}");
+        }
+        m.close_window(opened.window);
+        assert_eq!(m.lookup(&never, range.0), Seen::Unsure, "{case}");
 
-        // Two ids of the record that a copy can bring: one skipped before the load, one that arrives after it.
-        let own: Vec<&Event> = held
-            .iter()
-            .filter_map(|h| events.iter().find(|e| e.id == h.0))
-            .collect();
-        let (skipped, arrived) = (own[1], own[0]);
-        let arrived_id = arrived.id;
-        let mut map = Map::new();
-        assert!(skip_copy(&mut map, skipped, relays[1], NOW_MS));
-        let read = map
-            .load_held(&collect, from, UNTIL_MS, provenance)
+        // No room for one more id.
+        let map = RwLock::new(Map::new());
+        let opened = open_window(&collect, &map, range, &relays, true, 0)
             .await
             .unwrap();
-        assert_eq!(read, u64::try_from(held.len()).unwrap(), "{table}");
-        for &(id, created_at, kind) in &held {
-            assert_eq!(map.lookup(&id), Seen::Known { sig8: None }, "{table}");
-            let k = map.known_id(&id).unwrap();
-            assert_eq!((k.id(), k.created_at(), k.kind()), (id, created_at, kind));
-        }
-        for id in &below {
-            assert_eq!(map.lookup(id), Seen::Unsure, "{table}");
-        }
-        // A copy of a held id after the load: known by its id, then held 48 h from its arrival.
-        let a = admit_by(&map, arrived, relays[0], NOW_MS + HOUR_MS).unwrap();
-        assert_eq!(a.check(), Check::Full);
-        assert!(matches!(
-            map.enter(&a, 7, bigbrotr_store::dedupe::Hold::Arrival),
-            Seen::Known { sig8: Some(_) }
-        ));
-        map.confirm(7);
-
-        map.expire(UNTIL_MS - 1);
-        for &(id, ..) in &held {
-            assert!(map.known_id(&id).is_some(), "{table}");
-        }
-        map.expire(UNTIL_MS);
-        for &(id, ..) in held.iter().filter(|h| h.0 != arrived_id) {
-            assert_eq!(map.lookup(&id), Seen::Unsure, "{table}");
-            assert!(!map.skipped(&id), "{table}");
-        }
-        assert!(map.known_id(&arrived_id).is_some(), "{table}");
-        map.expire(NOW_MS + 49 * HOUR_MS);
-        assert_eq!(map.lookup(&arrived_id), Seen::Unsure, "{table}");
-
-        // A clock in the future: `until` past the `u32` seconds of the map holds to its last second, and a `from`
-        // after every `created_at` loads nothing.
-        let mut far = Map::new();
-        far.load_held(&collect, from, i64::MAX, provenance)
-            .await
-            .unwrap();
-        far.expire(i64::from(u32::MAX - 1) * 1_000);
-        assert!(far.known_id(&held[0].0).is_some(), "{table}");
-        let mut none = Map::new();
+        let m = map.into_inner().unwrap();
         assert_eq!(
-            none.load_held(&collect, u64::MAX, UNTIL_MS, provenance)
-                .await
-                .unwrap(),
-            0
+            (opened.added, opened.unsighted),
+            (6 - no_sighting, 0),
+            "{case}"
         );
-        assert_eq!(none.lookup(&held[0].0), Seen::Unsure);
+        let of_lacked = if unsighted {
+            Seen::Unsure
+        } else {
+            Seen::Known { sig8: None }
+        };
+        assert_eq!(m.lookup(&lacked.id, lacked.created_at), of_lacked, "{case}");
+        assert_eq!(
+            m.lookup(&sighted[0].id, sighted[0].created_at),
+            Seen::Known { sig8: None }
+        );
+        let of_never = if unsighted { Seen::Unsure } else { Seen::New };
+        assert_eq!(m.lookup(&never, range.0), of_never, "{case}");
+        assert!(!m.unsettled(opened.window), "{case}");
     }
+}
+
+// Property: a window whose sightings lack no body is proven by one count of `events` and reads no id of it; a window
+// inside the live range is proven with no statement to `events` at all, also with provenance `off`, whose set is then the
+// known ids of the map in the window, a body of an open epoch included; of a window across the lower end of the live
+// range only the part below it is read. Source of truth: docs/spec/collect.md#proven-ranges; `system.query_log`.
+#[tokio::test]
+async fn window_reads_only_what_the_map_can_lack() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let now_s = u64::try_from(NOW_MS / 1_000).unwrap();
+    let low = now_s - 48 * 3_600;
+    let (old, live) = (synthetic_at(5, low - 1_000), synthetic_at(6, low + 1_000));
+    let (came, live) = live.split_first().unwrap();
+    let mut epoch = testkit::epoch(1);
+    let mut writer_map = Map::new();
+    for e in old.iter().chain(live) {
+        let a = admit_by(&writer_map, e, relays[0], NOW_MS).unwrap();
+        stage(&mut writer_map, db.store(), a, &mut epoch).await;
+    }
+    db.writer().await.commit(&sealed(epoch)).await.unwrap();
+
+    let collect = db.store_as("collect").await;
+    let map = RwLock::new(Map::new());
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    // Nothing is due again.
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    let count = |from: u64, to: u64| {
+        format!(
+            "SELECT count() FROM events FINAL WHERE created_at >= {from} AND created_at < {to} \
+             SETTINGS do_not_merge_across_partitions_select_final = 1"
+        )
+    };
+    let ids = |from: u64, to: u64| {
+        format!(
+            "SELECT created_at, id, kind FROM events WHERE created_at >= {from} AND created_at < {to}"
+        )
+    };
+    let sent = |reads: Vec<String>| -> Vec<String> {
+        let own = |q: &String| q.split(" FORMAT ").next().unwrap().trim().to_owned();
+        reads.iter().map(own).collect()
+    };
+    let end = now_s + 48 * 3_600;
+    let mut want = vec![count(low, end), ids(low, end)];
+    assert_eq!(sent(reads_of_events(&db, 2).await), want);
+
+    {
+        let mut m = map.write().unwrap();
+        let a = admit_by(&m, came, relays[0], NOW_MS).unwrap();
+        assert_eq!(
+            m.enter(&a, 2, bigbrotr_store::dedupe::Hold::Window),
+            Seen::New
+        );
+    }
+    let inside = (low, low + 2_000);
+    for provenance in [true, false] {
+        let opened = open_window(&collect, &map, inside, &relays, provenance, 0).await;
+        let opened = opened.unwrap();
+        assert_eq!((opened.added, opened.unsighted), (0, 0));
+        let m = map.read().unwrap();
+        assert_eq!(m.lookup(&EventId([7; 32]), low + 1), Seen::New);
+        let mut set: Vec<_> = live.iter().map(|e| (e.created_at, e.id)).collect();
+        if !provenance {
+            set.push((came.created_at, came.id));
+        }
+        set.sort_unstable();
+        assert_eq!(
+            m.local_set(opened.window, relays[0]),
+            Some(set),
+            "{provenance}"
+        );
+    }
+
+    // Below the live range: a count alone with the sightings, the ids without them.
+    let across = (low - 2_000, low + 2_000);
+    for (provenance, read) in [(true, count(across.0, low)), (false, ids(across.0, low))] {
+        let map = RwLock::new(Map::new());
+        load_live(&collect, &map, NOW_MS).await.unwrap();
+        want.extend([count(low, end), ids(low, end)]);
+        let opened = open_window(&collect, &map, across, &relays, provenance, 0).await;
+        assert_eq!(opened.unwrap().added, 5);
+        want.push(read);
+        let m = map.into_inner().unwrap();
+        for e in &old {
+            assert_eq!(m.lookup(&e.id, e.created_at), Seen::Known { sig8: None });
+        }
+        assert_eq!(m.lookup(&EventId([7; 32]), across.0), Seen::New);
+    }
+    assert_eq!(sent(reads_of_events(&db, want.len()).await), want);
+}
+
+// Property: the live range goes with the clock and loses no body. An id dated 3 days and a half ahead leaves the map 48 h
+// after its arrival, and from then on its copy is `Unsure` until a load of the next hours brings the id back: in no hour
+// is it new, and an id that no body has is new only within the range. The next hours are read once a day, and only they.
+// The lower end follows the clock and never goes back: after a clock step of 1 h back a copy of an id that has left is
+// `Unsure`, never new. The reads run as the user `collect`. Source of truth: docs/spec/collect.md#proven-ranges ("The live
+// range"); the hours by hand.
+#[tokio::test]
+async fn live_range_moves() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let now_s = u64::try_from(NOW_MS / 1_000).unwrap();
+    let ahead = synthetic_at(1, now_s + 84 * 3_600).remove(0);
+    // It leaves the live range in the hour 1.
+    let old = synthetic_at(1, now_s - 47 * 3_600 - 1_800).remove(0);
+    let collect = db.store_as("collect").await;
+    let map = RwLock::new(Map::new());
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    let mut epoch = testkit::epoch(1);
+    for e in [&ahead, &old] {
+        let a = admit_by(&map.read().unwrap(), e, relays[0], NOW_MS).unwrap();
+        let mut m = map.write().unwrap();
+        assert_eq!(
+            m.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival),
+            Seen::New
+        );
+        epoch.push(a, Seen::New);
+    }
+    db.writer().await.commit(&sealed(epoch)).await.unwrap();
+    map.write().unwrap().confirm(1);
+
+    let mut answers = Vec::new();
+    let never = EventId([7; 32]);
+    for hour in 0..=90 {
+        let now = NOW_MS + hour * HOUR_MS;
+        load_live(&collect, &map, now).await.unwrap();
+        let mut m = map.write().unwrap();
+        m.expire(now);
+        let seen = m.lookup(&ahead.id, ahead.created_at);
+        assert_ne!(seen, Seen::New, "hour {hour}");
+        answers.push(matches!(seen, Seen::Known { .. }));
+        let of_now = u64::try_from(now / 1_000).unwrap();
+        for (at, seen) in [
+            (of_now - 48 * 3_600 - 1, Seen::Unsure),
+            (of_now - 48 * 3_600, Seen::New),
+            (of_now + 24 * 3_600 - 1, Seen::New),
+            (of_now + 48 * 3_600, Seen::Unsure),
+        ] {
+            assert_eq!(m.lookup(&never, at), seen, "hour {hour}: {at}");
+        }
+    }
+    // The loads of the hours 0, 25 and 50 reach 48, 73 and 98 h: the last one has the id back.
+    let known = |from: usize, to: usize| answers[from..to].iter().all(|&k| k);
+    assert!(
+        known(0, 48) && !answers[48] && !answers[49] && known(50, 91),
+        "{answers:?}"
+    );
+    // At the hours 0 and 50 the map is empty: a count comes first.
+    let loads = reads_of_events(&db, 6).await;
+    let of_ids = loads
+        .iter()
+        .filter(|q| q.starts_with("SELECT created_at, id"));
+    // The hour 75 loads up to 123 h.
+    assert_eq!((of_ids.count(), loads.len()), (4, 6), "{loads:?}");
+
+    let map = RwLock::new(Map::new());
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    assert!(map.read().unwrap().known_id(&old.id).is_some());
+    map.write().unwrap().expire(NOW_MS + HOUR_MS);
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    let mut m = map.into_inner().unwrap();
+    m.expire(NOW_MS);
+    assert_eq!(m.lookup(&old.id, old.created_at), Seen::Unsure);
+}
+
+// Property: while an import can write, no range is proven: an id that the map lacks is `Unsure` in the live range and in
+// an open window, those that it holds stay known, and a window that opens then has no proof either. After it each range is
+// loaded again, first the live one, and then holds the bodies that the import wrote. A load that an import came into
+// proves nothing, also when the import has ended before the load does. Source of truth: docs/spec/collect.md#proven-ranges
+// ("An import beside collect"); the bodies this test stores. Race: the import begins and ends while the ids are read.
+#[tokio::test]
+async fn an_import_takes_the_proof() {
+    let db = TempDb::new().await;
+    let relays = relays(&db, 1).await;
+    let collect = db.store_as("collect").await;
+    let now_s = u64::try_from(NOW_MS / 1_000).unwrap();
+    let (live, below) = (now_s - 3_600, now_s - 72 * 3_600);
+    let never = EventId([7; 32]);
+    let map = RwLock::new(Map::new());
+    let seen = |at: u64| map.read().unwrap().lookup(&never, at);
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    let range = (below, below + 60);
+    let open = async || {
+        let opened = open_window(&collect, &map, range, &relays, true, 10).await;
+        opened.unwrap().window
+    };
+    let window = open().await;
+    assert_eq!([seen(live), seen(below)], [Seen::New; 2]);
+
+    map.write().unwrap().importing(true);
+    assert_eq!([seen(live), seen(below)], [Seen::Unsure; 2]);
+    let second = open().await;
+    let imported = [
+        synthetic_at(1, live).remove(0),
+        synthetic_at(1, below).remove(0),
+    ];
+    for e in &imported {
+        store_body_only(&db, e, 20_000).await;
+    }
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    settle_window(&collect, &map, window, 10).await.unwrap();
+    assert_eq!([seen(live), seen(below)], [Seen::Unsure; 2]);
+    assert!(!map.read().unwrap().unsettled(window));
+
+    map.write().unwrap().importing(false);
+    assert_eq!([seen(live), seen(below)], [Seen::Unsure; 2]);
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    assert_eq!([seen(live), seen(below)], [Seen::New, Seen::Unsure]);
+    for w in [window, second] {
+        assert!(map.read().unwrap().unsettled(w));
+        settle_window(&collect, &map, w, 10).await.unwrap();
+        assert!(!map.read().unwrap().unsettled(w));
+    }
+    assert_eq!([seen(live), seen(below)], [Seen::New; 2]);
+    for e in &imported {
+        assert!(map.read().unwrap().known_id(&e.id).is_some());
+    }
+
+    // An import that begins and ends within the load of the live range.
+    let map = RwLock::new(Map::new());
+    let load = load_live(&collect, &map, NOW_MS);
+    tokio::pin!(load);
+    // The first poll takes the range and sends the count.
+    assert!(load.as_mut().now_or_never().is_none());
+    for importing in [true, false] {
+        map.write().unwrap().importing(importing);
+    }
+    load.await.unwrap();
+    assert_eq!(map.read().unwrap().lookup(&never, live), Seen::Unsure);
+    load_live(&collect, &map, NOW_MS).await.unwrap();
+    assert_eq!(map.read().unwrap().lookup(&never, live), Seen::New);
 }
 
 // Property: a window load that grows the map through many sizes of its index, after copies entered with an epoch
@@ -1435,7 +1646,7 @@ async fn window_load_grows_the_map_beside_an_open_epoch() {
             map.enter(&a, 1, bigbrotr_store::dedupe::Hold::Arrival),
             Seen::New
         );
-        first.push(map.lookup(&e.id));
+        first.push(map.lookup(&e.id, e.created_at));
     }
     db.clickhouse()
         .query(
@@ -1458,36 +1669,33 @@ async fn window_load_grows_the_map_beside_an_open_epoch() {
         .unwrap();
     assert_eq!(u64::try_from(ids.len()).unwrap(), IDS);
     let collect = db.store_as("collect").await;
-    let window = Window::read(&collect, FROM, FROM + 86_400, &[], true)
-        .await
-        .unwrap();
-    let w = map.load_window(window);
+    let (mut map, w) = with_window(&collect, map, (FROM, FROM + 86_400), &[], true).await;
 
     for (e, seen) in events.iter().zip(&first) {
         assert!(matches!(seen, Seen::Known { sig8: Some(_) }));
-        assert_eq!(map.lookup(&e.id), *seen);
+        assert_eq!(map.lookup(&e.id, e.created_at), *seen);
     }
     for id in &ids {
-        assert_eq!(map.lookup(&event_id(id)), Seen::Known { sig8: None });
+        assert_eq!(map.lookup(&event_id(id), FROM), Seen::Known { sig8: None });
     }
     map.drop_epoch(1);
     for e in &events {
-        assert_eq!(map.lookup(&e.id), Seen::Unsure);
+        assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
     }
     for id in &ids {
-        assert_eq!(map.lookup(&event_id(id)), Seen::Known { sig8: None });
+        assert_eq!(map.lookup(&event_id(id), FROM), Seen::Known { sig8: None });
     }
     map.close_window(w);
     map.expire(NOW_MS);
     for id in &ids {
-        assert_eq!(map.lookup(&event_id(id)), Seen::Unsure);
+        assert_eq!(map.lookup(&event_id(id), FROM), Seen::Unsure);
     }
 }
 
 // Property: with provenance `off` a window loads from `events`: 10,000 events stored with no sighting all load, a
-// stored id is `Known` (no fingerprint yet: its first copy gets the full check), an id not stored is `Unsure` to the
-// map and `New` once it enters, and ClickHouse ran no read of `sightings` in this database. The same window with
-// provenance `all` knows none of them, so the load cannot have come from `sightings`. Source of truth:
+// stored id is `Known` (no fingerprint yet: its first copy gets the full check), an id not stored is `New`, and
+// ClickHouse ran no read of `sightings` in this database. The same window with provenance `all` gives the relay an empty
+// set, so the set of every id cannot have come from `sightings`. Source of truth:
 // docs/spec/collect.md#dedupe-map ("With `provenance = "off"` ... window loads read `events` by `created_at`
 // range"), the ids the test stored, and `system.query_log`.
 #[tokio::test]
@@ -1517,15 +1725,10 @@ async fn window_from_events_when_off() {
 
     let from = events.iter().map(|e| e.created_at).min().unwrap();
     let to = events.iter().map(|e| e.created_at).max().unwrap() + 1;
-    let mut map = Map::new();
-    let w = map.load_window(
-        Window::read(db.store(), from, to, &relays, false)
-            .await
-            .unwrap(),
-    );
+    let (mut map, w) = with_window(db.store(), Map::new(), (from, to), &relays, false).await;
     for e in stored {
         assert!(
-            matches!(map.lookup(&e.id), Seen::Known { sig8: None }),
+            matches!(map.lookup(&e.id, e.created_at), Seen::Known { sig8: None }),
             "{:?}",
             e.id
         );
@@ -1533,7 +1736,7 @@ async fn window_from_events_when_off() {
     assert_eq!(map.local_set(w, relays[0]).unwrap().len(), 10_000);
     assert_eq!(map.removed(w, relays[0]), Some(Vec::new()));
     let fresh = admit_by(&map, &new[0], relays[0], NOW_MS).unwrap();
-    assert!(matches!(map.lookup(&new[0].id), Seen::Unsure));
+    assert_eq!(map.lookup(&new[0].id, new[0].created_at), Seen::New);
     assert_eq!(
         map.enter(&fresh, 2, bigbrotr_store::dedupe::Hold::Arrival),
         Seen::New
@@ -1559,14 +1762,9 @@ async fn window_from_events_when_off() {
     let sightings_reads: Vec<String> = db.query_log(&reads("sightings"), 0).await;
     assert_eq!(sightings_reads, Vec::<String>::new());
 
-    // The control: the same window with provenance `all` reads `sightings`, which holds none of the ids.
-    let mut all = Map::new();
-    all.load_window(
-        Window::read(db.store(), from, to, &relays, true)
-            .await
-            .unwrap(),
-    );
-    assert!(matches!(all.lookup(&stored[0].id), Seen::Unsure));
+    // The control: the same window with provenance `all` reads `sightings`, whose sets have none of the ids.
+    let (all, w) = with_window(db.store(), Map::new(), (from, to), &relays, true).await;
+    assert_eq!(all.local_set(w, relays[0]), Some(Vec::new()));
     let sightings_reads: Vec<String> = db.query_log(&reads("sightings"), 1).await;
     assert_eq!(sightings_reads.len(), 1, "the log sees a read of sightings");
 }

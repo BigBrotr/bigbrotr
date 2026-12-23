@@ -326,13 +326,22 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                     &count(style, DEDUPE_FALLBACK),
                 )
                 .into_iter()
-                .chain([format!(
-                    "map {}",
-                    or_dash(st.dedupe.entries, |ids| format!(
-                        "{} ids",
-                        count(style, ids)
-                    ))
-                )])
+                .chain([
+                    format!(
+                        "map {}",
+                        or_dash(st.dedupe.entries, |ids| format!(
+                            "{} ids",
+                            count(style, ids)
+                        ))
+                    ),
+                    format!(
+                        "unproven {}",
+                        or_dash(st.dedupe.unproven_share, |s| format!(
+                            "{} of new",
+                            percent(s)
+                        ))
+                    ),
+                ])
                 .collect(),
             ],
         ),
