@@ -1,7 +1,7 @@
 //! `bigbrotr doctor`: the engines, the schema, the data counts, the six record invariants, the parts of the record
 //! tables and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It writes
-//! nothing. The two invariants that read the record come from `invariant_day` for the checked days and are read on
-//! the record for the days after them; `--full` reads every day again.
+//! nothing. The two invariants that read the record come from `invariant_day` for the days that the day job checked and are
+//! read on the record for the open days; a closed day that it has not checked is named, and `--full` reads every day.
 
 mod backup;
 mod day;
@@ -15,7 +15,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days};
-pub use day::{Day, check_day, closed_days, last_closed};
+pub use day::{Day, closed_days, last_closed, off_days, put_checks, removing};
 pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
@@ -52,11 +52,15 @@ pub struct DoctorDoc {
     /// while a migration is pending (v0.4).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events_kept_by_prune: Option<u64>,
-    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were
-    /// read on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day
-    /// on the record (v0.3).
+    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on
+    /// the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
+    /// record (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_checked_to: Option<String>,
+    /// The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent when
+    /// there is none, and with `--full` (v0.5).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invariants_not_checked: Option<NotChecked>,
     /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending
     /// (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +89,13 @@ pub struct DoctorDoc {
 pub enum DoctorFormat {
     #[serde(rename = "bigbrotr.doctor/1")]
     V1,
+}
+
+/// Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub struct NotChecked {
+    pub from: String,
+    pub to: String,
 }
 
 /// A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.
@@ -313,6 +324,8 @@ struct Record {
     /// The events that a prune kept with no sighting (`prune::kept`).
     kept: u64,
     checked_to: Option<Day>,
+    /// The closed days with no stored check, oldest first.
+    not_checked: Vec<Day>,
     /// Per check of `CHECKS`, the stored days with a count above 0.
     stored_days: [Vec<Day>; 2],
     /// The epochs that a stopped collect cut after their bodies.
@@ -344,8 +357,13 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         // invariants that it raises uncounted.
         let before = Run::running(store).await?.into_iter().next();
         let data = data(store).await?;
-        let (invariants, checked_to, stored_days, cuts) =
-            invariants(store, wait, today, full, day::memory(clickhouse_share)).await?;
+        let days = checked_days(store, today, full).await?;
+        let memory = day::memory(clickhouse_share);
+        let (invariants, stored_days, cuts) = invariants(store, wait, &days, memory).await?;
+        let (checked_to, not_checked) = match days {
+            Checked::Every => (None, Vec::new()),
+            Checked::Open { stored, left, .. } => (stored, left),
+        };
         let kept = kept::count(store).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
@@ -357,6 +375,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             invariants,
             kept,
             checked_to,
+            not_checked,
             stored_days,
             cuts,
             detached,
@@ -462,6 +481,23 @@ impl DoctorDoc {
             for cut in &r.cuts {
                 findings.push(cut.finding());
             }
+            // The last closed day waits some minutes for the day job each night, which is no fault.
+            if let [first, .., last] = r.not_checked[..] {
+                findings.push(Finding {
+                    key: "invariants_not_checked".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "the closed insert days {} to {} are not checked: the day job of maintain has not reached them, \
+                         so the two invariants of the events and the sightings do not cover them",
+                        day::date(first),
+                        day::date(last)
+                    ),
+                    fix: vec![
+                        "docker compose logs maintain --tail 50".to_owned(),
+                        "bigbrotr doctor --full".to_owned(),
+                    ],
+                });
+            }
             if let Some((d, at)) = &r.unclean {
                 // `collect-unclean-stop` (docs/spec/cli.md#doctor): every later day stays open, so no check of them is
                 // stored (docs/spec/statistics.md#clean-stop).
@@ -532,6 +568,13 @@ impl DoctorDoc {
                 .unwrap_or(u32::MAX)
         };
         let (warn, fail) = (of(Severity::Warning), of(Severity::Problem));
+        let invariants_not_checked = record.as_ref().and_then(|r| {
+            let (first, last) = r.not_checked.first().zip(r.not_checked.last())?;
+            Some(NotChecked {
+                from: day::date(*first),
+                to: day::date(*last),
+            })
+        });
         let (data, invariants, kept, invariants_checked_to, detached_parts, parts) = match record {
             Some(r) => (
                 Some(r.data),
@@ -553,6 +596,7 @@ impl DoctorDoc {
             invariants,
             events_kept_by_prune: kept,
             invariants_checked_to,
+            invariants_not_checked,
             detached_parts,
             parts,
             disk,
@@ -802,39 +846,63 @@ async fn data(store: &Store) -> Result<Data, Error> {
     })
 }
 
-/// The six invariants, the last day whose two record checks are stored, per check the stored days above 0, and the
+/// The insert days that the two record checks of a run cover.
+enum Checked {
+    /// `--full`: every day, read on the record.
+    Every,
+    /// The stored days up to `stored`, and the open days, after `closed`, read on the record. `left`: the closed days
+    /// that neither covers, because the day job has not reached them.
+    Open {
+        stored: Option<Day>,
+        closed: Day,
+        left: Vec<Day>,
+    },
+}
+
+async fn checked_days(store: &Store, today: Day, full: bool) -> Result<Checked, Error> {
+    if full {
+        return Ok(Checked::Every);
+    }
+    let closed = day::last_closed(store, today).await?;
+    // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
+    // ahead, could hide rows that the day still gets.
+    let stored = invariant_day::last_whole(store.postgres(), closed).await?;
+    let left = day::unchecked(store, stored, closed).await?;
+    Ok(Checked::Open {
+        stored,
+        closed,
+        left,
+    })
+}
+
+/// The six invariants, the two that read the record on the days `checked`; per check the stored days above 0, and the
 /// epochs that a stopped collect cut after their bodies; each read of the record checks has the memory limit `memory`.
 /// `Error::EpochInFlight` when an epoch of collect is still in flight after `wait`: then no count of
 /// `events_without_sighting` is true, and none is given.
 async fn invariants(
     store: &Store,
     wait: Duration,
-    today: Day,
-    full: bool,
+    checked: &Checked,
     memory: u64,
-) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Vec<Cut>), Error> {
+) -> Result<(Invariants, [Vec<Day>; 2], Vec<Cut>), Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
     let count = |sql: &'static str, at: &'static str| async move {
         ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))
     };
-    // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
-    // ahead, could hide rows that the day still gets. The closure reads `batch` only when a day is stored. `--full`
-    // reads no stored check.
-    let checked_to = match invariant_day::last_whole(pg, Day::MAX).await? {
-        Some(_) if !full => {
-            invariant_day::last_whole(pg, day::last_closed(store, today).await?).await?
-        }
-        _ => None,
+    let (stored, closed) = match checked {
+        Checked::Every => (None, None),
+        Checked::Open { stored, closed, .. } => (*stored, Some(*closed)),
     };
-    let stored = match checked_to {
+    let full = matches!(checked, Checked::Every);
+    let stored = match stored {
         Some(d) => day::stored(pg, d).await?,
         None => Default::default(),
     };
-    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones as one
-    // range. Each check reads them in parts of the keys that fit its memory limit (`day::parts`).
+    // `--full` reads every day, one `created_at` partition at a time; else the open days as one range. Each check reads
+    // them in parts of the keys that fit its memory limit (`day::parts`).
     let days = Days {
-        after: checked_to,
+        after: closed,
         to: None,
         partition: None,
         keys: None,
@@ -956,7 +1024,7 @@ async fn invariants(
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
     let [(_, sightings_days), (_, events_days)] = stored;
-    Ok((invariants, checked_to, [sightings_days, events_days], cuts))
+    Ok((invariants, [sightings_days, events_days], cuts))
 }
 
 /// The `created_at` partitions of `events` and `sightings`, as the values of `PARTITION BY` (0, 1 or `YYYYMM`).

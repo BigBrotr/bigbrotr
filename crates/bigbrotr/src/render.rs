@@ -436,6 +436,7 @@ mod tests {
             }),
             events_kept_by_prune: None,
             invariants_checked_to: None,
+            invariants_not_checked: None,
             detached_parts: None,
             parts: None,
             disk: DiskFree {

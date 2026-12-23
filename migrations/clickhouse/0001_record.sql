@@ -522,15 +522,44 @@ SETTINGS storage_policy = 'derived';
 -- key (docs/spec/statistics.md#in-place). Each names one codec for all its columns in a setting
 -- (docs/spec/data.md#codec-rule).
 
--- The three working tables of the day pass, made new at the start of each day (docs/spec/statistics.md#day-job): no
--- fsync, because a crash runs the day again.
+-- The working tables of the day pass, made new at the start of each pass (docs/spec/statistics.md#day-job): no fsync,
+-- because a crash runs the pass again.
+
+-- The body rows of the insert days of the pass, copied once, so that no slice reads events
+CREATE TABLE IF NOT EXISTS day_bodies (
+  kind        UInt16                                       COMMENT 'Event kind.',
+  pubkey      FixedString(32)                              COMMENT 'The author.',
+  created_at  UInt64                                       COMMENT 'created_at of the event.',
+  id          FixedString(32)                              COMMENT 'Event id.',
+  content_len UInt32                                       COMMENT 'Bytes of content as received.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row.',
+  tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for kind 1059, and when no table asks for them.',
+  ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
+  ins         UInt16                                       COMMENT 'Insert day of the row.'
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
+-- The events that the insert days of the pass touch and that had a body before them
+CREATE TABLE IF NOT EXISTS day_known (
+  created_at UInt64          COMMENT 'created_at of the event.',
+  id         FixedString(32) COMMENT 'Event id.',
+  pubkey     FixedString(32) COMMENT 'The author.'
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
+
+-- The events that can break an invariant of the insert days of the pass (docs/spec/data.md#write-chain): most days, none
+CREATE TABLE IF NOT EXISTS day_faults (
+  created_at UInt64          COMMENT 'created_at of the event.',
+  id         FixedString(32) COMMENT 'Event id.',
+  has_body   UInt8           COMMENT '1: a body with no sighting on the days; 0: a sighting with no body.',
+  ins        UInt16          COMMENT 'The first insert day of that row in the pass.'
+) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS day_pairs (
   created_at UInt64                  COMMENT 'created_at of the event.',
   id         FixedString(32)         COMMENT 'Event id.',
   relay      UInt32                  COMMENT 'Canonical relay.',
   kind       UInt16                  COMMENT 'Event kind.',
-  pubkey     FixedString(32)         COMMENT 'The author, from events; 32 zero bytes: no body row.',
+  pubkey     FixedString(32)         COMMENT 'The author, from the bodies; 32 zero bytes: no body row.',
   mi         UInt16                  COMMENT 'First insert day of the pair, over all its addresses, methods and sources.',
   fs         DateTime64(3)           COMMENT 'first_seen of the pair on insert day mi, any method, any source.',
   fo         Nullable(DateTime64(3)) COMMENT 'first_seen on the first insert day with a local row (src 0), any method; NULL: none.',
@@ -564,7 +593,6 @@ CREATE TABLE IF NOT EXISTS day_new (
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
-  exp         UInt64                                       COMMENT 'The first expiration tag (NIP-40), Unix seconds, for every kind; 0: none, no number, 0, or above UInt64.',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',

@@ -29,7 +29,7 @@ pub struct Sliced<'a> {
     pub sql: &'a str,
     /// The other parameters.
     pub params: Params<'a>,
-    /// The record tables and the insert days whose rows the slices count.
+    /// The tables, with `created_at`, `id` and `ins`, and the insert days whose rows the slices count.
     pub tables: &'a [&'a str],
     pub days: (u16, u16),
 }
@@ -140,14 +140,21 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
         return Ok(parts);
     }
     const FILE: &str = "id_ends";
-    let params = [
-        ("a", slice.a.into()),
-        ("i", hex::encode(slice.i).into()),
-        ("j", hex::encode(slice.j).into()),
-        ("d1", fill.days.0.into()),
-        ("d2", fill.days.1.into()),
-    ];
-    let halves = halves(job, FILE, &params).await?;
+    let mut found = Vec::new();
+    for &table in fill.tables {
+        let params = [
+            ("tbl", table.into()),
+            ("a", slice.a.into()),
+            ("i", hex::encode(slice.i).into()),
+            ("j", hex::encode(slice.j).into()),
+            ("d1", fill.days.0.into()),
+            ("d2", fill.days.1.into()),
+        ];
+        found.extend(rows::<Ends>(job, sql::load(FILE)?, &params, FILE).await?);
+    }
+    let least = found.iter().map(|ends| ends.least).min();
+    let most = found.iter().map(|ends| ends.most).max();
+    let halves = least.zip(most).and_then(|(least, most)| between(least, most));
     Ok(halves.map_or_else(Vec::new, |(j, i)| {
         vec![Slice { j, ..slice }, Slice { i, ..slice }]
     }))
