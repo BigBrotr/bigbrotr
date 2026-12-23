@@ -1,9 +1,10 @@
 //! The status snapshot of one actor: the values of the per-relay status row that live only in the RAM of the actor
 //! (docs/spec/flow.md#status, docs/spec/data.md#postgresql, `relay_status`). The actor changes one `watch` value in
-//! place where a value changes; `Handle::status` clones it, and reads `host_wait` from the per-address table, so a
-//! reader sends no message and holds no lock past the clone, and the actor never waits for a reader. Every field is a
-//! net type: collect maps them to its row, and adds the columns that it knows itself. No field holds relay text: a
-//! reason is a name of docs/spec/census.md#check-result, a refusal its class.
+//! place where a value changes; `Handle::status` clones it, and reads `host_wait` from the per-address table and
+//! `limit_zero_ignored` from the mark of the actor, so a reader sends no message and holds no lock past the clone, and
+//! the actor never waits for a reader. Every field is a net type: collect maps them to its row, and adds the columns
+//! that it knows itself. No field holds relay text: a reason is a name of docs/spec/census.md#check-result, a refusal
+//! its class.
 
 use std::time::Duration;
 
@@ -113,10 +114,13 @@ pub struct Status {
     pub live_event_at_ms: Option<i64>,
     /// The events that the live token bucket holds, from 0 to its burst.
     pub bucket: f64,
-    /// The history permits that the actor holds now: the reservations of its request and its NIP-77 local set.
+    /// The history permits that the actor holds now: the reservations of its request and of its samples.
     pub credit_bytes: u64,
     /// The last probe flagged the relay `broad filters refused`; `None` before a probe gave a result.
     pub broad_filters_refused: Option<bool>,
+    /// The relay ignores `limit:0` (`Ctx::limit_zero_ignored`): each live `REQ` to it asks from now, so live misses the
+    /// events that come late (docs/spec/collect.md#live), and the daily walk brings them (#recent-walk).
+    pub limit_zero_ignored: bool,
     /// The UTC day of the three day counters below, in days since 1970-01-01.
     pub day: i64,
     /// The bytes of the messages read on the history socket that day.
@@ -150,6 +154,7 @@ impl Status {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            limit_zero_ignored: false,
             day: unix_ms.div_euclid(DAY_MS),
             served_today: 0,
             silence_closes: 0,

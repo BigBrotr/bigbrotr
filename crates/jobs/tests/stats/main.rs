@@ -13,6 +13,7 @@ mod authors;
 mod coverage;
 mod current;
 mod day_job;
+mod delays;
 mod deletions;
 mod facets;
 mod graph;

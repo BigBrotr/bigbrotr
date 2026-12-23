@@ -823,7 +823,7 @@ async fn exit_codes() {
     let stderr = String::from_utf8(out.stderr).unwrap();
     assert!(
         stderr.contains("invalid value 'nosuch'")
-            && stderr.contains("[possible values: collect, census]"),
+            && stderr.contains("[possible values: collect, census, maintain]"),
         "{stderr}"
     );
     assert_eq!(bigbrotr(&[], &[]).status.code(), Some(2));
@@ -2533,6 +2533,7 @@ async fn maintain_finishes_a_stopped_prune() {
         let (ch, pg) = urls(&db);
         let env = |ch: &str| {
             [
+                ("BIGBROTR_METRICS_LISTEN", "127.0.0.1:0".to_owned()),
                 ("BIGBROTR_CONFIG", config.clone()),
                 ("BIGBROTR_SEEDS", seeds.clone()),
                 ("BIGBROTR_CLICKHOUSE_URL", ch.to_owned()),

@@ -27,6 +27,7 @@ use bigbrotr_net::addr::{Clock, Table};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::neg::ListRoom;
 use bigbrotr_net::socks::Proxy;
 use bigbrotr_net::verify::Verify;
 use bigbrotr_replay::{Config, Rate};
@@ -67,8 +68,20 @@ pub(crate) async fn turn() {
 
 /// A test that waits longer than this on the paused clock for a report has lost its actor.
 const LOST: Duration = Duration::from_secs(48 * 3_600);
-/// Turns of the runtime that `Run::held` gives the actor: a frame on loopback takes a few.
-const HELD_TURNS: usize = 1_000;
+
+/// Holds the paused clock until it drops: only `tokio::time::advance` moves it. When every task waits, tokio moves a
+/// paused clock to the next timer, also while bytes of a socket are on their way, which takes real time: in some µs the
+/// clock can pass two pings, and the keepalive ends the socket in the middle of a message. tokio moves no clock while a
+/// blocking task runs, and this one runs until the guard drops. With the clock held no timeout ends a wait: a test
+/// whose report never comes ends at the time limit of the gate.
+pub(crate) struct Held(std::sync::mpsc::Sender<()>);
+
+pub(crate) fn hold_clock() -> Held {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    // The task ends when the sender drops.
+    drop(tokio::task::spawn_blocking(move || rx.recv()));
+    Held(tx)
+}
 
 /// The tokio clock, paused in the tests, as the monotonic clock and as Unix time from `BASE_MS`.
 pub(crate) struct Paused {
@@ -187,12 +200,25 @@ pub(crate) struct Run {
 }
 
 /// The parts of `Shared` that most tests leave off: the reports beyond the sessions that an actor gives
-/// (`Shared::samples`, `Shared::evidence`), and the key that answers NIP-42 (`Shared::auth`).
-#[derive(Clone, Default)]
+/// (`Shared::samples`, `Shared::evidence`), the key that answers NIP-42 (`Shared::auth`), and the room of the NIP-77
+/// lists.
+#[derive(Clone)]
 struct Asks {
     samples: bool,
     evidence: bool,
     auth: Option<Arc<Signer>>,
+    lists: ListRoom,
+}
+
+impl Default for Asks {
+    fn default() -> Self {
+        Self {
+            samples: false,
+            evidence: false,
+            auth: None,
+            lists: ListRoom::new(POOL_BYTES),
+        }
+    }
 }
 
 /// A replay server of `config` on the paused clock.
@@ -435,6 +461,31 @@ pub(crate) fn spawn_every_session(
     )
 }
 
+/// The history part alone of the actor of the relay at `at` with `limits`, which takes its permits from `pool` and its
+/// room for the NIP-77 lists from `lists`, as the actors of one process do; with `samples` as `spawn_sampling`.
+pub(crate) fn spawn_rooms(
+    at: SocketAddr,
+    limits: Limits,
+    (pool, lists): (Pool, ListRoom),
+    samples: bool,
+) -> Run {
+    let (_, ids, bandwidth) = roomy();
+    spawn_shared(
+        Some(at),
+        Parts::Probe,
+        limits,
+        "ws://replay.test",
+        Guard::default(),
+        (pool, ids, bandwidth),
+        full(),
+        Asks {
+            samples,
+            lists,
+            ..Asks::default()
+        },
+    )
+}
+
 /// The actor of the relay at `at` (both parts, no live gap) that reports its dials, the first answer of each live
 /// `REQ` and the deliveries of its sockets (`Shared::evidence`); so does each actor `beside` it.
 pub(crate) fn spawn_evidence(at: SocketAddr) -> Run {
@@ -539,6 +590,7 @@ fn spawn_shared(
         clock: clock.clone(),
         ids,
         limits,
+        lists: asks.lists.clone(),
         policy,
         fingerprints,
         verify: verify.clone(),
@@ -573,6 +625,11 @@ fn spawn_shared(
 }
 
 impl Run {
+    /// The room of the NIP-77 lists of the actor.
+    pub(crate) fn lists(&self) -> &ListRoom {
+        &self.asks.lists
+    }
+
     pub(crate) async fn next(&mut self) -> Report {
         tokio::time::timeout(LOST, self.reports.recv())
             .await
@@ -580,18 +637,11 @@ impl Run {
             .expect("the actor ended")
     }
 
-    /// The next report, with the paused clock held. When the runtime parks, tokio moves a paused clock to the next
-    /// timer even while a spawned task has a frame to read, so a timer of the actor can fire before a frame that
-    /// came earlier. Here the test only yields: the runtime reads the sockets and runs the tasks, and the clock
-    /// does not move.
+    /// The next report, with the paused clock held: the actor reads each frame at the instant the test wrote it, and no
+    /// timer of the actor fires before a frame that came earlier.
     pub(crate) async fn held(&mut self) -> Report {
-        for _ in 0..HELD_TURNS {
-            if let Ok(r) = self.reports.try_recv() {
-                return r;
-            }
-            turn().await;
-        }
-        panic!("no report while the clock was held");
+        let _clock = hold_clock();
+        self.next().await
     }
 
     pub(crate) async fn open(&mut self) -> SessionOpen {
@@ -664,6 +714,7 @@ impl Run {
             clock: self.clock.clone(),
             ids,
             limits: limits(),
+            lists: self.asks.lists.clone(),
             policy,
             fingerprints,
             verify: self.verify.clone(),

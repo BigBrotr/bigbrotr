@@ -18,7 +18,7 @@ pub(crate) const DAY: u64 = 86_400;
 pub(crate) const ONE: u64 = 1_000_000_000;
 
 /// The tables of the day job, in the order of docs/spec/statistics.md#day-job.
-pub(crate) const TABLES: [&str; 24] = [
+pub(crate) const TABLES: [&str; 26] = [
     "kind_day",
     "relay_day",
     "relay_kind_month",
@@ -41,6 +41,8 @@ pub(crate) const TABLES: [&str; 24] = [
     "relay_declared",
     "arrival_spread",
     "relay_removal_month",
+    "delay_first",
+    "relay_lag",
     "seen_day",
     "facet_month",
 ];
@@ -158,10 +160,14 @@ impl Rig {
             .collect()
     }
 
-    /// Runs the job at 00:15 UTC after the insert day `day`, with slices of `k` rows.
+    /// Runs the job at 00:15 UTC after the insert day `day`, with slices of `k` rows. It works on a day exactly when
+    /// `day::due` says so.
     pub(crate) async fn run_k(&self, day: i32, k: u64) -> Report {
+        let due = day::due(self.job(), after(day)).await.unwrap();
         let report = day::run(self.job(), after(day), k).await.unwrap();
-        report.unwrap_or_else(|| panic!("another run holds the working tables"))
+        let report = report.unwrap_or_else(|| panic!("another run holds the working tables"));
+        assert_eq!(due, !report.days.is_empty() || !report.failed.is_empty());
+        report
     }
 
     /// Runs the job up to the insert day `day`, and no step of it fails.

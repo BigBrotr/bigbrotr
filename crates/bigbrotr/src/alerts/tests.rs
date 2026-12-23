@@ -934,11 +934,15 @@ async fn commit_slow_reads_the_governor_row() {
 // alerts::rules_file_matches_code. Property: every rule has a severity, a `fix` and a unique anchor `alerts#<kebab-name>`,
 // and the generated Prometheus rules file holds each rule once, in the order of the list, with its severity word, what
 // it says, its `fix` and its anchor, each as written in the rule; a `fix` with quotes, backticks and brackets stays one
-// scalar of the file. Source of truth: docs/spec/flow.md#alerts ("the generated Prometheus rules file show[s] the same
+// scalar of the file. What each rule reads is a series that a scrape of the binary gives. Source of truth:
+// docs/spec/flow.md#alerts ("the generated Prometheus rules file show[s] the same
 // `fix` and anchor"), the rule list, and the file parsed back line by line here.
 #[test]
 fn rules_file_matches_code() {
     let file = super::rules_file::rules_file();
+    let mut scrape = String::new();
+    let registry = crate::metrics::registry().0;
+    prometheus_client::encoding::text::encode(&mut scrape, &registry).unwrap();
     let anchors: BTreeSet<String> = RULES.iter().map(|r| anchor(r.name)).collect();
     assert_eq!(anchors.len(), RULES.len());
     let mut rules = file.split("\n      - alert: ").skip(1);
@@ -964,6 +968,9 @@ fn rules_file_matches_code() {
             value("expr"),
             format!("bb_jobs_alerts_firing{{alert=\"{}\"}} == 1", r.name)
         );
+        let expr = value("expr");
+        let series = expr.strip_suffix("== 1").unwrap();
+        assert!(scrape.lines().any(|l| l.starts_with(series)), "{series}");
         assert_eq!(value("severity"), r.severity.word());
         assert_eq!(value("summary"), r.says);
         assert_eq!(value("fix"), r.fix);

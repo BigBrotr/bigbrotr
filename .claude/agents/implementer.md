@@ -9,15 +9,26 @@ maxTurns: 600
 ---
 
 You get issue numbers and the branch of the start line (a second one: merge
-it in), or PR numbers (two: join them) and a reason. A bundle is one subject:
-design it whole, then build.
+it in), or PR numbers (two: join them) and a reason. A bundle is one subject,
+built one issue at a time, so that you read nothing twice:
+
+- Read the issue bodies. Write their order and the shared design into your
+  state file, at most 30 lines.
+- For the first issue only, read the sections and functions that it needs:
+  `grep`, then a range, never a whole large file. Write its code and tests,
+  commit, add one line to the state file, then the next issue.
+- Do not read ahead for a later issue: your context is full before the first
+  edit, is compacted, and you read it all again.
 
 Do the worker loop of `AGENTS.md`.
-Before a push: `tools/gate fast` and the test binaries that cover your change:
-`cargo nextest run --workspace --locked --test-threads "$RUST_TEST_THREADS"
---test <name>` (unit tests: `--lib` or `--bin bigbrotr`), never a whole crate or
-a plain `cargo test`: the hosted check `pr-tests` runs every test of the crates
-the diff touches; a red one comes back as a fix.
+Before a push: `tools/gate fast`, and only the tests that you wrote or changed
+and those that name a function you changed: `timeout 300 cargo nextest run
+--workspace --locked --test-threads "$RUST_TEST_THREADS" -E 'test(<name>) |
+test(<name>)'`, never a whole test binary, a crate or a plain `cargo test`.
+What has not run in these 5 minutes is not run here: push. The hosted
+`pr-tests` runs every test of the crates of the diff when the PR opens, and the
+train runs all; a red one comes back as a fix. After a merge of `dev`:
+`cargo check --tests` and the tests of the files that had a conflict, no more.
 
 **Issues.**
 

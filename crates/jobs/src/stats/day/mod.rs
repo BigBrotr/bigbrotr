@@ -22,6 +22,14 @@ pub use pass::pass;
 /// The job lock of the working tables, which a rebuild takes too.
 pub(super) const LOCK: &str = "day_pass";
 
+/// The tables that the job fills by insert days: each but `relay_reach`, which has the days of the census.
+pub(crate) fn tables_of_insert_days() -> Vec<&'static str> {
+    (STEPS.iter())
+        .filter(|step| !step.of_census())
+        .map(|step| step.table)
+        .collect()
+}
+
 /// What one run of the job did.
 #[derive(Debug, Default)]
 pub struct Report {
@@ -77,6 +85,13 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
+/// Whether a table lacks a day at `now` that `run` can bring it: a closed insert day, or one that ended for the census. As a run does, it queues the rebuild of a
+/// failed `sum` table, which gets its days no other way.
+pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
+    let session = Session::open(job).await?;
+    Ok(tables(job, &session, now).await?.1.next_day().is_some())
+}
+
 /// Brings each statistics table to the last closed insert day at `now`, with slices of at most `k` rows. `None`:
 /// another run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the
 /// tables that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with
@@ -93,15 +108,25 @@ pub async fn run(job: Job<'_>, now: SystemTime, k: u64) -> Result<Option<Report>
     Ok(Some(report))
 }
 
+/// The last closed insert day at `now`, and where each table stands.
+async fn tables(
+    job: Job<'_>,
+    session: &Session,
+    now: SystemTime,
+) -> Result<(Option<Day>, Tables), Error> {
+    let closed = last_closed(job.store, session, now).await?;
+    let census = census_days(job).await?.map(|days| days.1.into());
+    Ok((closed, Tables::read(session, closed, census).await?))
+}
+
 /// The work of `run`, under the job lock of the working tables.
 async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Result<Report, Error> {
     level_raise::mark(job, session).await?;
+    let (closed, mut tables) = tables(job, session, now).await?;
     let mut report = Report {
-        closed: last_closed(job.store, session, now).await?,
+        closed,
         ..Report::default()
     };
-    let census = census_days(job).await?.map(|days| days.1.into());
-    let mut tables = Tables::read(session, report.closed, census).await?;
     while let Some(day) = tables.next_day() {
         let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
         let mut done = Done {
@@ -109,9 +134,10 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
             pass: None,
             steps: Vec::new(),
         };
+        let mut slices = Vec::new();
         if tables.needs_pass(day) {
             let start = Instant::now();
-            pass(job, session, (ins, ins), k).await?;
+            slices = pass(job, session, (ins, ins), k).await?;
             done.pass = Some(start.elapsed());
         }
         for step in STEPS {
@@ -126,7 +152,7 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
             }
             let start = Instant::now();
             let holds = tables.holds_after(step, day);
-            match step::run(job, session, step, ins, holds).await {
+            match step::run(job, session, step, (ins, holds), &slices).await {
                 Ok(()) => {
                     done.steps.push((step.table, start.elapsed()));
                     tables.done(step.table, holds);
