@@ -1892,8 +1892,9 @@ async fn secrets_not_logged() {
 // Property (`own_events::retry_same_bytes` and `own_events::signer_is_identity` of the role): the census sends the own
 // events of its signing key alone, `identity_key` or the key of `key_file`. An event whose relay is down is tried and
 // stays; after a SIGKILL a new census sends it once, with the same id and bytes. The events of the other key do not go
-// out. Source of truth: docs/spec/nip66.md#own-events and #enable; the events signed here with `core::sign` and the ones
-// that the replay relay received.
+// out. With the key and the relays but `enabled = false`, none does, and the publish relay gets no connection
+// (`own_events::enable_rule`, `restore::no_send_until_on`). Source of truth: docs/spec/nip66.md#own-events and #enable;
+// the events signed here with `core::sign` and the ones that the replay relay received.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn own_events_after_a_kill() {
     use bigbrotr_census::own::signed;
@@ -1937,12 +1938,12 @@ async fn own_events_after_a_kill() {
         path.display().to_string()
     };
     let (identity, other) = (key("identity", IDENTITY), key("other", OTHER));
-    let role = |name: &str, key_file: &str| {
+    let role = |name: &str, enabled: bool, key_file: &str| {
         let config = file(
             &format!("{}-{name}.toml", db.name()),
             &format!(
                 "[collect]\nrelays = [{0:?}]\n[resources]\nmemory = \"8GB\"\n[census]\ncanary = [{0:?}]\n\
-                 [census.publish]\nenabled = true\nrelays = [{1:?}]\n{key_file}",
+                 [census.publish]\nenabled = {enabled}\nrelays = [{1:?}]\n{key_file}",
                 urls[1], urls[0]
             ),
         );
@@ -1970,8 +1971,18 @@ async fn own_events_after_a_kill() {
         events.iter().map(bigbrotr_core::Event::to_json).collect()
     };
 
+    let off = role("off", false, "");
+    until("the census connects to its own relay", || async {
+        assert!(!off.ended(), "{}", off.log());
+        !net.counters(1).upgrades.is_empty()
+    })
+    .await;
+    assert_eq!(off.term().await.0.code(), Some(0));
+    assert_eq!(net.counters(0).upgrades.len(), 0);
+    assert_eq!(sends().await, [(0, false), (0, false)]);
+
     net.kill(0).await;
-    let first = role("identity", "");
+    let first = role("identity", true, "");
     until("the event is tried", || async {
         assert!(!first.ended(), "{}", first.log());
         sends().await[0].0 == 1
@@ -1984,7 +1995,7 @@ async fn own_events_after_a_kill() {
         .execute("UPDATE own_event_send SET next_try_at = now() WHERE attempts > 0", &[])
         .await
         .unwrap();
-    let second = role("identity", "");
+    let second = role("identity", true, "");
     until("the event is sent", || async {
         assert!(!second.ended(), "{}", second.log());
         sends().await[0].1
@@ -1994,7 +2005,7 @@ async fn own_events_after_a_kill() {
     assert_eq!(received(), [events[0].event.clone()]);
     assert_eq!(sends().await, [(2, true), (0, false)]);
 
-    let third = role("key-file", &format!("key_file = {other:?}\n"));
+    let third = role("key-file", true, &format!("key_file = {other:?}\n"));
     until("the event of the other key is sent", || async {
         assert!(!third.ended(), "{}", third.log());
         sends().await[1].1

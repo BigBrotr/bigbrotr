@@ -7,23 +7,19 @@ use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::time::Duration;
 
-use bigbrotr_census::canary::Canary;
-use bigbrotr_census::cycle::{self, SLICE_MS};
-use bigbrotr_census::discover::Options;
+use bigbrotr_census::cycle::SLICE_MS;
 use bigbrotr_census::nip66::{Limits, Publish};
-use bigbrotr_census::own::{self, Monitor, Route};
-use bigbrotr_census::places::{Places, Vantage};
+use bigbrotr_census::own::{self, Route};
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Event, Kind, PubKey};
 use bigbrotr_replay::{Handle, Hostile, Server};
 use bigbrotr_store::Store;
 use bigbrotr_store::testkit::Manual;
-use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
-use crate::cycle::{replay, rounds, url};
+use crate::cycle::{replay, url};
 use crate::world::*;
 
 /// The key of the publication in these tests, and that of the write probe.
@@ -165,7 +161,7 @@ async fn one_per_address() {
     for check in ["open", "read", "nip11"] {
         assert!(has(&["c", check, "ok"]), "{check}: {:?}", event.tags);
     }
-    let opened: i64 = w
+    let opened: u32 = w
         .db
         .clickhouse()
         .query("SELECT toUnixTimestamp(at) FROM checks WHERE type = 'open' AND status = 'ok' AND relay = ?")
@@ -173,7 +169,7 @@ async fn one_per_address() {
         .fetch_one()
         .await
         .unwrap();
-    assert_eq!(event.created_at, opened.cast_unsigned());
+    assert_eq!(event.created_at, u64::from(opened));
     assert_eq!(
         first["10002:"].tags,
         [["r", &format!("{}/", out.as_str()), "write"]]
@@ -347,67 +343,14 @@ async fn expired_removed() {
     w.stop().await;
 }
 
-/// A census run of `cycle::run` with the publication `publish` on the clock of the world, which the test moves.
-struct Run {
-    stop: oneshot::Sender<()>,
-    task: JoinHandle<()>,
-}
-
-impl Run {
-    async fn start(w: &World, publish: Option<Publish>) -> Run {
-        let store = w.db.store_as("census").await;
-        let held = cycle::start(&store, &w.clock, w.of).await.unwrap();
-        let monitor = publish.map(|p| Monitor::new(signer(KEY), p));
-        let net = w.dialer().await.with_publication(monitor);
-        let canary: Canary<Hosts> = w.canaries.clone().canary(Hosts::of);
-        let (clock, metrics) = (w.clock.clone(), w.metrics.clone());
-        let (stop, stopped) = oneshot::channel::<()>();
-        let task = tokio::spawn(async move {
-            let run = cycle::run(
-                &store,
-                held,
-                &net,
-                None,
-                Places::new(None, None, Vantage::Off),
-                Options::default(),
-                canary,
-                &clock,
-                &metrics,
-                bigbrotr_store::governor::Every::new(),
-                async {
-                    let _ = stopped.await;
-                },
-            );
-            run.await.unwrap();
-        });
-        Run { stop, task }
-    }
-
-    /// Moves the clock on until `done`.
-    async fn goes_on(&self, w: &World, what: &str, done: impl AsyncFn() -> bool) {
-        let first = Instant::now();
-        while !done().await {
-            assert!(!self.task.is_finished(), "the run ended");
-            assert!(first.elapsed() < DEADLINE, "never: {what}");
-            w.clock.set(w.clock.now() + 1_000);
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    }
-
-    async fn end(self) {
-        self.stop.send(()).unwrap();
-        self.task.await.unwrap();
-    }
-}
-
-// Property (`restore::no_send_until_on` and `own_events::enable_rule`): a census whose file does not say
-// `enabled = true` signs nothing, tries no send of the events that a restore brought back, and opens no connection to a
-// publish relay, while its rounds are judged and stored. With publication on again the relay gets a 30166 of the same relay
-// that is newer than the restored one, from the same run. Source of truth: docs/spec/deploy.md#restore, docs/spec/nip66.md#enable;
-// the rows read with SQL and the connections that the replay relay counted.
+// Property (`restore::no_send_until_on` and `own_events::enable_rule`): the rounds of a census without the publication
+// leave the events that a restore brought back and their sends as they are, sign none and connect to no publish relay.
+// With the publication on again, the round of the next check of the relay signs a newer 30166 in the place of the
+// restored one, and that is the event that goes out. Source of truth: docs/spec/deploy.md#restore,
+// docs/spec/nip66.md#enable; the rows read with SQL and the events that the replay relay received.
 #[tokio::test]
 async fn no_send_until_on() {
-    let w = World::new().await;
+    let mut w = World::new().await;
     let net = Server::spawn(replay(2, Vec::new())).await.unwrap();
     let up = w.relay(&url(&net, 0, "up.test"), 0, T0 - MIN).await;
     let out = publish_relay(&w, &net, 1, "out.test");
@@ -416,21 +359,30 @@ async fn no_send_until_on() {
     put(&store, 30_166, &d, T0 / 1_000 - 7_200, &[&out]).await;
     let restored = stored(&w, key(KEY)).await;
 
-    let stored_rounds = async || rounds(&w).await.len();
-    let run = Run::start(&w, None).await;
-    run.goes_on(&w, "two rounds are stored", async || stored_rounds().await >= 2).await;
-    run.end().await;
+    w.start().await;
+    w.judge(T0 + SLICE_MS).await;
+    w.judge(T0 + 2 * SLICE_MS).await;
+    w.stop().await;
     assert_eq!(w.health(&up).await, ("active".to_owned(), "up".to_owned()));
     assert_eq!(stored(&w, key(KEY)).await, restored);
     assert_eq!(sends(&w).await, [(0, None, false)]);
     assert_eq!(net.counters(1).upgrades.len(), 0);
 
-    let run = Run::start(&w, Some(settings(&[&out]))).await;
-    let old = restored[&format!("30166:{d}")].created_at;
-    run.goes_on(&w, "a newer 30166 arrives", async || {
-        let events = net.counters(1).events;
-        events.iter().any(|e| e.kind == Kind(30_166) && e.created_at > old)
-    })
-    .await;
-    run.end().await;
+    let now = T0 + 3 * SLICE_MS;
+    let point = w.of.point(up.id, HOUR, now, now + HOUR).unwrap();
+    let slice = point - point.rem_euclid(SLICE_MS);
+    w.publish = Some((KEY, settings(&[&out])));
+    w.clock.set(slice);
+    w.start().await;
+    w.judge(slice + SLICE_MS).await;
+    let address = format!("30166:{d}");
+    let newer = stored(&w, key(KEY)).await[&address].clone();
+    assert!(newer.created_at > restored[&address].created_at);
+    w.stop().await;
+    let run = deliver(&w, &Manual::new(slice + SLICE_MS), &[KEY], &[&out]).await;
+    until("the four events are sent", async || received(&net, 1).len() == 4).await;
+    let sent = received(&net, 1);
+    assert!(sent.contains(&newer.to_json()));
+    assert!(!sent.contains(&restored[&address].to_json()));
+    run.abort();
 }
