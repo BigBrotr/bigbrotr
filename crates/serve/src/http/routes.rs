@@ -17,9 +17,19 @@ use super::caller::{App, ops_only};
 use super::document::Document;
 use super::problem::Problem;
 
+/// Who a route answers, besides the check of the mode.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mark {
+    /// Every caller.
+    Public,
+    /// A token with the scope `ops`.
+    Ops,
+}
+
 /// The pages of the web interface. A page is `ops` exactly when the route of its document is.
 #[derive(Default)]
 pub struct Pages {
+    marks: Vec<(String, Mark)>,
     public: Router<Arc<App>>,
     ops: Router<Arc<App>>,
 }
@@ -28,6 +38,7 @@ impl Pages {
     /// A page that every caller reads; in `private` mode a caller has a token.
     #[must_use]
     pub fn public(mut self, path: &str, page: MethodRouter<Arc<App>>) -> Pages {
+        self.marks.push((path.to_owned(), Mark::Public));
         self.public = self.public.route(path, page);
         self
     }
@@ -35,8 +46,14 @@ impl Pages {
     /// A page of the operator view: only for a token with the scope `ops`.
     #[must_use]
     pub fn ops(mut self, path: &str, page: MethodRouter<Arc<App>>) -> Pages {
+        self.marks.push((path.to_owned(), Mark::Ops));
         self.ops = self.ops.route(path, page);
         self
+    }
+
+    /// Each path that is mounted, with its mark, in the order of the mounts.
+    pub fn marks(&self) -> &[(String, Mark)] {
+        &self.marks
     }
 
     /// The routes, each behind its mark, also for a method that it does not take.
@@ -83,6 +100,11 @@ impl Routes {
         T: 'static,
     {
         self.mount(path, handler, Pages::ops)
+    }
+
+    /// `Pages::marks`, of the API.
+    pub fn marks(&self) -> &[(String, Mark)] {
+        self.mounted.marks()
     }
 
     fn mount<P, H, T>(

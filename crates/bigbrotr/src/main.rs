@@ -58,6 +58,7 @@ use cli::{
     Class, Cli, Command, ConfigCmd, Failure, Global, NotifyCmd, Out, RelayCmd, Role, SchemaCmd,
 };
 use config::Service;
+use config::exposed::ExposedDoc;
 use doc::ConfigCheckDoc;
 
 fn main() -> ExitCode {
@@ -240,8 +241,12 @@ fn config_check(
         checked.errors.extend(secret_files);
     }
     let files = deploy::check(&mut checked);
+    let exposed = checked.valid.as_ref().map(|(config, _)| {
+        let (proxied, name) = (deploy::env::proxied(), deploy::env::public_name());
+        ExposedDoc::of(config, proxied, name.is_some())
+    });
     let path = path.display().to_string();
-    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files)
+    ConfigCheckDoc::new(path, checked, around, strict, kinds, setup, files, exposed)
 }
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the

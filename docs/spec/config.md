@@ -848,7 +848,7 @@ It prints:
 - every value used, under the table of the file that holds its key, with its origin: `bigbrotr.toml:<line>` for a written value, `default`, or `computed` for `connections` and `disk_free_min`, with the inputs on a line under the value. A key of `[identity]`, `[census]` or `[census.publish]` that the file does not set has a line only when its default says something: `canary`, `enabled`, and `vantage` while publication is on. A value prints as the file writes it (`11GB`, `512KiB`), a list prints its count and its first three items (`200 relays: wss://nos.lol, wss://relay.ditto.pub, wss://relay.dreamith.to … 197 more`; `--json` has them all), and no line is longer than 80 columns ([cli.md#first-screen](cli.md#first-screen));
 - what is collected: relays and their count (with `"discovered"` the active relays of the registry in `networks`; where the registry is not read, those of the seed list, and the line says `seed list`), networks, history window, `keep`, provenance, the level of every kind group (rules, `encrypted` with its kinds, the ephemeral rule, `default`), and the request filters;
 - what census measures and whether it publishes, and what relays see of this installation (the `User-Agent`);
-- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only` and a line for each of the relay interface, NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served with their marks, and what `[collect] marked` leaves of them ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
+- from v0.6 one block `exposed`: what this installation serves and sends with the values of this file, the rows of [product.md#outbound](product.md#outbound). It is printed in every access mode, so the answer to "what do strangers get" is one command before the change and after it. In `private` mode it is the line `pages, api    with a token only` and a line for each of the relay interface, NIP-66 and NIP-85 that is on. In `public` mode it has every line: what goes to anyone and what needs a token, by the one rule of [api.md#access](api.md#access); the limits of one request, of one address and of all anonymous readers ([api.md#budget](api.md#budget)); that marked events are served as they are stored, with their marks ([marked](#marked)); the relay interface, NIP-66 and NIP-85; and whether a proxy stands in front;
 - the computed sockets and their parts (live, history pool, the relays out of live), the memory split, the collect share and what it holds, the disk guard and the thresholds in bytes, the network limits and the expected live traffic;
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; a header that does not give the bytes prints `not read` with its line; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
@@ -938,7 +938,6 @@ A line comes with what it says. The binary leaves these out until then:
 
 | Lines of the example | From |
 |---|---|
-| `exposed` | v0.6 |
 | `[rank]`, `[rank.publish]` | v0.10 |
 
 While a role of a build does not apply a value yet, the line `not applied in this build: <what it does instead>` stands under the value; under a default there is none.
@@ -1024,8 +1023,9 @@ exposed
   one address   200 M rows a minute, 4 requests at once
   all readers   with no token, together: 2 G rows a minute (then 429),
                 8 requests at once and 64 waiting (then 503)
-  events        marked deleted, vanished or expired: served with their
-                marks · collect.marked = full: whole
+  events        marked deleted, vanished or expired: served as they are
+                stored, with their marks. To take their content out:
+                bigbrotr prune --marked --to lean
   relay         off: "relay" is not in [serve] surfaces
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
@@ -1036,20 +1036,9 @@ then    from another network:
           curl -s  https://bigbrotr.example.org/v1/status → 401
 ```
 
-With `marked = "lean"` the line `events` is this one, and with `"meta"` it says `without content, signature and tags`:
-
-```
-  events        marked deleted, vanished or expired: served with their
-                marks · collect.marked = lean:
-                  without content once the day on which they were
-                  marked has closed; whole until then
-                  those marked before the key was set: whole until
-                  bigbrotr prune --marked --to lean
-```
-
 With `"relay"` in `[serve] surfaces` (v0.9) the line `relay` says that it sends only events that are stored full, so a lowered event is never on it.
 
-Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and there is no limit of an anonymous reader), `check::exposed_block_public` (the example above, line by line; no warning, and `--strict` exits 0), `check::public_says_marked` (the line `events` for `full`, `lean` and `meta`).
+Tests: `check::exposed_block_private` (the default file: `pages, api` says `with a token only`, and there is no limit of an anonymous reader), `check::exposed_block_public` (the example above, line by line; no warning, and `--strict` exits 0), `check::public_says_marked` (the line `events`, in `public` mode only).
 
 Example, the warning of kinds 5 and 62, on a file written by hand (`init --kinds` adds the two lines itself):
 

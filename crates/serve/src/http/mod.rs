@@ -32,7 +32,7 @@ pub use front::Relay;
 pub use params::Asked;
 pub use problem::Problem;
 pub use relay_path::link;
-pub use routes::{Pages, Routes};
+pub use routes::{Mark, Pages, Routes};
 pub use share::Limits;
 
 /// The surfaces as one service: the routes of the API, the pages, and the front layer with the access check around both.

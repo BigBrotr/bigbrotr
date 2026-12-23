@@ -7,6 +7,7 @@ pub(crate) mod build;
 mod census;
 mod derived;
 pub(crate) mod estimate;
+pub(crate) mod exposed;
 pub(crate) mod filters;
 mod identity;
 mod keys;

@@ -10,9 +10,11 @@ use super::form::{
     thousands,
 };
 use super::inert::wide;
+use super::mark::Mark;
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
+use crate::config::exposed::ExposedDoc;
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -266,6 +268,9 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     for note in &doc.notes {
         summary(s, style, "note", &lines(&note.replacen("; ", ";\n", 1)));
     }
+    if let Some(x) = &doc.exposed {
+        exposed(s, x, style);
+    }
     // What is on: the `setup` line names what is off, so with both targets off it says all.
     let on = |target: &str| !doc.setup.iter().any(|gap| gap.starts_with(target));
     let (notify, heartbeat) = (on("notify"), on("heartbeat"));
@@ -291,6 +296,129 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             summary(s, style, "files", &[lines.join(DOT)]);
         }
     }
+}
+
+/// The block `exposed`: a label and its lines; in a pipe one row for each label.
+fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
+    if style.tty {
+        s.push_str("exposed\n");
+    }
+    for (label, lines) in exposed_lines(x, style) {
+        if !style.tty {
+            let _ = writeln!(s, "exposed\t{label}\t{}", lines.join(" "));
+            continue;
+        }
+        let lines = lines.iter().flat_map(|l| words(l, WIDTH - VALUE));
+        for (i, line) in lines.enumerate() {
+            let head = if i == 0 {
+                format!("  {label}")
+            } else {
+                String::new()
+            };
+            let _ = writeln!(s, "{head:<VALUE$}{line}");
+        }
+    }
+}
+
+fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
+    let on = |surface: &str| x.surfaces.iter().any(|s| s == surface);
+    let (surfaces, operators) = match (on("web"), on("api")) {
+        (true, true) => ("pages, api", "the status and configuration pages,"),
+        (true, false) => ("pages", "the status and configuration pages,"),
+        (false, _) => ("api", "the status and the configuration,"),
+    };
+    let word = |on: bool| if on { "on" } else { "off" };
+    let (Some(limits), Some(proxy)) = (&x.anonymous, &x.proxy) else {
+        let mut lines = vec![(surfaces, vec!["with a token only".to_owned()])];
+        if x.publishes_nip66 {
+            lines.push(("published", vec!["NIP-66 on".to_owned()]));
+        }
+        return lines;
+    };
+    let (mark, proxy) = match (proxy.profile, proxy.domain) {
+        (true, true) => (
+            Mark::Done,
+            "COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set",
+        ),
+        (true, false) => (
+            Mark::Attention,
+            "COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is empty",
+        ),
+        (false, _) if proxy.trusted_proxies > 0 => {
+            (Mark::Done, "your own, by [serve] trusted_proxies")
+        }
+        (false, _) => (
+            Mark::Attention,
+            "none, so no HTTPS: COMPOSE_PROFILES does not hold proxy",
+        ),
+    };
+    let mut lines = vec![
+        (
+            surfaces,
+            vec![
+                "to anyone, read-only: the record as it is stored".to_owned(),
+                format!("with a token only: {operators}"),
+                "the path of a relay with a secret path".to_owned(),
+                "never on this port: SQL, /metrics".to_owned(),
+            ],
+        ),
+        (
+            "one request",
+            vec![format!(
+                "at most {} rows, {} s, {} GB",
+                rounded(limits.request_rows),
+                limits.request_s,
+                gb_short(limits.request_memory_bytes)
+            )],
+        ),
+        (
+            "one address",
+            vec![format!(
+                "{} rows a minute, {} requests at once",
+                rounded(limits.address_rows_per_minute),
+                limits.address_requests
+            )],
+        ),
+        (
+            "all readers",
+            vec![
+                format!(
+                    "with no token, together: {} rows a minute (then 429),",
+                    rounded(limits.rows_per_minute)
+                ),
+                format!(
+                    "{} requests at once and {} waiting (then 503)",
+                    limits.requests, limits.waiting
+                ),
+            ],
+        ),
+    ];
+    if let Some(events) = &x.events {
+        lines.push(("events", vec![events.clone()]));
+    }
+    lines.extend([
+        (
+            "relay",
+            vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+        ),
+        (
+            "published",
+            vec![format!("NIP-66 {}{DOT}NIP-85 off", word(x.publishes_nip66))],
+        ),
+        ("proxy", vec![format!("{} {proxy}", mark.show(style))]),
+    ]);
+    lines
+}
+
+/// A limit as docs/spec/api.md writes it: `20 M`, `2 G`.
+fn rounded(n: u64) -> String {
+    [(1_000_000_000, "G"), (1_000_000, "M")]
+        .into_iter()
+        .find(|(unit, _)| n >= *unit && n.is_multiple_of(*unit))
+        .map_or_else(
+            || thousands(n),
+            |(unit, sign)| format!("{} {sign}", n / unit),
+        )
 }
 
 /// Whether the generated files are those of this file, and who owns the folders that the services write in.
