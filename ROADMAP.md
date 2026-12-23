@@ -4,11 +4,11 @@ The whole product as an ordered train: every goal has a row or a trigger. Mechan
 
 ## Product
 
-Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. The next tags: `0.10.0`, when the last feature has merged and the gate is green, and `1.0.0`, after the harden phase; none between, and no patch release, except from v1.0 for a serious security or data-loss defect (DECISIONS.md).
+Not in the product: running a public data service, dataset publishing (Zenodo, Hugging Face, DOI), privacy or legal frameworks, removal policies, the owner's infrastructure. Releases (DECISIONS.md): `0.1.0`, the complete product, when the last feature has merged; corrective releases in the harden phase; `1.0.0` after it. A stage name (v0.1 to v0.10) is no version.
 
 ## Release train
 
-v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model and the physical layout are settled at the tag `0.10.0`, when the last feature has merged; both freeze at `1.0.0`. Until that tag each engine has one schema file, edited in place, and an earlier database is rebuilt (#1005); from it on, a schema change is a migration that keeps data.
+v0.1 to v0.10 are build stages that keep no data; v1.0 "validate" is the first release that keeps data. The logical model and the physical layout are settled at the tag `0.1.0`, when the last feature has merged; both freeze at `1.0.0`. Until that tag each engine has one schema file, edited in place, and an earlier database is rebuilt (#1005); from it on, a schema change is a migration that keeps data.
 
 | Release | A user can | Exit, short |
 |---|---|---|
@@ -121,7 +121,7 @@ Each is a `needs-owner` issue of its stage.
 | Read and merge the drafted held-out scripts | each |
 | Public visibility of the `ghcr.io/bigbrotr/bigbrotr` image | v0.3 |
 | The small upstream NIP-66 PR, after v0.5; close PR #2241 when ready | v0.6 |
-| At the tag `0.10.0`: the old site redirects [`/docs/`](docs/spec/product.md#smaller-outputs) to that version | v0.10 |
+| At the tag `0.1.0`: the old site redirects [`/docs/`](docs/spec/product.md#smaller-outputs) to that version | v0.10 |
 | The run on the target disks ([EXIT](docs/EXIT.md#v1.0) row 8) | v1.0 |
 | Propose archive facts to NIP-85 (tags only an archive can measure), beside the NIP-66 PR | v1.0 |
 | Point `bigbrotr.com` at the Pages site; `docs.bigbrotr.com` redirects | v1.0 |
