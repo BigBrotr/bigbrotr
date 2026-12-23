@@ -750,7 +750,7 @@ where
 {
     let limited =
         match super::client(URL, relay(respond.clone(), cuts), MAX, None, config(MAX)).await {
-            Ok(mut ws) => {
+            Ok((mut ws, _)) => {
                 let (messages, failed) = read_ws(&mut ws).await;
                 let marks = std::iter::from_fn(|| ws.get_mut().mark()).collect();
                 (Read2::Open { messages, failed }, marks)

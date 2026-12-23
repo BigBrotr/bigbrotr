@@ -12,6 +12,7 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_census::canary::{Canary, Pools};
 use bigbrotr_census::checks::Net;
 use bigbrotr_census::installation::Installation;
+use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
@@ -114,6 +115,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     Relays::Discovered => None,
                     Relays::Listed(list) => Some(list.as_slice()),
                 },
+                Places::default(),
                 Canary::new(&config.canary, &list, Box::new(Resolver::new)),
                 &Wall,
                 &handles.census,

@@ -177,6 +177,7 @@ async fn checks_dial() {
         held,
         &net,
         None,
+        bigbrotr_census::places::Places::default(),
         canary,
         &Jump(AtomicI64::new(now)),
         &metrics,

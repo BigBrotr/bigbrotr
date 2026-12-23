@@ -13,19 +13,23 @@ use bigbrotr_core::{Access, RelayId, SessionId};
 use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
-    CensusEpoch, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy, ProbeSlot,
-    Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp, Verify,
+    CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
+    IpInfoRow, ProbeSlot, Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow,
+    StateLogRow, Tcp, Verify,
 };
 
 /// 2026-12-09 22:13:20 UTC: the time of the measured rows.
 const T0: i64 = 1_796_854_400_000;
 
 /// The census tables, with the step of the chain that writes each (docs/spec/census.md#storage, the issue order):
-/// copies of hosts, then relays; documents; checks and the state log at once; rounds; relay_latest.
-const STEPS: [(&str, u8); 7] = [
+/// copies of hosts, then relays; documents, certificates and address data at once; checks and the state log at once;
+/// rounds; relay_latest.
+const STEPS: [(&str, u8); 9] = [
     ("hosts", 0),
     ("relays", 1),
     ("docs", 2),
+    ("certs", 2),
+    ("ip_info", 2),
     ("checks", 3),
     ("relay_state_log", 3),
     ("rounds", 4),
@@ -78,6 +82,47 @@ fn doc(n: u32, host: u32, relay: u32, at_ms: i64) -> (DocRow, CheckRow) {
     (row, c)
 }
 
+/// The certificate of the `ssl` check of `host` at `at_ms`, and the row of the check.
+fn cert(host: u32, at_ms: i64) -> (CertRow, CheckRow) {
+    let mut ssl = check(CheckKind::Ssl, host, 0, at_ms);
+    ssl.port = 443;
+    ssl.cert = Some([b'c'; 32]);
+    let row = CertRow {
+        fingerprint: [b'c'; 32],
+        // No UTF-8, as a DER is none.
+        der: vec![0x30, 0x82, 0xFF],
+        subject_cn: "relay.example".to_owned(),
+        san: vec!["relay.example".to_owned(), "*.relay.example".to_owned()],
+        issuer_org: "An issuer".to_owned(),
+        issuer_cn: "An issuer CA".to_owned(),
+        not_before: 1_700_000_000,
+        not_after: u32::MAX,
+        key_type: "ecdsa-p256".to_owned(),
+    };
+    (row, ssl)
+}
+
+/// The data of the address of the `geo` check of `host` at `at_ms`, and the row of the check.
+fn address(host: u32, at_ms: i64) -> (IpInfoRow, CheckRow) {
+    let ip = Ipv4Addr::new(192, 0, 2, 1).to_ipv6_mapped();
+    let mut geo = check(CheckKind::Geo, host, 0, at_ms);
+    geo.ip = Some(ip);
+    geo.ip_edition = Some("Test 2027-01-20".to_owned());
+    let row = IpInfoRow {
+        ip,
+        edition: "Test 2027-01-20".to_owned(),
+        asn: Some(64_496),
+        as_org: "An org".to_owned(),
+        prefix: "192.0.2.0/24".to_owned(),
+        country: Some(*b"DE"),
+        lat: Some(50.5),
+        lon: Some(8.25),
+        accuracy_km: Some(20),
+        cdn: "a-cdn".to_owned(),
+    };
+    (row, geo)
+}
+
 fn round(subjects: u32) -> RoundRow {
     RoundRow {
         started_ms: T0,
@@ -128,6 +173,12 @@ fn fixture() -> CensusEpoch {
     let (row, nip11) = doc(1, 1, 10, T0 + 20_000);
     e.push_doc(row);
     checks.push(nip11);
+    let (cert, ssl) = cert(1, T0 + 40_000);
+    e.push_cert(cert);
+    checks.push(ssl);
+    let (info, geo) = address(1, T0 + 41_000);
+    e.push_ip_info(info);
+    checks.push(geo);
     let checked: Vec<_> = checks
         .into_iter()
         .map(|c| e.push_check(&one, c).unwrap())
@@ -156,8 +207,8 @@ async fn count(db: &TempDb, sql: &str) -> u64 {
     db.clickhouse().query(sql).fetch_one().await.unwrap()
 }
 
-/// Every row of the census tables, with no merge (`FINAL` would hide a row written twice), as TSV. The binary columns
-/// of the fixture hold digits, so the text is UTF-8.
+/// Every row of the census tables, with no merge (`FINAL` would hide a row written twice), as TSV. A byte
+/// that is no printable ASCII is escaped.
 async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
     let mut out = Vec::new();
     for (table, _) in STEPS {
@@ -169,7 +220,7 @@ async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
             .collect()
             .await
             .unwrap();
-        out.push((table, String::from_utf8(text.to_vec()).unwrap()));
+        out.push((table, text.escape_ascii().to_string()));
     }
     out
 }
@@ -179,12 +230,14 @@ async fn dump(db: &TempDb) -> Vec<(&'static str, String)> {
 /// of the same `(type, host, relay, at, port)`, and a round with fewer stored checks than its subjects (the tests push
 /// every check of a round in the epoch of its round row or before).
 async fn orphans(db: &TempDb) -> Vec<(&'static str, u64)> {
-    const NAMES: [&str; 7] = [
+    const NAMES: [&str; 9] = [
         "check without relay copy",
         "check without host copy",
         "state change without relay copy",
         "relay copy without host copy",
         "check without its document",
+        "check without its certificate",
+        "check without its address data",
         "latest without check",
         "round with fewer checks than subjects",
     ];
@@ -198,6 +251,9 @@ async fn orphans(db: &TempDb) -> Vec<(&'static str, u64)> {
              (SELECT count() FROM relay_state_log WHERE relay NOT IN (SELECT id FROM relays)), \
              (SELECT count() FROM relays WHERE host NOT IN (SELECT id FROM hosts)), \
              (SELECT count() FROM checks WHERE doc IS NOT NULL AND doc NOT IN (SELECT sha256 FROM docs)), \
+             (SELECT count() FROM checks WHERE cert IS NOT NULL AND cert NOT IN (SELECT fingerprint FROM certs)), \
+             (SELECT count() FROM checks WHERE ip_edition IS NOT NULL \
+              AND (ip, ip_edition) NOT IN (SELECT ip, edition FROM ip_info)), \
              (SELECT count() FROM relay_latest AS l LEFT ANTI JOIN \
               (SELECT toString(type) AS t, host, relay, at, port FROM checks) AS c \
               ON toString(l.type) = c.t AND l.host = c.host AND l.relay = c.relay AND l.at = c.at \
@@ -249,7 +305,7 @@ async fn failure_at_each_step_acknowledges_nothing() {
         assert_eq!(orphans(&db).await, [], "{table}");
         db.grant_insert_to("census", table).await;
         let ack = w.commit_census(&mut epoch).await.unwrap();
-        assert_eq!(ack.rows, 2 + 3 + 1 + 7 + 2 + 1 + 7, "{table}");
+        assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9, "{table}");
         assert_eq!(dump(&db).await, want, "{table}");
     }
 }
@@ -356,6 +412,13 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
                 round_checks += 1;
             }
             let dns_at = T0 + i64::from(n) * 60_000 + 50;
+            let (row, ssl) = cert(host_only, dns_at + 1);
+            e.push_cert(row);
+            e.push_check(&this, ssl).unwrap();
+            let (row, geo) = address(host_only, dns_at + 2);
+            e.push_ip_info(row);
+            e.push_check(&this, geo).unwrap();
+            round_checks += 2;
             rows.push((
                 check(CheckKind::Dns, host_only, 0, dns_at),
                 None,
@@ -379,7 +442,7 @@ async fn random_epochs(seed: u64, epochs: u32) -> u32 {
                 carried_round = Some((this, round(round_checks)));
             }
         }
-        let fault = rng.below(8);
+        let fault = rng.below(10);
         if let Some(&(table, _)) = STEPS.get(usize::try_from(fault).unwrap()) {
             db.revoke_insert_from("census", table).await;
             if w.commit_census(&mut e).await.is_err() {
@@ -423,7 +486,7 @@ async fn round_after_its_checks() {
     w.commit_census(&mut epoch).await.unwrap_err();
     assert_eq!(
         count(&db, "SELECT count() FROM checks WHERE round = 1").await,
-        7
+        9
     );
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 0);
     assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 0);
@@ -435,8 +498,8 @@ async fn round_after_its_checks() {
     assert_eq!(orphans(&db).await, []);
     db.grant_insert_to("census", "relay_latest").await;
     w.commit_census(&mut epoch).await.unwrap();
-    assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 7);
-    assert_eq!(count(&db, "SELECT count() FROM checks").await, 7);
+    assert_eq!(count(&db, "SELECT count() FROM relay_latest").await, 9);
+    assert_eq!(count(&db, "SELECT count() FROM checks").await, 9);
     assert_eq!(orphans(&db).await, []);
 }
 
@@ -529,10 +592,12 @@ async fn inserts_carry_the_census_id() {
         ("hosts", 2),
         ("relays", 3),
         ("docs", 1),
-        ("checks", 7),
+        ("certs", 1),
+        ("ip_info", 1),
+        ("checks", 9),
         ("relay_state_log", 2),
         ("rounds", 1),
-        ("relay_latest", 7),
+        ("relay_latest", 9),
     ] {
         assert_eq!(
             count(&db, &format!("SELECT count() FROM {table}")).await,
@@ -575,7 +640,7 @@ async fn refused_inserts(db: &TempDb, table: &str) -> u64 {
         .unwrap()
 }
 
-// Property: the inserts of one census commit run in the order of docs/spec/census.md#storage: hosts, relays, docs, then
+// Property: the inserts of one census commit run in the order of docs/spec/census.md#storage: hosts, relays, then docs, certs and ip_info, then
 // checks and relay_state_log, then rounds, then relay_latest; each starts after the one before it finished, and each
 // table gets one insert. Source of truth: the query log of ClickHouse.
 #[tokio::test]
@@ -976,7 +1041,7 @@ async fn stop_mid_epoch_leaves_no_orphan() {
     let mut next = db.census_writer().await;
     let mut again = fixture();
     let ack = next.commit_census(&mut again).await.unwrap();
-    assert_eq!(ack.rows, 2 + 3 + 1 + 7 + 2 + 1 + 7);
+    assert_eq!(ack.rows, 2 + 3 + 3 + 9 + 2 + 1 + 9);
     assert_eq!(count(&db, "SELECT count() FROM hosts").await, 2);
     assert_eq!(count(&db, "SELECT count() FROM relays").await, 3);
     assert_eq!(count(&db, "SELECT count() FROM rounds").await, 1);

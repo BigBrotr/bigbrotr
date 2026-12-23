@@ -21,6 +21,7 @@ use bigbrotr_census::checks::{Checks, Net};
 use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::metrics::CensusMetrics;
+use bigbrotr_census::places::Places;
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health};
 use bigbrotr_core::relay_state::CheckReason;
@@ -237,6 +238,7 @@ impl Run {
                 held,
                 &net,
                 Some(&listed),
+                Places::default(),
                 canary,
                 &run,
                 &of_run,
@@ -898,12 +900,13 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
-/// Every census row of `checks`: (relay, round, type, status, at), by relay, round and type (`open`, `read`, `nip11`).
+/// The census rows of the checks `open`, `read` and `nip11` of a relay: (relay, round, type, status, at), by relay, round
+/// and type.
 async fn census_rows(db: &TempDb) -> Vec<(u32, u32, String, String, i64)> {
     db.clickhouse()
         .query(
             "SELECT relay, round, toString(type), toString(status), toUnixTimestamp64Milli(at) FROM checks \
-             WHERE method < 128 ORDER BY relay, round, type",
+             WHERE method < 128 AND type IN ('open', 'read', 'nip11') ORDER BY relay, round, type",
         )
         .fetch_all()
         .await

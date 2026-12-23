@@ -160,6 +160,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
             held,
             &net,
             Some(&[]),
+            bigbrotr_census::places::Places::default(),
             // It has no relay to ask: the rounds are `unknown`, and stored as any other.
             Canary::new(&[], &[], Box::new(|| Ok(NoName))),
             &of_run,

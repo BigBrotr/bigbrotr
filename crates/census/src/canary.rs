@@ -308,7 +308,9 @@ pub struct Probe {
     v6: Asked,
     /// The host names that the new resolver was asked for, and those that DNS answered.
     names: Asked,
-    /// The `open` and `read` rows of the relays that the registry has.
+    /// The source address of a connection to a relay that answered, over IPv4 when one did. No row and no log holds it.
+    egress: Option<IpAddr>,
+    /// The `open` and `read` rows of the relays that the registry has, and the `http` row that each `open` gives.
     pub rows: Vec<CheckRow>,
 }
 
@@ -320,6 +322,12 @@ impl Probe {
 
     fn dns(&self) -> bool {
         self.names.asked == 0 || self.names.answered > 0
+    }
+
+    /// The address that this host goes out with, as the system picked it for a connection that a canary relay answered
+    /// (docs/spec/nip66.md#announcement).
+    pub(crate) fn egress(&self) -> Option<IpAddr> {
+        self.egress
     }
 
     /// The families whose canary passed.
@@ -399,16 +407,20 @@ pub fn without(lost: Family, row: &mut CheckRow) {
     };
 }
 
-/// The verdict on the `nip11` rows of such a round, after `without` on its `open` rows: the `GET` to a relay whose
-/// `open` is `unknown` had no family left either.
+/// The verdict on the `nip11` and the `ssl` rows of such a round, after `without` on its `open` rows: the `GET` to a
+/// relay whose `open` is `unknown`, and the handshake with its host that made no connection, had no family left either.
 pub fn unreached(rows: &mut [CheckRow]) {
-    let relays: HashSet<u32> = rows
+    let (relays, hosts): (HashSet<u32>, HashSet<u32>) = rows
         .iter()
         .filter(|r| r.kind == CheckKind::Open && r.status == CheckStatus::Unknown)
-        .map(|r| r.relay)
-        .collect();
+        .map(|r| (r.relay, r.host))
+        .unzip();
     rows.iter_mut()
-        .filter(|r| r.kind == CheckKind::Nip11 && relays.contains(&r.relay))
+        .filter(|r| match r.kind {
+            CheckKind::Nip11 => relays.contains(&r.relay),
+            CheckKind::Ssl => r.ip.is_none() && hosts.contains(&r.host),
+            _ => false,
+        })
         .for_each(unknown);
 }
 
@@ -680,9 +692,9 @@ impl Answer {
             && self.open.peer.is_none()
     }
 
-    /// Its `open` and `read` rows with the verdict of its probe: whether it `passed`, and the family that it `lost`.
-    /// `None` when the registry does not have the relay.
-    fn rows(&self, passed: bool, lost: Option<Family>) -> Option<[CheckRow; 2]> {
+    /// Its `open`, `read` and `http` rows with the verdict of its probe: whether it `passed`, and the family that it
+    /// `lost`. `None` when the registry does not have the relay.
+    fn rows(&self, passed: bool, lost: Option<Family>) -> Option<[CheckRow; 3]> {
         let (relay, host) = self.relay?;
         let s = Subject {
             relay,
@@ -692,6 +704,7 @@ impl Answer {
         let mut rows = [
             Check::Open(self.open.clone()).row(s),
             Check::Read(self.read.clone()).row(s),
+            Check::http(&self.open).row(s),
         ];
         for row in &mut rows {
             if !passed || self.half() {
@@ -707,6 +720,12 @@ impl Answer {
     /// Counts the DNS answer and the families of the answer into `probe`. A family with no route on this host was not
     /// asked, nor was one that the dial did not try.
     fn count(&self, probe: &mut Probe) {
+        if self.answered()
+            && let Some(local) = self.open.local
+            && probe.egress.is_none_or(|had| had.is_ipv6())
+        {
+            probe.egress = Some(local);
+        }
         match &self.found.dns {
             Some(Ok(_) | Err(Dns::NoName | Dns::NoAnswer)) => probe.names.add(true),
             Some(Err(Dns::Failed)) => probe.names.add(false),

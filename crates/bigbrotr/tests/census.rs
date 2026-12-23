@@ -960,6 +960,7 @@ mod health {
                     held,
                     &net,
                     None,
+                    bigbrotr_census::places::Places::default(),
                     bigbrotr_census::canary::Canary::new(
                         &[],
                         &[],

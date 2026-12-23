@@ -46,6 +46,7 @@ use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::{Dns, Guard, HostResolver, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
+use bigbrotr_net::records::Records;
 use bigbrotr_store::config_log::ConfigStart;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{Map, fallback};
@@ -1286,6 +1287,13 @@ impl Resolve for Resolver {
         match self.fixed.get(host) {
             Some(ips) => Ok(ips.clone()),
             None => self.host.lookup(host).await,
+        }
+    }
+
+    async fn records(&self, host: &str) -> Records {
+        match self.fixed.get(host) {
+            Some(ips) => Records::of_addresses(Ok(ips.clone())),
+            None => self.host.records(host).await,
         }
     }
 }

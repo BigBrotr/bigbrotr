@@ -1,5 +1,5 @@
-//! The `open` + `read` checks of a round and their `nip11` checks (docs/spec/census.md#checks, #cadence, #pace): which
-//! relays are due, the budget that the census shares with collect (docs/spec/collect.md#limits), the pause of a refused
+//! The checks of a round (docs/spec/census.md#checks, #cadence, #pace): `open` + `read`, the `nip11` checks that go with
+//! them, and the checks of a 6 h cadence (`periodic`): which relays are due, the budget that the census shares with collect (docs/spec/collect.md#limits), the pause of a refused
 //! answer, and the check itself on a fresh connection. A round holds its rows until it ends; `cycle` stores them with
 //! the round.
 //!
@@ -20,18 +20,20 @@
 //!
 //! A check runs in the round of its `at`: one that would start at or after the end of its round does not start in it.
 //! It is late, as at the ceiling, so the evidence of a round never holds a time of the next one. A `GET` goes with the
-//! check that it follows, also past that end: it is no evidence. Its redirects have until `REDIRECT_MS` after it.
+//! check that it follows, also past that end: it is no evidence. Its redirects and a handshake have until `REDIRECT_MS`
+//! after it.
 //!
 //! The day counters of the relay (docs/spec/collect.md#limits, the refusal measure): each `REQ` that a check sends
 //! counts as a request, each refused answer as a refusal by its answer; a refused upgrade within 24 h after a success of
 //! the relay counts as refused after a success.
 //!
-//! Hostile relays: an open, a read and a `GET` each end at their timeout (10 s), a message is read up to `MESSAGE_MAX`
-//! and a document up to `DOCUMENT_MAX`, and a relay text never enters a log.
+//! Hostile relays: an open, a read, a `GET` and a handshake each end at their timeout (10 s), a resolution at its own
+//! (5 s), a message is read up to `MESSAGE_MAX` and a document up to `DOCUMENT_MAX`, and a relay text never enters a
+//! log.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::pin::pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::Poll;
@@ -48,18 +50,18 @@ use bigbrotr_net::addr::{
     CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part,
     Table,
 };
-use bigbrotr_net::dial::{self, DialError, Guard, Resolve, Socket};
+use bigbrotr_net::dial::{self, DialError, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::Store;
-use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck, DocVersion};
+use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck, DocVersion, Periodic};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
 use bigbrotr_store::pg::rows::relay_status::{
     Outcome as Last, Refusal as Counted, RelayStatus, Socket as SocketState,
 };
-use bigbrotr_store::writer::{CheckKind, CheckRow};
+use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use futures_util::stream::FuturesUnordered;
 use futures_util::{FutureExt, SinkExt, StreamExt};
 use tokio::sync::{Semaphore, watch};
@@ -68,10 +70,15 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::Error;
 use crate::canary;
-use crate::documents::{Documents, Found, Settled};
+use crate::documents::{Documents, Found};
+use crate::epochs::Contents;
 use crate::installation::Installation;
 use crate::monitor::{self, Check, Document, NoDocument, Open, Read, ReadEnd, Reader, Subject};
 use crate::nip11::{self, Bad};
+use crate::places::Places;
+
+mod periodic;
+use periodic::OfHost;
 
 /// A `dormant` relay with no `recheck_at`: once a day (docs/spec/census.md#cadence).
 pub const DORMANT_MS: i64 = 86_400_000;
@@ -88,8 +95,8 @@ pub const HOST_GAP: Duration = Duration::from_secs(1);
 /// From the end of the open before on a host to the `GET` of a NIP-11 document (start value,
 /// docs/spec/census.md#pace, rule 2).
 pub const GET_GAP: Duration = Duration::from_secs(20);
-/// A redirect of a `GET` starts less than this after the end of the round (start value, docs/spec/census.md#pace,
-/// rule 2). A check that starts at that end needs up to 100 s for its open and three redirects; past it a host to which
+/// A redirect of a `GET` and a handshake start less than this after the end of the round (start value,
+/// docs/spec/census.md#pace, rule 2). A check that starts at that end needs up to 100 s for its open and three redirects; past it a host to which
 /// many relays redirect would hold the round for the turns of all of them.
 const REDIRECT_MS: i64 = 120_000;
 /// The close frame at the end waits this long at most: a relay that reads nothing does not hold the check.
@@ -238,8 +245,12 @@ impl<R> Net<R> {
 #[derive(Debug, Default)]
 pub struct Checked {
     pub rows: Vec<CheckRow>,
+    /// The relays of which the round checked the host alone: its rows cite the copies that `OpenRound::copies` gives.
+    pub through: Vec<RelayId>,
     /// The `nip11` checks that got a document: `Checks::settle` makes their rows.
     pub documents: Vec<Found>,
+    /// The certificates of the `ssl` checks, also those that are stored.
+    pub certs: Vec<CertRow>,
     pub seen: Seen,
 }
 
@@ -257,6 +268,10 @@ pub struct Seen {
     pub nip11: Vec<(RelayId, bool)>,
     /// The version of each document (`Checks::settle`).
     pub versions: Vec<(RelayId, DocVersion)>,
+    /// Each check of the 6 h cadence that took its turn, with its time (`Checks::settle`).
+    pub periodic: Vec<(Periodic, i64)>,
+    /// Each address that has its `net` or its `geo` row now (`Checks::settle`).
+    pub addresses: Vec<(CheckKind, Ipv6Addr)>,
 }
 
 impl Seen {
@@ -272,15 +287,16 @@ impl Seen {
 /// the last round, those that the last probe checked, those that a failed probe leaves due, the last check of each
 /// `dormant` relay and the `active` `unknown` relays checked in a stored round of this run, the last check of each
 /// relay that answered the census and the relays whose last check made its `nip11` check, in this run or in the stored
-/// checks of the last 24 h before it, and the version of each NIP-11 document.
+/// checks of the last 24 h before it, the version of each NIP-11 document, the last checks of the 6 h cadence, and the
+/// address databases.
 pub struct Checks<'n, R> {
     net: &'n Net<R>,
     of: Installation,
     /// The URLs of `[collect] relays = [list]`, read at the start of the run; `None` for `"discovered"`.
     listed: Option<HashSet<RelayUrl>>,
     late: HashSet<RelayId>,
-    /// The relays that the probe at the start of the open round checked, each with whether it answered.
-    probed: HashMap<RelayId, bool>,
+    /// The relays that the probe at the start of the open round checked.
+    probed: HashMap<RelayId, Probed>,
     /// The canary pool: a `GET` leaves room for its probes (`canary::kept`).
     pool: Vec<RelayUrl>,
     /// `Seen::again` of the stored rounds, until a probe passes; then `retried`, until a round is stored.
@@ -293,12 +309,38 @@ pub struct Checks<'n, R> {
     /// The stored checks of the runs before were read into `answered` and `nip11_made` (at the first round).
     before_read: bool,
     documents: Documents,
+    periodic: HashMap<Periodic, i64>,
+    places: Places,
+}
+
+/// What a probe of the canary knows of a relay.
+struct Probed {
+    answered: bool,
+    http: Option<CheckRow>,
+}
+
+/// A relay to check in a round, from `at` on.
+struct Due {
+    at: i64,
+    relay: CensusRelay,
+    /// The relay itself is not checked, only its host.
+    host_only: bool,
+}
+
+/// The checks of one relay.
+struct Made {
+    /// The `open` and the `read` row; `None` when the probe has them.
+    rows: Option<[CheckRow; 2]>,
+    http: Option<CheckRow>,
+    nip11: Option<Got>,
+    host: OfHost,
 }
 
 /// How the check of one relay ended.
 enum Done {
-    /// The `open` and the `read` row, `None` when the probe has them, and the `nip11` check that went with them.
-    Rows(Box<(Option<[CheckRow; 2]>, Option<Got>)>),
+    Rows(Box<Made>),
+    /// The checks of its host alone.
+    Host(Box<OfHost>),
     /// The host or the relay is at its hourly ceiling, in the budget rows or in the table of the process, the count
     /// failed, or the round ended before the check started: no connection, no row.
     Late,
@@ -355,7 +397,15 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             nip11_made: HashSet::new(),
             before_read: false,
             documents: Documents::default(),
+            periodic: HashMap::new(),
+            places: Places::default(),
         }
+    }
+
+    /// The checks with the address databases and the vantage of `places`; without it there is no database.
+    pub fn with_places(mut self, places: Places) -> Checks<'n, R> {
+        self.places = places;
+        self
     }
 
     /// The dialer of the run.
@@ -372,11 +422,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// (`Checks::new`), on a fresh connection, the relays of one host one after the other, at most `PARALLEL` checks at
     /// once. The time of each check is the time of `clock` at its start; a check whose time would be `finished` or
     /// later is late, so each `open` and `read` row is inside the round. A relay that the probe at its start checked
-    /// (`Checks::probed`) gets no second check, only the `nip11` check that goes with it. Due
+    /// (`Checks::probed`) gets no second check, only the `nip11`, `http` and host checks that go with it. Due
     /// (docs/spec/census.md#cadence): an `active` relay at its offset in the interval of its host; an `active`
     /// `unknown` relay at once, until a stored round of this run checked it; an `active` `down` relay that collect does
     /// not read at its offset in the step of the retry ladder (`down_ms`), by the age of the newest row of its state
-    /// log; a `dormant` relay at its `recheck_at`, else once a day; a relay that waited in the last round, or that a
+    /// log; of one that collect reads only the host, at the offset of an `up` relay, when a check of it is due
+    /// (`periodic`): an expired certificate is a reason why collect cannot connect; a `dormant` relay at its `recheck_at`, else once a day; a relay that waited in the last round, or that a
     /// failed probe left due (`Checks::retry`), at once.
     ///
     /// Each check starts at its point of the round (docs/spec/census.md#pace, rule 1). A call that comes after
@@ -452,15 +503,21 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         };
         // Owned by host: a stream of borrowed relays would make the future of the round `Send` for one lifetime only,
         // and the loop of rounds runs on a task of its own.
-        let mut by_host: BTreeMap<u32, Vec<(i64, CensusRelay)>> = BTreeMap::new();
+        let mut by_host: BTreeMap<u32, Vec<Due>> = BTreeMap::new();
         for r in registry.relays {
+            let active = active_on.get(&r.host).copied().unwrap_or(1);
+            let interval = i64::from(host_interval_s(active)) * 1_000;
+            let mut host_only = false;
             let due = match (r.state, r.health) {
                 // With a list, only its relays (docs/spec/census.md#scope).
                 _ if self.listed.as_ref().is_some_and(|l| !l.contains(&r.url)) => None,
                 _ if self.late.contains(&r.id) || self.retried.contains(&r.id) => Some(begins),
-                // Only clearnet before v0.5 (docs/spec/census.md#networks).
-                _ if r.network != Network::Clearnet => None,
-                (RelayState::Active, Health::Down) if collect_reads(status(&r)) => None,
+                // Only the networks that the guard of this run dials (docs/spec/census.md#networks).
+                _ if !self.net.guard.dials(r.network) => None,
+                (RelayState::Active, Health::Down) if collect_reads(status(&r)) => {
+                    host_only = true;
+                    at_offset(r.id, interval).filter(|_| self.host_due(&r, begins))
+                }
                 (RelayState::Active, Health::Down) => {
                     let since = changed.get(&r.id).copied();
                     let since = since.unwrap_or_else(|| unix_ms(r.state_at));
@@ -469,10 +526,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 (RelayState::Active, Health::Unknown) if !self.first_done.contains(&r.id) => {
                     Some(begins)
                 }
-                (RelayState::Active, _) => {
-                    let active = active_on.get(&r.host).copied().unwrap_or(1);
-                    at_offset(r.id, i64::from(host_interval_s(active)) * 1_000)
-                }
+                (RelayState::Active, _) => at_offset(r.id, interval),
                 (RelayState::Dormant, _) => match r.recheck_at.map(unix_ms) {
                     Some(at) => {
                         let done = self.dormant_checked.get(&r.id).is_some_and(|c| *c >= at);
@@ -482,8 +536,12 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 },
                 _ => None,
             };
-            if let Some(point) = due {
-                by_host.entry(r.host).or_default().push((point, r));
+            if let Some(at) = due {
+                by_host.entry(r.host).or_default().push(Due {
+                    at,
+                    relay: r,
+                    host_only,
+                });
             }
         }
         let hosts = self.hosts(by_host, &probed, clock, finished).await;
@@ -495,8 +553,20 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 Done::Late => {
                     self.late.insert(r.id);
                 }
-                Done::Rows(done) => {
-                    let (rows, nip11) = *done;
+                Done::Host(host) => {
+                    if !host.rows.is_empty() {
+                        out.through.push(r.id);
+                    }
+                    out.rows.extend(host.rows);
+                    out.certs.extend(host.cert);
+                }
+                Done::Rows(made) => {
+                    let Made {
+                        rows,
+                        http,
+                        nip11,
+                        host,
+                    } = *made;
                     // A check that a pause skipped is no check of the relay.
                     let open = rows.as_ref().map(|[open, _]| open);
                     if open.is_none_or(|o| o.status != CheckStatus::Skip) {
@@ -512,7 +582,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                         let made = nip11.as_ref().is_some_and(Got::made);
                         out.seen.nip11.push((r.id, made));
                     }
+                    if rows.is_none() && !host.rows.is_empty() {
+                        out.through.push(r.id);
+                    }
                     out.rows.extend(rows.into_iter().flatten());
+                    out.rows.extend(http);
+                    out.rows.extend(host.rows);
+                    out.certs.extend(host.cert);
                     match nip11 {
                         Some(Got::Row(row)) => out.rows.push(row),
                         Some(Got::Document(found)) => out.documents.push(found),
@@ -524,21 +600,60 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         Ok(out)
     }
 
-    /// The rows of the documents that the checks of a round found (`Checked::documents`), and the `docs` rows that they
-    /// need, once every round before is stored (`documents`).
-    pub async fn settle(&self, store: &Store, found: Vec<Found>) -> Result<Settled, Error> {
-        self.documents.settle(store, found).await
+    /// Completes `checked`, the checks of a judged round, once every round before is stored: the rows of the documents
+    /// that they found (`documents`) and of the addresses that they saw (`places`), and what `stored` keeps of both and
+    /// of the 6 h cadence. Returns the contents that the round stores before its rows.
+    pub async fn settle(
+        &mut self,
+        store: &Store,
+        checked: &mut Checked,
+    ) -> Result<Contents, Error> {
+        let documents = std::mem::take(&mut checked.documents);
+        let settled = self.documents.settle(store, documents).await?;
+        checked.rows.extend(settled.rows);
+        checked.seen.versions = settled.versions;
+        let looked = self
+            .places
+            .look(store, &self.net.table, &checked.rows)
+            .await?;
+        checked.rows.extend(looked.rows);
+        checked.seen.addresses = looked.known;
+        let turns = checked.rows.iter();
+        checked.seen.periodic = turns
+            .filter_map(|r| Some((Periodic::of(r)?, r.at_ms)))
+            .collect();
+        let mut certs = std::mem::take(&mut checked.certs);
+        certs.sort_by_key(|c| c.fingerprint);
+        certs.dedup_by_key(|c| c.fingerprint);
+        let keys: Vec<[u8; 32]> = certs.iter().map(|c| c.fingerprint).collect();
+        let stored = store.stored_certs(&keys).await.map_err(Error::Store)?;
+        certs.retain(|c| !stored.contains(&c.fingerprint));
+        Ok(Contents {
+            docs: settled.docs,
+            certs,
+            ip_info: looked.infos,
+        })
+    }
+
+    /// The `vantage` and the `vantage_asn` of the round that `probe` ended (docs/spec/nip66.md#announcement). An
+    /// address that is not public, behind NAT, says no place. The address goes no further than this.
+    pub(crate) fn vantage(&self, probe: &canary::Probe) -> (String, Option<u32>) {
+        let public = probe.egress().filter(|ip| self.net.guard.public(*ip));
+        self.places.vantage(public)
     }
 
     /// Reads what the checks of the runs before say of this one, from the 24 h before `started`. Into `answered` the
     /// newest census `read` row of each relay that says that the relay answered (`monitor::answered`): the success time
     /// of a relay survives a restart of the census (docs/spec/collect.md#limits, the refusal measure). collect's
     /// answered connections are in its status row. Into `nip11_made` the relays whose last check made its `nip11`
-    /// check.
+    /// check, and into `periodic` the checks of the interval of 6 h that is open.
     async fn read_before(&mut self, store: &Store, started: i64) -> Result<(), Error> {
         let from = system_time(started.saturating_sub(SUCCESS_MS));
         self.nip11_made
             .extend(store.nip11_checked(from).await.map_err(Error::Store)?);
+        let open = system_time(started.saturating_sub(periodic::PERIOD_MS));
+        self.periodic
+            .extend(store.periodic_checks(open).await.map_err(Error::Store)?);
         let rows = store
             .census_rows(from, system_time(started))
             .await
@@ -557,8 +672,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 
     /// Keeps the checks of a stored round (`Checked::seen`): a `dormant` relay with a `recheck_at` is due again only
     /// once its `recheck_at` is after its last check, an `active` `unknown` relay checked has had its first round, the
-    /// relays that a failed probe left due wait for `retry`, and a relay whose check made its `nip11` check makes the
-    /// next one without it.
+    /// relays that a failed probe left due wait for `retry`, a relay whose check made its `nip11` check makes the
+    /// next one without it, a check of the 6 h cadence has had its turn, and an address its rows.
     pub fn stored(&mut self, seen: Seen) {
         for (relay, made) in seen.nip11 {
             if made {
@@ -568,6 +683,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
         }
         self.documents.stored(seen.versions);
+        self.periodic.extend(seen.periodic);
+        self.places.stored(seen.addresses);
         self.dormant_checked.extend(seen.dormant);
         self.first_done.extend(seen.first);
         self.retried.clear();
@@ -581,8 +698,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
 
     /// `rows` are the checks of the probe at the start of the next round, and rows of it: a relay with a result there
     /// gets no second `open` in that round. A failure that says nothing of the relay (`unknown`) is no result, nor
-    /// is the `open` `ok` before it: a relay that takes the `REQ` and never answers is still to be judged.
-    pub fn probed(&mut self, rows: &[CheckRow]) {
+    /// is the `open` `ok` before it: a relay that takes the `REQ` and never answers is still to be judged. The `http`
+    /// rows leave `rows`: the round takes the one of a relay when it is due (`periodic`).
+    pub fn probed(&mut self, rows: &mut Vec<CheckRow>) {
+        let mut https: HashMap<u32, CheckRow> = rows
+            .extract_if(.., |r| r.kind == CheckKind::Http)
+            .map(|r| (r.relay, r))
+            .collect();
         self.probed = rows
             .iter()
             .filter(|r| match r.status {
@@ -592,7 +714,11 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             })
             .map(|r| {
                 let answered = monitor::answered(r.status, r.reason, r.auth_challenge);
-                (RelayId(r.relay), r.kind == CheckKind::Read && answered)
+                let probed = Probed {
+                    answered: r.kind == CheckKind::Read && answered,
+                    http: https.remove(&r.relay),
+                };
+                (RelayId(r.relay), probed)
             })
             .collect();
     }
@@ -612,27 +738,38 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     /// at most `PARALLEL` checks at once.
     async fn hosts(
         &self,
-        by_host: BTreeMap<u32, Vec<(i64, CensusRelay)>>,
-        probed: &HashMap<RelayId, bool>,
+        by_host: BTreeMap<u32, Vec<Due>>,
+        probed: &HashMap<RelayId, Probed>,
         clock: &dyn chain::Clock,
         finished: i64,
     ) -> Vec<(CensusRelay, Done)> {
-        let starts: BTreeSet<i64> = by_host.values().flatten().map(|(at, _)| *at).collect();
+        let starts: BTreeSet<i64> = by_host.values().flatten().map(|d| d.at).collect();
         // One wait on the clock for the whole round, which every host follows.
         let (reached, time) = watch::channel(i64::MIN);
         let places = [PARALLEL, GETS].map(Semaphore::new);
         let mut running: FuturesUnordered<_> = by_host
             .into_values()
             .map(|mut relays| {
-                relays.sort_by_key(|(at, _)| *at);
+                relays.sort_by_key(|d| d.at);
                 let (mut time, places) = (time.clone(), &places);
                 async move {
                     let mut done = Vec::with_capacity(relays.len());
-                    for (at, r) in relays {
+                    // The checks of the host that a relay of it made in this round.
+                    let mut made = Vec::new();
+                    for due in relays {
                         // The round holds the sender, and never closes the places.
-                        let _ = time.wait_for(|t| *t >= at).await;
-                        let probe = probed.get(&r.id).copied();
-                        let d = self.relay(&r, probe, clock, finished, places).await;
+                        let _ = time.wait_for(|t| *t >= due.at).await;
+                        let r = due.relay;
+                        let d = if due.host_only {
+                            let mut host = self.dns(&r, clock, places, &mut made).await;
+                            self.ssl(&r, clock, finished, places, &mut made, &mut host)
+                                .await;
+                            Done::Host(Box::new(host))
+                        } else {
+                            let probe = probed.get(&r.id);
+                            self.relay(&r, probe, clock, finished, places, &mut made)
+                                .await
+                        };
                         done.push((r, d));
                     }
                     done
@@ -658,33 +795,38 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         }
     }
 
-    /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, which `probe` replaces
-    /// (whether the relay answered the probe), then the `nip11` check when it is due with them. It holds one of
+    /// The check of one relay in the round that ends at `finished`: the `open` and the `read`, which `probe` replaces,
+    /// with the `http` row that the `open` gives, then the `dns` check of its host, its `nip11` check and the `ssl`
+    /// check of its host, each when it is due. It holds one of
     /// the first `places` while it can have a connection, and of the second ones too for a `GET`. The turn of the host
     /// comes before the place: a check that waited with a place for the turn of a redirect, which waits for a place,
     /// could hold the round for ever.
     async fn relay(
         &self,
         r: &CensusRelay,
-        probe: Option<bool>,
+        probe: Option<&Probed>,
         clock: &dyn chain::Clock,
         finished: i64,
         places: &[Semaphore; 2],
+        made: &mut Vec<Periodic>,
     ) -> Done {
-        let rows = if probe.is_some() {
-            None
-        } else {
-            match self.open_read(r, clock, finished, &places[0]).await {
-                Ok(rows) => Some(rows),
+        let (rows, http) = match probe {
+            Some(probe) => (None, probe.http.clone()),
+            None => match self.open_read(r, clock, finished, &places[0]).await {
+                Ok((rows, http)) => (Some(rows), Some(http)),
                 Err(done) => return done,
-            }
+            },
         };
-        let answered = probe.unwrap_or_else(|| {
-            rows.as_ref().is_some_and(|[_, read]| {
+        let http = http.filter(|h| self.turn(Periodic::Http(r.id.0), h.at_ms));
+        let answered = match (probe, &rows) {
+            (Some(probe), _) => probe.answered,
+            (None, Some([_, read])) => {
                 monitor::answered(read.status, read.reason, read.auth_challenge)
-            })
-        });
-        let got = match (self.nip11_due(r, answered), &rows) {
+            }
+            (None, None) => false,
+        };
+        let mut host = self.dns(r, clock, places, made).await;
+        let nip11 = match (self.nip11_due(r, answered), &rows) {
             (false, _) => None,
             // The pause that skipped the check skips its `GET`.
             (true, Some([open, _])) if open.status == CheckStatus::Skip => {
@@ -697,7 +839,13 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             }
             (true, _) => self.nip11(r, clock, finished, places).await,
         };
-        Done::Rows(Box::new((rows, got)))
+        self.ssl(r, clock, finished, places, made, &mut host).await;
+        Done::Rows(Box::new(Made {
+            rows,
+            http,
+            nip11,
+            host,
+        }))
     }
 
     /// Whether a check of `r` has a `nip11` check (docs/spec/census.md#cadence): each one after a check that had none,
@@ -817,14 +965,14 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     }
 
     /// The `open` and the `read` of `r` in the round that ends at `finished`, from the turn of its host on: the budget,
-    /// the connection, then the pause of a refused answer. `Err`: no row.
+    /// the connection, then the pause of a refused answer; and the `http` row of the `open`. `Err`: no row.
     async fn open_read(
         &self,
         r: &CensusRelay,
         clock: &dyn chain::Clock,
         finished: i64,
         places: &Semaphore,
-    ) -> Result<[CheckRow; 2], Done> {
+    ) -> Result<([CheckRow; 2], CheckRow), Done> {
         // A round that has ended waits for no turn: another pass can hold it for a whole attempt.
         if clock.now_ms() >= finished {
             return Err(Done::Late);
@@ -847,7 +995,9 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         } = match self.budget(r, at_ms, 0).await {
             Ok(room) => room,
             Err(Held::Paused) => {
-                return Ok([CheckKind::Open, CheckKind::Read].map(|k| Check::Paused(k).row(s)));
+                let paused = |kind| Check::Paused(kind).row(s);
+                let rows = [paused(CheckKind::Open), paused(CheckKind::Read)];
+                return Ok((rows, paused(CheckKind::Http)));
             }
             Err(Held::Late) => return Err(Done::Late),
             Err(Held::Left) => return Err(Done::Left),
@@ -863,7 +1013,8 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             (&open, read.as_ref(), requested),
         )
         .await;
-        Ok([Check::Open(open).row(s), Check::Read(read).row(s)])
+        let http = Check::http(&open).row(s);
+        Ok(([Check::Open(open).row(s), Check::Read(read).row(s)], http))
     }
 
     /// The `GET` of the NIP-11 document of `r` in the round that ends at `finished`, in a turn of its host `GET_GAP`
@@ -1056,6 +1207,7 @@ impl<R: Resolve + Sync> Net<R> {
                     phases: failed.phases,
                     families: failed.families.settled().await,
                     peer,
+                    local: None,
                     kept: failed.kept,
                     cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
@@ -1075,7 +1227,11 @@ impl<R: Resolve + Sync> Net<R> {
                     phases: dialed.phases,
                     families,
                     peer,
-                    kept: Default::default(),
+                    local: dialed.local,
+                    kept: Kept {
+                        server: dialed.server,
+                        ..Kept::default()
+                    },
                     cdn: peer.and_then(|ip| net.table.cdn(ip)).map(str::to_owned),
                     host_sockets,
                 };

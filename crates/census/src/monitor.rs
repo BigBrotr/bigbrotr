@@ -1,6 +1,7 @@
-//! The `open`, `read` and `nip11` checks of a relay (docs/spec/census.md#checks) and their `checks` rows
-//! (docs/spec/census.md#check-result). `Check::row` maps what a dial, a read or a `GET` gave to a row, pure; `Reader`
-//! reads the frames of the answer to the `REQ` of the check, pure. The I/O that feeds them is `checks`.
+//! The checks of a relay and of its host (docs/spec/census.md#checks) and their `checks` rows
+//! (docs/spec/census.md#check-result). `Check::row` maps what a dial, a read, a `GET`, a resolution or a handshake gave
+//! to a row, pure; `Reader` reads the frames of the answer to the `REQ` of the check, pure. The I/O that feeds them is
+//! `checks`; the rows of an address are `places`.
 //!
 //! Every text of a relay is read for its type, its subscription and its prefix. Only the message of a `CLOSED` is
 //! stored, in `reason_text`, with its URLs and addresses replaced; no text of a relay is logged.
@@ -14,8 +15,10 @@ use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_net::dial::{DialError, Kept, Outcomes, Phases, Tcp};
 use bigbrotr_net::fetch::Fail;
 use bigbrotr_net::msg::RelayMsg;
+use bigbrotr_net::records::{Records, Unanswered};
 use bigbrotr_net::refused::{self, Answer};
-use bigbrotr_store::writer::{CheckKind, CheckRow, Family, Tcp as RowTcp};
+use bigbrotr_net::ssl::Handshake;
+use bigbrotr_store::writer::{CheckKind, CheckRow, Family, Tcp as RowTcp, Verify};
 
 use crate::nip11::{self, Bad};
 
@@ -34,7 +37,8 @@ pub const ADDRESS_MARK: &str = "<address>";
 /// The `reason_text` of a refused-class `NOTICE`: the text itself is never stored (docs/spec/census.md#refused).
 pub const NOTICE_TEXT: &str = "NOTICE";
 
-/// The relay a check is of, its host, and the start of the check: the instant of its count in the shared budget.
+/// The relay a check is of (id 0 for a check of its host), its host, and the start of the check: the instant of its
+/// count in the shared budget.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Subject {
     pub relay: RelayId,
@@ -53,7 +57,9 @@ pub struct Open {
     /// The address that the dial reached, also when it failed after TCP connected (`dial::Failed::peer`); `None` when
     /// no TCP connection was made.
     pub peer: Option<IpAddr>,
-    /// The kept headers of an answer other than `101`.
+    /// The source address of the connection, which only the vantage reads (`places`). No row holds it.
+    pub local: Option<IpAddr>,
+    /// The kept headers of an answer other than `101`, and the `Server` of a `101`.
     pub kept: Kept,
     /// The provider of the CDN range that holds `peer`.
     pub cdn: Option<String>,
@@ -142,12 +148,26 @@ pub enum Check {
     Read(Option<Read>),
     /// The `GET` of the NIP-11 document. The `doc` of its row is the version that `documents` chooses.
     Nip11(Result<Document, NoDocument>),
+    /// The `Server` of the answer that made the `open`, empty when it had none; `None` after a failed `open`.
+    Http(Option<String>),
+    /// The records of the host name, and the time that they took.
+    Dns(Records, u32),
+    /// The handshake with a port of the host, and its certificate as `certificates::read` names it.
+    Ssl(Result<Handshake, DialError>, Option<([u8; 32], Verify)>),
+    /// A check that means nothing for the relay or its host.
+    NotApplicable(CheckKind),
     /// The host of the relay is paused after a refused answer: the check of this type did not run
     /// (docs/spec/census.md#cadence).
     Paused(CheckKind),
 }
 
 impl Check {
+    /// The `http` check of the relay that `open` dialled.
+    pub fn http(open: &Open) -> Check {
+        let answered = open.failure.is_none();
+        Check::Http(answered.then(|| open.kept.server.clone().unwrap_or_default()))
+    }
+
     /// The `checks` row of this check of `s`. The round and the monitor are those of the round that takes it.
     pub fn row(&self, s: Subject) -> CheckRow {
         let row = |kind, status| {
@@ -164,6 +184,29 @@ impl Check {
             }
             Check::Read(Some(read)) => read_row(read, row(CheckKind::Read, CheckStatus::Ok)),
             Check::Nip11(got) => nip11_row(got, row(CheckKind::Nip11, CheckStatus::Ok)),
+            Check::Http(None) => {
+                let mut r = row(CheckKind::Http, CheckStatus::Skip);
+                r.reason = Some(CheckReason::Dependency);
+                r
+            }
+            Check::Http(Some(server)) => {
+                let mut r = row(CheckKind::Http, CheckStatus::Ok);
+                (r.http_status, r.server) = (Some(101), Some(server.clone()));
+                r
+            }
+            Check::Dns(records, ms) => {
+                let mut r = dns_row(records, row(CheckKind::Dns, CheckStatus::Ok));
+                r.ms = Some(*ms);
+                r
+            }
+            Check::Ssl(shaken, cert) => {
+                ssl_row(shaken, *cert, row(CheckKind::Ssl, CheckStatus::Ok))
+            }
+            Check::NotApplicable(kind) => {
+                let mut r = row(*kind, CheckStatus::Skip);
+                r.reason = Some(CheckReason::NotApplicable);
+                r
+            }
             Check::Paused(kind) => {
                 let mut r = row(*kind, CheckStatus::Skip);
                 r.reason = Some(CheckReason::Monitor);
@@ -179,14 +222,7 @@ fn open_row(o: &Open, mut r: CheckRow) -> CheckRow {
         (p.ms, p.dns_ms, p.tcp_ms, p.tls_ms, p.upgrade_ms);
     r.tcp_v4 = o.families.v4.map(tcp);
     r.tcp_v6 = o.families.v6.map(tcp);
-    r.family = o.peer.map(|ip| match ip {
-        IpAddr::V4(_) => Family::V4,
-        IpAddr::V6(_) => Family::V6,
-    });
-    r.ip = o.peer.map(|ip| match ip {
-        IpAddr::V4(v4) => v4.to_ipv6_mapped(),
-        IpAddr::V6(v6) => v6,
-    });
+    (r.family, r.ip) = address(o.peer);
     r.cdn = o.cdn.clone().unwrap_or_default();
     r.host_sockets = o.host_sockets;
     let Some(e) = o.failure else {
@@ -203,6 +239,105 @@ fn open_row(o: &Open, mut r: CheckRow) -> CheckRow {
     }
     if r.status != CheckStatus::Skip {
         // Our own words: `DialError` names no URL and no address.
+        r.reason_text = e.to_string();
+    }
+    r
+}
+
+/// The `family` and the `ip` of a row.
+pub(crate) fn address(ip: Option<IpAddr>) -> (Option<Family>, Option<Ipv6Addr>) {
+    match ip {
+        None => (None, None),
+        Some(IpAddr::V4(v4)) => (Some(Family::V4), Some(v4.to_ipv6_mapped())),
+        Some(IpAddr::V6(v6)) => (Some(Family::V6), Some(v6)),
+    }
+}
+
+/// A name with no answer of A, AAAA or NS fails the check, with `timeout` when the time ran out; `cname` and `ptr` stay
+/// empty for a question with no answer (docs/spec/census.md#check-result).
+fn dns_row(records: &Records, mut r: CheckRow) -> CheckRow {
+    let Records {
+        no_name,
+        a,
+        aaaa,
+        cname,
+        ns,
+        ptr,
+    } = records;
+    let mut failed = Vec::new();
+    let mut late = false;
+    for (record, why) in [
+        ("A", a.as_ref().err()),
+        ("AAAA", aaaa.as_ref().err()),
+        ("NS", ns.as_ref().err()),
+    ] {
+        if let Some(why) = why {
+            failed.push(record);
+            late |= *why == Unanswered::Timeout;
+        }
+    }
+    if *no_name || !failed.is_empty() {
+        r.status = CheckStatus::Fail;
+        r.reason = Some(match late {
+            true => CheckReason::Timeout,
+            false => CheckReason::Dns,
+        });
+        r.reason_text = match no_name {
+            true => "NXDOMAIN".to_owned(),
+            false => failed.join(" "),
+        };
+    }
+    r.a = a.clone().unwrap_or_default();
+    r.aaaa = aaaa.clone().unwrap_or_default();
+    r.ns = ns.clone().unwrap_or_default();
+    // The address that the PTR question was for.
+    (r.family, r.ip) = address(r.a.first().copied().map(IpAddr::V4));
+    let answered = |name: &Result<Option<String>, Unanswered>| {
+        let name = name.as_ref().ok()?;
+        Some(name.clone().unwrap_or_default())
+    };
+    (r.cname, r.ptr) = (answered(cname), answered(ptr));
+    r
+}
+
+/// `ok` only for a handshake that ended and a certificate that verifies. A certificate that does not is `tls`, whatever
+/// the handshake came to after it.
+fn ssl_row(
+    shaken: &Result<Handshake, DialError>,
+    cert: Option<([u8; 32], Verify)>,
+    mut r: CheckRow,
+) -> CheckRow {
+    let shaken = match shaken {
+        Ok(shaken) => shaken,
+        Err(e) => {
+            let (status, reason) = undialed(*e);
+            (r.status, r.reason) = (status, Some(reason));
+            if status != CheckStatus::Skip {
+                r.reason_text = e.to_string();
+            }
+            return r;
+        }
+    };
+    r.ms = Some(shaken.ms);
+    (r.family, r.ip) = address(shaken.peer.map(|p| p.ip()));
+    r.cert = cert.map(|(fingerprint, _)| fingerprint);
+    let (verify, failure) = match (cert, shaken.version) {
+        (Some((_, Verify::Ok)), Ok(version)) => {
+            r.tls_version = Some(version.to_owned());
+            (Verify::Ok, None)
+        }
+        (Some((_, Verify::Ok)) | None, Err(e)) => (Verify::Error, Some(e)),
+        (None, Ok(_)) => (Verify::Error, Some(DialError::Tls("no certificate"))),
+        (Some((_, verify)), version) => {
+            r.tls_version = version.ok().map(str::to_owned);
+            let why = DialError::Tls("the certificate does not verify");
+            (verify, Some(why))
+        }
+    };
+    r.verify = Some(verify);
+    if let Some(e) = failure {
+        (r.status, r.reason) = (CheckStatus::Fail, Some(e.reason()));
+        // Our own words, of the handshake and never of the certificate.
         r.reason_text = e.to_string();
     }
     r
@@ -582,6 +717,7 @@ mod tests {
                 v6: Some(Tcp::PortClosed),
             },
             peer: Some(IpAddr::V4(Ipv4Addr::new(192, 0, 2, 1))),
+            local: None,
             kept: Kept::default(),
             cdn: Some("cloudflare".into()),
             host_sockets: 2,

@@ -111,10 +111,11 @@ async fn relay(db: &TempDb, url: &str, state: &str, health: &str) -> RelayId {
     RelayId(u32::try_from(id).unwrap())
 }
 
-/// The rows of each relay, by relay: [open, read, nip11] in the order of the round.
+/// The rows of each relay, by relay: `open`, `read`, `http` when it is due, `nip11`, in the order of the round. The rows
+/// of a host, which name no relay, are for the tests of `monitor.rs`.
 fn by_relay(c: &Checked) -> HashMap<u32, Vec<&CheckRow>> {
     let mut out: HashMap<u32, Vec<&CheckRow>> = HashMap::new();
-    for r in &c.rows {
+    for r in c.rows.iter().filter(|r| r.relay != 0) {
         out.entry(r.relay).or_default().push(r);
     }
     out
@@ -239,13 +240,26 @@ mod monitor {
         let checked = checked.unwrap();
         let rows = by_relay(&checked);
         let of = |i: usize| &rows[&ids[i].0][..2];
-        use CheckKind::{Nip11, Open, Read};
+        use CheckKind::{Http, Nip11, Open, Read};
         use CheckReason as R;
         use CheckStatus::{Fail, Ok, Skip};
         let nip11: Vec<_> = [0, 1, 3, 4, 5, 6]
-            .map(|i| rows[&ids[i].0][2])
+            .map(|i| rows[&ids[i].0][3])
             .map(|r| (r.kind, r.status, r.reason.unwrap(), r.http_status))
             .into();
+        // The `http` row: the status of the upgrade, or `skip` `dependency` after a failed `open`.
+        let http: Vec<_> = (0..7)
+            .map(|i| rows[&ids[i].0][2])
+            .map(|r| (r.kind, r.status, r.reason, r.http_status))
+            .collect();
+        let upgraded = (Http, Ok, None, Some(101));
+        let no_open = (Http, Skip, Some(R::Dependency), None);
+        assert_eq!(
+            http,
+            [
+                upgraded, no_open, upgraded, upgraded, upgraded, no_open, no_open
+            ]
+        );
         let none = (Nip11, Fail, R::Http, Some(404));
         let closed = (Nip11, Fail, R::PortClosed, None);
         let paused = (Nip11, Skip, R::Monitor, None);
@@ -524,7 +538,9 @@ mod counters {
             .round(&store, &Going(&clock), T0, T0 + PERIOD)
             .await
             .unwrap();
-        assert_eq!(checked.rows.len(), 36);
+        // `open`, `read`, `http` and `nip11`.
+        assert!(by_relay(&checked).values().all(|rows| rows.len() == 4));
+        assert_eq!(by_relay(&checked).len(), 12);
         run.stored(std::mem::take(&mut checked.seen));
         commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
         net.set_hostile(0, Some(refuse(429))).unwrap();
@@ -553,7 +569,8 @@ mod counters {
                 .await
                 .unwrap();
             let rows = by_relay(&checked);
-            assert_eq!(checked.rows.len(), 2, "{:?}", checked.rows);
+            assert_eq!(rows.len(), 1, "{:?}", checked.rows);
+            assert_eq!(rows[&ids[i].0].len(), 2, "{:?}", checked.rows);
             assert_eq!(rows[&ids[i].0][0].http_status, Some(429));
         }
 
@@ -703,14 +720,22 @@ mod cadence {
                 .round(&store, &Going(&clock), started, started + SLICE)
                 .await
                 .unwrap();
-            let got: Vec<(CheckStatus, Option<CheckReason>)> =
-                checked.rows.iter().map(|r| (r.status, r.reason)).collect();
-            let want = if k < 2 {
-                vec![skip; 3]
+            let got: Vec<(CheckKind, CheckStatus, Option<CheckReason>)> =
+                kinds(&by_relay(&checked)[&id.0])
+                    .into_iter()
+                    .filter(|r| r.0 != CheckKind::Http)
+                    .collect();
+            let [open, read, nip11] = if k < 2 {
+                [skip; 3]
             } else {
                 let ok = (CheckStatus::Ok, None);
-                vec![ok, ok, (CheckStatus::Fail, Some(CheckReason::Http))]
+                [ok, ok, (CheckStatus::Fail, Some(CheckReason::Http))]
             };
+            let want = [
+                (CheckKind::Open, open.0, open.1),
+                (CheckKind::Read, read.0, read.1),
+                (CheckKind::Nip11, nip11.0, nip11.1),
+            ];
             assert_eq!(got, want, "round {k}");
             census.stored(checked.seen);
         }
@@ -768,7 +793,9 @@ mod cadence {
                 .round(&store, &Going(&clock), started, started + step)
                 .await
                 .unwrap();
-            assert!(c.rows.iter().all(|r| r.relay == down.0), "{:?}", c.rows);
+            // The checks of a host name no relay.
+            let of_relays = |r: &CheckRow| r.relay == 0 || r.relay == down.0;
+            assert!(c.rows.iter().all(of_relays), "{:?}", c.rows);
             checked.extend(
                 c.rows
                     .iter()
@@ -957,7 +984,7 @@ mod host {
             .query(
                 "SELECT relay, host, intDiv(toUnixTimestamp64Milli(at), 3600000) * 3600000 AS hour, \
                    countIf(type = 'open'), countIf(status = 'skip'), countIf(type = 'read'), countIf(type = 'nip11') \
-                 FROM checks WHERE method < 128 GROUP BY relay, host, hour ORDER BY hour, relay",
+                 FROM checks WHERE method < 128 AND relay != 0 GROUP BY relay, host, hour ORDER BY hour, relay",
             )
             .fetch_all()
             .await
@@ -989,7 +1016,7 @@ mod host {
 
     // Property: after a 429 with `Retry-After: 120` the census opens nothing to that host for 120 s, whatever budget is
     // left: the other relays of the host in the same round, and every relay of the host in a round 60 s later, get
-    // `open`, `read` and `nip11` `skip` `monitor` and reach no relay; after the pause the host is checked again. The
+    // `open`, `read`, `http` and `nip11` `skip` `monitor` and reach no relay; after the pause the host is checked again. The
     // pause is in the rows of every relay of the host in PostgreSQL, for collect, from 120 s to 144 s (the spread of
     // 20% never shortens the relay's own value). Source of truth: docs/spec/census.md#refused, #pace rule 4, #cadence;
     // docs/spec/collect.md#backoff; `relay_status` read with SQL and the upgrades that the replay relays counted.
@@ -1043,7 +1070,7 @@ impl chain::Clock for AfterEach<'_> {
 }
 
 // Property: the 300 relays with a check point in one round of 5 min, each on a host of its own, start their checks at
-// these points: each `open` and `read` row has the point of its relay as its `at`, inside the round, no second holds
+// these points: each `open`, `read` and `http` row has the point of its relay as its `at`, inside the round, no second holds
 // more than 5 starts, and each relay gets one connection. Source of truth: docs/spec/census.md#pace, rule 1 ("its check
 // starts at that point of its round, not at the round start") and rule 6 (20 / 4 = 5 opens a second at the default
 // pace); the upgrades that the replay relay counted.
@@ -1088,9 +1115,15 @@ async fn spread_inside_round() {
         .await
         .unwrap();
 
-    assert_eq!(checked.rows.len(), 900);
+    let rows = by_relay(&checked);
+    assert_eq!(rows.len(), 300);
+    assert!(rows.values().all(|of| of.len() == 4));
     let mut starts: HashMap<i64, usize> = HashMap::new();
-    for r in checked.rows.iter().filter(|r| r.kind != CheckKind::Nip11) {
+    for r in rows
+        .values()
+        .flatten()
+        .filter(|r| r.kind != CheckKind::Nip11)
+    {
         assert_eq!((r.status, r.at_ms), (CheckStatus::Ok, points[&r.relay]));
         assert!((T0..T0 + SLICE).contains(&r.at_ms));
         if r.kind == CheckKind::Open {
@@ -1171,8 +1204,13 @@ async fn pause_rounds() {
     let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
     let mut census = Checks::new(&dialer, STILL, None);
     let store = db.store_as("census").await;
-    let paused = [CheckKind::Open, CheckKind::Read, CheckKind::Nip11]
-        .map(|kind| (kind, CheckStatus::Skip, Some(CheckReason::Monitor)));
+    let paused = [
+        CheckKind::Open,
+        CheckKind::Read,
+        CheckKind::Http,
+        CheckKind::Nip11,
+    ]
+    .map(|kind| (kind, CheckStatus::Skip, Some(CheckReason::Monitor)));
 
     let checked = census.round(&store, &clock, T0, T0 + PERIOD).await.unwrap();
     let rows = by_relay(&checked);
@@ -1725,9 +1763,14 @@ mod pace {
             .run(census.round(&store, &census_clock, T0, T0 + PERIOD), reqs)
             .await;
         let checked = checked.unwrap();
-        assert_eq!(checked.rows.len(), 9);
-        let ok = |r: &&CheckRow| r.status == CheckStatus::Ok;
-        assert_eq!(checked.rows.iter().filter(ok).count(), 6);
+        let rows = by_relay(&checked);
+        assert_eq!(rows.len(), 3);
+        // `open`, `read` and `http`; the relays have no NIP-11 document.
+        let ok = |r: &&&CheckRow| r.status == CheckStatus::Ok;
+        assert!(
+            rows.values()
+                .all(|of| of.len() == 4 && of.iter().filter(ok).count() == 3)
+        );
         assert_eq!(seen.last().unwrap().1, [1; 6]);
         // Each relay upgrades at the instant of its `REQ`: the third waits for the room of its `REQ` before its open.
         assert_eq!(first_times(&seen), [0, 21_000, 60_000, 0, 21_000, 60_000]);

@@ -35,6 +35,12 @@ impl Installation {
         (point < finished).then_some(point)
     }
 
+    /// The number of the interval of `period` that holds `at_ms`, for the relay or the host with the number `id`: the
+    /// intervals of each start at an offset of its own, so its checks of one interval do not come with those of all.
+    pub fn interval(self, id: u32, period: i64, at_ms: i64) -> i64 {
+        (at_ms - self.offset(RelayId(id), period)).div_euclid(period)
+    }
+
     /// The time from a boundary to the canary probe.
     pub fn probe_delay_ms(self) -> i64 {
         below(mix(self.0), PROBE_DELAY_MAX_MS + 1)

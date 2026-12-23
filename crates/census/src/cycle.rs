@@ -48,11 +48,12 @@ use tokio::task::JoinHandle;
 use crate::Error;
 use crate::canary::{self, Canary, Probe, Tally};
 use crate::catch_all::Tester;
-use crate::checks::{Checked, Checks, DORMANT_MS, Net, Seen, system_time};
+use crate::checks::{Checks, DORMANT_MS, Net, Seen, system_time};
 use crate::epochs::{Epochs, OpenRound};
 use crate::installation::Installation;
 use crate::judge::{Judge, Span};
 use crate::metrics::CensusMetrics;
+use crate::places::Places;
 use crate::{status, validate};
 
 /// The length of a round: one slice of the clock (start value, docs/spec/census.md#canary).
@@ -140,7 +141,7 @@ pub async fn rounds<R: Resolve + Sync>(
         };
         let mut before = std::mem::take(&mut probed);
         before.retain(|r| (started..finished).contains(&r.at_ms));
-        checks.probed(&before);
+        checks.probed(&mut before);
         checks.pool(canary.pool());
         if sound {
             checks.retry();
@@ -154,23 +155,20 @@ pub async fn rounds<R: Resolve + Sync>(
             sound = probe.passed();
             probed = std::mem::take(&mut probe.rows);
             clock.until(finished.saturating_add(EVIDENCE_WAIT_MS)).await;
-            let Checked {
-                mut rows,
-                documents,
-                mut seen,
-            } = checked?;
+            let mut checked = checked?;
+            let rows = &mut checked.rows;
             rows.append(&mut before);
-            let failed = failures(&rows);
+            let failed = failures(rows);
             if !proved {
                 // The probe that started the round failed: the network can have come back after these checks.
                 rows.iter_mut().for_each(canary::unknown);
             }
             if let Some(lost) = probe.lost() {
                 rows.iter_mut().for_each(|r| canary::without(lost, r));
-                canary::unreached(&mut rows);
+                canary::unreached(rows);
             }
             let mut round = epochs.open().await?;
-            let mut found = judge.read(store, &span, &rows).await?;
+            let mut found = judge.read(store, &span, rows).await?;
             if let Some(lost) = probe.lost() {
                 judge.without(net, lost, &mut found).await;
             }
@@ -189,17 +187,16 @@ pub async fn rounds<R: Resolve + Sync>(
             } else {
                 decision
             };
-            let left = failures(&rows);
+            let left = failures(rows);
+            let seen = &mut checked.seen;
             seen.keep(|relay| !failed.contains(&relay) || left.contains(&relay));
             if !(proved && probe.passed()) {
                 seen.again = failed;
             }
-            let settled = checks.settle(store, documents).await?;
-            rows.extend(settled.rows);
-            seen.versions = settled.versions;
-            round.docs(settled.docs);
-            round.checks(&held.lock, rows).await?;
-            Ok((round, probe, unknown, decision, seen))
+            round.contents(checks.settle(store, &mut checked).await?);
+            round.copies(&held.lock, &checked.through).await?;
+            round.checks(&held.lock, checked.rows).await?;
+            Ok((round, probe, unknown, decision, checked.seen))
         };
         let closed = tokio::select! {
             () = &mut stop => return Ok(()),
@@ -232,6 +229,7 @@ pub async fn rounds<R: Resolve + Sync>(
             }
             wait = (wait * 2).min(RETRY_MAX);
         }
+        let (vantage, vantage_asn) = checks.vantage(&probe);
         let row = RoundRow {
             started_ms: started,
             finished_ms: finished,
@@ -239,8 +237,8 @@ pub async fn rounds<R: Resolve + Sync>(
             unknown,
             subjects: round.subjects(),
             families: probe.families(),
-            vantage: String::new(),
-            vantage_asn: None,
+            vantage,
+            vantage_asn,
         };
         round.send(row, |relay| judge.health(relay)).await?;
         // The chain holds the round: it commits it, or the run ends. Only now are its checks done.
@@ -250,10 +248,11 @@ pub async fn rounds<R: Resolve + Sync>(
     }
 }
 
-/// The relays of the failed `open` and `read` rows of `rows`.
+/// The relays of the failed `open` and `read` rows of `rows`, the evidence of a round.
 fn failures(rows: &[CheckRow]) -> HashSet<RelayId> {
     rows.iter()
-        .filter(|r| r.status == CheckStatus::Fail && r.kind != CheckKind::Nip11)
+        .filter(|r| r.status == CheckStatus::Fail)
+        .filter(|r| matches!(r.kind, CheckKind::Open | CheckKind::Read))
         .map(|r| RelayId(r.relay))
         .collect()
 }
@@ -406,7 +405,7 @@ async fn schema(store: &Store, clock: &dyn Clock) -> Result<SchemaLock, bigbrotr
 /// candidates wait. With
 /// `None` (`relays = "discovered"`) the rounds check every relay of the registry, and a validation pass, then a pass
 /// of step 1 of the alias test (`catch_all::Tester::pass`), on `net` run beside them, at the start and after each
-/// stored epoch once the passes before have ended. `canary` makes the probe at the end of each round. After the stop
+/// stored epoch once the passes before have ended. `places` holds the address databases and the vantage. `canary` makes the probe at the end of each round. After the stop
 /// the chain commits the last closed round, then the run ends. `Err(LockLost)` as soon as the session of the lock
 /// ends, whatever the run waits for then: an open round or its checks, a held chain, a read of the registry counts, a
 /// validation pass or a pass of step 1, the chain that sends an epoch again, or a pause. The chain is stopped first, so
@@ -429,6 +428,7 @@ pub async fn run<R: Resolve + Sync>(
     held: Held,
     net: &Net<R>,
     listed: Option<&[RelayUrl]>,
+    places: Places,
     mut canary: Canary<R>,
     clock: &dyn Clock,
     metrics: &CensusMetrics,
@@ -437,7 +437,7 @@ pub async fn run<R: Resolve + Sync>(
 ) -> Result<(), Error> {
     tokio::pin!(stop);
     let validate = listed.is_none();
-    let mut checks = Checks::new(net, held.of, listed);
+    let mut checks = Checks::new(net, held.of, listed).with_places(places);
     // Kept over a pause, as the checks are: the waits of the endpoints with no result.
     let tester = Tester::new(net);
     let mut held = held;
