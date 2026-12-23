@@ -1917,28 +1917,40 @@ fn a_late_role_is_not_down() {
 
 // status::a_prune_has_collect_wait. Property: while a prune holds its pause and the process of collect lives, collect is
 // `paused` and held by the prune at any age of its last tick, and the verdict is a warning that says so, with no reason
-// and no command, for a start does nothing. A collect that died in the wait is down with its start as the fix. When the
-// pause is free, the session of the last look is at most a tick old, and so is collect, whatever the length of the prune.
+// and no command, for a start does nothing. A collect that died in the wait is down with its start as the fix, and one
+// that gave no new sign for 10 min, before the prune or in it, hangs: it is down with its restart. When the pause is free,
+// the session of the last look is at most a tick old, and so is collect, whatever the length of the prune.
 // Source of truth: docs/spec/flow.md#late-role; docs/spec/collect.md#prune-pause; the ages by hand.
 #[test]
 fn a_prune_has_collect_wait() {
     const HOUR_MS: i64 = 3_600_000;
     let says = "collect waits for a prune: no relay is read until it ends";
-    for (prunes, session, state, verdict, value) in [
+    let start = "docker compose up -d collect";
+    let restart = "docker compose restart collect";
+    for (prunes, session, state, verdict, value, fix) in [
         (
             true,
             Some(5_000),
             RoleState::Paused,
             VerdictState::Warn,
             Some(says),
+            None,
         ),
-        // The pause comes at the next tick of collect.
         (
             true,
-            Some(2 * HOUR_MS),
+            Some(600_000),
             RoleState::Paused,
             VerdictState::Warn,
             Some(says),
+            None,
+        ),
+        (
+            true,
+            Some(600_001),
+            RoleState::Late,
+            VerdictState::Fail,
+            Some("collect late 10 min"),
+            Some(restart),
         ),
         (
             true,
@@ -1946,12 +1958,14 @@ fn a_prune_has_collect_wait() {
             RoleState::Stale,
             VerdictState::Fail,
             Some("collect status row 3600 s old"),
+            Some(start),
         ),
         (
             false,
             Some(10_000),
             RoleState::Running,
             VerdictState::Ok,
+            None,
             None,
         ),
     ] {
@@ -1981,9 +1995,37 @@ fn a_prune_has_collect_wait() {
         );
         let down = verdict == VerdictState::Fail;
         assert_eq!(v.reason.as_deref(), down.then_some("RoleDown"));
-        let start = ["docker compose up -d collect"];
-        assert_eq!(v.fix, if down { &start[..] } else { &[] });
-        assert_eq!(text.contains(start[0]), down, "{text}");
+        assert_eq!(v.fix.first().map(String::as_str), fix);
+        assert_eq!(text.contains(start), fix == Some(start), "{text}");
+    }
+}
+
+// status::a_held_engine_is_no_role_down. Property: a collect that lives and gave no tick for 20 min is `RoleDown`, but
+// while `EngineDown` fires, whose engine holds its tick, the verdict is that alert and collect is late; one with no
+// session is down beside it too, and an alert that ended is no excuse. Source of truth: docs/spec/flow.md#late-role; the
+// ages and the row of the alert written here.
+#[test]
+fn a_held_engine_is_no_role_down() {
+    const LAST: i64 = NOW - 20 * 60_000;
+    let fires = alert("EngineDown", Some(LAST), None, None);
+    let ended = alert("EngineDown", Some(LAST), Some(NOW - 1_000), None);
+    for (alerts, lives, state, reason) in [
+        (vec![], true, RoleState::Late, "RoleDown"),
+        (vec![ended], true, RoleState::Late, "RoleDown"),
+        (vec![fires.clone()], true, RoleState::Late, "EngineDown"),
+        (vec![fires], false, RoleState::Stale, "RoleDown"),
+    ] {
+        let mut rows = rows(governor(LAST, Some(part(LAST))));
+        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        rows.alerts = alerts;
+        if lives {
+            rows.sessions
+                .insert("collect".to_owned(), Some(at(LAST - 60_000)));
+        }
+        let doc = build(&rows, &derived(), NOW).unwrap().doc;
+        assert_eq!(doc.verdict.state, VerdictState::Fail);
+        assert_eq!(doc.verdict.reason.as_deref(), Some(reason));
+        assert_eq!(doc.roles.collect.unwrap().state, state);
     }
 }
 
