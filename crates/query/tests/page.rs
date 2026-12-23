@@ -140,7 +140,7 @@ async fn envelope_schema() {
                 break;
             }
         }
-        let doc = valid("count", &q.count(&f, ANSWER).await.unwrap());
+        let doc = valid("count", &q.count(&f, None, ANSWER).await.unwrap());
         let of_count = [
             "format",
             "count",
@@ -179,7 +179,7 @@ async fn skipped_kinds() {
         let page = q.events(&f, None, ANSWER).await.unwrap();
         assert_eq!(page.skipped_kinds, [4, 20001]);
         assert_eq!((ids_of(&page).len(), page.missing.0.len()), (5, 0));
-        let count = q.count(&f, ANSWER).await.unwrap();
+        let count = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(
             (count.count, count.skipped_kinds),
             (Some(5), vec![4, 20001])
@@ -188,7 +188,7 @@ async fn skipped_kinds() {
         let f = filter(&format!(r#"{{"kinds": [4, 20001], "sort": "{sort}"}}"#));
         let reads = Reads::from_now(&db).await;
         let page = q.events(&f, None, ANSWER).await.unwrap();
-        let count = q.count(&f, ANSWER).await.unwrap();
+        let count = q.count(&f, None, ANSWER).await.unwrap();
         assert_eq!(reads.statements(&db).await, 0);
         let missing = |field: &str| vec![(field.to_owned(), MissingWord::NotCollected)];
         assert_eq!((&page.items, &page.page.next), (&None, &None));

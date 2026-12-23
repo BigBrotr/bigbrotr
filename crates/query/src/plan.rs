@@ -1,5 +1,8 @@
-//! The read path of a filter (docs/spec/api.md#read-paths): one path per filter shape, the first row of the table that
-//! the filter allows. Pure: the table test of `choose` is the whole rule.
+//! The read path of a filter (docs/spec/api.md#read-paths): every table that can lead to the events of the filter, the
+//! conditions that each path leaves to the body or to the sightings, and the rows that a path costs, from the estimate
+//! of each of its tables. Pure: `walk` asks the engine for the estimates and reads the cheapest path.
+
+use std::fmt;
 
 use crate::filter::{EventSort, Filter};
 
@@ -12,21 +15,20 @@ pub enum Plan {
     Address,
     /// `authors` + `kinds`: the key of `events`.
     EventsKey,
-    /// `authors` without `kinds`: `by_author`, then the key of `events`.
+    /// `authors`: `by_author`, then the key of `events`.
     ByAuthor,
     /// A single-letter tag: `tags`, then the key of `events`.
     Tags,
-    /// `kinds`, no author, no tag: `by_time`, then the key of `events` (the global feed).
+    /// `kinds`, or only `since` / `until`, or no field: `by_time`, then the key of `events`.
     ByTime,
-    /// Only `since` / `until`, or no field: `by_time` on the window, with no condition on the kind.
-    Window,
     /// `sort = arrived_ms`: the walk of `by_arrival` (docs/spec/api.md#arrival).
     Arrival,
-    /// `relay` with no field that an earlier row reads: `sightings` by `created_at`, then `id_index` and the key of
-    /// `events`.
+    /// `relay`: `sightings` by `created_at`, then `id_index` and the key of `events`.
     RelaySightings,
     /// `search` (NIP-50, v0.9).
     Search,
+    /// A count of whole days of kinds: `kind_day` (docs/spec/api.md#counts).
+    KindDay,
 }
 
 impl Plan {
@@ -37,197 +39,319 @@ impl Plan {
             Plan::EventsKey => "events_key",
             Plan::ByAuthor => "by_author",
             Plan::Tags => "tags",
-            Plan::ByTime | Plan::Window => "by_time",
+            Plan::ByTime => "by_time",
             Plan::Arrival => "arrival",
             Plan::RelaySightings => "relay_sightings",
             Plan::Search => "search",
+            Plan::KindDay => "kind_day",
         }
     }
 }
 
-/// The first path of docs/spec/api.md#read-paths that `f` allows. A path by `created_at` gives no arrival order, so
-/// `sort = arrived_ms` allows only its own row; `relay` and `search` are rows of their own only when no earlier row
-/// reads the filter, and are a condition on the rows of that row otherwise.
-pub fn choose(f: &Filter) -> Plan {
-    if f.sort == EventSort::ArrivedMs {
-        Plan::Arrival
-    } else if !f.ids.is_empty() {
-        Plan::IdIndex
-    } else if !f.coordinates.is_empty() {
-        Plan::Address
-    } else if !f.authors.is_empty() && !f.kinds.is_empty() {
-        Plan::EventsKey
-    } else if !f.authors.is_empty() {
-        Plan::ByAuthor
-    } else if !f.tags.is_empty() {
-        Plan::Tags
-    } else if !f.kinds.is_empty() {
-        Plan::ByTime
-    } else if f.relay.is_none() && f.search.is_none() {
-        Plan::Window
-    } else if f.relay.is_some() {
-        Plan::RelaySightings
-    } else {
-        Plan::Search
+/// A table whose key leads to events by a field of the filter. Each holds more fields than the one of its key: `events`
+/// the authors, the kinds and the tags, `by_author` the kinds, `tags` the kinds and the authors, `by_time` the authors,
+/// `sightings` the kinds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Table {
+    Events,
+    ByAuthor,
+    /// The rows of the values of this letter.
+    Tags(char),
+    ByTime,
+    Sightings,
+}
+
+impl Table {
+    /// The plan of a path whose main table this is.
+    pub fn plan(self) -> Plan {
+        match self {
+            Table::Events => Plan::EventsKey,
+            Table::ByAuthor => Plan::ByAuthor,
+            Table::Tags(_) => Plan::Tags,
+            Table::ByTime => Plan::ByTime,
+            Table::Sightings => Plan::RelaySightings,
+        }
     }
+}
+
+/// One way to the events of a filter: the rows of `main`, newest first, that are also in each of `sets`, then what is
+/// `open`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Path {
+    pub main: Table,
+    /// Read whole for each statement, and held in memory: the positions of another condition.
+    pub sets: Vec<Table>,
+    /// Tags of the filter that only the body of each row shows.
+    pub has_open_tags: bool,
+    /// The relay of the filter is looked up in `sightings` for each row.
+    pub has_open_relay: bool,
+}
+
+/// The rows of one granule of `events`: what one body costs in each part of its month.
+const BODY: u64 = 1_024;
+/// The rows of one granule of `sightings`: what the relay of one event costs in each part of its month.
+const SEEN: u64 = 8_192;
+/// How much more a row of a set costs than one that is only read: the engine hashes it (measured: 3 M rows in a set
+/// take 2.5 s and 805 MB, 0.2 s as the main table).
+const HASHED: u64 = 2;
+
+impl Path {
+    fn new(main: Table, f: &Filter) -> Path {
+        let has_open_tags = match main {
+            Table::Events => false,
+            Table::Tags(_) => f.tags.len() > 1,
+            _ => !f.tags.is_empty(),
+        };
+        Path {
+            main,
+            sets: Vec::new(),
+            has_open_tags,
+            has_open_relay: f.relay.is_some() && main != Table::Sightings,
+        }
+    }
+
+    /// The path with the tags of `f`, but its own, as sets.
+    fn joined(mut self, f: &Filter) -> Path {
+        let letters = f.tags.keys().map(|letter| Table::Tags(*letter));
+        self.sets.extend(letters.filter(|t| *t != self.main));
+        self.has_open_tags = false;
+        self
+    }
+
+    /// Whether each row of the tables is an event of the filter, but for what a prefix hides.
+    pub(crate) fn holds_all(&self) -> bool {
+        !self.has_open_tags && !self.has_open_relay
+    }
+
+    pub(crate) fn tables(&self) -> impl Iterator<Item = Table> {
+        std::iter::once(self.main).chain(self.sets.iter().copied())
+    }
+
+    /// The rows that the whole range of the filter costs by this path, from the rows of each table in it: every page
+    /// covers the same part of the range on each path, so the cheapest whole is the cheapest page. `items`: the bodies of
+    /// a page, none for a count.
+    fn cost(&self, items: u64, rows: &impl Fn(Table) -> u64) -> u64 {
+        let sets = self.sets.iter().map(|t| rows(*t).saturating_mul(HASHED));
+        let read = sets.fold(rows(self.main), u64::saturating_add);
+        // no more events than the smallest of its tables has rows
+        let events = self.tables().map(rows).min().unwrap_or(0);
+        let mut each = 0;
+        if self.has_open_tags || (self.has_open_relay && items > 0) {
+            each += BODY;
+        }
+        if self.has_open_relay {
+            each += SEEN;
+        }
+        let of_events = if each == 0 {
+            events.min(items).saturating_mul(BODY)
+        } else {
+            events.saturating_mul(each)
+        };
+        read.saturating_add(of_events)
+    }
+}
+
+/// `Events`, `Tags('t') with Tags('p')`: for a test.
+impl fmt::Display for Path {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?}", self.main)?;
+        for set in &self.sets {
+            write!(f, " with {set:?}")?;
+        }
+        Ok(())
+    }
+}
+
+/// The one plan of a filter that names its events, or its order; `None` for a filter that a walk by `created_at`
+/// answers by one of `paths`.
+pub fn fixed(f: &Filter) -> Option<Plan> {
+    if f.sort == EventSort::ArrivedMs {
+        Some(Plan::Arrival)
+    } else if !f.ids.is_empty() {
+        Some(Plan::IdIndex)
+    } else if !f.coordinates.is_empty() {
+        Some(Plan::Address)
+    } else {
+        f.search.is_some().then_some(Plan::Search)
+    }
+}
+
+/// Every path to the events of `f` newest first, none twice, at least one. Each gives the same events in the same order.
+pub fn paths(f: &Filter) -> Vec<Path> {
+    let path = |main| Path::new(main, f);
+    let mut paths = Vec::new();
+    // one key range of `events` holds one author and one kind, and nothing else: no other table of these two is less
+    let is_one = f.authors.len() == 1 && f.kinds.len() == 1;
+    if !f.authors.is_empty() && !f.kinds.is_empty() {
+        paths.push(path(Table::Events));
+    }
+    if !f.authors.is_empty() && !is_one {
+        paths.push(path(Table::ByAuthor));
+    }
+    for letter in f.tags.keys() {
+        let tags = path(Table::Tags(*letter));
+        if tags.has_open_tags {
+            paths.push(tags.clone().joined(f));
+        }
+        paths.push(tags);
+    }
+    if !f.kinds.is_empty() && !is_one {
+        paths.push(path(Table::ByTime));
+    }
+    if f.relay.is_some() {
+        let mut seen = path(Table::Sightings).joined(f);
+        // `tags` holds the authors too
+        if seen.sets.is_empty() && !f.authors.is_empty() {
+            seen.sets.push(Table::ByAuthor);
+        }
+        paths.push(seen);
+    }
+    if paths.is_empty() {
+        paths.push(path(Table::ByTime));
+    }
+    paths
+}
+
+/// The path of `paths` that costs the fewest rows for a page of `items`, or for a count (0); the first of equal ones.
+pub(crate) fn cheapest(paths: Vec<Path>, items: u64, rows: impl Fn(Table) -> u64) -> Option<Path> {
+    paths.into_iter().min_by_key(|p| p.cost(items, &rows))
 }
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeMap;
+    use std::collections::HashMap;
 
-    use bigbrotr_core::nip19::Coordinate;
-    use bigbrotr_core::url::canonical;
-    use bigbrotr_core::{EventId, Kind, PubKey};
+    use super::{Plan, Table, cheapest, fixed, paths};
+    use crate::filter::Filter;
 
-    use super::{Plan, choose};
-    use crate::filter::{EventSort, Filter};
-
-    fn filter(edit: impl FnOnce(&mut Filter)) -> Filter {
-        let mut f = Filter {
-            limit: 100,
-            ..Filter::default()
-        };
-        edit(&mut f);
-        f
+    fn filter(json: &str) -> Filter {
+        Filter::parse(json.as_bytes(), 0).unwrap()
     }
 
-    // Property: one filter per row of the table gets the path of its row, and a filter that two rows allow gets the
-    // earlier one. Source of truth: the table of docs/spec/api.md#read-paths, row by row, read by hand.
+    const A: &str =
+        r#""authors": ["1111111111111111111111111111111111111111111111111111111111111111"]"#;
+    const RELAY: &str = r#""relay": "wss://relay.example.com""#;
+
+    // Property: a filter that names its events or its order has one plan, whatever else it holds: arrival, then ids,
+    // then coordinates, then search; any other filter has none. Source of truth: the first rows of the table of
+    // docs/spec/api.md#read-paths, read by hand.
     #[test]
-    fn choose_table() {
-        let id = EventId([1; 32]);
-        let pk = PubKey([2; 32]);
-        let address = Coordinate {
-            kind: Kind(30023),
-            pubkey: pk,
-            d: "a".to_owned(),
-        };
-        let relay = canonical("wss://relay.example.com").unwrap();
-        let tag = BTreeMap::from([('t', vec!["nostr".to_owned()])]);
-        let rows: Vec<(&str, Filter, Plan)> = vec![
-            ("ids", filter(|f| f.ids = vec![id]), Plan::IdIndex),
-            (
-                "coordinates",
-                filter(|f| f.coordinates = vec![address.clone()]),
-                Plan::Address,
-            ),
-            (
-                "authors + kinds",
-                filter(|f| {
-                    f.authors = vec![pk];
-                    f.kinds = vec![1];
-                }),
-                Plan::EventsKey,
-            ),
-            ("authors", filter(|f| f.authors = vec![pk]), Plan::ByAuthor),
-            ("one tag", filter(|f| f.tags = tag.clone()), Plan::Tags),
-            ("kinds", filter(|f| f.kinds = vec![1]), Plan::ByTime),
-            (
-                "kinds + time",
-                filter(|f| {
-                    f.kinds = vec![1];
-                    f.since = Some(10);
-                    f.until = Some(20);
-                }),
-                Plan::ByTime,
-            ),
-            ("only since", filter(|f| f.since = Some(10)), Plan::Window),
-            ("nothing", filter(|_| ()), Plan::Window),
-            (
-                "arrival",
-                filter(|f| f.sort = EventSort::ArrivedMs),
-                Plan::Arrival,
-            ),
-            (
-                "relay",
-                filter(|f| f.relay = Some(relay.clone())),
-                Plan::RelaySightings,
-            ),
-            (
-                "relay + time",
-                filter(|f| {
-                    f.relay = Some(relay.clone());
-                    f.since = Some(10);
-                }),
-                Plan::RelaySightings,
-            ),
-            (
-                "search",
-                filter(|f| f.search = Some("relays".to_owned())),
-                Plan::Search,
-            ),
-            // two rows: the earlier one
-            (
-                "ids + coordinates",
-                filter(|f| {
-                    f.ids = vec![id];
-                    f.coordinates = vec![address.clone()];
-                }),
-                Plan::IdIndex,
-            ),
-            (
-                "ids + authors + kinds",
-                filter(|f| {
-                    f.ids = vec![id];
-                    f.authors = vec![pk];
-                    f.kinds = vec![1];
-                }),
-                Plan::IdIndex,
-            ),
-            (
-                "coordinates + tag",
-                filter(|f| {
-                    f.coordinates = vec![address.clone()];
-                    f.tags = tag.clone();
-                }),
-                Plan::Address,
-            ),
-            (
-                "authors + tag",
-                filter(|f| {
-                    f.authors = vec![pk];
-                    f.tags = tag.clone();
-                }),
-                Plan::ByAuthor,
-            ),
-            (
-                "tag + kinds",
-                filter(|f| {
-                    f.tags = tag.clone();
-                    f.kinds = vec![7];
-                }),
-                Plan::Tags,
-            ),
-            (
-                "kinds + relay",
-                filter(|f| {
-                    f.kinds = vec![1];
-                    f.relay = Some(relay.clone());
-                }),
-                Plan::ByTime,
-            ),
-            (
-                "relay + search",
-                filter(|f| {
-                    f.relay = Some(relay.clone());
-                    f.search = Some("x".to_owned());
-                }),
-                Plan::RelaySightings,
-            ),
-            (
-                "ids + arrival",
-                filter(|f| {
-                    f.ids = vec![id];
-                    f.sort = EventSort::ArrivedMs;
-                }),
-                Plan::Arrival,
-            ),
-        ];
-        for (row, f, plan) in rows {
-            assert_eq!(choose(&f), plan, "{row}");
+    fn plans_that_are_fixed() {
+        let id = r#""ids": ["0101010101010101010101010101010101010101010101010101010101010101"]"#;
+        let address = r#""coordinates": ["30023:1111111111111111111111111111111111111111111111111111111111111111:a"]"#;
+        for (fields, plan) in [
+            (vec![id], Some(Plan::IdIndex)),
+            (vec![address], Some(Plan::Address)),
+            (vec![id, address, A], Some(Plan::IdIndex)),
+            (vec![address, r##""#t": ["x"]"##], Some(Plan::Address)),
+            (vec![r#""search": "x""#, RELAY], Some(Plan::Search)),
+            (vec![id, r#""sort": "arrived_ms""#], Some(Plan::Arrival)),
+            (vec![A, r#""kinds": [1]"#, RELAY], None),
+            (vec![], None),
+        ] {
+            let json = format!("{{{}}}", fields.join(", "));
+            assert_eq!(fixed(&filter(&json)), plan, "{json}");
         }
-        assert_eq!(Plan::Window.as_str(), "by_time");
-        assert_eq!(Plan::RelaySightings.as_str(), "relay_sightings");
+    }
+
+    // Property: each filter has the paths of its fields, the conditions that a path leaves open included. Source of
+    // truth: the table of docs/spec/api.md#read-paths, read by hand.
+    #[test]
+    fn paths_of_each_filter() {
+        let two = r#""authors": ["1111111111111111111111111111111111111111111111111111111111111111", "22222222222222222222222222222222222222222222222222222222222222ff"]"#;
+        let of = |fields: &[&str]| -> Vec<String> {
+            let paths = paths(&filter(&format!("{{{}}}", fields.join(", "))));
+            let open = |tags: bool, relay: bool| match (tags, relay) {
+                (true, true) => ", then tags, relay",
+                (true, false) => ", then tags",
+                (false, true) => ", then relay",
+                (false, false) => "",
+            };
+            let text = |p: &super::Path| format!("{p}{}", open(p.has_open_tags, p.has_open_relay));
+            paths.iter().map(text).collect()
+        };
+        let (kinds, t, p) = (r#""kinds": [1]"#, r##""#t": ["x"]"##, r##""#p": ["y"]"##);
+        for (fields, expected) in [
+            (&[][..], &["ByTime"][..]),
+            (&[r#""since": 1"#], &["ByTime"]),
+            (&[kinds], &["ByTime"]),
+            (&[A], &["ByAuthor"]),
+            // one range of one key: no other table has fewer rows
+            (&[A, kinds], &["Events"]),
+            (&[two, kinds], &["Events", "ByAuthor", "ByTime"]),
+            (&[t], &["Tags('t')"]),
+            (&[t, kinds], &["Tags('t')", "ByTime, then tags"]),
+            (
+                &[t, p],
+                &[
+                    "Tags('p') with Tags('t')",
+                    "Tags('p'), then tags",
+                    "Tags('t') with Tags('p')",
+                    "Tags('t'), then tags",
+                ],
+            ),
+            (&[A, kinds, t], &["Events", "Tags('t')"]),
+            (&[RELAY], &["Sightings"]),
+            (&[RELAY, kinds], &["ByTime, then relay", "Sightings"]),
+            (
+                &[RELAY, A],
+                &["ByAuthor, then relay", "Sightings with ByAuthor"],
+            ),
+            (
+                &[RELAY, A, t],
+                &[
+                    "ByAuthor, then tags, relay",
+                    "Tags('t'), then relay",
+                    "Sightings with Tags('t')",
+                ],
+            ),
+        ] {
+            assert_eq!(of(fields), expected, "{fields:?}");
+        }
+    }
+
+    // Property: the path with the fewest rows is taken: the rare field leads whatever its place in the filter; two
+    // popular tags are intersected in the locators and not in the bodies; a rare tag looks its few events up on the
+    // relay; of equal ones the first. Source of truth: the rows of each path, by hand.
+    #[test]
+    fn cheapest_of_the_estimates() {
+        let of = |json: &str, items: u64, rows: &[(Table, u64)]| {
+            let rows: HashMap<Table, u64> = rows.iter().copied().collect();
+            let path = cheapest(paths(&filter(json)), items, |table| rows[&table]);
+            path.unwrap().to_string()
+        };
+        let (t, p) = (Table::Tags('t'), Table::Tags('p'));
+        let tags = r##"{"#t": ["x"], "#p": ["y"]}"##;
+        let popular = 3_000_000;
+        assert_eq!(
+            of(tags, 101, &[(t, popular), (p, popular)]),
+            "Tags('p') with Tags('t')"
+        );
+        assert_eq!(
+            of(tags, 101, &[(t, 8_192), (p, popular)]),
+            "Tags('p') with Tags('t')"
+        );
+        assert_eq!(
+            of(tags, 101, &[(t, popular), (p, 8_192)]),
+            "Tags('t') with Tags('p')"
+        );
+        // the bodies of a few rows cost less than a table of 200 M
+        assert_eq!(of(tags, 101, &[(t, 8_192), (p, 200_000_000)]), "Tags('t')");
+        let kinds = r##"{"kinds": [1], "#t": ["x"]}"##;
+        assert_eq!(
+            of(kinds, 101, &[(Table::ByTime, popular), (t, 8_192)]),
+            "Tags('t')"
+        );
+        let relay = format!(r##"{{"#t": ["x"], {RELAY}}}"##);
+        let seen = (Table::Sightings, 1_000_000_000);
+        assert_eq!(of(&relay, 101, &[(t, 8_192), seen]), "Tags('t')");
+        let seen = (Table::Sightings, 8_192);
+        assert_eq!(
+            of(&relay, 101, &[(t, popular), seen]),
+            "Sightings with Tags('t')"
+        );
+        // an estimate that the engine refused is the largest, and no sum of two passes it
+        let refused = (t, u64::MAX);
+        assert_eq!(of(kinds, 0, &[(Table::ByTime, 1), refused]), "ByTime");
     }
 }

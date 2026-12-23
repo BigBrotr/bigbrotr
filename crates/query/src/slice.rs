@@ -4,8 +4,10 @@
 
 /// The length of the first slice; a slice over it takes at most a quarter of the budget.
 const HOUR: u64 = 3_600;
-/// Each slice is this many times as long as the one before it.
+/// Each slice of a page is this many times as long as the one before it.
 const GROWTH: u64 = 16;
+/// The same for a count, whose slices are as long as its memory lets them be.
+const GROWTH_OF_COUNT: u64 = 2;
 /// The numbers of an hour of epochs: a number is a millisecond (docs/spec/flow.md#epoch-number).
 const HOUR_OF_EPOCHS: u64 = HOUR * 1_000;
 
@@ -42,7 +44,7 @@ impl Share {
 pub(crate) struct Slice {
     pub(crate) from: u64,
     /// `None`: no end, also after the request.
-    to: Option<u64>,
+    pub(crate) to: Option<u64>,
     /// Its seconds up to the second of the request, at least 1: the time after the request does not count.
     len: u64,
 }
@@ -55,6 +57,7 @@ pub(crate) struct Slicer {
     share: Share,
     /// The length of the next slice; `None` before the first one.
     len: Option<u64>,
+    growth: u64,
 }
 
 impl Slicer {
@@ -64,6 +67,16 @@ impl Slicer {
             now,
             share: Share::new(budget),
             len: None,
+            growth: GROWTH,
+        }
+    }
+
+    /// The slices of a count, the first one the whole range.
+    pub(crate) fn of_count(since: Option<u64>, now: u64, budget: u64) -> Slicer {
+        Slicer {
+            len: Some(u64::MAX),
+            growth: GROWTH_OF_COUNT,
+            ..Slicer::new(since, now, budget)
         }
     }
 
@@ -121,7 +134,7 @@ impl Slicer {
 
     /// The newest second below `s`, which was read to its end; `None` when the range of the filter ends with `s`.
     pub(crate) fn below(&mut self, s: &Slice) -> Option<u64> {
-        self.len = Some(s.len.saturating_mul(GROWTH));
+        self.len = Some(s.len.saturating_mul(self.growth));
         s.from.checked_sub(1).filter(|top| *top >= self.since)
     }
 }

@@ -103,7 +103,7 @@ async fn page(q: &Query, json: &str) -> Answer<Vec<String>> {
 }
 
 async fn count(q: &Query, json: &str) -> Answer<Option<u64>> {
-    Ok(answer(q.count(&filter(json), ANSWER).await)?.count)
+    Ok(answer(q.count(&filter(json), None, ANSWER).await)?.count)
 }
 
 /// The ids of the stored events with `cond`, sorted.

@@ -13,6 +13,7 @@
 //! of its user.
 
 mod arrival;
+mod count;
 mod marks;
 
 use std::collections::{HashMap, HashSet};
@@ -30,6 +31,7 @@ use serde::Deserialize;
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
 use crate::filter::{Filter, coordinate_text, invalid};
+use crate::plan::{self, Path, Table};
 use crate::slice::{Slice, Slicer};
 use crate::{Budget, Estimate, Plan, Query, ReadError, TooBroad};
 
@@ -133,10 +135,12 @@ impl Body {
 pub(crate) struct Id {
     id: String,
     created_at: u64,
+    kind: u16,
 }
 
 impl Item for Id {
-    const COLUMNS: &'static str = "lower(hex(e.id)) AS id, e.created_at AS created_at";
+    const COLUMNS: &'static str =
+        "lower(hex(e.id)) AS id, e.created_at AS created_at, e.kind AS kind";
     fn created_at(&self) -> u64 {
         self.created_at
     }
@@ -258,40 +262,53 @@ enum Member<'m> {
     Filter,
 }
 
-/// What a path reads newest first, for any range of `created_at` and from any position in it.
-struct Source {
-    /// The statement up to its range: the columns, the table, the conditions on the key.
-    select: String,
-    /// The columns of the order: `created_at`, then the id or its prefix.
-    at: &'static str,
+/// The rows of one table that hold conditions of a filter.
+struct Rows {
+    /// The table and its conditions, up to a range of `created_at`.
+    from: String,
+    /// The columns with the author and the id, or their prefixes; no author in `sightings`.
+    pk: Option<&'static str>,
     id: &'static str,
-    /// What follows `LIMIT n`.
-    tail: String,
-    /// The key holds one value before `created_at`, or starts with it: the engine reads in key order and stops at the
-    /// `LIMIT`. Every other read sorts each row of its range.
-    in_order: bool,
     /// The bytes of the id that a row holds.
     bytes: usize,
-    /// The table that can lack the row of an event of the walk.
+    /// The key holds one value before `created_at`, or starts with it: the engine reads in key order.
+    in_order: bool,
+    /// The table is a locator, which can lack the row of an event.
     locator: Option<Locator>,
 }
+
+/// What a path reads newest first, for any range of `created_at` and from any position in it.
+struct Source {
+    main: Rows,
+    /// Each set: the key of a row of the main table that must be in it, and its statement up to its range.
+    sets: Vec<(&'static str, String)>,
+    /// The locators of the path: a row that one lacks is an event that the walk misses.
+    locators: Vec<Locator>,
+}
+
+/// The most rows of a set of a page: the engine holds each in memory, about 270 bytes (measured on 26.8.73), and an
+/// anonymous query has 1 GB at most.
+const SET: u64 = 1_000_000;
 
 /// What one request read for its page.
 pub(crate) struct Read {
     pub(crate) items: Vec<EventItem>,
     /// `not_found` of docs/spec/api.md#res-events.
     pub(crate) not_found: Option<Vec<String>>,
-    /// The position that `next` holds.
+    /// The position that `next` holds; `None` at the end.
     pub(crate) next: Option<Key>,
+    /// The path of the page.
+    pub(crate) plan: Plan,
 }
 
 /// One request on a path that reads newest first.
 struct Walk<'w> {
     f: &'w Filter,
     page: Option<Key>,
+    path: &'w Path,
     source: Source,
-    /// The look at `source.locator` before the walk.
-    before: Option<Look>,
+    /// The look at `id_index` before the walk, for the path of a relay.
+    index: Option<Look>,
 }
 
 /// Where a walk goes on: the newest second left to read (`None`: no end), and in that second the ids of a condition.
@@ -302,15 +319,16 @@ struct Start {
 
 impl Walk<'_> {
     /// The start of the walk: after `page`, else at `until`. Where a row holds a prefix of the id, the group of the
-    /// cursor's id is read again: the bodies decide which of it come after the cursor.
+    /// cursor's id is read again, unless the cursor is at its end: the bodies decide which of it come after the cursor.
     fn first(&self) -> Start {
         match self.page {
             Some(k) if self.f.until.is_none_or(|until| k.at <= until) => {
-                let bytes = self.source.bytes;
-                let from = if bytes < k.id.0.len() { ">=" } else { ">" };
+                let (head, rest) = k.id.0.split_at(self.source.main.bytes);
+                let is_end = rest.iter().all(|b| *b == 0xff);
+                let from = if is_end { ">" } else { ">=" };
                 Start {
                     at: Some(k.at),
-                    ids: Some(format!("{from} {}", unhex(&k.id.0[..bytes]))),
+                    ids: Some(format!("{from} {}", unhex(head))),
                 }
             }
             _ => Start::at(self.f.until),
@@ -332,31 +350,185 @@ impl Start {
     }
 }
 
-impl Source {
-    /// The rows of `slice` from `start`, which is in it.
-    fn range(&self, slice: &Slice, start: &Start) -> String {
-        let (at, id) = (self.at, self.id);
-        let mut sql = format!("{} AND {at} >= {}", self.select, slice.from);
-        if let Some(top) = start.at {
-            sql.push_str(&format!(" AND {at} <= {top}"));
-            if let Some(ids) = &start.ids {
-                sql.push_str(&format!(
-                    " AND ({at} < {top} OR ({at} = {top} AND {id} {ids}))"
-                ));
+impl Rows {
+    /// The rows of `table` for `f`; `relay` are the addresses of its relay. A condition is written `column = value` for
+    /// one value (`one_of`).
+    fn of(table: Table, f: &Filter, relay: &[u32]) -> Rows {
+        let kinds = (!f.kinds.is_empty()).then(|| one_of("kind", &f.kinds));
+        let authors = |column: &str, bytes: usize| {
+            let mut all: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..bytes])).collect();
+            all.sort();
+            all.dedup();
+            (!all.is_empty()).then(|| (one_of(column, &all), all.len() == 1))
+        };
+        let (table, key, other, pk, id, bytes, in_order, locator) = match table {
+            Table::Events => {
+                let (authors, is_one) = authors("pubkey", 32).unzip();
+                let in_order = is_one == Some(true) && f.kinds.len() == 1;
+                let key = [kinds, authors].into_iter().flatten().collect::<Vec<_>>();
+                let tags = (!f.tags.is_empty()).then(|| tagged(f, "tags"));
+                let (key, pk) = (Some(key.join(" AND ")), Some("pubkey"));
+                ("events", key, tags, pk, "id", 32, in_order, None)
             }
+            Table::ByAuthor => {
+                let (key, is_one) = authors("pk8", 8).unzip();
+                let (in_order, locator) = (is_one == Some(true), Some(Locator::ByAuthor));
+                (
+                    "by_author",
+                    key,
+                    kinds,
+                    Some("pk8"),
+                    "id8",
+                    8,
+                    in_order,
+                    locator,
+                )
+            }
+            Table::Tags(letter) => {
+                let param = format!("{{{}:Array(String)}}", tag_param(letter));
+                let is_one = f.tags.get(&letter).is_some_and(|values| values.len() == 1);
+                let value = if is_one {
+                    format!("value = {param}[1]")
+                } else {
+                    format!("value IN {param}")
+                };
+                let key = Some(format!("name = '{letter}' AND {value}"));
+                let authors = authors("pk4", 4).map(|(authors, _)| authors);
+                let other = [kinds, authors].into_iter().flatten().collect::<Vec<_>>();
+                let other = (!other.is_empty()).then(|| other.join(" AND "));
+                let locator = Some(Locator::Tags);
+                ("tags", key, other, Some("pk4"), "id4", 4, is_one, locator)
+            }
+            Table::ByTime => {
+                let authors = authors("pk4", 4).map(|(authors, _)| authors);
+                let (in_order, locator) = (f.kinds.len() == 1, Some(Locator::ByTime));
+                (
+                    "by_time",
+                    kinds,
+                    authors,
+                    Some("pk4"),
+                    "id8",
+                    8,
+                    in_order,
+                    locator,
+                )
+            }
+            Table::Sightings => {
+                let key = Some(format!("relay IN ({})", join(relay)));
+                ("sightings", key, kinds, None, "id", 32, true, None)
+            }
+        };
+        // `by_time` with no kind: every kind, so also one that no table lists yet
+        let all = [key, other].into_iter().flatten().collect::<Vec<_>>();
+        let all = if all.is_empty() {
+            "1".to_owned()
+        } else {
+            all.join(" AND ")
+        };
+        Rows {
+            from: format!("FROM bigbrotr.{table} WHERE {all}"),
+            pk,
+            id,
+            bytes,
+            in_order,
+            locator,
+        }
+    }
+}
+
+/// `` AND created_at >= … AND created_at <= …``, the end when there is one.
+fn between(from: u64, to: Option<u64>) -> String {
+    let to = to.map(|to| format!(" AND created_at <= {to}"));
+    format!(" AND created_at >= {from}{}", to.unwrap_or_default())
+}
+
+impl Source {
+    fn of(path: &Path, f: &Filter, relay: &[u32]) -> Source {
+        let main = Rows::of(path.main, f, relay);
+        // The kinds and the authors go in the first set only: a statement with those of 52 letters passes `FIELD_BYTES`.
+        let tags = Filter {
+            tags: f.tags.clone(),
+            ..Filter::default()
+        };
+        let of_sets = path.sets.iter().enumerate();
+        let of_sets = of_sets.map(|(i, set)| (*set, if i == 0 { f } else { &tags }));
+        let of_sets: Vec<(Table, Rows)> = of_sets
+            .map(|(set, f)| (set, Rows::of(set, f, relay)))
+            .collect();
+        let locators = main.locator.into_iter();
+        let locators = locators.chain(of_sets.iter().filter_map(|(_, set)| set.locator));
+        let mut locators: Vec<Locator> = locators.collect();
+        locators.dedup();
+        let sets = of_sets
+            .into_iter()
+            .map(|(set, rows)| {
+                let (key, columns) = match (path.main, set) {
+                    (Table::Sightings, Table::Tags(_)) => (
+                        "(created_at, toFixedString(substring(id, 1, 4), 4))",
+                        "created_at, id4",
+                    ),
+                    (Table::Sightings, _) => (
+                        "(created_at, toFixedString(substring(id, 1, 8), 8))",
+                        "created_at, id8",
+                    ),
+                    _ => ("(created_at, kind, pk4, id4)", "created_at, kind, pk4, id4"),
+                };
+                (key, format!("SELECT {columns} {}", rows.from))
+            })
+            .collect();
+        Source {
+            main,
+            sets,
+            locators,
+        }
+    }
+
+    /// Whether a statement in key order stops near its last row: a set is read whole for each one.
+    fn is_lazy(&self) -> bool {
+        self.main.in_order && self.sets.is_empty()
+    }
+
+    /// The columns of the rows of the walk, and their conditions in `slice` from `start`, which is in it.
+    fn range(&self, slice: &Slice, start: &Start) -> String {
+        let id = self.main.id;
+        let position = match self.main.pk {
+            Some(pk) => {
+                format!("kind, created_at, lower(hex({pk})) AS pk, lower(hex({id})) AS idp")
+            }
+            None => format!("created_at, lower(hex({id})) AS idp"),
+        };
+        let mut sql = format!(
+            "SELECT DISTINCT {position} {}{}",
+            self.main.from,
+            between(slice.from, start.at)
+        );
+        if let (Some(top), Some(ids)) = (start.at, &start.ids) {
+            sql.push_str(&format!(
+                " AND (created_at < {top} OR (created_at = {top} AND {id} {ids}))"
+            ));
         }
         sql
     }
 
-    /// The newest `n` rows of that range.
+    /// The reads of that range, each on its own: the estimate of a statement does not count its sets.
+    fn reads(&self, slice: &Slice, start: &Start) -> Vec<String> {
+        let sets = self.sets.iter();
+        let sets = sets.map(|(_, sql)| format!("{sql}{}", between(slice.from, start.at)));
+        std::iter::once(self.range(slice, start))
+            .chain(sets)
+            .collect()
+    }
+
+    /// The newest `n` rows of that range, and the others of the last group.
     fn newest(&self, slice: &Slice, start: &Start, n: usize) -> String {
-        format!(
-            "{} ORDER BY {} DESC, {} LIMIT {n}{}",
-            self.range(slice, start),
-            self.at,
-            self.id,
-            self.tail
-        )
+        let mut sql = self.range(slice, start);
+        for (key, set) in &self.sets {
+            let range = between(slice.from, start.at);
+            sql.push_str(&format!(" AND {key} IN ({set}{range})"));
+        }
+        let settings = if self.main.in_order { IN_ORDER } else { "" };
+        let id = self.main.id;
+        format!("{sql} ORDER BY created_at DESC, {id} LIMIT {n} WITH TIES {settings}")
     }
 }
 
@@ -364,19 +536,29 @@ impl Source {
 type Group = (u64, String);
 
 /// The rows of one statement of a walk.
-enum Batch<T> {
+enum Batch {
     Locs(Vec<Loc>),
     Seen(Vec<Seen>),
-    Bodies(Vec<T>),
 }
 
-impl<T: Item> Batch<T> {
+impl Batch {
     fn groups(&self) -> Vec<Group> {
         match self {
             Batch::Locs(rows) => rows.iter().map(|l| (l.created_at, l.idp.clone())).collect(),
             Batch::Seen(rows) => rows.iter().map(|s| (s.created_at, s.idp.clone())).collect(),
-            Batch::Bodies(rows) => keys(rows),
         }
+    }
+}
+
+/// The position after every id of a group.
+fn end_of((at, id): &Group) -> Key {
+    let mut end = [0xff; 32];
+    // the columns are `lower(hex(...))` of at most 32 bytes
+    let head = hex::decode(id).unwrap_or_default();
+    end[..head.len()].copy_from_slice(&head);
+    Key {
+        at: *at,
+        id: EventId(end),
     }
 }
 
@@ -387,8 +569,10 @@ pub(crate) struct Reads<'q> {
     budget: Budget,
     /// The sum of the estimates of the reads so far.
     spent: u64,
-    /// The rows of the budget that the other reads of a page leave for the marks of its items.
-    kept: u64,
+    /// The rows and the time of the budget that the other reads of a page leave for the marks of its items.
+    kept: (u64, Duration),
+    /// The position that a walk by `created_at` has reached: each event of the filter up to it was given or is none.
+    at: Option<Key>,
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
@@ -398,7 +582,7 @@ pub(crate) struct Reads<'q> {
 }
 
 /// The refusal of a path that this build does not read, or of a field it cannot answer; `None` for a path it reads.
-pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadError> {
+pub(crate) fn refused(plan: Option<Plan>, f: &Filter, budget: Budget) -> Option<ReadError> {
     if f.search.is_some() {
         return Some(ReadError::SearchUnavailable);
     }
@@ -417,10 +601,11 @@ pub(crate) fn refused(plan: Plan, f: &Filter, budget: Budget) -> Option<ReadErro
         return Some(invalid(long));
     }
     match plan {
-        Plan::Search => Some(ReadError::QueryTooBroad {
+        Some(Plan::Search) => Some(ReadError::QueryTooBroad {
             budget: Some(budget),
             cause: TooBroad::NoPath,
             fix: fix(f),
+            fits: None,
         }),
         _ => None,
     }
@@ -466,16 +651,16 @@ fn fix(f: &Filter) -> Vec<String> {
 
 /// What a client changes when one second of `f` does not fit: a statement over several key values costs a granule of
 /// each part for each value, however short its slice, so fewer values of the fields of the key, not one more field.
-fn fewer(plan: Plan, f: &Filter) -> Vec<String> {
+fn fewer(main: Table, f: &Filter) -> Vec<String> {
     let mut fields = Vec::new();
-    if matches!(plan, Plan::EventsKey | Plan::ByAuthor) && f.authors.len() > 1 {
+    if matches!(main, Table::Events | Table::ByAuthor) && f.authors.len() > 1 {
         fields.push("fewer authors".to_owned());
     }
-    if matches!(plan, Plan::EventsKey | Plan::ByTime) && f.kinds.len() > 1 {
+    if matches!(main, Table::Events | Table::ByTime) && f.kinds.len() > 1 {
         fields.push("fewer kinds".to_owned());
     }
-    if let (Plan::Tags, Some((letter, values))) = (plan, f.tags.iter().next())
-        && values.len() > 1
+    if let Table::Tags(letter) = main
+        && f.tags.get(&letter).is_some_and(|values| values.len() > 1)
     {
         fields.push(format!("fewer #{letter} values"));
     }
@@ -493,26 +678,33 @@ impl<'q> Reads<'q> {
             plan,
             budget,
             spent: 0,
-            kept: 0,
+            kept: (0, Duration::ZERO),
+            at: None,
             relay: Vec::new(),
             current: None,
             deadline: Instant::now() + budget.max_time,
         }
     }
 
-    /// The page of `f` after `page`, newest first; `next` is the position of its last item when a next page is there.
+    /// The page of `f` after `page`, newest first, on `path` or on the cheapest one. A request that a limit of its budget
+    /// ends keeps what it has once its position moved, and `next` goes on from there.
     pub(crate) async fn by_created_at(
         mut self,
         f: &Filter,
         page: Option<Key>,
+        path: Option<Path>,
     ) -> Result<Read, ReadError> {
         let limit = usize::from(f.limit);
         self.keep_for_marks();
         let mut rows: Vec<Body> = Vec::new();
+        let mut next = None;
         if limit > 0 {
             // one row more than the page shows whether a next page is there
-            self.walk(f, page, Some(limit + 1), |more| rows.extend(more))
-                .await?;
+            let walk = self.walk(f, page, path, Some(limit + 1), |more| rows.extend(more));
+            match walk.await {
+                Err(ReadError::QueryTooBroad { .. }) if self.at.is_some() => next = self.at,
+                walked => walked?,
+            }
         }
         let shown: HashSet<&str> = rows.iter().map(|b| b.id.as_str()).collect();
         let absent = if limit > 0 && page.is_none() && f.is_of_ids_alone() {
@@ -524,14 +716,13 @@ impl<'q> Reads<'q> {
         } else {
             self.absent(f, &shown).await?
         };
-        let next = match limit.checked_sub(1) {
-            Some(last) if rows.len() > limit => Some(rows[last].key()?),
-            _ => None,
-        };
+        let has_more = rows.len() > limit;
         rows.truncate(limit);
-        let marks = self
-            .marks(f, &rows.iter().collect::<Vec<_>>(), limit)
-            .await?;
+        let marks = self.marks(f, &rows.iter().collect::<Vec<_>>()).await?;
+        if has_more || marks.len() < rows.len() {
+            rows.truncate(marks.len());
+            next = rows.last().map(Body::key).transpose()?;
+        }
         let items = rows.into_iter().zip(marks);
         let items = items.map(|(body, marks)| body.item(marks, None));
         let items: Vec<EventItem> = items.collect::<Result<_, _>>()?;
@@ -539,6 +730,7 @@ impl<'q> Reads<'q> {
             not_found: self.not_found(absent, &items).await?,
             items,
             next,
+            plan: self.plan,
         })
     }
 
@@ -565,6 +757,7 @@ impl<'q> Reads<'q> {
                     budget,
                     cause,
                     fix: fix(f),
+                    fits: None,
                 },
                 e => e,
             })?;
@@ -607,167 +800,115 @@ impl<'q> Reads<'q> {
         Ok(Some([ids, absent.coordinates].concat()))
     }
 
-    /// The number of the distinct events of `f`.
-    pub(crate) async fn count(&mut self, f: &Filter) -> Result<u64, ReadError> {
-        let mut count = 0u64;
-        self.walk(f, None, None, |rows: Vec<Id>| {
-            count += u64::try_from(rows.len()).unwrap_or(u64::MAX);
-        })
-        .await?;
-        Ok(count)
-    }
-
-    /// Gives `take` the bodies of `f` after `page` in page order, until it has `want` of them or the path has no more.
+    /// Gives `take` the bodies of `f` after `page` in page order, until it has `want` of them or no more is there.
     async fn walk<T: Item>(
         &mut self,
         f: &Filter,
         page: Option<Key>,
+        path: Option<Path>,
         want: Option<usize>,
         mut take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
-        if f.relay.is_some() {
+        if f.relay.is_some() && self.relay.is_empty() {
             self.relay = self.relay_addresses(f).await?;
         }
-        match self.plan {
-            Plan::IdIndex => take(self.by_ids(f, page).await?),
-            Plan::Address => take(self.by_coordinates(f, page).await?),
-            Plan::EventsKey
-            | Plan::ByAuthor
-            | Plan::Tags
-            | Plan::ByTime
-            | Plan::Window
-            | Plan::RelaySightings => self.newest_first(f, page, want, take).await?,
+        match plan::fixed(f) {
+            Some(Plan::IdIndex) => take(self.by_ids(f, page).await?),
+            Some(Plan::Address) => take(self.by_coordinates(f, page).await?),
             // `by_arrival` reads the one, `refused` answered for the other
-            Plan::Arrival | Plan::Search => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
+            Some(_) => return Err(self.too_broad(TooBroad::NoPath, fix(f))),
+            None => {
+                let path = match path {
+                    Some(path) => path,
+                    None => self.cheapest(f, page, want).await?,
+                };
+                self.newest_first(f, page, &path, want, take).await?;
+            }
         }
         Ok(())
     }
 
-    /// The statement of a path that reads newest first.
-    fn source<T: Item>(&self, f: &Filter, page: Option<Key>) -> Result<Source, ReadError> {
-        let (locator, pk, id, bytes, key, in_order) = match self.plan {
-            // `FINAL` merges every body of the range, whatever the `LIMIT`.
-            Plan::EventsKey => {
-                return Ok(Source {
-                    select: format!(
-                        "SELECT {} FROM bigbrotr.events AS e FINAL WHERE {}",
-                        T::COLUMNS,
-                        exact(f, page, self.plan)
-                    ),
-                    at: "e.created_at",
-                    id: "e.id",
-                    tail: format!(" {FINAL}"),
-                    in_order: false,
-                    bytes: 32,
-                    locator: None,
-                });
-            }
-            Plan::RelaySightings => {
-                return Ok(Source {
-                    select: format!(
-                        "SELECT DISTINCT created_at, lower(hex(id)) AS idp FROM bigbrotr.sightings \
-                         WHERE relay IN ({})",
-                        join(&self.relay)
-                    ),
-                    at: "created_at",
-                    id: "id",
-                    tail: format!(" {IN_ORDER}"),
-                    in_order: true,
-                    bytes: 32,
-                    locator: Some(Locator::IdIndex),
-                });
-            }
-            Plan::ByAuthor => {
-                let mut authors: Vec<String> = f.authors.iter().map(|a| unhex(&a.0[..8])).collect();
-                authors.sort();
-                authors.dedup();
-                let key = one_of("pk8", &authors);
-                (Locator::ByAuthor, "pk8", "id8", 8, key, authors.len() == 1)
-            }
-            Plan::Tags => {
-                // The first tag of the filter is the locator; the others are conditions on the bodies.
-                let (letter, values) = f
-                    .tags
-                    .iter()
-                    .next()
-                    .ok_or_else(|| self.too_broad(TooBroad::NoPath, fix(f)))?;
-                let param = format!("{{{}:Array(String)}}", tag_param(*letter));
-                let value = if values.len() == 1 {
-                    format!("value = {param}[1]")
-                } else {
-                    format!("value IN {param}")
-                };
-                let kinds = if f.kinds.is_empty() {
-                    String::new()
-                } else {
-                    format!(" AND kind IN ({})", join(&f.kinds))
-                };
-                let key = format!("name = '{letter}' AND {value}{kinds}");
-                (Locator::Tags, "pk4", "id4", 4, key, values.len() == 1)
-            }
-            // The window: every kind, so also one that no table lists yet.
-            _ if f.kinds.is_empty() => (Locator::ByTime, "pk4", "id8", 8, "1".to_owned(), false),
-            _ => {
-                let key = one_of("kind", &f.kinds);
-                (Locator::ByTime, "pk4", "id8", 8, key, f.kinds.len() == 1)
-            }
-        };
-        Ok(Source {
-            select: format!(
-                "SELECT DISTINCT kind, created_at, lower(hex({pk})) AS pk, lower(hex({id})) AS idp \
-                 FROM bigbrotr.{} WHERE {key}",
-                locator.as_str()
-            ),
-            at: "created_at",
-            id,
-            tail: if in_order {
-                format!(" WITH TIES {IN_ORDER}")
-            } else {
-                " WITH TIES".to_owned()
-            },
-            in_order,
-            bytes,
-            locator: Some(locator),
-        })
-    }
-
-    /// A path that reads newest first. A page of an incomplete locator lacks events and does not show it, so a walk of
-    /// one is `503 index-incomplete`: before its first read, and after its last one when a rebuild began meanwhile. The
-    /// sightings of a relay show an event that `id_index` lacks, so there only the miss of an event is (`decide`).
-    async fn newest_first<T: Item>(
+    /// The path that reads `f` after `page` for the fewest rows. The estimates of its tables read nothing, so they take
+    /// only time of the budget.
+    async fn cheapest(
         &mut self,
         f: &Filter,
         page: Option<Key>,
         want: Option<usize>,
+    ) -> Result<Path, ReadError> {
+        let paths = plan::paths(f);
+        let mut rows: HashMap<Table, u64> = HashMap::new();
+        if paths.len() > 1 {
+            let top = page.map(|k| k.at).into_iter().chain(f.until).min();
+            let range = between(f.since.unwrap_or(0), top);
+            for table in paths.iter().flat_map(Path::tables) {
+                if !rows.contains_key(&table) {
+                    self.plan = table.plan();
+                    let of = Rows::of(table, f, &self.relay);
+                    let sql = format!("SELECT created_at {}{range}", of.from);
+                    let estimate = self.estimated(&sql, f).await?;
+                    rows.insert(table, estimate.unwrap_or(u64::MAX));
+                }
+            }
+        }
+        let items = want.map_or(0, |want| u64::try_from(want).unwrap_or(u64::MAX));
+        plan::cheapest(paths, items, |table| rows.get(&table).copied().unwrap_or(0))
+            .ok_or_else(|| self.too_broad(TooBroad::NoPath, fix(f)))
+    }
+
+    /// A walk of `path`. A page of an incomplete locator lacks events and does not show it, so a walk of one is `503
+    /// index-incomplete`: before its first read, and after its last one when a rebuild began meanwhile. The sightings of
+    /// a relay show an event that `id_index` lacks, so there only the miss of an event is (`decide`).
+    async fn newest_first<T: Item>(
+        &mut self,
+        f: &Filter,
+        page: Option<Key>,
+        path: &Path,
+        want: Option<usize>,
         take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
-        let source = self.source::<T>(f, page)?;
-        let before = match source.locator {
-            Some(locator) => Some(self.q.look(locator).await?),
-            None => None,
+        self.plan = path.main.plan();
+        let source = Source::of(path, f, &self.relay);
+        let before = self.looks(&source).await?;
+        let index = if path.main == Table::Sightings {
+            Some(self.q.look(Locator::IdIndex).await?)
+        } else {
+            None
         };
         let w = Walk {
             f,
             page,
+            path,
             source,
-            before,
+            index,
         };
-        let walked = w
-            .before
-            .as_ref()
-            .filter(|_| self.plan != Plan::RelaySightings);
-        if let Some(before) = walked {
-            before.complete()?;
+        let walked = self.slices(&w, want, take).await;
+        if let Ok(()) | Err(ReadError::QueryTooBroad { .. }) = walked {
+            self.missed(&before).await?;
         }
-        self.slices(&w, want, take).await?;
-        match walked {
-            Some(before) => self.q.missed(before).await,
-            None => Ok(()),
-        }
+        walked
     }
 
-    /// The range of `w` in slices, each in one or more statements, and the reads that follow the rows of a statement. A
-    /// count (`want` none) is not sliced.
+    /// The looks at the locators of `source` before a read of it, each of a complete one.
+    async fn looks(&self, source: &Source) -> Result<Vec<Look>, ReadError> {
+        let mut looks = Vec::new();
+        for locator in &source.locators {
+            let look = self.q.look(*locator).await?;
+            look.complete()?;
+            looks.push(look);
+        }
+        Ok(looks)
+    }
+
+    /// `503 index-incomplete` unless the read since the looks `before` met whole locators.
+    async fn missed(&self, before: &[Look]) -> Result<(), ReadError> {
+        for look in before {
+            self.q.missed(look).await?;
+        }
+        Ok(())
+    }
+
+    /// The range of `w` in slices, each in one or more statements, and the reads that follow the rows of a statement.
     async fn slices<T: Item>(
         &mut self,
         w: &Walk<'_>,
@@ -775,54 +916,49 @@ impl<'q> Reads<'q> {
         mut take: impl FnMut(Vec<T>),
     ) -> Result<(), ReadError> {
         let (f, page) = (w.f, w.page);
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let mut slicer = Slicer::new(f.since, now, self.budget.max_rows_to_read);
+        let mut slicer = Slicer::new(f.since, now(), self.budget.max_rows_to_read);
         let mut start = w.first();
         // The rows of the next statement. Where the first one reads the row of the cursor again, that row is none of the
         // page.
-        let again = usize::from(page.is_some() && w.source.bytes < 32);
+        let again = usize::from(page.is_some() && w.source.main.bytes < 32);
         let mut n = want.map_or(BATCH, |want| want + again);
         let mut have = 0;
         'slices: while slicer.reaches(start.at) {
-            let (slice, estimate) = match want {
-                Some(_) => self.slice(w, &mut slicer, &start).await?,
-                None => self.whole(w, &slicer, &start).await?,
-            };
+            let (slice, estimate) = self.slice(w, &mut slicer, &start).await?;
             // Whether rows of the slice can be left: with an estimate of 0 no granule can hold one.
             let mut more = estimate > 0;
             while more {
-                let need = want.map_or(usize::MAX, |want| want.saturating_sub(have));
                 let sql = w.source.newest(&slice, &start, n);
-                let batch = match self.plan {
-                    Plan::EventsKey => Batch::Bodies(self.fetch(&sql, f).await?),
-                    Plan::RelaySightings => Batch::Seen(self.fetch(&sql, f).await?),
+                let batch = match w.path.main {
+                    Table::Sightings => Batch::Seen(self.fetch(&sql, f).await?),
                     _ => Batch::Locs(self.fetch(&sql, f).await?),
                 };
                 let groups = batch.groups();
                 if groups.is_empty() {
                     break;
                 }
-                let (rows, decided) = self.decide(w, batch, &groups, need).await?;
+                let (rows, decided) = self.decide(w, batch, &groups).await?;
                 have += rows.len();
                 take(rows);
+                let last = &groups[decided - 1];
+                self.at = Some(end_of(last));
                 if want.is_some_and(|want| have >= want) {
                     return Ok(());
                 }
                 more = decided < groups.len() || groups.len() >= n;
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
                 // key order costs its rows, so it grows by steps.
-                n = if w.source.in_order { n * 2 } else { BATCH }.min(BATCH);
+                n = if w.source.is_lazy() { n * 2 } else { BATCH }.min(BATCH);
                 n = want.map_or(n, |want| n.max(want.saturating_sub(have)));
                 if more {
-                    start = Start::after(&groups[decided - 1]);
+                    start = Start::after(last);
                     // A sorted read reads its whole range with each statement, so each is a slice of its own.
-                    if !w.source.in_order {
+                    if !w.source.is_lazy() {
                         continue 'slices;
                     }
                 }
             }
+            self.at = Some(end_of(&(slice.from, String::new())));
             match slicer.below(&slice) {
                 Some(top) => start = Start::at(Some(top)),
                 None => break,
@@ -839,11 +975,11 @@ impl<'q> Reads<'q> {
         slicer: &mut Slicer,
         start: &Start,
     ) -> Result<(Slice, u64), ReadError> {
-        let in_order = w.source.in_order;
+        let is_lazy = w.source.is_lazy();
         let mut slice = slicer.next(start.at);
         let whole = Some(slicer.whole(start.at)).filter(|whole| whole.from < slice.from);
-        if let (Some(whole), true) = (whole, in_order && slicer.is_new())
-            && let Some(rows) = self.estimated(&w.source.range(&whole, start), w.f).await?
+        if let (Some(whole), true) = (whole, is_lazy && slicer.is_new())
+            && let Some(rows) = self.rows_in(w, &whole, start).await?
             && slicer.fits(&whole, rows)
             && self.has_room(rows)
         {
@@ -853,7 +989,7 @@ impl<'q> Reads<'q> {
         }
         let mut halved = false;
         let mut rows = loop {
-            let rows = self.estimated(&w.source.range(&slice, start), w.f).await?;
+            let rows = self.rows_in(w, &slice, start).await?;
             if let Some(rows) = rows
                 && slicer.fits(&slice, rows)
                 && self.has_room(rows)
@@ -862,11 +998,11 @@ impl<'q> Reads<'q> {
             }
             slice = slicer
                 .halved(&slice)
-                .ok_or_else(|| self.over(rows, fewer(self.plan, w.f)))?;
+                .ok_or_else(|| self.over(rows, fewer(w.path.main, w.f)))?;
             halved = true;
         };
-        if let (Some(whole), false) = (whole, in_order || halved)
-            && let Some(rest) = self.estimated(&w.source.range(&whole, start), w.f).await?
+        if let (Some(whole), false) = (whole, is_lazy || halved)
+            && let Some(rest) = self.rows_in(w, &whole, start).await?
             && slicer.takes_rest(&whole, rest, rows)
             && self.has_room(rest)
         {
@@ -878,16 +1014,22 @@ impl<'q> Reads<'q> {
         Ok((slice, rows))
     }
 
-    /// Everything from `start` on as one slice, for a count: `422` when it does not fit.
-    async fn whole(
-        &mut self,
+    /// The rows that a statement of `w` reads in `slice` from `start`, its sets included. `None`: the engine refused to
+    /// estimate one of them, or a set has more rows than a statement holds.
+    async fn rows_in(
+        &self,
         w: &Walk<'_>,
-        slicer: &Slicer,
+        slice: &Slice,
         start: &Start,
-    ) -> Result<(Slice, u64), ReadError> {
-        let slice = slicer.whole(start.at);
-        let rows = self.estimate(&w.source.range(&slice, start), w.f).await?;
-        Ok((slice, rows))
+    ) -> Result<Option<u64>, ReadError> {
+        let mut sum = 0u64;
+        for (i, sql) in w.source.reads(slice, start).iter().enumerate() {
+            match self.estimated(sql, w.f).await? {
+                Some(rows) if i == 0 || rows <= SET => sum = sum.saturating_add(rows),
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(sum))
     }
 
     /// Makes every read that follows the rows of `batch` (their `id_index` rows, their bodies, the sightings of the
@@ -896,27 +1038,20 @@ impl<'q> Reads<'q> {
     async fn decide<T: Item>(
         &mut self,
         w: &Walk<'_>,
-        batch: Batch<T>,
+        batch: Batch,
         groups: &[Group],
-        need: usize,
     ) -> Result<(Vec<T>, usize), ReadError> {
-        let (f, page, plan) = (w.f, w.page, self.plan);
-        let (relay, is_condition) = (self.relay.clone(), self.relay_is_condition(f));
+        let (f, page) = (w.f, w.page);
+        let relay = self.relay.clone();
         // The sightings of the first n rows, for a `relay` condition on the path of another field.
-        let seen = |n: usize| is_condition.then(|| sightings(&relay, &groups[..n]));
+        let has_open_relay = w.path.has_open_relay;
+        let seen = |n: usize| has_open_relay.then(|| sightings(&relay, &groups[..n]));
         match batch {
-            Batch::Bodies(mut rows) => {
-                let n = self
-                    .fitting(f, groups, need, |n| seen(n).into_iter().collect())
-                    .await?;
-                rows.truncate(n);
-                Ok((self.seen_on_relay(f, rows).await?, n))
-            }
             Batch::Locs(locs) => {
-                let member = Member::Prefix(w.source.bytes);
-                let bodies = |n: usize| body_reads::<T>(plan, f, page, &locs[..n], &member);
+                let member = Member::Prefix(w.source.main.bytes);
+                let bodies = |n: usize| body_reads::<T>(f, page, &locs[..n], &member);
                 let n = self
-                    .fitting(f, groups, need, |n| {
+                    .fitting(f, groups, |n| {
                         bodies(n).into_iter().chain(seen(n)).collect()
                     })
                     .await?;
@@ -927,11 +1062,11 @@ impl<'q> Reads<'q> {
                 let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
                 let prefixes: Vec<String> = ids.iter().map(|id| prefix(id)).collect();
                 let n = self
-                    .fitting(f, groups, need, |n| vec![id_index(&prefixes[..n])])
+                    .fitting(f, groups, |n| vec![id_index(&prefixes[..n])])
                     .await?;
                 let locs: Vec<Loc> = self.fetch(&id_index(&prefixes[..n]), f).await?;
                 let found: HashSet<&str> = locs.iter().map(|l| l.idp.as_str()).collect();
-                if let Some(before) = &w.before
+                if let Some(before) = &w.index
                     && prefixes[..n].iter().any(|p| !found.contains(p.as_str()))
                 {
                     self.q.missed(before).await?;
@@ -943,9 +1078,9 @@ impl<'q> Reads<'q> {
                         .filter(|l| of.contains(l.idp.as_str()))
                         .cloned()
                         .collect();
-                    body_reads::<T>(plan, f, page, &locs, &Member::Ids(&ids[..n]))
+                    body_reads::<T>(f, page, &locs, &Member::Ids(&ids[..n]))
                 };
-                let n = self.fitting(f, &groups[..n], need, bodies).await?;
+                let n = self.fitting(f, &groups[..n], bodies).await?;
                 Ok((self.fetch_bodies(f, &bodies(n)).await?, n))
             }
         }
@@ -953,12 +1088,11 @@ impl<'q> Reads<'q> {
 
     /// How many of the first rows of `groups` have following reads (`reads`, for the first n rows) that fit what is
     /// left of the budget together; their estimates are counted. While they do not fit, the first half of the rows, up
-    /// to the end of a group, down to the `need` rows that the page lacks; then `422`.
+    /// to the end of a group; then `422`.
     async fn fitting(
         &mut self,
         f: &Filter,
         groups: &[Group],
-        need: usize,
         reads: impl Fn(usize) -> Vec<String>,
     ) -> Result<usize, ReadError> {
         let mut asked = groups.len();
@@ -982,14 +1116,10 @@ impl<'q> Reads<'q> {
                 self.spent += sum;
                 return Ok(n);
             }
-            if asked <= need {
-                let mut fix = fix(f);
-                if need != usize::MAX && f.limit > 1 {
-                    fix.insert(0, "lower limit".to_owned());
-                }
-                return Err(self.over(sum, fix));
+            if asked <= 1 {
+                return Err(self.over(sum, fix(f)));
             }
-            asked = (asked / 2).max(need);
+            asked /= 2;
         }
     }
 
@@ -1121,7 +1251,7 @@ impl<'q> Reads<'q> {
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
         let mut out: Vec<T> = Vec::new();
-        for sql in body_reads::<T>(self.plan, f, page, locs, member) {
+        for sql in body_reads::<T>(f, page, locs, member) {
             self.estimate(&sql, f).await?;
             out.extend(self.fetch::<T>(&sql, f).await?);
         }
@@ -1190,6 +1320,7 @@ impl<'q> Reads<'q> {
     /// The time left to the request; none left is `422 query-too-broad`.
     fn remaining(&self, f: &Filter) -> Result<Duration, ReadError> {
         let left = self.deadline.saturating_duration_since(Instant::now());
+        let left = left.saturating_sub(self.kept.1);
         if left.is_zero() {
             return Err(self.too_broad(TooBroad::Time(Some(self.rows(self.spent))), fix(f)));
         }
@@ -1219,7 +1350,7 @@ impl<'q> Reads<'q> {
 
     /// Whether `rows` more fit the budget of the request, beside what it keeps for the marks.
     fn has_room(&self, rows: u64) -> bool {
-        self.spent.saturating_add(rows) <= self.budget.max_rows_to_read - self.kept
+        self.spent.saturating_add(rows) <= self.budget.max_rows_to_read - self.kept.0
     }
 
     /// Adds the estimate of `sql` to the request, and gives it; past the budget, `422 query-too-broad`.
@@ -1248,6 +1379,7 @@ impl<'q> Reads<'q> {
             budget: Some(self.budget),
             cause,
             fix,
+            fits: None,
         }
     }
 
@@ -1340,7 +1472,6 @@ fn id_index(prefixes: &[String]) -> String {
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
 /// for each `TERMS` rows, in page order inside it.
 fn body_reads<T: Item>(
-    plan: Plan,
     f: &Filter,
     page: Option<Key>,
     locs: &[Loc],
@@ -1382,7 +1513,7 @@ fn body_reads<T: Item>(
              ORDER BY created_at DESC, id {FINAL}",
             T::COLUMNS,
             terms.join(" OR "),
-            exact(f, page, plan)
+            exact(f, page)
         )
     };
     locs.chunks(TERMS).map(read).collect()
@@ -1436,21 +1567,13 @@ fn one_of<T: std::fmt::Display>(column: &str, values: &[T]) -> String {
 ///
 /// A list goes as a query parameter where no key range reads it: the text of a statement with parameters is a form
 /// field of at most `FIELD_BYTES`, and 1,000 ids and 1,000 authors as literals pass it.
-fn exact(f: &Filter, page: Option<Key>, plan: Plan) -> String {
+fn exact(f: &Filter, page: Option<Key>) -> String {
     let mut c = vec!["1".to_owned()];
     if !f.ids.is_empty() {
         c.push("has({ids:Array(String)}, lower(hex(e.id)))".to_owned());
     }
     if !f.authors.is_empty() {
-        c.push(if plan == Plan::EventsKey {
-            // the key range of the path: literals, which the primary key reads
-            format!(
-                "e.pubkey IN ({})",
-                join(f.authors.iter().map(|a| unhex(&a.0)))
-            )
-        } else {
-            "has({authors:Array(String)}, lower(hex(e.pubkey)))".to_owned()
-        });
+        c.push("has({authors:Array(String)}, lower(hex(e.pubkey)))".to_owned());
     }
     if !f.kinds.is_empty() {
         c.push(format!("e.kind IN ({})", join(&f.kinds)));
@@ -1459,13 +1582,8 @@ fn exact(f: &Filter, page: Option<Key>, plan: Plan) -> String {
     if let Some(w) = window.strip_prefix(" AND ") {
         c.push(w.to_owned());
     }
-    // NIP-01: a tag whose name is the letter and whose first value is one of the values; a tag with no value is no
-    // match, as the `tags` locator holds none.
-    for letter in f.tags.keys() {
-        c.push(format!(
-            "arrayExists(t -> length(t) >= 2 AND t[1] = '{letter}' AND has({{{}:Array(String)}}, t[2]), e.tags)",
-            tag_param(*letter)
-        ));
+    if !f.tags.is_empty() {
+        c.push(tagged(f, "e.tags"));
     }
     if let Some(k) = page {
         c.push(format!(
@@ -1475,6 +1593,25 @@ fn exact(f: &Filter, page: Option<Key>, plan: Plan) -> String {
         ));
     }
     c.join(" AND ")
+}
+
+/// The condition of the tags of `f` on the tags of a body, `column`. NIP-01: a tag whose name is the letter and whose
+/// first value is one of the values; a tag with no value is no match, as the `tags` locator holds none.
+fn tagged(f: &Filter, column: &str) -> String {
+    let of = f.tags.keys().map(|letter| {
+        format!(
+            "arrayExists(t -> length(t) >= 2 AND t[1] = '{letter}' AND has({{{}:Array(String)}}, t[2]), {column})",
+            tag_param(*letter)
+        )
+    });
+    of.collect::<Vec<_>>().join(" AND ")
+}
+
+/// The second of now.
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// ` AND <column> >= since AND <column> <= until`, the parts the filter has.

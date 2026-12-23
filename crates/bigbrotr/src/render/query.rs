@@ -3,10 +3,10 @@
 
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountBasis, CountDoc, EventsDoc};
+use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy};
 
 use super::event::content;
-use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, word};
+use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
 use crate::cli::Style;
 
 /// One row per event, by arrival with the time at which it arrived here; `--quiet` prints the ids alone. A page of a
@@ -81,25 +81,57 @@ pub(crate) fn events(doc: &EventsDoc, style: &Style, listing: &mut Listing) -> S
     s
 }
 
-/// The number, and on a terminal what it counts.
+/// The number, and on a terminal what it counts. With `--by` one row per group; a pipe and `--quiet` have the rows alone.
 pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
     let n = or_dash(doc.count, |n| number(style, n));
+    let groups = doc.items.iter().flatten().flatten();
+    let rows: Vec<Vec<String>> = groups.map(|group| group_cells(group, style)).collect();
+    let mut s = String::new();
+    if !rows.is_empty() {
+        let is_of_kinds = matches!(doc.by, Some(GroupBy::Kind));
+        let columns = Columns {
+            header: &[if is_of_kinds { "KIND" } else { "FROM (UTC)" }, "EVENTS"],
+            right: if is_of_kinds { &[0, 1] } else { &[1] },
+            from: &[],
+            cut: None,
+        };
+        table(&mut s, style, "", &columns, &rows);
+    }
     if !style.tty || style.quiet {
-        return format!("{n}\n");
+        return if doc.by.is_some() && doc.count.is_some() {
+            s
+        } else {
+            format!("{n}\n")
+        };
     }
     let what = match (doc.count, doc.basis) {
         (None, _) => format!(
             "no kind of this filter is stored ({})",
             skipped(&doc.skipped_kinds)
         ),
-        (_, CountBasis::DistinctIds) => "events, each id once".to_owned(),
-        (_, CountBasis::Statistics) => "events, from the statistics".to_owned(),
+        (_, CountBasis::DistinctIds | CountBasis::Locator) => "events, each id once".to_owned(),
+        (_, CountBasis::Statistics) => format!(
+            "events that arrived up to {}, from the statistics",
+            or_dash(doc.complete_to.as_deref(), str::to_owned)
+        ),
     };
-    let mut s = format!("{n}  {what}\n");
+    let _ = writeln!(s, "{n}  {what}");
     if doc.count.is_some() && !doc.skipped_kinds.is_empty() {
         let _ = writeln!(s, "not stored: {}", skipped(&doc.skipped_kinds));
     }
     s
+}
+
+/// The first day or the kind of a group, and its events.
+fn group_cells(group: &CountGroup, style: &Style) -> Vec<String> {
+    let (of, count) = match group {
+        CountGroup::Day(day) => {
+            let after = || "after 9999".to_owned();
+            (day.start.clone().unwrap_or_else(after), day.count)
+        }
+        CountGroup::Kind(kind) => (kind.kind.to_string(), kind.count),
+    };
+    vec![of, number(style, count)]
 }
 
 /// `kind 4, 1059`: the kinds that `[collect.kinds]` stores at `skip`.

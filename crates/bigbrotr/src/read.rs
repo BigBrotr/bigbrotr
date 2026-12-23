@@ -50,7 +50,8 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
         let core = open(&ch, &pg, &config).await;
         let core = core.map_err(|e| Failure::read(&e))?;
         if args.count {
-            let doc = core.count(&filter, Budget::OPERATOR).await;
+            let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
+            let doc = doc.await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             return Ok(out.document(&doc, |style| render::query::count(&doc, style)));
         }
@@ -70,10 +71,10 @@ async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
     let store = Store::connect(ch, pg).await?;
     let coordination = Coordination::connect(pg).await?;
     let collect = crate::relay::collect(&config.relays);
-    // No page of events and no count of them names the installation.
+    let npub = std::env::var(crate::deploy::env::NPUB).ok();
     let source = Source {
-        name: None,
-        npub: None,
+        name: config.identity.name.clone(),
+        npub: npub.filter(|npub| !npub.is_empty()),
     };
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await

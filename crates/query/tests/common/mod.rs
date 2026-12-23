@@ -3,6 +3,8 @@
 // Each test file compiles this module whole and uses a part of it.
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+pub(crate) mod fixture;
+
 use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
