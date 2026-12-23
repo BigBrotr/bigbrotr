@@ -5,7 +5,7 @@
 //! `prune --before`, confirmed, on an admin store of its own, with `since = "none"`. The state before a start is
 //! written and the record is read with the SQL of this file, from the DDL of docs/spec/data.md.
 
-use std::process::Stdio;
+use std::process::{Command, Stdio};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -13,10 +13,13 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Class, Event, EventId, Kind, RelayId};
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, keys, signed};
 use bigbrotr_replay::{Config, Hostile, Nip77, Rate};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, History, Month, PruneDoc};
 use bigbrotr_store::pg::Probe;
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::{Error, Store};
+use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
 use super::common::role::{
@@ -24,7 +27,7 @@ use super::common::role::{
     replay, urls, wait_until,
 };
 use super::{
-    assert_doctor_zero, assert_invariants_zero, invariants, live_only, live_only_ticking,
+    assert_doctor_zero, assert_invariants_zero, env, invariants, live_only, live_only_ticking,
     lock_free, lock_holder,
 };
 
@@ -616,6 +619,127 @@ async fn record(db: &TempDb) -> (u64, u64, u64) {
         count(db, "SELECT count() FROM sightings").await,
         count(db, "SELECT count() FROM sessions").await,
     )
+}
+
+/// The last tick of collect was 10 min ago, as after a prune of that length.
+async fn age(db: &TempDb) {
+    db.postgres()
+        .execute(
+            "UPDATE governor SET at = at - interval '10 min', stages = jsonb_set(stages, '{collect,at_ms}', \
+             to_jsonb((stages #>> '{collect,at_ms}')::bigint - 600000))",
+            &[],
+        )
+        .await
+        .unwrap();
+}
+
+/// The document of `bigbrotr status --json` now, beside a census that its operator stopped and a maintain that has just
+/// evaluated the rules.
+async fn status_now(db: &TempDb, urls: &[String]) -> Value {
+    let c = Coordination::connect(&postgres_url(db)).await.unwrap();
+    let now = SystemTime::now();
+    let ms = u64::try_from(now.duration_since(UNIX_EPOCH).unwrap().as_millis()).unwrap();
+    let evaluated = json!({ "evaluated_ms": ms, "setup": [] });
+    for (role, state, fields) in [
+        (Role::Census, State::Stopped, json!({})),
+        (Role::Maintain, State::Idle, evaluated),
+    ] {
+        let fields = fields.as_object().unwrap().clone();
+        let row = RoleStatus {
+            role,
+            at: now,
+            state,
+            since: UNIX_EPOCH,
+            fields,
+        };
+        c.upsert_role_status(&row).await.unwrap();
+    }
+    let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
+        .args(["status", "--json"])
+        .envs(env(db, urls))
+        .output()
+        .unwrap();
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+// collect::a_prune_is_not_down. Property: `status` calls a collect that waits for a prune `paused` and gives a warning
+// that says so, however old its last tick is, also after the reads of the pause renewed its session; from the end of the
+// prune to its next tick no reading is `fail`; one that is killed in the pause is `RoleDown` with its start as the fix,
+// while the prune goes on. The test holds `prune_pause` on its own session, as a prune between its steps, and the ages are
+// written by SQL. Sources of truth: docs/spec/flow.md#late-role, docs/spec/collect.md#prune-pause; `pg_stat_activity`;
+// the signal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_prune_is_not_down() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let list = urls(&net);
+    let c = live_only_ticking(&db, &list);
+    live_open(&db, &c, 1).await;
+    let pause = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
+    let take = "SELECT pg_advisory_lock(hashtext('prune_pause'))";
+    // The start of the newest session of the process, or of none.
+    let sign = async || -> Option<SystemTime> {
+        db.postgres()
+            .query_one(
+                "SELECT max(backend_start) FROM pg_stat_activity WHERE datname = current_database() \
+                 AND application_name = 'bigbrotr collect'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
+    };
+    let waits = async || {
+        let doc = status_now(&db, &list).await;
+        let (verdict, collect) = (&doc["verdict"], &doc["roles"]["collect"]);
+        assert_eq!(verdict["state"], "warn", "{doc}");
+        let says = "collect waits for a prune: no relay is read until it ends";
+        assert_eq!(verdict["value"], says);
+        assert_eq!(
+            (&collect["state"], &collect["held_by"]),
+            (&json!("paused"), &json!("prune"))
+        );
+        assert!(collect["heartbeat_age_s"].as_u64().unwrap() >= 600, "{doc}");
+    };
+
+    pause(take).await;
+    logged(&c, "collect paused for a prune", 1).await;
+    lock_free(&db, &c).await;
+    age(&db).await;
+    waits().await;
+    let first = sign().await;
+    assert!(first.is_some());
+    wait_until("a read of the pause renews the session", &c, || async {
+        sign().await > first
+    })
+    .await;
+    waits().await;
+
+    pause("SELECT pg_advisory_unlock(hashtext('prune_pause'))").await;
+    wait_until("collect ticks again", &c, || async {
+        let doc = status_now(&db, &list).await;
+        assert_ne!(doc["verdict"]["state"], "fail", "{doc}");
+        doc["roles"]["collect"]["heartbeat_age_s"].as_u64().unwrap() < 600
+    })
+    .await;
+
+    pause(take).await;
+    logged(&c, "collect paused for a prune", 2).await;
+    lock_free(&db, &c).await;
+    age(&db).await;
+    waits().await;
+    c.kill();
+    while sign().await.is_some() {
+        tokio::task::yield_now().await;
+    }
+    let doc = status_now(&db, &list).await;
+    let verdict = &doc["verdict"];
+    assert_eq!(
+        (&verdict["state"], &verdict["reason"]),
+        (&json!("fail"), &json!("RoleDown"))
+    );
+    assert_eq!(verdict["fix"], json!(["docker compose up -d collect"]));
+    assert_eq!(doc["roles"]["collect"]["state"], "stale");
 }
 
 /// Whether a session waits for `prune_pause`: its lock is asked and not granted.

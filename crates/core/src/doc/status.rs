@@ -168,9 +168,9 @@ pub struct Roles {
     pub maintain: Option<MaintainStatus>,
 }
 
-/// `late`: the heartbeat is older than 3 ticks and the process of the role lives. `stale`: the role gives no sign of
-/// life, or it is late for more than 10 min. `paused`: collect at the collection guard, with every live subscription
-/// closed (docs/spec/flow.md#disk).
+/// `late`: the heartbeat is older than 3 ticks and the process of the role lives, for as long as it lives. `stale`: the
+/// role gives no sign of life. `paused`: collect with every live subscription closed, at the
+/// collection guard (docs/spec/flow.md#disk) or while a prune runs (docs/spec/collect.md#prune-pause).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RoleState {
@@ -189,7 +189,8 @@ pub struct CollectStatus {
     pub state: RoleState,
     pub since_ms: i64,
     pub heartbeat_age_s: u64,
-    /// `chain`: an epoch waits for the engines for longer than 3 ticks; null while nothing is known to hold collect.
+    /// `chain`: an epoch waits for the engines for longer than 3 ticks; `prune`: collect stands still until a prune ends;
+    /// null while nothing is known to hold collect.
     pub held_by: Option<String>,
     pub relays: CollectRelays,
     pub ingest: Ingest,

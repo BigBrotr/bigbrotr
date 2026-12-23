@@ -1297,9 +1297,10 @@ fn alert(
     }
 }
 
-/// The `role_status` row of maintain with `setup` as its gaps.
+/// The `role_status` row of a maintain that evaluated the rules at `NOW`, with `setup` as its gaps.
 fn maintain(setup: Option<Value>) -> RoleStatus {
     let mut fields = serde_json::Map::new();
+    fields.insert(EVALUATED.to_owned(), json!(NOW));
     if let Some(gaps) = setup {
         fields.insert(SETUP.to_owned(), gaps);
     }
@@ -1882,6 +1883,78 @@ fn a_late_role_is_not_down() {
     }
 }
 
+// status::a_prune_has_collect_wait. Property: while a prune holds its pause and the process of collect lives, collect is
+// `paused` and held by the prune at any age of its last tick, and the verdict is a warning that says so, with no reason
+// and no command, for a start does nothing. A collect that died in the wait is down with its start as the fix. When the
+// pause is free, the session of the last look is at most a tick old, and so is collect, whatever the length of the prune.
+// Source of truth: docs/spec/flow.md#late-role; docs/spec/collect.md#prune-pause; the ages by hand.
+#[test]
+fn a_prune_has_collect_wait() {
+    const HOUR_MS: i64 = 3_600_000;
+    let says = "collect waits for a prune: no relay is read until it ends";
+    for (prunes, session, state, verdict, value) in [
+        (
+            true,
+            Some(5_000),
+            RoleState::Paused,
+            VerdictState::Warn,
+            Some(says),
+        ),
+        // The pause comes at the next tick of collect.
+        (
+            true,
+            Some(2 * HOUR_MS),
+            RoleState::Paused,
+            VerdictState::Warn,
+            Some(says),
+        ),
+        (
+            true,
+            None,
+            RoleState::Stale,
+            VerdictState::Fail,
+            Some("collect status row 3600 s old"),
+        ),
+        (
+            false,
+            Some(10_000),
+            RoleState::Running,
+            VerdictState::Ok,
+            None,
+        ),
+    ] {
+        let mut rows = rows(governor(NOW - HOUR_MS, Some(part(NOW - HOUR_MS))));
+        rows.roles = vec![ticked(Role::Census, NOW), ticked(Role::Maintain, NOW)];
+        if prunes {
+            rows.sessions
+                .insert("prune_pause".to_owned(), Some(at(NOW - HOUR_MS)));
+        }
+        if let Some(ms) = session {
+            rows.sessions
+                .insert("collect".to_owned(), Some(at(NOW - ms)));
+        }
+        let doc = build(&rows, &derived(), NOW).unwrap().doc;
+        let (v, text) = (&doc.verdict, text::status(&doc, &PIPE));
+        let collect = doc.roles.collect.as_ref().unwrap();
+        assert_eq!(
+            (collect.state, v.state, v.value.as_deref()),
+            (state, verdict, value)
+        );
+        let waits = state == RoleState::Paused;
+        assert_eq!(collect.held_by.as_deref(), waits.then_some("prune"));
+        assert_eq!(
+            text.contains("collect\tpaused\twaits for a prune"),
+            waits,
+            "{text}"
+        );
+        let down = verdict == VerdictState::Fail;
+        assert_eq!(v.reason.as_deref(), down.then_some("RoleDown"));
+        let start = ["docker compose up -d collect"];
+        assert_eq!(v.fix, if down { &start[..] } else { &[] });
+        assert_eq!(text.contains(start[0]), down, "{text}");
+    }
+}
+
 // status::a_stopped_collect. Property: a collect that its operator stopped reads `stopped` whatever its age, with no
 // `RoleDown`, and the verdict is not `ok`: it says that no relay is read and names the start. A start after it ends the
 // word, and one that gives no tick for more than 30 s is `stale` and down as any other. Source of truth:
@@ -1999,8 +2072,9 @@ fn maintain_waits_for_the_lock() {
 
 // status::a_role_with_no_row. Property: a census that never gave a tick is no fault for 2 min after the start of collect,
 // and is down after them, with a line of its own on the first screen in both cases; where the file runs no collect, the
-// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, and with no
-// session it is down. Source of truth: docs/spec/flow.md#alerts (`RoleDown`); the times written here.
+// 2 min are those of maintain. A collect with no row has 2 min from the start of its session, then it is late, after 10 min
+// it is down with a restart as its fix, and with no session it is down with its start. Source of truth:
+// docs/spec/flow.md#alerts (`RoleDown`) and #late-role; the times written here.
 #[test]
 fn a_role_with_no_row() {
     for (age_ms, state, value) in [
@@ -2065,6 +2139,13 @@ fn a_role_with_no_row() {
         (
             &some,
             day,
+            Some(NOW - 600_001),
+            VerdictState::Fail,
+            Some("collect late 10 min"),
+        ),
+        (
+            &some,
+            day,
             None,
             VerdictState::Fail,
             Some("collect has no status row"),
@@ -2072,13 +2153,23 @@ fn a_role_with_no_row() {
     ] {
         let v = verdict(file, since_ms, session_ms);
         assert_eq!((v.state, v.value.as_deref()), (state, value));
+        // A start does nothing for a process that runs.
+        if state == VerdictState::Fail {
+            let (verb, role) = match session_ms {
+                Some(_) => ("restart", "collect"),
+                None if file.collects => ("up -d", "collect"),
+                None => ("up -d", "census"),
+            };
+            assert_eq!(v.fix[0], format!("docker compose {verb} {role}"));
+        }
     }
 }
 
 // status::never_ok_without_an_evaluation. Property: with every role well and no rule firing, the verdict is `ok` only
-// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, with the command that
-// shows why; a maintain that its operator stopped does not evaluate, whatever its row says. A critical rule that fires
-// keeps `fail` while maintain waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
+// when maintain evaluated the rules in the last 30 s; else it is `unknown` and says since when, or that a clock was set
+// back when the time is still to come, with the command that shows why, and no heartbeat is said to go; a maintain that
+// its operator stopped does not evaluate, whatever its row says. A critical rule that fires keeps `fail` while maintain
+// waits; the first start is no excuse. Source of truth: docs/spec/flow.md#who-watches; the
 // times written here.
 #[test]
 fn never_ok_without_an_evaluation() {
@@ -2097,6 +2188,12 @@ fn never_ok_without_an_evaluation() {
         (
             Some(maintain(State::Idle, Some(NOW - 47_000))),
             Some("maintain has checked nothing for 47 s"),
+            Some(log),
+        ),
+        (Some(maintain(State::Idle, Some(NOW + 30_000))), None, None),
+        (
+            Some(maintain(State::Idle, Some(NOW + 30_001))),
+            Some("the last check of maintain is later than now: a clock was set back"),
             Some(log),
         ),
         (
@@ -2130,11 +2227,18 @@ fn never_ok_without_an_evaluation() {
         );
         assert_eq!(v.fix.first().map(String::as_str), fix, "{row:?}");
         if let Some(value) = value {
+            let mut doc = doc.clone();
+            doc.heartbeat = Some(Delivery {
+                on: true,
+                last_sent_ms: Some(NOW - 60_000),
+                last_error: None,
+            });
             let first = text::status(&doc, &PIPE);
             assert!(
                 first.starts_with(&format!("verdict\tunknown\t{value}\n")),
                 "{first}"
             );
+            assert!(first.contains("\theartbeat stopped\n"), "{first}");
         }
         rows.alerts = vec![alert("EngineDown", Some(NOW - 60_000), None, None)];
         let runs = row.is_some_and(|r| r.state != State::Stopped);

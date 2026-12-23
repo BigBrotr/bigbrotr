@@ -157,6 +157,8 @@ pub(crate) const EVALUATED: &str = "evaluated_ms";
 pub(crate) const PENDING: &str = "pending";
 /// The fix while the roles wait for a `migrate` that lives.
 pub(crate) const MIGRATE_LOG: &str = "docker compose logs migrate";
+/// What holds a collect that stands still for a prune (docs/spec/collect.md#prune-pause).
+pub(crate) const PRUNE: &str = "prune";
 /// Whether maintain waits for the schema lock with no `migrate` announced, so it evaluates nothing, in the same `fields`.
 pub(crate) const WAITS: &str = "waits_for_lock";
 /// The `alert_state` row of the last heartbeat request.
@@ -301,9 +303,11 @@ fn ended(rows: &[Alert], now_ms: i64) -> Vec<EndedAlert> {
     ended
 }
 
-/// maintain evaluated the rules in the last 3 ticks.
+/// maintain evaluated the rules in the last 3 ticks. A time further ahead is of a clock that was set back since: it says
+/// nothing of now.
 fn judged_now(maintain: &RoleStatus, now_ms: i64) -> bool {
-    field::<i64>(maintain, EVALUATED).is_some_and(|at| now_ms.saturating_sub(at) <= STALE_MS)
+    field::<i64>(maintain, EVALUATED)
+        .is_some_and(|at| (-STALE_MS..=STALE_MS).contains(&now_ms.saturating_sub(at)))
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
@@ -355,6 +359,14 @@ fn verdict(
         };
     }
     let (value, fix) = match maintain {
+        Some(r) if judged_now(r, now_ms) && lives.iter().any(RoleRow::waits) => {
+            return Verdict {
+                state: VerdictState::Warn,
+                reason: None,
+                value: Some("collect waits for a prune: no relay is read until it ends".to_owned()),
+                fix: Vec::new(),
+            };
+        }
         // The operator stopped it, so no rule fires, but `ok` would say that relays are read.
         Some(r) if judged_now(r, now_ms) && lives.iter().any(collect_stopped) => {
             return Verdict {
@@ -371,6 +383,9 @@ fn verdict(
         ),
         Some(r) => (
             match field::<i64>(r, EVALUATED) {
+                Some(at) if at > now_ms => {
+                    "the last check of maintain is later than now: a clock was set back".to_owned()
+                }
                 Some(at) => {
                     let age = age(unsigned(now_ms.saturating_sub(at)));
                     format!("maintain has checked nothing for {age}")
@@ -590,7 +605,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
         // A collect that ended at the guard leaves `closed` in its row.
         let own = if c.stopped {
             RoleState::Stopped
-        } else if g.live == Live::Closed {
+        } else if g.live == Live::Closed || judge("collect").is_some_and(RoleRow::waits) {
             RoleState::Paused
         } else {
             RoleState::Running
@@ -618,7 +633,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
     // What collect says of maintain is as old as its part: one that does not tick says nothing of now.
     let maintain_down = collect
         .as_ref()
-        .filter(|_| judge("collect").is_some_and(|r| r.life() == Life::Well))
+        .filter(|c| now_ms.saturating_sub(c.at_ms) <= STALE_MS)
         .filter(|c| c.maintain.down.is_some())
         // The text of the row is not shown: its numbers say it.
         .map(|c| match c.maintain.restarts {

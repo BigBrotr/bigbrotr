@@ -290,7 +290,8 @@ async fn refusals_are_of_the_restore() {
     let from = format!("bigbrotr restore {id} --from '{url}' --confirm={id}");
     let confirm = format!("--confirm={id}");
     let elsewhere = format!(
-        "on a new host, or here with a new data folder (BIGBROTR_DATA in .env): bigbrotr config env, docker compose \
+        "on a new host, or here after docker compose down and with a new data folder (BIGBROTR_DATA in .env): \
+         bigbrotr config env, docker compose \
          up -d clickhouse postgres, then: {whole}"
     );
     for (db, args, says, fix) in [

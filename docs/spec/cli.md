@@ -612,7 +612,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | migration | from v0.10: a heavy migration whose rewrite waits for `bigbrotr migrate --confirm=<migration>`, with its partitions and bytes; while maintain runs it, the partitions done; with no room for the next partition, the bytes that are missing; after a failure, that it failed, with the same command ([migrate](#migrate)); no line when there is none |
 | memory | only when a service is above 90 % of its limit: that service, with `!` |
 | alerts | each firing alert with its severity and the instant it started (a time alone is of today), and its fix on the next line; then the alerts that ended in the last 24 hours (`ended in the last 24 h: DiskLow 02:10 → 03:40 UTC`) |
-| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names; a target that takes no post is a line of its own, with the HTTP status and a time: since when the alert fails (`✗ last alert failed since 2027-05-11 09:52 UTC: HTTP 503`), and for the heartbeat, which is not retried, its last request (`✗ last heartbeat failed at 2027-05-11 09:52 UTC: HTTP 500`); no line with both targets off, which `setup` says, and none before maintain has run |
+| notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names, and while it is `unknown`, `heartbeat stopped`; a target that takes no post is a line of its own, with the HTTP status and a time: since when the alert fails (`✗ last alert failed since 2027-05-11 09:52 UTC: HTTP 503`), and for the heartbeat, which is not retried, its last request (`✗ last heartbeat failed at 2027-05-11 09:52 UTC: HTTP 500`); no line with both targets off, which `setup` says, and none before maintain has run |
 | more | the parts that the binary has; not in the first hour, where `try` stands |
 
 A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect, a census or a maintain that has not given a first tick. A role that is `late` has `●`, the age of its last tick and its last numbers, on collect `held by the chain` too when an epoch waits, and no command that starts it: it runs ([flow.md#late-role](flow.md#late-role)). A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
@@ -1590,8 +1590,9 @@ error: the restore was refused: clickhouse database bigbrotr is not empty
 (2,604,118 rows in events). restore writes only into empty engines; it never
 merges into a running record; nothing was written
 ways forward:
-    on a new host, or here with a new data folder (BIGBROTR_DATA in .env):
-    bigbrotr config env, docker compose up -d clickhouse postgres, then:
+    on a new host, or here after docker compose down and with a new data
+    folder (BIGBROTR_DATA in .env): bigbrotr config env, docker compose up -d
+    clickhouse postgres, then:
     bigbrotr restore 2027-05-16T0911Z --confirm=2027-05-16T0911Z
 $ echo $?
 2
@@ -1673,6 +1674,8 @@ $ ./bigbrotr prune --before 2025-01
 plan     drop 49 months 2020-11 → 2024-12 of events, sightings, transitions, samples, locators · 412 GB · frees at once
          statistics keep these rows (counts of what was observed); to remove them: bigbrotr rebuild <table> --drop-removed
 check    bigbrotr.toml: since = "2025-01-01" ✓
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 Type the month to confirm: 2025-01
 ✓ dropped 49 months · 412 GB free now · marker removed for 2020-11 → 2024-12 (presence there: unknown, removed)
 $ ./bigbrotr prune --kinds 4,1059 --to lean
@@ -1707,6 +1710,8 @@ frees    about 2.1 GB (estimate), as maintain compacts
          one at a time at its daily heavy hour, above the history guard
 rebuild  every statistics table, without import 2:
          an import is not an observation
+collect  stands still until the prune ends: no relay is read;
+         then it asks the relays for the gap
 Type the import number to confirm: 2
 ✓ removed import 2: 9,879,959 sightings, 3,103,208 events
 queued 14 partitions for compaction and 27 statistics tables for rebuild

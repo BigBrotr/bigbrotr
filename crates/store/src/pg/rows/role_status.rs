@@ -14,7 +14,7 @@ use super::{BoxError, Json, get, text_enum};
 use crate::coordination::Coordination;
 use crate::migrations::{LOCK, SCHEMA};
 use crate::pg::Again;
-use crate::pg::lock::holders_sql;
+use crate::pg::lock::{Key, holders_sql};
 use crate::{Error, pg_error};
 
 text_enum! {
@@ -137,21 +137,31 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
 
 /// The roles whose process lives, by name: each holds the schema lock while it runs (`migrations::SchemaLock`), on a
 /// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
-/// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end.
+/// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end; so
+/// are a collect that waits for a prune, by its lock `prune_waits`, and that prune itself, as [`PRUNE_PAUSE`].
 pub type Sessions = BTreeMap<String, Option<SystemTime>>;
+
+/// The name in [`Sessions`] of a prune that has collect wait (docs/spec/collect.md#prune-pause).
+pub const PRUNE_PAUSE: &str = "prune_pause";
 
 pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> {
     let at = "read the sessions of the roles";
     let holders = holders_sql(&SCHEMA.to_string());
+    let waits = holders_sql(Key::PRUNE_WAITS.sql());
     let migrate = holders_sql(&LOCK.to_string());
+    let prune = holders_sql(Key::PRUNE_PAUSE.sql());
     c.query(
         &format!(
             "SELECT substr(a.application_name, 10), max(a.backend_start) FROM pg_stat_activity a \
-             WHERE a.application_name LIKE 'bigbrotr %' AND EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid) \
+             WHERE a.application_name LIKE 'bigbrotr %' AND (EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid) \
+               OR EXISTS (SELECT 1 FROM {waits} AND l.pid = a.pid)) \
              GROUP BY 1 \
              UNION ALL \
              SELECT 'migrate', max(a.backend_start) FROM pg_stat_activity a \
-             WHERE EXISTS (SELECT 1 FROM {migrate} AND l.pid = a.pid) HAVING count(*) > 0"
+             WHERE EXISTS (SELECT 1 FROM {migrate} AND l.pid = a.pid) HAVING count(*) > 0 \
+             UNION ALL \
+             SELECT '{PRUNE_PAUSE}', max(a.backend_start) FROM pg_stat_activity a \
+             WHERE EXISTS (SELECT 1 FROM {prune} AND l.pid = a.pid) HAVING count(*) > 0"
         ),
         &[],
     )

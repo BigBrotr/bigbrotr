@@ -547,8 +547,9 @@ fn confirmed(r: &Restore<'_>, m: &Manifest) -> Result<(), Error> {
     })
 }
 
-const ELSEWHERE: &str = "on a new host, or here with a new data folder (BIGBROTR_DATA in .env): bigbrotr config \
-                            env, docker compose up -d clickhouse postgres, then";
+/// The roles stop first: one that runs would start on the new engines while the restore fills them.
+const ELSEWHERE: &str = "on a new host, or here after docker compose down and with a new data folder (BIGBROTR_DATA \
+                         in .env): bigbrotr config env, docker compose up -d clickhouse postgres, then";
 
 /// The refusal of engines that are not empty, for `what` they hold: rows of a restore that stopped, or with `runs` of
 /// the one that runs now, or a record. `again` is the command for engines that are empty.

@@ -31,7 +31,7 @@ use super::mark::Mark;
 use super::screen::Screen;
 use crate::cli::Style;
 use crate::config::size;
-use crate::status::MIGRATE_LOG;
+use crate::status::{MIGRATE_LOG, PRUNE};
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -282,8 +282,12 @@ fn role(
 /// events and the live lag. A count of 0 is left out, but the live one.
 pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -> Vec<Vec<String>> {
     if c.state == RoleState::Paused {
+        let why = match c.held_by.as_deref() {
+            Some(PRUNE) => "waits for a prune",
+            _ => "live subscriptions closed",
+        };
         return vec![
-            vec!["live subscriptions closed".to_owned()],
+            vec![why.to_owned()],
             vec!["the live gap is fetched again when collection resumes".to_owned()],
         ];
     }
@@ -757,7 +761,7 @@ fn alerts(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 /// `on · last alert sent 09:12 UTC · heartbeat on`, and each target that takes no post on a line of its own, with
 /// `last_sent_ms` (docs/spec/api.md#res-status): `since` when the alert fails, but `at` the last request of the
 /// heartbeat, which is not retried. Never a URL (docs/spec/deploy.md#monitoring). The heartbeat stops while the
-/// verdict is `fail`. No line with both off: `setup` says it.
+/// verdict is `fail`, and while maintain evaluates no rule (`unknown`). No line with both off: `setup` says it.
 fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if ![&doc.notify, &doc.heartbeat]
         .into_iter()
@@ -780,7 +784,12 @@ fn notify(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     }
     let beats = running(&doc.heartbeat);
     facts.push(match &beats {
-        Some(_) if doc.verdict.state == VerdictState::Fail => {
+        Some(_)
+            if matches!(
+                doc.verdict.state,
+                VerdictState::Fail | VerdictState::Unknown
+            ) =>
+        {
             let since = doc
                 .alerts
                 .iter()
