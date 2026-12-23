@@ -2216,9 +2216,11 @@ impl Runner {
         FETCH_SLOTS.min(self.history_pool().div_ceil(2))
     }
 
-    /// The turn of a relay in the sweep ends, and its place is free, when the pages of the pass are read and none of
-    /// its rows is open; after `VISIT`, whatever it has left, as other relays wait; and when its next request would wait
-    /// for a connection or its host is paused. The rows it has left get the next round.
+    /// The turn of a relay in the sweep ends when the pages of the pass are read and none of its rows is open; after
+    /// `VISIT`, whatever it has left, as other relays wait; and when its next request would wait for a connection or its
+    /// host is paused. From then the pages give the fetch no row of it before the next round. The rows that the fetch
+    /// has of it stay there, are still asked and count in the open rows of the sweep; only a relay that cannot be asked
+    /// any more gives them back (`Fetch::step`).
     fn end_turns(&mut self) {
         let over = |(r, start): (&RelayId, &Instant)| {
             let session = self.sweep.sessions.get(r);
@@ -2243,8 +2245,8 @@ impl Runner {
     }
 
     /// The sweep of `wanted` (docs/spec/collect.md#sweep): pages, at most `SWEEP_READS`, while `sweep_page` reads one. A
-    /// pass for the relays that wait for their turn begins once half of the turns are free: each pass reads the whole
-    /// table, and one slow relay does not hold it.
+    /// pass for the relays that wait for their turn begins once half of the turns are free, as each pass reads the whole
+    /// table. Its pages still wait while a page of rows is open, also rows of slow relays whose turn is over.
     async fn sweep(&mut self) {
         self.end_turns();
         let free = self.serving(&self.waiting()) <= self.sweep_most() / 2;
