@@ -225,10 +225,10 @@ impl Epoch {
         let Some(value) = level_value(level) else {
             return 0;
         };
-        let (sig, tags, content) = match level {
-            Level::Full => (e.sig, e.tags.clone(), e.content.clone()),
-            Level::Lean => (e.sig, e.tags.clone(), String::new()),
-            Level::Meta | Level::Skip => ([0; 64], Vec::new(), String::new()),
+        let (sig, content) = match level {
+            Level::Full => (e.sig, e.content.clone()),
+            Level::Lean => (e.sig, String::new()),
+            Level::Meta | Level::Skip => ([0; 64], String::new()),
         };
         let row = EventRow {
             kind: e.kind.0,
@@ -236,7 +236,7 @@ impl Epoch {
             created_at: e.created_at,
             id: e.id.0,
             sig,
-            tags,
+            tags: level.tags(e.kind, &e.tags),
             content,
             content_len,
             level: value,
@@ -1900,7 +1900,7 @@ enum Rows {
     ByAuthor(Vec<ByAuthorRow>),
 }
 
-/// The `tags` rows: the single-letter tags with a value of each body row; a `meta` row has no tags.
+/// The `tags` rows: the single-letter tags with a value that each body row keeps.
 fn tag_rows(epoch: &Epoch) -> Vec<TagRow> {
     epoch
         .bodies

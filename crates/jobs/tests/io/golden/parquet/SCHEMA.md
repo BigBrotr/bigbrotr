@@ -129,7 +129,7 @@ One row per event id. Files: `events/month=YYYY-MM/part-NNNN.parquet`.
 | `tags` | VARCHAR[][] | The tags; at level meta only the tags that the level keeps. |
 | `content` | VARCHAR | The content; NULL unless level = full. |
 | `sig` | VARCHAR | Signature, lower-case hex; zeros at level meta. |
-| `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops tags and sig. |
+| `level` | VARCHAR | Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration. |
 | `content_bytes` | UINTEGER | Bytes of content as received, at every level. |
 | `insert_day` | DATE | The UTC day the row entered the installation that made the folder. |
 | `deletion_requested` | BOOLEAN | The author asked to delete it (kind 5) up to the cut of the folder. |

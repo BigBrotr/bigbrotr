@@ -545,7 +545,7 @@ pub const TABLES: [Table; 6] = [
             col(
                 "level",
                 "VARCHAR",
-                "Storage level: full keeps everything, lean drops content, meta also drops tags and sig.",
+                "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
             ),
             col(
                 "content_bytes",

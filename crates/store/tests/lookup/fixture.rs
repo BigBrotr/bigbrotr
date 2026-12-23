@@ -2,6 +2,7 @@
 //! these values and the rules of docs/spec/data.md, never from a view.
 
 use bigbrotr_core::doc::Sighting;
+use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::lookup;
 use bigbrotr_store::testkit::TempDb;
 
@@ -218,7 +219,10 @@ impl Rec {
                         format!("unhex(repeat('{}', 2))", e.id)
                     };
                     let (tags_sql, content) = match e.level {
-                        "meta" => ("[]".to_owned(), String::new()),
+                        "meta" => (
+                            tags(&Level::Meta.tags(Kind(e.kind), &e.tags)),
+                            String::new(),
+                        ),
                         "lean" => (tags(&e.tags), String::new()),
                         _ => (tags(&e.tags), e.content.clone()),
                     };

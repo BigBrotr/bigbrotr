@@ -2,6 +2,7 @@
 
 pub mod doc;
 mod event;
+pub mod kinds;
 pub mod metrics;
 pub mod nip19;
 pub mod permit;
