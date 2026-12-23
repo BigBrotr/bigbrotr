@@ -3,35 +3,36 @@
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 pub mod cursor;
+pub mod denominator;
 mod doors;
 mod error;
 pub mod filter;
 pub mod plan;
+mod presence;
 mod slice;
 mod walk;
 
 use std::time::Duration;
 
 use bigbrotr_core::doc::{
-    CountBasis, CountDoc, CountFormat, EventDoc, EventsDoc, EventsFormat, Missing, MissingWord,
-    Page, ProblemField, Sought,
+    CountBasis, CountDoc, CountFormat, EventsDoc, EventsFormat, Missing, MissingWord, Page,
+    ProblemField, Sought,
 };
-use bigbrotr_core::nip19::Input;
 use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::locator::Look;
-use bigbrotr_store::lookup::{self, LookupError};
+use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort,
+    CheckFilter, Collect, RelayFilter, Relays, Requires, Scope, SessionFilter, Sort, Word,
 };
 pub use cursor::Cursor;
+pub use doors::Rest;
 pub use error::{Estimate, ReadError, TooBroad};
 pub use filter::{Filter, Order};
 pub use plan::Plan;
@@ -120,6 +121,7 @@ impl Query {
             Plan::Arrival => reads.by_arrival(f, page).await?,
             _ => reads.by_created_at(f, page).await?,
         };
+        doc.missing = self.unknown_marks(&items);
         doc.items = Some(items);
         doc.page.next = next.map(|key| Cursor::after(f, key).to_string());
         Ok(doc)
@@ -151,21 +153,6 @@ impl Query {
             doc.count = Some(walk::Reads::new(self, plan, budget).count(f).await?);
         }
         Ok(doc)
-    }
-
-    /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`; docs/spec/api.md#res-event). An id that is
-    /// not found is `404` with `id_index` complete, else `503 index-incomplete`; an unknown address is always `404`, as
-    /// its body comes from the key of `events`.
-    pub async fn event(&self, input: &Input, budget: Budget) -> Result<EventDoc, ReadError> {
-        let door = self.door(budget);
-        let what = match input {
-            Input::Address(_) => Sought::Coordinate,
-            _ => Sought::Event,
-        };
-        lookup::event(door, input, None, Wall.now_ms())
-            .await
-            .map(|found| found.doc)
-            .map_err(|e| doors::refused(e, what, Some(budget), vec![doors::USE_SQL.to_owned()]))
     }
 
     /// The plan of `f` and the position of `after`: the checks that hold before any read.
@@ -203,6 +190,31 @@ impl Query {
     /// The look at `locator` before a read of it.
     async fn look(&self, locator: Locator) -> Result<Look, ReadError> {
         Ok(self.coordination.lock().await.look(locator).await?)
+    }
+
+    /// `sql` as the user of the core, with the limits of its request (docs/spec/api.md#budget): the time `left`, and the
+    /// `rows` that a read may take, none for an estimate, which reads none. `log` names it in the query log.
+    fn statement(
+        &self,
+        sql: &str,
+        left: Duration,
+        rows: Option<u64>,
+        log: String,
+    ) -> clickhouse::query::Query {
+        // whole seconds, at least 1: 0 is no limit, and the profile of reader refuses it
+        let seconds = left.as_secs_f64().ceil().max(1.0);
+        let query = self
+            .reader
+            .query(&self.target.statement(sql))
+            .with_setting("max_execution_time", format!("{seconds}"))
+            .with_setting("timeout_overflow_mode", "throw")
+            .with_setting("log_comment", log);
+        match rows {
+            Some(rows) => query
+                .with_setting("max_rows_to_read", rows.to_string())
+                .with_setting("read_overflow_mode", "throw"),
+            None => query,
+        }
     }
 
     /// `503 index-incomplete` unless what a read since the look `before` missed in the locator is no stored event.

@@ -29,14 +29,25 @@ pub enum Target<'n> {
     Working(&'static str),
     /// The `<table>_next` of a step.
     Next(&'n Next),
+    /// The `<table>_part` of a step, which `part` made new.
+    Part(&'static str),
 }
 
 impl Target<'_> {
-    /// The table whose columns the rows have: `<table>_slice` is a copy of it.
+    /// The table of the step.
     pub(super) fn table(self) -> &'static str {
         match self {
-            Target::Working(table) => table,
+            Target::Working(table) | Target::Part(table) => table,
             Target::Next(next) => next.table,
+        }
+    }
+
+    /// The table that gets the rows: `<table>_slice` is a copy of it with no row.
+    fn name(self) -> String {
+        match self {
+            Target::Working(table) => table.to_owned(),
+            Target::Next(next) => format!("{}_next", next.table),
+            Target::Part(table) => format!("{table}_part"),
         }
     }
 }
@@ -45,24 +56,20 @@ impl Target<'_> {
 /// and no row of an earlier step. The name is one of the program, never an input: the engine takes no parameter as the
 /// source table of `CREATE TABLE … AS` or of `ALTER TABLE … FROM`.
 pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
-    empty_copy(store, table, "next").await?;
+    empty_copy(store, table, table, "next").await?;
     Ok(Next { table })
 }
 
 /// Makes `<table>_slice` new for one statement of a fill of `target`: a failed statement can leave whole blocks in it.
 pub(super) async fn slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
-    empty_copy(store, target.table(), "slice").await
+    empty_copy(store, &target.name(), target.table(), "slice").await
 }
 
 /// Adds the rows of `<table>_slice` to `target`, all at once. `ALL`: a monthly table has a partition key, a working table
 /// has none.
 pub(super) async fn add_slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
-    let table = target.table();
-    let next = match target {
-        Target::Working(_) => "",
-        Target::Next(_) => "_next",
-    };
-    let add = format!("ALTER TABLE {table}{next} ATTACH PARTITION ALL FROM {table}_slice");
+    let (table, name) = (target.table(), target.name());
+    let add = format!("ALTER TABLE {name} ATTACH PARTITION ALL FROM {table}_slice");
     run(store, &add, table, "add_slice").await
 }
 
@@ -104,13 +111,11 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
     run(store, &drop, table, "drop_old").await
 }
 
-/// Makes `<table>_part` new: the columns of `table` and no engine that folds rows, so two rows of one `key` stay apart
-/// until a statement sums them (docs/spec/statistics.md#rebuild, step 4).
-pub(crate) async fn part(store: &Store, table: &str, key: &str) -> Result<(), Error> {
+/// Makes `<table>_part` new: `form` gives its columns and an engine that folds no rows, so two rows of one key stay apart
+/// until `<table>_sum.sql` reads them (docs/spec/statistics.md#parts).
+pub(crate) async fn part(store: &Store, table: &str, form: &str) -> Result<(), Error> {
     drop_part(store, table).await?;
-    let create = format!(
-        "CREATE TABLE {table}_part AS {table} ENGINE = MergeTree ORDER BY ({key}) SETTINGS storage_policy = 'derived'"
-    );
+    let create = format!("CREATE TABLE {table}_part {form} SETTINGS storage_policy = 'derived'");
     run(store, &create, table, "create_part").await
 }
 
@@ -126,11 +131,11 @@ pub async fn renew(store: &Store, table: &'static str) -> Result<(), Error> {
     exchange(store, next(store, table).await?).await
 }
 
-/// Makes `<table>_<name>` new: the columns, the engine and the settings of `table`, and no row.
-async fn empty_copy(store: &Store, table: &str, name: &str) -> Result<(), Error> {
+/// Makes `<table>_<name>` new: the columns, the engine and the settings of `like`, and no row.
+async fn empty_copy(store: &Store, like: &str, table: &str, name: &str) -> Result<(), Error> {
     let drop = format!("DROP TABLE IF EXISTS {table}_{name} {NO_DROP_LIMIT}");
     run(store, &drop, table, &format!("drop_{name}")).await?;
-    let create = format!("CREATE TABLE {table}_{name} AS {table}");
+    let create = format!("CREATE TABLE {table}_{name} AS {like}");
     run(store, &create, table, &format!("create_{name}")).await
 }
 

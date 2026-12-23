@@ -28,16 +28,18 @@ const MONTHLY: [&str; 4] = [
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 15] = [
+const OF_RELAYS: [&str; 17] = [
     "author_dist",
     "author_relay",
     "coverage_month",
     "coverage_span",
+    "delay_first",
     "holder_month",
     "overlap",
     "relay_day",
     "relay_declared",
     "relay_kind_month",
+    "relay_lag",
     "relay_list_stats",
     "relay_span",
     "replication",
@@ -151,8 +153,8 @@ async fn rebuilt(rig: &Rig) -> Vec<String> {
 }
 
 /// Three insert days with a row for every table: the events of `three_days`, two sessions, the lists and the requests of
-/// two authors, a sighting of an event of October on a new relay two days later, and a pair whose local row came a day
-/// after its imported one.
+/// two authors, a sighting of an event of October on a new relay two days later, a pair whose local row came a day after
+/// its imported one, and a late event whose second a session of another relay had covered.
 pub(crate) async fn every_table(rig: &Rig) {
     let october = T - 60 * DAY;
     let [one, two] = [hex32(0xa1, 1), hex32(0xa2, 2)];
@@ -169,6 +171,9 @@ pub(crate) async fn every_table(rig: &Rig) {
             .unseen()
             .seen(2, "import", T - 9 * DAY, D)
             .seen(2, "req", T + DAY + 60, D + 1),
+        Ev::new(1, &two, T - 78 * DAY, &hex32(0xb0, 9), D + 2)
+            .unseen()
+            .seen(2, "live", T + 2 * DAY + 60, D + 2),
     ]);
     rig.write(&events).await;
     let (from, to) = (T - 80 * DAY, T - 75 * DAY);
@@ -308,6 +313,8 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("relay_day", "toYYYYMM(day)"),
         ("relay_kind_month", "month"),
         ("replication", "month"),
+        ("delay_first", "month"),
+        ("relay_lag", "month"),
         ("seen_day", "toYYYYMM(month)"),
         ("facet_month", "toYYYYMM(month)"),
         ("overlap", "month"),
@@ -346,14 +353,17 @@ async fn removed_months() {
         ev(&old, october_at, 1, D).seen(2, "req", T, D),
         ev(&old, october_at + 1, 2, D),
         ev(&new, START, 3, D),
+        Ev::new(10_002, &old, october_at, &hex32(2, 1), D)
+            .unseen()
+            .tag(&["r", A]),
     ])
     .await;
     rig.run(D).await;
     months(&rig).await;
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
-    // Eight of them are those of `author_volume_month`: two rows for each of the four groups of the kind.
-    assert_eq!(before.len(), 32, "{before:#?}");
+    // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds.
+    assert_eq!(before.len(), 44, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -543,6 +553,7 @@ async fn leaving_is_what_goes() {
         "author_cohort",
         "author_day",
         "author_volume_month",
+        "delay_first",
         "facet_month",
         "holder_month",
         "kind_day",
@@ -824,18 +835,26 @@ async fn seen_day_keeps_removed_months() {
     assert_eq!(rig.read(totals).await, ["3 701 4"]);
 }
 
-/// Two events of the month that `at` is in, one on the relays 1, 2 and 5 and one on the relay 1 alone.
-fn on_three_and_one(at: u64, n: u64) -> [Ev; 2] {
+/// Two events of the month that `at` is in, one on the relays 1, 2 and 5 and one on the relay 1 alone, and a list of
+/// their author at that second, which no relay gave and which names the relay 1.
+fn on_three_and_one(at: u64, n: u64) -> [Ev; 3] {
     let ev = |n: u64| Ev::new(1, &hex32(0xa1, 1), at, &hex32(1, n), D);
-    [ev(n).seen(2, "req", T, D).seen(5, "req", T, D), ev(n + 1)]
+    let list = Ev::new(10_002, &hex32(0xa1, 1), at, &hex32(2, n), D);
+    [
+        ev(n).seen(2, "req", T, D).seen(5, "req", T, D),
+        ev(n + 1),
+        list.unseen().tag(&["r", A]),
+    ]
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
-const MONTHS_OF_RELAYS: [&str; 8] = [
+const MONTHS_OF_RELAYS: [&str; 10] = [
+    "delay_first",
     "holder_month",
     "overlap",
     "relay_day",
     "relay_kind_month",
+    "relay_lag",
     "replication",
     "replication_month",
     "seen_day",
@@ -981,7 +1000,7 @@ async fn removed_provenance() {
         .await
         .unwrap();
     let left = "SELECT (SELECT count() FROM sightings), (SELECT count() FROM events)";
-    assert_eq!(rig.read(left).await, ["0 2"]);
+    assert_eq!(rig.read(left).await, ["0 3"]);
     for table in of_events {
         rig.ch(&format!("TRUNCATE TABLE {table}")).await;
     }
@@ -1148,9 +1167,9 @@ async fn trigger_after_a_level_raise() {
 }
 
 // Property: a table whose statement fails, in the fill of a month, in the run of a month of a monthly table or in a chunk
-// of a whole one, keeps its rows and says `rebuilding`; a table that reads it does not run, and the others end; its job row is `failed`. The day
-// job leaves such a table out, and the next trigger ends each. Source of truth: the constraints that the test sets on
-// three tables, and the rows of the jobs.
+// of a whole one, keeps its rows and says `rebuilding`; a table that reads it does not run, one that the months make
+// neither, and the others end; its job row is `failed`. The day job leaves such a table out, and the next trigger ends
+// each. Source of truth: the constraints that the test sets on four tables, and the rows of the jobs.
 #[tokio::test]
 async fn a_failed_table_starts_again() {
     let rig = rig().await;
@@ -1162,6 +1181,7 @@ async fn a_failed_table_starts_again() {
         ("author_relay", "relay != 2"),
         ("overlap", "r1 != 2"),
         ("author_cohort", "authors = 0"),
+        ("write_relay_span", "t_from = 0"),
     ];
     for (table, check) in held {
         rig.ch(&format!(
@@ -1171,6 +1191,8 @@ async fn a_failed_table_starts_again() {
     }
     let good = ["kind_day", "relay_day"];
     let bad = [
+        "write_relay_span",
+        "relay_lag",
         "author_relay",
         "relay_declared",
         "overlap",
@@ -1183,11 +1205,16 @@ async fn a_failed_table_starts_again() {
     let failed = report.unwrap().unwrap().failed;
     let names: Vec<&str> = failed.iter().map(|f| f.table).collect();
     assert_eq!(names, bad);
-    for n in [0, 2, 4] {
+    for n in [0, 2, 4, 6] {
         let cause = failed[n].error.to_string();
         assert!(cause.contains("held"), "{cause}");
     }
-    for (n, read) in [(1, "author_relay"), (3, "overlap"), (5, "author_relay")] {
+    for (n, read) in [
+        (1, "write_relay_span"),
+        (3, "author_relay"),
+        (5, "overlap"),
+        (7, "author_relay"),
+    ] {
         assert!(matches!(&failed[n].error, Error::NotBuilt { table } if table == read));
     }
     let at = checkpoints(&rig).await;

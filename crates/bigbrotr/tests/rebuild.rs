@@ -1119,7 +1119,7 @@ async fn drop_removed_confirmed() {
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(
-        text.starts_with("no removed month in relay_day: every row of it stays\n"),
+        text.starts_with("no removed month in relay_day: nothing to drop\n"),
         "{text}"
     );
     assert_eq!(relay_day(&db).await, january);
@@ -1439,7 +1439,7 @@ async fn events_that_came_again_ask_nothing() {
     ];
     for (table, args) in of {
         let text = ran(&db, &collect, args).await;
-        let first = format!("no removed month in {table}: every row of it stays\n");
+        let first = format!("no removed month in {table}: nothing to drop\n");
         assert!(text.starts_with(&first), "{text}");
     }
     assert_eq!(again().await, want);

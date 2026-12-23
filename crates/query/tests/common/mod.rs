@@ -3,6 +3,7 @@
 // Each test file compiles this module whole and uses a part of it.
 #![allow(dead_code, clippy::unwrap_used, clippy::panic)]
 
+use std::fmt::Display;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::Level;
@@ -187,6 +188,18 @@ pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
         ))
         .await
         .unwrap();
+}
+
+/// The checkpoint of the derived table `table`: the insert day `done` is its last one, with the relay map of now.
+pub(crate) async fn done(db: &TempDb, table: &str, done: impl Display, state: &str) {
+    run(
+        db,
+        &format!(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+             SELECT '{table}', {done}, 1, max(version), [], '{state}', now64(3) FROM relay_canon"
+        ),
+    )
+    .await;
 }
 
 /// One part for each partition of each of `tables`, as after the merges.
