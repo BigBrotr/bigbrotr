@@ -15,7 +15,7 @@ use bigbrotr_store::pg::rows::derived::{self, State};
 use crate::Error;
 use crate::stats::level_raise;
 use crate::stats::run::{Job, Session, pg_failed};
-use step::{Place, STEPS, Step};
+use step::{Place, STEPS, Step, census_days};
 
 pub use pass::pass;
 
@@ -100,11 +100,9 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
         closed: last_closed(job.store, session, now).await?,
         ..Report::default()
     };
-    let mut tables = Tables::read(session).await?;
-    let Some(last) = report.closed else {
-        return Ok(report);
-    };
-    while let Some(day) = tables.next_day(last) {
+    let census = census_days(job).await?.map(|days| days.1.into());
+    let mut tables = Tables::read(session, report.closed, census).await?;
+    while let Some(day) = tables.next_day() {
         let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
         let mut done = Done {
             day,
@@ -153,6 +151,8 @@ async fn days(job: Job<'_>, session: &Session, now: SystemTime, k: u64) -> Resul
 #[derive(Clone, Copy, Debug)]
 struct At {
     done: Day,
+    /// The last day that the table can get; `None`: none yet.
+    last: Option<Day>,
     /// The run works on the table.
     runs: bool,
 }
@@ -163,8 +163,13 @@ struct Tables(BTreeMap<&'static str, At>);
 
 impl Tables {
     /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, and a `failed`
-    /// `sum` table, which can hold its next day already: its rebuild is queued.
-    async fn read(session: &Session) -> Result<Tables, Error> {
+    /// `sum` table, which can hold its next day already: its rebuild is queued. `closed` is the last closed insert
+    /// day, and `census` the last day that has ended for the census, which needs no insert day.
+    async fn read(
+        session: &Session,
+        closed: Option<Day>,
+        census: Option<Day>,
+    ) -> Result<Tables, Error> {
         let mut tables = BTreeMap::new();
         for step in STEPS {
             let Some(row) = derived::get(&session.pg, step.table).await? else {
@@ -176,6 +181,7 @@ impl Tables {
             }
             let at = At {
                 done: row.done_ins,
+                last: if step.of_census() { census } else { closed },
                 runs: !rebuild && row.state != State::Rebuilding,
             };
             tables.insert(step.table, at);
@@ -190,14 +196,14 @@ impl Tables {
         })
     }
 
-    /// The oldest day up to `last` that a table lacks and can get in this run.
-    fn next_day(&self, last: Day) -> Option<Day> {
+    /// The oldest day that a table lacks and can get in this run.
+    fn next_day(&self) -> Option<Day> {
         STEPS
             .iter()
             .filter_map(|step| {
                 let at = self.0.get(step.table)?;
                 let day = at.done + 1;
-                (at.done < last && at.runs && self.reaches(step.table, day)).then_some(day)
+                (Some(day) <= at.last && at.runs && self.reaches(step.table, day)).then_some(day)
             })
             .min()
     }
@@ -206,7 +212,7 @@ impl Tables {
     fn is_next(&self, step: &Step, day: Day) -> bool {
         self.0
             .get(step.table)
-            .is_some_and(|at| at.runs && at.done + 1 == day)
+            .is_some_and(|at| at.runs && at.done + 1 == day && Some(day) <= at.last)
     }
 
     /// Whether a step of `day` reads the working tables.

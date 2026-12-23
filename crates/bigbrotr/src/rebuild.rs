@@ -487,6 +487,16 @@ impl Run<'_> {
                     .into(),
                 vec![format!("wait for 00:00 UTC, then bigbrotr rebuild {table}")],
             ),
+            Jobs::NoRound => Failure::usage(
+                title,
+                format!(
+                    "{table} is of the days of the census, and no round has finished after the end of its day yet: a day \
+                     ends for the census with the round that is open at 00:00 UTC; nothing was changed"
+                ),
+                vec![format!(
+                    "start the role census, wait for its first round after 00:00 UTC, then bigbrotr rebuild {table}"
+                )],
+            ),
             Jobs::Waits { .. } => Failure::new(
                 Class::Runtime,
                 ProblemType::RebuildRunning,

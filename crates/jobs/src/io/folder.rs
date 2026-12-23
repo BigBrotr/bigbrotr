@@ -183,7 +183,7 @@ const IMPORT_ID: Column = col(
 );
 
 /// The tables of a folder, in the order in which `export` writes them.
-pub const TABLES: [Table; 6] = [
+pub const TABLES: [Table; 8] = [
     Table {
         name: "relays",
         what: "One row per relay URL of the registry, with its state at the cut.",
@@ -320,9 +320,67 @@ pub const TABLES: [Table; 6] = [
                 "How the session ended: ok, or why it did not.",
             ),
             col(
+                "compared",
+                "UBIGINT",
+                "neg audit: ids of the local set compared with the relay; NULL when it compared none.",
+            ),
+            col(
                 "missing_known",
                 "UBIGINT",
                 "req: known ids of the walked stretches that the walk did not return.",
+            ),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "transitions",
+        what: "One row per event that an audit found gone from inside the retained range of a relay, or back on it.",
+        monthly: false,
+        parquet: &[
+            ID,
+            CREATED_AT,
+            RELAY,
+            col(
+                "change",
+                "VARCHAR",
+                "gone: the relay no longer served the event; back: it served it again.",
+            ),
+            col(
+                "observed_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "End of the audit session that found the change, UTC milliseconds.",
+            ),
+            col("session", "UBIGINT", "That session (sessions.id)."),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "retention",
+        what: "One row per audit session that found a horizon of a relay: it held nothing older in the audited window.",
+        monthly: false,
+        parquet: &[
+            RELAY,
+            ACCESS,
+            col(
+                "observed_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "End of the audit session, UTC milliseconds.",
+            ),
+            col("session", "UBIGINT", "That session (sessions.id)."),
+            col(
+                "t_from",
+                "UBIGINT",
+                "Start of the audited window of created_at, Unix seconds.",
+            ),
+            col(
+                "t_min",
+                "UBIGINT",
+                "The horizon: the relay held no event with created_at in [t_from, t_min).",
+            ),
+            col(
+                "gone_events",
+                "UBIGINT",
+                "Known events of the relay in [t_from, t_min): gone since the horizon before.",
             ),
         ],
         jsonl: None,
@@ -521,6 +579,16 @@ pub const TABLES: [Table; 6] = [
                 "probe_age_s",
                 "UINTEGER",
                 "retained: age of the previous probe event in seconds.",
+            ),
+            col(
+                "conformance",
+                "VARCHAR[]",
+                "nip11: codes of the rules that the document breaks.",
+            ),
+            col(
+                "rule_version",
+                "UTINYINT",
+                "nip11: version of those rules; NULL when none ran.",
             ),
         ],
         jsonl: None,

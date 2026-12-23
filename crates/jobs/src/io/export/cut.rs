@@ -6,9 +6,11 @@ use crate::io::time::date;
 use crate::stats::run::{self, Job};
 
 /// The statistics tables that the job of an insert day fills (docs/spec/statistics.md). Not among them: a locator,
-/// whose rebuild writes the day 0, `relay_health_day`, whose days are those of the checks, and a table of months.
-const DAY_TABLES: [&str; 20] = [
+/// whose rebuild writes the day 0, `relay_health_day` and `relay_reach`, whose days are those of the census, and a table
+/// of months.
+const DAY_TABLES: [&str; 24] = [
     "active_authors",
+    "arrival_spread",
     "author_day",
     "author_kind",
     "author_relay",
@@ -17,13 +19,16 @@ const DAY_TABLES: [&str; 20] = [
     "current",
     "deletion",
     "facet_month",
+    "follow_span",
     "follows",
     "kind_day",
+    "mutes",
     "relay_day",
     "relay_declared",
     "relay_kind_month",
     "relay_list",
     "relay_list_stats",
+    "relay_removal_month",
     "relay_span",
     "replication",
     "seen_day",

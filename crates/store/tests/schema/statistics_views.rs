@@ -11,9 +11,10 @@ const D2: u16 = 20_761;
 const D3: u16 = 20_762;
 
 /// The views of this file, each with the name of its table and an order that no two of its rows share.
-const VIEWS: [(&str, &str); 17] = [
+const VIEWS: [(&str, &str); 20] = [
     ("arrival_spread", "month, kind, k_band, from_ms"),
     ("author_counts", "pubkey"),
+    ("delay_first", "month, kind, to_s, late"),
     ("deletion_compliance", "month, relay, kind"),
     ("follow_span", "followed, follower, t_from, list_id"),
     ("gone_month", "month, window_month"),
@@ -24,6 +25,8 @@ const VIEWS: [(&str, &str); 17] = [
     ("rank_runs", "run"),
     ("relay_census_day", "day, scope, dim, value"),
     ("relay_first", "relay, month, declared"),
+    ("relay_lag", "relay, month, from_ms"),
+    ("relay_removal_month", "relay, month"),
     ("restricted_served", "relay, month, kind"),
     ("selective_absence", "month, relay, kind"),
     ("selective_absence_author", "month, relay, author, kind"),
@@ -31,8 +34,8 @@ const VIEWS: [(&str, &str); 17] = [
     ("zap_signer_month", "month, signer"),
 ];
 
-/// The views that sum up a table and have none of their own, and the one with a parameter, each with such an order.
-const SUMMARIES: [(&str, &str); 8] = [
+/// The views of a table of another name, those that sum up one, and the one with a parameter, each with such an order.
+const SUMMARIES: [(&str, &str); 10] = [
     ("delay_summary", "month, kind"),
     ("relay", "relay_id"),
     ("relay_lag_summary", "relay, month"),
@@ -40,11 +43,13 @@ const SUMMARIES: [(&str, &str); 8] = [
     ("relay_reach(days = 1)", "relay"),
     ("relay_reach(days = 30)", "relay"),
     ("relay_reach(days = 65535)", "relay"),
+    ("retention", "observed_at, relay"),
     ("retention_horizon", "relay, access"),
+    ("transition", "created_at, id, observed_at, relay"),
 ];
 
 /// A pair whose tables keep every row of an insert until a read merges them.
-async fn database() -> TempDb {
+pub(crate) async fn database() -> TempDb {
     let db = TempDb::new().await;
     crate::canon_loader(&db).await;
     for (table, _) in VIEWS {
@@ -60,7 +65,7 @@ async fn database() -> TempDb {
 }
 
 /// Runs `sql` as the user of the engine URL. An insert keeps two rows of one key as they are.
-async fn run(db: &TempDb, sql: &str) {
+pub(crate) async fn run(db: &TempDb, sql: &str) {
     db.clickhouse()
         .clone()
         .with_setting("optimize_on_insert", "0")
@@ -71,7 +76,7 @@ async fn run(db: &TempDb, sql: &str) {
 }
 
 /// Writes the checkpoint of `table`: its job has ended insert day `day`.
-async fn done(db: &TempDb, table: &str, day: u16) {
+pub(crate) async fn done(db: &TempDb, table: &str, day: u16) {
     run(
         db,
         &format!(
@@ -84,12 +89,12 @@ async fn done(db: &TempDb, table: &str, day: u16) {
 
 /// The rows of `bb.<view>`, one line each, the columns with a space between; NULL is `\N`. `reader` and
 /// `reader_public` read the same.
-async fn read(db: &TempDb, view: &str) -> Vec<String> {
+pub(crate) async fn read(db: &TempDb, view: &str) -> Vec<String> {
     columns(db, view, "*").await
 }
 
 /// The `columns` of these rows.
-async fn columns(db: &TempDb, view: &str, columns: &str) -> Vec<String> {
+pub(crate) async fn columns(db: &TempDb, view: &str, columns: &str) -> Vec<String> {
     let order = VIEWS
         .iter()
         .chain(&SUMMARIES)

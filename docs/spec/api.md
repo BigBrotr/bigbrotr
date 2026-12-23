@@ -2097,7 +2097,7 @@ exports/2026-11/
 ├── SCHEMA.md          # the data dictionary, from the column comments: the same text as the SQL reference
 ├── views.sql          # the bb.* views in DuckDB form, over this folder or over a list of folders
 ├── relays/part-0000.parquet
-├── sessions/part-0000.parquet …                   # sessions whose window overlaps the filter; transitions, samples, checks, docs the same way
+├── sessions/part-0000.parquet …                   # sessions whose window overlaps the filter; transitions, retention, samples, checks, docs the same way
 ├── stats/kind_day/part-0000.parquet …             # one folder per statistics view of a per-period table, at the cut
 ├── events/month=2026-11/part-0000.parquet …
 └── sightings/month=2026-11/part-0000.parquet …

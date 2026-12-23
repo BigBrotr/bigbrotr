@@ -378,7 +378,7 @@ Release: v0.3 (the mark and the `config check` text), v0.4 (`deletion`, `facet_m
 Four tables need the whole set of relays of each event of a month, so one job builds them per month, not per day: `overlap` (every pair of relays of an event), `seen_only_here` (the events of exactly one relay, [#seen-only-here](#seen-only-here)), `replication_month` (relays per event counted after removals and over content groups, [#replication-month](#replication-month)) and `holder_month` (each event by a property of its set of relays, [#holder-month](#holder-month)). A fifth needs every event of each author of a month: `author_volume_month` ([#author-volume-month](#author-volume-month)), which reads the month in the order of the `events` key in place of the slices below.
 
 - It runs for month M on the first closed day after M ends: when `relay_day` holds an insert day after the last day of M. The `as_of` of a run is the last insert day that `relay_day` holds (its `done_ins`), so the run and the count of its pairs read the same days. The time before 2020 is one month (0) that has ended; the time from 2040 (1) has no end, so no run takes it.
-- <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or `relay_removal_month` that the relays removed at least 1% of the month's pairs since then. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
+- <a id="monthly-hold"></a>It runs again for M when both hold (start values): the last run of M is at least 30 days old; and `relay_day` shows that M got at least 1% more (event, relay) pairs since that run, those that came again after a removal (`readded`) included, or, for a table that counts the pairs after the removals (`replication_month`), `relay_removal_month` that the relays removed at least 1% of the month's pairs since then, all causes together. So a month runs again only for a change that can move its numbers, and at most 12 times a year, also while history fills it. The job takes one due month at a time, the oldest run first. The last run of each month, its `as_of`, is in the checkpoint of the job row `monthly:<table>`, so a month that wrote no row is not run again for that. For `author_volume_month` the growth is 1% more events of M in `kind_day` ([#author-volume-rerun](#author-volume-rerun)): it reads no pair.
 - `overlap` covers the 1,000 relays with the most events in M (from `relay_day`). For a relay outside them, a read of `overlap` runs the direct pair count of that one relay against all others for M (about 1 s for a large relay on the test corpus, measured), and the answer says which form answered ([#overlap](#overlap)). `seen_only_here` and `replication_month` cover every relay.
 - It reads M in slices `[{a}, {b}]` of `created_at`, each with at most K events ([#slices](#slices); K events of the month in place of K rows of the day), and sums the counts. A slice is exact, because all sightings of an event share its `created_at`. Inside a slice the relays of an event are grouped in the order of the `sightings` key, so the memory of a statement follows its result cells and K, not the sightings of the month.
 - One run does `overlap` first and puts it in place for M ([#month-replace](#month-replace)). Then it does `replication_month`, which reads the content groups from the `overlap` rows of M ([#overlap](#overlap)): M is not due for it before `overlap` ran for M, because with no pair every relay would be a group of one. What a run reads beside the record (the stored set of `overlap`, the content groups) it reads once, before the first slice, so every slice counts with the same set. Every slice reads only the rows with `ins ≤ d`, where d is the `as_of` of the run ([#rules](#rules)).
@@ -1150,52 +1150,16 @@ A relay may drop events that the NIPs let it drop: an older version of a replace
 
 Only `unexplained` is called loss, used to sort relays, or summed into a share. The other causes are behaviour that the NIPs allow, and the surfaces show them as removals by cause. A cause is fixed on the day the job classes the row; a deletion or a newer version stored later does not change an old row. The rule reads `current` and `deletion` as of the day of the step, and holds at every level: `meta` keeps the tags `d` and `expiration` ([data.md#levels](data.md#levels)). The cause `deleted` needs kinds 5 and 62 at `lean` or `full`; below that such a copy counts as `unexplained`. Restricted kinds have no `gone` row ([collect.md#restricted](collect.md#restricted)).
 
-The classification of the `gone` rows of day *d*:
+The classification is one view of the database `bigbrotr`, `gone_causes` ([data.md#views](data.md#views), "Helper views"), which `bb.presence` and every job that counts a removal read, so no surface has a rule of its own:
 
 ```sql
-WITH g AS (
-  SELECT t.created_at AS created_at, t.id AS id, t.at AS at,
-         dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(t.relay), t.relay) AS relay
-  FROM bigbrotr.transitions AS t FINAL WHERE t.state = 'gone' AND toDate(t.at) = toDate({d})),
-ev AS (
-  SELECT e.created_at AS created_at, e.id AS id, any(e.kind) AS kind, any(e.pubkey) AS pubkey,
-         argMax(e.tags, e.ver) AS tags
-  FROM bigbrotr.events AS e WHERE (e.created_at, e.id) IN (SELECT created_at, id FROM g)
-  GROUP BY e.created_at, e.id),
-x AS (
-  SELECT g.relay AS relay, g.at AS at, g.created_at AS created_at, ev.kind AS kind, ev.pubkey AS pubkey,
-         ev.id AS id,
-         (ev.kind IN (0, 3) OR ev.kind BETWEEN 10000 AND 19999
-          OR ev.kind BETWEEN 30000 AND 39999) AS repl,
-         if(ev.kind BETWEEN 30000 AND 39999, arrayElement(arrayFilter(t -> t[1] = 'd', ev.tags), 1)[2], '') AS dt,
-         concat(toString(ev.kind), ':', lower(hex(ev.pubkey)), ':', dt) AS coord,
-         toUInt64OrZero(arrayElement(arrayFilter(t -> t[1] = 'expiration', ev.tags), 1)[2]) AS exp
-  FROM g INNER JOIN ev ON ev.created_at = g.created_at AND ev.id = g.id),
-sup AS (SELECT kind, pubkey, d, max(w).1 AS w_ca, max(w).2 AS w_nid FROM bigbrotr.current   -- the winner of each coordinate
-        WHERE (kind, pubkey) IN (SELECT kind, pubkey FROM x) GROUP BY kind, pubkey, d),
-de AS (SELECT target, author, 1 AS hit FROM bigbrotr.deletion                              -- e: by id
-       WHERE tk = 'e' AND target IN (SELECT substring(id, 1, 32) FROM x)   -- toString drops trailing zero bytes
-       GROUP BY target, author),
-da AS (SELECT target, author, max(del_ca) AS del_ca FROM bigbrotr.deletion                 -- a: by coordinate
-       WHERE tk = 'a' AND target IN (SELECT coord FROM x) GROUP BY target, author),
-dv AS (SELECT v.author AS author, r.id AS relay, max(v.del_ca) AS del_ca                    -- v: vanish, per relay of its scope
-       FROM bigbrotr.deletion AS v CROSS JOIN bigbrotr.relays AS r
-       WHERE v.tk = 'v' AND (v.scope = '' OR has(splitByChar(' ', v.scope), r.url)) GROUP BY author, relay)
-SELECT x.relay AS relay, toYYYYMM(x.at) AS month, toYYYYMM(toDateTime(least(x.created_at, 4294967295))) AS w_month,
-  multiIf(
-    x.repl AND (sup.w_ca, sup.w_nid) > (x.created_at, bitNot(x.id)), 'superseded',
-    de.hit = 1 OR da.del_ca >= x.created_at OR dv.del_ca >= x.created_at, 'deleted',   -- same author: joined on author
-    x.exp > 0 AND x.exp <= toUnixTimestamp(x.at), 'expired',
-    'unexplained') AS cause,
-  count() AS n
-FROM x
-LEFT JOIN sup ON sup.kind = x.kind AND sup.pubkey = x.pubkey AND sup.d = x.dt
-LEFT JOIN de ON de.target = substring(x.id, 1, 32) AND de.author = x.pubkey
-LEFT JOIN da ON da.target = x.coord AND da.author = x.pubkey
-LEFT JOIN dv ON dv.author = x.pubkey AND dv.relay = x.relay
-GROUP BY relay, month, w_month, cause
-SETTINGS join_use_nulls = 1;
+SELECT created_at, id, relay, at, session, kind, cause       -- relay: canonical; one row per gone row
+FROM gone_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},    -- the range of created_at and id
+                 kind_from = 0, kind_to = 65535, author = '',                       -- every event
+                 since = {since:DateTime64(3)}, until = {until:DateTime64(3)})      -- at in [since, until)
 ```
+
+It reads the winner of the coordinate from `current`, the requests from `deletion`: by the 32 bytes of the id (`e`), by the coordinate (`a`), and by the author (`v`) for each relay in the scope. A scope names a relay by any of its addresses, through the relay map. The same author made the event and the request. `retention` is no cause of a `gone` row: such a copy is in a `retention` row. An event with no stored body, or of a restricted kind, has no row.
 
 Test `removal_causes_equal_direct` (v0.5, [code.md#integration](code.md#integration)): a fixture relay drops a superseded kind 0 version, an addressable version, an event deleted by `e` and one by `a`, an event that a kind 5 of another author names (`unexplained`), an addressable event newer than the `a` request that names its coordinate (`unexplained`), an event of an author who vanished for that relay and one for another relay, an expired event, one deleted by `a` and one expired that are stored at `meta`, an event deleted by `e` whose id ends with a zero byte, one event with no cause, and one gone on an alias address (counted for its canonical relay); each row gets its cause, and the counts of `relay_removal_month` equal this query run directly, with `audited` from two passes over the same windows on two days counted once.
 
@@ -1225,19 +1189,15 @@ The step of day *d* writes, per canonical relay and `created_at` window month: t
 
 ```sql
 CREATE VIEW bb.relay_removal_month AS
-SELECT r.url AS relay_url, t.relay AS relay, t.month AS month,
-       sum(t.retention) AS retention, sum(t.superseded) AS superseded, sum(t.deleted) AS deleted,
-       sum(t.expired) AS expired, sum(t.unexplained) AS unexplained,
-       sum(t.back) AS back, sum(t.audited_w) AS audited,
-       if(sum(t.audited_w) > 0, sum(t.unexplained) / sum(t.audited_w), NULL) AS unexplained_share,
-       (SELECT done_ins FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_removal_month') AS as_of
-FROM (SELECT relay, month, w_month, sum(retention) AS retention, sum(superseded) AS superseded,
-             sum(deleted) AS deleted, sum(expired) AS expired,
-             sum(unexplained) AS unexplained, sum(back) AS back, max(audited) AS audited_w
-      FROM bigbrotr.relay_removal_month FINAL GROUP BY relay, month, w_month) AS t
-INNER JOIN bigbrotr.relays AS r ON r.id = t.relay
-GROUP BY relay_url, t.relay, t.month
-COMMENT 'Copies gone per relay and audit month, by removal cause; audited counts ids. Exact as of insert day as_of.';
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_removal_month') AS done
+SELECT r.url AS relay, t.month AS month, t.retention AS retention, t.superseded AS superseded, t.deleted AS deleted,
+       t.expired AS expired, t.unexplained AS unexplained, t.back AS back, t.audited AS audited,
+       if(t.audited = 0, NULL, t.unexplained / t.audited) AS unexplained_share, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, toDateOrZero(toString(m * 100 + 1)) AS month, sum(retention) AS retention, …, sum(pass) AS audited
+      FROM (SELECT relay, month AS m, w_month, sum(retention) AS retention, …, max(audited) AS pass
+            FROM bigbrotr.relay_removal_month FINAL WHERE ins <= done GROUP BY relay, m, w_month)
+      GROUP BY relay, m) AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay;
 ```
 
 "Unexplained removals" of a relay in a month is `unexplained`, always shown with `audited` as its denominator, and `unexplained_share` is the only share; the surfaces sort on it. A relay with `audited = 0` (a paged relay: its `gone` rows come from the sampled spot checks of its walks, at most 20 ids per walk, [collect.md#audit](collect.md#audit); or a relay that the audit never reached) reads "not audited", never a share: its counts by cause are shown as counts. `retention` is shown beside the NIP-11 `retention` that the relay declares, which the census extracts ([census.md#checks](census.md#checks)). Events of a kind in the `restricted` set never count, in any session ([data.md#transitions](data.md#transitions)). Questions: which relays stop serving events they had, by cause (product question; no catalogue number). Needs: provenance `all` and the audit. Not measured. Open: its size per event and the time of its day step are measured in the audit round of [../EXIT.md#v1.0](../EXIT.md#v1.0) row 15, the first live audit data.
@@ -1401,22 +1361,27 @@ Built by the monthly job ([#monthly](#monthly)) from the same slices, beside `re
 The job runs this per slice after `overlap` of M is in place ([#monthly](#monthly)). The content groups are those of the query of [#overlap](#overlap) for M with the start values (`{group_containment}` = 0.99, `{group_min_shared}` = 10,000). It counts every kind, as `replication` does. The groups are not stored: a run computes them once from the `overlap` rows of M and gives them to each slice as two arrays, `{relays}` and `{groups}`: the relays that are not the lowest one of their group, and that lowest one for each.
 
 ```sql
--- one slice of month M (monthly job): per event, the distinct content groups among its relays
+-- one slice of month M (monthly job): per event, the distinct content groups among its relays, and the relays left
 INSERT INTO bigbrotr.replication_month_next
-SELECT {M} AS month, kind, 'content_groups' AS count_by, k, count() AS n, {d} AS as_of
+SELECT {M} AS month, kind, c.1 AS count_by, c.2 AS k, count() AS n, {d} AS as_of
 FROM (
-  SELECT any(kind) AS kind,
-         uniqExact(transform(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS c,
-                             {relays}, {groups}, c)) AS k      -- every other relay stands for itself
+  SELECT created_at, id, any(kind) AS kind,
+         uniqExact(dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canon) AS held,
+         uniqExact(transform(canon, {relays}, {groups}, canon)) AS content      -- every other relay stands for itself
   FROM bigbrotr.sightings
   WHERE created_at >= {a} AND created_at <= {b} AND ins <= {d}
     AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-  GROUP BY created_at, id)
-GROUP BY kind, k
-SETTINGS optimize_aggregation_in_order = 1;
+  GROUP BY created_at, id) AS e
+LEFT JOIN (                                     -- the canonical relays with a removal of the event in force
+  SELECT created_at, id, count() AS removed
+  FROM bigbrotr.removals_in_force(a = {a}, b = {b}, i = {i}, j = {j}, d = {d})
+  GROUP BY created_at, id) AS r ON r.created_at = e.created_at AND r.id = e.id
+ARRAY JOIN [('content_groups', e.content), ('held_at_last_audit', toUInt64(e.held - r.removed))] AS c
+GROUP BY kind, count_by, k
+SETTINGS optimize_aggregation_in_order = 1, join_use_nulls = 0;
 ```
 
-`held_at_last_audit` is a second `INSERT` of the same slice at v0.5.
+The two counts are of one pass, so they are of the same events: `held_at_last_audit` takes away the removals in force at the end of the insert day *d* ([data.md#views](data.md#views), "Helper views"). An event that every one of its relays removed is in the row with `k = 0`, so both counts have the same events of M.
 
 `bb.replication_month` carries the same denominators as `bb.replication`. An event on 30 relays that each hold the other's events (one operator's copies of one relay) counts 1 content group; an event on a small relay and on an aggregator that contains it counts 2, because one-way containment joins no group. Questions: q-64. Needs: provenance `all`; the audit for `held_at_last_audit`. Not measured.
 
@@ -2043,7 +2008,7 @@ FROM (
 GROUP BY month, kind, kb, b;
 ```
 
-Rules: only local live arrivals (`src = 0`, `live` or `live_auth`) count, as in `delay_first`; a `req`, `neg` or `import` time is never an arrival ([#rules](#rules)). An event is in the table once, on the step 8 days after its first live arrival; a live arrival after the horizon does not change it. A live row is written within seconds of its arrival, so its `ins` is the day of `first_seen` or the day after (an epoch sealed after midnight); the step reads both. The read gives, per (month, kind, band of k), the bucket of the nearest-rank p50 and p95 and the largest bucket, always with `n` and the band: the spread grows with k, so two bands are never pooled. The view `bb.arrival_spread` gives the buckets, each with its two bounds, its band and its events, and the read finds these three among them. Questions: q-65. Needs: provenance `all`, live collection. Not measured on real data: the test corpus has no live arrival times, so the table is empty there ([#delay-first](#delay-first)). Test: `arrival_spread_equals_direct` (a fixture with a live arrival after the horizon, a `req` sighting, an alias address, an import pseudo relay and a step run twice).
+Rules: only local live arrivals (`src = 0`, `live` or `live_auth`) count, as in `delay_first`; a `req`, `neg` or `import` time is never an arrival ([#rules](#rules)). An event is in the table once, on the step 8 days after its first live arrival; a live arrival after the horizon does not change it. A live row is written within seconds of its arrival, so its `ins` is the day of `first_seen` or the day after (an epoch sealed after midnight); the step reads both. A rebuild reads the month of `created_at` in slices and gives each event the insert day of its step, 8 days after its first live arrival, up to the last closed day, so it writes the rows of the day job. An event of a removed month that came again has no row: its earlier arrivals are gone, so its first one is not known. The read gives, per (month, kind, band of k), the bucket of the nearest-rank p50 and p95 and the largest bucket, always with `n` and the band: the spread grows with k, so two bands are never pooled. The view `bb.arrival_spread` gives the buckets, each with its two bounds, its band and its events, and the read finds these three among them. Questions: q-65. Needs: provenance `all`, live collection. Not measured on real data: the test corpus has no live arrival times, so the table is empty there ([#delay-first](#delay-first)). Test: `arrival_spread_equals_direct` (a fixture with a live arrival after the horizon, a `req` sighting, an alias address, an import pseudo relay and a step run twice).
 
 Release: v0.8
 
@@ -2452,7 +2417,7 @@ CREATE TABLE bigbrotr.relay_reach (
   day    Date          CODEC(Delta, ZSTD(1)),
   reachable_s   UInt32 CODEC(ZSTD(1)),         -- health up or flaky, and the latest round outcome not refused or unknown
   unreachable_s UInt32 CODEC(ZSTD(1)),         -- health down, and the latest round outcome not refused or unknown
-  unknown_s     UInt32 CODEC(ZSTD(1)),         -- the rest: health unknown or not set yet, a round outcome unknown, or a census gap
+  unknown_s     UInt32 CODEC(ZSTD(1)),         -- the rest: health or round outcome unknown, no health yet, a census gap, an unknown round
   refused_s     UInt32 CODEC(ZSTD(1)),         -- the latest round outcome refused, whatever the health
   checks  UInt32        CODEC(ZSTD(1)),        -- census open checks of the day with status ok or fail
   open_ms Array(UInt32) CODEC(ZSTD(3)),        -- open times of the answered census open checks of the day
@@ -2460,41 +2425,55 @@ CREATE TABLE bigbrotr.relay_reach (
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
--- the seconds of day {day} = [{t0}, {t1}): each relay_state_log row (health and round outcome) holds until the next
--- row of the relay, in whole seconds (a row counts from the next whole second)
--- {R}: the last census round that started before {t1}; the step runs only after round {R} has finished (cut by round)
--- a second outside every rounds slice (a census gap) is judged by no row: it falls into unknown_s
-INSERT INTO bigbrotr.relay_reach (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms)
-WITH iv AS (
-  SELECT relay, health, round_outcome, greatest(sa, {t0}) AS a, least(sz, {t1}) AS z
-  FROM (SELECT relay, health, round_outcome, intDiv(toUnixTimestamp64Milli(at) + 999, 1000) AS sa,
-               leadInFrame(sa, 1, toInt64(4294967295)) OVER
-                 (PARTITION BY relay ORDER BY at ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS sz
-        FROM bigbrotr.relay_state_log
-        WHERE at < toDateTime64({t1}, 3, 'UTC') AND (round = 0 OR round <= {R}))
-  WHERE sz > {t0} AND sa < {t1}),
-rs AS (     -- the round slices of the day; slices follow each other, so they never overlap
-  SELECT intDiv(toUnixTimestamp64Milli(started) + 999, 1000) AS ra, intDiv(toUnixTimestamp64Milli(finished) + 999, 1000) AS rz
-  FROM bigbrotr.rounds
-  WHERE round <= {R} AND finished > toDateTime64({t0}, 3, 'UTC') AND started < toDateTime64({t1}, 3, 'UTC')),
-jv AS (     -- each interval cut to the round slices it overlaps
-  SELECT iv.relay AS relay, iv.health AS health, iv.round_outcome AS round_outcome,
-         greatest(iv.a, rs.ra) AS a, least(iv.z, rs.rz) AS z
-  FROM iv CROSS JOIN rs
-  WHERE rs.rz > iv.a AND rs.ra < iv.z)
-SELECT relay, {day}, reach, unreach, 86400 - reach - unreach - refused, refused, 0, [], []
-FROM (SELECT relay,
-             sumIf(z - a, health IN ('up', 'flaky') AND round_outcome NOT IN ('refused', 'unknown')) AS reach,
-             sumIf(z - a, health = 'down' AND round_outcome NOT IN ('refused', 'unknown')) AS unreach,
-             sumIf(z - a, round_outcome = 'refused') AS refused
-      FROM jv GROUP BY relay);
--- checks, open_ms and read_ms come from the census checks rows of the day in the same step, with the same cut:
--- at in [{t0}, {t1}) AND method < 128 AND round <= {R}
+-- the row of each address of day {d} = [s0, s1), in unix seconds: each relay_state_log row (health and round outcome)
+-- holds until the next row of the relay, in whole seconds (a row counts from the next whole second)
+-- R: the last census round that started before s1; the step runs only after round R has finished (cut by round)
+-- a second outside every slice of a round with status ok (a census gap, an unknown round) is judged by no row: unknown_s
+INSERT INTO bigbrotr.relay_reach_next (relay, day, reachable_s, unreachable_s, unknown_s, refused_s, checks, open_ms, read_ms)
+WITH
+  toInt64({d}) * 86400 AS s0, s0 + 86400 AS s1,
+  toDateTime64(s0, 3, 'UTC') AS t0, toDateTime64(s1, 3, 'UTC') AS t1,
+  (SELECT max(round) FROM bigbrotr.rounds WHERE started < t1) AS R,
+  (SELECT groupArray((intDiv(toUnixTimestamp64Milli(started) + 999, 1000),
+                      intDiv(toUnixTimestamp64Milli(finished) + 999, 1000)))
+   FROM bigbrotr.rounds WHERE round <= R AND status = 'ok' AND finished > t0 AND started < t1) AS slices,
+  held AS (   -- the last row of each second, and the last one before the day
+    SELECT relay, greatest(intDiv(toUnixTimestamp64Milli(at) + 999, 1000), s0) AS a,
+           argMax((health, round_outcome), at) AS h
+    FROM bigbrotr.relay_state_log
+    WHERE at < t1 AND round <= R
+    GROUP BY relay, a
+    HAVING a < s1),
+  spans AS (
+    SELECT relay, h.1 AS health, h.2 AS outcome, a,
+           leadInFrame(a, 1, s1) OVER (PARTITION BY relay ORDER BY a ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING) AS z,
+           toUInt32(arraySum(s -> greatest(0, least(z, s.2) - greatest(a, s.1)), slices)) AS judged
+    FROM held)
+SELECT relay, toDate({d}) AS day, sum(up) AS reachable, sum(down) AS unreachable,
+       86400 - reachable - unreachable - refused, sum(no) AS refused, sum(n),
+       arraySort(groupArrayArray(opens)), arraySort(groupArrayArray(reads))
+FROM (
+  SELECT relay, sumIf(judged, health IN ('up', 'flaky') AND outcome NOT IN ('refused', 'unknown')) AS up,
+         sumIf(judged, health = 'down' AND outcome NOT IN ('refused', 'unknown')) AS down,
+         sumIf(judged, outcome = 'refused') AS no,
+         toUInt64(0) AS n, CAST([], 'Array(UInt32)') AS opens, CAST([], 'Array(UInt32)') AS reads
+  FROM spans GROUP BY relay
+  UNION ALL
+  SELECT relay, 0, 0, 0, countIf(type = 'open' AND status IN ('ok', 'fail')),
+         groupArrayIf(assumeNotNull(ms), type = 'open' AND status = 'ok' AND ms IS NOT NULL),
+         groupArrayIf(assumeNotNull(ms), type = 'read' AND status = 'ok' AND ms IS NOT NULL)
+  FROM bigbrotr.checks
+  WHERE type IN ('open', 'read') AND method < 128 AND at >= t0 AND at < t1
+    AND round IN (SELECT round FROM bigbrotr.rounds WHERE round <= R AND status = 'ok')
+  GROUP BY relay)
+GROUP BY relay;
 ```
 
-<a id="reach-cut"></a>**The cut by round.** A census check takes `at` at its start and is written in a census epoch after it ends, and the life cycle judges a relay when its round ends, so a round that runs across midnight writes `checks` and `relay_state_log` rows with `at` before `{t1}` after the day has ended. The step of day *d* therefore waits until the round in progress at `{t1}` (the last round with `started` before `{t1}`, `{R}`) has `finished`, and reads only rows of rounds up to `{R}` (and the rows with `round = 0`, which no round writes and which are written at once: an operator action, a validation). After that no row with `at` before `{t1}` can arrive, so a re-run of the step reads the same rows and writes the same row.
+A day has one row per address that has a state at its end or an open or read check of it, so also a relay that no round of the day reached has its 86,400 seconds, as `unknown_s`. A check of a round with status `unknown` is no evidence ([census.md#canary](census.md#canary)), so neither `checks` nor the two arrays hold it.
 
-The seconds of the step equal a direct count of the health and round outcome of each second of the day on a fixture with sub-second change times, a refused and an unknown round, a `limited` round, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11, on the step without the cut to the round slices, which is not measured; the census gap of the test below checks it). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. Refused time is the time whose latest round outcome in `relay_state_log` is `refused` (census or collect rows, [census.md#health-evidence](census.md#health-evidence)); a `limited` round counts under the health it leaves unchanged. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the reachable share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. A read of the trailing window over every relay (the distribution of the share over the relays of one network, and the place of one relay among them, q-121) reads the table whole: the relay is first in its key, and the table grows by one row per relay and day (7.3 M rows a year at 20,000 relays, estimate; a month partition is a row of [#later](#later)). Questions: q-85, q-52, q-121. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a `limited` round (a live socket while fresh dials fail), a Tor relay, and collect's evidence of an outage that the census did not see).
+<a id="reach-cut"></a>**The cut by round.** A census check takes `at` at its start and is written in a census epoch after it ends, and the life cycle judges a relay when its round ends, so a round that runs across midnight writes `checks` and `relay_state_log` rows with `at` before `{t1}` after the day has ended. The step of day *d* therefore waits until the round in progress at `{t1}` (the last round with `started` before `{t1}`, `R`) has `finished`, and reads only rows of rounds up to `R` (and the rows with `round = 0`, which no round writes and which are written at once: an operator action, a validation). `rounds` gets the row of a round when the round has finished, and rounds follow each other, so the wait is over when a round finished at `{t1}` or later. The days of the table are those of the census: it needs no closed insert day, so an installation that collects nothing has it too, and a census that is stopped leaves it at its last whole day until a round ends again. The first rebuild starts at the day of the first round, and before one has ended a day there is no table to build (`bigbrotr rebuild relay_reach` says so). After that no row with `at` before `{t1}` can arrive, so a re-run of the step reads the same rows and writes the same row.
+
+The seconds of the step equal a direct count of the health and round outcome of each second of the day on a fixture with sub-second change times, a refused and an unknown round, a `limited` round, a relay with no row before the day and a relay down all day (measured, ClickHouse 26.8.59.11, on an earlier form of the step, without the cut to the round slices; the test below checks this one). `relay_health_day` of the census ([census.md](census.md)) keeps the state at the end of each day and the daily medians; `relay_reach` keeps the seconds per health and the latency values, so the share and the median of a window are exact. The read shows the row of the canonical relay; an alias address keeps the rows of the time before it became an alias, so no second is counted twice. Refused time is the time whose latest round outcome in `relay_state_log` is `refused` (census or collect rows, [census.md#health-evidence](census.md#health-evidence)); a `limited` round counts under the health it leaves unchanged. The view `bb.relay_reach(days)` reads the trailing window (30 days, start value): the reachable share with its four second counts, and the nearest-rank median of `open_ms` and of `read_ms` with the number of values. A share needs at least 5 checks in the window; with fewer it reads "not measured". "Online on day D" (q-49) is a day with at least one answered round; its hours come from this table. A read of the trailing window over every relay (the distribution of the share over the relays of one network, and the place of one relay among them, q-121) reads the table whole: the relay is first in its key, and the table grows by one row per relay and day (7.3 M rows a year at 20,000 relays, estimate; a month partition is a row of [#later](#later)). Questions: q-85, q-52, q-121. Needs: the census (v0.3 for `open` and `read`). Test: `relay_reach_equals_direct` (a fixture with a census gap, a refusal pause, a round with status `unknown`, a `limited` round (a live socket while fresh dials fail), a Tor relay, and collect's evidence of an outage that the census did not see); `relay_reach::day_after_its_round`.
 
 Release: v0.5 (the table and its view); v0.10 (the documents of [api.md#res-stats](api.md#res-stats))
 
@@ -2536,17 +2515,17 @@ a AS (     -- the arrival of a version, as day_new takes it: each pair on its fi
   WHERE p.mi <= v.ins
   GROUP BY p.created_at, p.id),
 c AS (
-  SELECT v.pubkey AS pubkey, v.created_at AS created_at, v.id AS id, v.tags AS tags, v.level AS level, v.ins AS ins,
+  SELECT v.pubkey AS pubkey, v.created_at AS created_at, v.id AS id, v.level AS level, v.ins AS ins,
+         if(v.level = 'meta', [], arrayDistinct(arrayFilter(
+           k -> match(k, '^[0-9a-f]{64}$') AND k != repeat('0', 64) AND unhex(k) != v.pubkey,
+           arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'p', v.tags))))) AS followed,
          leadInFrame(v.created_at, 1, toUInt64(18446744073709551615))
            OVER (PARTITION BY v.pubkey ORDER BY v.created_at ASC, v.id DESC
                  ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS t_to
   FROM v LEFT JOIN a ON a.created_at = v.created_at AND a.id = v.id
   WHERE v.created_at <= toUInt64(toUnixTimestamp(ifNull(a.fs, toDateTime64(toDate(v.ins) + 1, 3, 'UTC')))) + 86400)
-SELECT pubkey, toFixedString(unhex(repeat('00', 32)), 32), created_at, t_to, id, ins, toUInt8(level != 'meta') FROM c
-UNION ALL
-SELECT DISTINCT pubkey, toFixedString(unhex(t[2]), 32), created_at, t_to, id, ins, 1 FROM c ARRAY JOIN tags AS t
-WHERE level != 'meta' AND t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{64}$')
-  AND t[2] != repeat('0', 64) AND unhex(t[2]) != pubkey
+SELECT pubkey, unhex(k), created_at, t_to, id, ins, toUInt8(level != 'meta')
+FROM c ARRAY JOIN arrayPushFront(followed, repeat('0', 64)) AS k   -- the zero key: the row of the version itself
 SETTINGS join_use_nulls = 1;
 ```
 

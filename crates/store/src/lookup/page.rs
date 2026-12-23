@@ -6,7 +6,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use bigbrotr_core::doc::{
     AbsentWord, Missing, MissingWord, Presence, PresenceCounts, Proof, ProofSession, Provenance,
-    SeenWord, Sighting, SightingsDoc, SightingsFormat, UnknownByReason, UnknownReason, UnknownWord,
+    RemovalCause, RetentionProof, SeenWord, ServedBefore, Sighting, SightingsDoc, SightingsFormat,
+    Transition, TransitionState, UnknownByReason, UnknownReason, UnknownWord,
 };
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Access, EventId, Method};
@@ -109,7 +110,7 @@ pub(super) struct First {
 pub(super) enum Seen {
     Served(First),
     Announced(First),
-    Absent { as_of_ms: i64, proof: ProofSession },
+    Absent { as_of_ms: i64, proof: Proof },
     Unknown(UnknownReason),
 }
 
@@ -134,9 +135,57 @@ struct SightingProof {
     sighting: First,
 }
 
+/// The proof of `absent`: the session that covered the time without the event, or the removal in force.
 #[derive(Deserialize)]
-struct SessionProof {
-    session: ProofSession,
+#[serde(untagged)]
+enum AbsentProof {
+    Session {
+        session: ProofSession,
+    },
+    Gone {
+        transition: Gone,
+        served_before: ServedBefore,
+    },
+    Below {
+        retention: RetentionProof,
+        served_before: Option<ServedBefore>,
+    },
+}
+
+/// The `gone` row of the view, which names its column `change`.
+#[derive(Deserialize)]
+struct Gone {
+    change: TransitionState,
+    at_ms: i64,
+    session: u64,
+    cause: RemovalCause,
+}
+
+impl From<AbsentProof> for Proof {
+    fn from(proof: AbsentProof) -> Self {
+        match proof {
+            AbsentProof::Session { session } => Self::Session { session },
+            AbsentProof::Gone {
+                transition: t,
+                served_before,
+            } => Self::Transition {
+                transition: Transition {
+                    state: t.change,
+                    at_ms: t.at_ms,
+                    session: t.session,
+                    cause: Some(t.cause),
+                },
+                served_before,
+            },
+            AbsentProof::Below {
+                retention,
+                served_before,
+            } => Self::Retention {
+                retention,
+                served_before,
+            },
+        }
+    }
 }
 
 const WORDS: &str =
@@ -165,9 +214,9 @@ impl WordRow {
             ("served", None) => Seen::Served(first(&self.proof)?),
             ("announced", None) => Seen::Announced(first(&self.proof)?),
             ("absent", None) => {
-                let proof = serde_json::from_str::<SessionProof>(&self.proof)
+                let proof = serde_json::from_str::<AbsentProof>(&self.proof)
                     .map_err(|e| bad(view, format!("proof {}: {e}", self.proof)))?
-                    .session;
+                    .into();
                 let as_of_ms = self
                     .absent_as_of
                     .ok_or_else(|| bad(view, "absent with no absent_as_of".to_owned()))?;
@@ -383,7 +432,7 @@ fn other_item(a: &Answer) -> Option<Sighting> {
             relay: a.relay.clone(),
             presence: AbsentWord::Absent,
             absent_as_of_ms: *as_of_ms,
-            proof: Proof::Session { session: *proof },
+            proof: proof.clone(),
         }),
         Seen::Unknown(reason) => Some(Sighting::Unknown {
             relay: a.relay.clone(),

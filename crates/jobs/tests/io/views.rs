@@ -415,13 +415,13 @@ const INSTANCE: [Case; 3] = [
          WHERE e.kind != 1059 AND ignore((hex(substring(e.pubkey, 1, 1)) = 'A1' AND r IN (1, 2)) AS listed) = 0 \
          GROUP BY relay",
     ),
-    // no two relays share 10,000 events, so each relay is a group of its own
+    // no two relays share 10,000 events, so each relay is a group of its own; no audit found an event gone
     case(
         "replication_month",
         "month, kind, count_by, relays, events, as_of",
-        "SELECT month, kind, 'content_groups', holders, count(), {as_of} \
+        "SELECT month, kind, arrayJoin(['content_groups', 'held_at_last_audit']) AS counted, holders, count(), {as_of} \
          FROM (SELECT {month} AS month, kind, count() AS holders FROM {pairs} GROUP BY month, created_at, id, kind) \
-         WHERE month < '2026-12-01' GROUP BY month, kind, holders",
+         WHERE month < '2026-12-01' GROUP BY month, kind, counted, holders",
     ),
     case(
         "seen_on_no_other",
@@ -852,6 +852,138 @@ async fn views_on_duckdb() {
             "[]".to_owned(),
             format!("\"[[r,{ALIAS},write],[r,{B},read],[r,wss://new.example]]\"")
         ]
+    );
+}
+
+// Property: `bb.transition` and `bb.retention` give the same rows on the instance and in DuckDB over the export: a key
+// written twice once, the rows of an alias address under its canonical relay, and none of an audit that ended after the
+// cut on the folder; `bb.session` has the ids that an audit compared. A folder of one kind and one month has the
+// changes of the events of that kind and month, and the horizons whose window meets the month. The other views of the
+// removals need what a folder does not hold (docs/spec/data.md#views, "Not in a folder"). Source of truth: the rows
+// written here, mapped by hand.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn v05_on_duckdb() {
+    let rig = record().await;
+    // two events of 2026-11 with the kinds 1 and 30023, and one of 2026-10
+    let of = async |filter: &str| -> (String, u64) {
+        let row = rig
+            .read(&format!(
+                "SELECT lower(hex(id)), created_at FROM events FINAL WHERE ins <= {LAST} AND {filter} \
+                 ORDER BY created_at, id LIMIT 1"
+            ))
+            .await;
+        let (id, ca) = row[0].split_once(' ').unwrap();
+        (id.to_owned(), ca.parse().unwrap())
+    };
+    let note = of(&format!(
+        "kind = 1 AND created_at BETWEEN {NOV} AND {DEC} - 1"
+    ))
+    .await;
+    let post = of(&format!(
+        "kind = 30023 AND created_at BETWEEN {NOV} AND {DEC} - 1"
+    ))
+    .await;
+    let old = of(&format!("kind = 1 AND created_at < {NOV}")).await;
+    let ms = |s: u64| format!("fromUnixTimestamp64Milli({}250)", s);
+    let row = |e: &(String, u64), relay: u32, at: u64, state: &str, session: u64| {
+        format!(
+            "({}, unhex('{}'), {relay}, {}, '{state}', {session})",
+            e.1,
+            e.0,
+            ms(at)
+        )
+    };
+    // address 3 is an alias of relay 1; NEXT + DAY is after the cut
+    let rows = [
+        row(&note, 3, NEXT, "gone", 11),
+        row(&note, 1, NEXT + 60, "back", 12),
+        row(&post, 2, NEXT, "gone", 13),
+        row(&old, 1, NEXT, "gone", 11),
+        row(&note, 2, NEXT + DAY, "gone", 14),
+    ];
+    for _ in 0..2 {
+        rig.ch(&format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {}",
+            rows.join(", ")
+        ))
+        .await;
+    }
+    rig.ch(&format!(
+        "INSERT INTO retention (relay, at, session, access, t_from, t_min, n) VALUES \
+         (3, {a}, 11, 'auth', {NOV}, {NOV} + 9, 3), (2, {a}, 13, 'anon', {NOV} - 9, {NOV}, 0), \
+         (2, {}, 14, 'anon', {NOV}, {NOV} + 9, 0)",
+        ms(NEXT + DAY),
+        a = ms(NEXT)
+    ))
+    .await;
+    rig.ch(&format!(
+        "INSERT INTO sessions (id, relay, access, method, t_from, t_to, started, ended, status, compared) VALUES \
+         (11, 3, 'auth', 'neg', {NOV}, {DEC}, {NEXT}, {NEXT}, 'ok', 77)"
+    ))
+    .await;
+
+    let change = |e: &(String, u64), relay: &str, at: &str, change: &str, session: u64| {
+        format!("{} {} {relay} {change} {at}.250 {session}", e.0, e.1)
+    };
+    let transitions = [
+        change(&note, A, "2026-12-10 00:00:00", "gone", 11),
+        change(&note, A, "2026-12-10 00:01:00", "back", 12),
+        change(&post, B, "2026-12-10 00:00:00", "gone", 13),
+        change(&old, A, "2026-12-10 00:00:00", "gone", 11),
+    ];
+    let horizons = [
+        format!("{A} auth 2026-12-10 00:00:00.250 11 {NOV} {} 3", NOV + 9),
+        format!("{B} anon 2026-12-10 00:00:00.250 13 {} {NOV} 0", NOV - 9),
+    ];
+    let late = [
+        change(&note, B, "2026-12-11 00:00:00", "gone", 14),
+        format!("{B} anon 2026-12-11 00:00:00.250 14 {NOV} {} 0", NOV + 9),
+    ];
+    let views = [
+        ("transition", &transitions[..], &late[0]),
+        ("retention", &horizons[..], &late[1]),
+    ];
+    for (view, want, late) in views {
+        let mut all = want.to_vec();
+        all.push(late.clone());
+        let got = read(&rig, &format!("SELECT * FROM bb.{view}")).await;
+        assert_eq!(got, sorted(all), "{view}");
+    }
+
+    let dir = Dir::new(&rig.db);
+    let noon = (i64::from(LAST) + 1) * 86_400_000 + 43_200_000;
+    let folder = dir.join("whole");
+    export_at(&rig.db, command(&folder), noon).await.unwrap();
+    let mut november = command(&dir.join("november"));
+    november.kinds = vec![1];
+    november.month = Some("2026-11".to_owned());
+    let part = november.out.clone();
+    export_at(&rig.db, november, noon).await.unwrap();
+    if !has_duckdb() {
+        return;
+    }
+    let at = "strftime(observed_at, '%Y-%m-%d %H:%M:%S.%g')";
+    let columns = [
+        format!("id, created_at, relay, change, {at}, session"),
+        format!("relay, access, {at}, session, t_from, t_min, gone_events"),
+    ];
+    let of = |folder: &Path, view: usize| {
+        let sql = format!(
+            "SELECT concat_ws(' ', {}) FROM bb.{}",
+            columns[view], views[view].0
+        );
+        sorted(duckdb(folder, &sql))
+    };
+    assert_eq!(of(&folder, 0), sorted(transitions.to_vec()));
+    assert_eq!(of(&folder, 1), sorted(horizons.to_vec()));
+    assert_eq!(of(&part, 0), sorted(transitions[..2].to_vec()));
+    assert_eq!(of(&part, 1), sorted(horizons[..1].to_vec()));
+    assert_eq!(
+        duckdb(
+            &folder,
+            "SELECT id, compared FROM bb.session WHERE compared IS NOT NULL"
+        ),
+        ["11,77"]
     );
 }
 

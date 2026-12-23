@@ -28,7 +28,8 @@ const MONTHLY: [&str; 4] = [
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 15] = [
+const OF_RELAYS: [&str; 17] = [
+    "arrival_spread",
     "author_dist",
     "author_relay",
     "coverage_month",
@@ -39,6 +40,7 @@ const OF_RELAYS: [&str; 15] = [
     "relay_declared",
     "relay_kind_month",
     "relay_list_stats",
+    "relay_removal_month",
     "relay_span",
     "replication",
     "replication_month",
@@ -98,6 +100,8 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
         "follows"
+        | "follow_span"
+        | "mutes"
         | "relay_list"
         | "write_relay_span"
         | "relay_declared"
@@ -194,6 +198,26 @@ async fn every_table(rig: &Rig) {
 async fn equals_day_job() {
     let rig = rig().await;
     every_table(&rig).await;
+    // The day job counts a spread eight days after the first live arrival, so it begins with that day.
+    rig.pg(&format!("UPDATE derived SET done_ins = {}", D - 7))
+        .await;
+    let live = Ev::new(1, &hex32(0xa3, 1), T - 6 * DAY, &hex32(0xb1, 1), D - 6).seen(
+        2,
+        "live",
+        T - 6 * DAY + 9,
+        D - 6,
+    );
+    let mutes = Ev::new(10_000, &hex32(0xa3, 1), T, &hex32(0xb1, 2), D).tag(&["p", &hex32(1, 1)]);
+    rig.write(&[live, mutes]).await;
+    // And an audit found a note of October gone.
+    rig.ch(&format!(
+        "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
+         ({}, unhex('{}'), 1, toDateTime64({}, 3, 'UTC'), 'gone', 1)",
+        T - 60 * DAY,
+        hex32(0xb0, 6),
+        T + DAY + 60
+    ))
+    .await;
     rig.run(D + 2).await;
     let ran: BTreeSet<&str> = months(&rig).await.into_iter().collect();
     assert_eq!(ran, MONTHLY.into_iter().chain(OF_AUTHORS).collect());
@@ -353,7 +377,7 @@ async fn removed_months() {
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
     // Eight of them are those of `author_volume_month`: two rows for each of the four groups of the kind.
-    assert_eq!(before.len(), 32, "{before:#?}");
+    assert_eq!(before.len(), 34, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -538,6 +562,7 @@ async fn leaving_is_what_goes() {
         .await;
     assert!(ticks.unwrap().is_empty());
     of_months.sort_unstable();
+    // Those with rows here: `arrival_spread` and `relay_removal_month` have none.
     let with_a_month = [
         "active_authors",
         "author_cohort",
@@ -831,6 +856,7 @@ fn on_three_and_one(at: u64, n: u64) -> [Ev; 2] {
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
+/// `arrival_spread` and `relay_removal_month` have a month too, and no row here.
 const MONTHS_OF_RELAYS: [&str; 8] = [
     "holder_month",
     "overlap",

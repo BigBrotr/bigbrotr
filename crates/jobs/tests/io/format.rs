@@ -6,7 +6,8 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_jobs::io::export::ExportCmd;
-use bigbrotr_jobs::io::folder::Form;
+use bigbrotr_jobs::io::folder::{Form, TABLES};
+use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -205,14 +206,68 @@ fn folder_has_the_views_of_the_schema() {
                 ),
             );
             let columns: Vec<String> = columns.iter().map(|c| c.replace('"', "")).collect();
-            let mut want = reference[view].clone();
-            if view == "session" {
-                // the column of the audits of v0.5, which no file has yet
-                want.retain(|c| c != "compared UBIGINT");
-            }
-            assert_eq!(columns, want, "{form} {view}");
+            assert_eq!(columns, reference[view], "{form} {view}");
         }
     }
+}
+
+/// The columns of a record table that its file has under another name, `(table, column, its name in the file)`, or not at
+/// all, with an empty name.
+const ELSEWHERE: [(&str, &str, &str); 17] = [
+    ("relays", "id", "relay_id"),
+    // a number of the instance: the URL holds the host
+    ("relays", "host", ""),
+    // the URL is in the form of the rules of today
+    ("relays", "norm_version", ""),
+    // never published
+    ("relays", "secret_path", ""),
+    ("sessions", "relay", "relay_id"),
+    ("transitions", "at", "observed_at"),
+    ("transitions", "state", "change"),
+    ("retention", "at", "observed_at"),
+    ("retention", "n", "gone_events"),
+    ("samples", "ins", "insert_day"),
+    ("checks", "at", "checked_at"),
+    ("events", "content_len", "content_bytes"),
+    ("events", "ins", "insert_day"),
+    // which row of an id wins the merge: a file has the winner
+    ("events", "ver", ""),
+    ("sightings", "src", "import_id"),
+    ("sightings", "ins", "insert_day"),
+    // the base method and the access are two columns of the file
+    ("sightings", "method", "access"),
+];
+
+// Property: each column of a record table that a folder holds is in its file, under its own name or the one of the list
+// `ELSEWHERE`, or that list says that it is left out; so a new column of such a table is not left out in silence.
+// Source of truth: the columns of a migrated database.
+#[tokio::test]
+async fn no_column_is_left_out_in_silence() {
+    let db = TempDb::new().await;
+    let mut listed = ELSEWHERE.to_vec();
+    for table in &TABLES {
+        let columns: Vec<String> = db
+            .clickhouse()
+            .query("SELECT name FROM system.columns WHERE database = currentDatabase() AND table = ? ORDER BY position")
+            .bind(table.name)
+            .fetch_all()
+            .await
+            .unwrap();
+        assert!(!columns.is_empty(), "{}", table.name);
+        let in_file = |name: &str| table.parquet.iter().any(|c| c.name == name);
+        for column in columns {
+            let Some(n) = listed
+                .iter()
+                .position(|(t, c, _)| *t == table.name && *c == column)
+            else {
+                assert!(in_file(&column), "{}.{column} is in no file", table.name);
+                continue;
+            };
+            let (_, _, name) = listed.swap_remove(n);
+            assert!(name.is_empty() || in_file(name), "{}.{column}", table.name);
+        }
+    }
+    assert_eq!(listed, [], "no column of the record");
 }
 
 // Property: DuckDB with `views.sql` reads every file of a golden folder; each table has the rows that the manifest
@@ -252,11 +307,13 @@ fn duckdb_reads_golden() {
                 "{table}"
             );
         }
-        // every view reads; one row per event id, per relay URL, per session and per spot check
+        // every view reads; one row per event id, per relay URL, per session, per change, per horizon and per spot check
         for (view, table) in [
             ("bb.event", "events"),
             ("bb.relay", "relays"),
             ("bb.session", "sessions"),
+            ("bb.transition", "transitions"),
+            ("bb.retention", "retention"),
             ("bb.spot_check", "samples"),
         ] {
             let count = &duckdb(&folder, &format!("SELECT count(*) FROM {view}"))[0];

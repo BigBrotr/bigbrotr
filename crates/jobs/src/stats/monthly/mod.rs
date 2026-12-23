@@ -90,10 +90,11 @@ impl Table {
     /// The table of the day job that says how much a month got and up to which insert day, and the file that reads it
     /// (`Growth`).
     fn grows_in(self) -> (&'static str, &'static str) {
-        if self.relays() {
-            ("relay_day", "month_pairs")
-        } else {
-            ("kind_day", "month_events")
+        match self.reads {
+            Some(Reads::Authors) => ("kind_day", "month_events"),
+            // It counts the relays that still hold an event, so a removal moves its numbers too.
+            Some(Reads::Groups) => ("relay_day", "month_pairs_held"),
+            _ => ("relay_day", "month_pairs"),
         }
     }
 
@@ -206,20 +207,20 @@ type Names = BTreeMap<u32, u64>;
 #[derive(Row, Deserialize)]
 struct Growth {
     month: u32,
-    /// The pairs, or the events, up to the last insert day.
-    now: u64,
-    /// Those that it had at its last run; 0 with no run.
-    at_run: u64,
+    /// What the table reads of the month, each with its size up to the last insert day and at the last run, 0 with no
+    /// run: the pairs, or the events.
+    inputs: Vec<(u64, u64)>,
     /// A number over the NIP and the family of each kind that the month had at its last run; 0 where the rows of a table
     /// name none.
     names: u64,
 }
 
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
-/// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, and at once when a
-/// release moved one of its kinds to another NIP or family. A month that is kept is never due, nor is one of which the
-/// table has no row, nor is any while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of
-/// `replication_month` before `overlap` ran for it.
+/// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, or for a table that
+/// counts them after the removals when the relays removed 1% of its pairs, and at once when a release moved one of its
+/// kinds to another NIP or family. A month that is kept is never due, nor is one of which the table has no row, nor is any
+/// while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of `replication_month` before
+/// `overlap` ran for it.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let Some(row) = derived::get(&session.pg, table.name).await? else {
         return Ok(Vec::new());
@@ -247,7 +248,12 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
         }
         let last = runs.get(&month).copied();
         let moved = names.get(&month).copied().unwrap_or(0) != got.names;
-        if last.is_none_or(|last| moved || again(day - Day::from(last), got.now, got.at_run)) {
+        let grew = |last| {
+            let days = day - Day::from(last);
+            let mut inputs = got.inputs.iter();
+            inputs.any(|&(now, at_run)| again(days, now, at_run))
+        };
+        if last.is_none_or(|last| moved || grew(last)) {
             due.push((last, month));
         }
     }
@@ -472,7 +478,7 @@ async fn source_removed(job: Job<'_>, table: Table, month: u32) -> Result<Option
         .map(|&(_, prune)| prune))
 }
 
-/// Whether a month runs again `days` after its last run, with `now` pairs or events and `at_run` then.
+/// Whether a month runs again `days` after its last run, with an input of the size `now`, and `at_run` then.
 fn again(days: Day, now: u64, at_run: u64) -> bool {
     let new = u128::from(now.saturating_sub(at_run));
     days >= AGAIN_DAYS && new > 0 && new * 100 >= u128::from(at_run) * AGAIN_PERCENT
