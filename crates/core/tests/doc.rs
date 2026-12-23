@@ -22,14 +22,15 @@ use bigbrotr_core::doc::{
     CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
     CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
     DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventsDoc, GoneByCause, KBand,
-    Late, Limited, LimitedRounds, MonthRelayCounts, MonthRelays, MonthRow, Network, Nip85Surface,
-    NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page,
-    Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question, RankDoc, RankState,
-    RankSurface, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals,
-    ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Sighting, SightingsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit,
-    StatsDelayDoc, StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason,
-    WriteRelayCounts, WriteRelays, ZapsDoc, keys, params_slot,
+    Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts, MonthRelays, MonthRow, Network,
+    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
+    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question,
+    RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
+    RemovalCause, Removals, Replication, ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc,
+    SelectiveAbsenceParams, SessionsDoc, Sighting, SightingsDoc, Source, SpotChecksDoc,
+    SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsPage,
+    StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
+    params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -430,8 +431,18 @@ fn v04_names_of_the_vocabulary() {
         ("author", "/found_on/0", "relay", "url"),
         ("author", "/counts", "notes", "posts"),
         ("coverage", "/items/0", "weighted_share", "weighted_ratio"),
-        ("stats.replication", "/items/0", "relays_min", "relays_from"),
-        ("stats.replication", "/items/0", "relays_max", "relays_to"),
+        (
+            "stats.replication",
+            "/items/0/buckets/0",
+            "relays_min",
+            "relays_from",
+        ),
+        (
+            "stats.replication",
+            "/items/0/buckets/0",
+            "relays_max",
+            "relays_to",
+        ),
         ("stats.deletions", "/targets", "coordinate", "address"),
         (
             "stats.deletions",
@@ -514,13 +525,20 @@ fn v04_names_of_the_vocabulary() {
 }
 
 /// Property: every statistics document has its keys in the one order of docs/spec/api.md#res-stats: `meaning` and
-/// `params` after `format`, the fields of the question before its `items`, `kept` on the three month questions and on
-/// no other, no `as_of_ms`. Source of truth: the order and the fields of each question, written here by hand from
+/// `params` after `format`, the fields of the question before its `items`, `kept` on the questions that read a table of
+/// the monthly job and on no other, no `as_of_ms`. Source of truth: the order and the fields of each question, written here by hand from
 /// that section.
 #[test]
 fn statistics_keys_in_order() {
     let covered = ["events", "replication", "authors"];
-    let month = ["deletion_compliance", "no_holder_left", "selective_absence"];
+    let monthly = [
+        "replication",
+        "overlap",
+        "relay",
+        "deletion_compliance",
+        "no_holder_left",
+        "selective_absence",
+    ];
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by"][..]),
         ("authors", &["gift_wrap_keys"]),
@@ -558,7 +576,7 @@ fn statistics_keys_in_order() {
             want.push("coverage");
         }
         want.extend(["missing", "complete_to", "rebuilding"]);
-        if month.contains(&question) {
+        if monthly.contains(&question) {
             want.push("kept");
         }
         want.extend(["cut", "cite"]);
@@ -597,7 +615,13 @@ fn statistics_keys_in_order() {
             kept["as_of"].as_str().unwrap()
         ))
     );
-    for name in ["stats.deletion_compliance", "stats.selective_absence"] {
+    for name in [
+        "stats.replication",
+        "stats.overlap",
+        "stats.relay",
+        "stats.deletion_compliance",
+        "stats.selective_absence",
+    ] {
         let doc: Value = serde_json::from_str(&golden(name)).unwrap();
         assert_eq!(doc["kept"], json!([]), "{name}");
         let mut null = doc.clone();
@@ -1033,7 +1057,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 7] = [
+    let cases: [(&str, &[&str]); 8] = [
         (
             "status",
             &[
@@ -1104,7 +1128,11 @@ fn value_without_source_is_null() {
             ],
         ),
         ("author", &["/rank", "/counts", "/follows_change"]),
-        ("stats.relay", &["/arrival_delay", "/removals", "/reach"]),
+        (
+            "stats.relay",
+            &["/since", "/arrival_delay", "/removals", "/reach"],
+        ),
+        ("stats.authors", &["/gift_wrap_keys"]),
     ];
     for (name, paths) in cases {
         let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
@@ -2614,6 +2642,16 @@ fn v04_examples_of_api_md() {
             fills(&elided(&text), &serde_json::from_str(&whole).unwrap(), name)
                 .unwrap_or_else(|e| panic!("{name}: the golden document is not the example: {e}"));
             text = whole;
+        }
+        // The examples of the statistics leave out their sentence: `core` has it.
+        if let Some((_, sentence)) = MEANINGS
+            .iter()
+            .find(|(question, _)| name.strip_prefix("stats.") == Some(question))
+        {
+            text = text.replace(
+                r#""meaning": "…""#,
+                &format!(r#""meaning": {}"#, json!(sentence)),
+            );
         }
         let back = round_trip(name, &text).unwrap_or_else(|e| panic!("{anchor} {name}: {e}"));
         assert_eq!(
@@ -4268,6 +4306,94 @@ fn v08_words_of_their_sections() {
     );
 }
 
+/// Property: `core` has one list of the sentences: each statistics document, and no other question, is in it once, with
+/// the `meaning` that the document prints; the sentences of the questions of the first sets are those of the
+/// specification. A document with another sentence is refused. Source of truth: the names of the documents, and the table
+/// of docs/spec/statistics.md#reads ("The sentence of each document").
+#[test]
+fn meanings_are_one_list() {
+    let documents: BTreeSet<&str> = DOCUMENTS
+        .iter()
+        .filter_map(|d| d.name.strip_prefix("stats."))
+        .collect();
+    let listed: BTreeSet<&str> = MEANINGS.iter().map(|(question, _)| *question).collect();
+    assert_eq!(listed, documents);
+    assert_eq!(MEANINGS.len(), documents.len());
+    let specified: BTreeMap<String, String> = section("statistics.md", "reads")
+        .lines()
+        .filter_map(|l| l.strip_prefix("| `stats."))
+        .map(|row| {
+            let (question, sentence) = row.split_once("` | ").unwrap();
+            let sentence = sentence.strip_suffix(" |").unwrap().replace('`', "");
+            (question.to_owned(), sentence)
+        })
+        .collect();
+    assert_eq!(specified.len(), 7, "{specified:?}");
+    for (question, sentence) in MEANINGS {
+        let name = format!("stats.{question}");
+        let doc: Value = serde_json::from_str(&golden(&name)).unwrap();
+        assert_eq!(doc["meaning"], *sentence, "{name}");
+        if let Some(specified) = specified.get(*question) {
+            assert_eq!(specified, sentence, "{name}");
+        }
+        let mut other = doc.clone();
+        other["meaning"] = json!("Events.");
+        assert!(round_trip(&name, &other.to_string()).is_err(), "{name}");
+    }
+}
+
+/// Property: the item of a month and kind has the numbers of the histogram that it prints: the total, the mean, the
+/// nearest-rank median and 90th percentile, the events on one relay and their share; a bucket with no event is not
+/// printed, and a histogram with no event is no item. Source of truth: the numbers by hand, and the golden document,
+/// whose numbers were computed from its buckets with Python.
+#[test]
+fn replication_numbers_from_the_histogram() {
+    let of = |histogram: &[(u32, u64)]| {
+        Replication::of(
+            "2026-11".to_owned(),
+            1,
+            &histogram.iter().copied().collect(),
+        )
+    };
+    let numbers = |histogram: &[(u32, u64)]| {
+        let r = of(histogram).unwrap();
+        (
+            r.events,
+            r.relays_mean,
+            (r.relays_p50, r.relays_p90),
+            (r.one_relay, r.one_relay_share),
+        )
+    };
+    // Four events on 1, 1, 2 and 7 relays: rank 2 of 4 is the second one, rank 3.6 rounds up to the fourth.
+    assert_eq!(
+        numbers(&[(1, 2), (2, 1), (7, 1)]),
+        (4, 2.75, (1, 7), (2, 0.5))
+    );
+    // Ten events: rank 5 and rank 9, the last ones of their buckets.
+    assert_eq!(
+        numbers(&[(2, 5), (3, 4), (9, 1)]),
+        (10, 3.1, (2, 3), (0, 0.0))
+    );
+    assert_eq!(numbers(&[(1, 1)]), (1, 1.0, (1, 1), (1, 1.0)));
+    let gap = of(&[(1, 0), (2, 3), (4, 0)]).unwrap();
+    assert_eq!(gap.buckets.len(), 1);
+    assert_eq!((gap.one_relay, gap.relays_p90), (0, 2));
+    assert_eq!(of(&[]), None);
+    assert_eq!(of(&[(1, 0)]), None);
+
+    let doc: ReplicationDoc = serde_json::from_str(&golden("stats.replication")).unwrap();
+    let item = &doc.items.unwrap()[0];
+    let histogram = item
+        .buckets
+        .iter()
+        .map(|b| (b.relays_max, b.events))
+        .collect();
+    assert_eq!(
+        Replication::of(item.month.clone(), item.kind, &histogram).as_ref(),
+        Some(item)
+    );
+}
+
 /// Property: the statistics documents have the keys of the one sentence of api.md#res-stats, in its order: every key
 /// that the sentence leaves to no question is in each document, and the fields of the questions, `coverage` and
 /// `kept` are in the documents that the section names; also the keys of `stated_limit` and of a cell of `authors`.
@@ -4300,10 +4426,10 @@ fn v08_keys_of_api_md() {
     );
     let kept = quoted(between(
         &text,
-        "`kept` is on the three month questions of v0.8 only (",
+        "`kept` is on the questions that read a table of the monthly job (",
         ")",
     ));
-    assert_eq!(kept.len(), 3, "{kept:?}");
+    assert_eq!(kept.len(), 6, "{kept:?}");
     for doc in DOCUMENTS.iter().filter(|d| d.name.starts_with("stats.")) {
         let word = doc.name["stats.".len()..].replace('_', "-");
         let keys = keys_in_order(&golden(doc.name));

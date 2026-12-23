@@ -8,15 +8,13 @@ use std::ops::Deref;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, Items, MonthRow, NotRecorded, PageItem, same_share, share, sum};
+use super::{
+    AnalyticsError, Items, MonthRow, NotRecorded, PageItem, SelectiveAbsenceMeaning, same_share,
+    share, sum,
+};
 use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(SelectiveAbsenceFormat, "bigbrotr.stats.selective_absence/1");
-
-sentence!(
-    SelectiveAbsenceMeaning,
-    "\"Author-selective absence\": events that relay R was expected to hold and does not, counted per (relay, kind) and per (relay, author, kind), so that an author whose events are missing on R while R keeps the events of others stands out."
-);
 
 /// A page of the expected events missing on each relay per month and kind, the (author, kind) cells of those items
 /// that pass the read thresholds, and the other explanations of a missing event.

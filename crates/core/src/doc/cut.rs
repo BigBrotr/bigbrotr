@@ -246,6 +246,16 @@ pub struct KeptMonth {
     pub note: String,
 }
 
+impl KeptMonth {
+    pub fn new(month: String, as_of: String) -> KeptMonth {
+        KeptMonth {
+            month,
+            note: format!("computed on {as_of}, before the removal of its source"),
+            as_of,
+        }
+    }
+}
+
 /// A table being rebuilt: the answer holds its last good state (docs/spec/statistics.md#rebuild).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Rebuilding {

@@ -4,7 +4,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::NoParams;
+use super::{DeletionsMeaning, NoParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
@@ -13,8 +13,7 @@ format_word!(DeletionsFormat, "bigbrotr.stats.deletions/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeletionsDoc {
     pub format: DeletionsFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: DeletionsMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut: `deletion` keeps
@@ -22,7 +21,9 @@ pub struct DeletionsDoc {
     pub targets: Option<Targets>,
     /// Null when `targets` is, with the same word: `current` keeps only its last state.
     pub marked: Option<Marked>,
-    pub items: Vec<Deletions>,
+    /// Null with `not_collected` when `[collect.kinds]` stores both kinds at `skip`, with no request stored: an empty
+    /// list would read as "none exist".
+    pub items: Option<Vec<Deletions>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,

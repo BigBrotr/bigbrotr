@@ -1042,10 +1042,11 @@ day         kind  events     content
 coverage  2026-11: relays covered 1,294 of 1,482 collected
 complete  to insert day 2026-12-09
 cite      observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · events 2026-11-28..2026-11-30, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,294 of 1,482 · bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1 --as-of 2026-12-09
-$ ./bigbrotr stats replication --month 2026-11 --kinds 1 --limit 3
+$ ./bigbrotr stats replication --month 2026-11 --kinds 1
 relays seen holding at any time, per event, created 2026-11, kind 1 · provenance all
-relays    1           2           3–5
-events    4,620,117   2,190,044   3,108,771     more: --cursor eyJrIjpb…
+2026-11   kind 1: 9,918,932 events · mean 2.1 relays · median 2 · 90th percentile 4 · on one relay 4,620,117 (47 %)
+relays    1           2           3           4           5
+events    4,620,117   2,190,044   1,402,118   1,001,337   705,316
 coverage  2026-11 kind 1: relays covered 1,301 of 1,482 collected, 93 % weighted by events
 complete  to insert day 2026-12-09
 cite      observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 · imports 1 · config e67d23e7820c · schema 8 · relays covered 1,301 of 1,482 · bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09

@@ -50,6 +50,7 @@ problem_types! {
     IndexIncomplete = "index-incomplete", 503;
     SearchBuilding = "search-building", 503;
     RankUnavailable = "rank-unavailable", 503;
+    StatisticsUnavailable = "statistics-unavailable", 503;
     Busy = "busy", 503;
     StoreUnavailable = "store-unavailable", 503;
     Usage = "usage", 400;

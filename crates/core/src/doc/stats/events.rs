@@ -3,7 +3,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MonthCoverage, PeriodParams};
+use super::{EventsMeaning, MonthCoverage, PeriodParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
@@ -12,11 +12,12 @@ format_word!(StatsEventsFormat, "bigbrotr.stats.events/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsEventsDoc {
     pub format: StatsEventsFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: EventsMeaning,
     /// `day` or `month`.
     pub params: PeriodParams,
-    pub items: Vec<EventsPerPeriod>,
+    /// Null with `not_collected` when `[collect.kinds]` stores every kind of the filter at `skip`, with no event of them stored: an empty
+    /// list would read as "none exist".
+    pub items: Option<Vec<EventsPerPeriod>>,
     /// One item per month of the answer, kind-less: a month in which many relays refused history has fewer events.
     pub coverage: Vec<MonthCoverage>,
     pub missing: Missing,

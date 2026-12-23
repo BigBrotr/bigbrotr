@@ -4,7 +4,8 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::doc::{Citation, Complete, Missing, StatsPage};
+use super::OverlapMeaning;
+use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
 
 format_word!(OverlapFormat, "bigbrotr.stats.overlap/1");
 
@@ -12,8 +13,7 @@ format_word!(OverlapFormat, "bigbrotr.stats.overlap/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OverlapDoc {
     pub format: OverlapFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: OverlapMeaning,
     pub params: OverlapParams,
     pub groups: ContentGroups,
     /// The months of the filter in which the pair `a`, `b` is outside the stored set; `[]` without `a` and `b`.
@@ -22,6 +22,9 @@ pub struct OverlapDoc {
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
+    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
+    /// `[]` when none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
     #[serde(flatten)]

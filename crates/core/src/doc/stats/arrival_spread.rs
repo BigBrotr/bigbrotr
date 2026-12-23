@@ -8,15 +8,12 @@ use std::ops::Deref;
 use schemars::{JsonSchema, Schema, SchemaGenerator, json_schema};
 use serde::{Deserialize, Serialize};
 
-use super::{AnalyticsError, Items, MonthRow, NoParams, NotRecorded, PageItem};
+use super::{
+    AnalyticsError, ArrivalSpreadMeaning, Items, MonthRow, NoParams, NotRecorded, PageItem,
+};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(ArrivalSpreadFormat, "bigbrotr.stats.arrival_spread/1");
-
-sentence!(
-    ArrivalSpreadMeaning,
-    "\"Arrival spread across relays\": for one event, the time between its first and its last local live arrival on distinct relays within H = 7 days of the first one."
-);
 
 /// A page of the arrival spread per month, kind and band of k: the buckets of the nearest-rank p50 and p95 and the
 /// largest bucket. Two bands are never pooled: the spread grows with k.

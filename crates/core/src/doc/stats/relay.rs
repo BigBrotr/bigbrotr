@@ -4,10 +4,10 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::NoParams;
 use super::overlap::Form;
 use super::relay_reach::RelayReach;
-use crate::doc::{Citation, Complete, DayEvents, Missing, Removals, SeenOnNoOther};
+use super::{NoParams, RelayMeaning};
+use crate::doc::{Citation, Complete, DayEvents, KeptMonth, Missing, Removals, SeenOnNoOther};
 
 format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 
@@ -16,14 +16,13 @@ format_word!(StatsRelayFormat, "bigbrotr.stats.relay/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct StatsRelayDoc {
     pub format: StatsRelayFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: RelayMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
     pub relay: String,
     /// The oldest month, `YYYY-MM`, that the entity table `relay_span` still covers after a rebuild with removed
-    /// months; the other parts follow the filter.
-    pub since: String,
+    /// months; the other parts follow the filter. Null when this installation saw no event on the relay.
+    pub since: Option<String>,
     pub days: Vec<DayEvents>,
     pub kinds: Vec<KindMonth>,
     /// Null with `not_kept_per_insert_day` in an answer whose `as_of` is before the current cut (docs/spec/api.md#cut).
@@ -40,6 +39,9 @@ pub struct StatsRelayDoc {
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
+    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
+    /// `[]` when none.
+    pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
     /// The read path the plan chose; one object is no page, so it has no `next`.

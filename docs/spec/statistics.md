@@ -2873,6 +2873,18 @@ A table with no `ins` that a day step adds to (`relay_span`, `author_kind`, `aut
 
 **The relay of a row** of a table that counts distinct events is the one that the table counted, until its rebuild with a new relay map ([data.md#views](data.md#views), "Canonical relays"). `relay` in `bb.relay_list` and `bb.write_relay_span` is no count: it takes the loaded map at the read.
 
+**The sentence of each document.** `meaning` of a statistics document says in one sentence what is counted, on which axis and among what ([api.md#res-stats](api.md#res-stats)). `core` holds the sentences in one list; those of the documents of v0.8 and v0.10 are in the sections of their tables.
+
+| Document | `meaning` |
+|---|---|
+| `stats.events` | Events by kind and by the day or month of their created_at, among the events that this installation stored. |
+| `stats.replication` | Events by kind and month of created_at, by the number of relays on which this installation saw each one at any time; with count_by content_groups, by the number of distinct content groups of these relays. |
+| `stats.authors` | Authors with an event in a day, week or month of created_at, among the authors that this installation stored; a key with only gift wraps is no author. |
+| `stats.delay` | Events by kind and month of created_at, by the time from created_at to their first live arrival at this installation. |
+| `stats.deletions` | Deletion and vanish requests by month of created_at, among the events that this installation stored. |
+| `stats.overlap` | Pairs of relays by month of created_at, by the events that this installation saw on both. |
+| `stats.relay` | One relay, by the events that this installation saw on it. |
+
 **The cut.** Every statistics answer names the cut it rests on: `as_of` (the insert day of the table's `done_ins`), the installation that counted (`source`), the relay map version (`canon`), the oldest map version of the rows kept for removed months (`canon_removed`, `null` when a rebuild kept none, [#rebuild](#rebuild)), the import runs whose rows are in the counts (`imports`, the `src` values), the configuration hash of `config_log` and the schema version. The same query with the same cut gives the same number. Relay numbers depend on the relay map, so `canon` is part of the cut. The `cite` string that prints a cut has one format, owned by [api.md#cut](api.md#cut).
 
 **A number as of an insert day T** (q-78) is the same sum with `ins ≤ T`. It is exact for any T after `rolled` (so for any T in the last 90 days) and for the last day of every month up to `rolled` (the roll-up keeps that grain, [#roll-up](#roll-up)), for every per-period table: the tables of the roll-up list, `replication` included, also after a rebuild ([#rebuild](#rebuild)). The query core accepts it as `as_of` ([api.md#cut](api.md#cut)); in SQL it is `ins ≤ T` on the table. Some tables keep only their latest state and are not exact at an earlier cut: `active_authors`, `overlap`, `seen_only_here`, `replication_month`, `holder_month`, `author_volume_month`, `author_cohort`, `author_dist`, `relay_list_stats`, `gone_month` and `relay_census_day` refuse `as_of` (`422 cut-not-kept`; a SQL recipe gives the number at a cut from the record), as do the month tables of v0.8, `relay_reach` (one row per relay and day, no insert day) and `rank`, and the coverage tables, so the denominators of a count with `as_of`, are computed again from `sessions` ([#coverage](#coverage)). Test: after a rebuild, `as_of` at each month end gives the same rows as before it.

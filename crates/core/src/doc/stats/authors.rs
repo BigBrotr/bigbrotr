@@ -1,10 +1,10 @@
 //! `bigbrotr.stats.authors/1`: daily, weekly and monthly active authors, exact (`active_authors`); the
-//! gift-wrap keys apart (`author_kind`).
+//! gift-wrap keys apart (`author_dist`).
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{MonthCoverage, PeriodParams};
+use super::{AuthorsMeaning, MonthCoverage, PeriodParams};
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
 format_word!(AuthorsFormat, "bigbrotr.stats.authors/1");
@@ -13,12 +13,12 @@ format_word!(AuthorsFormat, "bigbrotr.stats.authors/1");
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorsDoc {
     pub format: AuthorsFormat,
-    /// The sentence that says what the numbers count, on which axis and among what.
-    pub meaning: String,
+    pub meaning: AuthorsMeaning,
     /// `day`, `week` or `month`.
     pub params: PeriodParams,
-    /// The keys whose every stored event is a kind 1059 gift wrap, as of the cut; in no item.
-    pub gift_wrap_keys: u64,
+    /// The keys whose every stored event is a kind 1059 gift wrap, as of the last month end; in no item. Null with
+    /// `not_measured` before the first run of that count (docs/spec/statistics.md#author-dist).
+    pub gift_wrap_keys: Option<u64>,
     pub items: Vec<AuthorsPerPeriod>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
