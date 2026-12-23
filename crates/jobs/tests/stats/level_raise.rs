@@ -97,8 +97,8 @@ async fn level_raise_marks() {
 }
 
 // Property: a raise of kind 1 from `lean` to `full` writes one mark, for `facet_month`, and one of kind 5 from `meta`
-// writes one for `facet_month` beside that of `deletion`; a raise with its mark is not marked again, and a lowered level
-// marks nothing. One day after the raise the trigger rebuilds the two tables: an event whose richer row came meanwhile
+// writes one for `facet_month` and one for `facet_day` beside that of `deletion`; a raise with its mark is not marked again, and a lowered level
+// marks nothing. One day after the raise the trigger rebuilds the three tables: an event whose richer row came meanwhile
 // moves to its new level in the facet `level`, and stays in the cells of the other facets; every mark is `done`. Source
 // of truth: docs/spec/statistics.md#level-raise, and the rows written here.
 #[tokio::test]
@@ -124,6 +124,7 @@ async fn facet_month_marked() {
             "hour 5 48 1".to_owned(),
             format!("level 1 {note} 1"),
             format!("level 5 {request} 1"),
+            "note 1 note 1".to_owned(),
             "size 1 1 1".to_owned(),
             "size 5 1 1".to_owned(),
         ]
@@ -141,8 +142,10 @@ async fn facet_month_marked() {
     rig.run(D).await;
     let second = format!("facet_month 5 waiting 0 {} false", T + 2);
     assert_eq!(marks(&rig, "facet_month").await, [first, second]);
-    let request_mark = format!("deletion 5 waiting 0 {} false", T + 2);
-    assert_eq!(marks(&rig, "deletion").await, [request_mark]);
+    for table in ["deletion", "facet_day"] {
+        let mark = format!("{table} 5 waiting 0 {} false", T + 2);
+        assert_eq!(marks(&rig, table).await, [mark]);
+    }
 
     rig.write(&[note, request.level("lean")]).await;
     let report = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
@@ -155,8 +158,34 @@ async fn facet_month_marked() {
     let rebuilt = rig.db.postgres().query_one(epochs, &[]).await.unwrap();
     assert_eq!(
         rebuilt.get::<_, Vec<String>>(0),
-        ["deletion", "facet_month"]
+        ["deletion", "facet_day", "facet_month"]
     );
     let again = rebuild::trigger(rig.job(), after(D), ONE).await.unwrap();
     assert!(again.is_none(), "{again:?}");
+}
+
+// Property: a raise of kind 30023 from `meta` to `full` marks both tables of the tag facets; one of kind 30078 from
+// `lean` to `full` brings no tag that was not there, so it marks `facet_month` only, whose facet `level` it changes.
+// Source of truth: docs/spec/statistics.md#level-raise, and the rows of `config_log` written here.
+#[tokio::test]
+async fn facet_tables_marked() {
+    let rig = Rig::new().await;
+    let low = r#"{"30023":"meta","30078":"lean","default":"full"}"#;
+    levels(&rig, T, low).await;
+    let tags = r#"{"30023":"full","30078":"lean","default":"full"}"#;
+    levels(&rig, T + 1, tags).await;
+    levels(&rig, T + 2, r#"{"default":"full"}"#).await;
+    rig.run(D).await;
+    let mark = |table: &str, kind: u16, at: u64| format!("{table} {kind} waiting 0 {at} false");
+    assert_eq!(
+        marks(&rig, "facet_month").await,
+        [
+            mark("facet_month", 30_023, T + 1),
+            mark("facet_month", 30_078, T + 2)
+        ]
+    );
+    assert_eq!(
+        marks(&rig, "facet_day").await,
+        [mark("facet_day", 30_023, T + 1)]
+    );
 }

@@ -1,9 +1,10 @@
 //! The facets of an event and `day_tags` (docs/spec/statistics.md#day-tags), as the pass writes them.
 
 use bigbrotr_jobs::stats::day;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
 
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, hex32};
+use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 use crate::run::{Sent, sent, slice};
 
 /// A string of the form of a private key: `nsec1` and 58 characters of the bech32 alphabet.
@@ -11,14 +12,11 @@ fn nsec() -> String {
     format!("nsec1{}", "q".repeat(58))
 }
 
-/// Runs the pass for the insert days `days` in slices of at most `k` rows. From the day 0 on, as a rebuild runs it.
-async fn pass(rig: &Rig, days: (i32, i32), k: u64) {
+/// Runs the pass for the insert day `D` in slices of at most `k` rows.
+async fn pass(rig: &Rig, k: u64) {
     let session = Session::open(rig.job()).await.unwrap();
-    let days = (
-        u16::try_from(days.0).unwrap(),
-        u16::try_from(days.1).unwrap(),
-    );
-    day::pass(rig.job(), &session, days, k).await.unwrap();
+    let day = u16::try_from(D).unwrap();
+    day::pass(rig.job(), &session, (day, day), k).await.unwrap();
 }
 
 /// Each event of these tests has the author of `ME`, and `OTHER` is another key.
@@ -205,20 +203,13 @@ fn events() -> Vec<(Ev, Vec<String>)> {
         (ev(7).text("+").level("lean"), vec![]),
         (with(1, &[&["t", "x"]]).text(&nsec).level("meta"), vec![]),
         (with(1059, &[&["p", &other], &["client", "x"]]), vec![]),
-        // 5,000 tags, and the largest created_at
+        // 5,000 tags
         (
             many.iter().fold(ev(1), |ev, word| ev.tag(&["t", word])),
             [own("note=note"), own("tag=t")]
                 .into_iter()
                 .chain(many.iter().map(|word| format!("hashtag={word}")))
                 .collect(),
-        ),
-        (
-            Ev {
-                at: u64::MAX,
-                ..with(1, &[&["t", "late"]])
-            },
-            vec![own("hashtag=late"), own("note=note"), own("tag=t")],
         ),
     ];
     (1..)
@@ -242,7 +233,7 @@ async fn facets(rig: &Rig) -> Vec<String> {
 }
 
 // Property: the pass gives each new event the facets that the table of docs/spec/statistics.md#day-tags names, in the day
-// job as in the pass of a rebuild, from its richest row: a hostile name is cut and kept whole in its characters, a value
+// job as in a rebuild of a table that reads them, from its richest row: a hostile name is cut and kept whole in its characters, a value
 // counts once per event, a gift wrap and an event at `meta` have none, and an event below `full` none of its content.
 // Source of truth: the values written here beside each event.
 #[tokio::test]
@@ -270,14 +261,25 @@ async fn facets_of_each_event() {
         })
         .collect();
     expected.push(format!("{} note=note|nsec=form|tag=rich", hex32(0xf1, 1)));
-    for days in [(D, D), (0, D)] {
-        pass(&rig, days, ONE).await;
+    let equal = async |of: &str| {
         let got = facets(&rig).await;
-        assert_eq!(got.len(), expected.len(), "{days:?}");
+        assert_eq!(got.len(), expected.len(), "{of}");
         for (got, expected) in got.iter().zip(&expected) {
-            assert_eq!(got, expected, "{days:?}");
+            assert_eq!(got, expected, "{of}");
         }
-    }
+    };
+    pass(&rig, ONE).await;
+    equal("the day job").await;
+    // The working tables of a rebuild hold its last month, and here there is one.
+    let ran = rebuild::run(rig.job(), &["facet_month"], Removed::Keep, after(D), ONE).await;
+    assert!(ran.unwrap().unwrap().failed.is_empty());
+    equal("a rebuild").await;
+    // A table that reads no facet costs no read of the content: its rebuild leaves them out.
+    let ran = rebuild::run(rig.job(), &["kind_day"], Removed::Keep, after(D), ONE).await;
+    assert!(ran.unwrap().unwrap().failed.is_empty());
+    let left =
+        "SELECT count(), countIf(notEmpty(facets)), (SELECT count() FROM day_tags) FROM day_new";
+    assert_eq!(rig.read(left).await, [format!("{} 0 0", expected.len())]);
 }
 
 // Property: only the send for the content kinds reads the column `content`; the send for every other kind reads none, so
@@ -295,7 +297,7 @@ async fn content_only_for_content_kinds() {
         .text(&nsec())
         .level("lean");
     rig.write(&[&events[..], &[lean]].concat()).await;
-    pass(&rig, (D, D), ONE).await;
+    pass(&rig, ONE).await;
 
     let sends = "SELECT has(columns, concat(current_database, '.events.content')), \
                         has(columns, concat(current_database, '.events.tags')), written_rows FROM system.query_log \
@@ -342,7 +344,7 @@ async fn day_tags_per_key_and_day() {
         "INSERT INTO prune_log VALUES (1, now64(3), 'keep', '[202605]', ['events'], 'done', 1, 1, now64(3))",
     )
     .await;
-    pass(&rig, (D, D), ONE).await;
+    pass(&rig, ONE).await;
     let (me, other) = (&me()[..16], &other()[..16]);
     let expected = [
         format!("hashtag nostr {me} 2026-12-08 1 {D} 1"),
@@ -380,12 +382,12 @@ async fn day_tags_slices_add_up() {
         note(4, T + 7_000),
     ];
     rig.write(&events).await;
-    pass(&rig, (D, D), ONE).await;
+    pass(&rig, ONE).await;
     let one = rig.read(ADDED).await;
     let me = &me()[..16];
     assert_eq!(one[0], format!("hashtag nostr {me} 2026-12-09 1 {D} 4"));
     // Two events and their two sightings are a slice.
-    pass(&rig, (D, D), 4).await;
+    pass(&rig, 4).await;
     assert_eq!(rig.read(ADDED).await, one);
     let parts = "SELECT n FROM day_tags WHERE facet = 'hashtag' ORDER BY n";
     assert_eq!(rig.read(parts).await, ["2", "2"]);

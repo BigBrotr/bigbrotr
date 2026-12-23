@@ -310,6 +310,7 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("replication", "month"),
         ("seen_day", "toYYYYMM(month)"),
         ("facet_month", "toYYYYMM(month)"),
+        ("facet_day", "toYYYYMM(day)"),
         ("overlap", "month"),
         ("seen_only_here", "month"),
         ("replication_month", "month"),
@@ -353,7 +354,7 @@ async fn removed_months() {
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
     // Eight of them are those of `author_volume_month`: two rows for each of the four groups of the kind.
-    assert_eq!(before.len(), 32, "{before:#?}");
+    assert_eq!(before.len(), 34, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -543,6 +544,7 @@ async fn leaving_is_what_goes() {
         "author_cohort",
         "author_day",
         "author_volume_month",
+        "facet_day",
         "facet_month",
         "holder_month",
         "kind_day",
@@ -803,7 +805,7 @@ async fn seen_day_keeps_removed_months() {
     let totals =
         "SELECT sum(events), sum(content_bytes), sum(events_on_relays) FROM seen_day FINAL";
     let before = every().await;
-    assert_eq!((before[0].len(), before[1].len()), (2, 8), "{before:?}");
+    assert_eq!((before[0].len(), before[1].len()), (2, 10), "{before:?}");
     assert_eq!(rig.read(totals).await, ["3 701 4"]);
 
     let month = Month::parse("2026-11").unwrap();
@@ -952,9 +954,9 @@ async fn rebuilt_alone_after_a_reload() {
 }
 
 // Property: after `prune --provenance` of a month a rebuild keeps the rows of the month in each table that reads
-// `sightings`, which the record cannot give again, and names their relay map; `kind_day`, `author_day`, `facet_month` and
-// `author_volume_month` read `events` alone, whose rows are still there, so they are computed again. Source of truth: the
-// rows before the removal, with those four tables empty before the rebuild.
+// `sightings`, which the record cannot give again, and names their relay map; `kind_day`, `author_day`, `facet_month`,
+// `facet_day` and `author_volume_month` read `events` alone, whose rows are still there, so they are computed again.
+// Source of truth: the rows before the removal, with those five tables empty before the rebuild.
 #[tokio::test]
 async fn removed_provenance() {
     let rig = rig().await;
@@ -966,6 +968,7 @@ async fn removed_provenance() {
     let of_events = [
         "author_day",
         "author_volume_month",
+        "facet_day",
         "facet_month",
         "kind_day",
     ];

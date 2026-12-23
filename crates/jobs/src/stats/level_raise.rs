@@ -12,7 +12,7 @@ use super::sql;
 use crate::Error;
 
 /// The tables that a raise can mark.
-const TABLES: [Table; 2] = [Table::Deletion, Table::FacetMonth];
+const TABLES: [Table; 3] = [Table::Deletion, Table::FacetDay, Table::FacetMonth];
 
 /// Whether a raise of `kind` from the level `from` to `to` changes rows of `table`. None changes `current`: `meta` keeps
 /// the `d` tag (docs/spec/data.md#levels).

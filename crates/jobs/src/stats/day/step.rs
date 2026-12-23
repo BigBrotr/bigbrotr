@@ -6,9 +6,9 @@ use bigbrotr_store::pg::rows::derived::State;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 
-use super::pass::{EVENTS, NEW, PAIRS};
+use super::pass::{EVENTS, FACETS, NEW, PAIRS, TAGS};
 use crate::Error;
-use crate::stats::run::{self, Job, Params, Session, place};
+use crate::stats::run::{self, Job, Limits, Params, Session, place};
 use crate::stats::sql;
 
 /// How the rows of `<table>_next` go in place (docs/spec/statistics.md#in-place).
@@ -27,6 +27,8 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
+    /// The statements of a table of facets, with the bound of free text.
+    Facets(&'static [&'static str]),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
     /// One statement per class of `relay_list_stats`: `{class}`.
@@ -47,7 +49,8 @@ enum Fill {
 #[derive(Debug)]
 pub(in crate::stats) struct Step {
     pub(in crate::stats) table: &'static str,
-    /// The working tables that hold what the step reads, with those that they are made from.
+    /// The working tables that hold what the step reads, with those that they are made from, and `FACETS` for the facets
+    /// of `day_new`.
     pub(in crate::stats) pass: &'static [&'static str],
     /// The rows are counts per canonical relay, so another relay map gives other rows.
     pub(in crate::stats) relays: bool,
@@ -103,6 +106,7 @@ pub(in crate::stats) struct Rows<'a> {
     pub(in crate::stats) into: &'a str,
     /// The removed months, as partition values, whose rows the fill leaves out (`rebuild --drop-removed`).
     pub(in crate::stats) without: &'a [u32],
+    pub(in crate::stats) limits: Limits,
 }
 
 const OF_DAY: &str = "multiIf(day < '2020-01-01', 0, day >= '2040-01-01', 1, toYYYYMM(day))";
@@ -292,12 +296,21 @@ pub(in crate::stats) const STEPS: &[Step] = &[
     },
     Step {
         table: "facet_month",
-        pass: &[NEW],
+        pass: &[NEW, FACETS, TAGS],
         relays: false,
         month: Some(OF_DATE),
         after: &[],
         place: Place::Attach,
-        fill: Fill::File("facet_month"),
+        fill: Fill::Facets(&["facet_month", "facet_month_tags"]),
+    },
+    Step {
+        table: "facet_day",
+        pass: &[NEW, FACETS, TAGS],
+        relays: false,
+        month: Some(OF_DAY),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::Facets(&["facet_day"]),
     },
 ];
 
@@ -310,8 +323,9 @@ pub(super) async fn run(
     step: &Step,
     day: u16,
     done: i32,
+    limits: Limits,
 ) -> Result<(), Error> {
-    let Err(error) = in_place(job, session, step, day, done).await else {
+    let Err(error) = in_place(job, session, step, day, done, limits).await else {
         return Ok(());
     };
     if step.place != Place::Once {
@@ -330,6 +344,7 @@ async fn in_place(
     step: &Step,
     day: u16,
     done: i32,
+    limits: Limits,
 ) -> Result<(), Error> {
     let next = place::next(job.store, step.table).await?;
     // A whole table reads its rows up to `done`, as far as the tables of `after` go.
@@ -338,6 +353,7 @@ async fn in_place(
         days: (day, last),
         into: &format!("{}_next", step.table),
         without: &[],
+        limits,
     };
     fill(job, session, step, rows).await?;
     // The rows go in place only while the locks are held: another run could fill the same `<table>_next`.
@@ -378,6 +394,16 @@ pub(in crate::stats) async fn fill(
         Fill::File(file) => {
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
+        }
+        Fill::Facets(files) => {
+            let params = [
+                ("least_keys", rows.limits.least_keys.into()),
+                ("most_values", rows.limits.most_values.into()),
+            ];
+            for file in files {
+                send(job, session, file, &params).await?;
+            }
+            Ok(())
         }
         Fill::Periods(file) => {
             let every = [
@@ -551,8 +577,8 @@ async fn insert<T: Serialize>(
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use super::super::pass::{EVENTS, NEW, PAIRS, TABLES};
-    use super::STEPS;
+    use super::super::pass::{EVENTS, FACETS, NEW, PAIRS, TABLES, TAGS};
+    use super::{Fill, STEPS};
     use crate::stats::sql;
 
     // Property: a table is in the order once, and below every table that its step reads, so one walk of the list runs
@@ -581,15 +607,17 @@ mod tests {
     }
 
     // Property: a step names in `pass` each working table that a file of it reads, so a rebuild never runs a file on a
-    // working table that it left empty, and it fills no table for nothing; only `current` also needs the tables that
-    // give an event its arrival. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
+    // working table that it left empty, and it fills no table for nothing; `current` also needs the tables that give an
+    // event its arrival, and the tables of the facets what `day_tags` is made from. Source of truth: the files of `sql/`, and docs/spec/statistics.md#rebuild.
     #[test]
     fn a_step_names_the_working_tables_of_its_files() {
         for step in STEPS {
-            let mut files = vec![sql::load(step.table).unwrap()];
-            if step.table == "deletion" {
-                files.push(sql::load("deletion_vanish").unwrap());
-            }
+            let names = match (step.fill, step.table) {
+                (Fill::Facets(files), _) => files,
+                (_, "deletion") => &["deletion", "deletion_vanish"],
+                (_, table) => &[table][..],
+            };
+            let files: Vec<&str> = names.iter().map(|n| sql::load(n).unwrap()).collect();
             let code: Vec<&str> = files
                 .iter()
                 .flat_map(|file| file.lines())
@@ -603,6 +631,7 @@ mod tests {
             let expected: &[&str] = match step.table {
                 "current" => &[PAIRS, EVENTS, NEW],
                 "replication" => &[PAIRS, EVENTS],
+                "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
                 _ => &read,
             };
             assert_eq!(step.pass, expected, "{}", step.table);
