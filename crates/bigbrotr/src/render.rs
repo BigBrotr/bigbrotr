@@ -109,16 +109,22 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
             ),
         ];
         if let Some(d) = &doc.data {
+            let rows = |key, n| {
+                if d.exact {
+                    Item::count(key, n, None)
+                } else {
+                    Item::about(key, n)
+                }
+            };
             sections.push((
                 "data",
-                [
-                    ("events", d.events),
-                    ("sightings", d.sightings),
-                    ("relays_with_sightings", d.relays_with_sightings),
-                ]
-                .into_iter()
-                .map(|(key, n)| Item::count(key, n, None))
-                .collect(),
+                [rows("events", d.events), rows("sightings", d.sightings)]
+                    .into_iter()
+                    .chain(
+                        d.relays_with_sightings
+                            .map(|n| Item::count("relays_with_sightings", n, None)),
+                    )
+                    .collect(),
             ));
         }
         if let Some(inv) = &doc.invariants {
@@ -140,6 +146,20 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
                     .collect(),
             ));
         }
+        if let Some(part) = &doc.invariants_part {
+            sections.push((
+                "open_day",
+                vec![
+                    Item::count("epochs", part.epochs, None),
+                    Item::count("epochs_checked", part.epochs_checked, None),
+                    Item::noted(
+                        "events_checked",
+                        part.events_checked,
+                        "a sample; bigbrotr doctor --full checks all",
+                    ),
+                ],
+            ));
+        }
         for (section, items) in &sections {
             if style.tty {
                 // The invariants go two to a line, as in the spec: six on one line do not fit 120 columns.
@@ -149,7 +169,11 @@ pub(crate) fn doctor(doc: &DoctorDoc, style: &Style) -> String {
                     items.len()
                 };
                 for (i, chunk) in items.chunks(per_line).enumerate() {
-                    let head = if i == 0 { *section } else { "" };
+                    let head = if i == 0 {
+                        section.replace('_', " ")
+                    } else {
+                        String::new()
+                    };
                     let words: Vec<String> = chunk.iter().map(|item| item.text(&mark)).collect();
                     let _ = writeln!(s, "{head:<11} {}", words.join(" · "));
                 }
@@ -276,6 +300,16 @@ impl Item {
             key,
             text: format!("{} ({note})", thousands(n)),
             bare: format!("{n}\t{note}"),
+            good: None,
+        }
+    }
+
+    /// The rows of the parts in place of an exact count: `events about 1,712,408,113`.
+    fn about(key: &'static str, n: u64) -> Item {
+        Item {
+            key,
+            text: format!("about {}", thousands(n)),
+            bare: format!("{n}\tthe rows of the parts, not an exact count"),
             good: None,
         }
     }
@@ -410,9 +444,10 @@ mod tests {
                 postgres: schema(9),
             },
             data: Some(Data {
+                exact: true,
                 events: 1_712_408_113,
                 sightings: 16_203_557_004,
-                relays_with_sightings: 1688,
+                relays_with_sightings: Some(1688),
                 first_seen_min: Some("2027-05-12T09:11:41Z".into()),
                 first_seen_max: Some("2027-05-18T07:40:09Z".into()),
                 span_s: Some(512_308),
@@ -423,6 +458,7 @@ mod tests {
             }),
             events_kept_by_prune: None,
             invariants_checked_to: None,
+            invariants_part: None,
             detached_parts: None,
             parts: None,
             disk: DiskFree {

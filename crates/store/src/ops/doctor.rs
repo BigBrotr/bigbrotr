@@ -1,20 +1,23 @@
 //! `bigbrotr doctor`: the engines, the schema, the data counts, the six record invariants, the parts of the record
 //! tables and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It writes
 //! nothing. The two invariants that read the record come from `invariant_day` for the checked days and are read on
-//! the record for the days after them; `--full` reads every day again.
+//! the record for the days after them; `--full` reads every day again. Without `--full` each read has a bound, and
+//! over it `doctor` reads a part and names it (docs/spec/cli.md#doctor-bound).
 
 mod backup;
 mod day;
+mod open;
 mod parts;
 
 use std::collections::HashSet;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use day::{CHECKS, Days};
+use day::{CHECKS, Days, Limits};
 pub use day::{Day, check_day, closed_days};
+pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 
 use super::progress::{self, Bar};
@@ -25,6 +28,7 @@ use crate::calendar;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::lock;
 use crate::pg::rows::epoch_journal::{self, Journal};
+use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
@@ -56,6 +60,10 @@ pub struct DoctorDoc {
     /// on the record (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_checked_to: Option<String>,
+    /// The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks
+    /// all. Absent when it checked all of them (v0.3).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invariants_part: Option<InvariantsPart>,
     /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending
     /// (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -113,13 +121,17 @@ pub struct SchemaState {
     pub hashes_match: bool,
 }
 
-/// Exact counts of the record (docs/spec/data.md#exact-counts).
+/// The counts of the record: exact (docs/spec/data.md#exact-counts), or, over the bound of a run without `--full`, the
+/// rows of the parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct Data {
+    /// `false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there
+    /// more than once, and the keys after them are `null` (v0.3).
+    pub exact: bool,
     pub events: u64,
     /// Sighting rows after the merge: one per event, relay, method and source.
     pub sightings: u64,
-    pub relays_with_sightings: u64,
+    pub relays_with_sightings: Option<u64>,
     /// The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.
     pub first_seen_min: Option<String>,
     pub first_seen_max: Option<String>,
@@ -249,6 +261,8 @@ pub struct Args {
     pub wait: Duration,
     pub today: Day,
     pub full: bool,
+    /// The most rows of a read without `--full` before `doctor` reads less (docs/spec/cli.md#doctor-bound).
+    pub rows: u64,
     pub disk_free_min: Option<disk::DiskFreeMin>,
     /// The ClickHouse share of `[resources] memory` in bytes, which sets the memory limit of the reads of the record
     /// checks (`day::memory`); `None` with no checked configuration file.
@@ -266,6 +280,7 @@ impl Args {
             wait,
             today: day::today(),
             full: false,
+            rows: day::ROWS,
             disk_free_min: Some(disk::DiskFreeMin::Auto),
             clickhouse_share: None,
             target: None,
@@ -282,6 +297,7 @@ pub async fn run(store: &Store, full: bool, facts: &Facts) -> Result<DoctorDoc, 
             wait: ACK_WAIT,
             today: day::today(),
             full,
+            rows: day::ROWS,
             disk_free_min: facts.config.as_ref().map(|c| c.disk_free_min),
             clickhouse_share: facts.config.as_ref().map(|c| c.clickhouse_share),
             target: match facts.target() {
@@ -303,6 +319,8 @@ pub async fn run_with(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
 struct Record {
     data: Data,
     invariants: Invariants,
+    /// The part of the open days that was checked, when not all of them were.
+    part: Option<InvariantsPart>,
     /// The events that a prune kept with no sighting (`prune::kept`).
     kept: u64,
     checked_to: Option<Day>,
@@ -325,6 +343,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         wait,
         today,
         full,
+        rows,
         disk_free_min,
         clickhouse_share,
         target,
@@ -336,9 +355,15 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         // The row is read before and after the counts: an action that ran at any time during them leaves the two
         // invariants that it raises uncounted.
         let before = Run::running(store).await?.into_iter().next();
-        let data = data(store).await?;
-        let (invariants, checked_to, stored_days, cuts) =
-            invariants(store, wait, today, full, day::memory(clickhouse_share)).await?;
+        let memory = day::memory(clickhouse_share);
+        let limits = if full {
+            Limits::full(memory)
+        } else {
+            Limits::bounded(memory, rows, WHOLE_S)
+        };
+        let data = data(store, limits).await?;
+        let (invariants, checked_to, stored_days, found) =
+            invariants(store, wait, today, full, limits).await?;
         let kept = kept::count(store).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
@@ -348,10 +373,11 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
         Some(Record {
             data,
             invariants,
+            part: found.part,
             kept,
             checked_to,
             stored_days,
-            cuts,
+            cuts: found.cuts,
             detached,
             parts,
             prune: after.or(before),
@@ -525,17 +551,19 @@ impl DoctorDoc {
                 .unwrap_or(u32::MAX)
         };
         let (warn, fail) = (of(Severity::Warning), of(Severity::Problem));
-        let (data, invariants, kept, invariants_checked_to, detached_parts, parts) = match record {
-            Some(r) => (
-                Some(r.data),
-                Some(r.invariants),
-                (r.kept > 0).then_some(r.kept),
-                r.checked_to.map(day::date),
-                Some(r.detached),
-                r.parts,
-            ),
-            None => (None, None, None, None, None, None),
-        };
+        let (data, invariants, part, kept, invariants_checked_to, detached_parts, parts) =
+            match record {
+                Some(r) => (
+                    Some(r.data),
+                    Some(r.invariants),
+                    r.part,
+                    (r.kept > 0).then_some(r.kept),
+                    r.checked_to.map(day::date),
+                    Some(r.detached),
+                    r.parts,
+                ),
+                None => (None, None, None, None, None, None, None),
+            };
         DoctorDoc {
             format: DoctorFormat::V1,
             ok: fail == 0,
@@ -546,6 +574,7 @@ impl DoctorDoc {
             invariants,
             events_kept_by_prune: kept,
             invariants_checked_to,
+            invariants_part: part,
             detached_parts,
             parts,
             disk,
@@ -763,10 +792,41 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
     }
 }
 
-async fn data(store: &Store) -> Result<Data, Error> {
+async fn data(store: &Store, limits: Limits) -> Result<Data, Error> {
+    match exact(store, limits).await {
+        Err(e) if day::over(&e) => rows(store).await,
+        read => read,
+    }
+}
+
+/// The counts of the active parts, which the engine keeps in memory.
+async fn rows(store: &Store) -> Result<Data, Error> {
+    let (events, sightings) = store
+        .clickhouse()
+        .query(
+            "SELECT sumIf(rows, table = 'events'), sumIf(rows, table = 'sightings') FROM system.parts \
+             WHERE active AND database = currentDatabase() AND table IN ('events', 'sightings')",
+        )
+        .fetch_one()
+        .await
+        .map_err(ch_error("count the rows of the record"))?;
+    Ok(Data {
+        exact: false,
+        events,
+        sightings,
+        relays_with_sightings: None,
+        first_seen_min: None,
+        first_seen_max: None,
+        span_s: None,
+    })
+}
+
+async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
     let ch = store.clickhouse();
     let events: u64 = ch
-        .query(&format!("SELECT count() FROM events FINAL {PER_PARTITION}"))
+        .query(&format!(
+            "SELECT count() FROM events FINAL {PER_PARTITION}, {limits}"
+        ))
         .fetch_one()
         .await
         .map_err(ch_error("count the events"))?;
@@ -778,38 +838,43 @@ async fn data(store: &Store) -> Result<Data, Error> {
              toUnixTimestamp64Milli(max(first_seen)), \
              formatDateTime(min(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
              formatDateTime(max(first_seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \
-             FROM sightings FINAL {PER_PARTITION}"
+             FROM sightings FINAL {PER_PARTITION}, {limits}"
         ))
         .fetch_one()
         .await
         .map_err(ch_error("count the sightings"))?;
     let seen = sightings > 0;
     Ok(Data {
+        exact: true,
         events,
         sightings,
-        relays_with_sightings: relays,
+        relays_with_sightings: Some(relays),
         first_seen_min: seen.then_some(min),
         first_seen_max: seen.then_some(max),
         span_s: seen.then(|| u64::try_from((max_ms - min_ms) / 1000).unwrap_or(0)),
     })
 }
 
-/// The six invariants, the last day whose two record checks are stored, per check the stored days above 0, and the
-/// epochs that a stopped collect cut after their bodies; each read of the record checks has the memory limit `memory`.
-/// `Error::EpochInFlight` when an epoch of collect is still in flight after `wait`: then no count of
-/// `events_without_sighting` is true, and none is given.
+/// What the two record checks found on the insert days that no stored check covers.
+struct Found {
+    /// `sightings_without_event`, `events_without_sighting`.
+    counts: [u64; 2],
+    cuts: Vec<Cut>,
+    part: Option<InvariantsPart>,
+}
+
+/// The six invariants, the last day whose two record checks are stored, per check the stored days above 0, and what the
+/// days after them gave; each read of the record has `limits`. `Error::EpochInFlight` when an epoch of collect is still
+/// in flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
 async fn invariants(
     store: &Store,
     wait: Duration,
     today: Day,
     full: bool,
-    memory: u64,
-) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Vec<Cut>), Error> {
+    limits: Limits,
+) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Found), Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
-    let count = |sql: &'static str, at: &'static str| async move {
-        ch.query(sql).fetch_one::<u64>().await.map_err(ch_error(at))
-    };
     // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
     // ahead, could hide rows that the day still gets. The closure reads `batch` only when a day is stored. `--full`
     // reads no stored check.
@@ -823,76 +888,20 @@ async fn invariants(
         Some(d) => day::stored(pg, d).await?,
         None => Default::default(),
     };
-    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones as one
-    // range. Each check reads them in parts of the keys that fit its memory limit (`day::parts`).
-    let days = Days {
-        after: checked_to,
-        to: None,
-        partition: None,
-        keys: None,
-    };
-    let partitions: Vec<Option<u32>> = if full {
-        record_partitions(ch).await?.into_iter().map(Some).collect()
-    } else {
-        vec![None]
-    };
-    let mut bar = (full && progress::shown()).then(|| {
-        Bar::new(
-            std::io::stderr(),
-            "invariants",
-            "partitions",
-            u64::try_from(partitions.len()).unwrap_or(u64::MAX),
-        )
-    });
-    // The writer acknowledges the events of an epoch before its sightings, so one read can find the bodies of the
-    // epoch in flight with no sighting. A key counts only when a second read, after that epoch is over, finds it
-    // too; a sighting is never written before its body, so its second read needs no wait.
-    let mut first: [Vec<(Days, HashSet<Key>)>; 2] = Default::default();
-    for partition in partitions {
-        for (check, found) in CHECKS.into_iter().zip(&mut first) {
-            let at = read_at(check, memory);
-            let read = |sql: &str| ch.query(sql);
-            for part in day::parts(read, check, Days { partition, ..days }, memory, &at).await? {
-                let keys = keys(ch, check, part, memory).await?;
-                if !keys.is_empty() {
-                    found.push((part, keys));
-                }
+    let found = match every_key(store, wait, checked_to, full, limits).await {
+        Err(e) if !full && day::over(&e) => {
+            let sample = open::sample(store, checked_to, limits.memory).await?;
+            Found {
+                counts: sample.counts,
+                cuts: sample.cuts,
+                part: Some(sample.part),
             }
         }
-        if let Some(bar) = bar.as_mut() {
-            bar.add(1);
-        }
-    }
-    if let Some(bar) = bar {
-        bar.finish();
-    }
-    // The journal is read only once the writer has stopped: beside a live collect a row is the epoch in flight, which
-    // the wait has seen acknowledged. It is read before the second read of the bodies: a start of collect that
-    // completes a row between the two has written its sightings before it deleted the row, so no cut body counts,
-    // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
-    let [first_sightings, first_events] = first;
-    let journal = if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
-        epoch_journal::read(pg).await?
-    } else {
-        Vec::new()
+        read => read?,
     };
-    let mut sightings_without_event = stored[0].0;
-    let mut events_again = HashSet::new();
-    for (part, sightings) in first_sightings {
-        sightings_without_event +=
-            crate::count(still(ch, sightings, CHECKS[0], part, memory).await?.len());
-    }
-    for (part, events) in first_events {
-        events_again.extend(still(ch, events, CHECKS[1], part, memory).await?);
-    }
-    let (events_cut, cuts) = cut(&events_again, &journal);
-    let events_without_sighting = stored[1].0 + events_cut;
-    let relays_missing_in_clickhouse = count(
-        "SELECT uniqExact(relay) FROM (SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions) \
-         WHERE relay NOT IN (SELECT id FROM relays)",
-        "count the relays missing in clickhouse",
-    )
-    .await?;
+    let sightings_without_event = stored[0].0 + found.counts[0];
+    let events_without_sighting = stored[1].0 + found.counts[1];
+    let relays_missing_in_clickhouse = relays_missing(ch, limits).await?;
 
     // A writer can commit while doctor reads. It writes the ClickHouse rows of an epoch, then moves W and the
     // cursors in one PostgreSQL transaction, and an id leaves its sequence before its row reaches ClickHouse. So
@@ -946,7 +955,137 @@ async fn invariants(
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
     let [(_, sightings_days), (_, events_days)] = stored;
-    Ok((invariants, checked_to, [sightings_days, events_days], cuts))
+    Ok((invariants, checked_to, [sightings_days, events_days], found))
+}
+
+/// The two record checks on every key of the insert days after `after`, or of the whole record with `full`.
+async fn every_key(
+    store: &Store,
+    wait: Duration,
+    after: Option<Day>,
+    full: bool,
+    limits: Limits,
+) -> Result<Found, Error> {
+    let ch = store.clickhouse();
+    let pg = store.postgres();
+    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones as one
+    // range. Each check reads them in parts of the keys that fit its memory limit (`day::parts`).
+    let days = Days {
+        after,
+        to: None,
+        partition: None,
+        keys: None,
+    };
+    let partitions: Vec<Option<u32>> = if full {
+        record_partitions(ch).await?.into_iter().map(Some).collect()
+    } else {
+        vec![None]
+    };
+    let mut bar = (full && progress::shown()).then(|| {
+        Bar::new(
+            std::io::stderr(),
+            "invariants",
+            "partitions",
+            u64::try_from(partitions.len()).unwrap_or(u64::MAX),
+        )
+    });
+    // The writer acknowledges the events of an epoch before its sightings, so one read can find the bodies of the
+    // epoch in flight with no sighting. A key counts only when a second read, after that epoch is over, finds it
+    // too; a sighting is never written before its body, so its second read needs no wait.
+    let mut first: [Vec<(Days, HashSet<Key>)>; 2] = Default::default();
+    for partition in partitions {
+        for (check, found) in CHECKS.into_iter().zip(&mut first) {
+            let at = read_at(check, limits.memory);
+            let read = |sql: &str| ch.query(sql);
+            for part in day::parts(read, check, Days { partition, ..days }, limits, &at).await? {
+                if full {
+                    room(store).await?;
+                }
+                let keys = keys(ch, check, part, limits).await?;
+                if !keys.is_empty() {
+                    found.push((part, keys));
+                }
+            }
+        }
+        if let Some(bar) = bar.as_mut() {
+            bar.add(1);
+        }
+    }
+    if let Some(bar) = bar {
+        bar.finish();
+    }
+    // The journal is read only once the writer has stopped: beside a live collect a row is the epoch in flight, which
+    // the wait has seen acknowledged. It is read before the second read of the bodies: a start of collect that
+    // completes a row between the two has written its sightings before it deleted the row, so no cut body counts,
+    // and a row that the second read finds sighted gives no warning (docs/spec/data.md#write-chain).
+    let [first_sightings, first_events] = first;
+    let journal = if !first_events.is_empty() && settle(store, wait).await? == Ended::Stopped {
+        epoch_journal::read(pg).await?
+    } else {
+        Vec::new()
+    };
+    let mut without_event = 0;
+    let mut events_again = HashSet::new();
+    for (part, sightings) in first_sightings {
+        without_event += crate::count(still(ch, sightings, CHECKS[0], part, limits).await?.len());
+    }
+    for (part, events) in first_events {
+        events_again.extend(still(ch, events, CHECKS[1], part, limits).await?);
+    }
+    let (events_cut, cuts) = cut(&events_again, &journal);
+    Ok(Found {
+        counts: [without_event, events_cut],
+        cuts,
+        part: None,
+    })
+}
+
+/// The most seconds of a read without `--full` before `doctor` reads less (start value).
+const WHOLE_S: u64 = 30;
+
+/// The longest wait of a part of `--full` for the governor (start value): the run ends whatever the load is.
+const ROOM_WAIT: Duration = Duration::from_secs(60);
+const ROOM_POLL: Duration = Duration::from_secs(2);
+
+/// Waits while the governor of a live collect holds bulk work, so that `--full` reads in the room that the writer
+/// leaves. With no live collect, or with no row of its last 30 s, nothing says that there is no room.
+async fn room(store: &Store) -> Result<(), Error> {
+    let start = tokio::time::Instant::now();
+    while start.elapsed() < ROOM_WAIT && store.collect_locked().await? {
+        let row = governor::read(store.postgres()).await?;
+        match row {
+            Some(r)
+                if r.bulk != Bulk::MayStart && crate::governor::fresh(&r, SystemTime::now()) =>
+            {
+                tokio::time::sleep(ROOM_POLL).await;
+            }
+            _ => break,
+        }
+    }
+    Ok(())
+}
+
+/// The relays that `sightings` and `sessions` name and `relays` does not hold. Over the bound those of `sessions` alone:
+/// a relay gives a sighting only in a session, and `sessions` has one row for thousands of sightings.
+async fn relays_missing(ch: &clickhouse::Client, limits: Limits) -> Result<u64, Error> {
+    let count = |rows: &str, limits: Limits| {
+        let sql = limits.on(&format!(
+            "SELECT uniqExact(relay) FROM ({rows}) WHERE relay NOT IN (SELECT id FROM relays)"
+        ));
+        async move {
+            ch.query(&sql)
+                .fetch_one::<u64>()
+                .await
+                .map_err(ch_error("count the relays missing in clickhouse"))
+        }
+    };
+    let all = "SELECT relay FROM sightings UNION ALL SELECT relay FROM sessions";
+    match count(all, limits).await {
+        Err(e) if day::over(&e) => {
+            count("SELECT relay FROM sessions", Limits::full(limits.memory)).await
+        }
+        read => read,
+    }
 }
 
 /// The `created_at` partitions of `events` and `sightings`, as the values of `PARTITION BY` (0, 1 or `YYYYMM`).
@@ -967,6 +1106,8 @@ struct Cut {
     epoch: u64,
     /// The sightings of the row whose body has none, one per id, relay and method, as the start writes them.
     sightings: u64,
+    /// `false` from a sample: `sightings` are those of every body of the row, the most that the start writes.
+    whole: bool,
 }
 
 impl Cut {
@@ -975,8 +1116,10 @@ impl Cut {
             key: "invariants.events_without_sighting".to_owned(),
             severity: Severity::Warning,
             detail: format!(
-                "collect stopped in epoch {} after its bodies; its next start writes their {} sightings",
-                self.epoch, self.sightings
+                "collect stopped in epoch {} after its bodies; its next start writes their {}{} sightings",
+                self.epoch,
+                if self.whole { "" } else { "at most " },
+                self.sightings
             ),
             fix: vec!["docker compose start collect".to_owned()],
         }
@@ -998,20 +1141,27 @@ fn cut(again: &HashSet<Key>, journal: &[Journal]) -> (u64, Vec<Cut>) {
     let cuts = journal
         .iter()
         .filter_map(|row| {
-            let sightings: HashSet<([u8; 32], u32, i8)> = row
-                .entries
-                .iter()
-                .filter(|e| again.contains(&key(e)))
-                .map(|e| (e.id, e.relay, e.method))
-                .collect();
-            (!sightings.is_empty()).then(|| Cut {
+            let sightings = sightings(row, |e| again.contains(&key(e)));
+            (sightings > 0).then(|| Cut {
                 epoch: row.epoch,
-                sightings: crate::count(sightings.len()),
+                sightings: crate::count(sightings),
+                whole: true,
             })
         })
         .collect();
     let held = again.iter().filter(|k| journaled.contains(k)).count();
     (crate::count(again.len() - held), cuts)
+}
+
+/// The sightings that the start of collect writes for the entries `of` of a journal row: one per id, relay and method.
+fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize {
+    let of: HashSet<([u8; 32], u32, i8)> = row
+        .entries
+        .iter()
+        .filter(|e| of(e))
+        .map(|e| (e.id, e.relay, e.method))
+        .collect();
+    of.len()
 }
 
 /// An event key.
@@ -1027,44 +1177,44 @@ struct Key {
 const ACK_WAIT: Duration = Duration::from_secs(300);
 const ACK_POLL: Duration = Duration::from_millis(100);
 
-/// The keys that break `check` on `days` (`day::keys_sql`), read with the memory limit `memory`. The keys stay in this
+/// The keys that break `check` on `days` (`day::keys_sql`), read with `limits`. The keys stay in this
 /// file: doctor prints counts only. The keys of the first read are held in this process, about 50 to 90 B each in the
 /// set; the second read streams. A healthy record has none but the epoch in flight and the rows that a crash cut.
 async fn keys(
     ch: &clickhouse::Client,
     check: DayCheck,
     days: Days,
-    memory: u64,
+    limits: Limits,
 ) -> Result<HashSet<Key>, Error> {
     Ok(ch
-        .query(&day::limited(&day::keys_sql(check, days), memory))
+        .query(&limits.on(&day::keys_sql(check, days)))
         .fetch_all::<Key>()
         .await
-        .map_err(ch_error(read_at(check, memory)))?
+        .map_err(ch_error(read_at(check, limits.memory)))?
         .into_iter()
         .collect())
 }
 
-/// The keys of `first` that a read of `check` on `days`, with the memory limit `memory`, now finds again, each once.
+/// The keys of `first` that a read of `check` on `days`, with `limits`, now finds again, each once.
 async fn still(
     ch: &clickhouse::Client,
     mut first: HashSet<Key>,
     check: DayCheck,
     days: Days,
-    memory: u64,
+    limits: Limits,
 ) -> Result<HashSet<Key>, Error> {
     let mut found = HashSet::new();
     if first.is_empty() {
         return Ok(found);
     }
     let mut again = ch
-        .query(&day::limited(&day::keys_sql(check, days), memory))
+        .query(&limits.on(&day::keys_sql(check, days)))
         .fetch::<Key>()
-        .map_err(ch_error(read_at(check, memory)))?;
+        .map_err(ch_error(read_at(check, limits.memory)))?;
     while let Some(key) = again
         .next()
         .await
-        .map_err(ch_error(read_at(check, memory)))?
+        .map_err(ch_error(read_at(check, limits.memory)))?
     {
         if let Some(key) = first.take(&key) {
             found.insert(key);
