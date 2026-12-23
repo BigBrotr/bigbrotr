@@ -117,7 +117,8 @@ CREATE TABLE IF NOT EXISTS transitions (
   relay      UInt32                        COMMENT 'The address audited, as sessions.relay.' CODEC(ZSTD(3)),
   at         DateTime64(3)                 COMMENT 'End of the session that found the change.' CODEC(ZSTD(3)),
   state      Enum8('gone' = 1, 'back' = 2) COMMENT 'gone: the relay no longer served the event; back: it served it again.' CODEC(ZSTD(3)),
-  session    UInt64                        COMMENT 'sessions.id of that session.' CODEC(ZSTD(3))
+  session    UInt64                        COMMENT 'sessions.id of that session.' CODEC(ZSTD(3)),
+  ins        UInt16 ALIAS toUInt16(toDate(at, 'UTC')) COMMENT 'The UTC day of at, by which the jobs count the rows, as by the insert day of events.'
 ) ENGINE = ReplacingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))
@@ -1178,6 +1179,31 @@ CREATE TABLE IF NOT EXISTS selective_absence_author (
 ) ENGINE = MergeTree PARTITION BY month ORDER BY (month, relay, author, kind)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
+
+-- The events of one month, as the monthly tables read them (docs/spec/statistics.md#month-events), made new at each run: no
+-- fsync, and no view reads it
+CREATE TABLE IF NOT EXISTS month_events (
+  created_at UInt64 COMMENT 'created_at of the event.',
+  id         FixedString(32) COMMENT 'Event id.',
+  kind       UInt16 COMMENT 'Event kind.',
+  pubkey     FixedString(32) COMMENT 'The author.',
+  size       UInt32 COMMENT 'Bytes of the content.',
+  d          String COMMENT 'The d tag of an addressable event.',
+  named      Array(FixedString(32)) COMMENT 'The keys in the p tags of a gift wrap.',
+  restricted UInt8 COMMENT '1: a relay serves the kind only to a party.',
+  superseded UInt8 COMMENT '1: a version that is not the current one.',
+  deleted    UInt8 COMMENT '1: its author asked to delete it, or it is a request to vanish.',
+  vanished   Array(UInt32) COMMENT 'The canonical relays that its author vanished from at or after it; 0: every relay.',
+  expires    UInt64 COMMENT 'When it expires, Unix seconds; 0: never.',
+  list_known UInt8 COMMENT '1: the relay list of the author at created_at is held with its tags.',
+  write_relays Array(UInt32) COMMENT 'The canonical relays that this list names to write.',
+  first      DateTime64(3, 'UTC') COMMENT 'Its first sighting anywhere.',
+  copies     Array(Tuple(relay UInt32, given UInt8, served UInt8, audited UInt8, since DateTime64(3, 'UTC'),
+                         own Array(DateTime64(3, 'UTC')),
+                         removed Enum8('' = 0, 'retention' = 1, 'superseded' = 2, 'deleted' = 3, 'expired' = 4, 'unexplained' = 5)))
+    COMMENT 'One per canonical relay seen holding it: given, a copy came from there, by any source; served, to this installation; audited, an ok audit of the relay asked for it after its first sighting there; since, that sighting; own, the first time of each method that gave it to this installation; removed, the cause of a removal in force, empty for none.'
+) ENGINE = MergeTree ORDER BY (created_at, id)
+SETTINGS storage_policy = 'derived';
 
 -- The working table of the month step of the two above, made new at each run: no fsync, and no view reads it
 CREATE TABLE IF NOT EXISTS absence_pairs (
@@ -3423,9 +3449,10 @@ GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
 
 -- Not a view of bb: the one classification of the removal causes (docs/spec/statistics.md#removal-causes). Per event of
--- a range of the key of `sightings`, of no restricted kind: whether it is a version that is not the current one, whether
--- its author asked to delete it, the canonical relays that its author vanished from at or after it (0: every relay), and
--- when it expires (0: never). {gone} = 1: only the events with a `gone` row whose `at` is in [since, until). The flags
+-- a range of the key of `events`: whether it is a version that is not the current one, whether its author asked to delete
+-- it, the canonical relays that its author vanished from at or after it (0: every relay), and when it expires (0: never).
+-- unplaced: `current` has neither this version nor a newer one, so it is superseded when it arrived more than a day before
+-- its created_at, which its sightings say. d: the d tag of an addressable event. named: the keys that a gift wrap is for. {gone} = 1: only the events with a `gone` row whose `at` is in [since, until). The flags
 -- `hit` say that a joined row is there, so the result is the same with join_use_nulls on and off. event_presence says
 -- the same rule for one event.
 CREATE OR REPLACE VIEW event_causes AS
@@ -3439,23 +3466,18 @@ WITH
            min(e.ins) AS ins, (e.created_at, bitNot(e.id)) AS version,
            argMax(if(e.kind BETWEEN 30000 AND 39999, arrayFirst(t -> t[1] = 'd', e.tags)[2], ''), e.ver) AS d,
            argMax(toUInt64OrZero(arrayFirst(t -> t[1] = 'expiration', e.tags)[2]), e.ver) AS expires,
+           argMax(if(e.kind = 1059, arrayDistinct(arrayMap(t -> toFixedString(unhex(t[2]), 32),
+                                                           arrayFilter(t -> t[1] = 'p' AND match(t[2], '^[0-9a-f]{64}$'), e.tags))),
+                     []), e.ver) AS named,
            kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999 AS repl,
            concat(toString(kind), ':', lower(hex(pubkey)), ':', d) AS coord
     FROM bigbrotr.events AS e
     WHERE e.created_at BETWEEN {a:UInt64} AND {b:UInt64} AND e.id BETWEEN unhex({i:String}) AND unhex({j:String})
       AND ({gone:UInt8} = 0 OR (e.created_at, e.id) IN (SELECT created_at, id FROM moved))
-      AND e.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'))
     GROUP BY e.created_at, e.id),
   newest AS (   -- the winner of each coordinate
     SELECT kind, pubkey, d, max(w) AS w, 1 AS hit FROM bigbrotr.current
     WHERE (kind, pubkey) IN (SELECT kind, pubkey FROM ev) GROUP BY kind, pubkey, d),
-  ahead AS (    -- the versions dated more than a day after their arrival, which never win (docs/spec/data.md#current-state)
-    SELECT created_at, id FROM bigbrotr.sightings
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-      AND ({gone:UInt8} = 0 OR (created_at, id) IN (SELECT created_at, id FROM moved))
-      AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)
-      AND created_at > toUInt64(toUnixTimestamp(first_seen)) + 86400
-      AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')),
   by_id AS (    -- substring: toString drops the zero bytes at the end
     SELECT target, author, 1 AS hit FROM bigbrotr.deletion
     WHERE tk = 'e' AND target IN (SELECT substring(id, 1, 32) FROM ev) GROUP BY target, author),
@@ -3474,13 +3496,12 @@ WITH
           WHERE s.scope != '' AND has(splitByChar(' ', s.scope), r.url))
     GROUP BY author)
 SELECT ev.created_at AS created_at, ev.id AS id, ev.kind AS kind, ev.pubkey AS pubkey, ev.content_len AS content_len,
-       ev.expires AS expires,
+       ev.expires AS expires, ev.d AS d, ev.named AS named,
+       ev.repl AND NOT ifNull(newest.hit = 1 AND newest.w >= ev.version, 0) AS unplaced,
        -- `current` also lacks a version that no day pass has read yet, so one that never wins is found by its arrival,
        -- which is the end of its insert day at the latest
-       ev.repl AND (ifNull(newest.hit = 1 AND newest.w > ev.version, 0)
-                    OR NOT ifNull(newest.hit = 1 AND newest.w = ev.version, 0)
-                       AND (ev.created_at > (toUInt64(ev.ins) + 2) * 86400
-                            OR (ev.created_at, ev.id) IN (SELECT created_at, id FROM ahead))) AS superseded,
+       ev.repl AND ifNull(newest.hit = 1 AND newest.w > ev.version, 0)
+         OR unplaced AND ev.created_at > (toUInt64(ev.ins) + 2) * 86400 AS superseded,
        -- a request to vanish: a relay need not keep it (NIP-62); a kind 5 has no effect on a kind 5
        ev.kind = 62 OR ev.kind != 5 AND by_id.hit = 1
          OR ev.repl AND by_coord.hit = 1 AND by_coord.until_ca >= ev.created_at AS deleted,
@@ -3493,10 +3514,20 @@ LEFT JOIN vanish ON vanish.author = ev.pubkey;
 
 -- Not a view of bb: what the jobs of the removals share. The `gone` rows of a range of the key of `transitions` with
 -- `at` in [since, until), each on the canonical relay with its removal cause, the first that holds in event_causes:
--- `retention` is no cause of such a row.
+-- `retention` is no cause of such a row. An event of a restricted kind has none.
 CREATE OR REPLACE VIEW gone_causes AS
+WITH ahead AS (    -- the versions dated more than a day after their arrival, which never win (docs/spec/data.md#current-state)
+  SELECT created_at, id FROM bigbrotr.sightings
+  WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+    AND (created_at, id) IN (
+      SELECT created_at, id FROM bigbrotr.transitions
+      WHERE state = 'gone' AND created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
+        AND at >= {since:DateTime64(3)} AND at < {until:DateTime64(3)})
+    AND (kind IN (0, 3) OR kind BETWEEN 10000 AND 19999 OR kind BETWEEN 30000 AND 39999)
+    AND created_at > toUInt64(toUnixTimestamp(first_seen)) + 86400
+    AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import'))
 SELECT g.created_at AS created_at, g.id AS id, g.relay AS relay, g.at AS at, g.session AS session, ev.kind AS kind,
-       multiIf(ev.superseded, 'superseded',
+       multiIf(ev.superseded OR ev.unplaced AND (g.created_at, g.id) IN (SELECT created_at, id FROM ahead), 'superseded',
                ev.deleted OR hasAny(ev.vanished, [0, g.relay]), 'deleted',
                ev.expires > 0 AND ev.expires <= toUnixTimestamp(g.at), 'expired',
                'unexplained') AS cause
@@ -3508,7 +3539,8 @@ FROM (SELECT t.created_at AS created_at, t.id AS id, dictGetOrDefault('bigbrotr.
         AND t.at >= {since:DateTime64(3)} AND t.at < {until:DateTime64(3)}) AS g
 INNER JOIN bigbrotr.event_causes(a = {a:UInt64}, b = {b:UInt64}, i = {i:String}, j = {j:String},
                                  since = {since:DateTime64(3)}, until = {until:DateTime64(3)}, gone = 1) AS ev
-        ON ev.created_at = g.created_at AND ev.id = g.id;
+        ON ev.created_at = g.created_at AND ev.id = g.id
+WHERE ev.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'));
 
 -- Not a view of bb: what the month tables of v0.8 share. The ok history sessions that ended by the insert day {d} with a
 -- written window [t_from, t_to) that holds a part of [a, b], on the canonical relay. `skipped`: the runs of kinds that
@@ -3525,50 +3557,6 @@ SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) A
 FROM bigbrotr.sessions FINAL
 WHERE method IN ('req', 'neg') AND status = 'ok' AND t_from < t_to AND t_from <= {b:UInt64} AND t_to > {a:UInt64}
   AND ended < toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC');
-
--- Not a view of bb: what the month tables that count after the removals share. The pairs of an event and a canonical
--- relay, in a range of the key of `sightings`, with a removal in force at the end of the insert day {d}
--- (docs/spec/data.md#presence): the newest `gone` row, or horizon above created_at, with no `back` after it and no
--- sighting, by any method, at or after it. `horizon`: the cause is `retention`; else it is the one of the `gone` row at
--- `at` in gone_causes. An event of a restricted kind has none, and a pseudo relay of an import holds nothing.
-CREATE OR REPLACE VIEW removals_in_force AS
-WITH
-  toDateTime64(toDate({d:UInt16}) + 1, 3, 'UTC') AS cut,
-  toDateTime64(0, 3, 'UTC') AS never,
-  moved AS (
-    SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
-           maxIf(at, state = 'gone') AS gone_at, maxIf(at, state = 'back') AS back_at
-    FROM bigbrotr.transitions
-    WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String}) AND at < cut
-    GROUP BY created_at, id, r),
-  -- per relay the newest horizon above created_at, as steps: it holds from t_from up to the next step
-  steps AS (
-    SELECT r, p.1 AS t_from, p.2 AS below_at
-    FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
-                 groupArray((t_from, t_min, at)) AS rows
-          FROM bigbrotr.retention WHERE t_from <= {b:UInt64} AND t_min > {a:UInt64} AND at < cut GROUP BY r)
-    ARRAY JOIN arrayMap(t -> (t, arrayMax(arrayMap(x -> if(x.1 <= t AND t < x.2, x.3, never), rows))),
-                        arraySort(arrayDistinct(arrayConcat(rows.1, rows.2)))) AS p),
-  held AS (   -- the latest first sighting of a method, of the pairs that a removal can name
-    SELECT created_at, id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS r,
-           any(k) AS kind, max(seen) AS last_seen
-    FROM (SELECT created_at, id, relay, any(kind) AS k, min(first_seen) AS seen
-          FROM bigbrotr.sightings
-          WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
-            AND ins <= {d:UInt16}
-            AND (dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) IN (SELECT r FROM steps)
-                 OR (created_at, id) IN (SELECT created_at, id FROM moved))
-            AND relay NOT IN (SELECT id FROM bigbrotr.relays WHERE network = 'import')
-          GROUP BY created_at, id, relay, method, src)
-    GROUP BY created_at, id, r)
-SELECT h.created_at AS created_at, h.id AS id, h.r AS relay, h.kind AS kind,
-       s.below_at > h.last_seen AND s.below_at >= m.back_at AS horizon, if(horizon, s.below_at, m.gone_at) AS at
-FROM held AS h
-LEFT JOIN moved AS m ON m.created_at = h.created_at AND m.id = h.id AND m.r = h.r
-LEFT ASOF JOIN steps AS s ON s.r = h.r AND h.created_at >= s.t_from
-WHERE (horizon OR m.gone_at > h.last_seen AND m.gone_at >= m.back_at)
-  AND h.kind NOT IN (SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'restricted'))
-SETTINGS join_use_nulls = 0;
 
 -- Not a view of bb: the presence rule (docs/spec/data.md#presence) for the event that bb.presence found, for one canonical
 -- relay or, with relay = '', for every relay that collect read up to {at}: a session started, or a connection row of

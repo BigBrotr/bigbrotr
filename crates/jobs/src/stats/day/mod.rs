@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::Error;
 use crate::stats::level_raise;
-use crate::stats::run::{Job, Limits, Session, pg_failed};
+use crate::stats::run::{Job, Limits, Session, Slice, pg_failed};
 use step::{Place, STEPS, Step, census_days};
 
 pub use pass::pass;

@@ -420,7 +420,8 @@ CREATE TABLE bigbrotr.transitions (
   relay      UInt32                        CODEC(ZSTD(3)),
   at         DateTime64(3)                 CODEC(ZSTD(3)),
   state      Enum8('gone' = 1, 'back' = 2) CODEC(ZSTD(3)),
-  session    UInt64                        CODEC(ZSTD(3))
+  session    UInt64                        CODEC(ZSTD(3)),
+  ins        UInt16 ALIAS toUInt16(toDate(at, 'UTC'))   -- not stored: the day by which the jobs count the rows
 ) ENGINE = ReplacingMergeTree
 PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
                      toYYYYMM(toDateTime(least(created_at, 4294967295))))

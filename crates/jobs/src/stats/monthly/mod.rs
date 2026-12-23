@@ -1,7 +1,8 @@
 //! The monthly runner (docs/spec/statistics.md#monthly): a table that needs every relay of each event of a month, or
 //! every event of each author, is computed one month at a time, after the month ends and again when enough of it is new,
-//! and each run replaces the month whole (#month-replace). A month whose source was removed keeps the rows that it has
-//! (#month-kept). `whole` has the tables that need every month of each author.
+//! and each run replaces the month whole (#month-replace). The tables of one month run together, from one read of its
+//! events (#month-events). A month whose source was removed keeps the rows that it has (#month-kept). `whole` has the
+//! tables that need every month of each author.
 
 mod absence;
 mod author_volume;
@@ -24,7 +25,8 @@ use crate::Error;
 use crate::stats::day::step::OF_DATE;
 use crate::stats::run::place::{self, Target};
 use crate::stats::run::{
-    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Sliced, count, removed, sliced, slices,
+    self, FROM_EVENTS, FROM_SIGHTINGS, Job, Params, Session, Slice, Sliced, count, removed, sliced,
+    slices,
 };
 use crate::stats::sql;
 
@@ -40,6 +42,12 @@ const TOP_RELAYS: u32 = 1_000;
 const GROUP_CONTAINMENT: f64 = 0.99;
 const GROUP_MIN_SHARED: u64 = 10_000;
 const OVERLAP: &str = "overlap";
+/// The events of the month of a run, which every table but `author_volume_month` reads.
+const EVENTS: &str = "month_events";
+/// What the slices of a month count.
+const SLICED_BY: &[&str] = &["events"];
+/// The job lock of `month_events`.
+pub(super) const LOCK: &str = "month_events";
 /// Two tables of one run: the counts of one set of pairs, per kind and per author.
 const ABSENCE: [&str; 2] = ["selective_absence", "selective_absence_author"];
 
@@ -50,6 +58,7 @@ pub fn tables() -> Result<[Table; 9], Error> {
         Ok(Table {
             name,
             sql: sql::load(name)?,
+            sliced: matches!(reads, Reads::Requests | Reads::Expected),
             reads: Some(reads),
         })
     };
@@ -62,7 +71,7 @@ pub fn tables() -> Result<[Table; 9], Error> {
     };
     Ok([
         table(OVERLAP, Reads::StoredSet)?,
-        table("seen_only_here", Reads::Restricted)?,
+        table("seen_only_here", Reads::Lists)?,
         table("replication_month", Reads::Groups)?,
         table("holder_month", Reads::Ranks)?,
         table("author_volume_month", Reads::Authors)?,
@@ -77,11 +86,13 @@ pub fn tables() -> Result<[Table; 9], Error> {
 #[derive(Clone, Copy, Debug)]
 pub struct Table {
     pub name: &'static str,
-    /// The `INSERT INTO <name>_slice … SELECT` of one slice (`Sliced::sql`) of the month `{m}`: only record rows with
-    /// `ins <= {d}`, and every row that it writes with the month `{m}` (`Table::partition`: a `{m:Date}` reads
-    /// `YYYYMMDD`) and `as_of` = `{d}`. The rows of one key from two slices stay apart, and the read sums them. With
-    /// `Reads::Authors` it is one `INSERT INTO <name>_next … SELECT` for the whole month, whose `{m}` is `YYYYMM`.
+    /// The `INSERT INTO <name>_next … SELECT` of the month `{m}` from `month_events`: every row that it writes has the month
+    /// `{m}` (`Table::partition`: a `{m:Date}` reads `YYYYMMDD`) and `as_of` = `{d}`. With `Reads::Authors` it reads the
+    /// working table of `author_volume`, and its `{m}` is `YYYYMM`.
     pub sql: &'static str,
+    /// The file joins rows of other tables to the events, so it goes slice by slice, as `INSERT INTO <name>_slice …
+    /// SELECT` (`Sliced::sql`). The rows of one key from two slices stay apart, and the read sums them.
+    pub sliced: bool,
     pub reads: Option<Reads>,
 }
 
@@ -98,19 +109,21 @@ impl Table {
     /// The derived tables whose rows a run reads.
     pub(super) fn after(self) -> &'static [&'static str] {
         match self.reads {
-            Some(Reads::Groups) => &["relay_day", OVERLAP],
-            Some(Reads::Restricted) => &["relay_day", "write_relay_span"],
             Some(Reads::Authors) => &["kind_day"],
-            Some(Reads::Requests) => &["relay_day", "deletion"],
-            // `current` and `deletion` give the cause of a removal.
-            Some(Reads::Holders) => &["relay_day", "current", "deletion"],
-            Some(Reads::Expected) => &["relay_day", "current", "deletion", "write_relay_span"],
-            _ => &["relay_day"],
+            // `current` and `deletion` give the causes of the removals in `month_events`, `write_relay_span` the lists.
+            Some(Reads::Groups) => &[
+                "relay_day",
+                "current",
+                "deletion",
+                "write_relay_span",
+                OVERLAP,
+            ],
+            _ => &["relay_day", "current", "deletion", "write_relay_span"],
         }
     }
 
-    /// Whether the rows count the relays of each event, so that another relay map gives other rows. Else they count the
-    /// events alone, and the table is kept with provenance `off` too.
+    /// Whether the rows count the relays of each event, so that another relay map gives other rows, and are made from
+    /// `month_events`. Else they count the events alone, and the table is kept with provenance `off` too.
     pub(super) fn relays(self) -> bool {
         self.reads != Some(Reads::Authors)
     }
@@ -168,18 +181,19 @@ pub enum Reads {
     StoredSet,
     /// `{relays}` and `{groups}`: the content groups of the rows of the month in `overlap`.
     Groups,
-    /// `{restricted}`: the kinds that a relay serves only to a party.
-    Restricted,
-    /// `{restricted}`, and the relays of the month in the order of their events: the `rank` rows in `holder_month_next`.
+    /// No parameter: what the author of an event declared at its time.
+    Lists,
+    /// The relays of the month in the order of their events: the `rank` rows in `holder_month_next`.
     Ranks,
     /// No parameter: the working table of `author_volume`, which has the events of each author of the month.
     Authors,
-    /// `{restricted}`. The targets of the deletion requests, and what a check or an audit found of them later.
+    /// `{restricted}`: the kinds that a relay serves only to a party. The targets of the deletion requests, and what a check
+    /// or an audit found of them later.
     Requests,
-    /// `{restricted}`. The removals of the month with their causes, and the audits that could find one.
+    /// No parameter: the removals of the month with their causes, and the audits that could find one.
     Holders,
-    /// No parameter. As `Holders`, and what each relay states and each author declares: `absence` fills its working table
-    /// with the file, and counts two tables from that.
+    /// No parameter. As `Holders`, and what each relay states: `absence` fills its working table with the file, and counts
+    /// two tables from that.
     Expected,
 }
 
@@ -191,7 +205,6 @@ impl Reads {
         session: &Session,
         of: Params<'_>,
     ) -> Result<Vec<(&'static str, Value)>, Error> {
-        let restricted = || vec![("restricted", RESTRICTED.map(|k| k.0).to_vec().into())];
         match self {
             Reads::StoredSet => {
                 const FILE: &str = "overlap_top";
@@ -214,18 +227,31 @@ impl Reads {
                     .unzip();
                 Ok(vec![("relays", relays.into()), ("groups", groups.into())])
             }
-            Reads::Restricted | Reads::Requests | Reads::Holders => Ok(restricted()),
+            Reads::Requests => Ok(vec![restricted()]),
             Reads::Ranks => {
                 const FILE: &str = "holder_month_rank";
                 run::statement(job, session, sql::load(FILE)?, of, FILE).await?;
-                Ok(restricted())
+                Ok(Vec::new())
             }
-            Reads::Authors | Reads::Expected => Ok(Vec::new()),
+            Reads::Lists | Reads::Authors | Reads::Holders | Reads::Expected => Ok(Vec::new()),
         }
     }
 }
 
-/// What a run did with its month.
+fn restricted() -> (&'static str, Value) {
+    ("restricted", RESTRICTED.map(|k| k.0).to_vec().into())
+}
+
+/// What a run did with its tables.
+#[derive(Debug, Default)]
+pub struct Ran {
+    pub done: Vec<(&'static str, Run)>,
+    /// A rebuild or another run holds them, and nothing changed.
+    pub busy: Vec<&'static str>,
+    pub failed: Vec<(&'static str, Error)>,
+}
+
+/// What a run did with the month of a table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Run {
     /// The rows of the month are those of this run, up to this insert day.
@@ -253,13 +279,51 @@ struct Growth {
     names: u64,
 }
 
+/// The months with a due table, the one with the oldest run of a table first, each with these tables, in the order in which
+/// they read each other: what `run` takes at once.
+pub async fn waiting(job: Job<'_>, session: &Session) -> Result<Vec<(u32, Vec<Table>)>, Error> {
+    let mut months: BTreeMap<u32, (Option<u16>, Vec<Table>)> = BTreeMap::new();
+    for table in tables()? {
+        for (last, month) in due_since(job, session, table).await? {
+            let (oldest, tables) = months.entry(month).or_insert((last, Vec::new()));
+            *oldest = (*oldest).min(last);
+            tables.push(table);
+        }
+    }
+    let ran = last_runs(session, OVERLAP).await?;
+    let mut waiting = Vec::new();
+    for (month, (oldest, mut tables)) in months {
+        // The groups of a month come from the last run of `overlap` for it, which can be this one.
+        if !ran.contains_key(&month) && !tables.iter().any(|table| table.name == OVERLAP) {
+            tables.retain(|table| table.reads != Some(Reads::Groups));
+        }
+        if !tables.is_empty() {
+            waiting.push((oldest, month, tables));
+        }
+    }
+    waiting.sort_by_key(|&(oldest, month, _)| (oldest, month));
+    Ok(waiting
+        .into_iter()
+        .map(|(_, month, tables)| (month, tables))
+        .collect())
+}
+
 /// The months of `table` that are due, the oldest run first and before it the months that never ran: a month that has
 /// ended runs, and runs again 30 days after its last run when it got 1% more pairs or events since, or for a table that
 /// counts them after the removals when the relays removed 1% of its pairs, or for a table of what audits and checks found
 /// when the rows of one of them grew by 1%, and at once when a release moved one of its kinds to another NIP or family. A month that is kept is never due, nor is one of which the table has no row, nor is any
-/// while the table is rebuilt or has no `derived` row, which a rebuild makes, nor one of `replication_month` before
-/// `overlap` ran for it.
+/// while the table is rebuilt or has no `derived` row, which a rebuild makes.
 pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
+    let due = due_since(job, session, table).await?;
+    Ok(due.into_iter().map(|(_, month)| month).collect())
+}
+
+/// `due`, each month with its last run.
+async fn due_since(
+    job: Job<'_>,
+    session: &Session,
+    table: Table,
+) -> Result<Vec<(Option<u16>, u32)>, Error> {
     let Some(row) = derived::get(&session.pg, table.name).await? else {
         return Ok(Vec::new());
     };
@@ -271,17 +335,11 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
     }
     let runs = last_runs(session, table.name).await?;
     let names: Names = position(session, &names_of(table.name)).await?;
-    // The groups of a month come from the last run of `overlap` for it.
-    let overlap = match table.reads {
-        Some(Reads::Groups) => Some(last_runs(session, OVERLAP).await?),
-        _ => None,
-    };
     let mut due = Vec::new();
     for got in growth(job, table, &runs, day).await? {
         let month = got.month;
         let kept = i32::try_from(month).is_ok_and(|m| row.kept_months.contains(&m));
-        let waits = overlap.as_ref().is_some_and(|o| !o.contains_key(&month));
-        if kept || waits || table.partition(month).is_none() || !ended(month, day)? {
+        if kept || table.partition(month).is_none() || !ended(month, day)? {
             continue;
         }
         let last = runs.get(&month).copied();
@@ -296,39 +354,147 @@ pub async fn due(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u3
         }
     }
     due.sort_unstable();
-    Ok(due.into_iter().map(|(_, month)| month).collect())
+    Ok(due)
 }
 
-/// Computes `month` of `table`, and of the other tables of its step, from the record rows up to the last insert day that
-/// `Table::grows_in` holds, one part of at most `k` events at a time, and puts it in place of the month before. `None`: a
-/// rebuild or another run holds one of the tables, and nothing changed.
+/// The events of the month of a run, in `month_events`.
+struct Pass {
+    /// The last insert day that they are read up to: the `as_of` of every table of the run.
+    d: u16,
+    /// The parts of at most K events.
+    slices: Vec<Slice>,
+}
+
+/// Computes `month` of `tables`, and of the other tables of their steps, from the record rows up to the last insert day that
+/// `Table::grows_in` holds, and puts it in place of the month before. It reads the events of the month once for all of
+/// them, one part of at most `k` events at a time. A table that fails holds back no other one; an error of the events
+/// themselves is the error of the call.
 pub async fn run(
+    job: Job<'_>,
+    session: &Session,
+    tables: &[Table],
+    month: u32,
+    k: u64,
+) -> Result<Ran, Error> {
+    let mut ran = Ran::default();
+    let mut held = Vec::new();
+    let mut steps: Vec<Table> = Vec::new();
+    for &table in tables {
+        if steps.iter().any(|step| step.step() == table.step()) {
+            continue;
+        }
+        let locks: Vec<String> = (table.step().iter())
+            .map(|name| format!("rebuild:{name}"))
+            .chain(table.relays().then(|| LOCK.to_owned()))
+            .collect();
+        if try_locks(session, &locks).await? {
+            held.extend(locks);
+            steps.push(table);
+        } else {
+            ran.busy.extend(table.step());
+        }
+    }
+    let done = months_of(job, session, &steps, month, k, &mut ran).await;
+    unlock(session, &held).await?;
+    done.map(|()| ran)
+}
+
+/// Takes every one of `locks`, or none.
+async fn try_locks(session: &Session, locks: &[String]) -> Result<bool, Error> {
+    for (i, lock) in locks.iter().enumerate() {
+        if !session.try_lock(lock).await? {
+            unlock(session, &locks[..i]).await?;
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// The work of `run`, under the locks of the tables of `steps`.
+async fn months_of(
+    job: Job<'_>,
+    session: &Session,
+    steps: &[Table],
+    month: u32,
+    k: u64,
+    ran: &mut Ran,
+) -> Result<(), Error> {
+    let mut of_pass = Vec::new();
+    for &table in steps {
+        // A month that is kept needs no events.
+        if table.relays() && source_removed(job, table, month).await?.is_none() {
+            of_pass.push(table);
+        } else {
+            took(job, session, table, month, None, k, ran).await;
+        }
+    }
+    if of_pass.is_empty() {
+        return Ok(());
+    }
+    let pass = match pass(job, session, month, k).await {
+        Ok(pass) => pass,
+        Err(error) => {
+            for table in of_pass {
+                failed(job, session, table).await;
+            }
+            return Err(error);
+        }
+    };
+    for table in of_pass {
+        took(job, session, table, month, Some(&pass), k, ran).await;
+    }
+    session.prove().await?;
+    place::renew(job.store, EVENTS).await
+}
+
+/// Fills `month_events` with `month`.
+async fn pass(job: Job<'_>, session: &Session, month: u32, k: u64) -> Result<Pass, Error> {
+    const OF: &str = "relay_day";
+    let row = derived::get(&session.pg, OF).await?;
+    let day = row.ok_or_else(|| Error::NoCheckpoint {
+        table: OF.to_owned(),
+    })?;
+    let day = day.done_ins;
+    let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
+    let counts = count(job, SLICED_BY, (0, d), seconds(month)?, k).await?;
+    let pass = Pass {
+        d,
+        slices: slices(&counts, k),
+    };
+    session.prove().await?;
+    place::renew(job.store, EVENTS).await?;
+    let params = [("d", d.into()), restricted()];
+    let target = Target::Working(EVENTS);
+    in_slices(job, session, sql::load(EVENTS)?, target, &params, &pass).await?;
+    Ok(pass)
+}
+
+/// Runs one table and writes into `ran` how.
+async fn took(
     job: Job<'_>,
     session: &Session,
     table: Table,
     month: u32,
+    pass: Option<&Pass>,
     k: u64,
-) -> Result<Option<Run>, Error> {
-    let mut held = Vec::new();
+    ran: &mut Ran,
+) {
+    match locked(job, session, table, month, pass, k).await {
+        Ok(run) => ran.done.extend(table.step().into_iter().map(|t| (t, run))),
+        Err(error) => {
+            failed(job, session, table).await;
+            ran.failed.push((table.name, error));
+        }
+    }
+}
+
+/// With an engine or the session gone this write fails too, and the first error says what happened.
+async fn failed(job: Job<'_>, session: &Session, table: Table) {
     for name in table.step() {
-        let lock = format!("rebuild:{name}");
-        if !session.try_lock(&lock).await? {
-            unlock(session, &held).await?;
-            return Ok(None);
-        }
-        held.push(lock);
+        let _ = session
+            .change(job, name, |row| row.state = State::Failed)
+            .await;
     }
-    let ran = locked(job, session, table, month, k).await;
-    if ran.is_err() {
-        for name in table.step() {
-            // With an engine or the session gone this write fails too, and the first error says what happened.
-            let _ = session
-                .change(job, name, |row| row.state = State::Failed)
-                .await;
-        }
-    }
-    unlock(session, &held).await?;
-    ran.map(Some)
 }
 
 async fn unlock(session: &Session, locks: &[String]) -> Result<(), Error> {
@@ -360,22 +526,27 @@ pub async fn months(job: Job<'_>, session: &Session, table: Table) -> Result<Vec
     Ok(done)
 }
 
+/// Computes `month` of one table, under its lock.
 async fn locked(
     job: Job<'_>,
     session: &Session,
     table: Table,
     month: u32,
+    pass: Option<&Pass>,
     k: u64,
 ) -> Result<Run, Error> {
     let partition = table.partition(month).ok_or(Error::NoMonth { month })?;
     if let Some(prune) = source_removed(job, table, month).await? {
         return keep(job, session, table, month, prune).await;
     }
-    let day = as_of(session, table)
-        .await?
-        .ok_or_else(|| Error::NoCheckpoint {
-            table: table.grows_in().0.to_owned(),
-        })?;
+    let day = match pass {
+        Some(pass) => pass.d.into(),
+        None => as_of(session, table)
+            .await?
+            .ok_or_else(|| Error::NoCheckpoint {
+                table: table.grows_in().0.to_owned(),
+            })?,
+    };
     let d = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
     if table.reads == Some(Reads::Groups)
         && !last_runs(session, OVERLAP).await?.contains_key(&month)
@@ -391,22 +562,21 @@ async fn locked(
         params.extend(reads.params(job, session, &params).await?);
     }
     let mut names = 0;
-    match table.reads {
-        Some(Reads::Authors) => {
+    match (table.reads, pass) {
+        (Some(Reads::Expected), Some(pass)) => {
+            absence::fill(job, session, table, &params, month, pass).await?;
+        }
+        (_, Some(pass)) if table.sliced => {
+            let target = Target::Next(table.name);
+            in_slices(job, session, table.sql, target, &params, pass).await?;
+        }
+        (_, Some(_)) => run::statement(job, session, table.sql, &params, table.name).await?,
+        (_, None) => {
             // Read before the kinds of the statement: a release that moves one between the two makes the month due.
             let growth = growth(job, table, &Runs::from([(month, d)]), day).await?;
             let got = growth.iter().find(|got| got.month == month);
             names = got.map_or(0, |got| got.names);
             author_volume::fill(job, session, table, (month, d), k).await?;
-        }
-        Some(Reads::Expected) => {
-            absence::fill(job, session, table, &params, (month, d), k).await?;
-        }
-        _ => {
-            for name in table.step() {
-                let target = Target::Next(name);
-                in_slices(job, session, table, target, &params, (month, d), k).await?;
-            }
         }
     }
     // A prune writes its row before it removes the first one. So with no row here, no statement missed a removed row.
@@ -438,25 +608,23 @@ async fn locked(
     Ok(Run::Done { as_of: day })
 }
 
-/// Fills `target` with the month, one slice of `created_at` of at most `k` events at a time.
+/// Fills `target` with the file `sql`, one slice of the month at a time.
 async fn in_slices(
     job: Job<'_>,
     session: &Session,
-    table: Table,
+    sql: &str,
     target: Target,
     params: Params<'_>,
-    (month, d): (u32, u16),
-    k: u64,
+    pass: &Pass,
 ) -> Result<(), Error> {
     let fill = Sliced {
         target,
-        sql: table.sql,
+        sql,
         params,
-        tables: &["events"],
-        days: (0, d),
+        tables: SLICED_BY,
+        days: (0, pass.d),
     };
-    let counts = count(job, fill.tables, fill.days, seconds(month)?, k).await?;
-    for slice in slices(&counts, k) {
+    for &slice in &pass.slices {
         sliced(job, session, fill, slice).await?;
     }
     Ok(())

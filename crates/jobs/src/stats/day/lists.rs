@@ -10,9 +10,7 @@ use serde_json::Value;
 use super::step::insert;
 use crate::Error;
 use crate::stats::run::place::{self, Target};
-use crate::stats::run::{
-    self, Cut, Job, Params, Session, Statement, halves, in_parts, is_over_memory,
-};
+use crate::stats::run::{self, Cut, Job, Session, Statement, halves, in_parts, is_over_memory};
 use crate::stats::sql;
 
 /// The versions of the lists of a step, in both states.

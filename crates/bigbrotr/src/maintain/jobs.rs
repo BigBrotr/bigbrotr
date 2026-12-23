@@ -955,9 +955,9 @@ async fn rebuilds(with: &With, now: SystemTime) -> Result<End, Error> {
     })
 }
 
-/// One due month of each monthly table, in the order in which they read each other, then the whole tables of the month
-/// end (docs/spec/statistics.md#monthly). A table with more due months gets the next one in another run, so a due backup
-/// goes between two. A month that fails holds back no other one: the next due month of its table has its turn in this run.
+/// One due month, for every monthly table that lacks it, then the whole tables of the month end
+/// (docs/spec/statistics.md#monthly). The next due month goes in another run, so a due backup goes between two. A month
+/// that fails holds back no other one: the next one has its turn in this run.
 async fn months(with: &With) -> Result<End, Error> {
     let (job, k) = (with.job(&with.store), with.k());
     let session = with.session().await?;
@@ -966,21 +966,24 @@ async fn months(with: &With) -> Result<End, Error> {
         tracing::warn!(table, error = %e, "a monthly run of a statistics table failed");
         failed.get_or_insert(e);
     };
-    for table in monthly::tables()? {
-        let due = monthly::due(job, &session, table).await?;
-        for (i, &month) in due.iter().enumerate() {
-            match Box::pin(monthly::run(job, &session, table, month, k)).await {
-                Ok(Some(done)) => {
-                    tracing::info!(table = table.name, month, ?done, "a month is computed");
-                    more |= i + 1 < due.len();
+    let waiting = monthly::waiting(job, &session).await?;
+    for (i, (month, tables)) in waiting.iter().enumerate() {
+        match Box::pin(monthly::run(job, &session, tables, *month, k)).await {
+            Ok(ran) => {
+                for (table, done) in &ran.done {
+                    tracing::info!(table, month, ?done, "a month is computed");
                 }
-                Ok(None) => busy = true,
-                Err(e) => {
-                    fail(table.name, e);
-                    continue;
+                busy |= !ran.busy.is_empty();
+                let is_done = !ran.done.is_empty();
+                for (table, e) in ran.failed {
+                    fail(table, e);
+                }
+                if is_done {
+                    more = i + 1 < waiting.len();
+                    break;
                 }
             }
-            break;
+            Err(e) => fail("month_events", e),
         }
     }
     for table in whole::TABLES {
@@ -1001,7 +1004,7 @@ async fn months(with: &With) -> Result<End, Error> {
     }
     match failed {
         Some(e) => Err(e),
-        None if more => Ok(End::Again(0)),
+        None if more => Ok(End::Again(AFTER_THIS_TICK_MS)),
         None if busy => Ok(End::Again(TAKEN_MS)),
         None => Ok(End::Done),
     }

@@ -12,7 +12,7 @@ use super::pass::{COUNTED, EVENTS, FACETS, NEW, PAIRS, TAGS};
 use crate::Error;
 use crate::stats::run::place::Target;
 use crate::stats::run::{
-    self, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, place, sliced,
+    self, FROM_SIGHTINGS, Job, Limits, Params, Session, Slice, Sliced, count, place, sliced, slices,
 };
 use crate::stats::sql;
 
@@ -32,10 +32,13 @@ pub(in crate::stats) enum Place {
 enum Fill {
     /// One statement for the insert days.
     File(&'static str),
-    /// One statement on the record itself, no working table, for the insert days and the `created_at` `{a}` to `{b}`, cut
-    /// where it does not fit; and one that reads windows, which have no id to cut by. The rows go into `<table>_part`.
+    /// One statement per slice on the record itself, no working table; and one that reads windows, which have no id to cut
+    /// by. The slices count the rows of the insert days that the step starts from: those of the table `of`, from `back.0`
+    /// days before the first day to `back.1` before the last one. The rows go into `<table>_part`.
     Range {
         file: &'static str,
+        of: &'static str,
+        back: (u16, u16),
         windows: Option<&'static str>,
     },
     /// The statements of a table of facets, with the bound of free text.
@@ -376,6 +379,9 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::Range {
             file: "arrival_spread",
+            // The arrivals of 8 days before, and those written just after midnight.
+            of: "sightings",
+            back: (8, 7),
             windows: None,
         },
     },
@@ -388,6 +394,8 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         place: Place::Attach,
         fill: Fill::Range {
             file: "relay_removal_month",
+            of: "transitions",
+            back: (0, 0),
             windows: Some("relay_removal_month_windows"),
         },
     },
@@ -555,7 +563,12 @@ pub(in crate::stats) async fn fill(
             let params = [&days[..], &[("into", rows.into.into())]].concat();
             send(job, session, file, &params).await
         }
-        Fill::Range { file, windows } => {
+        Fill::Range {
+            file,
+            of,
+            back,
+            windows,
+        } => {
             let (a, b) = rows.seconds;
             let gone = run::removed(job, FROM_SIGHTINGS).await?;
             let gone: Vec<u32> = gone.iter().map(|r| r.0).collect();
@@ -564,11 +577,16 @@ pub(in crate::stats) async fn fill(
                 target: Target::Part(step.table),
                 sql: sql::load(file)?,
                 params: &[&days[..], &every].concat(),
-                tables: &["sightings", "events"],
-                // The day of a row is not the insert day of its event, which can be any day before it.
-                days: (0, d2),
+                tables: &[of],
+                days: (d1.saturating_sub(back.0), d2.saturating_sub(back.1)),
             };
-            sliced(job, session, fill, Slice::new(a, b)).await?;
+            let k = rows.limits.k;
+            let counts = count(job, fill.tables, fill.days, a..=b, k).await?;
+            for mut slice in slices(&counts, k) {
+                // A cell at an end of the seconds can begin before it or end after it.
+                (slice.a, slice.b) = (slice.a.max(a), slice.b.min(b));
+                sliced(job, session, fill, slice).await?;
+            }
             let Some(file) = windows else { return Ok(()) };
             let range = [("a", a.into()), ("b", b.into())];
             send(job, session, file, &[&days[..], &range].concat()).await
