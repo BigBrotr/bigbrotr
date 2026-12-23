@@ -1346,13 +1346,13 @@ async fn fallback_full_live_never_waits() {
 // after a read, or unchecked, a live copy written at once while the fallback queue is full; while copies wait, the
 // summary shows the ids in the queue, the bytes of every waiting copy, and the age of the first. The bodies that no
 // read checked bound the repeated bodies from above. Source of truth: docs/spec/collect.md#dedupe-map ("When the
-// queue is full, history waits. A live copy never waits"; the only source of repeated bodies), docs/spec/cli.md#status
-// ("copies resolved in RAM"), the verdict counter of the stage, the copies this test sends, and `events` read by SQL
-// with its merges stopped. Hostile: a live copy of a stored id while the queue is full. Race: that live copy and the
-// history copy of the same id that waits for its answer. Restricted: the fallback read is held. The stage runs on a
-// clock that the test holds at one instant, and the test reads the summary at that instant: the shares of the last
-// minute hold every copy, whatever time the engines take (#2069: on the wall clock, a wait of over 60 s between the
-// two live copies and the end left them out of `new_ratio`).
+// queue is full, history waits. A live copy never waits"; the only source of repeated bodies),
+// docs/spec/api.md#res-status (`dedupe_hit_share`), the verdict counter of the stage, the copies this test sends, and
+// `events` read by SQL with its merges stopped. Hostile: a live copy of a stored id while the queue is full. Race: that
+// live copy and the history copy of the same id that waits for its answer. Restricted: the fallback read is held. The
+// stage runs on a clock that the test holds at one instant, and the test reads the summary at that instant: the shares
+// of the last minute hold every copy, whatever time the engines take (#2069: on the wall clock, a wait of over 60 s
+// between the two live copies and the end left them out of `new_share`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn tally_by_path() {
     let db = TempDb::new().await;
@@ -1452,17 +1452,17 @@ async fn tally_by_path() {
     assert_eq!((known, new), (2, 4));
     assert_eq!(tally.copies(), known + new);
     // Of the two copies of known ids, the map answered one (l1) with no read.
-    assert_eq!(c.ingest.dedupe_hit_ratio, 0.5);
-    assert_eq!(c.stages.admission.new_ratio, 4.0 / 6.0);
+    assert_eq!(c.ingest.dedupe_hit_share, 0.5);
+    assert_eq!(c.stages.admission.new_share, 4.0 / 6.0);
     assert_eq!(
         (c.stages.dedupe.fallback, c.stages.admission.queue_bytes),
         (0, 0)
     );
     // Two of the four bodies went unchecked; one of them repeats a stored body.
-    assert_eq!(c.ingest.repeated_bodies_ratio, 0.5);
+    assert_eq!(c.ingest.repeated_bodies_share, 0.5);
     let repeated = count(&db, "SELECT toUInt64(count() - uniqExact(id)) FROM events").await;
     assert_eq!(repeated, 1);
-    assert!(c.ingest.repeated_bodies_ratio * 4.0 >= f64::from(u32::try_from(repeated).unwrap()));
+    assert!(c.ingest.repeated_bodies_share * 4.0 >= f64::from(u32::try_from(repeated).unwrap()));
 }
 
 // Property: W never passes the receive time of a live copy that waits for its fallback answer, so no epoch
@@ -1529,12 +1529,12 @@ fn answer(s: &Stage, stored: &[&Event]) -> Vec<Found> {
 // know (a restart), and `new`. The second copy of `stored` comes while the read of the first is in flight; both copies
 // of `new` wait for the next read. The first read finds `stored`: one copy resolved by a read. Its second copy goes to
 // the chain at that answer, by the map, and no read asks it again; in the next read the map answers the second copy of
-// `new` after its first entered it. So 2 of the 3 copies of known ids are resolved in RAM (before #2164 none: the
+// `new` after its first entered it. So 2 of the 3 copies of known ids are resolved by the map (before #2164 none: the
 // second copy of `stored` was read again and the second copy of `new` counted as resolved by the read). Hostile: the
 // copies of one id from two relays in one batch. Race: a copy that comes while the read of its id is in flight. Source
-// of truth: docs/spec/cli.md#status ("copies resolved in RAM": the share of copies of known ids that the map answered
-// without a read of the engine), docs/spec/collect.md#dedupe-map ("A found id is a known copy"; "A not-found id is a
-// new body"), the keys of the reads and the copies that this test sends.
+// of truth: docs/spec/api.md#res-status (`dedupe_hit_share`: the received events that the map answered without a read
+// of the engine), docs/spec/collect.md#dedupe-map ("A found id is a known copy"; "A not-found id is a new body"), the
+// keys of the reads and the copies that this test sends.
 #[tokio::test]
 async fn later_copies_need_no_read() {
     let (items, mut chain) = mpsc::channel(64);
@@ -1584,7 +1584,7 @@ async fn later_copies_need_no_read() {
     assert!(s.answered(found).await.is_ok());
 
     let c = tally.collect(now_ms(), &stages::Reading::default());
-    assert_eq!(c.ingest.dedupe_hit_ratio, 2.0 / 3.0);
+    assert_eq!(c.ingest.dedupe_hit_share, 2.0 / 3.0);
     assert_eq!(
         (verdicts(&metrics, "known"), verdicts(&metrics, "new")),
         (3, 1)

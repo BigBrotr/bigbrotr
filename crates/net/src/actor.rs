@@ -156,9 +156,11 @@ pub struct SessionEnd {
     pub missing: u64,
     /// `neg`: the size of the relay's set for the window; 0 for `live` and `req`.
     pub remote_ids: u64,
+    /// The payload bytes of `messages`, the text messages of the relay that count in this session
+    /// (docs/spec/data.md#session-bytes).
     pub bytes: u64,
     pub messages: u64,
-    /// Requests answered with `EOSE`.
+    /// Requests answered with `EOSE`, and the `NEG-MSG`s of the relay.
     pub pages: u64,
     /// Copies not admitted, by reject reason; `too_large` per kind as `too_large:<kind>`.
     pub rejected: BTreeMap<String, u32>,
@@ -169,6 +171,42 @@ pub struct SessionEnd {
     /// session or a live recovery, with `None` inside when the relay has no such gap; `None` for every other session,
     /// which changes no gap (docs/spec/collect.md#live, "the kept start of a gap").
     pub gap_from_ms: Option<Option<i64>>,
+}
+
+/// What a session cost: `SessionEnd::{messages, bytes, pages}`. Each message counts in one session only.
+#[derive(Clone, Copy, Debug, Default)]
+struct Cost {
+    messages: u64,
+    bytes: u64,
+    pages: u64,
+}
+
+impl Cost {
+    /// One message with a payload of `len` bytes.
+    fn message(len: usize) -> Self {
+        Self {
+            messages: 1,
+            bytes: u64::try_from(len).unwrap_or(u64::MAX),
+            pages: 0,
+        }
+    }
+
+    /// `bytes` of a message above the message limit, as they are read and dropped: `messages` is 1 with the first.
+    fn dropped(messages: u64, bytes: u64) -> Self {
+        Self {
+            messages,
+            bytes,
+            pages: 0,
+        }
+    }
+}
+
+impl std::ops::AddAssign for Cost {
+    fn add_assign(&mut self, more: Self) {
+        self.messages = self.messages.saturating_add(more.messages);
+        self.bytes = self.bytes.saturating_add(more.bytes);
+        self.pages = self.pages.saturating_add(more.pages);
+    }
 }
 
 /// What an actor sends to collect: copies, the NIP-77 lists, refusals, and the open and end of each session.
@@ -858,9 +896,7 @@ struct Running {
     started_ms: i64,
     window: Window,
     found: u64,
-    bytes: u64,
-    messages: u64,
-    pages: u64,
+    cost: Cost,
     received: u64,
     invalid: u64,
     /// `neg`: the size of the relay's set for the window, summed over its pieces.
@@ -906,20 +942,6 @@ impl Running {
         }
         members.retain(|m| !m.is_empty());
         format!("{{{}}}", members.join(","))
-    }
-
-    /// One frame of this session.
-    fn frame(&mut self, len: usize) {
-        self.messages += 1;
-        self.bytes = self
-            .bytes
-            .saturating_add(u64::try_from(len).unwrap_or(u64::MAX));
-    }
-
-    /// The `EOSE` frame that ends one request of this session.
-    fn page(&mut self, len: usize) {
-        self.frame(len);
-        self.pages += 1;
     }
 
     /// One `EVENT` of this session through `admit` on the verify pool, waited for: the admitted copy with the permit of
@@ -975,8 +997,8 @@ impl Running {
         };
         if let (Some(event), Some(bad)) = (event, &mut self.bad)
             && bad
-                .insert(event.id, self.pages)
-                .is_some_and(|last| last < self.pages)
+                .insert(event.id, self.cost.pages)
+                .is_some_and(|last| last < self.cost.pages)
         {
             // On neither side of the 1% rule.
             self.received -= 1;
@@ -1049,9 +1071,7 @@ impl<R> Ctx<R> {
             started_ms: at,
             window: Window::EMPTY,
             found: 0,
-            bytes: 0,
-            messages: 0,
-            pages: 0,
+            cost: Cost::default(),
             received: 0,
             invalid: 0,
             remote_ids: 0,
@@ -1095,7 +1115,7 @@ impl<R> Ctx<R> {
             tracing::debug!(
                 status = status.as_str(),
                 found = s.found,
-                messages = s.messages,
+                messages = s.cost.messages,
                 "session end"
             );
         });
@@ -1115,9 +1135,9 @@ impl<R> Ctx<R> {
             // `missing` and `unserved` are counts of the body fetch of the wanted ids, which collect closes.
             missing: 0,
             remote_ids: s.remote_ids,
-            bytes: s.bytes,
-            messages: s.messages,
-            pages: s.pages,
+            bytes: s.cost.bytes,
+            messages: s.cost.messages,
+            pages: s.cost.pages,
             rejected: s.rejected,
             unserved: Vec::new(),
             status,

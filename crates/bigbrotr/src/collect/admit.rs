@@ -1623,7 +1623,7 @@ impl Stage {
     /// enters the map as new, so of two copies of one id in the batch only the first brings the body and the map answers
     /// the second. Then the copies in the queue and those that wait for room take no read when the map knows their id
     /// now: the later copies of a new id are no copies of a known id that needed the engine
-    /// (docs/spec/cli.md#status, "copies resolved in RAM"; #2164: they made the ratio read 0.905 to 0.953).
+    /// (docs/spec/api.md#res-status, `dedupe_hit_share`).
     async fn answered(&mut self, found: Vec<Found>) -> Result<(), Closed> {
         let found: HashSet<Key> = found.into_iter().map(|f| f.key).collect();
         let now = self.clock.now_ms();

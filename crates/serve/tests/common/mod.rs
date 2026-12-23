@@ -5,6 +5,8 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
+use bigbrotr_core::Level;
+use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_query::{Collect, Query, Relays};
 use bigbrotr_serve::http::{self, App, Routes};
 use bigbrotr_store::Store;
@@ -30,7 +32,8 @@ async fn query(db: &TempDb, store: Store, reader: clickhouse::Client) -> Arc<App
         runs: true,
         relays: Relays::Discovered,
     };
-    let query = Query::new(store, reader, coordination, collect)
+    let kinds = KindPolicy::all(Level::Full);
+    let query = Query::new(store, reader, coordination, collect, kinds)
         .await
         .unwrap();
     Arc::new(App { query })

@@ -142,8 +142,8 @@ mod actor {
             (open.started_ms, stopped_at)
         );
         assert_eq!(end.found, 5);
-        // Five events and the NOTICE.
-        assert_eq!(end.messages, 6);
+        // The `EOSE`, five events and the NOTICE.
+        assert_eq!(end.messages, 7);
         assert!(end.rejected.is_empty());
     }
 
@@ -570,7 +570,8 @@ mod actor {
     /// `EOSE`s that do not answer the waiting live `REQ`: one of another subscription and one of `gap` before the
     /// limit start no session; the first event after the limit starts the live session; the late `EOSE` of the live
     /// `REQ`, sent twice, and one more of another subscription change nothing: the session stays the one that the
-    /// event started, and the actor asks nothing more of the relay up to its `CLOSE` at the stop.
+    /// event started, and the actor asks nothing more of the relay up to its `CLOSE` at the stop. That session counts
+    /// each of the 7 messages of the relay, those before its start too.
     async fn stray_eoses() {
         let (mut run, mut relay, asked) = scripted().await;
         let ms = ms_after(&run, asked);
@@ -615,7 +616,7 @@ mod actor {
                     session: 1,
                     at: ms(32_000),
                 },
-                // Two events and the `EOSE` of the live `REQ`; a second `EOSE` of it answers nothing.
+                // Two events and five `EOSE`s: the second `EOSE` of the live `REQ` answers nothing, and counts.
                 Seen::End {
                     session: 1,
                     method: Method::Live,
@@ -623,7 +624,7 @@ mod actor {
                     started: ms(31_000),
                     ended: ms(40_000),
                     found: 2,
-                    messages: 3,
+                    messages: 7,
                 },
             ]
         );
@@ -1351,7 +1352,8 @@ mod actor {
         assert_eq!(got.len(), stop - bad_seen);
         assert!(got.iter().all(|(id, _, _)| !bad_ids.contains(id)));
         assert_eq!((end.session, end.status), (open.session, Status::Violation));
-        assert_eq!(u64::try_from(stop).unwrap(), end.messages);
+        // The `EOSE`, then the copies.
+        assert_eq!(u64::try_from(1 + stop).unwrap(), end.messages);
         let rejected: u32 = end.rejected.values().sum();
         assert_eq!(usize::try_from(rejected).unwrap(), bad_seen);
 

@@ -7,7 +7,7 @@
 /// what the row says.
 pub(super) fn not_applied(key: &str) -> Option<&'static str> {
     match key {
-        "identity.licence" => Some("this build writes no export folder (#2397)"),
+        "identity.licence" => Some("the export of this build names no licence (#2397)"),
         _ => None,
     }
 }

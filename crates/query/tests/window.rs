@@ -6,7 +6,6 @@
 
 mod common;
 
-use bigbrotr_query::Plan;
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, Reads, T0, bodies, budget, database, direct, filter, ids_of, merge, now,
@@ -54,9 +53,9 @@ async fn no_kind_condition() {
         r#"{"limit": 500}"#.to_owned(),
     ] {
         let page = q.events(&filter(&json), None, ANSWER).await.unwrap();
-        assert_eq!(page.plan, Plan::Window);
-        assert_eq!(page.items[0].event.kind, 54_321);
-        assert_eq!(ids_of(page), expected, "{json}");
+        assert_eq!(page.page.plan, "by_time");
+        assert_eq!(page.items.as_ref().unwrap()[0].event.kind, 54_321);
+        assert_eq!(ids_of(&page), expected, "{json}");
     }
     let reads = reads.of(&db, "by_time").await;
     assert!(reads.len() >= 2, "{reads:?}");
@@ -75,8 +74,8 @@ async fn never_the_whole_table() {
     let q = query(&db).await;
     let reads = Reads::from_now(&db).await;
     let page = q.events(&filter("{}"), None, ANSWER).await.unwrap();
-    assert_eq!(page.plan.as_str(), "by_time");
-    assert_eq!(ids_of(page), direct(&db, "1").await[..100]);
+    assert_eq!(page.page.plan, "by_time");
+    assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let reads = reads.of(&db, "by_time").await;
     assert!(rows(&reads) <= 12_000, "{reads:?}");
 }
@@ -90,7 +89,7 @@ async fn sliced_inside_budget() {
     let q = query(&db).await;
     let reads = Reads::from_now(&db).await;
     let page = q.events(&filter("{}"), None, budget(20_000)).await.unwrap();
-    assert_eq!(ids_of(page), direct(&db, "1").await[..100]);
+    assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let reads = reads.so_far(&db).await;
     assert!(rows(&reads) <= 20_000, "{reads:?}");
 

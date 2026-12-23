@@ -79,10 +79,12 @@ problem_types! {
     Interrupted = "interrupted", 499;
     NoBackupTarget = "no-backup-target", 400;
     BackupRefused = "backup-refused", 400;
+    ExportRefused = "export-refused", 400;
     PruneRefused = "prune-refused", 400;
     MigrateRefused = "migrate-refused", 400;
     SqlRefused = "sql-refused", 400;
     BackupFailed = "backup-failed", 503;
+    ExportFailed = "export-failed", 503;
     PruneRunning = "prune-running", 409;
     RebuildRunning = "rebuild-running", 409;
     PruneNoRoom = "prune-no-room", 507;

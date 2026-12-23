@@ -18,7 +18,6 @@ use bigbrotr_store::pg::rows::derived::{self, Derived};
 use bigbrotr_store::pg::rows::endpoint::{self, Endpoint, Random, Scheme, Step1};
 use bigbrotr_store::pg::rows::epoch_journal;
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
-use bigbrotr_store::pg::rows::level_raise::{self, LevelRaise};
 use bigbrotr_store::pg::rows::migration_announce::{self, Announce};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
 use bigbrotr_store::pg::rows::relay_state::{self, Change, Judged, Judgement};
@@ -980,43 +979,8 @@ async fn endpoint_rows() {
     assert_eq!(rows().await, before);
 }
 
-// Property: a raise of a kind marks facet_month: the row of the table reads back with its kind and state, beside the
-// row of deletion for the same kind, and a second write of it is the same row. Source of truth: the table of
-// docs/spec/statistics.md#level-raise (facet_month: "marked for rebuild for any K") and the rows read here with SQL.
-#[tokio::test]
-async fn level_raise_facet_month() {
-    let db = TempDb::new().await;
-    let pg = db.postgres();
-    let raise = |tbl, state| LevelRaise {
-        tbl,
-        kind: 5,
-        raised: t(DAY_START),
-        state,
-        late: 0,
-        rebuilt_at: None,
-    };
-    let put = [
-        raise(level_raise::Table::Deletion, level_raise::State::Done),
-        raise(level_raise::Table::FacetMonth, level_raise::State::Waiting),
-        raise(
-            level_raise::Table::FacetMonth,
-            level_raise::State::Rebuilding,
-        ),
-    ];
-    for row in &put {
-        level_raise::put(pg, row).await.unwrap();
-    }
-    assert_eq!(
-        dump(pg, "level_raise").await,
-        [
-            "(deletion,5,\"2026-12-09 00:00:00+00\",done,0,)",
-            "(facet_month,5,\"2026-12-09 00:00:00+00\",rebuilding,0,)"
-        ]
-    );
-}
-
 // Property: the checkpoint rows of maintain and the jobs come back as written, one row per key, and a second write
-// replaces it: derived (with its month list), level_raise, invariant_day, alert_state. A backup proof sets chain_bad
+// replaces it: derived (with its month list), invariant_day, alert_state. A backup proof sets chain_bad
 // when it fails and keeps it when it passes, until end_marks. The part snapshot is replaced whole, and a snapshot
 // with two parts of one key keeps the old one whole. A key past the size the index takes fails typed and writes
 // nothing. Source of truth: the DDL and rules of docs/spec/data.md#postgresql (backup_proof, part_snapshot) and the
@@ -1051,32 +1015,6 @@ async fn checkpoint_rows() {
     assert_eq!(
         dump(pg, "derived").await,
         ["(relay_day,20796,2,3,,{},20700,ok,\"2026-12-09 00:00:00+00\")"]
-    );
-
-    // level_raise
-    let raise = LevelRaise {
-        tbl: level_raise::Table::Deletion,
-        kind: 30_023,
-        raised: t(DAY_START),
-        state: level_raise::State::Waiting,
-        late: 0,
-        rebuilt_at: None,
-    };
-    level_raise::put(pg, &raise).await.unwrap();
-    level_raise::put(
-        pg,
-        &LevelRaise {
-            state: level_raise::State::Done,
-            late: 12,
-            rebuilt_at: Some(t(DAY_START + 60)),
-            ..raise.clone()
-        },
-    )
-    .await
-    .unwrap();
-    assert_eq!(
-        dump(pg, "level_raise").await,
-        ["(deletion,30023,\"2026-12-09 00:00:00+00\",done,12,\"2026-12-09 00:01:00+00\")"]
     );
 
     // invariant_day

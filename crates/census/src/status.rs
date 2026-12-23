@@ -1,6 +1,6 @@
-//! `bigbrotr.census.status/1` (docs/spec/census.md#reading, docs/spec/cli.md#census): the census loop, the registry
+//! `bigbrotr.status.census/1` (docs/spec/census.md#reading, docs/spec/cli.md#status): the census loop, the registry
 //! counts by state and health, the addresses of the latest `open` of the `active` and the `dormant` relays, the
-//! vantage and the canary: the v0.3 lines of `census status`. The lines of v0.5 (networks, the last 24 h, the write
+//! vantage and the canary: the v0.3 lines of `status census`. The lines of v0.5 (networks, the last 24 h, the write
 //! probe, publishing) are not here yet. And the fields of the census in `bigbrotr.status/1`
 //! (`role_fields`), which the role keeps in its `role_status` row.
 
@@ -35,7 +35,7 @@ pub struct Addresses {
     pub dormant: AddressCount,
 }
 
-/// What `census status` reads beside `Store::census_status`, which `health census` reads too, every few seconds.
+/// What `status census` reads beside `Store::census_status`, which `health census` reads too, every few seconds.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Beside {
     pub addresses: Addresses,
@@ -131,7 +131,7 @@ pub async fn role_fields(
     ]))
 }
 
-/// The document of `census status` from the rows of `Store::census_status` and what is read beside them, at `as_of_ms`.
+/// The document of `status census` from the rows of `Store::census_status` and what is read beside them, at `as_of_ms`.
 pub fn document(s: &CensusStatus, beside: &Beside, as_of_ms: i64) -> CensusStatusDoc {
     let Beside {
         addresses,
@@ -249,7 +249,7 @@ pub fn ready(s: &CensusStatus) -> Result<(), &'static str> {
 /// The value of `format`: no other string reads as this document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub enum CensusStatusFormat {
-    #[serde(rename = "bigbrotr.census.status/1")]
+    #[serde(rename = "bigbrotr.status.census/1")]
     V1,
 }
 
@@ -520,7 +520,7 @@ mod tests {
         );
         assert_eq!((doc.dormant.addresses, doc.dormant.refused), (4, 3));
         let json = serde_json::to_value(&doc).unwrap();
-        assert_eq!(json["format"], "bigbrotr.census.status/1");
+        assert_eq!(json["format"], "bigbrotr.status.census/1");
         assert_eq!(json["round"]["status"], "unknown");
 
         // No census, no round: not ok, every value of the loop null; a holder whose start is hidden: ok with a null

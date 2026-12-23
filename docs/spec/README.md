@@ -94,7 +94,7 @@ The schema follows the same rule: each engine has one schema file, which a schem
 
 Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
-Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/config/role.rs` (#2414), `crates/bigbrotr/src/render/status.rs` (#637), `crates/net/src/addr/cdn.rs` (the build script).
+Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/config/role.rs` (#2414), `crates/net/src/addr/cdn.rs` (the build script).
 
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
 
@@ -297,7 +297,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | arrival | the first time an event entered this installation, by any relay or by an import; the order of a follower | `arrived_ms`; `sort=arrived_ms`; `arrived_since` | "arrived" | `--sort arrived_ms` | A C | "inserted", "received" (per relay) |
 | delay | first live sighting minus `created_at`; for `live` only | `delay_ms`; `stats.delay` | "after created_at"; "< 2 s" under 2 s | head `after created_at` | A C W S | "latency" (a check has it), "lag" (the pipeline has it) |
 | arrival delay (of a relay) | the first live arrival on a relay minus the first live arrival anywhere | `arrival_delay[] {from_ms, to_ms, events}`; `bb.arrival_delay` | "arrival delay on this relay, measured from this host" | `stats relay` | A C W S | `relay_lag` (the table), "slowness" |
-| lag | how far a stage of this installation is behind | `lag {admit_s, epoch_s, chain_s, derived_s, live_p95_s}` | "live 1.9 s behind (p95)" | the line `collect` | A C L | "delay" |
+| lag | how far a stage of this installation is behind | `lag {admit_s, epoch_s, chain_s, derived_s, live_p95_s}` | "live 1.9 s behind" | the line `collect` | A C L | "delay" |
 
 **Numbers**
 
@@ -374,7 +374,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | warning | a rule that sets the verdict to `warn` and wakes nobody: `PartsHigh`, `ChainSlow` | `warnings[]` | the name | the line `alerts` | A C W | "notice", "info" |
 | alert name | one PascalCase word; its anchor is the name with hyphens | `name`: `RoleDown`, `InsertRejected`, `RecordPartBroken`, `ScrubFailed`, `CollectionPaused`, `LiveLagHigh`, `HistoryCreditZero`, `RepeatedBodies`, `DerivedLag`, `DiskLow`, `ClockOffset`, `SeenOnNoOtherHigh`, `RefusedHigh`, `BackupLate`, `BackupVerifyFailed`, `ListedRelayDown`, `TextIndexStopped`, `CommitSlow`, `RelayMapCycle` | the name | the same | A C W L | a sentence as a name |
 | notify · heartbeat | Two optional secret files, never in `bigbrotr.toml`: `notify_url` receives each alert when it starts and when it ends; `heartbeat_url` receives one request every 5 minutes (start value) while the status verdict is not `fail`, for a dead-man service outside the host. `config check` and `status` print `notify` and `heartbeat` each as `on` or `off`, never a URL ([security.md#secrets](security.md#secrets), [flow.md#alerts](flow.md#alerts)). | `notify {on, last_sent_ms, last_error}`, `heartbeat {…}` | "notify on · heartbeat off" | the line `notify`; `notify test` | A C F | "webhook" (one of several targets), "ping" |
-| status part | a part of `status` with its own detail: `collect`, `history`, `relays`, `relay <relay>`, `census`, `disk`, `backup` | `bigbrotr.status.<part>/1` | the part name | `status <part>` | A C | `--stages`, `--why`  |
+| status part | a part of `status` with its own detail: `collect`, `history`, `relays`, `relay <relay>`, `census`, `disk`, `backup` | `bigbrotr.status.<part>/1` | the part name | `status <part>` | A C | a flag for a part |
 | stage | one step of the flow in collect: sockets, hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived | `bigbrotr.status.collect/1` | the stage name | `status collect` | A C | "phase" (a long command has phases), "pipeline step" |
 | bottleneck | the one resource that limits collect now | `roles.collect.bottleneck` | "bottleneck now: history bandwidth" | `status collect` | A C | "limit", "problem" |
 | wanted | Ids announced by NIP-77 whose body is not fetched yet. | `governor.wanted` | "12,408 ids wanted" | `status collect` | A C | "pending", "queue" |

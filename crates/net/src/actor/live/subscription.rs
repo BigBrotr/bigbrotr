@@ -7,14 +7,14 @@ use std::time::Duration;
 
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Method, SessionId, Window};
+use bigbrotr_core::{Method, Window};
 
 use super::{
     Actor, Awaits, Cause, Conn, GAP, LIVE, RECOVERY_MARGIN_S, RENEW, THRASH_CLOSE, THRASH_PASSES,
     THRASH_SPAN, close_live_sub, millis, req, req_close, sub_id, unwant_live,
 };
 use crate::actor::status::Socket as SocketState;
-use crate::actor::unix_s;
+use crate::actor::{Running, unix_s};
 use crate::addr::RequestSlot;
 use crate::dial::Resolve;
 use crate::live::{Pass, Stored};
@@ -108,11 +108,11 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
 
     /// The 60 s restart: the next live session opens now on the same subscription, and the recovery asks the gap.
     pub(super) async fn restart(&mut self, c: &mut Conn) {
-        let Some(next) = c.live.next.take() else {
+        if c.live.next.is_none() {
             return;
-        };
+        }
         let at = self.ctx.shared.clock.unix_ms();
-        self.open_live(c, next.id, "resume", at).await;
+        self.open_live(c, "resume", at).await;
         c.renew_at = Some(self.ctx.shared.clock.now() + RENEW);
         c.want_gap = self.gap_from_ms.is_some();
     }
@@ -127,19 +127,45 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         c.live.next = Some(next);
     }
 
-    /// The live session `id` starts at `at` by `how`; its open row goes to collect through `emit`.
-    pub(super) async fn open_live(
+    /// The live session that waits in `next`, if any, ends by `cause` before its start. Once a message counts in it, it
+    /// gets a row that covers nothing: copies carry its id.
+    pub(super) async fn end_waiting(
         &mut self,
         c: &mut Conn,
-        id: SessionId,
-        how: &'static str,
+        status: Status,
         at: i64,
+        cause: Cause,
     ) {
-        let mut live = self
-            .ctx
-            .running(id, c.access, Method::Live, c.live.filter.clone(), at);
+        if c.live.next.as_ref().is_some_and(|next| next.cost.bytes > 0) {
+            self.end_live(c, None, status, at, cause).await;
+        }
+        c.live.next = None;
+    }
+
+    /// The live session starts at `at` by `how`; its open row goes to collect through `emit`.
+    pub(super) async fn open_live(&mut self, c: &mut Conn, how: &'static str, at: i64) {
+        let mut live = self.next_live(c, at).await;
         live.start = Some(how);
         c.live.session = Some(self.announce(c, live).await);
+    }
+
+    /// The live session of a row that opens at `at`: the one that waits in `next`, with the counts of the copies that
+    /// carry its id, else a new one; and the messages that waited for it (`held`).
+    pub(super) async fn next_live(&mut self, c: &mut Conn, at: i64) -> Running {
+        let filter = c.live.filter.clone();
+        let mut live = match c.live.next.take() {
+            Some(next) => Running {
+                filter,
+                started_ms: at,
+                ..next
+            },
+            None => {
+                let id = self.ctx.shared.ids.next().await;
+                self.ctx.running(id, c.access, Method::Live, filter, at)
+            }
+        };
+        live.cost += std::mem::take(&mut self.held);
+        live
     }
 
     /// The 24 h renewal, now that its `REQ` has a slot: the live session ends `ok` at the last instant read, and
@@ -171,7 +197,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end_live(c, live, Status::Interrupted, at, Cause::LiveClosed)
                 .await;
         }
-        c.live.next = None;
+        self.end_waiting(c, Status::Interrupted, at, Cause::LiveClosed)
+            .await;
         c.live.unanswered = 0;
         c.renew_at = None;
         if !std::mem::take(&mut c.live.subscribed) {

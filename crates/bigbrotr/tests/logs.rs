@@ -400,9 +400,9 @@ fn stdout_file(db: &TempDb) -> std::path::PathBuf {
     dir.join(format!("{}.stdout", db.name()))
 }
 
-// Property: with stderr on a pseudo-terminal, collect writes text lines, none of them JSON, and nothing on stdout.
-// Source of truth: docs/spec/cli.md#output (terminal: compact text logs; roles: nothing on stdout); the pseudo-terminal
-// of util-linux `script`.
+// Property: with stderr on a pseudo-terminal, collect writes the one line that says what it is, then text log lines, none
+// of them JSON, and nothing on stdout. Source of truth: docs/spec/cli.md#output (terminal: compact text logs; roles:
+// nothing on stdout) and #command-tree (the line of a role); the pseudo-terminal of util-linux `script`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn terminal_is_compact() {
     let db = TempDb::new().await;
@@ -472,6 +472,11 @@ async fn terminal_is_compact() {
         .map(|l| l.trim_end_matches('\r'))
         .filter(|l| !l.is_empty())
         .collect();
+    let (role, lines) = lines.split_first().unwrap();
+    assert_eq!(
+        *role,
+        "this runs the collect role until Ctrl-C; in an installation Compose runs it"
+    );
     assert!(lines.len() >= 2, "start and stop lines: {lines:?}");
     for l in lines {
         assert!(

@@ -7,9 +7,10 @@
 
 use std::collections::{BTreeMap, VecDeque};
 use std::future::Future;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::permit::{Credit, Pool};
+use bigbrotr_core::unix_ms;
 use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 
@@ -19,7 +20,7 @@ use crate::pg::Again;
 pub use crate::pg::rows::governor::{Bulk, Guard as Disk, Live};
 use crate::pg::rows::{governor as row, marked_day, wanted};
 use crate::transfer::{MonthCount, Received};
-use crate::{Error, Store, ch_error};
+use crate::{Error, Store, calendar, ch_error};
 
 /// The tick of the loop. The thresholds below are constants: start values until the v0.2 load test, changed only by
 /// a release that passes it again, so every installation behaves the same way.
@@ -561,6 +562,8 @@ pub struct Governor {
     state: State,
     pressed: bool,
     reason: String,
+    /// Since when the credit is 0; `None` while it is not, and for a governor with no history pool.
+    zero_since: Option<SystemTime>,
     /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
     /// read: no row is written then, as the row would give an unread disk and `wanted` as facts.
     last: Option<(Signals, Sizes)>,
@@ -605,6 +608,7 @@ impl Governor {
             state: State::START,
             pressed: false,
             reason: "start".to_owned(),
+            zero_since: None,
             last: None,
             collect,
             counters: None,
@@ -703,7 +707,7 @@ impl Governor {
         let (next, pressed, reason, read) = match read(store, recount).await {
             Ok(r) => {
                 let s = self.signals(&r, chain, floor);
-                let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions);
+                let mut sizes = Sizes::of(self.limits.disk_free_min, r.volume, &r.partitions, at);
                 let guards = self.guards(r.volume, sizes.disk_free_min_bytes);
                 if sizes.disk_free_min_bytes == 0 {
                     sizes.disk_free_min_bytes = kept_free_min.unwrap_or(0);
@@ -748,6 +752,7 @@ impl Governor {
             self.reason = reason;
         }
         self.credit.set(next.credit);
+        self.zero_since = (max > 0 && next.credit == 0).then(|| self.zero_since.unwrap_or(at));
         if next.epoch != self.state.epoch {
             self.epoch_tx.send_replace(next.epoch);
         }
@@ -781,6 +786,9 @@ impl Governor {
         if let Some((delayed_tick, rejected_tick)) = tick_counts {
             stages["store"]["delayed_inserts"] = delayed_tick.into();
             stages["store"]["rejected_inserts"] = rejected_tick.into();
+        }
+        if let Some(since) = self.zero_since {
+            stages["store"]["credit_zero_since_ms"] = unix_ms(since).into();
         }
         // The limit of the epoch transaction, which the writer sets on the metrics that collect gives both: the row
         // carries it for `CommitSlow` (docs/spec/flow.md#commit-limit). 0: no writer, or no transaction yet.
@@ -925,8 +933,8 @@ pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Durati
 /// The sizes of the `store` part of the row, under its keys (docs/spec/flow.md#status).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 struct Sizes {
-    /// The active parts of the tables of the storage policy `record`; the derived tables are not the record.
-    record_bytes: u64,
+    /// The active parts of every table, record and derived: both fill the disk that the guards watch.
+    tables_bytes: u64,
     /// The disk of the storage policies with the lowest free space.
     volume_bytes: u64,
     /// `disk_free_min` of the tick: every threshold of docs/spec/flow.md#disk is a multiple of it.
@@ -934,6 +942,10 @@ struct Sizes {
     /// The partition that `"auto"` follows; no key when it follows none.
     #[serde(skip_serializing_if = "Option::is_none")]
     largest_partition: Option<Largest>,
+    /// The partition with the most active parts, whose count is P; no key with no partition.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    most_parts: Option<MostParts>,
+    months: Months,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -943,15 +955,76 @@ struct Largest {
     bytes: u64,
 }
 
-impl Sizes {
-    /// The sizes of one reading, so `"auto"` follows a partition that grows.
-    fn of(min: DiskFreeMin, volume: Volume, partitions: &[PartitionSize]) -> Sizes {
-        Sizes {
-            record_bytes: partitions
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct MostParts {
+    table: String,
+    partition: String,
+}
+
+/// The whole `created_at` months of `events` and `sightings` before the current one, which `prune --before` drops at
+/// once under every guard (docs/spec/flow.md#disk, "Freeing space under the guards").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+struct Months {
+    count: usize,
+    events_bytes: u64,
+    sightings_bytes: u64,
+    /// The first `MONTHS_NAMED` of them, the oldest first.
+    oldest: Vec<MonthSize>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+struct MonthSize {
+    /// `YYYY-MM`, or `before 2020` for the one partition of every earlier month.
+    month: String,
+    events_bytes: u64,
+    sightings_bytes: u64,
+}
+
+/// The months that the row names one by one: a list prints its count and its first three items
+/// (docs/spec/cli.md#first-screen).
+const MONTHS_NAMED: usize = 3;
+
+impl Months {
+    fn of(partitions: &[PartitionSize], at: SystemTime) -> Months {
+        let now = calendar::partition(at.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs()));
+        let mut sizes = BTreeMap::<u32, (u64, u64)>::new();
+        for p in partitions.iter().filter(|p| p.record) {
+            let Some(month) = p.partition.parse().ok().filter(|m| *m < now) else {
+                continue;
+            };
+            // From 2040: no month of the past, though its value is 1.
+            if month == calendar::FROM_2040 {
+                continue;
+            }
+            let size = match p.table.as_str() {
+                "events" => &mut sizes.entry(month).or_default().0,
+                "sightings" => &mut sizes.entry(month).or_default().1,
+                _ => continue,
+            };
+            *size = size.saturating_add(p.bytes);
+        }
+        Months {
+            count: sizes.len(),
+            events_bytes: sizes.values().map(|s| s.0).sum(),
+            sightings_bytes: sizes.values().map(|s| s.1).sum(),
+            oldest: sizes
                 .iter()
-                .filter(|p| p.record_policy)
-                .map(|p| p.bytes)
-                .sum(),
+                .take(MONTHS_NAMED)
+                .map(|(month, (events, sightings))| MonthSize {
+                    month: calendar::partition_name(*month),
+                    events_bytes: *events,
+                    sightings_bytes: *sightings,
+                })
+                .collect(),
+        }
+    }
+}
+
+impl Sizes {
+    /// The sizes of one reading at `at`, so `"auto"` follows a partition that grows.
+    fn of(min: DiskFreeMin, volume: Volume, partitions: &[PartitionSize], at: SystemTime) -> Sizes {
+        Sizes {
+            tables_bytes: partitions.iter().map(|p| p.bytes).sum(),
             volume_bytes: volume.total,
             disk_free_min_bytes: min.value(volume, partitions),
             largest_partition: min.follows(partitions).map(|p| Largest {
@@ -959,6 +1032,14 @@ impl Sizes {
                 partition: p.partition.clone(),
                 bytes: p.bytes,
             }),
+            most_parts: partitions
+                .iter()
+                .max_by_key(|p| p.parts)
+                .map(|p| MostParts {
+                    table: p.table.clone(),
+                    partition: p.partition.clone(),
+                }),
+            months: Months::of(partitions, at),
         }
     }
 }
@@ -999,63 +1080,84 @@ mod tests {
 
     use super::{Counters, DiskFreeMin, PartitionSize, Sizes, Volume, chain_floor, chain_ratio};
 
-    // Property: the `store` part of a reading holds the bytes of every table of the policy `record`, the volume, and
-    // `disk_free_min` with the partition that `"auto"` follows: the largest one of a record table, also when the 10 GB
-    // floor is above it. A size, a percent and a record with no partition name none.
+    // Property: the `store` part of a reading holds the bytes of every table, the volume, `disk_free_min` with the
+    // partition that `"auto"` follows (the largest one of a record table, also when the 10 GB floor is above it), the
+    // partition with the most parts, and the whole months before the current one of `events` and `sightings`: their
+    // count and sizes, and the oldest three by name. A size, a percent and a record with no partition name no largest
+    // partition; the partition from 2040, the current month and the months of other tables are no month to drop.
     // Source of truth: the first column of the table of docs/spec/flow.md#disk (150 GB gives 180 GB), its 10 GB floor,
-    // the keys of docs/spec/flow.md#status; 15% of 1 TB by hand.
+    // the keys of docs/spec/flow.md#status; the sums and 15% of 1 TB by hand.
     #[test]
     fn sizes_of_a_reading() {
         const GB: u64 = 1_000_000_000;
+        // 2027-05-12.
+        let at = UNIX_EPOCH + Duration::from_millis(1_810_112_043_000);
         let volume = Volume {
             free: 400 * GB,
             total: 1_000 * GB,
         };
-        let part = |table: &str, partition: &str, gb: u64, record_policy, record| PartitionSize {
+        let part = |table: &str, partition: &str, parts, gb: u64, record| PartitionSize {
             table: table.to_owned(),
             partition: partition.to_owned(),
-            parts: 1,
+            parts,
             bytes: gb * GB,
-            record_policy,
             record,
         };
         let full = [
-            part("events", "202704", 90, true, true),
-            part("events", "202705", 150, true, true),
-            part("sightings", "202705", 40, true, true),
-            part("sessions", "tuple()", 200, true, false),
-            part("tags", "202705", 500, false, false),
+            part("events", "0", 1, 1, true),
+            part("events", "1", 1, 2, true),
+            part("events", "202701", 1, 10, true),
+            part("events", "202702", 1, 20, true),
+            part("events", "202704", 1, 90, true),
+            part("events", "202705", 4, 150, true),
+            part("sightings", "202702", 1, 7, true),
+            part("sightings", "202705", 9, 40, true),
+            part("wanted_log", "202701", 1, 3, true),
+            part("sessions", "tuple()", 2, 200, false),
+            part("tags", "202705", 5, 500, false),
         ];
-        let small = [part("events", "202705", 5, true, true)];
+        let small = [part("events", "202705", 2, 5, true)];
+        let none = serde_json::json!({ "count": 0, "events_bytes": 0, "sightings_bytes": 0, "oldest": [] });
+        let month = |month: &str, events: u64, sightings: u64| serde_json::json!({ "month": month, "events_bytes": events * GB, "sightings_bytes": sightings * GB });
+        let largest = |bytes: u64| serde_json::json!({ "table": "events", "partition": "202705", "bytes": bytes * GB });
+        let most = |table: &str| serde_json::json!({ "table": table, "partition": "202705" });
         let cases = [
             (
                 DiskFreeMin::Auto,
                 &full[..],
-                r#"{"record_bytes":480000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":180000000000,"largest_partition":{"table":"events","partition":"202705","bytes":150000000000}}"#,
+                serde_json::json!({ "tables_bytes": 1_023 * GB, "volume_bytes": 1_000 * GB,
+                    "disk_free_min_bytes": 180 * GB, "largest_partition": largest(150), "most_parts": most("sightings"),
+                    "months": { "count": 4, "events_bytes": 121 * GB, "sightings_bytes": 7 * GB,
+                                "oldest": [month("before 2020", 1, 0), month("2027-01", 10, 0), month("2027-02", 20, 7)] } }),
             ),
             (
                 DiskFreeMin::Auto,
                 &small[..],
-                r#"{"record_bytes":5000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":10000000000,"largest_partition":{"table":"events","partition":"202705","bytes":5000000000}}"#,
+                serde_json::json!({ "tables_bytes": 5 * GB, "volume_bytes": 1_000 * GB,
+                    "disk_free_min_bytes": 10 * GB, "largest_partition": largest(5), "most_parts": most("events"),
+                    "months": none }),
             ),
             (
                 DiskFreeMin::Auto,
                 &[],
-                r#"{"record_bytes":0,"volume_bytes":1000000000000,"disk_free_min_bytes":10000000000}"#,
+                serde_json::json!({ "tables_bytes": 0, "volume_bytes": 1_000 * GB, "disk_free_min_bytes": 10 * GB,
+                    "months": none }),
             ),
             (
                 DiskFreeMin::Bytes(200 * GB),
                 &small[..],
-                r#"{"record_bytes":5000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":200000000000}"#,
+                serde_json::json!({ "tables_bytes": 5 * GB, "volume_bytes": 1_000 * GB,
+                    "disk_free_min_bytes": 200 * GB, "most_parts": most("events"), "months": none }),
             ),
             (
                 DiskFreeMin::Percent(15),
                 &small[..],
-                r#"{"record_bytes":5000000000,"volume_bytes":1000000000000,"disk_free_min_bytes":150000000000}"#,
+                serde_json::json!({ "tables_bytes": 5 * GB, "volume_bytes": 1_000 * GB,
+                    "disk_free_min_bytes": 150 * GB, "most_parts": most("events"), "months": none }),
             ),
         ];
         for (min, parts, want) in cases {
-            let got = serde_json::to_string(&Sizes::of(min, volume, parts)).unwrap();
+            let got = serde_json::to_value(Sizes::of(min, volume, parts, at)).unwrap();
             assert_eq!(got, want, "{min:?}");
         }
     }

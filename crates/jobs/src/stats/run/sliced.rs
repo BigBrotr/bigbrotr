@@ -3,6 +3,7 @@
 
 use clickhouse::Row;
 use serde::Deserialize;
+use serde_json::Value;
 
 use super::place::{self, Target};
 use super::{Job, Params, Session, Slice, count, open, rows, send, slices};
@@ -31,7 +32,7 @@ pub struct Sliced<'a> {
     pub days: (u16, u16),
 }
 
-/// The row of `id_ends.sql`.
+/// The lowest and the highest of the keys of a part: the row of `id_ends.sql` and of `author_ends.sql`.
 #[derive(Row, Deserialize)]
 struct Ends {
     least: [u8; 32],
@@ -41,38 +42,67 @@ struct Ends {
 /// Puts the rows of `slice` in the target of `fill`, each once. A statement that finds too little memory is sent again for
 /// each part of its slice, down to one event. After any other failure, and when one event does not fit, the target lacks
 /// rows, and only a new run makes it whole.
-///
-/// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
-/// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
 pub async fn sliced(
     job: Job<'_>,
     session: &Session,
     fill: Sliced<'_>,
     slice: Slice,
 ) -> Result<(), Error> {
-    let kind = fill.target.table();
+    let bounds = |part: Slice| {
+        vec![
+            ("a", part.a.into()),
+            ("b", part.b.into()),
+            ("i", hex::encode(part.i).into()),
+            ("j", hex::encode(part.j).into()),
+        ]
+    };
+    let statement = Statement {
+        target: fill.target,
+        sql: fill.sql,
+        params: fill.params,
+    };
+    in_parts(job, session, statement, slice, bounds, async |part| {
+        cut(job, fill, part).await
+    })
+    .await
+}
+
+/// The statement of one part of a fill: an `INSERT INTO <table>_slice … SELECT`, with the parameters that every part has.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::stats) struct Statement<'a> {
+    pub(in crate::stats) target: Target<'a>,
+    pub(in crate::stats) sql: &'a str,
+    pub(in crate::stats) params: Params<'a>,
+}
+
+/// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
+/// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
+/// its rows once; when there are none, the failure of the part is that of the fill.
+///
+/// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
+/// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
+pub(in crate::stats) async fn in_parts<P: Copy>(
+    job: Job<'_>,
+    session: &Session,
+    statement: Statement<'_>,
+    whole: P,
+    bounds: impl Fn(P) -> Vec<(&'static str, Value)>,
+    cut: impl AsyncFn(P) -> Result<Vec<P>, Error>,
+) -> Result<(), Error> {
+    let kind = statement.target.table();
     // The next part is the last one, so the parts of a part go in its place.
-    let mut parts = vec![slice];
+    let mut parts = vec![whole];
     while let Some(part) = parts.pop() {
         session.prove().await?;
-        place::slice(job.store, fill.target).await?;
-        let params = [
-            fill.params,
-            &[
-                ("a", part.a.into()),
-                ("b", part.b.into()),
-                ("i", hex::encode(part.i).into()),
-                ("j", hex::encode(part.j).into()),
-            ],
-        ]
-        .concat();
+        place::slice(job.store, statement.target).await?;
+        let params = [statement.params, &bounds(part)].concat();
         let query = BLOCKS.iter().fold(
-            open(job.store, fill.sql, &params, kind)?,
+            open(job.store, statement.sql, &params, kind)?,
             |query, (name, value)| query.with_setting(*name, *value),
         );
         if let Err(error) = send(job, session, query, kind).await {
             let smaller = if over_memory(&error) {
-                cut(job, fill, part).await?
+                cut(part).await?
             } else {
                 Vec::new()
             };
@@ -83,7 +113,7 @@ pub async fn sliced(
             continue;
         }
         session.prove().await?;
-        place::add_slice(job.store, fill.target).await?;
+        place::add_slice(job.store, statement.target).await?;
     }
     Ok(())
 }
@@ -111,17 +141,27 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
         ("d1", fill.days.0.into()),
         ("d2", fill.days.1.into()),
     ];
-    let ends: Vec<Ends> = rows(job, sql::load(FILE)?, &params, FILE).await?;
-    let between = ends
-        .first()
-        .and_then(|&Ends { least, most }| between(least, most));
-    Ok(between.map_or_else(Vec::new, |(j, i)| {
+    let halves = halves(job, FILE, &params).await?;
+    Ok(halves.map_or_else(Vec::new, |(j, i)| {
         vec![Slice { j, ..slice }, Slice { i, ..slice }]
     }))
 }
 
-/// Two ids next to each other about halfway between `least` and `most`: the first is not below `least`, the second not
-/// above `most`, so there is an event on both sides. None when the two are equal.
+/// Where the keys that `file` finds are cut in two: the last key of the one part and the first of the other. `None`: they
+/// are one key, or none.
+pub(in crate::stats) async fn halves(
+    job: Job<'_>,
+    file: &'static str,
+    params: Params<'_>,
+) -> Result<Option<([u8; 32], [u8; 32])>, Error> {
+    let ends: Vec<Ends> = rows(job, sql::load(file)?, params, file).await?;
+    Ok(ends
+        .first()
+        .and_then(|&Ends { least, most }| between(least, most)))
+}
+
+/// Two keys next to each other about halfway between `least` and `most`: the first is not below `least`, the second not
+/// above `most`, so there is a key on both sides. None when the two are equal.
 fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     let at = (0..32).find(|&n| least[n] != most[n])?;
     let half = least[at].midpoint(most[at]);
@@ -133,20 +173,48 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     Some((low, high))
 }
 
-/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`.
+/// Whether the engine refused the statement its memory: `MEMORY_LIMIT_EXCEEDED`. The text of the engine can quote the
+/// bytes of an id, and of a text that is not UTF-8 the client keeps the code alone, with no full stop after it.
 fn over_memory(error: &Error) -> bool {
     matches!(
         error,
         Error::Store(bigbrotr_store::Error::ClickHouse {
             source: clickhouse::error::Error::BadResponse(text),
             ..
-        }) if text.starts_with("Code: 241.")
+        }) if text.split('.').next() == Some("Code: 241")
     )
 }
 
 #[cfg(test)]
 mod tests {
-    use super::between;
+    use clickhouse::error::Error as Engine;
+
+    use super::{between, over_memory};
+    use crate::Error;
+
+    // Property: a refusal of memory is known by its code, with the text of the engine and without it, and no other code
+    // is one. Source of truth: the two forms that the client gave for one statement on ClickHouse 26.8.73.10.
+    #[test]
+    fn over_memory_by_its_code() {
+        let refused = |text: &str| {
+            over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
+                at: "a test".to_owned(),
+                source: Engine::BadResponse(text.to_owned()),
+            }))
+        };
+        assert!(refused(
+            "Code: 241. DB::Exception: Query memory limit exceeded: would use 38.15 MiB"
+        ));
+        assert!(refused("Code: 241"));
+        for other in [
+            "Code: 24",
+            "Code: 2410",
+            "Code: 60. DB::Exception: Code: 241.",
+            "",
+        ] {
+            assert!(!refused(other), "{other}");
+        }
+    }
 
     // Property: no id lies between the two parts of a second, and the lowest and the highest id are in different parts,
     // so each cut makes both smaller; one id cannot be cut. Source of truth: the ids written here.

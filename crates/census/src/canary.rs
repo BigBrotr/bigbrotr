@@ -2,7 +2,7 @@
 //! host worked at its end and most of the relays that were `up` did not fail in it together.
 //!
 //! - `Pools` gives the pool of 9 relays at the end of a round (`pick`), and `Pool` whose turn it is, 3 a probe
-//!   (`first`). Both depend on the record and the clock alone, so `census status` shows the pool that the census has.
+//!   (`first`). Both depend on the record and the clock alone, so `status census` shows the pool that the census has.
 //! - `Canary::probe` runs the `open` and the `read` of the checks on them, on addresses that a new resolver gives, and
 //!   says which address families work (`Probe`).
 //! - `guard` reads how the relays that were `up` did in the round.

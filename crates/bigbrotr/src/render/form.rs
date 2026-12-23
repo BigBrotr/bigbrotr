@@ -20,9 +20,6 @@ pub(crate) const DASH: &str = "—";
 /// The separator between the parts of a line.
 pub(crate) const DOT: &str = " · ";
 
-/// The columns of a terminal that every text fits (docs/spec/cli.md#first-screen).
-pub(crate) const WIDTH: usize = 80;
-
 /// The most characters of one item of `first_items`.
 const ITEM: usize = 60;
 
@@ -94,35 +91,6 @@ fn thousands_of(n: usize) -> String {
     thousands(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
-/// `text` in lines of at most `width` characters, broken at its spaces; a word that is wider, such as a path, goes on
-/// in the next line, so no character is lost.
-pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
-    let mut lines = vec![String::new()];
-    let mut column = 0;
-    for word in text.split(' ') {
-        let chars = word.chars().count();
-        if column > 0 && column + 1 + chars > width {
-            lines.push(String::new());
-            column = 0;
-        }
-        if let Some(line) = lines.last_mut().filter(|_| column > 0) {
-            line.push(' ');
-            column += 1;
-        }
-        for c in word.chars() {
-            if column == width {
-                lines.push(String::new());
-                column = 0;
-            }
-            if let Some(line) = lines.last_mut() {
-                line.push(c);
-            }
-            column += 1;
-        }
-    }
-    lines
-}
-
 /// Bytes as GB with two decimals, the form of the shares table (docs/spec/config.md#shares).
 pub(crate) fn gb(bytes: impl Into<u128>) -> String {
     let hundredths = (bytes.into() * 100 + u128::from(GB / 2)) / u128::from(GB);
@@ -155,6 +123,21 @@ pub(crate) fn size(bytes: u64) -> String {
         format!("{} TB", gb(bytes / 1000))
     } else {
         format!("{} GB", gb(bytes))
+    }
+}
+
+/// A size on a disk, short: TB from 10^12 B with at most two decimals, whole GB from 10 GB, else GB with one decimal,
+/// and whole MB below 0.05 GB: `3.19 TB`, `3.6 TB`, `412 GB`, `2.4 GB`, `0.1 GB`, `41 MB`.
+pub(crate) fn disk_size(bytes: u64) -> String {
+    if bytes >= 1_000 * GB {
+        let tb = gb(bytes / 1_000);
+        format!("{} TB", tb.trim_end_matches('0').trim_end_matches('.'))
+    } else if bytes >= 10 * GB {
+        format!("{} GB", (bytes + GB / 2) / GB)
+    } else if bytes >= GB / 20 {
+        format!("{} GB", gb1(bytes))
+    } else {
+        format!("{} MB", mb(bytes))
     }
 }
 
@@ -205,17 +188,37 @@ pub(crate) fn count(style: &Style, n: u64) -> String {
     }
 }
 
+/// `1,812 relays`, `1 relay`: a count with its noun.
+pub(crate) fn counted(style: &Style, n: u64, one: &str, many: &str) -> String {
+    format!("{} {}", count(style, n), if n == 1 { one } else { many })
+}
+
 /// `on 1,186 addresses and 64 CDN addresses` beside a count of relays (docs/spec/census.md#reading), each noun in the
 /// singular for 1.
 pub(crate) fn on_addresses(style: &Style, addresses: u64, cdn: u64) -> String {
-    let noun = |n: u64| if n == 1 { "address" } else { "addresses" };
     format!(
-        "on {} {} and {} CDN {}",
-        count(style, addresses),
-        noun(addresses),
-        count(style, cdn),
-        noun(cdn)
+        "on {} and {}",
+        counted(style, addresses, "address", "addresses"),
+        counted(style, cdn, "CDN address", "CDN addresses")
     )
+}
+
+/// A count of a million or more in short (docs/spec/cli.md#output): `1.2 M`, `857 M`, `8.30 billion`; `None` below a
+/// million, where a count is exact, and in a pipe.
+pub(crate) fn rounded(style: &Style, n: u64) -> Option<String> {
+    match n {
+        _ if !style.tty => None,
+        0..1_000_000 => None,
+        1_000_000..99_950_000 => Some(millions(n)),
+        99_950_000..999_500_000 => Some(format!("{} M", (n + 500_000) / 1_000_000)),
+        _ => Some(format!("{} billion", billions(n))),
+    }
+}
+
+/// 10^9 with two decimals, half up.
+fn billions(n: u64) -> String {
+    let hundredths = n / 10_000_000 + n % 10_000_000 / 5_000_000;
+    format!("{}.{:02}", thousands(hundredths / 100), hundredths % 100)
 }
 
 /// The word of a value of a document: its JSON string, so the text and `--json` say the same word.
@@ -265,6 +268,11 @@ pub(crate) fn second(ms: i64) -> String {
     format!("{} {}", day(ms), clock(ms))
 }
 
+/// `2027-05-14 08:58:22 UTC`: an instant of this installation.
+pub(crate) fn instant_s(ms: i64) -> String {
+    format!("{} UTC", second(ms))
+}
+
 /// `2027-05-14 08:58:22.104`: a sighting time, whole milliseconds.
 pub(crate) fn milli(ms: i64) -> String {
     format!("{}.{:03}", second(ms), ms.rem_euclid(1000))
@@ -304,6 +312,28 @@ pub(crate) fn span(ms: u64) -> String {
     }
 }
 
+/// An age or a wait in whole minutes from 1 min on, never rounded up: `41 s`, `31 min`, `2 h 10 min`, `31 h`,
+/// `6 d 3 h`.
+pub(crate) fn age(ms: u64) -> String {
+    let s = ms / 1000;
+    let (whole, part, big, small) = match s {
+        0..60 => return format!("{s} s"),
+        60..3_600 => return format!("{} min", s / 60),
+        3_600..172_800 => (s / 3_600, s % 3_600 / 60, "h", "min"),
+        _ => (s / 86_400, s % 86_400 / 3_600, "d", "h"),
+    };
+    if part == 0 {
+        format!("{whole} {big}")
+    } else {
+        format!("{whole} {big} {part} {small}")
+    }
+}
+
+/// `age` from `from` to `to`, both ms; `0 s` when `to` is earlier.
+pub(crate) fn age_between(from: i64, to: i64) -> String {
+    age(u64::try_from(to.saturating_sub(from)).unwrap_or(0))
+}
+
 /// The time from `from` to `to`, both ms; 0 when `to` is earlier.
 pub(crate) fn between(from: i64, to: i64) -> String {
     span(u64::try_from(to.saturating_sub(from)).unwrap_or(0))
@@ -320,6 +350,11 @@ pub(crate) fn window(text: &str) -> String {
 /// A ratio 0 to 1 as a percent with one decimal: `98.0 %`.
 pub(crate) fn percent(ratio: f64) -> String {
     format!("{:.1} %", ratio * 100.0)
+}
+
+/// A share of a counted whole where a tenth says nothing: `16 %`.
+pub(crate) fn percent_whole(share: f64) -> String {
+    format!("{:.0} %", share * 100.0)
 }
 
 /// `v` by `f`, or `—`.
@@ -453,8 +488,9 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::{
-        Style, about, about_bytes, between, bytes, first_items, first_width, gb, gb_short, gb1,
-        milli, millions, second, size, span, thousands, window, wrap,
+        Style, about, about_bytes, age, age_between, between, bytes, disk_size, first_items,
+        first_width, gb, gb_short, gb1, milli, millions, rounded, second, size, span, thousands,
+        window,
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
@@ -473,6 +509,46 @@ mod tests {
         assert_eq!(millions(2_950_000), "3.0 M");
         assert_eq!(thousands(1_234_567), "1,234,567");
         assert_eq!(thousands(999), "999");
+    }
+
+    // Property: a size on a disk has the digits that a reader needs and no more, and a count of a million or more is
+    // short on a terminal alone, at each boundary and at the largest value. Source of truth: the examples of
+    // docs/spec/cli.md#status, #first-screen and #output; the rest by hand.
+    #[test]
+    fn short_sizes_and_counts() {
+        for (b, want) in [
+            (0, "0 MB"),
+            (49_999_999, "50 MB"),
+            (50_000_000, "0.1 GB"),
+            (2_400_000_000, "2.4 GB"),
+            (9_999_999_999, "10.0 GB"),
+            (412_004_118_000, "412 GB"),
+            (3_190_000_000_000, "3.19 TB"),
+            (3_600_000_000_000, "3.6 TB"),
+            (4_000_000_000_000, "4 TB"),
+            (u64::MAX, "18446744.07 TB"),
+        ] {
+            assert_eq!(disk_size(b), want, "{b}");
+        }
+        let style = |tty| Style {
+            tty,
+            color: false,
+            quiet: false,
+        };
+        for (n, want) in [
+            (999_999, None),
+            (1_000_000, Some("1.0 M")),
+            (58_240_000, Some("58.2 M")),
+            (99_949_999, Some("99.9 M")),
+            (99_950_000, Some("100 M")),
+            (857_012_345, Some("857 M")),
+            (999_500_000, Some("1.00 billion")),
+            (8_301_234_567, Some("8.30 billion")),
+            (u64::MAX, Some("18,446,744,073.71 billion")),
+        ] {
+            assert_eq!(rounded(&style(true), n).as_deref(), want, "{n}");
+            assert_eq!(rounded(&style(false), n), None);
+        }
     }
 
     // Property: an estimate has two digits, rounded half up, also where the rounding reaches the next unit, at 0 and at
@@ -499,17 +575,10 @@ mod tests {
         assert_eq!(about_bytes(u64::MAX), "18,000,000 TB");
     }
 
-    // Property: a line holds at most `width` characters and the lines joined with spaces are the text; a word wider than
-    // a line starts on a line of its own and goes on in the next ones, with every character. A list shows its count and
-    // at most three items, each cut at 60 characters. Source of truth: docs/spec/cli.md#first-screen, rule 1 and its
-    // example, counted by hand.
+    // Property: a list shows its count and at most three items, each cut at 60 characters. Source of truth:
+    // docs/spec/cli.md#first-screen, rule 1 and its example, counted by hand.
     #[test]
-    fn lines_and_lists_fit() {
-        assert_eq!(wrap("a → bc de", 6), ["a → bc", "de"]);
-        assert_eq!(wrap("a /long/paths b", 5), ["a", "/long", "/path", "s b"]);
-        assert_eq!(wrap("abcde f", 5), ["abcde", "f"]);
-        assert_eq!(wrap("àèìòù→", 5), ["àèìòù", "→"]);
-        assert_eq!(wrap("", 5), [""]);
+    fn lists_fit() {
         assert_eq!(first_items("relay", &["a"]), "1 relay: a");
         assert_eq!(first_items("relay", &["a", "b", "c"]), "3 relays: a, b, c");
         assert_eq!(
@@ -554,6 +623,27 @@ mod tests {
         assert_eq!(span(111_600_000), "31 h");
         assert_eq!(span(528_781_000), "6 d 3 h");
         assert_eq!(between(10, 5), "0.0 s");
+    }
+
+    // Property: an age is never above the time that passed: whole minutes from 1 min on, the hours of a day from 48 h
+    // on, 0 for a clock set back. Source of truth: the ages of the examples of docs/spec/cli.md#status, by hand.
+    #[test]
+    fn ages() {
+        for (ms, want) in [
+            (0, "0 s"),
+            (59_999, "59 s"),
+            (60_000, "1 min"),
+            (1_919_000, "31 min"),
+            (7_859_000, "2 h 10 min"),
+            (111_600_000, "31 h"),
+            (172_799_999, "47 h 59 min"),
+            (529_260_000, "6 d 3 h"),
+            (5_011_200_000, "58 d"),
+        ] {
+            assert_eq!(age(ms), want, "{ms}");
+        }
+        assert_eq!(age_between(10, 5), "0 s");
+        assert_eq!(age_between(i64::MIN, i64::MAX), "106751991167 d 7 h");
     }
 
     // Property: times are UTC from the Unix epoch. Source of truth: `date -u -d @1796790000` = 2026-12-09 04:20:00.

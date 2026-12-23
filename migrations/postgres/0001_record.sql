@@ -105,7 +105,7 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   disk_free  bigint NOT NULL,
   wanted     bigint NOT NULL,
   reason     text NOT NULL,              -- reason of the last change
-  stages     jsonb NOT NULL              -- the stage summary of status --stages
+  stages     jsonb NOT NULL              -- the stage summary of status collect
 );
 
 CREATE TABLE relay_status (              -- one row per relay, upserted at the 10 s tick when values change
@@ -194,7 +194,7 @@ CREATE TABLE relay_state_log (           -- every change of state, health or rou
 CREATE TABLE derived (                   -- one row per derived table: the checkpoint
   tbl      text PRIMARY KEY,
   done_ins integer NOT NULL,             -- last insert day done
-  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; nothing reads it
+  epoch    integer NOT NULL DEFAULT 1,   -- rebuild number; a run of a whole table reads it before and after (statistics.md#monthly-whole)
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
