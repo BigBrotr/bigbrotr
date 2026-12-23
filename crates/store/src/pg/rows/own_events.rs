@@ -159,6 +159,43 @@ pub async fn due(
     .collect()
 }
 
+/// What `status census` counts of the own events and their sends (docs/spec/census.md#reading).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counts {
+    /// The events of the table: the newest one of each address, so an event that a newer one replaced is in no count.
+    pub signed: u64,
+    /// The sends of those events answered `OK true`.
+    pub acknowledged: u64,
+    /// The sends that wait for their first try or the next one.
+    pub waiting: u64,
+}
+
+/// The events with a `created_at` and the sends done at `since` or later, and the sends that wait at `now`: not done,
+/// their event not past its `send_until`, as in `due`.
+pub async fn counts(
+    c: &impl GenericClient,
+    since: SystemTime,
+    now: SystemTime,
+) -> Result<Counts, Error> {
+    let at = "count the own events";
+    let r = c
+        .query_one(
+            "SELECT (SELECT count(*) FROM own_events WHERE to_timestamp(created_at) >= $1), \
+               count(*) FILTER (WHERE s.sent_at >= $1), \
+               count(*) FILTER (WHERE s.sent_at IS NULL AND (e.send_until IS NULL OR e.send_until > $2)) \
+             FROM own_event_send s JOIN own_events e ON e.id = s.event",
+            &[&since, &now],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let n = |i| get::<i64>(&r, i, at).map(|n| u64::try_from(n).unwrap_or(0));
+    Ok(Counts {
+        signed: n(0)?,
+        acknowledged: n(1)?,
+        waiting: n(2)?,
+    })
+}
+
 /// Records one try of the send of event `id` to `relay_url` with the last `answer`. False when the send is not there:
 /// a newer event took the address while the try ran. The count stops at the largest `smallint`: a send with no end
 /// tries again every 30 minutes for years.

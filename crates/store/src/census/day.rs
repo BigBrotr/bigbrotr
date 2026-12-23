@@ -1,0 +1,138 @@
+//! What `status census` counts since a time, the 24 h before its read (docs/spec/census.md#reading): discovery and the
+//! life cycle, the median open of a set of relays, the write probe and the own events. `health census` asks for
+//! `Store::census_status` every few seconds, so these reads are doors of their own.
+
+use std::collections::HashMap;
+use std::time::SystemTime;
+
+use bigbrotr_core::RelayId;
+use serde::Deserialize;
+
+use super::count;
+use crate::coverage::unix_ms;
+use crate::pg::Again;
+use crate::pg::rows::own_events;
+use crate::writer::COLLECT_METHOD;
+use crate::{Error, Store, ch_error, pg_error};
+
+/// Discovery and the life cycle.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Life {
+    /// The relays and the candidates by `discovered_at`: a candidate that became a relay left its row, so none counts
+    /// twice.
+    pub discovered: u64,
+    /// The `relay_state_log` rows with reason `validated`.
+    pub validated: u64,
+    /// The rows to state `alias` of an alias test or a re-test.
+    pub aliases_found: u64,
+    /// The rows that set health `down`: a row that finds the relay `down` changed its round outcome alone.
+    pub went_down: u64,
+    /// The rows that set health `up` on a relay whose row before has it `down`.
+    pub came_back: u64,
+}
+
+/// The `write` rows of the write probe, by status.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clickhouse::Row, Deserialize)]
+pub struct Writes {
+    /// The relays with a row.
+    pub relays: u64,
+    pub ok: u64,
+    pub fail: u64,
+    pub skip: u64,
+    pub unknown: u64,
+}
+
+impl Store {
+    /// Discovery and the life cycle since `since`, from one committed state.
+    pub async fn life_since(&self, since: SystemTime) -> Result<Life, Error> {
+        let at = "count discovery and the life cycle";
+        self.postgres_run(Again::Always, |pg| async move {
+            // The row before is read by the primary key, for the rows of the time alone.
+            let r = pg
+                .query_one(
+                    "SELECT (SELECT count(*) FROM relay WHERE network <> 'import' AND discovered_at >= $1) \
+                          + (SELECT count(*) FROM candidate WHERE discovered_at >= $1), \
+                       count(*) FILTER (WHERE l.reason = 'validated'), \
+                       count(*) FILTER (WHERE l.to_state = 'alias' AND l.reason IN ('alias-test', 'alias-retest')), \
+                       count(*) FILTER (WHERE l.health = 'down' AND b.health IS DISTINCT FROM 'down'), \
+                       count(*) FILTER (WHERE l.health = 'up' AND b.health = 'down') \
+                     FROM relay_state_log l LEFT JOIN LATERAL \
+                       (SELECT p.health FROM relay_state_log p WHERE p.relay = l.relay AND p.at < l.at \
+                        ORDER BY p.at DESC LIMIT 1) AS b ON l.health IN ('up', 'down') \
+                     WHERE l.at >= $1",
+                    &[&since],
+                )
+                .await
+                .map_err(pg_error(at))?;
+            Ok(Life {
+                discovered: count(&r, 0, at)?,
+                validated: count(&r, 1, at)?,
+                aliases_found: count(&r, 2, at)?,
+                went_down: count(&r, 3, at)?,
+                came_back: count(&r, 4, at)?,
+            })
+        })
+        .await
+    }
+
+    /// For each set of `sets`, in order, the median `ms` of the `ok` census `open` rows of its relays since `since`,
+    /// of the nearest rank, so it is a measured `ms`; `None` with no such row.
+    pub async fn open_p50_since<S: AsRef<[RelayId]>>(
+        &self,
+        sets: &[S],
+        since: SystemTime,
+    ) -> Result<Vec<Option<u32>>, Error> {
+        let rows: Vec<(u32, Vec<u32>)> = self
+            .clickhouse()
+            .query(&format!(
+                "SELECT relay, groupArray(assumeNotNull(ms)) FROM checks \
+                 WHERE type = 'open' AND method < {COLLECT_METHOD} AND status = 'ok' AND ms IS NOT NULL \
+                   AND at >= fromUnixTimestamp64Milli(?) GROUP BY relay"
+            ))
+            .bind(unix_ms(since))
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the open times"))?;
+        let of_relay: HashMap<u32, Vec<u32>> = rows.into_iter().collect();
+        Ok(sets
+            .iter()
+            .map(|set| {
+                let of = set.as_ref().iter().filter_map(|r| of_relay.get(&r.0));
+                median(of.flatten().copied().collect())
+            })
+            .collect())
+    }
+
+    /// The `write` rows since `since`.
+    pub async fn writes_since(&self, since: SystemTime) -> Result<Writes, Error> {
+        self.clickhouse()
+            .query(
+                "SELECT uniqExact(relay) AS relays, countIf(status = 'ok') AS ok, countIf(status = 'fail') AS fail, \
+                   countIf(status = 'skip') AS skip, countIf(status = 'unknown') AS unknown \
+                 FROM checks WHERE type = 'write' AND at >= fromUnixTimestamp64Milli(?)",
+            )
+            .bind(unix_ms(since))
+            .fetch_one()
+            .await
+            .map_err(ch_error("count the rows of the write probe"))
+    }
+
+    /// The own events signed and the sends acknowledged since `since`, and the sends that wait at `now`
+    /// (`own_events::counts`).
+    pub async fn own_events_since(
+        &self,
+        since: SystemTime,
+        now: SystemTime,
+    ) -> Result<own_events::Counts, Error> {
+        self.postgres_run(Again::Always, |pg| async move {
+            own_events::counts(pg, since, now).await
+        })
+        .await
+    }
+}
+
+/// The value of rank ⌈n/2⌉.
+fn median(mut ms: Vec<u32>) -> Option<u32> {
+    let rank = ms.len().checked_sub(1)? / 2;
+    Some(*ms.select_nth_unstable(rank).1)
+}

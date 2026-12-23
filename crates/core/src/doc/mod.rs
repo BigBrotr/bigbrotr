@@ -407,6 +407,18 @@ pub enum Network {
     Loki,
 }
 
+impl From<crate::url::Network> for Network {
+    fn from(n: crate::url::Network) -> Network {
+        use crate::url::Network as Url;
+        match n {
+            Url::Clearnet => Network::Clearnet,
+            Url::Tor => Network::Tor,
+            Url::I2p => Network::I2p,
+            Url::Loki => Network::Loki,
+        }
+    }
+}
+
 /// The status of a census check (docs/spec/census.md#check-result).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
