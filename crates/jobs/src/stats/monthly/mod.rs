@@ -198,15 +198,10 @@ pub async fn run(
     ran.map(Some)
 }
 
-/// Every month of `table` that has ended, the oldest first: the rebuild of a monthly table
-/// (docs/spec/statistics.md#rebuild). A month that ran before and has no pair any more becomes empty. The caller holds
-/// the lock of the rebuild on `session`.
-pub async fn all(
-    job: Job<'_>,
-    session: &Session,
-    table: Table,
-    k: u64,
-) -> Result<Vec<(u32, Run)>, Error> {
+/// The months of `table` that a rebuild runs, the oldest first: each one that has ended
+/// (docs/spec/statistics.md#rebuild). A month that ran before and has no pair any more is one of them: its run leaves it
+/// empty.
+pub async fn months(job: Job<'_>, session: &Session, table: Table) -> Result<Vec<u32>, Error> {
     let Some(day) = as_of(session).await? else {
         return Ok(Vec::new());
     };
@@ -217,10 +212,8 @@ pub async fn all(
     months.dedup();
     let mut done = Vec::new();
     for month in months {
-        if ended(month, day)?
-            && let Some(ran) = run(job, session, table, month, k).await?
-        {
-            done.push((month, ran));
+        if ended(month, day)? {
+            done.push(month);
         }
     }
     Ok(done)

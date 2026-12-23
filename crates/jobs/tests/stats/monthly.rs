@@ -221,9 +221,12 @@ async fn month_kept_after_source_removed() {
     pairs(&rig, "2026-12-05", D, 1).await;
     rig.checkpoint("relay_day", JANUARY, "ok").await;
     let november = rig.read(ROWS).await;
-    let all = monthly::all(rig.job(), &session(&rig).await, TABLE, ONE)
-        .await
-        .unwrap();
+    let session = session(&rig).await;
+    let mut all = Vec::new();
+    for month in monthly::months(rig.job(), &session, TABLE).await.unwrap() {
+        let ran = monthly::run(rig.job(), &session, TABLE, month, ONE).await;
+        all.push((month, ran.unwrap().unwrap()));
+    }
     let expected = [
         (202_610, Run::Kept { prune: id }),
         (202_611, Run::Kept { prune: 77 }),

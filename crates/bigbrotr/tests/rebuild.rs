@@ -1,7 +1,8 @@
 //! `bigbrotr rebuild <table>` through the binary on the engines of compose.yaml (docs/spec/cli.md#rebuild):
-//! the refusal of a table that is no locator and of a run without a checked file, a locator built again from `events`,
-//! the guards of the file with collect stopped, and a second runner while the job lock is held. The record is written
-//! here with SQL, so the chain wrote no locator row for it.
+//! the refusal of a table that no rebuild takes and of a run without a checked file, a locator built again from
+//! `events`, the guards of the file with collect stopped, a second runner while the job lock is held, and a statistics
+//! table built again from the record, with and without its removed months. The record is written here with SQL, so the
+//! chain wrote no locator row for it.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
@@ -14,6 +15,11 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::url::canonical;
+use bigbrotr_store::canon;
+use bigbrotr_store::chain::Wall;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::ops::prune::{self, History, Month};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::testkit::TempDb;
@@ -208,12 +214,13 @@ async fn with_go_ahead(
 }
 
 // Property: `rebuild` of a record table (`events`, `sightings`, also with `--drop-removed`), of a name that
-// is no table, of a name with SQL in it or of a locator in upper case exits 2 with the reason of
-// `ops::rebuild::locator`, and the record, `id_index` and the `derived` rows stay as they were. Source of truth:
-// docs/spec/cli.md#rebuild ("A record table is refused with exit 2"), docs/spec/cli.md#exit-codes; the rows written
-// here.
+// is no table, of a name with SQL in it or of a locator in upper case exits 2 and names each table that a rebuild takes;
+// so does a locator with `--drop-removed`, which has no removed month, and `--dry-run` or `--confirm` without
+// `--drop-removed`. The record, `id_index` and the `derived` rows stay as they were. Source of truth:
+// docs/spec/cli.md#rebuild ("A record table is refused with exit 2", "a locator has no removed month to drop"),
+// docs/spec/cli.md#exit-codes and #rules; the tables of docs/spec/statistics.md#rebuild; the rows written here.
 #[tokio::test]
-async fn refuses_what_is_no_locator() {
+async fn refuses_what_no_rebuild_takes() {
     let db = TempDb::new().await;
     record(&db).await;
     let planted = stray(&db).await;
@@ -230,8 +237,32 @@ async fn refuses_what_is_no_locator() {
     ] {
         let out = bigbrotr(db.name(), &file, args);
         assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
-        let reason = bigbrotr_store::ops::rebuild::locator(args[1]).unwrap_err();
-        assert!(stderr(&out).contains(&reason), "{args:?}: {}", stderr(&out));
+        let said = stderr(&out);
+        for table in [
+            "id_index",
+            "by_author",
+            "relay_day",
+            "active_authors",
+            "overlap",
+        ] {
+            assert!(said.contains(table), "{args:?}: {said}");
+        }
+        assert_eq!(state(&db).await, before, "{args:?}");
+    }
+    for (args, reason) in [
+        (
+            &["rebuild", "id_index", "--drop-removed"][..],
+            "a locator has no removed month to drop",
+        ),
+        (&["rebuild", "relay_day", "--dry-run"], "--drop-removed"),
+        (
+            &["rebuild", "relay_day", "--confirm=relay_day"],
+            "--drop-removed",
+        ),
+    ] {
+        let out = bigbrotr(db.name(), &file, args);
+        assert_eq!(out.status.code(), Some(2), "{args:?}: {}", stderr(&out));
+        assert!(stderr(&out).contains(reason), "{args:?}: {}", stderr(&out));
         assert_eq!(state(&db).await, before, "{args:?}");
     }
     // The refusal comes before the file and the engines: without the file and their addresses it is the same.
@@ -379,12 +410,7 @@ async fn command_at_the_top_level() {
     let last: Vec<&str> = lines[months.len() + 2].split('\t').collect();
     assert_eq!(last[..3], ["id_index", "rebuilt", "5"], "{text}");
 
-    let out = with_go_ahead(
-        &db,
-        &collect,
-        &["rebuild", "id_index", "--json", "--drop-removed"],
-    )
-    .await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "id_index", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let raw = String::from_utf8(out.stdout).unwrap();
     assert_eq!(raw.lines().count(), 1, "{raw}");
@@ -395,6 +421,10 @@ async fn command_at_the_top_level() {
     let doc: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(doc["table"], "id_index");
     assert_eq!(doc["statistics"], Value::Null);
+    assert_eq!(
+        (&doc["dry_run"], &doc["drop"]),
+        (&Value::Bool(false), &Value::Null)
+    );
     let named: Vec<&str> = doc["months"]
         .as_array()
         .unwrap()
@@ -553,4 +583,587 @@ async fn restricted_user_changes_nothing() {
     let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(doc["type"], "/docs/problems#store-privilege", "{doc}");
     assert_eq!(state(&db).await, before);
+}
+
+/// 2024-11-05, 2024-12-05 and 2025-01-05, 00:00 UTC: a day in each of three months.
+const NOVEMBER: u64 = 1_730_764_800;
+const DECEMBER: u64 = 1_733_356_800;
+const JANUARY: u64 = 1_736_035_200;
+/// The first insert day of the record of the statistics tests.
+const INS: u64 = 20_200;
+
+/// The relays 1 and 2, two addresses of one host.
+const A: &str = "wss://a.example";
+const B: &str = "wss://a.example/b";
+
+/// A database with the relays 1, 2 and 3, a loaded relay map in which each is itself, and the event `n` of the author
+/// `n % 2` on the relays `on`, each with its insert day, for each of six events in three months. Collect holds its lock,
+/// and every day before today is closed.
+async fn observed() -> (TempDb, CollectLock) {
+    let db = record::database().await;
+    let relays = [(1, A, 1), (2, B, 1), (3, "wss://c.example", 3)]
+        .map(|(id, url, host)| record::R::active(id, url, host, "up"));
+    record::registry(&db, &relays, record::now_ms()).await;
+    for (n, at, on) in [
+        (1, NOVEMBER, &[(1, INS), (2, INS + 1)][..]),
+        (2, NOVEMBER + 60, &[(1, INS)]),
+        (3, NOVEMBER + 86_400, &[(3, INS)]),
+        (4, DECEMBER, &[(1, INS + 1), (1, INS + 2)]),
+        (5, JANUARY, &[(1, INS), (2, INS)]),
+        (6, JANUARY + 60, &[(2, INS + 2), (3, INS)]),
+    ] {
+        observe(&db, n, at, on).await;
+    }
+    let collect = db.store().collect_lock().await.unwrap();
+    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
+    (db, collect)
+}
+
+async fn observe(db: &TempDb, n: u64, at: u64, on: &[(u32, u64)]) {
+    let ins = on.iter().map(|&(_, ins)| ins).min().unwrap();
+    record::ch(
+        db,
+        &format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
+             VALUES (1, unhex('{}'), {at}, unhex('{}'), [], 1, 'full', {ins})",
+            record::hex_of(0xaa, n % 2),
+            record::hex_of(0xee, n)
+        ),
+    )
+    .await;
+    for (nth, (relay, ins)) in on.iter().enumerate() {
+        let method = ["live", "req"][nth];
+        record::ch(
+            db,
+            &format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 VALUES ({at}, unhex('{}'), {relay}, '{method}', 0, toDateTime64({ins} * 86400, 3, 'UTC'), {ins}, 1)",
+                record::hex_of(0xee, n)
+            ),
+        )
+        .await;
+    }
+}
+
+/// The rows of `relay_day` that count something, as `relay day ins n`.
+async fn relay_day(db: &TempDb) -> BTreeSet<String> {
+    rows(
+        db,
+        "SELECT concat(toString(relay), ' ', toString(day), ' ', toString(ins), ' ', toString(n)) \
+         FROM relay_day FINAL WHERE n != 0",
+    )
+    .await
+}
+
+/// `relay_day` built here from the record: each pair of an event and a relay `of` counts on the day of the event, on the
+/// first insert day of the pair (docs/spec/statistics.md#rules).
+async fn pairs(db: &TempDb, of: &str) -> BTreeSet<String> {
+    rows(
+        db,
+        &format!(
+            "SELECT concat(toString(r), ' ', toString(toDate(toDateTime(created_at, 'UTC'))), ' ', toString(first), ' ', \
+                           toString(count())) \
+             FROM (SELECT {of} AS r, created_at, id, min(ins) AS first FROM sightings GROUP BY r, created_at, id) \
+             GROUP BY r, toDate(toDateTime(created_at, 'UTC')), first"
+        ),
+    )
+    .await
+}
+
+/// The `derived` and the `job` rows, which every rebuild writes.
+async fn traces(db: &TempDb) -> Vec<String> {
+    let sql = "SELECT concat_ws(' ', tbl, epoch, done_ins, state) FROM derived \
+               UNION ALL SELECT concat_ws(' ', id, name, state) FROM job ORDER BY 1";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+fn json(out: &Output) -> Value {
+    serde_json::from_slice(&out.stdout).unwrap_or_else(|_| panic!("{}", stderr(out)))
+}
+
+// Property: `rebuild relay_day` prints its first line with the next epoch and the last closed insert day, the line
+// `stop`, one line per month oldest first, and the last line with the count of rows; it exits 0, and the table equals the
+// build from the record by this test's SQL, though it held a row that no event has. A table made from another one is
+// refused with the command that builds that one, and after it is made in one step, also when it gets no row. A monthly
+// table says that its months change one by one. Before the first insert day is closed the command says so and writes
+// nothing. Source of truth: docs/spec/cli.md#rebuild, docs/spec/statistics.md#rebuild, the record written here.
+#[tokio::test]
+async fn statistics_from_the_record() {
+    let empty = TempDb::new().await;
+    let out = bigbrotr(
+        empty.name(),
+        &config(&empty, None),
+        &["rebuild", "relay_day"],
+    );
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(
+        stderr(&out).contains("no day is closed yet"),
+        "{}",
+        stderr(&out)
+    );
+    assert_eq!(traces(&empty).await, Vec::<String>::new());
+
+    let (db, collect) = observed().await;
+    record::ch(
+        &db,
+        "INSERT INTO relay_day (relay, day, ins, n) VALUES (2, '2024-11-20', 20200, 99)",
+    )
+    .await;
+    let want = pairs(&db, "relay").await;
+    assert_eq!(want.len(), 8, "{want:?}");
+    let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(relay_day(&db).await, want);
+    let done: i32 = db
+        .postgres()
+        .query_one("SELECT done_ins FROM derived WHERE tbl = 'relay_day'", &[])
+        .await
+        .unwrap()
+        .get(0);
+    let day = rows(&db, &format!("SELECT toString(toDate({done}))")).await;
+    let day = day.first().unwrap();
+    let text = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 6, "{text}");
+    assert_eq!(
+        lines[..2],
+        [
+            format!("relay_day · epoch 0 → 1 · up to insert day {day} · 3 months"),
+            "stop\tsafe\tthe old table answers until the last step; the same command starts the table again".to_owned()
+        ]
+    );
+    for (line, month) in lines[2..5].iter().zip(["2024-11", "2024-12", "2025-01"]) {
+        assert!(line.starts_with(&format!("{month}\tok\t")), "{text}");
+    }
+    assert!(lines[5].starts_with("relay_day\trebuilt\t3\t"), "{text}");
+    assert!(lines[5].ends_with(&format!("\t1\t{day}\t8")), "{text}");
+
+    let out = with_go_ahead(&db, &collect, &["rebuild", "follows", "--json"]).await;
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild current");
+    let out = with_go_ahead(&db, &collect, &["rebuild", "current", "-q"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let out = with_go_ahead(&db, &collect, &["rebuild", "follows"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = String::from_utf8(out.stdout).unwrap();
+    // The refused run began too.
+    assert!(text.contains(" · in one step\n"), "{text}");
+    assert!(text.ends_with(&format!("\t{day}\t0\n")), "{text}");
+
+    let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    let detail = doc["stop"]["detail"].as_str().unwrap();
+    assert!(
+        detail.starts_with("the old rows of a month answer"),
+        "{doc}"
+    );
+    assert_eq!(doc["months"].as_array().unwrap().len(), 3, "{doc}");
+    assert_eq!(doc["months"][0]["month"], "2024-11");
+}
+
+/// The view that stands for the `governor` row of collect, with the time `at` and the state `bulk`, and counts each read
+/// of it in the sequence `asks`.
+fn governor(at: &str, bulk: &str) -> String {
+    format!(
+        "CREATE OR REPLACE VIEW governor AS SELECT id, {at} AS at, credit, cap, epoch_ms, live, \
+           CASE WHEN nextval('asks') > 0 THEN {bulk} END AS bulk, guard, p, m, l, delayed, rejected, disk_free, \
+           wanted, reason, stages FROM governor_row"
+    )
+}
+
+/// Puts the view of `governor` in the place of the table.
+async fn count_asks(db: &TempDb, at: &str, bulk: &str) {
+    row::upsert(db.postgres(), &go_ahead()).await.unwrap();
+    let table = "ALTER TABLE governor RENAME TO governor_row; CREATE SEQUENCE asks; ";
+    record::pg(db, &format!("{table}{}", governor(at, bulk))).await;
+}
+
+async fn asks(db: &TempDb) -> i64 {
+    let row = db
+        .postgres()
+        .query_one("SELECT last_value FROM asks", &[])
+        .await;
+    row.unwrap().get(0)
+}
+
+/// Waits until the process asked for the go-ahead `n` more times.
+async fn asked_again(db: &TempDb, n: i64) {
+    let from = asks(db).await;
+    tokio::time::timeout(DEADLINE, async { while asks(db).await < from + n {} })
+        .await
+        .unwrap();
+}
+
+fn spawned(db: &TempDb, args: &[&str]) -> std::process::Child {
+    command("bigbrotr", db.name(), &config(db, None), args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap()
+}
+
+// Property: while collect runs and its row says `pause`, or says `may_start` and is older than 30 s, `rebuild relay_day`
+// says what it will do and starts no month, however often it asks: no working table gets a row and the table keeps the
+// row that it has. With a fresh `may_start` it ends. Source of truth: docs/spec/flow.md#governor (a job reads the row
+// before each step), the asks counted by the database, the tables by SQL.
+#[tokio::test]
+async fn statistics_wait_for_the_governor() {
+    let (db, _collect) = observed().await;
+    record::ch(
+        &db,
+        "INSERT INTO relay_day (relay, day, ins, n) VALUES (2, '2024-11-20', 20200, 99)",
+    )
+    .await;
+    count_asks(&db, "now()", "'pause'").await;
+    let mut child = spawned(&db, &["rebuild", "relay_day"]);
+    let mut shown = BufReader::new(child.stdout.take().unwrap());
+    let mut first = String::new();
+    shown.read_line(&mut first).unwrap();
+    assert!(first.ends_with(" · 3 months\n"), "{first}");
+    for (at, bulk) in [
+        ("now()", "'pause'"),
+        ("now() - interval '1 minute'", "'may_start'"),
+    ] {
+        record::pg(&db, &governor(at, bulk)).await;
+        asked_again(&db, 3).await;
+        let read = "SELECT toString(count()) FROM (SELECT 1 FROM day_pairs UNION ALL SELECT 1 FROM day_events)";
+        assert_eq!(rows(&db, read).await, BTreeSet::from(["0".to_owned()]));
+        assert_eq!(
+            relay_day(&db).await,
+            BTreeSet::from(["2 2024-11-20 20200 99".to_owned()])
+        );
+        assert!(child.try_wait().unwrap().is_none());
+    }
+    record::pg(&db, &governor("now()", "'may_start'")).await;
+    let mut rest = String::new();
+    shown.read_to_string(&mut rest).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0));
+    assert_eq!(rest.lines().count(), 5, "{rest}");
+    assert_eq!(relay_day(&db).await, pairs(&db, "relay").await);
+}
+
+// Property: SIGINT between two months of `rebuild relay_day` ends it with exit 130 and says how many months it read;
+// the table keeps every row that it had, its state is `rebuilding`, and no process holds its lock. The same command then
+// builds the whole table. The governor holds the run in its middle: the go-ahead ends at half of the asks of a whole run,
+// counted before. Source of truth: docs/spec/cli.md#output (`stop`) and #exit-codes, the rows before, the record.
+#[tokio::test]
+async fn statistics_interrupted_then_again() {
+    let (db, _collect) = observed().await;
+    count_asks(&db, "now()", "'may_start'").await;
+    let whole = asks(&db).await;
+    let args = ["rebuild", "relay_day"];
+    let out = bigbrotr(db.name(), &config(&db, None), &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let half = whole + (asks(&db).await - whole) / 2;
+    observe(&db, 7, DECEMBER + 120, &[(2, INS + 3)]).await;
+    let before = relay_day(&db).await;
+
+    let held = format!("CASE WHEN currval('asks') <= {half} THEN 'may_start' ELSE 'pause' END");
+    let restart = "ALTER SEQUENCE asks RESTART; ";
+    record::pg(&db, &format!("{restart}{}", governor("now()", &held))).await;
+    let child = spawned(&db, &args);
+    tokio::time::timeout(DEADLINE, async { while asks(&db).await < half + 2 {} })
+        .await
+        .unwrap();
+    let pid = child.id().to_string();
+    let sent = Command::new("kill").args(["-INT", &pid]).status().unwrap();
+    assert!(sent.success());
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(130), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    let months = text.lines().filter(|l| l.contains("\tok\t")).count();
+    assert!((1..3).contains(&months), "{text}");
+    let count = format!("rebuild relay_day stopped after {months} month");
+    assert!(stderr(&out).contains(&count), "{}", stderr(&out));
+    assert!(stderr(&out).contains("bigbrotr rebuild relay_day"));
+    assert_eq!(relay_day(&db).await, before);
+    let left = traces(&db).await;
+    assert!(
+        left.iter()
+            .any(|row| row.starts_with("relay_day 2 ") && row.ends_with(" rebuilding")),
+        "{left:?}"
+    );
+
+    record::pg(&db, &governor("now()", "'may_start'")).await;
+    let out = bigbrotr(db.name(), &config(&db, None), &args);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let after = relay_day(&db).await;
+    assert_eq!(after, pairs(&db, "relay").await);
+    assert_ne!(after, before);
+}
+
+/// `observed` with a whole `relay_day`, after `prune --before 2025-01`: the months 2024-11 and 2024-12 are gone from the
+/// record.
+async fn pruned() -> (TempDb, CollectLock) {
+    let (db, collect) = observed().await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day", "-q"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    drop(collect);
+    let month = Month::parse("2025-01").unwrap();
+    prune::before(db.store(), month, History::LiveOnly, Some("2025-01"), false)
+        .await
+        .unwrap();
+    let collect = db.store().collect_lock().await.unwrap();
+    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
+    (db, collect)
+}
+
+/// The whole command that a refusal prints.
+const WAY_ON: &str = "bigbrotr rebuild relay_day --drop-removed --confirm=relay_day";
+const FOR_GOOD: &str =
+    "these numbers cannot be computed again: the record rows of these months are gone";
+
+// Property: `rebuild relay_day --drop-removed` takes nothing without the name of the table. Outside a terminal with no
+// `--confirm` it prints the plan and exits 2 with the whole command; a `--confirm` of another name, and another name or
+// no name typed on a terminal, exit 2 too. `--dry-run` prints the two removed months and the rows of the table in them,
+// and exits 0, with no `governor` row to wait for. After each of them the table, its checkpoint and the job rows are as
+// before. Source of truth: docs/spec/cli.md#rebuild and #rules, and this test's SQL.
+#[tokio::test]
+async fn drop_removed_asks() {
+    let (db, _collect) = pruned().await;
+    record::pg(&db, "DELETE FROM governor").await;
+    let before = (relay_day(&db).await, traces(&db).await);
+    let gone =
+        "SELECT toString(count()) FROM relay_day FINAL WHERE toYYYYMM(day) IN (202411, 202412)";
+    let gone = rows(&db, gone).await;
+    assert_eq!(gone, BTreeSet::from(["4".to_owned()]));
+    let file = config(&db, None);
+    let run = |args: &[&str]| {
+        let args = [&["rebuild", "relay_day", "--drop-removed"], args].concat();
+        bigbrotr(db.name(), &file, &args)
+    };
+    let plan = format!("plan\tdrop\trelay_day\t2024-11,2024-12\t4\n{FOR_GOOD}\n");
+
+    let out = run(&[]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains(WAY_ON), "{}", stderr(&out));
+    assert_eq!(String::from_utf8_lossy(&out.stdout), plan);
+    let out = run(&["--confirm=relay_days", "--json"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert_eq!(json(&out)["fix"][0], WAY_ON);
+    let out = run(&["--dry-run"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let shown = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(shown, format!("{plan}dry run: nothing was changed\n"));
+    let out = run(&["--dry-run", "--json"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let doc = json(&out);
+    assert_eq!(
+        doc["drop"],
+        serde_json::json!({ "months": ["2024-11", "2024-12"], "rows": 4 })
+    );
+    assert_eq!(
+        (&doc["dry_run"], &doc["statistics"]),
+        (&Value::Bool(true), &Value::Null)
+    );
+    for answer in ["relay_days\n", "\n", ""] {
+        let (code, shown) = on_a_terminal(&db, "relay_day", answer);
+        assert_eq!(code, Some(2), "{shown}");
+        assert!(
+            shown.contains("drop 2 months of relay_day · 4 rows · 2024-11 → 2024-12"),
+            "{shown}"
+        );
+        assert!(shown.contains("Type the table to confirm: "), "{shown}");
+        assert!(shown.contains(WAY_ON), "{shown}");
+    }
+    assert_eq!((relay_day(&db).await, traces(&db).await), before);
+}
+
+/// `rebuild <table> --drop-removed` on a terminal where a person types `answer`.
+fn on_a_terminal(db: &TempDb, table: &str, answer: &str) -> (Option<i32>, String) {
+    let file = config(db, None);
+    let args = [
+        "-c",
+        file.to_str().unwrap(),
+        "rebuild",
+        table,
+        "--drop-removed",
+    ];
+    let of_the_run = command("bigbrotr", db.name(), &file, &[]);
+    common::terminal::run(&args, answer, |script| {
+        script.env_remove("BIGBROTR_CONFIG");
+        for (name, value) in of_the_run.get_envs() {
+            if let Some(value) = value {
+                script.env(name, value);
+            }
+        }
+    })
+}
+
+// Property: without `--drop-removed` a rebuild keeps the rows of the two removed months. With it and the name of the
+// table, given by `--confirm` or typed on a terminal, no row of them is left, every other month equals its rows before,
+// and the document names the months of the plan. With no removed month left it says so and rebuilds with no question,
+// outside a terminal too. Source of truth: docs/spec/cli.md#rebuild, and the rows before.
+#[tokio::test]
+async fn drop_removed_confirmed() {
+    let (db, collect) = pruned().await;
+    let before = relay_day(&db).await;
+    let january: BTreeSet<String> = before
+        .iter()
+        .filter(|r| r.contains(" 2025-01-"))
+        .cloned()
+        .collect();
+    assert_eq!((before.len(), january.len()), (8, 4));
+    let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day", "--json"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(json(&out)["drop"], Value::Null);
+    assert_eq!(relay_day(&db).await, before);
+    let out = with_go_ahead(&db, &collect, &["rebuild", "kind_day", "-q"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+
+    let args = &[
+        "rebuild",
+        "relay_day",
+        "--drop-removed",
+        "--confirm=relay_day",
+        "--json",
+    ];
+    let out = with_go_ahead(&db, &collect, args).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(relay_day(&db).await, january);
+    let doc = json(&out);
+    let months = serde_json::json!(["2024-11", "2024-12"]);
+    assert_eq!(
+        doc["drop"],
+        serde_json::json!({ "months": months, "rows": 4 })
+    );
+    assert_eq!(doc["statistics"]["not_counted"], months);
+    assert_eq!(doc["statistics"]["rows"], 4);
+    let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day", "--drop-removed"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with("no removed month in relay_day: every row of it stays\n"),
+        "{text}"
+    );
+    assert_eq!(relay_day(&db).await, january);
+
+    // `kind_day` was empty at the prune, so its two months are planted: rows that the record cannot give again.
+    record::ch(
+        &db,
+        "INSERT INTO kind_day (day, kind, ins, n) VALUES ('2024-11-05', 1, 20200, 2), ('2024-12-05', 1, 20201, 1)",
+    )
+    .await;
+    count_asks(&db, "now()", "'may_start'").await;
+    let (code, shown) = on_a_terminal(&db, "kind_day", "kind_day\n");
+    assert_eq!(code, Some(0), "{shown}");
+    assert!(
+        shown.contains("removed months that it counts no more: 2024-11 → 2024-12"),
+        "{shown}"
+    );
+    let left = "SELECT concat(toString(day), ' ', toString(n)) FROM kind_day FINAL";
+    assert_eq!(
+        rows(&db, left).await,
+        BTreeSet::from(["2025-01-05 2".to_owned()])
+    );
+}
+
+// Property: after `relay alias` of b to a, `rebuild kind_day` leaves the relay map as it is, and `rebuild relay_day`
+// writes the next version, loads it and counts the pairs of b under a, an event on both once. The next one finds no
+// change and writes no version. Source of truth: docs/spec/data.md#canonical (trigger 3), the pairs by this test's SQL.
+#[tokio::test]
+async fn statistics_reload_the_relay_map() {
+    let (db, collect) = observed().await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day", "-q"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let co = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let [b, a] = [B, A].map(|url| canonical(url).unwrap());
+    let decided = canon::alias(&co, &b, &a, &Wall).await.unwrap();
+    assert_eq!(decided.exit_code(), 0, "{decided:?}");
+    let map = async || {
+        let sql = "SELECT concat(toString(version), ': ', toString(relay), ' is ', toString(canonical)) FROM relay_canon";
+        rows(&db, sql).await
+    };
+
+    let out = with_go_ahead(&db, &collect, &["rebuild", "kind_day"]).await;
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert_eq!(map().await, BTreeSet::new());
+    assert_eq!(relay_day(&db).await, pairs(&db, "relay").await);
+    for nth in ["the first", "the next"] {
+        let out = with_go_ahead(&db, &collect, &["rebuild", "relay_day"]).await;
+        assert_eq!(out.status.code(), Some(0), "{nth}: {}", stderr(&out));
+        let text = String::from_utf8_lossy(&out.stdout);
+        let loaded = text.starts_with("relay map · version 1 loaded · changes: 1\n");
+        assert_eq!(loaded, nth == "the first", "{text}");
+        assert_eq!(
+            map().await,
+            BTreeSet::from(["1: 2 is 1".to_owned()]),
+            "{nth}"
+        );
+        assert_eq!(
+            relay_day(&db).await,
+            pairs(&db, "if(relay = 2, 1, relay)").await,
+            "{nth}"
+        );
+    }
+}
+
+// Property (race): while another session holds the job lock `rebuild:relay_day`, `rebuild relay_day` exits 1 and changes
+// nothing, also with a confirmed `--drop-removed` and with a change of the relay map that waits. While the daily job
+// holds `day_pass`, it says that it waits and ends after it. Source of truth: docs/spec/data.md#postgresql ("Job lock"),
+// docs/spec/cli.md#rebuild; the locks taken here with the SQL of the spec.
+#[tokio::test]
+async fn statistics_second_runner_exits() {
+    let (db, collect) = pruned().await;
+    record::pg(
+        &db,
+        "UPDATE relay SET state = 'alias', alias_of = 1 WHERE id = 2; \
+         SELECT pg_advisory_lock(hashtext('rebuild:relay_day'))",
+    )
+    .await;
+    let before = (relay_day(&db).await, traces(&db).await);
+    for args in [
+        &["rebuild", "relay_day", "--json"][..],
+        &[
+            "rebuild",
+            "relay_day",
+            "--drop-removed",
+            "--confirm=relay_day",
+            "--json",
+        ],
+    ] {
+        let out = with_go_ahead(&db, &collect, args).await;
+        assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+        assert_eq!(json(&out)["type"], "/docs/problems#rebuild-running");
+        assert_eq!((relay_day(&db).await, traces(&db).await), before);
+        assert_eq!(
+            rows(&db, "SELECT toString(version) FROM relay_canon").await,
+            BTreeSet::new()
+        );
+    }
+    record::pg(
+        &db,
+        "SELECT pg_advisory_unlock(hashtext('rebuild:relay_day')); SELECT pg_advisory_lock(hashtext('day_pass'))",
+    )
+    .await;
+    count_asks(&db, "now()", "'may_start'").await;
+    let mut child = spawned(&db, &["rebuild", "relay_day"]);
+    let mut shown = BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    shown.read_line(&mut line).unwrap();
+    assert_eq!(line, "waits: the daily job or another rebuild runs now\n");
+    assert_eq!((relay_day(&db).await, traces(&db).await), before);
+    record::pg(&db, "SELECT pg_advisory_unlock(hashtext('day_pass'))").await;
+    let mut rest = String::new();
+    shown.read_to_string(&mut rest).unwrap();
+    assert_eq!(child.wait().unwrap().code(), Some(0), "{rest}");
+}
+
+// Property (restricted): as the SQL user `census`, which may not write a statistics table, `rebuild relay_day` exits 2
+// with the privilege problem, and the table keeps its rows. Source of truth: the grants of the migrations,
+// docs/spec/cli.md#exit-codes.
+#[tokio::test]
+async fn statistics_restricted_user() {
+    let (db, _collect) = pruned().await;
+    let before = relay_day(&db).await;
+    count_asks(&db, "now()", "'may_start'").await;
+    let args = ["rebuild", "relay_day", "--json"];
+    let out = command(&db.user("census"), db.name(), &config(&db, None), &args)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert_eq!(json(&out)["type"], "/docs/problems#store-privilege");
+    assert_eq!(relay_day(&db).await, before);
 }
