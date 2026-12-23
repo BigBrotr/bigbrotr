@@ -8,9 +8,9 @@ use serde::{Deserialize, Serialize};
 
 use super::View;
 use super::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, WANTED_HOT, above};
-use crate::config::DiskFreeMin;
+use crate::config::{DiskFreeMin, size};
 use crate::date::Date;
-use crate::render::form::{config_size, float, whole};
+use crate::render::form::{float, whole};
 
 macro_rules! format_word {
     ($name:ident, $word:literal) => {
@@ -349,7 +349,7 @@ impl View {
             disk_free_min: FreeMin {
                 setting: match min {
                     DiskFreeMin::Auto => "auto".to_owned(),
-                    DiskFreeMin::Bytes(b) => config_size(b),
+                    DiskFreeMin::Bytes(b) => size::text(b),
                     DiskFreeMin::Percent(p) => format!("{p}%"),
                 },
                 bytes: guards.refuse,

@@ -4,14 +4,15 @@
 use bigbrotr_core::doc::MemoryUse;
 
 use super::super::form::{
-    DASH, age, age_between, bytes, clock, config_size, count, float, or_dash, percent,
-    percent_whole, ratio, whole, word,
+    DASH, age, age_between, bytes, clock, count, float, or_dash, percent, percent_whole, ratio,
+    whole, word,
 };
 use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{LABEL, last_tick, memory_high, memory_use, no_state, runs, start, state_mark};
 use crate::cli::Style;
+use crate::config::size;
 use crate::status::parts::CollectDoc;
 use crate::status::stages::{
     DEDUPE_FALLBACK, PARTS_HOT, PARTS_STOP, Stages, WANTED_HOT, at_bandwidth,
@@ -237,7 +238,7 @@ fn measured(doc: &CollectDoc, st: &Stages, style: &Style) -> Vec<Row> {
                     Some(b) => meter(
                         style,
                         sockets.history_bytes_per_s / float(b),
-                        &format!("{}/s", config_size(b)),
+                        &format!("{}/s", size::text(b)),
                     ),
                     None => vec!["no bandwidth limit".to_owned()],
                 },
@@ -456,7 +457,7 @@ fn bottleneck(doc: &CollectDoc) -> String {
         .is_some_and(|s| at_bandwidth(s.sockets.history_bytes_60s, bandwidth));
     match (c.bottleneck.as_str(), bandwidth) {
         ("sockets" | "bandwidth", Some(b)) if history => {
-            format!("history bandwidth ({}/s)", config_size(b))
+            format!("history bandwidth ({}/s)", size::text(b))
         }
         (stage, _) => inert_line(stage),
     }

@@ -18,13 +18,14 @@ use bigbrotr_core::doc::{
 };
 
 use super::form::{
-    age, age_between, config_size, count, counted, disk_size, float, gb, gb1, hour_minute, minute,
-    or_dash, rounded, thousands, word,
+    age, age_between, count, counted, disk_size, float, gb, gb1, hour_minute, minute, or_dash,
+    rounded, thousands, word,
 };
 use super::inert::inert_line;
 use super::mark::Mark;
 use super::screen::Screen;
 use crate::cli::Style;
+use crate::config::size;
 
 /// The column of the text of the first screen and of each part.
 pub(crate) const LABEL: usize = 10;
@@ -432,7 +433,7 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
         return;
     };
     let used = or_dash(t.month_bytes, |used| used_of(used, t.cap_bytes));
-    let mut facts = vec![format!("{used} of {} this month", config_size(t.cap_bytes))];
+    let mut facts = vec![format!("{used} of {} this month", size::text(t.cap_bytes))];
     facts.extend(t.cap_reached_ms.map(|at| {
         let what = if at <= doc.as_of_ms {
             "the cap is reached".to_owned()

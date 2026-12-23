@@ -281,6 +281,11 @@ mod tests {
             format!("{red} yyy…")
         );
         assert_eq!(words("aa bbbbbbb c", 4), ["aa", "bbbb", "bbb", "c"]);
+        assert_eq!(words("a → bc de", 7), ["a → bc", "de"]);
+        assert_eq!(words("a /long/paths b", 5), ["a", "/long", "/path", "s b"]);
+        assert_eq!(words("abcde f", 5), ["abcde", "f"]);
+        assert_eq!(words("abcde→", 5), ["abcde", "→"]);
+        assert_eq!(words("", 5), [""]);
         assert_eq!(pad("ab", 4), "ab  ");
         assert_eq!(pad("abcd", 4), "abcd ");
     }

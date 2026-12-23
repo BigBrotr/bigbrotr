@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use super::inert::{LINE_CHARS, inert_cut, inert_line};
 use crate::cli::Style;
-use crate::config::{GB, GIB, KIB, MIB};
+use crate::config::GB;
 use crate::date::Date;
 
 /// `—`: a value that is not measured (docs/spec/cli.md#output, "Not measured").
@@ -19,12 +19,75 @@ pub(crate) const DASH: &str = "—";
 /// The separator between the parts of a line.
 pub(crate) const DOT: &str = " · ";
 
+/// The most characters of one item of `first_items`.
+const ITEM: usize = 60;
+
 const DAY_MS: i64 = 86_400_000;
 
 /// `3.0 M`.
 pub(crate) fn millions(n: u64) -> String {
     let tenths = (n + 50_000) / 100_000;
     format!("{}.{} M", tenths / 10, tenths % 10)
+}
+
+/// An estimate of a count: two digits, with `k`, `M` or `billion`: `3.0 M`, `26 M`, `530 k`.
+pub(crate) fn about(n: u64) -> String {
+    two_digits(
+        n,
+        &[
+            (1_000_000_000, " billion"),
+            (1_000_000, " M"),
+            (1_000, " k"),
+        ],
+        "",
+    )
+}
+
+/// An estimate of a size: two digits: `2.2 TB`, `530 GB`.
+pub(crate) fn about_bytes(n: u64) -> String {
+    let units = [
+        (1_000_000_000_000, " TB"),
+        (1_000_000_000, " GB"),
+        (1_000_000, " MB"),
+        (1_000, " KB"),
+    ];
+    two_digits(n, &units, " B")
+}
+
+/// `n` rounded half up to two digits, in the largest of `units` that it reaches; below them all in `least`.
+fn two_digits(n: u64, units: &[(u64, &str)], least: &str) -> String {
+    let mut step = 1_u64;
+    while n / step >= 100 {
+        step *= 10;
+    }
+    let n = (n / step + u64::from(n % step >= step.div_ceil(2))).saturating_mul(step);
+    match units.iter().find(|(unit, _)| n >= *unit) {
+        Some((unit, name)) if n < 10 * unit => {
+            format!("{}.{}{name}", n / unit, n % unit / (unit / 10))
+        }
+        Some((unit, name)) => format!("{}{name}", thousands(n / unit)),
+        None => format!("{n}{least}"),
+    }
+}
+
+/// A list on a terminal: its count and its first three items, `200 relays: a, b, c … 197 more`; `--json` and a pipe
+/// have it whole.
+pub(crate) fn first_items(noun: &str, items: &[&str]) -> String {
+    let shown: Vec<String> = items.iter().take(3).map(|i| inert_cut(i, ITEM)).collect();
+    let plural = if items.len() == 1 { "" } else { "s" };
+    let mut text = format!(
+        "{} {noun}{plural}: {}",
+        thousands_of(items.len()),
+        shown.join(", ")
+    );
+    if items.len() > shown.len() {
+        let _ = write!(text, " … {} more", thousands_of(items.len() - shown.len()));
+    }
+    text
+}
+
+fn thousands_of(n: usize) -> String {
+    thousands(u64::try_from(n).unwrap_or(u64::MAX))
 }
 
 /// Bytes as GB with two decimals, the form of the shares table (docs/spec/config.md#shares).
@@ -75,32 +138,6 @@ pub(crate) fn disk_size(bytes: u64) -> String {
     } else {
         format!("{} MB", mb(bytes))
     }
-}
-
-/// A size as the configuration file writes it (docs/spec/cli.md#first-screen): `2TB`, `60MB`, `1.5GB`, `512KiB`.
-pub(crate) fn config_size(bytes: u64) -> String {
-    const DECIMAL: [(&str, u64); 4] = [
-        ("TB", 1_000 * GB),
-        ("GB", GB),
-        ("MB", 1_000_000),
-        ("KB", 1_000),
-    ];
-    const BINARY: [(&str, u64); 4] = [("TiB", 1 << 40), ("GiB", GIB), ("MiB", MIB), ("KiB", KIB)];
-    for (unit, scale) in DECIMAL {
-        if bytes >= scale && bytes.is_multiple_of(scale / 10) {
-            let tenths = bytes / (scale / 10);
-            return match tenths % 10 {
-                0 => format!("{}{unit}", tenths / 10),
-                part => format!("{}.{part}{unit}", tenths / 10),
-            };
-        }
-    }
-    for (unit, scale) in BINARY {
-        if bytes >= scale && bytes.is_multiple_of(scale) {
-            return format!("{}{unit}", bytes / scale);
-        }
-    }
-    format!("{bytes}B")
 }
 
 /// Bytes for people: MB below 1 GB, with one decimal below 10 MB; else as `size`.
@@ -445,8 +482,9 @@ impl Listing {
 #[cfg(test)]
 mod tests {
     use super::{
-        Style, age, age_between, between, bytes, config_size, disk_size, first_width, gb, gb_short,
-        gb1, milli, millions, rounded, second, size, span, thousands, window,
+        Style, about, about_bytes, age, age_between, between, bytes, disk_size, first_items,
+        first_width, gb, gb_short, gb1, milli, millions, rounded, second, size, span, thousands,
+        window,
     };
 
     // Property: sizes and counts round to their last digit, half up, in the units of 10^3: GB = 10^9 B. Source of truth:
@@ -467,8 +505,7 @@ mod tests {
         assert_eq!(thousands(999), "999");
     }
 
-    // Property: a size on a disk has the digits that a reader needs and no more, a size of the file reads as the file
-    // writes it, and a count of a million or more is short on a terminal alone, at each boundary and at the largest
+    // Property: a size on a disk has the digits that a reader needs and no more, and a count of a million or more is short on a terminal alone, at each boundary and at the largest
     // value. Source of truth: the examples of docs/spec/cli.md#status, #first-screen and #output, the units of
     // docs/spec/config.md#resources; the rest by hand.
     #[test]
@@ -486,18 +523,6 @@ mod tests {
             (u64::MAX, "18446744.07 TB"),
         ] {
             assert_eq!(disk_size(b), want, "{b}");
-        }
-        for (b, want) in [
-            (2_000_000_000_000, "2TB"),
-            (999_000_000_000_000, "999TB"),
-            (60_000_000, "60MB"),
-            (1_500_000_000, "1.5GB"),
-            (524_288, "512KiB"),
-            (6 << 30, "6GiB"),
-            (999, "999B"),
-            (0, "0B"),
-        ] {
-            assert_eq!(config_size(b), want, "{b}");
         }
         let style = |tty| Style {
             tty,
@@ -518,6 +543,45 @@ mod tests {
             assert_eq!(rounded(&style(true), n).as_deref(), want, "{n}");
             assert_eq!(rounded(&style(false), n), None);
         }
+    }
+
+    // Property: an estimate has two digits, rounded half up, also where the rounding reaches the next unit, at 0 and at
+    // u64::MAX. Source of truth: docs/spec/cli.md#first-screen (`about 2.2 TB`) and #output (`k`, `M`, then "billion";
+    // KB = 10^3 B), by hand.
+    #[test]
+    fn estimates_have_two_digits() {
+        for (n, want) in [
+            (0, "0"),
+            (42, "42"),
+            (456, "460"),
+            (996, "1.0 k"),
+            (2_549, "2.5 k"),
+            (26_400_000, "26 M"),
+            (3_000_000, "3.0 M"),
+            (999_999, "1.0 M"),
+            (1_710_000_000, "1.7 billion"),
+        ] {
+            assert_eq!(about(n), want, "{n}");
+        }
+        assert_eq!(about_bytes(2_209_000_000_000), "2.2 TB");
+        assert_eq!(about_bytes(534_999_999_999), "530 GB");
+        assert_eq!(about_bytes(7), "7 B");
+        assert_eq!(about_bytes(u64::MAX), "18,000,000 TB");
+    }
+
+    // Property: a list shows its count and at most three items, each cut at 60 characters. Source of truth:
+    // docs/spec/cli.md#first-screen, rule 1 and its example, counted by hand.
+    #[test]
+    fn lists_fit() {
+        assert_eq!(first_items("relay", &["a"]), "1 relay: a");
+        assert_eq!(first_items("relay", &["a", "b", "c"]), "3 relays: a, b, c");
+        assert_eq!(
+            first_items("relay", &["a", "b", "c", "d", "e"]),
+            "5 relays: a, b, c … 2 more"
+        );
+        let long = "x".repeat(61);
+        let shown = first_items("relay", &[&long]);
+        assert_eq!(shown, format!("1 relay: {}…", "x".repeat(59)));
     }
 
     // Property: the first column of a list of URLs is as wide as its longest text in characters, not in bytes, and at

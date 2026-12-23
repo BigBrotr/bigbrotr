@@ -603,12 +603,7 @@ impl Source {
     /// The arguments, the file and the environment, before any engine. `Err` is the exit code after the problem.
     fn of(part: Option<StatusPart>, global: &Global, out: &Out) -> Result<Source, u8> {
         let rows = |part| {
-            let limits = crate::checked_file(
-                global,
-                crate::config::seeds::Seeds::load(),
-                out,
-                "status has no limits to compare with",
-            )?;
+            let limits = crate::checked_file(global, out, "status has no limits to compare with")?;
             Ok(Source::Rows {
                 part,
                 limits: Box::new(limits),
