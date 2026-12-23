@@ -946,7 +946,7 @@ async fn first_start_asks_no_gap() {
                     "zero_w {zero_w}, relay {r}: {q:?}"
                 );
                 if q.sub == "live" {
-                    // The known kinds are the test `live::new_kind_joins_the_list`.
+                    // Which kinds a list has is the property of `live::new_kind_joins_the_list`.
                     let mut filters = q.filters;
                     let kinds = filters[0].kinds.take();
                     assert!(kinds.is_some_and(|k| k.contains(&bigbrotr_core::Kind(1))));

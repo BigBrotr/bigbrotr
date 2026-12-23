@@ -32,8 +32,8 @@ fn forms(text: &str) -> Vec<String> {
 // of a refused upgrade reach the `checks` rows of collect (`reason_text`, `server`, `cf_mitigated`, `via`), and no log
 // line of collect at its most verbose level holds them, raw, JSON-escaped or hex-encoded. Source of truth: the markers
 // made here; docs/spec/census.md#check-result (the kept headers, `reason_text`); docs/spec/code.md#logs. Hostile: relay
-// 0 never sends `EOSE` and answers each live `REQ` with `CLOSED`, of a list of kinds and of all; relay 1 answers each upgrade 403 with three marked
-// headers.
+// 0 never sends `EOSE` and answers each live `REQ` with `CLOSED`, one of a list of kinds and one of all; relay 1 answers
+// each upgrade 403 with three marked headers.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn logs_hold_no_relay_bytes() {
     let closed = marker("closed");
