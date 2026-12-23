@@ -1917,8 +1917,8 @@ async fn old_day_is_never_not_found() {
 }
 
 // Property: after a restore the state of each of the four locators is `rebuilding`, in PostgreSQL and in its copy, and
-// the closing text names the rebuild of each, after the line of the configuration file, in lines of at most 80 columns;
-// `doctor` exits 0 with one warning that names the locators left and their rebuilds. A second restore into the same
+// the closing text says that maintain rebuilds each, after the line of the configuration file, in lines of at most 80
+// columns; `doctor` exits 0 with one warning that names the locators left, and maintain. A second restore into the same
 // engines is refused and changes no state. The rebuild of the marked days ends no state. The whole rebuild of a locator
 // ends its own state, closes its marked days and no other, while the others wait; after the last one `doctor` finds
 // nothing. Source of truth: docs/spec/deploy.md#restore (step 8), docs/spec/cli.md#backup (the text),
@@ -1939,10 +1939,13 @@ async fn locators_state_ends_by_whole_rebuild() {
         .collect();
     assert!(derived.iter().all(|l| l.chars().count() <= 80), "{text}");
     let derived = derived.join("\n");
-    assert!(
-        derived.contains("\"index\n           incomplete\""),
-        "{text}"
-    );
+    for words in [
+        "maintain rebuilds each one whole,\n           id_index first",
+        "\"index\n           incomplete\", never \"not found\"",
+        "to rebuild one now: bigbrotr rebuild <locator>",
+    ] {
+        assert!(derived.contains(words), "{text}");
+    }
     let (_, after) = text.split_once("\nconfig ").unwrap();
     assert!(after.contains("\nderived "), "{text}");
 
@@ -1961,26 +1964,24 @@ async fn locators_state_ends_by_whole_rebuild() {
         let args = doctor::Args::waiting(Duration::ZERO);
         let doc = doctor::run_with(b.store(), args).await.unwrap();
         assert!(doc.ok, "{:?}", doc.findings);
-        let mut fixes = Vec::new();
+        let mut named = Vec::new();
         for f in doc.findings {
             assert_eq!(
                 (f.key.as_str(), f.severity),
                 ("derived", doctor::Severity::Warning)
             );
-            assert!(f.detail.contains("\"index incomplete\""), "{}", f.detail);
-            fixes.extend(f.fix);
+            let (locators, rest) = f.detail.split_once(" not complete").unwrap();
+            assert!(rest.contains("\"index incomplete\""), "{rest}");
+            assert!(rest.contains("maintain rebuilds each one whole"), "{rest}");
+            assert_eq!(f.fix, ["docker compose up -d maintain"]);
+            named.extend(locators.split(", ").map(str::to_owned));
         }
-        fixes
+        named
     };
-    let commands = |left: &[Locator]| -> Vec<String> {
-        let name = |l: &Locator| format!("bigbrotr rebuild {}", l.as_str());
-        left.iter().map(name).collect()
-    };
+    let names =
+        |left: &[Locator]| -> Vec<String> { left.iter().map(|l| l.as_str().to_owned()).collect() };
     assert_eq!(open().await, LOCATORS);
-    assert_eq!(warned().await, commands(&LOCATORS));
-    for command in commands(&LOCATORS) {
-        assert!(derived.contains(&command), "{text}");
-    }
+    assert_eq!(warned().await, names(&LOCATORS));
     let e = onto(&b, &target, &backup.id).await.unwrap_err();
     assert_eq!(e.exit_code(), 2, "{e}");
     assert!(e.to_string().contains("is not empty"), "{e}");
@@ -1996,7 +1997,7 @@ async fn locators_state_ends_by_whole_rebuild() {
         rebuilt(&b, tbl).await;
         let left = &LOCATORS[i + 1..];
         assert_eq!(open().await, left, "{tbl:?}");
-        assert_eq!(warned().await, commands(left), "{tbl:?}");
+        assert_eq!(warned().await, names(left), "{tbl:?}");
         let marks = marked_days(&b).await;
         assert_eq!(marks.len(), left.len(), "{marks:?}");
         assert!(marks.iter().all(|(l, _)| left.contains(l)), "{marks:?}");

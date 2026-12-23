@@ -12,7 +12,7 @@ use bigbrotr_store::Store;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::governor::{Bulk, Disk};
 use bigbrotr_store::ops::prune::Month;
-use bigbrotr_store::ops::rebuild::{self, Rebuild, RebuildDoc, Step};
+use bigbrotr_store::ops::rebuild::{self, Lacking, Rebuild, RebuildDoc, Step};
 use bigbrotr_store::ops::{Hooks, LOCATORS};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::{self, TempDb};
@@ -370,6 +370,43 @@ async fn whole_rebuild_closes_its_marks() {
         marks().await,
         [(Locator::IdIndex, 20_797), (Locator::Tags, 20_797)]
     );
+}
+
+// Property: what the locators lack is each locator whose `state` is not `ok` and each one whose newest job row
+// `rebuild:<locator>` is `queued` or `running`, in the order of `LOCATORS`, and whether a day is marked; a row that ended,
+// the state `ok`, and the rows of another table or job count for nothing. Source of truth: docs/spec/code.md#maintain-jobs
+// (the jobs `locators` and `marked_days`), the rows written here.
+#[tokio::test]
+async fn lacking_names_each_open_locator() {
+    let db = TempDb::new().await;
+    let lacking = async || rebuild::lacking(db.store()).await.unwrap();
+    let write = async |sql: &str| db.postgres().batch_execute(sql).await.unwrap();
+    write(
+        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'queued'), ('backup', 'queued'), \
+           ('rebuild:relay_day', 'queued'), ('rebuild:id_index', 'running'); \
+         UPDATE job SET state = 'done' WHERE name IN ('rebuild:tags', 'rebuild:id_index'); \
+         INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
+           VALUES ('id_index', 0, 1, 0, 0, 'ok', now()), ('relay_day', 0, 1, 0, 0, 'rebuilding', now())",
+    )
+    .await;
+    assert_eq!(lacking().await, Lacking::default());
+    marked_day::mark(
+        db.postgres(),
+        Locator::ByTime,
+        20_797,
+        std::time::SystemTime::now(),
+    )
+    .await
+    .unwrap();
+    let whole = Vec::new();
+    assert_eq!(lacking().await, Lacking { whole, days: true });
+    write(
+        "INSERT INTO job (name, state) VALUES ('rebuild:tags', 'running'), ('rebuild:id_index', 'queued'); \
+         INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
+           VALUES ('by_author', 0, 1, 0, 0, 'failed', now()), ('by_time', 0, 1, 0, 0, 'rebuilding', now())",
+    )
+    .await;
+    assert_eq!(lacking().await.whole, LOCATORS);
 }
 
 // Property: a rebuild killed between two months leaves `state` `rebuilding` (a miss answers "index incomplete") and its

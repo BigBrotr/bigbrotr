@@ -7,14 +7,18 @@
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::fixtures::synthetic_at;
+use bigbrotr_store::governor::{Bulk, Disk};
+use bigbrotr_store::ops::rebuild as whole;
 use bigbrotr_store::ops::repair::{self, DayStep};
 use bigbrotr_store::ops::{Hooks, LOCATORS};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 use tokio::sync::oneshot;
 
+use super::compact::ROOM;
 use super::doctor::{break_a_part, within};
-use super::rebuild::{Mortal, actual, commit, expected, noon};
+use super::governor::{Held, with_go_ahead};
+use super::rebuild::{Mortal, actual, commit, expected, noon, ok, states};
 
 /// The insert day of the tests: 2026-12-10.
 const D: i32 = 20_797;
@@ -194,9 +198,10 @@ async fn skip_between_the_inserts_of_a_day() {
         assert_eq!(marks(&db).await, [(Locator::IdIndex, D)]);
         assert_eq!(missing(&db, Locator::IdIndex, D).await, 4);
     };
-    let done = repair::rebuild_marked_with(db.store(), Hooks::awaiting(DayStep::Inserted, late))
-        .await
-        .unwrap();
+    let done =
+        repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Inserted, late))
+            .await
+            .unwrap();
     assert_eq!(done.len(), 1);
     assert_eq!(
         expected(&db, Locator::IdIndex, &format!("ins = {D}"))
@@ -249,7 +254,7 @@ async fn skip_after_the_delete_marks_again() {
         until_a_session_waits(&db).await;
     };
     let (done, ()) = tokio::join!(
-        repair::rebuild_marked_with(db.store(), Hooks::awaiting(DayStep::Deleted, waits)),
+        repair::rebuild_marked_with(db.store(), None, Hooks::awaiting(DayStep::Deleted, waits)),
         epoch
     );
     assert_eq!(done.unwrap().len(), 1);
@@ -273,7 +278,7 @@ async fn day_rebuild_survives_a_kill_and_a_stop() {
     commit(&db, 1, &synthetic_at(5, BASE), D).await;
     remove(&db, Locator::IdIndex, D).await;
     mark(&db, Locator::IdIndex, D).await;
-    let killed = repair::rebuild_marked_with(db.store(), Hooks::killed(DayStep::Inserted))
+    let killed = repair::rebuild_marked_with(db.store(), None, Hooks::killed(DayStep::Inserted))
         .await
         .unwrap();
     assert_eq!(
@@ -284,6 +289,7 @@ async fn day_rebuild_survives_a_kill_and_a_stop() {
     let engine = Mortal::new(&db).await;
     let stopped = repair::rebuild_marked_with(
         &engine.store(&db).await,
+        None,
         Hooks::awaiting(DayStep::Deleted, async { engine.die() }),
     )
     .await;
@@ -341,6 +347,41 @@ async fn repair_as_the_sql_users() {
     assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
 }
 
+// Property: with a `disk_free_min` the marked days are rebuilt on the go-ahead of the governor, asked before each: under
+// a pause none is; one that comes in the middle of a day lets that day end, and the next one keeps its mark until the
+// go-ahead is back. Source of truth: docs/spec/flow.md#give-up-order, step 3 ("the current block finishes; the next
+// waits"), the `governor` rows written here, and the rows of each day built from `events`.
+#[tokio::test]
+async fn marked_days_ask_for_the_go_ahead() {
+    let db = TempDb::new().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    commit(&db, 1, &synthetic_at(5, BASE), D).await;
+    commit(&db, 2, &synthetic_at(5, BASE + 1_000), D + 1).await;
+    clear_marks(&db).await;
+    for ins in [D, D + 1] {
+        remove(&db, Locator::IdIndex, ins).await;
+        mark(&db, Locator::IdIndex, ins).await;
+    }
+    let held = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
+    let run = |hooks| repair::rebuild_marked_with(db.store(), Some(ROOM), hooks);
+    let none = held.during(run(Hooks::default())).await.unwrap();
+    assert_eq!(none, []);
+    held.set(Disk::None, Bulk::MayStart).await;
+    let pause = held.set(Disk::History, Bulk::Pause);
+    let first = held
+        .during(run(Hooks::awaiting(DayStep::Inserted, pause)))
+        .await
+        .unwrap();
+    assert_eq!(first.iter().map(|m| m.ins).collect::<Vec<_>>(), [D]);
+    assert_eq!(marks(&db).await, [(Locator::IdIndex, D + 1)]);
+    assert_eq!(missing(&db, Locator::IdIndex, D).await, 0);
+    assert_eq!(missing(&db, Locator::IdIndex, D + 1).await, 5);
+    held.set(Disk::None, Bulk::MayStart).await;
+    let second = held.during(run(Hooks::default())).await.unwrap();
+    assert_eq!(second.iter().map(|m| m.ins).collect::<Vec<_>>(), [D + 1]);
+    assert_eq!(missing(&db, Locator::IdIndex, D + 1).await, 0);
+}
+
 /// The `job` rows whose name starts with `rebuild:`, `(name, state)`.
 async fn rebuild_jobs(db: &TempDb) -> Vec<(String, String)> {
     db.postgres()
@@ -355,10 +396,12 @@ async fn rebuild_jobs(db: &TempDb) -> Vec<(String, String)> {
         .collect()
 }
 
-// Property: after a start, a part of `tags` that the engine set aside as broken queues `rebuild:tags` once: the next
-// start finds the same part and queues nothing more; a broken part of `events` queues nothing (no rebuild gives a record
-// row back: `doctor` and `RecordPartBroken` report it). Source of truth: docs/spec/data.md#unclean-stop, step 2, the
-// reason that `system.detached_parts` gives the parts cut here, and the `job` rows read here.
+// Property: after a start, a part of `tags` that the engine set aside as broken queues `rebuild:tags` once and leaves the
+// state of `tags`, and of no other locator, `rebuilding`, as the part can hold the rows of any insert day; after the
+// whole rebuild the next start finds the same part, queues nothing more and keeps the state `ok`. A broken part of
+// `events` queues nothing (no rebuild gives a record row back: `doctor` and `RecordPartBroken` report it). Source of
+// truth: docs/spec/data.md#unclean-stop, step 2, the reason that `system.detached_parts` gives the parts cut here, and
+// the rows of `job` and `derived` read here.
 #[tokio::test]
 async fn broken_derived_part() {
     let db = TempDb::new().await;
@@ -373,6 +416,16 @@ async fn broken_derived_part() {
     start_back(&db, 3).await;
     let check = repair::run(db.store(), "boot-a", now).await.unwrap();
     assert_eq!(check.queued, ["rebuild:tags"]);
+    assert_eq!(states(&db, Locator::Tags).await, ok("rebuilding"));
+    assert_eq!(states(&db, Locator::IdIndex).await, (None, None));
+    assert_eq!(
+        whole::lacking(db.store()).await.unwrap().whole,
+        [Locator::Tags]
+    );
+    let collect = db.store().collect_lock().await.unwrap();
+    let mut progress = |_: &whole::MonthDone| ();
+    let run = whole::run(db.store(), Locator::Tags, ROOM, &mut progress);
+    with_go_ahead(&db, &collect, run).await.unwrap();
     start_back(&db, 3).await;
     assert_eq!(
         repair::run(db.store(), "boot-a", now).await.unwrap().queued,
@@ -385,6 +438,7 @@ async fn broken_derived_part() {
     assert_eq!(check.queued, Vec::<String>::new());
     assert_eq!(
         rebuild_jobs(&db).await,
-        [("rebuild:tags".to_owned(), "queued".to_owned())]
+        [("rebuild:tags".to_owned(), "done".to_owned())]
     );
+    assert_eq!(states(&db, Locator::Tags).await, ok("ok"));
 }

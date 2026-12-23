@@ -464,11 +464,13 @@ impl DoctorDoc {
                     key: "derived".to_owned(),
                     severity: Severity::Warning,
                     detail: format!(
-                        "{} not complete: the last whole rebuild has not ended, or a restore left the table empty; until \
-                         it ends a search that misses answers \"index incomplete\", never \"not found\"",
+                        "{} not complete after a restore, a broken part or a rebuild that has not ended; maintain \
+                         rebuilds each one whole, id_index first, and until then a search that misses answers \"index \
+                         incomplete\", never \"not found\"",
                         names.join(", ")
                     ),
-                    fix: r.incomplete.iter().map(|&l| rebuild::command(l)).collect(),
+                    // It starts a maintain that does not run, and changes nothing for one that does.
+                    fix: vec!["docker compose up -d maintain".to_owned()],
                 });
             }
             if r.detached > 0 {

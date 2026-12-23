@@ -16,7 +16,8 @@ use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::ops::backup::verify::{self, Ended, Scope, Verify};
 use bigbrotr_store::ops::backup::{BackupCmd, LOCK_WAIT};
-use bigbrotr_store::ops::{Checked, Facts, OpsCmd, bulk, compact, doctor, scrub};
+use bigbrotr_store::ops::rebuild::{self, Lacking, MonthDone, Rebuild};
+use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsCmd, bulk, compact, doctor, repair, scrub};
 use bigbrotr_store::{Error, Store};
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
@@ -37,8 +38,11 @@ const SAMPLE: NonZeroU64 = match NonZeroU64::new(100_000) {
     Some(n) => n,
     None => NonZeroU64::MIN,
 };
-/// The wait after a run that found its lock taken: a job of another maintain runs.
+/// The wait after a run that found its lock taken: a job of another maintain, or a `bigbrotr rebuild`, runs.
 const TAKEN_MS: i64 = MINUTE_MS;
+/// The wait after a run of `marked_days` (start value). Under load the chain marks the day of now again and again, and
+/// with no wait the heavy jobs after it in the table would never start.
+const MARKED_EVERY_MS: i64 = MINUTE_MS;
 /// The wait before the cancel of the bulk statements is sent again after an error, and how often it is sent: over the
 /// 300 s that a `migrate` waits for the schema lock (docs/spec/deploy.md#upgrade). With the lock no alert is evaluated.
 const CANCEL_AGAIN: Duration = Duration::from_secs(10);
@@ -65,6 +69,8 @@ enum Work {
     DayChecks,
     Backup,
     BackupVerify,
+    Locators,
+    MarkedDays,
     Compaction,
     Scrub,
 }
@@ -76,6 +82,8 @@ enum Every {
     Day,
     /// From 00:15 UTC, then every 5 min.
     Checks,
+    /// At once, while there is work for it (`Jobs::exists`).
+    Needed,
 }
 
 const fn daily(name: &'static str, work: Work) -> Job {
@@ -105,8 +113,9 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The backup is before the jobs that can run for hours, and its
-/// verify after it.
-pub(crate) const TABLE: [Job; 6] = [
+/// verify after it. A locator that lacks rows comes before its marked days: only a whole rebuild ends its state, and it
+/// gives the rows of every day.
+pub(crate) const TABLE: [Job; 8] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -118,6 +127,14 @@ pub(crate) const TABLE: [Job; 6] = [
     },
     daily("backup", Work::Backup),
     daily("backup_verify", Work::BackupVerify),
+    Job {
+        every: Every::Needed,
+        ..daily("locators", Work::Locators)
+    },
+    Job {
+        every: Every::Needed,
+        ..daily("marked_days", Work::MarkedDays)
+    },
     Job {
         go_ahead: false,
         ..daily("compaction", Work::Compaction)
@@ -172,6 +189,7 @@ fn due(every: Every, last: Option<Last>, now_ms: i64) -> i64 {
             let first = midnight + CHECKS_FROM_MS;
             last.map_or(first, |l| first.max(l.started_ms + CHECKS_EVERY_MS))
         }
+        Every::Needed => now_ms,
     }
 }
 
@@ -240,6 +258,8 @@ pub(crate) struct Jobs {
     running: Vec<Running>,
     /// A backup is done, so there is one to verify.
     backed_up: bool,
+    /// What the locators lacked at the last `start`.
+    lacking: Lacking,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
     cancel: Option<JoinHandle<()>>,
 }
@@ -269,6 +289,7 @@ impl Jobs {
             last: BTreeMap::new(),
             running: Vec::new(),
             backed_up: false,
+            lacking: Lacking::default(),
             cancel: None,
         }
     }
@@ -306,12 +327,15 @@ impl Jobs {
         }
     }
 
-    /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup.
+    /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, and
+    /// the two of the locators only while these lack rows, the marked days once no locator needs a whole rebuild.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
             Work::Backup => target,
             Work::BackupVerify => target && self.backed_up,
+            Work::Locators => !self.lacking.whole.is_empty(),
+            Work::MarkedDays => self.lacking.whole.is_empty() && self.lacking.days,
             _ => true,
         }
     }
@@ -399,9 +423,14 @@ impl Jobs {
         self.last.insert(job, last);
     }
 
-    /// Starts the first due job that may run at `now`. The go-ahead is read on `store`, the one of the tick.
+    /// Starts the first due job that may run at `now`. What the locators lack and the go-ahead are read on `store`, the
+    /// one of the tick.
     pub(crate) async fn start(&mut self, store: &Store, now: SystemTime) {
         let now_ms = unix_ms(now);
+        self.lacking = rebuild::lacking(store).await.unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "what the locators lack was not read; the next tick reads it");
+            Lacking::default()
+        });
         let mut bulk = None;
         for job in self.table {
             let busy = self.running.iter().any(|r| r.job.heavy == job.heavy);
@@ -606,6 +635,44 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
                     Ok(End::Again(AGAIN_MS))
                 }
             }
+        }
+        Work::Locators => {
+            let mut failed = None;
+            // Read again under the lock of the heavy jobs: another process can have ended a rebuild since the tick.
+            for tbl in rebuild::lacking(store).await?.whole {
+                let locator = tbl.as_str();
+                tracing::info!(locator, "the whole rebuild of a locator starts");
+                let mut progress = |m: &MonthDone| {
+                    tracing::debug!(locator, month = m.month, ms = m.ms, "a month is rebuilt");
+                };
+                let ran = rebuild::run(store, tbl, config.disk_free_min, &mut progress);
+                match Box::pin(ran).await {
+                    Ok(Rebuild::Done(doc)) => {
+                        let months = doc.months.len();
+                        tracing::info!(locator, months, "the locator is whole again");
+                        break;
+                    }
+                    Ok(Rebuild::Busy) => {
+                        tracing::info!(locator, "another process rebuilds the locator");
+                        return Ok(End::Again(TAKEN_MS));
+                    }
+                    // The next one has its turn in this run: a locator that fails each time would hold it back for ever.
+                    Err(e) => {
+                        tracing::warn!(locator, error = %e, "the rebuild of a locator failed");
+                        failed = failed.or(Some(e));
+                    }
+                }
+            }
+            failed.map_or(Ok(End::Done), Err)
+        }
+        Work::MarkedDays => {
+            let min = Some(config.disk_free_min);
+            let days = repair::rebuild_marked_with(store, min, Hooks::default()).await?;
+            tracing::info!(
+                days = days.len(),
+                "marked insert days of the locators are rebuilt"
+            );
+            Ok(End::Again(MARKED_EVERY_MS))
         }
         Work::Compaction => {
             let r = compact::run(store, config.disk_free_min).await?;
