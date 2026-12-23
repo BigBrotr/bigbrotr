@@ -197,10 +197,12 @@ async fn over_its_share_history_stops() {
         !c.lines("history session starts").is_empty() && sessions("open").await > 0
     })
     .await;
+    // Never all 20,000 at one time: the row of an id leaves with its body, and the first bodies come before the last
+    // rows.
     let rows = "SELECT count(*) FROM wanted";
-    c.until("its wanted ids are in memory", async |_| {
+    c.until("most of its wanted ids are in memory", async |_| {
         let rows = db.postgres().query_one(rows, &[]).await.unwrap();
-        rows.get::<_, i64>(0) == 20_000
+        rows.get::<_, i64>(0) > 10_000
     })
     .await;
     let governor = |c: &Limited| -> Vec<(u64, String)> {
