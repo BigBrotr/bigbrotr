@@ -38,6 +38,7 @@ mod monitor {
     use bigbrotr_net::socks::Proxy as Tor;
     use bigbrotr_replay::{Config, Handle, Rate, Server};
     use bigbrotr_store::coordination::Coordination;
+    use bigbrotr_store::migrations::Target;
     use bigbrotr_store::testkit::{Manual, TempDb};
     use bigbrotr_store::writer::RoundRow;
     use bigbrotr_store::{Store, chain, governor};
@@ -177,6 +178,23 @@ mod monitor {
         /// The one text that `sql` selects from each row.
         async fn texts(&self, sql: &str) -> Vec<String> {
             texts(&self.db, sql).await
+        }
+
+        /// `texts` of `sql` over the views of `bb`. The dictionary that they read logs in as a user that an installation
+        /// defines in `deploy/clickhouse/users.d`.
+        async fn view(&self, sql: &str) -> Vec<String> {
+            for sql in [
+                "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'"
+                    .to_owned(),
+                format!("GRANT SELECT ON {}.relay_canon TO canon_loader", self.db.name()),
+            ] {
+                self.db.clickhouse().query(&sql).execute().await.unwrap();
+            }
+            let names = Target {
+                database: self.db.name().to_owned(),
+                reads_threads: 1,
+            };
+            self.texts(&names.statement(sql)).await
         }
     }
 
@@ -632,6 +650,56 @@ mod monitor {
             ]
         );
         assert_eq!(net.counters(0).upgrades.len(), 0);
+    }
+
+    // Property: after one round with every check, `bb.relay_check_latest` has one row per type for each relay: its own
+    // `open`, `read`, `nip11` and `http`, and the `dns`, `ssl`, `net` and `geo` of its host, that of `ssl` by its port.
+    // Source of truth: the eight types of docs/spec/census.md#checks that a round makes; the relays of this test.
+    #[tokio::test]
+    async fn relay_latest_every_type() {
+        let net = replay(1).await;
+        let w = World::new(Guard::default().with_roots(roots()), "").await;
+        let mut urls = vec![format!("ws://relay.test:{}", net.addr(0).port())];
+        let mut fronts = Vec::new();
+        for _ in 0..2 {
+            let front = Front::spawn(LEAF, net.addr(0)).await.unwrap();
+            urls.push(format!("wss://relay.test:{}", front.addr.port()));
+            fronts.push(front);
+        }
+        for url in &urls {
+            w.relay(url, "up").await;
+        }
+        let mut checks = w.checks(Places::default());
+        w.round(&mut checks, 1, T0).await;
+        let of_host = |ssl: &str| {
+            format!(
+                "dns ok, geo skip no-database, http ok, net skip no-database, nip11 fail http, open ok, read ok, {ssl}"
+            )
+        };
+        let mut want: Vec<String> = urls
+            .iter()
+            .map(|url| {
+                let ssl = match url.starts_with("wss:") {
+                    true => "ssl ok",
+                    false => "ssl skip not-applicable",
+                };
+                format!("{url}: {}", of_host(ssl))
+            })
+            .collect();
+        want.sort();
+        let rows = "SELECT concat(relay, ': ', arrayStringConcat(arraySort(groupArray( \
+               concat(toString(type), ' ', toString(status), if(reason IS NULL, '', concat(' ', reason))))), ', ')) AS row \
+             FROM bb.relay_check_latest GROUP BY relay ORDER BY row";
+        assert_eq!(w.view(rows).await, want);
+        // each `wss` relay has the row of its own port
+        for front in &fronts {
+            let port = front.addr.port();
+            let same = format!(
+                "SELECT toString(v.checked_at = l.at) FROM bb.relay_check_latest AS v, relay_latest AS l \
+                 WHERE v.relay = 'wss://relay.test:{port}' AND v.type = 'ssl' AND l.type = 'ssl' AND l.port = {port}"
+            );
+            assert_eq!(w.view(&same).await, ["1"]);
+        }
     }
 
     /// The clock of a census run that is at each time it is asked to wait for.

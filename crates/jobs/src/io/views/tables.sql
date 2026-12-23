@@ -15,13 +15,20 @@ FROM read_parquet('samples/*.parquet');
 
 -- The latest check of each type per canonical relay up to the cut, the checks of its host included.
 CREATE OR REPLACE VIEW bb.relay_check_latest AS
-WITH checks AS (SELECT host, relay, type, checked_at, status, reason, ms
+WITH checks AS (SELECT host, url, relay, type, port, checked_at, status, reason, ms
                 FROM read_parquet('checks/*.parquet') WHERE type <> 'live'),
-     hosts AS (SELECT DISTINCT host, relay FROM checks WHERE relay IS NOT NULL),
-     of_relay AS (SELECT * EXCLUDE (host) FROM checks WHERE relay IS NOT NULL
+     -- an ssl row is of the wss relays of its port; the one with no port of the relays with no public certificate
+     hosts AS (SELECT DISTINCT c.host, c.relay,
+                      CASE WHEN r.network = 'clearnet' AND c.url LIKE 'wss://%'
+                           THEN coalesce(TRY_CAST(regexp_extract(c.url, '^wss://(?:\[[^]]*\]|[^/:]*):([0-9]+)', 1)
+                                                  AS INTEGER), 443) END AS tls_port
+               FROM checks AS c LEFT JOIN read_parquet('relays/*.parquet') AS r ON r.url = c.url
+               WHERE c.relay IS NOT NULL),
+     of_relay AS (SELECT * EXCLUDE (host, url, port) FROM checks WHERE relay IS NOT NULL
                   UNION ALL
-                  SELECT h.relay, c.* EXCLUDE (host, relay)
-                  FROM checks AS c JOIN hosts AS h ON h.host = c.host WHERE c.relay IS NULL),
+                  SELECT h.relay, c.* EXCLUDE (host, url, port, relay)
+                  FROM checks AS c JOIN hosts AS h ON h.host = c.host
+                  WHERE c.relay IS NULL AND (c.type <> 'ssl' OR c.port IS NOT DISTINCT FROM h.tls_port)),
      latest AS (SELECT * FROM of_relay
                 QUALIFY row_number() OVER (PARTITION BY relay, type ORDER BY checked_at DESC, status) = 1)
 SELECT c.relay, c.type, c.checked_at, c.status, c.reason, c.ms, r.health

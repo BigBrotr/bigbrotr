@@ -320,6 +320,79 @@ fn duckdb_reads_golden() {
     );
 }
 
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let from = entry.unwrap().path();
+        let to = to.join(from.file_name().unwrap());
+        if from.is_dir() {
+            copy(&from, &to);
+        } else {
+            std::fs::copy(&from, &to).unwrap();
+        }
+    }
+}
+
+// Property: an `ssl` check, whose key has the port of the handshake, is a check of the relays of that port alone, and one
+// with no port of the relays with no public certificate: two `wss` relays of a host on two ports, an IPv6 literal, a
+// `ws` relay and an overlay relay have one `ssl` row each. Source of truth: docs/spec/census.md#checks ("Not
+// applicable"), on copies of the rows of the golden folder.
+#[test]
+fn an_ssl_check_is_of_its_port() {
+    if !has_duckdb() {
+        return;
+    }
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("ssl-{}", std::process::id()));
+    copy(&golden("parquet"), &folder);
+    let relays = "(VALUES ('wss://p.example:8443', 'p', 'clearnet'), ('wss://p.example', 'p', 'clearnet'), \
+                  ('ws://p.example', 'p', 'clearnet'), ('wss://[2001:db8::1]:444', 'v6', 'clearnet'), \
+                  ('wss://x.onion', 'x', 'tor')) AS n (address, name, net)";
+    let ssl = "(VALUES ('p', 443, 'ok'), ('p', 8443, 'fail'), ('p', NULL, 'skip'), ('v6', 444, 'ok'), ('x', NULL, 'skip')) \
+               AS n (name, tls, result)";
+    for (file, rows) in [
+        (
+            "relays/ssl.parquet",
+            format!(
+                "SELECT r.* REPLACE (address AS url, address AS relay, net AS network) \
+                 FROM (SELECT * FROM read_parquet('relays/*.parquet') LIMIT 1) AS r, {relays}"
+            ),
+        ),
+        (
+            "checks/open.parquet",
+            format!(
+                "SELECT c.* REPLACE (address AS url, address AS relay, name AS host) \
+                 FROM (SELECT * FROM read_parquet('checks/*.parquet') WHERE type = 'open' LIMIT 1) AS c, {relays}"
+            ),
+        ),
+        (
+            "checks/ssl.parquet",
+            format!(
+                "SELECT c.* REPLACE ('ssl' AS type, name AS host, tls AS port, result AS status) \
+                 FROM (SELECT * FROM read_parquet('checks/*.parquet') WHERE type = 'dns' LIMIT 1) AS c, {ssl}"
+            ),
+        ),
+    ] {
+        duckdb(
+            &folder,
+            &format!("COPY ({rows}) TO '{file}' (FORMAT parquet)"),
+        );
+    }
+    assert_eq!(
+        duckdb(
+            &folder,
+            "SELECT relay, status FROM bb.relay_check_latest WHERE type = 'ssl' ORDER BY ALL"
+        ),
+        [
+            "ws://p.example,skip",
+            "wss://[2001:db8::1]:444,ok",
+            "wss://p.example,ok",
+            "wss://p.example:8443,fail",
+            "wss://x.onion,skip",
+        ]
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 // Property: SCHEMA.md of a folder names each column of its files with the type that DuckDB reads. Source of truth:
 // DuckDB, `DESCRIBE` over each file.
 #[test]

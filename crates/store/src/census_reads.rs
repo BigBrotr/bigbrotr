@@ -33,7 +33,7 @@ const COLLECT_METHOD: u8 = 128;
 /// The UTC bucket of a `live` row of `checks`: its `at` and `last_at` lie in one (docs/spec/census.md#health-evidence).
 /// So a `live` row that overlaps a range starts less than one bucket before it: the bound that keeps the read of a
 /// range to the months near it.
-const LIVE_BUCKET_MS: i64 = 300_000;
+pub(crate) const LIVE_BUCKET_MS: i64 = 300_000;
 
 /// One `active` or `dormant` relay with a host, as the census schedules it.
 #[derive(Clone, Debug, PartialEq, Eq)]

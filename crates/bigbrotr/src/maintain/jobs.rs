@@ -14,7 +14,7 @@ use bigbrotr_jobs::Error;
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::stats::monthly::{self, whole};
 use bigbrotr_jobs::stats::run::{self as block, Session};
-use bigbrotr_jobs::stats::{day, rebuild as tables};
+use bigbrotr_jobs::stats::{day, health, rebuild as tables};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Daily};
 use bigbrotr_store::governor::{self, Bulk};
@@ -501,7 +501,10 @@ impl Jobs {
     async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
         let of = self.with.job(store);
         let asked = match job.work {
-            Work::Statistics => day::due(of, now).await,
+            Work::Statistics => match day::due(of, now).await {
+                Ok(false) => health::due(of, now).await,
+                due => due,
+            },
             Work::Rebuilds => tables::due(of, now).await,
             _ => return true,
         };
@@ -813,7 +816,8 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     Ok(End::Done)
 }
 
-/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job).
+/// The closed days that the statistics tables lack (docs/spec/statistics.md#day-job), then the ended days of the census that
+/// `relay_health_day` lacks.
 async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     let Some(report) = Box::pin(day::run(with.job(&with.store), now, with.k())).await? else {
         return Ok(End::Again(TAKEN_MS));
@@ -823,6 +827,12 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     }
     let days = report.days.len();
     tracing::info!(days, closed = ?report.closed, "the statistics tables have the closed days");
+    let Some(days) = Box::pin(health::run(with.job(&with.store), now)).await? else {
+        return Ok(End::Again(TAKEN_MS));
+    };
+    if !days.is_empty() {
+        tracing::info!(?days, "the health of the relays is written by day");
+    }
     Ok(if report.failed.is_empty() {
         End::Done
     } else {
