@@ -655,11 +655,15 @@ pub async fn pause_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Res
 /// Ends the pause of the 403 rule of `host` that a `pause_403` at or before `at` wrote, in one statement: the rows of
 /// the host whose pause is of that rule and ends no later than `at` plus its wait get no pause, so the refusal rule
 /// starts again from its first wait. A pause of the refusal rule, also one of 24 h that the relay asked for, and a 403
-/// pause renewed after `at` stay. Returns the rows written.
+/// pause renewed after `at` stay. The rows are taken in relay order, as `pause_host` takes them: the tick of collect
+/// holds its rows until its commit. Returns the rows written.
 pub async fn end_403(c: &impl GenericClient, host: i32, at: SystemTime) -> Result<u64, Error> {
     c.execute(
-        "UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL, refused_daily = false FROM relay r \
-         WHERE r.id = s.relay AND r.host = $1 AND s.refused_daily AND s.refused_until <= $2",
+        "WITH held AS ( \
+           SELECT s.relay FROM relay_status s JOIN relay r ON r.id = s.relay \
+           WHERE r.host = $1 AND s.refused_daily AND s.refused_until <= $2 ORDER BY s.relay FOR UPDATE OF s) \
+         UPDATE relay_status s SET refused_until = NULL, refused_wait = NULL, refused_daily = false FROM held \
+         WHERE s.relay = held.relay",
         &[&host, &until_403(at)],
     )
     .await
