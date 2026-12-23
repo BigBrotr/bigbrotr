@@ -332,17 +332,23 @@ fn census_facts(style: &Style, doc: &StatusDoc, c: &CensusStatus) -> Vec<Vec<Str
     ]
 }
 
-/// `next: backup in 2 h 10 min · verify in 2 h 40 min`.
+/// `next: backup in 2 h 10 min · verify in 2 h 40 min`: the next two of the four jobs that a user plans around. The
+/// others only ask whether there is work, every few minutes, or end in a moment; the document has every job
+/// (docs/spec/code.md#maintain-jobs).
 fn maintain_facts(doc: &StatusDoc, m: &MaintainStatus) -> Vec<Vec<String>> {
     let jobs: Vec<String> = m
         .next
         .iter()
+        .filter_map(|job| match job.job.as_str() {
+            "backup_verify" => Some(("verify", job)),
+            "backup" => Some(("backup", job)),
+            "compaction" => Some(("compaction", job)),
+            "scrub" => Some(("scrub", job)),
+            _ => None,
+        })
+        .take(2)
         .enumerate()
-        .map(|(i, job)| {
-            let name = match job.job.as_str() {
-                "backup_verify" => "verify".to_owned(),
-                other => inert_line(&other.replace('_', " ")),
-            };
+        .map(|(i, (name, job))| {
             let when = if job.at_ms <= doc.as_of_ms {
                 "due now".to_owned()
             } else {

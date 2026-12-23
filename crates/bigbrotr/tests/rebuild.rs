@@ -411,9 +411,10 @@ async fn command_at_the_top_level() {
 }
 
 // Property: SIGINT after the first month of `rebuild id_index` ends it with exit 130 and the text of what it wrote.
-// While it runs and after the stop, a read finds the event of that month, and the state of the table is `rebuilding`:
-// the sign that a miss proves nothing. The same command then rebuilds the whole table. The governor holds the second
-// month: the test plays its row with a view that gives the go-ahead to the first ask alone. Source of truth:
+// While it runs and after the stop, the state of the table is `rebuilding`, `event` finds the event of that month, and
+// for an event of a month not read yet, as for an id that no event has, it exits 1 with `index-incomplete`, never 4. The
+// same command then rebuilds the whole table: both events are found, and the unknown id exits 4. The governor holds the
+// second month: the test plays its row with a view that gives the go-ahead to the first ask alone. Source of truth:
 // docs/spec/cli.md#output (`stop`), #exit-codes and #rebuild, the rows of the locator built here with SQL.
 #[tokio::test]
 async fn interrupted_then_again() {
@@ -446,11 +447,20 @@ async fn interrupted_then_again() {
         first.starts_with(&format!("{}\tok\t", months[0])),
         "{lines}"
     );
-    // The event of 2017, in the first partition.
+    // The event of 2017, in the first partition, one of 2024-11, and an id that no event has.
+    let answers = || {
+        ["d1", "a1", "99"].map(|byte| {
+            let args = ["event", &byte.repeat(32), "--json"];
+            let out = bigbrotr(db.name(), &config(&db, None), &args);
+            let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+            (out.status.code().unwrap(), doc["type"].clone())
+        })
+    };
+    let found = (0, Value::Null);
     let reads = async |when: &str| {
-        let id = "d1".repeat(32);
-        let out = bigbrotr(db.name(), &config(&db, None), &["event", &id, "--json"]);
-        assert_eq!(out.status.code(), Some(0), "{when}: {}", stderr(&out));
+        let incomplete = (1, Value::from("/docs/problems#index-incomplete"));
+        let want = [found.clone(), incomplete.clone(), incomplete];
+        assert_eq!(answers(), want, "{when}");
         assert_eq!(state(&db).await.2, ["id_index/rebuilding"], "{when}");
     };
     reads("while it runs").await;
@@ -483,6 +493,8 @@ async fn interrupted_then_again() {
     assert_eq!(doc["stop"]["state"], "safe", "{doc}");
     assert_eq!(id_index(&db).await, expected(&db).await);
     assert_eq!(state(&db).await.2, ["id_index/ok"]);
+    let unknown = (4, Value::from("/docs/problems#not-found"));
+    assert_eq!(answers(), [found.clone(), found, unknown]);
 }
 
 // Property (race): while another session holds the job lock `rebuild:id_index`, `rebuild id_index` exits 1,

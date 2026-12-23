@@ -30,7 +30,7 @@ fn asked_below(net: &bigbrotr_replay::Handle, i: usize, t: u64) -> usize {
 }
 
 /// The closed history and recovery rows of `relay` as (method, status, t_from, t_to), in order of id.
-async fn rows(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, u64)> {
+pub(super) async fn rows(db: &TempDb, relay: RelayId) -> Vec<(String, String, u64, u64)> {
     db.clickhouse()
         .query(
             "SELECT toString(method), toString(status), t_from, t_to FROM sessions FINAL \
@@ -811,21 +811,21 @@ pub(super) async fn runner_alone(
         ),
         admit::fingerprints(&map),
         // No stage reads the reports, so no NIP-77 session waits for samples that nobody gives.
-        (None, false),
-        &NetMetrics::default(),
+        (None, Duration::ZERO, false),
+        (Arc::new(TokioClock::default()), &NetMetrics::default()),
     );
     let pool = Pool::new(64 << 20, 64 << 20, 64 << 20);
     let (sink, reports) = mpsc::channel(512);
     let spawn: Spawn = {
         let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
         Box::new(move |id, url, stored| {
-            actor::spawn(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+            super::acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
         })
     };
     let actors: Actors = Arc::new(RwLock::new(
         relays
             .iter()
-            .map(|(id, url)| (*id, spawn(*id, url.clone(), actor::Stored::default())))
+            .map(|(id, url)| (*id, spawn(*id, url.clone(), Some(actor::Stored::default()))))
             .collect(),
     ));
     let board = Board::default();
@@ -842,6 +842,8 @@ pub(super) async fn runner_alone(
             actors,
             board,
             spawn,
+            lookup: Arc::new(|_| Box::pin(async { vec![super::LOOPBACK] })),
+            shares: Shares::default(),
             ids,
             map,
             credit: pool.credit(),
@@ -859,6 +861,8 @@ pub(super) async fn runner_alone(
         Setup {
             listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
             networks: vec![Network::Clearnet],
+            seeds: Arc::default(),
+            sockets: super::SOCKETS,
             since,
             provenance: true,
             kinds: None,

@@ -2011,6 +2011,76 @@ async fn check_at_credit_zero() {
     assert_eq!(run.pool.in_use(PoolKind::History), 0);
 }
 
+/// Property: collect gets what came of each id of the check of a walk (`Report::Checked`), before the walk goes on or
+/// ends. A normal relay serves the one that it holds and not the other: the walk ends `inconsistent`. Hostile: the
+/// request is answered with `CLOSED auth-required:`, which leaves the walk as it was, with another `CLOSED` or with
+/// nothing, which ends it: in each case both ids are not checkable, and none counts as passed. A walk whose check asks
+/// no id gives none. Source of truth: docs/spec/collect.md#spot-checks ("Not checkable", the table of what each check
+/// writes); the corpus and the answers of the tap.
+#[tokio::test(start_paused = true)]
+async fn check_says_what_came_of_each_id() {
+    let corpus = fixtures::synthetic(10);
+    let (held, unknown) = (corpus[0].id, EventId([0xee; 32]));
+    let nothing = nothing(TEN);
+    let cases = [
+        (None, Status::Inconsistent, nothing),
+        (Some("auth-required: members only"), Status::Ok, TEN),
+        (Some("error: internal"), Status::Interrupted, nothing),
+        (Some(""), Status::Interrupted, nothing),
+    ];
+    for (closed, status, window) in cases {
+        let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+        let play = Play {
+            up: Box::new(move |text| match closed {
+                Some(why) if text.contains(r#""ids":["#) => {
+                    let sub = text.split('"').nth(3).unwrap();
+                    if why.is_empty() {
+                        Up::Later(Vec::new())
+                    } else {
+                        Up::Answer(format!(r#"["CLOSED","{sub}","{why}"]"#))
+                    }
+                }
+                _ => Up::Pass(text.to_owned()),
+            }),
+            ..Play::pass()
+        };
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        run.actor.history(TEN, Class::Paged, SessionId(101), None);
+        let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[held, unknown]).await;
+        assert_eq!((end.status, end.window), (status, window), "{closed:?}");
+        let came: Vec<_> = reports
+            .iter()
+            .filter_map(|r| match r {
+                Report::Checked {
+                    session,
+                    served,
+                    not_served,
+                    not_checkable,
+                } => Some((
+                    *session,
+                    [served, not_served, not_checkable].map(Vec::clone),
+                )),
+                _ => None,
+            })
+            .collect();
+        let want = match closed {
+            None => [vec![held], vec![unknown], Vec::new()],
+            Some(_) => [Vec::new(), Vec::new(), vec![held, unknown]],
+        };
+        assert_eq!(came, [(SessionId(101), want)], "{closed:?}");
+    }
+
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let mut run = spawn_at(Some(net.addr(0)), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    run.actor.history(TEN, Class::Paged, SessionId(101), None);
+    let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+    assert_eq!((end.status, end.window), (Status::Ok, TEN));
+    assert!(!reports.iter().any(|r| matches!(r, Report::Checked { .. })));
+}
+
 /// Property (#1029): a copy that the walk drops gives its permit back at once. Rule 2 asks the oldest second of the
 /// first page again, so the relay sends its events twice; each second copy is `Seen` and goes nowhere. With every
 /// copy of the session held, the history pool holds exactly their bytes once the session ends: the reservation went

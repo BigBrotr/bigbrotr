@@ -515,14 +515,15 @@ struct ActivePart {
 }
 
 /// Replaces every `part_snapshot` row with the active parts of every record table (the storage policy `record`), in
-/// one statement, which `doctor` checks against the parts of the engine (docs/spec/data.md#postgresql). Returns the
-/// rows written.
+/// one statement, which `doctor` checks against the parts of the engine (docs/spec/data.md#postgresql). A part with no
+/// row, or with rows that a prune deleted, is left out: a merge can drop it whole, and its range would read as lost.
+/// Returns the rows written.
 pub async fn snapshot(store: &Store) -> Result<u64, Error> {
     let active: Vec<ActivePart> = store
         .clickhouse()
         .query(
             "SELECT table, partition_id, min_block_number, max_block_number, rows FROM system.parts \
-             WHERE active AND database = currentDatabase() AND table IN \
+             WHERE active AND rows > 0 AND NOT has_lightweight_delete AND database = currentDatabase() AND table IN \
                (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
              ORDER BY table, partition_id, min_block_number",
         )

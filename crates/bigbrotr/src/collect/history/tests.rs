@@ -24,11 +24,14 @@ use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{synthetic, synthetic_at};
 use bigbrotr_replay::{Class as ReplayClass, Config, Hostile, Nip77, Rate};
 use bigbrotr_store::chain::{self, Item};
+use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::dedupe::fallback;
 use bigbrotr_store::governor::{self, Governor};
 use bigbrotr_store::testkit::{self, TempDb};
 use bigbrotr_store::writer::{Ack, ColdBytes, Hot, SessionMethod, SessionRow};
+use prometheus_client::metrics::counter::Counter;
+use prometheus_client::metrics::family::Family;
 use prometheus_client::registry::Registry;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -37,9 +40,11 @@ use tracing_subscriber::layer::SubscriberExt;
 
 use super::super::StoreIds;
 use super::super::admit::{self, Admission, Hub};
-use super::super::flow::{self, Actors, Shares, Steer};
+use super::super::flow::{self, Acting, Actors, Shares, Steer};
 use super::super::metrics;
+use super::super::relays::Sockets;
 use super::*;
+use crate::metrics::SpotLabel;
 
 /// The UTC months of the test, from the calendar: 2023-10-01, 2023-11-01, 2023-12-01 at 00:00.
 const OCT_1: u64 = 1_696_118_400;
@@ -108,7 +113,16 @@ impl chain::Clock for OneStatement {
     }
 }
 
-/// Every name is the loopback address of the replay relays, but the names of `down`, which do not resolve.
+/// `Loopback` gives `r<i>.own.test` the address `own_address(i)`, so the socket caps of one address hold no relay back when
+/// a test has many.
+const OWN_ADDRESS: &str = ".own.test";
+
+fn own_address(i: usize) -> Ipv4Addr {
+    Ipv4Addr::new(127, 0, 2, u8::try_from(i + 1).unwrap())
+}
+
+/// Every name is the loopback address of the replay relays, but the names of `down`, which do not resolve, and those with
+/// an address of their own (`OWN_ADDRESS`).
 struct Loopback {
     down: BTreeSet<String>,
 }
@@ -118,7 +132,12 @@ impl Resolve for Loopback {
         if self.down.contains(host) {
             return Err(Dns::NoName);
         }
-        Ok(vec![IpAddr::V4(Ipv4Addr::LOCALHOST)])
+        let own = host
+            .strip_suffix(OWN_ADDRESS)
+            .and_then(|h| h.strip_prefix('r'))
+            .and_then(|i| i.parse().ok())
+            .map(|i| IpAddr::V4(own_address(i)));
+        Ok(vec![own.unwrap_or(LOOPBACK)])
     }
 }
 
@@ -179,6 +198,8 @@ struct Wiring {
     first_step: u64,
     /// `Tapped::fail_first` from before the runner starts.
     fail_first: Vec<(RelayId, Status)>,
+    /// `Tapped::fail_walk` from before the runner starts.
+    fail_walk: Vec<(RelayId, Status)>,
     /// A governor with this bound on `wanted` (`Governor::with_wanted_max`) ticks at each `every` and gives the runner
     /// its `neg`, as the flow of the role does; else new NIP-77 sessions may always start.
     wanted_max: Option<u64>,
@@ -191,14 +212,43 @@ struct Wiring {
     credit: u64,
     /// The kind policy of the actors and the runner.
     policy: KindPolicy,
-    /// `[collect] relays` is `"discovered"`, not the list of the relays of the role.
-    discovered: bool,
     /// What the dedupe map may hold.
     room: Room,
+    /// The live budget and the history pool.
+    sockets: Sockets,
+    /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
+    /// at once.
+    runner_starts: bool,
+    /// `relays = "discovered"`; else the list of the relays of the test.
+    discovered: bool,
+    /// The seed list, in its order.
+    seeds: Vec<RelayUrl>,
     /// The PostgreSQL URL of the store of the runner, else that of the test: the stage has a store of its own.
     runner_pg: Option<String>,
     /// The hosts of these relays are paused for the whole test: the sweep leaves their `wanted` rows.
     paused: Vec<RelayUrl>,
+}
+
+/// More sockets than any test here has relays, but for the tests of the live budget.
+const SOCKETS: Sockets = Sockets {
+    live: 1_000,
+    history: 1_000,
+};
+const LOOPBACK: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
+
+/// The actor that the role starts for a relay (`collect::once`).
+fn acting(
+    relay: RelayId,
+    url: RelayUrl,
+    stored: Option<actor::Stored>,
+    shared: actor::Shared<Loopback>,
+    pool: Pool,
+    sink: mpsc::Sender<Report>,
+) -> Acting {
+    match stored {
+        Some(stored) => Acting::with_live(actor::spawn(relay, url, stored, shared, pool, sink)),
+        None => Acting::without_live(actor::spawn_probe(relay, url, shared, pool, sink)),
+    }
 }
 
 /// Room for every window that a test does not bound.
@@ -231,13 +281,17 @@ impl Default for Wiring {
             plan_net: false,
             first_step: 0,
             fail_first: Vec::new(),
+            fail_walk: Vec::new(),
             wanted_max: None,
             wanted: WantedRows::of(u64::MAX),
             wanted_limit: None,
             credit: CREDIT,
             policy: KindPolicy::all(Level::Full),
-            discovered: false,
             room: ROOM,
+            sockets: SOCKETS,
+            runner_starts: false,
+            discovered: false,
+            seeds: Vec::new(),
             runner_pg: None,
             paused: Vec::new(),
         }
@@ -305,6 +359,8 @@ struct Tapped {
     /// the end of a session that failed a check would, and is never held: the relay's samples passed, so a failed
     /// check comes only this way.
     fail_first: Vec<(RelayId, Status)>,
+    /// The first end of a walk (`req`) of each of these relays reaches the stage with this status, in the same way.
+    fail_walk: Vec<(RelayId, Status)>,
     /// Each change of the governor's `neg` (`Wiring::wanted_max`), with the plan step at which the runner got it.
     neg: Vec<(governor::Neg, u64)>,
     /// The relay of each body fetch end (`Report::Fetched`) that the tap passed, with the plan step then.
@@ -397,6 +453,7 @@ fn relay_of(r: &Report, sessions: &HashMap<SessionId, RelayId>) -> Option<RelayI
         | Report::Have { session, .. }
         | Report::Piece { session, .. }
         | Report::Checkpoint { session, .. }
+        | Report::Checked { session, .. }
         | Report::Samples { session, .. } => sessions.get(session).copied(),
     }
 }
@@ -417,6 +474,7 @@ struct Role {
     /// day.
     verdicts: metrics::AdmitMetrics,
     board: Board,
+    spot_checks: Family<SpotLabel, Counter>,
     /// While true, no item reaches the chain: no epoch is acknowledged.
     hold_chain: watch::Sender<bool>,
     /// While true, the tap keeps the end of each NEG session with a need list from the stage.
@@ -434,6 +492,10 @@ struct Role {
     /// The relays whose host pause runs at each step, by step, on the clock of that step.
     paused_at: Arc<Mutex<Vec<BTreeSet<RelayId>>>>,
     actors: Actors,
+    /// The table of the actors, the shares of the stage and the cold bytes of the chain, for `Rows`.
+    table: Table,
+    shares: flow::Shares,
+    cold: watch::Receiver<bigbrotr_store::writer::ColdBytes>,
     /// The permit pool of the actors.
     pool: Pool,
     /// The history credit of the pool: at 0 the plan starts no session.
@@ -464,9 +526,16 @@ impl Role {
         let mut writer = db.writer().await;
         super::super::repair(db.store(), &mut writer).await.unwrap();
         let listed: Vec<RelayId> = relays.iter().map(|(id, _)| *id).collect();
-        let stored = super::super::stored(db.store(), &mut writer, &listed)
+        writer.live_gaps(&listed).await.unwrap();
+        let flagged: BTreeSet<RelayId> = db
+            .store()
+            .probes(&listed)
             .await
-            .unwrap();
+            .unwrap()
+            .into_iter()
+            .filter(|p| p.probe.broad_filters_refused == Some(true))
+            .map(|p| p.relay)
+            .collect();
         if let Some(keys) = wiring.wanted_limit {
             writer = writer.with_wanted_limit(keys).with_inputs(chain::Inputs {
                 clock: Arc::new(OneStatement::default()),
@@ -510,6 +579,8 @@ impl Role {
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
+        let shares = flow::Shares::default();
+        let spot_checks = Family::<SpotLabel, Counter>::default();
         let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
             governor::State::START.neg
         } else {
@@ -527,24 +598,26 @@ impl Role {
             metrics: metrics::register(&mut registry),
             queue_max: fallback::BATCH,
             map: Arc::clone(&map),
-            shares: flow::Shares::default(),
+            shares: shares.clone(),
             hub: Some(hub.clone()),
             refused: None,
-            board: Board::default(),
+            board: Board::counting(spot_checks.clone()),
             tally: crate::collect::stages::Tally::default(),
             evidence: None,
             provenance: true,
             clock: Arc::new(chain::Wall),
-            cold,
+            cold: cold.clone(),
         };
         let unserved = admission.metrics.unserved_ids.clone();
         let (verdicts, stage_board) = (admission.metrics.clone(), admission.board.clone());
+        for (id, url) in relays {
+            stage_board.add(*id, url.clone(), 0);
+        }
         let (stage_tx, stage_rx) = mpsc::channel(512);
         let (stopping, stopping_rx) = oneshot::channel();
         let stage = tokio::spawn(admit::stage(
             stage_rx,
             stage_tx.clone(),
-            HashMap::new(),
             items,
             acks.clone(),
             admission,
@@ -555,6 +628,7 @@ impl Role {
             hold_fetched: wiring.hold_fetched,
             hold_from: wiring.hold_from,
             fail_first: wiring.fail_first,
+            fail_walk: wiring.fail_walk,
             ..Tapped::default()
         }));
         let (hold_neg_end, hold_end) = watch::channel(false);
@@ -631,6 +705,15 @@ impl Role {
                             }
                             Report::SessionEnd(e)
                         }
+                        Report::SessionEnd(mut e) if e.method == Method::Req => {
+                            let mut t = tapped.lock().unwrap();
+                            let at = t.fail_walk.iter().position(|(of, _)| *of == e.relay);
+                            if let Some(at) = at {
+                                e.status = t.fail_walk.remove(at).1;
+                                e.window.t_from = e.window.t_to;
+                            }
+                            Report::SessionEnd(e)
+                        }
                         r => r,
                     };
                     match &r {
@@ -686,8 +769,8 @@ impl Role {
             Arc::clone(&ids),
             (Limits::start(512 << 10), Arc::new(wiring.policy.clone())),
             admit::fingerprints(&map),
-            (None, true),
-            &NetMetrics::default(),
+            (None, Duration::ZERO, true),
+            (Arc::new(TokioClock::default()), &NetMetrics::default()),
         );
         if wiring.plan_net {
             let clock = |table| -> Arc<dyn NetClock> {
@@ -713,11 +796,12 @@ impl Role {
         let actors: Actors = Arc::new(RwLock::new(
             relays
                 .iter()
+                .filter(|_| !wiring.runner_starts)
                 .map(|(id, url)| {
                     // What the role passes, but the gap start: these tests restart with no live recovery.
                     let stored = actor::Stored {
                         gap_from_ms: None,
-                        ..stored.get(id).copied().unwrap_or_default()
+                        broad_filters_refused: flagged.contains(id),
                     };
                     let a = actor::spawn(
                         *id,
@@ -727,7 +811,7 @@ impl Role {
                         pool.clone(),
                         sink.clone(),
                     );
-                    (*id, a)
+                    (*id, Acting::with_live(a))
                 })
                 .collect(),
         ));
@@ -765,8 +849,15 @@ impl Role {
         let finals_task = {
             let (tapped, stage_tx, steps) =
                 (Arc::clone(&tapped), stage_tx.clone(), Arc::clone(&steps));
+            let sink = sink.clone();
             tokio::spawn(async move {
                 while let Some(r) = finals_rx.recv().await {
+                    // The runner asks for the echo behind the last report of an actor (`Runner::end_actor`): it goes
+                    // the way of those reports.
+                    if matches!(r, Report::Samples { .. }) {
+                        let _ = sink.send(r).await;
+                        continue;
+                    }
                     if let Report::SessionEnd(e) = &r {
                         let step = steps.load(Ordering::SeqCst);
                         tapped.lock().unwrap().ended.push((e.relay, e.status, step));
@@ -787,6 +878,7 @@ impl Role {
             neg_tx,
             Arc::clone(&actors),
             Shares::default(),
+            config::COLD_PER_RELAY,
         ));
         let mut tasks = vec![forward, tap, finals_task];
         if let Some(bound) = wiring.wanted_max {
@@ -836,19 +928,15 @@ impl Role {
                 toward,
                 stage: finals,
                 actors: Arc::clone(&actors),
-                board: {
-                    let board = Board::default();
-                    for (id, url) in relays {
-                        board.add(*id, url.clone(), 0);
-                    }
-                    board
-                },
+                board: stage_board.clone(),
                 spawn: {
                     let (shared, pool, sink) = (shared.clone(), pool.clone(), sink.clone());
                     Box::new(move |id, url, stored| {
-                        actor::spawn(id, url, stored, shared.clone(), pool.clone(), sink.clone())
+                        acting(id, url, stored, shared.clone(), pool.clone(), sink.clone())
                     })
                 },
+                lookup: Arc::new(|_| Box::pin(async { vec![LOOPBACK] })),
+                shares: shares.clone(),
                 ids,
                 map,
                 credit: pool.credit(),
@@ -863,6 +951,13 @@ impl Role {
                 listed: (!wiring.discovered)
                     .then(|| relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),
                 networks: vec![Network::Clearnet],
+                seeds: Arc::new(
+                    (1..)
+                        .zip(&wiring.seeds)
+                        .map(|(i, u)| (u.as_str().to_owned(), i))
+                        .collect(),
+                ),
+                sockets: wiring.sockets,
                 since: Some(since),
                 provenance: true,
                 kinds: bigbrotr_core::policy::Kinds::history(&wiring.policy).asked(),
@@ -886,6 +981,7 @@ impl Role {
             tally,
             verdicts,
             board: stage_board,
+            spot_checks,
             hold_chain,
             hold_neg_end,
             hold_finals,
@@ -896,6 +992,9 @@ impl Role {
             actors_at,
             paused_at,
             actors,
+            table: shared.table,
+            shares,
+            cold,
             credit: pool.credit(),
             steer,
             pool,
@@ -929,6 +1028,28 @@ impl Role {
 
     fn steps(&self) -> u64 {
         self.steps.load(Ordering::SeqCst)
+    }
+
+    /// The spot checks of every relay that counted `result` for a claim of `kind`.
+    fn spots(&self, kind: SpotKind, result: SpotResult) -> u64 {
+        self.spot_checks
+            .get_or_create(&SpotLabel { kind, result })
+            .get()
+    }
+
+    /// One tick of the relay status rows (`rows::Rows`), which this harness does not run.
+    async fn tick_rows(&self, db: &TempDb) {
+        let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
+        let mut rows = super::super::rows::Rows::start(
+            coordination,
+            self.table.clone(),
+            self.board.clone(),
+            Arc::clone(&self.actors),
+            self.shares.clone(),
+            self.cold.clone(),
+        )
+        .await;
+        rows.tick(SystemTime::now()).await;
     }
 
     /// Moves the plan's clock on by `n` steps at once: the plan runs none of them, and its next step reads the clock
@@ -2462,6 +2583,9 @@ mod failed;
 mod line;
 mod months;
 mod neg;
+mod probe;
+mod relays;
+mod retry;
 mod room;
 mod spot;
 mod stages;
