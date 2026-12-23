@@ -598,6 +598,60 @@ async fn record_part_broken() {
     unlock(m).await;
 }
 
+// alert::relay_map_cycle. Property: two decisions of an import that make a cycle fire `RelayMapCycle` at the next tick,
+// with both addresses named by their ids; `relay alias --none` on one of them, which leaves the other a plain alias,
+// ends it. An alias of a relay that is none is in no value. Source of truth: docs/spec/flow.md#alerts
+// (`RelayMapCycle`), docs/spec/data.md#canonical (a cycle maps each address to itself), the rows written here.
+#[tokio::test]
+async fn relay_map_cycle() {
+    let db = TempDb::new().await;
+    let url = db.postgres_url();
+    db.postgres()
+        .batch_execute(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES (1, 'h.example', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
+               discovered_source) OVERRIDING SYSTEM VALUE \
+             SELECT n, 'wss://h.example/' || n, 1, 1, 'clearnet', 'active', 'unknown', now(), now(), 'import:1' \
+             FROM generate_series(1, 4) AS n; \
+             UPDATE relay SET alias_of = CASE id WHEN 1 THEN 2 WHEN 2 THEN 1 ELSE 4 END, state = 'alias', \
+               alias_method = 'import', alias_at = now() WHERE id < 4",
+        )
+        .await
+        .unwrap();
+    row::upsert(db.postgres(), &collect(NOW, NOW))
+        .await
+        .unwrap();
+    let mut m = maintain(&db, &url, courier(None, None)).await;
+    m.tick(at(NOW)).await;
+    let r = stored_row(&db, "RelayMapCycle").await;
+    assert_eq!(
+        (r.state, r.value.as_deref(), r.since),
+        (
+            alert_state::State::Firing,
+            Some("relay 1, relay 2"),
+            Some(at(NOW))
+        )
+    );
+
+    let co = Coordination::connect(&url).await.unwrap();
+    let first = canonical("wss://h.example/1").unwrap();
+    let undone = canon::unalias(&co, &first, &bigbrotr_store::chain::Wall)
+        .await
+        .unwrap();
+    assert_eq!(undone.exit_code(), 0);
+    let later = NOW + 10_000;
+    row::upsert(db.postgres(), &collect(later, later))
+        .await
+        .unwrap();
+    m.tick(at(later)).await;
+    let r = stored_row(&db, "RelayMapCycle").await;
+    assert_eq!(
+        (r.state, r.resolved_at),
+        (alert_state::State::Resolved, Some(at(later)))
+    );
+    unlock(m).await;
+}
+
 // alerts::growth_feeds_disk_low. Property: the first tick of a UTC day writes the bytes of the active parts of every
 // table into `disk_day`, a later tick of the day writes nothing, also after a restart, and the first tick of the next
 // day writes again. With 7 days of readings that grow so fast that the history guard is 13 days away, `DiskLow` fires

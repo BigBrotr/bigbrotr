@@ -9,6 +9,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
+use bigbrotr_store::canon;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::{self, DiskFreeMin};
 use bigbrotr_store::migrations::{self, SchemaLock};
@@ -337,6 +338,12 @@ impl Maintain<'_> {
             backup: self.backup(now).await.map_err(|e| e.to_string())?,
             listed,
             collected,
+            map_broken: canon::check_chains(self.store)
+                .await
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|(relay, _)| relay)
+                .collect(),
             // ClickHouse alone gives the parts: with it down the rules of the PostgreSQL rows still fire.
             record_parts_broken: match doctor::broken_parts(self.store).await {
                 Ok(n) => Some(n),

@@ -194,10 +194,10 @@ pub(super) fn calm() -> Inputs {
     .unwrap()
 }
 
-/// The rules of v0.3 whose condition cell names no single start value that the parser reads: the start value of each,
+/// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value of each,
 /// written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 6] = [
+const BY_HAND: [(&str, Edit, Edit); 7] = [
     // more than 5% of the active hosts: 1 of 20 is 5%, 2 of 39 is above.
     (
         "RefusedHigh",
@@ -254,6 +254,11 @@ const BY_HAND: [(&str, Edit, Edit); 6] = [
         |i| i.record_parts_broken = Some(1),
     ),
     (
+        "RelayMapCycle",
+        |i| i.map_broken = Vec::new(),
+        |i| i.map_broken = vec![7, 9],
+    ),
+    (
         "ScrubFailed",
         |i| i.scrub_failed = Some(0),
         |i| i.scrub_failed = Some(1),
@@ -266,10 +271,10 @@ fn hold_by_hand(name: &str) -> u64 {
 }
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
-// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`), once
-// each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
-// condition: at the start value the condition does not hold, past it, it does. `DerivedLag`, `TextIndexStopped` and
-// `RelayMapCycle` are rows of later releases. Source of truth: the alerts table and the warnings table of
+// (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`) and
+// `RelayMapCycle` of v0.4, once each; each has the severity, what it says and the fix of its row, and the hold time and the start value of its
+// condition: at the start value the condition does not hold, past it, it does. `DerivedLag` and `TextIndexStopped` are
+// rows of later releases. Source of truth: the alerts table and the warnings table of
 // docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
@@ -999,5 +1004,24 @@ fn listed_relay_down_names_the_id() {
     assert_eq!(
         (rule("ListedRelayDown").condition)(&i).as_deref(),
         Some("relay 912 flaky, relay 13 down")
+    );
+}
+
+// Property: `RelayMapCycle` names the addresses by their ids, 20 of them at most and the count of the others: an import
+// can bring any number. Source of truth: docs/spec/flow.md#alerts (`RelayMapCycle`), docs/spec/security.md#logs (a relay
+// is its id).
+#[test]
+fn a_map_cycle_names_twenty() {
+    let shown = |n: u32| {
+        let mut i = calm();
+        i.map_broken = (1..=n).collect();
+        (rule("RelayMapCycle").condition)(&i)
+    };
+    assert_eq!(shown(2).as_deref(), Some("relay 1, relay 2"));
+    assert!(shown(20).unwrap().ends_with("relay 19, relay 20"));
+    assert!(
+        shown(25)
+            .unwrap()
+            .ends_with("relay 19, relay 20 and 5 more")
     );
 }

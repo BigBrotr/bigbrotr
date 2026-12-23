@@ -847,14 +847,20 @@ $ echo $?
 ```
 $ ./bigbrotr relay alias wss://nos.lol/inbox --of wss://nos.lol
 Make wss://nos.lol/inbox (relay 9402, active) an alias of wss://nos.lol (relay 17)?
-Its 41,220 sightings stay in the record and count under wss://nos.lol from the next relay map.
+Its 41,220 copies in all sessions stay in the record and count under wss://nos.lol from the next relay map.
 Type the address to confirm: wss://nos.lol/inbox
 ✓ alias of wss://nos.lol · relay map version 15 at the next day pass · undo: bigbrotr relay alias wss://nos.lol/inbox --none
+$ ./bigbrotr relay alias wss://nos.lol/inbox --none --confirm=wss://nos.lol/inbox
+✓ wss://nos.lol/inbox · relay 9402 · active · relay map version 14 holds it
 $ ./bigbrotr relay alias wss://nos.lol --of ws://nos.lol --confirm=wss://nos.lol
 error: in a scheme pair the target is the wss address: bigbrotr relay alias ws://nos.lol --of wss://nos.lol
+nothing was changed
+  bigbrotr relay alias ws://nos.lol --of wss://nos.lol
 $ echo $?
 2
 ```
+
+The version is the one that the next day pass writes. When the loaded map holds the decision already (an undo before that pass), the answer says `holds it` with the loaded version. `--json` prints the document `bigbrotr.relay.alias/1`: `url`, `relay`, `state` and `was` (the states after and before), `alias_of`, `map_version` and `map_loaded` (false: the next day pass writes that version). A refusal that the two URLs show comes before the question; the others are judged in the transaction of the decision. When ClickHouse does not answer, nothing is written, because the command cannot say the version.
 
 `relay check` and `relay sync` print what collect does for one relay; examples in [collect.md#class](collect.md#class) and [collect.md#nip77](collect.md#nip77). `relay check` tests one relay now, and it is the one command that does: at v0.2 it finds the class of the relay, with no `nip-11` line before v0.5; from v0.5 it also runs every census check on the relay and prints it without storing it, and `--store` writes it as a round (example in [census.md#checks](census.md#checks)). `relay sync` takes one window: `--month`, or `--since` with `--until`. `relay add` (its validation), `relay check` and `relay sync` open their connections through the same per-relay and per-host connection budget as the roles: they read the host pause and count their connections and requests in the same PostgreSQL columns, so the total holds across the roles and the CLI ([collect.md#limits](collect.md#limits)). They write no `checks` row.
 

@@ -43,6 +43,11 @@ pub(crate) fn documents() -> Vec<Document> {
             schema: || schemars::schema_for!(crate::relay::UnblockDoc),
         },
         Document {
+            name: "relay.alias",
+            major: 1,
+            schema: || schemars::schema_for!(crate::relay::AliasDoc),
+        },
+        Document {
             name: "relay.normalize",
             major: 1,
             schema: || schemars::schema_for!(crate::relay::NormalizeDoc),

@@ -1,9 +1,10 @@
 //! The relay commands of v0.3 (docs/spec/cli.md#relay): `relay list` and `relay show` read `store::lookup` and print
 //! `bigbrotr.relays/1`, `bigbrotr.relay/1` and the pages of its sessions and checks; `relay add` validates in this
-//! process (`add`); `relay block` and `relay unblock` write the user transitions of the store
+//! process (`add`); `relay block`, `relay unblock` and `relay alias` (`alias`) write the user transitions of the store
 //! (docs/spec/census.md#registry-writes); `relay normalize` writes nothing.
 
 mod add;
+mod alias;
 mod normalize;
 #[cfg(test)]
 mod tests;
@@ -20,12 +21,13 @@ use schemars::JsonSchema;
 use serde::Serialize;
 
 pub(crate) use add::{AddDoc, command as add};
+pub(crate) use alias::{AliasDoc, command as alias};
 pub(crate) use normalize::{NormalizeDoc, command as normalize};
 
 use crate::cli::args::{CheckType, Health, Network, Scope, Sort, State};
 use crate::cli::{
-    Action, Confirm, Failure, Global, Out, RelayAliasArgs, RelayBlockArgs, RelayListArgs,
-    RelayShowArgs, RelaySyncArgs, Style, relay_reference,
+    Action, Confirm, Failure, Global, Out, RelayBlockArgs, RelayListArgs, RelayShowArgs,
+    RelaySyncArgs, Style, relay_reference,
 };
 use crate::config::{self, Relays};
 use crate::render;
@@ -322,14 +324,6 @@ pub(crate) struct UnblockDoc {
 pub(crate) enum UnblockFormat {
     #[serde(rename = "bigbrotr.relay.unblock/1")]
     V1,
-}
-
-/// `relay alias <url> --of <url>|--none`: the user's decision on an address. This build reads its URLs and does not
-/// write the decision yet.
-pub(crate) fn alias(args: &RelayAliasArgs) -> Result<u8, Failure> {
-    crate::cli::relay_url(&args.url)?;
-    args.of.as_deref().map(crate::cli::relay_url).transpose()?;
-    Err(Failure::unbuilt("relay alias"))
 }
 
 /// `relay sync <relay>` with one window: this build reads its arguments and does not queue the job yet.

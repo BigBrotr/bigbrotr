@@ -1135,7 +1135,7 @@ fn v04_tree() {
          --cursor abc",
         "stats relay wss://relay.example.com --since 2026-10 --until 2026-11 --as-of 2026-12-09",
         "stats relay wss://relay.example.com --month 2026-11",
-        "relay alias wss://relay.example.com/inbox --of wss://relay.example.com",
+        "relay alias wss://relay.example.com/inbox --of wss://relay.example.com --confirm=relay.example.com",
         "relay alias wss://relay.example.com/inbox --none --confirm=wss://relay.example.com/inbox",
     ] {
         reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());

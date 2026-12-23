@@ -166,7 +166,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Relay(RelayCmd::Normalize { urls }) => relay::normalize(&urls, out),
         Command::Key(cmd) => key::command(cmd, out),
         // #705: the decision and the reload of the relay map.
-        Command::Relay(RelayCmd::Alias(args)) => ended(relay::alias(&args), out),
+        Command::Relay(RelayCmd::Alias(args)) => relay::alias(&args, out),
         // #702: the documents of the query core.
         Command::Author(args) => ended(read::author(&args), out),
         Command::Coverage(args) => ended(read::coverage(&args), out),

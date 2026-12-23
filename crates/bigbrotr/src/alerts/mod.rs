@@ -195,6 +195,9 @@ pub(crate) struct Inputs {
     pub(crate) backup: Option<Backup>,
     /// With an explicit `[collect] relays` list, its relays that are `flaky` or `down`; empty without a list.
     pub(crate) listed_down: Vec<RelayDown>,
+    /// The addresses that the relay map gives themselves although they are aliases, by id: a cycle, or a chain that is
+    /// too long.
+    pub(crate) map_broken: Vec<u32>,
     /// The broken or unexpected parts of record tables in `system.detached_parts`; `None` while not read.
     pub(crate) record_parts_broken: Option<u64>,
     /// The events of maintain's last daily scrub sample whose id or signature does not verify; `None` before one.
@@ -218,6 +221,7 @@ pub(crate) struct Beside {
     /// The relays that collect asks: `active`, and of the list when there is one. The row of another relay can hold its
     /// last share until the next tick of collect.
     pub(crate) collected: BTreeSet<i32>,
+    pub(crate) map_broken: Vec<u32>,
     pub(crate) record_parts_broken: Option<u64>,
     pub(crate) scrub_failed: Option<u64>,
     pub(crate) growth_per_day: Option<u64>,
@@ -251,7 +255,10 @@ fn with_target(i: &Inputs) -> bool {
     i.backup.is_some()
 }
 
-/// The rules of v0.2, `CommitSlow`, and the rules of v0.3. The conditions are start values.
+/// How many addresses `RelayMapCycle` names.
+const NAMED: usize = 20;
+
+/// The rules of v0.2, `CommitSlow`, the rules of v0.3, and `RelayMapCycle`. The conditions are start values.
 pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "LiveLagHigh",
@@ -434,6 +441,30 @@ pub(crate) const RULES: &[Rule] = &[
         read: in_rows,
         says: "the relay does not answer NIP-01 on a fresh connection",
         fix: "`bigbrotr relay show <url>` gives the reason",
+    },
+    Rule {
+        name: "RelayMapCycle",
+        severity: Severity::Warn,
+        condition: |i| {
+            // An import can bring any number of them.
+            let named: Vec<String> = i
+                .map_broken
+                .iter()
+                .take(NAMED)
+                .map(|relay| format!("relay {relay}"))
+                .collect();
+            let more = match i.map_broken.len().saturating_sub(NAMED) {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            (!named.is_empty()).then(|| format!("{}{more}", named.join(", ")))
+        },
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: in_rows,
+        says: "the addresses of that chain map to themselves, so their sightings count apart",
+        fix: "`bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --json`",
     },
     Rule {
         name: "BackupVerifyFailed",
@@ -750,6 +781,7 @@ pub(crate) fn inputs(
         commit_limit_ms: g.commit_limit_ms.filter(|_| fresh),
         backup: beside.backup.clone(),
         listed_down,
+        map_broken: beside.map_broken.clone(),
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
     })

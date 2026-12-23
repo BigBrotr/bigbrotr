@@ -9,16 +9,21 @@ mod common;
 #[path = "common/record.rs"]
 mod record;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::Kind;
+use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_core::url::canonical;
+use bigbrotr_jobs::stats::rebuild as statistics;
+use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::canon;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::ops::prune::{self, History, Month};
 use bigbrotr_store::pg::CollectLock;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
@@ -1425,6 +1430,279 @@ async fn statistics_reload_the_relay_map() {
             "{nth}"
         );
     }
+}
+
+/// `bigbrotr <args>` with collect stopped, which must exit 0: what it printed. It runs in a directory of its own: an
+/// import writes its report below the current one.
+fn exits_0(db: &TempDb, args: &[&str]) -> String {
+    let file = config(db, Some("1GB"));
+    let dir = file.with_extension("dir");
+    std::fs::create_dir_all(&dir).unwrap();
+    let out = command("bigbrotr", db.name(), &file, args)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{args:?}: {}", stderr(&out));
+    String::from_utf8(out.stdout).unwrap()
+}
+
+/// The relays of the undo test: an import numbers the relays by their URL and the aliases last, so in this order each has
+/// the same id in every installation, also where B is an alias.
+const URLS: [&str; 3] = ["wss://0.example", A, B];
+
+/// A database with collect stopped, the relays of `URLS`, and six signed events of two authors in three months, each on
+/// some of them: an import verifies each event. Returns their ids too.
+async fn signed() -> (TempDb, Vec<String>) {
+    let db = record::database().await;
+    let relays = [(1, URLS[0], 3), (2, A, 1), (3, B, 1)]
+        .map(|(id, url, host)| record::R::active(id, url, host, "up"));
+    // Known before the insert day: a folder has the relays that were known at its cut.
+    let known = i64::try_from(INS).unwrap() * record::DAY;
+    record::registry(&db, &relays, known).await;
+    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
+    let mut ids = Vec::new();
+    for (n, created_at, on) in [
+        (1, NOVEMBER, &[2, 3][..]),
+        (2, NOVEMBER + 60, &[2]),
+        (3, NOVEMBER + 86_400, &[1]),
+        (4, DECEMBER, &[3]),
+        (5, JANUARY, &[1, 2, 3]),
+        (6, JANUARY + 60, &[1, 3]),
+    ] {
+        let template = Template {
+            created_at,
+            kind: Kind(1),
+            tags: Vec::new(),
+            content: format!("note {n}"),
+        };
+        let event = Signer::from_secret([1 + n % 2; 32])
+            .unwrap()
+            .sign(template, [0; 32]);
+        let event: Value = serde_json::from_slice(&event.to_json()).unwrap();
+        let field = |name: &str| event[name].as_str().unwrap().to_owned();
+        let sql = format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             VALUES (1, unhex('{}'), {created_at}, unhex('{}'), unhex('{}'), [], 'note {n}', 6, 'full', {INS})",
+            field("pubkey"),
+            field("id"),
+            field("sig")
+        );
+        record::ch(&db, &sql).await;
+        for relay in on {
+            let sql = format!(
+                "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                 VALUES ({created_at}, unhex('{}'), {relay}, 'live', 0, toDateTime64({INS} * 86400, 3, 'UTC'), {INS}, 1)",
+                field("id")
+            );
+            record::ch(&db, &sql).await;
+        }
+        ids.push(field("id"));
+    }
+    (db, ids)
+}
+
+/// An installation that imported the folder `dir` of the events `ids`, with rows of its own beside it: a walk and an audit
+/// of the relays A and B, an event that B gave to it, and one that B has no more. An import enters today, a day that is
+/// not closed, so its rows get a closed insert day here.
+async fn imported(dir: &str, ids: &[String], now: i64) -> TempDb {
+    let db = record::database().await;
+    record::pg(&db, "UPDATE collect_stop SET clean = true").await;
+    record::rounds(&db, now - 2 * record::DAY, now).await;
+    exits_0(&db, &["import", dir]);
+    for table in ["events", "sightings"] {
+        for sql in [
+            format!(
+                "CREATE TABLE moved ENGINE = MergeTree ORDER BY tuple() AS \
+                 SELECT * REPLACE (toUInt16({INS}) AS ins) FROM {table} FINAL"
+            ),
+            format!("TRUNCATE TABLE {table}"),
+            format!("INSERT INTO {table} SELECT * FROM moved"),
+            "DROP TABLE moved".to_owned(),
+        ] {
+            record::ch(&db, &sql).await;
+        }
+    }
+    let at = |day: u64| format!("toDateTime64({day} * 86400, 3, 'UTC')");
+    let sessions = [
+        (1, 2, "req", (NOVEMBER, DECEMBER), INS),
+        (2, 3, "req", (DECEMBER, JANUARY + 3600), INS),
+        (3, 2, "neg", (NOVEMBER, JANUARY), INS),
+        (4, 3, "neg", (NOVEMBER, JANUARY), INS + 2),
+    ]
+    .map(|(id, relay, method, (from, to), day)| {
+        let asked = format!(r#"{{"since":{from},"until":{}}}"#, to - 1);
+        let day = at(day);
+        format!(
+            "({id}, {relay}, 'anon', '{method}', '{asked}', {from}, {to}, {day}, {day}, 'ok', 4)"
+        )
+    });
+    for sql in [
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status, compared) VALUES {}",
+            sessions.join(", ")
+        ),
+        format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             VALUES ({}, unhex('{}'), 3, 'live', 0, {}, {INS}, 1)",
+            NOVEMBER + 60,
+            ids[1],
+            at(INS)
+        ),
+        format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES ({NOVEMBER}, unhex('{}'), 3, {}, 'gone', 4)",
+            ids[0],
+            at(INS + 2)
+        ),
+    ] {
+        record::ch(&db, &sql).await;
+    }
+    db
+}
+
+/// The rebuilds that maintain starts at `now` when a table needs one, until none does.
+async fn maintained(db: &TempDb, now: SystemTime) {
+    let url = db.postgres_url();
+    let job = Job {
+        store: db.store(),
+        postgres_url: &url,
+        disk_free_min: DiskFreeMin::Bytes(1),
+    };
+    while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
+        assert!(report.failed.is_empty(), "{:?}", report.failed);
+    }
+}
+
+/// What the installation answers of its relays: the rows of every statistics table, and of the views of the sightings
+/// and of the presence of each event at the end of `INS + 3`.
+async fn answers(db: &TempDb, ids: &[String]) -> BTreeMap<String, BTreeSet<String>> {
+    let mut found = BTreeMap::new();
+    let text = |from: &str| {
+        format!("SELECT toValidUTF8(toString(tuple(*))) FROM {from} SETTINGS final = 1")
+    };
+    for table in statistics::names().unwrap() {
+        found.insert(table.to_owned(), rows(db, &text(table)).await);
+    }
+    found.insert(
+        "bb_sighting".to_owned(),
+        rows(db, &text("bb_sighting")).await,
+    );
+    for (n, id) in ids.iter().enumerate() {
+        let presence = format!(
+            "bb_presence_of(id = '{id}', at = toDateTime64({} * 86400, 3, 'UTC'))",
+            INS + 4
+        );
+        found.insert(
+            format!("bb_presence_of {n}"),
+            rows(db, &text(&presence)).await,
+        );
+    }
+    found
+}
+
+/// The two maps have the same answers, or the first name that differs with both.
+fn same(left: &BTreeMap<String, BTreeSet<String>>, right: &BTreeMap<String, BTreeSet<String>>) {
+    for (name, rows) in left {
+        assert_eq!(rows, &right[name], "{name}");
+    }
+}
+
+// Property (EXIT v0.4 row 5): an installation that imported B as an alias of A, and built every statistics table, answers
+// after `relay alias B --none` and `rebuild relay_day` as one whose import had B as a relay of its own; `relay alias B
+// --of A` on the second takes it to the first the same way. The tables beside `relay_day` are the ones that maintain
+// rebuilds. No row of `sightings` changes, and `relay_canon` keeps the version before. Source of truth:
+// docs/spec/data.md#canonical (the undo test), each installation the reference of the other.
+#[tokio::test]
+async fn relay_map_undo() {
+    let now = SystemTime::now();
+    let now_ms = record::now_ms();
+    let (source, ids) = signed().await;
+    let home = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("undo_{}", source.name()));
+    std::fs::create_dir_all(&home).unwrap();
+    let folder = |name: &str| home.join(name).to_str().unwrap().to_owned();
+    let (apart, alias) = (folder("apart"), folder("alias"));
+    // An insert day can be exported when its statistics have ended.
+    let ended = format!(
+        "INSERT INTO derived_state VALUES ('relay_span', {INS}, 1, 1, NULL, [], 'ok', now64(3))"
+    );
+    record::ch(&source, &ended).await;
+    exits_0(&source, &["export", "--out", &apart]);
+    let confirm = format!("--confirm={B}");
+    exits_0(&source, &["relay", "alias", B, "--of", A, &confirm]);
+    // The copy that the census writes of the decision, on the insert day of the folder: a folder has the states at its cut.
+    let copied = format!(
+        "INSERT INTO relay_state_log (relay, at, from_state, to_state, health, alias_of, reason) \
+         VALUES (3, toDateTime64({INS} * 86400, 3, 'UTC'), 'active', 'alias', 'unknown', 2, 'operator')"
+    );
+    record::ch(&source, &copied).await;
+    exits_0(&source, &["rebuild", "relay_day"]);
+    exits_0(&source, &["export", "--out", &alias]);
+
+    let (folded, own) = (
+        imported(&alias, &ids, now_ms).await,
+        imported(&apart, &ids, now_ms).await,
+    );
+    let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";
+    for (db, target) in [(&folded, 2), (&own, 0)] {
+        let found = db.postgres().query(registry, &[]).await.unwrap();
+        let found: Vec<String> = found.iter().map(|row| row.get(0)).collect();
+        let [first, a, b] = URLS;
+        assert_eq!(
+            found,
+            [
+                format!("1 {first} 0"),
+                format!("2 {a} 0"),
+                format!("3 {b} {target}")
+            ]
+        );
+        exits_0(db, &["rebuild", "relay_day"]);
+    }
+    tokio::join!(maintained(&folded, now), maintained(&own, now));
+    let (as_alias, as_own) = (answers(&folded, &ids).await, answers(&own, &ids).await);
+    let moved: Vec<&str> = (as_own.iter())
+        .filter(|(name, rows)| as_alias[*name] != **rows)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    for name in [
+        "bb_presence_of 0",
+        "bb_sighting",
+        "coverage_span",
+        "overlap",
+        "relay_day",
+        "relay_removal_month",
+        "relay_span",
+        "replication",
+        "seen_only_here",
+    ] {
+        assert!(
+            moved.contains(&name),
+            "the map moves nothing of {name}: {moved:?}"
+        );
+    }
+
+    let sums = "SELECT concat(toString(count()), ' ', toString(sum(cityHash64(*)))) FROM sightings";
+    let versions = "SELECT concat(toString(version), ': ', toString(relay), ' is ', toString(canonical)) FROM relay_canon";
+    for (db, args, want, map) in [
+        (
+            &folded,
+            &["--none"][..],
+            &as_own,
+            &["1: 3 is 2", "2: 3 is 3"][..],
+        ),
+        (&own, &["--of", A], &as_alias, &["1: 3 is 2"]),
+    ] {
+        let before = rows(db, sums).await;
+        let decide = [&["relay", "alias", B], args, &[&confirm]].concat();
+        let said = exits_0(db, &decide);
+        let version = format!("relay map version {} at the next day pass", map.len());
+        assert!(said.contains(&version), "{said}");
+        exits_0(db, &["rebuild", "relay_day"]);
+        maintained(db, now).await;
+        same(&answers(db, &ids).await, want);
+        assert_eq!(rows(db, sums).await, before);
+        let map: BTreeSet<String> = map.iter().map(|&row| row.to_owned()).collect();
+        assert_eq!(rows(db, versions).await, map);
+    }
+    std::fs::remove_dir_all(&home).unwrap();
 }
 
 // Property (race): while another session holds the job lock `rebuild:relay_day`, `rebuild relay_day` exits 1 and changes
