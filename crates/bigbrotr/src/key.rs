@@ -671,32 +671,33 @@ fn unusable(path: &Path, why: Refused) -> Failure {
         _ => "write it again as a file of one line, of at most 4 KiB, that only you can read"
             .to_owned(),
     };
-    let mut detail = format!("{}: {why}; nothing was changed", named_path(path));
+    let [name, whole] = named_path(path);
+    let mut detail = format!("{whole}: {why}; nothing was changed");
     if let Some(sight) = sight {
         detail.push_str(&format!("\n{sight}"));
     }
     Failure::config(
-        format!("the secret file {} cannot be used", named_path(path)),
+        format!("the secret file {name} cannot be used"),
         detail,
         vec![fix],
     )
 }
 
-/// The file as a text names it; `-` is standard input.
-fn named_path(path: &Path) -> String {
+/// The file as a title names it, and with its whole path; `-` is standard input.
+fn named_path(path: &Path) -> [String; 2] {
     match path.as_os_str() == "-" {
-        true => "standard input".to_owned(),
-        false => path.display().to_string(),
+        true => ["standard input", "standard input"].map(str::to_owned),
+        false => [shown(path), path.display().to_string()],
     }
 }
 
 /// A key file that breaks the key format: exit 2 with the rule, never a byte of the file.
 fn bad_format(path: &Path, why: BadKey) -> Failure {
-    let path = named_path(path);
+    let [name, whole] = named_path(path);
     Failure::config(
-        format!("{path} is not a key file"),
+        format!("{name} is not a key file"),
         format!(
-            "{path}: {why}; a key file holds one line, nsec1… or 64 hex characters; nothing was changed"
+            "{whole}: {why}; a key file holds one line, nsec1… or 64 hex characters; nothing was changed"
         ),
         vec!["bigbrotr key new identity".into()],
     )

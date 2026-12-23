@@ -2,7 +2,7 @@ $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
 file        hash da60c71e {dim}·{/} 2 keys set, every other one a default
             bigbrotr config check -v has them all
-filters     live and history ask for all kinds;
+filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
