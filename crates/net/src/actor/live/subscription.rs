@@ -124,15 +124,22 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         let next = self
             .ctx
             .running(id, c.access, Method::Live, c.live.filter.clone(), at);
-        self.drop_next(c);
         c.live.next = Some(next);
     }
 
-    /// The session that waits in `next`, if any, gets no row: the next live session counts its messages.
-    pub(super) fn drop_next(&mut self, c: &mut Conn) {
-        if let Some(next) = c.live.next.take() {
-            self.held += next.cost;
+    /// The live session that waits in `next`, if any, ends by `cause` before its start. Once a message counts in it, it
+    /// gets a row that covers nothing: copies carry its id.
+    pub(super) async fn end_waiting(
+        &mut self,
+        c: &mut Conn,
+        status: Status,
+        at: i64,
+        cause: Cause,
+    ) {
+        if c.live.next.as_ref().is_some_and(|next| next.cost.bytes > 0) {
+            self.end_live(c, None, status, at, cause).await;
         }
+        c.live.next = None;
     }
 
     /// The live session starts at `at` by `how`; its open row goes to collect through `emit`.
@@ -190,7 +197,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end_live(c, live, Status::Interrupted, at, Cause::LiveClosed)
                 .await;
         }
-        self.drop_next(c);
+        self.end_waiting(c, Status::Interrupted, at, Cause::LiveClosed)
+            .await;
         c.live.unanswered = 0;
         c.renew_at = None;
         if !std::mem::take(&mut c.live.subscribed) {

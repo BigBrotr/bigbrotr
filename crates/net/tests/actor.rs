@@ -616,7 +616,7 @@ mod actor {
                     session: 1,
                     at: ms(32_000),
                 },
-                // Two events and the `EOSE` of the live `REQ`; a second `EOSE` of it answers nothing.
+                // Two events and five `EOSE`s: the second `EOSE` of the live `REQ` answers nothing, and counts.
                 Seen::End {
                     session: 1,
                     method: Method::Live,

@@ -178,8 +178,8 @@ mod limit {
 
     /// A message one byte under the limit and one at it are read whole: their events, above `max_event_size`, are
     /// `too_large` rejects of the live session. One byte over is dropped: the session ends with the gap, and the next
-    /// one gets the event after it, on the same socket. The first session counts the three messages, the two whole
-    /// and the first 128 B of the dropped one; the next one the rest of its bytes and the event.
+    /// one gets the event after it, on the same socket. The first session counts the `EOSE`, the two whole messages and
+    /// the first 128 B of the dropped one; the next one the rest of its bytes and the event.
     #[tokio::test(start_paused = true)]
     async fn edges_of_the_limit() {
         let lines = Lines::start();

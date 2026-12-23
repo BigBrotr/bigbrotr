@@ -587,6 +587,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.end_live(c, Some(s), status, at, Cause::Violation)
                 .await;
         }
+        self.end_waiting(c, status_of(c.live.owns(sub)), at, Cause::Violation)
+            .await;
         self.close_socket(c).await;
         After::Violation
     }
@@ -608,6 +610,7 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if live.is_some() || message_limit {
             self.end_live(c, live, Status::Interrupted, at, cause).await;
         }
+        self.end_waiting(c, Status::Interrupted, at, cause).await;
         self.close_socket(c).await;
         After::Failure
     }
@@ -642,12 +645,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         for s in [c.live.early.take(), c.gap.take()].into_iter().flatten() {
             self.end(c, s, Status::Interrupted, at).await;
         }
+        let stop = *self.stopped.borrow();
+        let status = match stop {
+            Some(Stop::Clean) => Status::Ok,
+            Some(Stop::Removed) | None => Status::Interrupted,
+        };
         if let Some(live) = c.live.session.take() {
-            let stop = *self.stopped.borrow();
-            let status = match stop {
-                Some(Stop::Clean) => Status::Ok,
-                Some(Stop::Removed) | None => Status::Interrupted,
-            };
             // With no stop the handle dropped: collect ends with no clean stop (a lost schema lock, a lost engine)
             // and writes no row of this end, and the repair of the next start closes the session
             // (docs/spec/collect.md#start-stop-crash). A line would make it look closed.
@@ -655,6 +658,9 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
                 self.log_interrupted(live.id, Cause::Stop);
             }
             self.end(c, live, status, at).await;
+        }
+        if stop.is_some() {
+            self.end_waiting(c, status, at, Cause::Stop).await;
         }
         let goodbye = async {
             let _ = close_live_sub(c).await;

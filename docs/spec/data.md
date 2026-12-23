@@ -371,15 +371,21 @@ The eleven values and their numbers are the list of [collect.md#sessions](collec
 
 <a id="session-bytes"></a>**What `bytes` counts.** The payload bytes of every text message that the relay sent for the session, as received after TLS and without the WebSocket frame headers (no compression is negotiated, so there is no other size), whatever the message holds: a new or a known copy, an event of a kind at `skip`, a reject, the bytes read of a message above the message limit, an `EOSE`, a `CLOSED`, a `NOTICE`, an `AUTH`, an `OK`, a `COUNT`, a `NEG-MSG`. `messages` counts the same messages. Each one counts once, in one session:
 
-- a message of a subscription in the session of that subscription;
-- any other message of the live socket (it names no subscription, or one that has no session now) in the live session; while none runs, in the next live session of the relay;
-- a message of the history socket in the session that reads it; during an `AUTH`, in the session after it.
+- on the live socket, a message of a subscription in the session of that subscription, and any other (it names no subscription, or one that has no session now) in the live session; while none runs, in the next live session of the relay;
+- on the history socket, a message in the session that reads it, also a late one of an earlier request; during an `AUTH`, in the session after it.
 
-In no session: what collect sent; pings, pongs, close frames, binary messages and the upgrade; the requests that have no session row (the body fetch by id of a NIP-77 session, which can go to another relay, the sweep, the probe); the messages that waited for a next session when collect stopped; and a session that the start repair closed, whose row keeps 0. The counter `bb_net_received_bytes_total` counts every byte read from the sockets after TLS, frame headers included.
+In no session:
+
+- what collect sent; pings, pongs, close frames, binary messages and the upgrade;
+- a message that the end of the socket cuts. Of a message above the message limit the bytes read count all the same: on the live socket all of them, on the history socket from its first 128 B on;
+- the messages that wait for a next session when the actor of the relay ends (collect stops, or the relay is removed);
+- a session that the start repair closed: its row keeps 0.
+
+<a id="fetch-bytes"></a>**The body fetches by id stay outside `sessions`.** So do the sweep and the probe: they have no session row, and no row counts their bytes. Why: a fetch can go to another relay than the one of the NIP-77 session that asked for it, and `bytes` over `remote_ids` of a `neg` row is the cost of an id ([collect.md#nip77](collect.md#nip77)). Their bytes are in the counter `bb_net_received_bytes_total`, by method, which counts every byte read from the sockets after TLS, frame headers included. That counter, and not `sessions`, is what the monthly transfer counts against `transfer_per_month` ([flow.md#transfer](flow.md#transfer)), and what the governor and `status` read.
 
 So `bytes / messages` is the mean size of a message, and `bytes / found` is not the size of a copy: `found` holds the new and the known copies, not the skipped events and the rejects, whose bytes count. For a live session the difference is large, because live asks for every kind ([collect.md#live](collect.md#live)) and a relay can send far more ephemeral events than events to keep: in 5 live sessions of one busy relay, 87% of 298,833 messages were skipped events, so the same rows give 3.3 KB per message and 25.6 KB per copy found (measured on staging, 2026-12-23).
 
-Tests: `session::each_byte_in_one_session`, `session::counts_before_the_start`, `session::closed_before_the_start`, `session::counts_a_message_without_a_permit`, `neg::remote_ids` (the source of truth is the log of a tap in front of the relay).
+Tests: `session::each_byte_in_one_session`, `session::counts_before_the_start`, `session::ended_before_the_start`, `session::counts_a_message_without_a_permit`, `neg::remote_ids` (the source of truth is the log of a tap in front of the relay).
 
 Release: v0.1; `remote_ids` v0.2; the meaning of the columns and status values (`inconsistent` and `remote_ids` included) and the codecs are settled at the tag `0.10.0`; all frozen at v1.0; `compared` is an additive column of v0.5; `missing_known` an additive column of v0.3: the count of missing known ids of a `req` session ([collect.md#spot-checks](collect.md#spot-checks)), of which the spot checks sample at most 20, so a loss on a paged relay can later be estimated from the whole count ([statistics.md#later](statistics.md#later)). Open: sessions bytes per day, measured in the 72 h run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0); the soak on staging reports it earlier ([code.md#staging](code.md#staging)).
 

@@ -573,13 +573,13 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// none of them (docs/spec/collect.md#class, "Limits from measurement"); every other id is asked once. The copies
     /// are `req` copies of `session`; its row belongs to the NIP-77 session that asked for the ids, and the sweep has
     /// none, so the fetch counts its rejects in a `Running` of its own and gives them in `Report::Fetched`; its bytes
-    /// count in no session (docs/spec/data.md#session-bytes). The fetch ends with that report: the ids that did not
+    /// count in no session (docs/spec/data.md#fetch-bytes). The fetch ends with that report: the ids that did not
     /// come, those of a request that went out apart from the others. A request that does not go out or is refused ends
-    /// the fetch: the requests after it are unsent too. So does the
-    /// credit 0: a request does not go out, and an answer past its reservation ends there; the relay failed no attempt,
-    /// so the ids that did not come are unsent, and the report says `budget` (docs/spec/collect.md#nip77). So does the
-    /// 1% rule, over the copies of the fetch that it counts (docs/spec/collect.md#verification, "The 1% rule"): the
-    /// report says `violation`. `stop` ends it with no report.
+    /// the fetch: the requests after it are unsent too. So does the credit 0: a request does not go out, and an answer
+    /// past its reservation ends there; the relay failed no attempt, so the ids that did not come are unsent, and the
+    /// report says `budget` (docs/spec/collect.md#nip77). So does the 1% rule, over the copies of the fetch that it
+    /// counts (docs/spec/collect.md#verification, "The 1% rule"): the report says `violation`. `stop` ends it with no
+    /// report.
     async fn fetch(&mut self, ids: &[EventId], session: SessionId) {
         let at = self.ctx.shared.clock.unix_ms();
         let mut s = self

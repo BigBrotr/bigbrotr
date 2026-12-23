@@ -19,7 +19,7 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, Event, EventId, Kind, KindPolicy, Level, Method, SessionId, Window};
-use bigbrotr_net::actor::{self, LocalSet, Report, Samples, SessionEnd};
+use bigbrotr_net::actor::{self, LiveSub, LocalSet, Report, Samples, SessionEnd};
 use bigbrotr_net::addr::Clock;
 use bigbrotr_net::walk::{CheckResult, Walk};
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE};
@@ -487,31 +487,115 @@ async fn counts_before_the_start() {
     assert!(sent > 0);
 }
 
-/// A `CLOSED` in the 60 s before the restart: the session that waited gets its row with the copies that carry its id,
-/// covers no time, and counts the `CLOSED` (docs/spec/collect.md#live).
+/// How the live session that waits for its start ends.
+#[derive(Clone, Copy, Debug)]
+enum End {
+    /// `CLOSED rate-limited:`.
+    Closed,
+    /// The relay closes the socket, and the actor connects again.
+    Socket,
+    /// Collect asks for the `CLOSE` of the subscription, as a disk guard does.
+    Unsubscribed,
+    /// 10 wrong signatures: the 1% rule.
+    Violation,
+    Stop(actor::Stop),
+}
+
+/// The live session that waits for its start ends in the 60 s before the restart, by each end that it can have: it gets
+/// its row, with the copies that carry its id, and covers no time (docs/spec/collect.md#live, rule 2). A session in
+/// which no message counted gets none.
 #[tokio::test(start_paused = true)]
-async fn closed_before_the_start() {
-    let corpus = fixtures::synthetic(3);
+async fn ended_before_the_start() {
+    for (end, status) in [
+        (End::Closed, Status::Refused),
+        (End::Socket, Status::Interrupted),
+        (End::Unsubscribed, Status::Interrupted),
+        (End::Violation, Status::Violation),
+        (End::Stop(actor::Stop::Clean), Status::Ok),
+        (End::Stop(actor::Stop::Removed), Status::Interrupted),
+    ] {
+        for copies in [0, 5] {
+            ends_before_the_start(end, status, copies).await;
+        }
+    }
+}
+
+async fn ends_before_the_start(end: End, status: Status, copies: usize) {
+    let case = format!("{end:?}, {copies} copies");
+    let corpus = fixtures::synthetic(20);
     let (net, tap, mut run) = counted(&corpus, None).await;
     let mut seen = past_the_pause_limit(&mut run).await;
-    net.publish(0, corpus[2].clone());
-    seen.extend(until(&mut run, |r| matches!(r, Report::Copy { .. })).await);
-    let Some(Report::Copy { copy, .. }) = seen.last() else {
-        unreachable!("the last report");
+    let before = seen.len();
+    for e in &corpus[..copies] {
+        net.publish(0, e.clone());
+        seen.extend(until(&mut run, |r| matches!(r, Report::Copy { .. })).await);
+    }
+    let waited = match seen.last() {
+        Some(Report::Copy { copy, .. }) => Some(copy.session()),
+        _ => None,
     };
-    let waited = copy.session();
-    net.closed(0, "rate-limited: slow down");
-    seen.extend(until(&mut run, |r| matches!(r, Report::Refused { .. })).await);
-    let row = seen.iter().find_map(|r| match r {
-        Report::SessionEnd(e) if e.session == waited => Some(e),
+    // The messages of the relay in the wait, the copies aside.
+    let mut more = 0;
+    match end {
+        End::Closed => {
+            net.closed(0, "rate-limited: slow down");
+            more = 1;
+            seen.extend(until(&mut run, |r| matches!(r, Report::Refused { .. })).await);
+        }
+        End::Socket => {
+            net.kill(0).await;
+            net.restart(0).await.unwrap();
+            seen.extend(until(&mut run, live_opens).await);
+            recovered(&mut run, &mut seen, 1).await;
+        }
+        End::Unsubscribed => {
+            run.actor.live(LiveSub::Close);
+            for _ in 0..1_000 {
+                turn().await;
+            }
+        }
+        End::Violation => {
+            for e in &corpus[copies..copies + 10] {
+                let mut e = e.clone();
+                e.sig[0] ^= 1;
+                net.publish(0, e);
+            }
+            more = 10;
+            for _ in 0..1_000 {
+                turn().await;
+            }
+        }
+        End::Stop(_) => {}
+    }
+    let stop = match end {
+        End::Stop(stop) => stop,
+        _ => actor::Stop::Clean,
+    };
+    seen.extend(run.stop(stop).await);
+
+    // The next live row; one that a live session of the next socket wrote has the start of that session.
+    let row = seen[before..].iter().find_map(|r| match r {
+        Report::SessionEnd(e) if e.method == Method::Live => Some(e),
         _ => None,
     });
-    let row = row.expect("the row of the session that waited");
-    assert_eq!((row.method, row.status), (Method::Live, Status::Refused));
-    assert_eq!((row.found, row.messages), (1, 2));
-    assert_eq!(row.started_ms, row.ended_ms);
-    seen.extend(run.stop(actor::Stop::Clean).await);
-    assert_eq!(rows(&seen), sent(&tap));
+    let row = row.filter(|e| !e.filter.contains(r#""start""#));
+    let messages = copies + more;
+    if messages == 0 {
+        assert!(row.is_none(), "{case}: {row:?}");
+    } else {
+        let row = row.unwrap_or_else(|| panic!("{case}: no row"));
+        assert_eq!(row.status, status, "{case}");
+        assert_eq!(row.started_ms, row.ended_ms, "{case}");
+        if copies > 0 {
+            assert_eq!(Some(row.session), waited, "{case}");
+        }
+        let counts = (
+            usize::try_from(row.found).unwrap(),
+            usize::try_from(row.messages).unwrap(),
+        );
+        assert_eq!(counts, (copies, messages), "{case}");
+    }
+    assert_eq!(rows(&seen), sent(&tap), "{case}");
 }
 
 /// A live message that waits for its permit when the socket ends is dropped, and counts in the live session.

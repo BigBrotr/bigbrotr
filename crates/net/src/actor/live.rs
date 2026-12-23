@@ -198,7 +198,8 @@ struct Live {
     early: Option<Running>,
     /// The next live session before its row: after the pause limit ended one (the 60 s restart), or after a renewal
     /// until the new `EOSE`. The copies read in that time are `live` copies that carry its id, and no session covers
-    /// them (docs/spec/collect.md#live, rule 2); the session opens with this id.
+    /// them (docs/spec/collect.md#live, rule 2); the session opens with this id, or ends before its start
+    /// (`Actor::end_waiting`).
     next: Option<Running>,
     /// A live `REQ` went out and no `CLOSE` or `CLOSED` ended it.
     subscribed: bool,
@@ -537,7 +538,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         };
         self.rate = Rate::new(now);
         let after = self.read_on(&mut c).await;
-        self.drop_next(&mut c);
         // The bytes after the last frame: pings, marks, a frame not read to its end.
         let received = self.ctx.shared.table.metrics().received(Method::Live);
         c.socket.ws.get_mut().count_read(&received);
