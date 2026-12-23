@@ -301,10 +301,10 @@ mod host {
     }
 
     // Property: a collect that starts in an hour in which other processes opened connections counts them before its
-    // first dial: 11 of another role to one relay leave it none, as one more can be the census's; 12 leave none; and a
+    // first dial: 10 of another role to one relay leave it none, as two more can be the census's; 12 leave none; and a
     // relay that comes after the start and has no row yet gets the nine that a relay gets beside the census. A count
     // that PostgreSQL refused is written at the next read. Source of truth: docs/spec/collect.md#limits (12 an hour, 3
-    // of them the census's; collect counts max(what it read + 1, 3) for the others); the upgrades of the replay relays;
+    // of them the census's; collect counts max(what it read + 2, 3) for the others); the upgrades of the replay relays;
     // `conns_hour` read back. Restricted: PostgreSQL takes no connection at the count.
     #[tokio::test]
     async fn others_counted_before_the_first_dial() {
@@ -312,7 +312,7 @@ mod host {
         let (net, urls) = one_host(&db, 3).await;
         let time = Manual::new(T0 + 60_000);
         let others = Coordination::connect(&db.postgres_url()).await.unwrap();
-        for (url, n) in [(&urls[0], 11), (&urls[1], 12)] {
+        for (url, n) in [(&urls[0], 10), (&urls[1], 12)] {
             for _ in 0..n {
                 others.count_url(url, at(time.now())).await.unwrap();
             }
@@ -346,7 +346,7 @@ mod host {
         assert!(budget.waiting.is_empty());
         let rows = rows(&db).await;
         let counted = |i: usize| rows[urls[i].as_str()].conns_hour;
-        assert_eq!([counted(0), counted(1), counted(2)], [11, 12, 9]);
+        assert_eq!([counted(0), counted(1), counted(2)], [10, 12, 9]);
 
         // The next hour starts with none of them, and a count of the hour before is dropped with it.
         time.set(T0 + HOUR_MS);
