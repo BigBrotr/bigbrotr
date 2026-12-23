@@ -1,14 +1,13 @@
-//! What the REQ and NEG-OPEN filters ask relays for (docs/spec/config.md#filters): the listed-kinds form when
-//! `default = "skip"` keeps at most 64 kinds, else all kinds with the skipped ones dropped at admission. Ephemeral
-//! kinds that a rule stores are asked live only: relays do not keep them, so history never asks for them.
+//! What the REQ and NEG-OPEN filters ask relays for (docs/spec/config.md#filters), as `bigbrotr_core::policy::Kinds`
+//! gives it to the actors: the kept kinds when they are few, else all kinds with the skipped ones dropped at admission.
+//! Ephemeral kinds that a rule stores are asked live only: relays do not keep them, so history never asks for them.
 
-use bigbrotr_core::Level;
-use bigbrotr_core::policy::EPHEMERAL;
+use std::sync::Arc;
+
+use bigbrotr_core::policy::{self, EPHEMERAL};
+use bigbrotr_core::{Kind, Level};
 
 use super::kinds::Kinds;
-
-/// The most kinds a filter lists (start value; the 7-day run of v1.0 measures what relays accept).
-pub(crate) const MAX_LISTED: usize = 64;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Filters {
@@ -26,18 +25,10 @@ impl Filters {
         let live_only: Vec<u16> = EPHEMERAL
             .filter(|&k| kinds.level(k) != Level::Skip)
             .collect();
-        let listed = (kinds.default.level == Level::Skip)
-            .then(|| kinds.kept().take(MAX_LISTED + 1).collect::<Vec<u16>>())
-            .filter(|kept| kept.len() <= MAX_LISTED);
-        let history = listed.as_ref().map(|l| {
-            l.iter()
-                .copied()
-                .filter(|k| !live_only.contains(k))
-                .collect()
-        });
+        let numbers = |asked: Option<Arc<[Kind]>>| asked.map(|l| l.iter().map(|k| k.0).collect());
         Filters {
-            live: listed,
-            history,
+            live: numbers(policy::Kinds::of(kinds.policy()).asked()),
+            history: numbers(policy::Kinds::history(kinds.policy()).asked()),
             live_only,
         }
     }

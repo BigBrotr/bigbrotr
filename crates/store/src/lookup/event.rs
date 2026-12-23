@@ -7,14 +7,14 @@ use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
     ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks, Missing,
-    MissingWord, Provenance, SightingCounts, Stored, Verified, VerifiedAt, WriteRelayCounts,
-    WriteRelays,
+    MissingWord, PresenceWord, Provenance, SightingCounts, Stored, Verified, VerifiedAt,
+    WriteRelayCounts, WriteRelays,
 };
 use bigbrotr_core::nip19::Coordinate;
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{Kind, url};
 
-use super::page::{self, Answer, Seen};
+use super::page::{self, Answer};
 use super::{BODY, Body, LookupError, Reads, lists};
 use crate::calendar;
 use crate::{Error, ch_error};
@@ -239,11 +239,13 @@ impl Reads<'_> {
                 vanish_requested: None,
                 replaced,
             },
+            deletion_request: None,
+            vanish_request: None,
             versions,
             references: None,
             missing: Missing(missing),
             links: EventLinks {
-                sightings: format!("/v1/events/{id}/sightings"),
+                relays: format!("/v1/events/{id}/relays"),
             },
             event: EventBody {
                 id: body.id,
@@ -299,11 +301,11 @@ impl Reads<'_> {
             unknown: 0,
         };
         for relay in declared {
-            match answers.iter().find(|a| a.relay == relay).map(|a| &a.seen) {
-                Some(Seen::Served(_)) => c.served += 1,
-                Some(Seen::Announced(_)) => c.announced += 1,
-                Some(Seen::Absent { .. }) => c.absent += 1,
-                Some(Seen::Unknown(_)) | None => c.unknown += 1,
+            match answers.iter().find(|a| a.relay == relay).map(|a| a.word) {
+                Some(PresenceWord::Served) => c.served += 1,
+                Some(PresenceWord::Announced) => c.announced += 1,
+                Some(PresenceWord::Absent) => c.absent += 1,
+                Some(PresenceWord::Unknown) | None => c.unknown += 1,
             }
         }
         WriteRelays::try_from(c)
@@ -315,7 +317,7 @@ impl Reads<'_> {
     }
 
     /// The canonical relay (relay map) of each URL of `urls` that the registry holds.
-    async fn canonical_relays(
+    pub(super) async fn canonical_relays(
         &self,
         urls: &BTreeSet<String>,
     ) -> Result<BTreeMap<String, String>, Error> {
@@ -326,7 +328,7 @@ impl Reads<'_> {
                 .bind(list)
                 .fetch_all()
                 .await
-                .map_err(ch_error("read the canonical relays of the write relays"))?;
+                .map_err(ch_error("read the canonical relay of each URL"))?;
             canonical.extend(rows);
         }
         Ok(canonical)

@@ -109,6 +109,7 @@ fn v() -> Verify {
         disk_free_min: bigbrotr_store::disk::DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        daily: false,
     }
 }
 

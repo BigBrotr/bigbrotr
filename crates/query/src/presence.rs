@@ -1,15 +1,18 @@
-//! One event (docs/spec/api.md#presence, #res-event, #res-sightings): its document and the page of its relays. The
+//! One event (docs/spec/api.md#presence, #res-event, #res-event-relays): its document and the page of its relays. The
 //! lookups of the store give the body, the sightings and the presence words of `bb.presence_of`; the core adds what the
-//! document has beside them from v0.4: the marks of the event, and the counts of the stored events that cite it.
+//! document has beside them from v0.4: the marks of the event with the requests that set them, and the counts of the
+//! stored events that cite it.
 
 use bigbrotr_core::doc::{
-    EventDoc, EventItem, Missing, MissingWord, References, SightingsDoc, Sought,
+    EventBody, EventDoc, EventItem, EventRelaysDoc, EventRequest, Missing, MissingWord, References,
+    Sought,
 };
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::config_log::policy;
-use bigbrotr_store::lookup::{self, LookupError, Word};
+use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
 use crate::doors::{Rest, USE_SQL, refused, rows};
@@ -43,8 +46,8 @@ impl Periods {
 impl Query {
     /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`), with its presence at `at_ms`, by default
     /// `as_of`. An id that is not found is `404` with `id_index` complete, else `503 index-incomplete`; an unknown
-    /// address is always `404`, as its body comes from the key of `events`. `references` is `null` when its count does
-    /// not fit `budget`, whose time the whole document shares.
+    /// address is always `404`, as its body comes from the key of `events`. `references` is `null`, and
+    /// `missing` says `over_budget`, when its count does not fit `budget`, whose time the whole document shares.
     pub async fn event(
         &self,
         input: &Input,
@@ -85,37 +88,38 @@ impl Query {
                 Ok(periods)
             })
             .await?;
-        match CITING.iter().find(|k| !self.has_tags(**k, &periods)) {
-            Some(kind) => {
-                let word = self.not_known(*kind);
-                doc.missing.0.push(("references".to_owned(), word));
-            }
-            None => doc.references = self.references(&doc.event.id, rest).await?,
+        let references = match CITING.iter().find(|k| !self.has_tags(**k, &periods)) {
+            Some(kind) => Err(self.not_known(*kind)),
+            None => self.references(&doc.event.id, rest).await?,
+        };
+        match references {
+            Ok(found) => doc.references = Some(found),
+            Err(word) => doc.missing.0.push(("references".to_owned(), word)),
         }
         Ok(())
     }
 
-    /// The page of the collected relays of the event `id` whose word at `at_ms` is `word`, with the summary of all of
-    /// them, after the cursor `after`, a `next` of this event, word and `at_ms`.
-    pub async fn sightings(
+    /// The page of the collected relays of the event `id` at `at_ms` that `filter` names, with the summary of all of
+    /// them, after the cursor `after`, a `next` of this event, filter and `at_ms`.
+    pub async fn event_relays(
         &self,
         id: &EventId,
         at_ms: Option<i64>,
-        word: Word,
+        filter: &EventRelayFilter,
         limit: u16,
         after: Option<&str>,
         budget: Budget,
-    ) -> Result<SightingsDoc, ReadError> {
+    ) -> Result<EventRelaysDoc, ReadError> {
         let limit = rows(limit)?;
         let (door, now_ms) = (self.door(Rest::of(budget)), Wall.now_ms());
-        lookup::sightings(door, id, at_ms, now_ms, word, limit, after)
+        lookup::event_relays(door, id, at_ms, now_ms, filter, limit, after)
             .await
             .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
     }
 
     /// Fills the marks that the lookup leaves out: `expired` from the tags of the event, the other two from the
-    /// requests that the statistics job has read (`deletion`). One of these that is not known is `null`, with its word
-    /// in `missing`.
+    /// requests that the statistics job has read (`deletion`), and the request that sets each of these. What is not
+    /// known is `null`, with its word in `missing`.
     async fn mark(
         &self,
         doc: &mut EventDoc,
@@ -164,7 +168,79 @@ impl Query {
                 doc.missing.0.push((field.to_owned(), word));
             }
         }
+        for (field, mark, kind) in [
+            ("deletion_request", marks.deletion_requested, DELETION),
+            ("vanish_request", marks.vanish_requested, VANISH),
+        ] {
+            let request = match mark {
+                Some(true) => self.request(&doc.event, kind, rest).await?,
+                Some(false) => continue,
+                None => None,
+            };
+            if request.is_none() {
+                let word = match mark {
+                    // the job has read it, and the record has it no more, or without its tags
+                    Some(_) => MissingWord::NotMeasured,
+                    None => self.not_known(kind),
+                };
+                doc.missing.0.push((field.to_owned(), word));
+            } else if kind == DELETION {
+                doc.deletion_request = request;
+            } else {
+                doc.vanish_request = request;
+            }
+        }
         Ok(())
+    }
+
+    /// The newest valid request of the kind `kind` of the author that marks `event`, by the time that `deletion` keeps
+    /// of it, then the lowest id. `None` when the record does not hold it with its tags.
+    async fn request(
+        &self,
+        event: &EventBody,
+        kind: u16,
+        rest: Rest,
+    ) -> Result<Option<EventRequest>, LookupError> {
+        let (id, author, at) = (&event.id, &event.pubkey, event.created_at);
+        // The coordinate stays inside the engine: its `d` is a text of the event, of any length.
+        let (tag, named) = if kind == VANISH {
+            (
+                "t[1] = 'relay' AND t[2] = 'ALL_RELAYS'".to_owned(),
+                "tk = 'v' AND scope = '' AND target = author".to_owned(),
+            )
+        } else {
+            (
+                format!(
+                    "t[1] = 'e' AND t[2] = '{id}' \
+                     OR t[1] = 'a' AND coordinate != '' AND t[2] = coordinate AND created_at >= {at}"
+                ),
+                format!(
+                    "(tk = 'e' AND target = unhex('{id}') \
+                      OR tk = 'a' AND coordinate != '' AND target = coordinate AND del_ca >= {at})"
+                ),
+            )
+        };
+        let class = Kind(event.kind).class();
+        let coordinate = match class {
+            Some(KindClass::Replaceable) => format!("'{}:{author}:'", event.kind),
+            Some(KindClass::Addressable) => format!(
+                "(SELECT concat('{}:{author}:', arrayFirst(t -> t[1] = 'd', tags)[2]) FROM bigbrotr.events \
+                  WHERE kind = {0} AND pubkey = unhex('{author}') AND created_at = {at} AND id = unhex('{id}') LIMIT 1)",
+                event.kind
+            ),
+            _ => "''".to_owned(),
+        };
+        let sql = format!(
+            "WITH {coordinate} AS coordinate \
+             SELECT lower(hex(id)), created_at FROM bigbrotr.events \
+             WHERE kind = {kind} AND pubkey = unhex('{author}') \
+               AND created_at = (SELECT max(del_ca) FROM bigbrotr.deletion WHERE author = unhex('{author}') AND {named}) \
+               AND arrayExists(t -> {tag}, tags) \
+             ORDER BY id LIMIT 1"
+        );
+        let found: Vec<(String, u64)> = self.read(&sql, "request of a mark", rest).await?;
+        let of = |(id, created_at)| EventRequest { id, created_at };
+        Ok(found.into_iter().next().map(of))
     }
 
     /// A mark by a request of the kind `kind`, from what the statistics job has: `None` before its first closed day. No
@@ -215,9 +291,13 @@ impl Query {
         }
     }
 
-    /// The stored events that cite `id` (lower-case hex) with an `e` tag, by their rows in `tags`. `None` where the
+    /// The stored events that cite `id` (lower-case hex) with an `e` tag, by their rows in `tags`. The word where the
     /// count would not be exact: it does not fit `rest`, or `tags` can lack rows (docs/spec/api.md#read-paths).
-    async fn references(&self, id: &str, rest: Rest) -> Result<Option<References>, LookupError> {
+    async fn references(
+        &self,
+        id: &str,
+        rest: Rest,
+    ) -> Result<Result<References, MissingWord>, LookupError> {
         let look = async || {
             let look = self.coordination.lock().await.look(Locator::Tags).await;
             look.map_err(LookupError::Store)
@@ -233,13 +313,13 @@ impl Query {
             let before = look().await?;
             let counts: Vec<(u16, u64)> = self.read(&sql, "references of the event", rest).await?;
             if before.proves_miss(&look().await?).is_err() {
-                return Ok(None);
+                return Ok(Err(MissingWord::NotMeasured));
             }
             let of = |kinds: &[u16]| {
                 let of = counts.iter().filter(|(kind, _)| kinds.contains(kind));
                 of.map(|(_, n)| n).sum()
             };
-            Ok(Some(References {
+            Ok(Ok(References {
                 cited_by_notes: of(&[1]),
                 reactions: of(&[7]),
                 reposts: of(&[6, 16]),
@@ -247,7 +327,7 @@ impl Query {
             }))
         };
         match rest.within(count).await {
-            Err(e) if e.limit().is_some() => Ok(None),
+            Err(e) if e.limit().is_some() => Ok(Err(MissingWord::OverBudget)),
             count => count,
         }
     }
@@ -267,10 +347,10 @@ mod tests {
     use super::*;
     use crate::{Collect, Relays};
 
-    // Property: `references` is `null` with a budget of one row and with no time left, and the direct count where all of
-    // the rows fit. The lookup before it reads more than one row of any event, and refuses such a budget for the whole
-    // document (`doors_have_the_budget`), so the test calls the read itself. Source of truth: the rows of `tags`
-    // written here.
+    // Property: `references` is `over_budget` with a budget of one row and with no time left, and the direct count
+    // where all of the rows fit. The lookup before it reads more than one row of any event, and refuses such a budget
+    // for the whole document (`doors_have_the_budget`), so the test calls the read itself. Source of truth: the rows of
+    // `tags` written here.
     #[tokio::test]
     async fn references_over_the_budget() {
         let db = TempDb::new().await;
@@ -313,9 +393,9 @@ mod tests {
             zaps: 2,
         };
         for (rest, want) in [
-            (budget(1, 3_600), None),
-            (budget(1_000, 0), None),
-            (budget(1_000, 3_600), Some(whole)),
+            (budget(1, 3_600), Err(MissingWord::OverBudget)),
+            (budget(1_000, 0), Err(MissingWord::OverBudget)),
+            (budget(1_000, 3_600), Ok(whole)),
         ] {
             assert_eq!(q.references(&id, rest).await.unwrap(), want);
         }

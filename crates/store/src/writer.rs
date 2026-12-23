@@ -54,7 +54,7 @@ use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
-use crate::pg::rows::repeats;
+use crate::pg::rows::{repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
 /// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
@@ -725,6 +725,8 @@ pub struct Writer {
     metrics: StoreMetrics,
     /// The `Unsure` bodies of the acknowledged epochs whose key `events` held: `Ack::repeated`.
     repeated: u64,
+    /// The relays with a sighting in an acknowledged epoch of this writer: the row `seen` names them already.
+    sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
     pub(crate) inputs: Inputs,
     /// The provenance of the epochs that `chain::run` makes for this writer (`with_provenance`).
@@ -889,6 +891,7 @@ impl Writer {
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             repeated: 0,
+            sighted: HashSet::new(),
             inputs: Inputs::default(),
             provenance: Provenance::All,
             cold: watch::Sender::new(ColdBytes {
@@ -1111,6 +1114,26 @@ impl Writer {
         Box::pin(self.commit_steps(epoch).instrument(span)).await
     }
 
+    /// What `epoch` adds to the row `seen`; `found` as in `stored_bodies`. A body that an insert of this epoch wrote
+    /// twice is one new event.
+    fn added(&self, epoch: &Epoch, found: Option<&HashSet<[u8; 32]>>) -> seen::Added {
+        let none = HashSet::new();
+        let stored: u64 = epoch.stored_bodies(found.unwrap_or(&none)).values().sum();
+        let relays: HashSet<i32> = epoch
+            .sightings
+            .values()
+            .filter_map(|s| i32::try_from(s.relay).ok())
+            .filter(|relay| !self.sighted.contains(relay))
+            .collect();
+        seen::Added {
+            events: count(epoch.bodies.len()).saturating_sub(stored),
+            sightings: count(epoch.sightings.len()),
+            relays: relays.into_iter().collect(),
+            ins: epoch.ins,
+            at: epoch.sealed_at(),
+        }
+    }
+
     async fn commit_steps(&mut self, epoch: &Epoch) -> Result<Ack, Error> {
         let start = Instant::now();
         let m = self.metrics.clone();
@@ -1145,6 +1168,7 @@ impl Writer {
         w.steps += start.elapsed();
         let skipped = w.skipped.clone();
         let repeated = w.repeated(epoch);
+        let added = self.added(epoch, w.found.as_ref());
         let found = w.found.as_ref().map_or(0, HashSet::len);
         let locators = w.locators;
         self.written = Some(w);
@@ -1180,6 +1204,7 @@ impl Writer {
                     &wanted,
                     &skipped,
                     &repeated,
+                    &added,
                     &mut self.sent,
                 ),
             ),
@@ -1196,6 +1221,7 @@ impl Writer {
         match done {
             Ok(Ok(deleted)) => {
                 self.repeated = ack.repeated;
+                self.sighted.extend(added.relays);
                 // An epoch sent again after its ack: its keys left the list at that ack.
                 if self.acked != Some(epoch.number) {
                     self.wanted_left = wanted;

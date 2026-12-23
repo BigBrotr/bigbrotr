@@ -66,10 +66,10 @@ pub use cut::{
 };
 
 pub use event::{
-    AbsentWord, ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, Marks,
-    Proof, ProofSession, References, RemovalCause, RetentionCause, RetentionProof, SeenWord,
-    ServedBefore, Sighting, SightingCounts, SightingsDoc, SightingsFormat, Stored, Transition,
-    TransitionState, UnknownReason, UnknownWord, Verified, VerifiedAt,
+    ByMethod, EventBody, EventDoc, EventFormat, EventLinks, EventPresence, EventRelay,
+    EventRelaysDoc, EventRelaysFormat, EventRequest, Marks, PresenceWord, Proof, ProofSession,
+    References, RelaySighting, RemovalCause, RetentionCause, RetentionProof, SightingCounts,
+    Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
 pub use meta::{Nip85Surface, RankSurface};
@@ -151,9 +151,9 @@ pub const DOCUMENTS: &[Document] = &[
         schema: schema_of::<EventDoc>,
     },
     Document {
-        name: "sightings",
+        name: "event_relays",
         major: 1,
-        schema: schema_of::<SightingsDoc>,
+        schema: schema_of::<EventRelaysDoc>,
     },
     Document {
         name: "relays",
