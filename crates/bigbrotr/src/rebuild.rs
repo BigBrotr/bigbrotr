@@ -452,6 +452,13 @@ impl Run<'_> {
                     .into(),
                 vec![format!("wait for 00:00 UTC, then bigbrotr rebuild {table}")],
             ),
+            Jobs::Waits { .. } => Failure::new(
+                Class::Runtime,
+                ProblemType::RebuildRunning,
+                title,
+                e.to_string(),
+                vec![format!("wait for it to end, then bigbrotr rebuild {table}")],
+            ),
             e => Failure::internal(format!("the rebuild of {table} failed"), e.to_string()),
         }
         .print(self.out)

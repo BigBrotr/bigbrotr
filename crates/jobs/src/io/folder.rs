@@ -1,0 +1,795 @@
+//! The folder `bigbrotr.export/1` (docs/spec/data.md#export): its manifest, the columns of its files, the text files
+//! beside them, and the writer that puts the manifest last. `export` writes it.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+pub const FORMAT: &str = "bigbrotr.export/1";
+pub const MANIFEST: &str = "MANIFEST.json";
+
+/// The file of the rows of a table: Parquet with every table, or JSON lines of the signed events and the sightings.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Form {
+    #[default]
+    Parquet,
+    Jsonl,
+}
+
+impl Form {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Form::Parquet => "parquet",
+            Form::Jsonl => "jsonl",
+        }
+    }
+}
+
+/// `MANIFEST.json`. A key that is `None` where the schema `schemas/export-manifest-1.json` allows `null` is a fact
+/// that the writer does not know.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Manifest {
+    pub format: String,
+    pub created_ms: i64,
+    pub software: Software,
+    pub source: Option<Value>,
+    pub coverage: Option<Value>,
+    pub schema: u32,
+    pub access_mode: String,
+    pub licence: Option<String>,
+    pub cite: Option<String>,
+    pub cut: Cut,
+    pub filter: Filter,
+    pub collect: Vec<Period>,
+    pub left_out: LeftOut,
+    pub tables: BTreeMap<String, TableFiles>,
+    pub files: Vec<FileEntry>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Software {
+    pub version: String,
+    pub commit: String,
+    /// The engine that wrote the files: another version writes other bytes.
+    pub clickhouse: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cut {
+    /// The last insert day of the files, `YYYY-MM-DD`.
+    pub as_of: String,
+    pub canon: u32,
+    pub imports: Vec<u16>,
+    /// The `as_of` of the manifest of `--after`, and the SHA-256 of that file.
+    pub after: Option<String>,
+    pub base_sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Filter {
+    pub kinds: Option<Vec<u16>>,
+    pub since: Option<u64>,
+    pub until: Option<u64>,
+    pub relay: Option<String>,
+}
+
+/// One configuration of `[collect]`, from its first start to the start of the next one.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Period {
+    pub from_ms: i64,
+    pub to_ms: Option<i64>,
+    pub config_hash: String,
+    pub provenance: String,
+    pub levels: Value,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LeftOut {
+    pub secret_paths: u64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct TableFiles {
+    pub rows: u64,
+    pub files: u64,
+    pub columns: Option<Vec<Value>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileEntry {
+    pub path: String,
+    pub bytes: u64,
+    /// `None` for a file that is no table.
+    pub rows: Option<u64>,
+    /// The first and the last `created_at` of the rows; `None` for a table with no such column and for no row.
+    pub created_at: Option<[u64; 2]>,
+    pub sha256: String,
+}
+
+/// A column of the files of a table: its name, its type in DuckDB, and what it says.
+pub struct Column {
+    pub name: &'static str,
+    pub kind: &'static str,
+    pub meaning: &'static str,
+}
+
+/// A table of the folder: the files `<name>/part-NNNN.*`, or `<name>/month=YYYY-MM/part-NNNN.*` for a table of months.
+pub struct Table {
+    pub name: &'static str,
+    pub what: &'static str,
+    pub monthly: bool,
+    pub parquet: &'static [Column],
+    /// The keys of a line in a JSONL folder, in their order; `None`: Parquet there too.
+    pub jsonl: Option<&'static [Column]>,
+}
+
+impl Table {
+    /// The form of the files of this table in a folder of `form`, and its columns there.
+    pub fn columns(&self, form: Form) -> (Form, &'static [Column]) {
+        match (form, self.jsonl) {
+            (Form::Jsonl, Some(columns)) => (Form::Jsonl, columns),
+            _ => (Form::Parquet, self.parquet),
+        }
+    }
+}
+
+const fn col(name: &'static str, kind: &'static str, meaning: &'static str) -> Column {
+    Column {
+        name,
+        kind,
+        meaning,
+    }
+}
+
+const ID: Column = col("id", "VARCHAR", "Event id, lower-case hex.");
+const CREATED_AT: Column = col(
+    "created_at",
+    "UBIGINT",
+    "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1.",
+);
+const KIND: Column = col("kind", "USMALLINT", "Event kind.");
+const RELAY: Column = col(
+    "relay",
+    "VARCHAR",
+    "The canonical relay: the URL itself, or the relay it is an alias of (relay map).",
+);
+const INSERT_DAY: Column = col(
+    "insert_day",
+    "DATE",
+    "The UTC day the row entered the installation that made the folder.",
+);
+const URL: Column = col("url", "VARCHAR", "The registry URL that produced the row.");
+const METHOD: Column = col(
+    "method",
+    "VARCHAR",
+    "How the copy came: live, req, neg (announced by NIP-77, not served) or import.",
+);
+const ACCESS: Column = col(
+    "access",
+    "VARCHAR",
+    "anon, or auth when the relay asked for NIP-42 AUTH.",
+);
+const IMPORT_ID: Column = col(
+    "import_id",
+    "USMALLINT",
+    "The import run that brought the row; NULL: the installation saw it itself.",
+);
+
+/// The tables of a folder, in the order in which `export` writes them.
+pub const TABLES: [Table; 6] = [
+    Table {
+        name: "relays",
+        what: "One row per relay URL of the registry, with its state at the cut.",
+        monthly: false,
+        parquet: &[
+            col("relay_id", "UINTEGER", "Registry number of the URL."),
+            col("url", "VARCHAR", "The URL: canonical form with its path."),
+            RELAY,
+            col(
+                "network",
+                "VARCHAR",
+                "clearnet, tor, i2p, loki, or import for the pseudo relay of an import.",
+            ),
+            col(
+                "state",
+                "VARCHAR",
+                "active, dormant, alias or blocked; NULL when the URL has no state yet.",
+            ),
+            col(
+                "state_reason",
+                "VARCHAR",
+                "Why the state changed last, such as down-7d or refused-30d.",
+            ),
+            col(
+                "health",
+                "VARCHAR",
+                "up, flaky, down or unknown; NULL when the URL has no state yet.",
+            ),
+            col(
+                "round_outcome",
+                "VARCHAR",
+                "Outcome of the latest census round that changed it; NULL when none did.",
+            ),
+            col(
+                "alias_of",
+                "VARCHAR",
+                "The canonical relay of the target when state = alias, else NULL.",
+            ),
+            col(
+                "discovered_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "When the URL entered the registry, UTC milliseconds.",
+            ),
+            col(
+                "discovered_source",
+                "VARCHAR",
+                "Where the URL was found first.",
+            ),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "sessions",
+        what: "One row per closed session with a relay, the proof of coverage: what was asked of which URL, over which \
+               window, and how it ended.",
+        monthly: false,
+        parquet: &[
+            col("id", "UBIGINT", "Session id, never reused."),
+            col("url", "VARCHAR", "The URL that was asked."),
+            col("relay_id", "UINTEGER", "Registry number of the URL."),
+            col("access", "VARCHAR", "anon, or auth after NIP-42 AUTH."),
+            col(
+                "method",
+                "VARCHAR",
+                "live (arrival window), req (REQ walk) or neg (NIP-77).",
+            ),
+            col(
+                "filter",
+                "VARCHAR",
+                "The filter as JSON: since and until (the asked window), skipped or kept kinds, saturated seconds.",
+            ),
+            col(
+                "t_from",
+                "UBIGINT",
+                "req, neg: start of the created_at window covered, included.",
+            ),
+            col(
+                "t_to",
+                "UBIGINT",
+                "req, neg: end of the created_at window covered, excluded; t_from = t_to covers nothing.",
+            ),
+            col(
+                "started",
+                "TIMESTAMP WITH TIME ZONE",
+                "When the session started; live: start of the arrival window covered.",
+            ),
+            col(
+                "ended",
+                "TIMESTAMP WITH TIME ZONE",
+                "When the session ended.",
+            ),
+            col("found", "UBIGINT", "Copies or ids found."),
+            col(
+                "missing",
+                "UBIGINT",
+                "neg: ids that the relay announced and did not serve.",
+            ),
+            col(
+                "remote_ids",
+                "UBIGINT",
+                "neg: size of the set of the relay for the window; NULL for req and live.",
+            ),
+            col("bytes", "UBIGINT", "Bytes received in the session."),
+            col("messages", "UBIGINT", "Relay messages received."),
+            col("pages", "UINTEGER", "REQ pages or NEG-MSG rounds."),
+            col(
+                "rejected",
+                "MAP(VARCHAR, UINTEGER)",
+                "Copies not stored, by reason.",
+            ),
+            col(
+                "unserved",
+                "VARCHAR[]",
+                "neg: the first 100 ids announced and not served, lower-case hex.",
+            ),
+            col(
+                "tls",
+                "VARCHAR",
+                "none for ws, verified for wss with a valid chain.",
+            ),
+            col(
+                "status",
+                "VARCHAR",
+                "How the session ended: ok, or why it did not.",
+            ),
+            col(
+                "missing_known",
+                "UBIGINT",
+                "req: known ids of the walked stretches that the walk did not return.",
+            ),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "samples",
+        what: "One row per spot check: an event id that a relay was asked for again.",
+        monthly: false,
+        parquet: &[
+            ID,
+            CREATED_AT,
+            KIND,
+            RELAY,
+            col(
+                "session",
+                "UBIGINT",
+                "The session whose spot check asked the id (sessions.id).",
+            ),
+            col(
+                "claim",
+                "VARCHAR",
+                "Why the id was asked: known, announced, elsewhere or deleted_target.",
+            ),
+            col(
+                "outcome",
+                "VARCHAR",
+                "What the relay did: served, not_served or not_checkable.",
+            ),
+            col(
+                "asked_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "The last request for the id, UTC milliseconds.",
+            ),
+            INSERT_DAY,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "checks",
+        what: "One row per check of a relay URL or of its host.",
+        monthly: false,
+        parquet: &[
+            col(
+                "type",
+                "VARCHAR",
+                "The check: open, read, live, nip11 and the others.",
+            ),
+            col("host", "VARCHAR", "The host of the relay, lower case."),
+            col(
+                "url",
+                "VARCHAR",
+                "The URL checked; NULL for a check of the host (dns, ssl, net, geo).",
+            ),
+            col(
+                "relay",
+                "VARCHAR",
+                "The canonical relay of the URL; NULL for a check of the host.",
+            ),
+            col(
+                "checked_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "Start of the check, UTC milliseconds.",
+            ),
+            col(
+                "port",
+                "USMALLINT",
+                "ssl: the port of the handshake, else NULL.",
+            ),
+            col(
+                "round",
+                "UINTEGER",
+                "The census round; NULL for a row of collect.",
+            ),
+            col("monitor", "USMALLINT", "Vantage id of the census."),
+            col(
+                "method",
+                "UTINYINT",
+                "Version of the check: from 1 for the census, from 128 for collect.",
+            ),
+            col("status", "VARCHAR", "ok, fail, skip or unknown."),
+            col(
+                "reason",
+                "VARCHAR",
+                "Why it failed or was skipped, from a closed list; NULL when ok.",
+            ),
+            col(
+                "reason_text",
+                "VARCHAR",
+                "The text of the failure, with no URL and no IP address.",
+            ),
+            col("http_status", "USMALLINT", "HTTP status of the answer."),
+            col(
+                "ms",
+                "UINTEGER",
+                "Time of the check in milliseconds; NULL when not measured.",
+            ),
+            col("dns_ms", "UINTEGER", "open: time of the name lookup."),
+            col("tcp_ms", "UINTEGER", "open: time of the TCP connect."),
+            col("tls_ms", "UINTEGER", "open: time of the TLS handshake."),
+            col(
+                "upgrade_ms",
+                "UINTEGER",
+                "open: time of the WebSocket upgrade.",
+            ),
+            col("family", "VARCHAR", "v4 or v6: the address family used."),
+            col("ip", "VARCHAR", "The address used."),
+            col(
+                "tcp_v4",
+                "VARCHAR",
+                "open: the TCP outcome over IPv4; NULL when the host has no such address.",
+            ),
+            col(
+                "tcp_v6",
+                "VARCHAR",
+                "open: the TCP outcome over IPv6; NULL when the host has no such address.",
+            ),
+            col(
+                "cdn",
+                "VARCHAR",
+                "open: the provider when the address is one of a CDN, else NULL.",
+            ),
+            col(
+                "host_sockets",
+                "USMALLINT",
+                "open: sockets of the installation open to the host at the start.",
+            ),
+            col(
+                "retry_after",
+                "VARCHAR",
+                "open: the header Retry-After of a refusal.",
+            ),
+            col(
+                "cf_mitigated",
+                "VARCHAR",
+                "open: the header cf-mitigated of a refusal.",
+            ),
+            col("via", "VARCHAR", "open: the header Via of a refusal."),
+            col(
+                "auth_challenge",
+                "BOOLEAN",
+                "read: true when an AUTH challenge arrived.",
+            ),
+            col(
+                "events",
+                "UINTEGER",
+                "read: events before EOSE; live: EVENT messages in the bucket.",
+            ),
+            col(
+                "last_at",
+                "TIMESTAMP WITH TIME ZONE",
+                "live: last message or pong of the bucket.",
+            ),
+            col(
+                "doc",
+                "VARCHAR",
+                "nip11: SHA-256 of the raw document, lower-case hex.",
+            ),
+            col(
+                "doc_norm",
+                "VARCHAR",
+                "nip11: hash of the document without its volatile fields.",
+            ),
+            col("server", "VARCHAR", "The header Server."),
+            col("a", "VARCHAR[]", "dns: the IPv4 addresses, sorted."),
+            col("aaaa", "VARCHAR[]", "dns: the IPv6 addresses, sorted."),
+            col("cname", "VARCHAR", "dns: the CNAME."),
+            col("ns", "VARCHAR[]", "dns: the name servers."),
+            col("ptr", "VARCHAR", "dns: the reverse name."),
+            col(
+                "cert",
+                "VARCHAR",
+                "ssl: fingerprint of the certificate, lower-case hex.",
+            ),
+            col(
+                "verify",
+                "VARCHAR",
+                "ssl: ok, or why the chain does not verify.",
+            ),
+            col("tls_version", "VARCHAR", "ssl: the TLS version."),
+            col(
+                "ip_edition",
+                "VARCHAR",
+                "net, geo: edition of the address database.",
+            ),
+            col(
+                "probe_event",
+                "VARCHAR",
+                "write, stored, retained: id of the probe event.",
+            ),
+            col(
+                "probe_slot",
+                "VARCHAR",
+                "h or d: the slot of the probe event.",
+            ),
+            col(
+                "probe_age_s",
+                "UINTEGER",
+                "retained: age of the previous probe event in seconds.",
+            ),
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "events",
+        what: "One row per event id.",
+        monthly: true,
+        parquet: &[
+            ID,
+            col(
+                "pubkey",
+                "VARCHAR",
+                "Public key of the author, lower-case hex.",
+            ),
+            KIND,
+            CREATED_AT,
+            col(
+                "tags",
+                "VARCHAR[][]",
+                "The tags; at level meta only the tags that the level keeps.",
+            ),
+            col(
+                "content",
+                "VARCHAR",
+                "The content; NULL unless level = full.",
+            ),
+            col(
+                "sig",
+                "VARCHAR",
+                "Signature, lower-case hex; zeros at level meta.",
+            ),
+            col(
+                "level",
+                "VARCHAR",
+                "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
+            ),
+            col(
+                "content_bytes",
+                "UINTEGER",
+                "Bytes of content as received, at every level.",
+            ),
+            INSERT_DAY,
+            col(
+                "deletion_requested",
+                "BOOLEAN",
+                "The author asked to delete it (kind 5) up to the cut of the folder.",
+            ),
+            col(
+                "expired",
+                "BOOLEAN",
+                "Its expiration tag (NIP-40) is at or before the last second of the cut.",
+            ),
+            col(
+                "vanish_requested",
+                "BOOLEAN",
+                "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder.",
+            ),
+        ],
+        jsonl: Some(&[
+            ID,
+            col(
+                "pubkey",
+                "VARCHAR",
+                "Public key of the author, lower-case hex.",
+            ),
+            CREATED_AT,
+            KIND,
+            col("tags", "VARCHAR[][]", "The tags."),
+            col("content", "VARCHAR", "The content."),
+            col("sig", "VARCHAR", "Signature, lower-case hex."),
+        ]),
+    },
+    Table {
+        name: "sightings",
+        what: "One row per event, relay URL, method, access and import run: when that copy was seen first.",
+        monthly: true,
+        parquet: &[
+            ID,
+            CREATED_AT,
+            KIND,
+            URL,
+            RELAY,
+            METHOD,
+            ACCESS,
+            IMPORT_ID,
+            col(
+                "first_seen",
+                "TIMESTAMP WITH TIME ZONE",
+                "First arrival, UTC milliseconds; live: local receive time.",
+            ),
+            INSERT_DAY,
+        ],
+        jsonl: Some(&[
+            ID,
+            URL,
+            RELAY,
+            METHOD,
+            ACCESS,
+            IMPORT_ID,
+            col(
+                "first_seen_ms",
+                "BIGINT",
+                "First arrival, Unix milliseconds.",
+            ),
+        ]),
+    },
+];
+
+/// The `bb.*` views over the files of a folder, in DuckDB form.
+fn views(form: Form) -> &'static str {
+    match form {
+        Form::Parquet => concat!(
+            include_str!("views/parquet.sql"),
+            include_str!("views/tables.sql")
+        ),
+        Form::Jsonl => concat!(
+            include_str!("views/jsonl.sql"),
+            include_str!("views/tables.sql")
+        ),
+    }
+}
+
+/// `SCHEMA.md`: every column of the files of a folder.
+fn dictionary(form: Form) -> String {
+    let mut text = String::from(
+        "# The columns of this folder\n\n`MANIFEST.json` says what the folder holds. To read the files under the \
+         names of the `bb.*` views, start DuckDB in this folder: `duckdb -init views.sql`.\n",
+    );
+    for table in &TABLES {
+        let (form, columns) = table.columns(form);
+        let months = if table.monthly { "month=YYYY-MM/" } else { "" };
+        let end = extension(form);
+        let name = table.name;
+        // A write to a String never fails.
+        let _ = write!(
+            text,
+            "\n## {name}\n\n{} Files: `{name}/{months}part-NNNN.{end}`.\n\n| Column | Type | Meaning |\n|---|---|---|\n",
+            table.what
+        );
+        for c in columns {
+            let _ = writeln!(text, "| `{}` | {} | {} |", c.name, c.kind, c.meaning);
+        }
+    }
+    text
+}
+
+pub(super) fn extension(form: Form) -> &'static str {
+    match form {
+        Form::Parquet => "parquet",
+        Form::Jsonl => "jsonl.zst",
+    }
+}
+
+/// A folder in the making. Until `finish` it has no `MANIFEST.json`, so a reader sees that it is not complete.
+pub(super) struct Folder {
+    root: PathBuf,
+    files: Vec<FileEntry>,
+}
+
+impl Folder {
+    /// Whether `root` can take a new folder: it is not there, or it is an empty folder.
+    pub(super) fn is_free(root: &Path) -> io::Result<bool> {
+        match fs::read_dir(root) {
+            Ok(mut entries) => Ok(entries.next().transpose()?.is_none()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(true),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Takes `root` for one export; `None` when something is there, such as the files of an export that started after
+    /// the check. Of two exports one alone makes the folder of the first table, so one alone writes.
+    pub(super) fn create(root: &Path) -> io::Result<Option<Folder>> {
+        fs::create_dir_all(root)?;
+        if !Folder::is_free(root)? {
+            return Ok(None);
+        }
+        match fs::create_dir(root.join(TABLES[0].name)) {
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(None),
+            made => made?,
+        }
+        Ok(Some(Folder {
+            root: root.to_owned(),
+            files: Vec::new(),
+        }))
+    }
+
+    /// Starts the file `path`, a path below the folder with `/`.
+    pub(super) fn file(&self, path: String) -> io::Result<Part> {
+        let at = self.root.join(&path);
+        if let Some(dir) = at.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(Part {
+            file: File::create_new(at)?,
+            path,
+            bytes: 0,
+            hash: Sha256::new(),
+        })
+    }
+
+    /// Ends a file: its bytes are on the disk when this returns.
+    pub(super) fn end(
+        &mut self,
+        part: Part,
+        rows: Option<u64>,
+        created_at: Option<[u64; 2]>,
+    ) -> io::Result<()> {
+        part.file.sync_all()?;
+        self.files.push(FileEntry {
+            path: part.path,
+            bytes: part.bytes,
+            rows,
+            created_at,
+            sha256: hex::encode(part.hash.finalize()),
+        });
+        Ok(())
+    }
+
+    /// Writes the text files, `SHA256SUMS` and, last, the manifest that `manifest` makes of the list of the files.
+    /// Gives the files with their bytes.
+    pub(super) fn finish(
+        mut self,
+        form: Form,
+        manifest: impl FnOnce(Vec<FileEntry>) -> Manifest,
+    ) -> io::Result<Manifest> {
+        for (name, text) in [
+            ("SCHEMA.md", dictionary(form)),
+            ("views.sql", views(form).to_owned()),
+        ] {
+            let mut part = self.file(name.to_owned())?;
+            part.write_all(text.as_bytes())?;
+            self.end(part, None, None)?;
+        }
+        self.files.sort_by(|a, b| a.path.cmp(&b.path));
+        let sums: String = self
+            .files
+            .iter()
+            .map(|f| format!("{}  {}\n", f.sha256, f.path))
+            .collect();
+        self.text("SHA256SUMS", &sums)?;
+        let manifest = manifest(self.files);
+        let mut text = serde_json::to_string_pretty(&manifest)?;
+        text.push('\n');
+        // Under another name until its last byte is on the disk: a manifest that is there is whole.
+        let part = self.root.join("MANIFEST.json.part");
+        write_synced(&part, &text)?;
+        fs::rename(&part, self.root.join(MANIFEST))?;
+        File::open(&self.root)?.sync_all()?;
+        Ok(manifest)
+    }
+
+    fn text(&self, name: &str, text: &str) -> io::Result<()> {
+        write_synced(&self.root.join(name), text)
+    }
+}
+
+fn write_synced(path: &Path, text: &str) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()
+}
+
+/// A file of the folder while it is written: its bytes are counted and hashed as they pass.
+pub(super) struct Part {
+    path: String,
+    file: File,
+    bytes: u64,
+    hash: Sha256,
+}
+
+impl Write for Part {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let n = self.file.write(bytes)?;
+        self.hash.update(&bytes[..n]);
+        self.bytes += u64::try_from(n).unwrap_or(u64::MAX);
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
+    }
+}

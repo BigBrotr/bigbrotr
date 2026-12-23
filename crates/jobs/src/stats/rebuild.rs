@@ -1,8 +1,8 @@
 //! A rebuild (docs/spec/statistics.md#rebuild): a statistics table written again from the record. `run` fills a table of
 //! the working tables with the files of the day job, one month of `created_at` at a time, makes a table that reads other
-//! tables or the sessions by its own step, and runs each month of a monthly table again. `trigger` finds the tables that
-//! need it; `asked` rebuilds the one that a person names (docs/spec/cli.md#rebuild), and `leaving` says what
-//! `--drop-removed` takes out of it.
+//! tables or the sessions by its own step, and runs each month of a monthly table and a whole table of the month end
+//! again. `trigger` finds the tables that need it; `asked` rebuilds the one that a person names
+//! (docs/spec/cli.md#rebuild), and `leaving` says what `--drop-removed` takes out of it.
 
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant, SystemTime};
@@ -16,9 +16,10 @@ use bigbrotr_store::pg::rows::job;
 use crate::Error;
 use crate::stats::day::step::{self, Place, Rows, STEPS, Step};
 use crate::stats::day::{Failure, LOCK, last_closed, pass};
+use crate::stats::monthly::{self, whole};
 use crate::stats::run::place::{self, Next};
 use crate::stats::run::{self, FROM_EVENTS, FROM_SIGHTINGS, Job, Session, removed};
-use crate::stats::{level_raise, monthly, sql};
+use crate::stats::{level_raise, sql};
 
 /// What a rebuild does with the rows of a month that a prune action removed whole: the record cannot give them again.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +90,8 @@ type Tell<'a> = &'a (dyn Fn(Said) + Sync);
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Leaving {
     pub months: Vec<u32>,
-    /// A row of `active_authors` for a week that lies in another month too stays, and counts that month alone.
+    /// Beside them, a row of another month can count less: `active_authors` has weeks of two months, and `author_cohort`
+    /// says what the authors of a month did before it.
     pub rows: u64,
 }
 
@@ -112,12 +114,19 @@ impl Report {
 enum Table {
     Day(&'static Step),
     Month(monthly::Table),
+    Whole(whole::Table),
 }
 
 /// Every table that a rebuild can write, each one below the tables that it reads.
 fn tables() -> Result<Vec<Table>, Error> {
     let monthly = monthly::tables()?.map(Table::Month);
-    Ok(STEPS.iter().map(Table::Day).chain(monthly).collect())
+    let whole = whole::TABLES.map(Table::Whole);
+    Ok(STEPS
+        .iter()
+        .map(Table::Day)
+        .chain(monthly)
+        .chain(whole)
+        .collect())
 }
 
 impl Table {
@@ -125,14 +134,16 @@ impl Table {
         match self {
             Table::Day(step) => step.table,
             Table::Month(table) => table.name,
+            Table::Whole(table) => table.name,
         }
     }
 
-    /// Whether another relay map gives other rows: a monthly table reads the relays of each event.
+    /// Whether another relay map gives other rows.
     fn relays(self) -> bool {
         match self {
             Table::Day(step) => step.relays,
-            Table::Month(_) => true,
+            Table::Month(table) => table.relays(),
+            Table::Whole(table) => table.relays,
         }
     }
 
@@ -146,23 +157,27 @@ impl Table {
         match self {
             Table::Day(step) => step.after,
             Table::Month(table) => table.after(),
+            Table::Whole(table) => table.reads,
         }
     }
 
     /// The month of a row, as a partition value, and the condition on a row that counts an event of the months `{gone}`.
     /// `None`: the rows have no month, so they count what is in the record now.
     fn of_months(self) -> Option<(&'static str, String)> {
-        match self {
-            Table::Day(step) => step.of_months(),
-            Table::Month(_) => Some(("month", "month IN {gone:Array(UInt32)}".to_owned())),
-        }
+        let month = match self {
+            Table::Day(step) => return step.of_months(),
+            Table::Month(table) => table.month(),
+            Table::Whole(table) => table.month()?,
+        };
+        Some((month, format!("{month} IN {{gone:Array(UInt32)}}")))
     }
 
     /// The prune actions that remove a month whole from what the table counts.
     fn removals(self) -> &'static [&'static str] {
         match self {
-            Table::Day(step) if !step.by_month() || step.pass == [pass::NEW] => FROM_EVENTS,
-            _ => FROM_SIGHTINGS,
+            Table::Day(step) if step.by_month() && step.pass != [pass::NEW] => FROM_SIGHTINGS,
+            Table::Day(_) | Table::Whole(_) => FROM_EVENTS,
+            Table::Month(table) => table.removals(),
         }
     }
 }
@@ -480,6 +495,7 @@ impl Rebuild<'_> {
                 (_, Some(&failed)) => Err(not_built(failed)),
                 (Table::Day(step), None) => self.by_step(step, &old[name]).await,
                 (Table::Month(table), None) => self.monthly(table, &old[name]).await,
+                (Table::Whole(table), None) => self.whole(table, &old[name]).await,
             };
             match ran {
                 Ok(ended) => report.ended.push(ended),
@@ -720,8 +736,7 @@ impl Rebuild<'_> {
     async fn by_step(&self, step: &'static Step, old: &Derived) -> Result<Ended, Error> {
         let read = self.read(step.after).await?;
         self.begins(old, read.done, None);
-        let mut without = self.gone().await?.events;
-        without.retain(|&month| self.removed.drops(month));
+        let without = self.without().await?;
         let rows = Rows {
             days: (0, insert_day(read.done)?),
             into: &format!("{}_next", step.table),
@@ -734,21 +749,27 @@ impl Rebuild<'_> {
         self.end(Table::Day(step), read, None).await
     }
 
+    /// The removed months whose rows a table that is made from other ones leaves out.
+    async fn without(&self) -> Result<Vec<u32>, Error> {
+        let mut gone = self.gone().await?.events;
+        gone.retain(|&month| self.removed.drops(month));
+        Ok(gone)
+    }
+
     /// Runs every month of `table` again, but the removed ones, which keep their rows or lose them after the last run.
     async fn monthly(&self, table: monthly::Table, old: &Derived) -> Result<Ended, Error> {
         let read = self.read(table.after()).await?;
         let kept = match self.each_month(table, old, read.done).await {
             Ok(kept) => kept,
             Err(error) => {
-                // A month that fails leaves `failed`, and the months after it did not run.
-                let _ = self
-                    .session
-                    .change(self.job, table.name, |row| row.state = State::Rebuilding)
-                    .await;
+                // The months after the one that failed did not run.
+                self.not_ended(table.name).await;
                 return Err(error);
             }
         };
-        let canon_removed = self.canon_removed(old, table.name, "month", &kept).await?;
+        let canon_removed = self
+            .canon_removed(old, table.name, table.month(), &kept)
+            .await?;
         self.end(Table::Month(table), read, canon_removed).await
     }
 
@@ -760,7 +781,7 @@ impl Rebuild<'_> {
         day: Day,
     ) -> Result<Vec<u32>, Error> {
         let months = monthly::months(self.job, self.session, table).await?;
-        let gone = self.gone().await?.sightings;
+        let gone = months_of(self.job, table.removals()).await?;
         let read = months.iter().filter(|month| !gone.contains(month)).count();
         self.begins(old, day, Some(read));
         let mut kept = Vec::new();
@@ -775,15 +796,44 @@ impl Rebuild<'_> {
                 }),
             }
         }
-        for month in self.gone().await?.sightings {
+        for month in months_of(self.job, table.removals()).await? {
             if self.removed.drops(month) {
                 let none = place::next(self.job.store, table.name).await?;
                 self.session.prove().await?;
-                place::replace_partition(self.job.store, none, month).await?;
+                place::replace_partition(self.job.store, none, table.partition(month)).await?;
             }
         }
         kept.retain(|&month| !self.removed.drops(month));
         Ok(kept)
+    }
+
+    /// Runs `table` again.
+    async fn whole(&self, table: whole::Table, old: &Derived) -> Result<Ended, Error> {
+        let mut read = self.read(table.reads).await?;
+        self.begins(old, read.done, None);
+        let without = self.without().await?;
+        match whole::run(self.job, self.session, table, &without, self.k).await {
+            Ok(Some(done)) => {
+                read.done = done;
+                self.end(Table::Whole(table), read, None).await
+            }
+            Ok(None) => Err(Error::Waits {
+                table: table.name.to_owned(),
+            }),
+            Err(error) => {
+                self.not_ended(table.name).await;
+                Err(error)
+            }
+        }
+    }
+
+    /// A run that fails leaves `failed`, as in its own job. In a rebuild its table stays `rebuilding`: the next `trigger`
+    /// starts it again. With the session gone this write fails too, and the first error says what happened.
+    async fn not_ended(&self, table: &str) {
+        let _ = self
+            .session
+            .change(self.job, table, |row| row.state = State::Rebuilding)
+            .await;
     }
 
     /// What the tables `after` hold. One with the day 0: its first rebuild did not end.
@@ -826,7 +876,7 @@ impl Rebuild<'_> {
         not_counted.retain(|&month| match table {
             _ if table.of_months().is_some() => self.removed.drops(month),
             Table::Day(step) => step.by_month(),
-            Table::Month(_) => false,
+            Table::Month(_) | Table::Whole(_) => false,
         });
         Ok(Ended {
             table: name,

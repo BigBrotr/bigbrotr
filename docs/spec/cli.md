@@ -1209,46 +1209,56 @@ Release: v0.4
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, relays) or JSONL (the same tree: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, samples, checks, relays) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
 $ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
-plan      filter kinds 1, 6, 7 · all authors · all relays
+plan      filter kinds 1, 6, 7 · all relays
           created_at 2027-05-01 → 2027-05-31 (UTC), both days included
           levels as stored (an export never adds content)
-          tables events, sightings, sessions, relays · format parquet
+          format parquet
           cut rows inserted up to insert day 2027-06-20
-          size about 10 M events, 68 M sightings, 3 GB
-          (from part statistics, estimate)
+          412,330 rows entered after it and are in no folder:
+          export --after this manifest once 2027-06-21 is closed
+          size at most 100 relays
+                       5,016 sessions
+                       1,912 samples
+                       24,410 checks
+                       10,411,520 events
+                       68,214,784 sightings
+          about 3.0 GB (from the indexes, estimate)
 stop      safe: the manifest is written last, so a folder with no
           manifest is not complete; run the command again
-disk      ./exports has 391 GB free ✓
-events    ████████████████  10,088,104 rows                          1 min 04 s
-sightings ████████████████  67,590,297 rows                          1 min 49 s
-sessions  ████████████████  4,212 rows                               1 s
-relays    ████████████████  100 rows                                 0 s
-manifest  ✓ MANIFEST.json · SHA-256 of 31 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 31 files · 2 min 58 s
-  config hash 5e1d07c2 recorded: a kind at skip is absent by choice,
-  not by the network
+relays    100 rows · 1 file
+sessions  4,212 rows · 1 file
+samples   1,740 rows · 1 file
+checks    24,410 rows · 1 file
+events    10,088,104 rows · 48 files
+sightings 67,590,297 rows · 101 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 153 files
 next time:
   bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
-      --out ./exports/notes-2027-06
+      --out <DIR> --kinds 1,6,7 --month 2027-05
 ```
 
 ```
 $ ./bigbrotr export --relay wss://nos.lol --format jsonl --out ./exports/nos-lol
-filter    every kind · created_at 2026-11-14 → now · sightings on wss://nos.lol
-events    ████████████████  3,412,077 written                        31 s
-          1,208,334 left out (lean, meta, encrypted)
-✓ ./exports/nos-lol · 0.7 GB
-  events/month=…/part-0000.jsonl.zst
-  sightings/month=…/part-0000.jsonl.zst · MANIFEST.json
-! left out: rows without content. JSONL holds only events that verify.
-  Parquet keeps them, with the level column.
+...
+events    3,412,077 rows · 18 files
+sightings 4,620,411 rows · 9 files
+left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
+          verify; Parquet keeps them, with their level
+✓ ./exports/nos-lol · 1.1 GB · 31 files
+next time:
+  bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
+      --out <DIR> --relay wss://nos.lol --format jsonl
 ```
 
-`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. `--out` is a folder inside the install folder, or on another disk, by the rule of [import](#import). `--dry-run` stops after the plan. Time is never predicted before the start. Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
+`--since` and `--until` name the first and the last day or month of `created_at`, both included, and `--month M` is one whole month: an export of May is `--month 2027-05`, and `--until 2027-06-01` would hold the first day of June too. The plan line prints both ends with `both days included`. The window and `--kinds` select events; the sightings of these events and the sessions whose window overlaps go with them. `--relay` selects the events seen on one relay, under each of its URLs, and their sightings there. `--out` is a new or an empty folder inside the install folder, or on another disk, by the rule of [import](#import). `--after <MANIFEST.json>` takes only the rows inserted after the cut of that manifest; its filter is given again, as the line `next time` prints it, because two folders with different filters do not add up: the plan says so when they differ. `--dry-run` stops after the plan. The command waits while collect needs the machine and says so (`waits`). Time is never predicted before the start.
+
+An insert day is closed when its statistics job has ended, so an installation on its first day has nothing to export: exit 2, with the first day and from when it can be exported. A folder that is not empty or cannot be made is exit 2 too. A relay that the registry does not hold is exit 4, and the text does not repeat the URL, which can hold a secret. An export that stops after its start (a full disk, an engine that is down) is exit 1: the folder has no `MANIFEST.json`; delete it and run again.
+
+Export then `import` on an empty installation gives the same rows: an exit test of v0.4 ([deploy.md#exit-tests](deploy.md#exit-tests)). `--public` writes a folder that may leave this machine ([api.md#export](api.md#export), the row "Public"); the plan of a folder without it says what it holds: `holds 3 relay URLs with a secret path · --public replaces their paths` ([data.md#export](data.md#export)). A JSONL folder has the tree of a Parquet folder, and `import` reads it as an export folder, with its sightings files.
 
 Release: v0.4
 
@@ -1669,7 +1679,7 @@ plan     drop 2 months of relay_day · 184,201 rows · 2024-11 → 2024-12
 dry run: nothing was changed
 ```
 
-A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run. It is emptied first and filled in place, so a stopped rebuild leaves the months that it had read, and a miss in it answers "index incomplete" until the same command has ended; `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. A statistics table that is made in one step, from other tables or from the sessions, has no line per month: its first line ends with `in one step`. A monthly table (`overlap`, `seen_only_here`, `replication_month`) is replaced month by month, so its line `stop` says that the old rows of a month answer until its new ones are made. A table made from one whose rebuild never ended is refused with exit 2 and the command that rebuilds that one; so is any statistics table before the first insert day is closed. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `dry_run`, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table, and `not_counted`, the removed months that it counts no more; `null` for a locator and with `dry_run`), `drop` (with `--drop-removed` the `months` and the `rows` of the plan, else `null`), each month with `took_s`, and `elapsed_s`.
+A locator has no epoch and no insert-day limit (the chain keeps writing it, [statistics.md#rebuild](statistics.md#rebuild), "Locators"), so its first line names only the table and its last line the months and the time of the run. It is emptied first and filled in place, so a stopped rebuild leaves the months that it had read, and a miss in it answers "index incomplete" until the same command has ended; `rebuild <locator> --drop-removed` exits 2: a locator has no removed month to drop. A second run while another process holds the job lock exits 1 (`rebuild-running`) and changes nothing. A statistics table that is made in one step, from other tables or from the sessions, has no line per month: its first line ends with `in one step`. A table of the monthly job (`overlap`, `seen_only_here`) is replaced month by month, so its line `stop` says that the old rows of a month answer until its new ones are made. A table made from one whose rebuild never ended is refused with exit 2 and the command that rebuilds that one; before the first insert day is closed every statistics table is refused with exit 2. A whole table of the month end ([statistics.md#monthly-whole](statistics.md#monthly-whole)) exits 1 while a table that it reads is `failed`, rebuilt or worked on. `--json` prints `bigbrotr.maintain.rebuild/1`, the name that the document had before the command moved (a rename of a command renames no document): the table, `dry_run`, `statistics` (`epoch`, `insert_day` and `rows` of a statistics table, and `not_counted`, the removed months that it counts no more; `null` for a locator and with `dry_run`), `drop` (with `--drop-removed` the `months` and the `rows` of the plan, else `null`), each month with `took_s`, and `elapsed_s`.
 
 Release: v0.3 (locators), v0.4 (statistics tables; `disk_free_min` of the file, for the tick with collect stopped; the question of `--drop-removed`)
 

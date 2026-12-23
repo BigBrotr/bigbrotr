@@ -29,6 +29,8 @@ enum Fill {
     File(&'static str),
     /// One statement per period: `{period}` is `day`, `week` and `month`.
     Periods(&'static str),
+    /// One statement per class of `relay_list_stats`: `{class}`.
+    Classes(&'static str),
     /// One statement per first byte `{c}` of the authors with a current version of `kind`.
     Chunks { kind: u16, file: &'static str },
     /// `relay_list`: the chunks of the authors with a current kind 10002, through the URL rules.
@@ -241,6 +243,15 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::RelayList,
     },
     Step {
+        table: "relay_list_stats",
+        pass: &[],
+        relays: true,
+        month: None,
+        after: &["author_day", "current", "relay_list"],
+        place: Place::Whole,
+        fill: Fill::Classes("relay_list_stats"),
+    },
+    Step {
         table: "write_relay_span",
         pass: &[],
         relays: false,
@@ -354,6 +365,13 @@ pub(in crate::stats) async fn fill(
             ];
             for period in ["day", "week", "month"] {
                 let params = [&days[..], &every, &[("period", period.into())]].concat();
+                send(job, session, file, &params).await?;
+            }
+            Ok(())
+        }
+        Fill::Classes(file) => {
+            for class in ["relay", "size", "age", "known", "active"] {
+                let params = [&days[..], &[("class", class.into())]].concat();
                 send(job, session, file, &params).await?;
             }
             Ok(())
@@ -531,6 +549,7 @@ mod tests {
             ("active_authors", "author_day"),
             ("follows", "current"),
             ("relay_list", "current"),
+            ("relay_list_stats", "relay_list"),
             ("write_relay_span", "current"),
             ("relay_declared", "relay_list"),
             ("relay_declared", "author_relay"),
