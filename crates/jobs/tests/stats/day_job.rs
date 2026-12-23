@@ -869,7 +869,7 @@ async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
 // Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
 // not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
 // row of that epoch; a `batch` row of collect with `ins` D + 1 closes D, and the job then counts the events of the cut
-// epoch too. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
+// epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
 // that the writer of collect writes here, and the count of their events.
 #[tokio::test]
 async fn closure() {
@@ -913,7 +913,7 @@ async fn closure() {
     assert_eq!(rig.read(counts).await, ["5 5"]);
 
     clean_end(&collect, D + 1).await;
-    assert_eq!(closed(&rig, D + 1).await, [D, D + 1]);
+    assert_eq!(closed(&rig, D + 1).await, [D + 1], "the pass checked D");
     rig.run(D + 1).await;
     assert_eq!(rig.checkpoints().await, all_at(D + 1));
 }
