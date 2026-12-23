@@ -2582,7 +2582,8 @@ impl Runner {
         let relay = run.relay;
         run.ended = Some(e);
         run.waits_ms = now_ms();
-        let wanted = match session_wanted(&self.parts.store, &self.parts.map, relay, &ids).await {
+        let parts = &self.parts;
+        let wanted = match session_wanted(&parts.store, &parts.hub, &parts.map, relay, &ids).await {
             Ok(w) => w,
             Err(err) => {
                 tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
@@ -2670,6 +2671,9 @@ impl Runner {
         let Some(e) = run.ended.as_mut() else {
             return;
         };
+        if end == fetch::End::Interrupted && !run.stopped {
+            self.parts.hub.narrow(run.relay, run.came);
+        }
         e.status = match end {
             fetch::End::Done => e.status,
             fetch::End::Interrupted => Status::Interrupted,
@@ -2792,6 +2796,7 @@ impl Runner {
         if covered {
             self.written.entry(run.relay).or_default().push(e.window);
             if e.method == Method::Neg && e.status == Status::NoCredit {
+                self.parts.hub.widen(run.relay, self.setup.wanted.per_relay);
                 self.cuts.entry(run.relay).or_default().push(Cut {
                     window: e.window,
                     missing: e.missing,
@@ -2841,7 +2846,7 @@ impl Runner {
             }
             self.revisited(run.relay, &revisit, e.status, e.window);
         }
-        let (status, written) = (e.status, e.window);
+        let (status, written, asked) = (e.status, e.window, e.asked);
         if matches!(status, Status::Violation | Status::Inconsistent) {
             let ended = u64::try_from(e.ended_ms.div_euclid(1_000)).unwrap_or(0);
             self.failed.insert(run.relay, ended);
@@ -2854,7 +2859,7 @@ impl Runner {
             let errors = self.neg_errors.entry(run.relay).or_default();
             match status {
                 Status::Ok => *errors = 0,
-                Status::Interrupted if run.own_close => *errors += 1,
+                Status::Interrupted if run.own_close && asked => *errors += 1,
                 _ => {}
             }
         }
@@ -3424,6 +3429,13 @@ impl Runner {
     fn asks(&mut self, page: &[wanted::Wanted]) -> Vec<Wanted> {
         let mut ids: Vec<EventId> = page.iter().map(|w| EventId(w.key.id)).collect();
         ids.dedup();
+        // The map first: a body that a fetch brought is marked before the map holds it (`Stage::mark_fetched`), so one
+        // that comes between the two reads is not taken as left over.
+        let here: HashSet<EventId> = {
+            let map = super::admit::read_map(&self.parts.map);
+            let here = |id: &&EventId| map.known_id(id).is_some() || map.skipped(id);
+            ids.iter().filter(here).copied().collect()
+        };
         let leaving = self.parts.hub.leaving(&ids);
         // The sessions that compare their window, by relay.
         let compares: Vec<(SessionId, RelayId)> = self
@@ -3432,11 +3444,6 @@ impl Runner {
             .filter(|(_, r)| r.class == Class::Nip77 && r.ended.is_none())
             .map(|(session, r)| (*session, r.relay))
             .collect();
-        let here: HashSet<EventId> = {
-            let map = super::admit::read_map(&self.parts.map);
-            let here = |id: &EventId| map.known_id(id).is_some() || map.skipped(id);
-            ids.into_iter().filter(here).collect()
-        };
         let deleting = self.sweep.deleting();
         let (mut asks, mut known) = (Vec::new(), Vec::new());
         for rows in page.chunk_by(|a, b| a.key.id == b.key.id) {
@@ -3758,6 +3765,7 @@ async fn session_rows(
 /// the relays that want each.
 async fn session_wanted(
     store: &Store,
+    hub: &Hub,
     map: &SharedMap,
     relay: RelayId,
     ids: &[EventId],
@@ -3768,10 +3776,12 @@ async fn session_wanted(
         holders.entry(id).or_default().push(r);
     }
     let mut seen = HashSet::new();
+    // Before the map: a body whose fallback read is out is in no map yet, and leaves this set only once the map has it.
+    let leaving = hub.leaving(ids);
     let map = super::admit::read_map(map);
     Ok(ids
         .iter()
-        .filter(|id| seen.insert(**id))
+        .filter(|id| seen.insert(**id) && !leaving.contains(id))
         .filter_map(|id| {
             // Its body came since: nothing to fetch. Its row goes with its sighting, which can still wait for the
             // samples of the session (`spot::Claims::hold`), so the row can still be there. So does a copy of a kind
