@@ -1,4 +1,4 @@
-//! `event <ref> --absence` page after page (docs/spec/cli.md#event, #output).
+//! `event <ref> --relays` page after page, and for one relay (docs/spec/cli.md#event, #output).
 
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
@@ -27,13 +27,13 @@ async fn sessions_of_each(db: &TempDb, n: u32, (from, to): (u64, u64), ended: i6
     .await;
 }
 
-// Property: `event <ref> --absence --all` gives each of the 250 relays whose session covered the event without it, and
-// not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next command although
-// the record grew between the two: with no `--at` each page is at the newest instant, and with a span as `--at` at the
-// instant of page 1. A cursor of another event exits 2 as one of another list, never as a wrong reference. Source of truth: docs/spec/data.md#presence,
-// docs/spec/api.md#pagination, and the rows written here.
+// Property: `event <ref> --relays --presence absent --all` gives each of the 250 relays whose session covered the event
+// without it, and not the relay that served it: 250 rows, 3 page documents with `--json`. A cursor holds in the next
+// command although the record grew between the two: with no `--at` each page is at the newest instant, and with a span
+// as `--at` at the instant of page 1. A cursor of another event exits 2 as one of another list, never as a wrong
+// reference. Source of truth: docs/spec/data.md#presence, docs/spec/api.md#pagination, and the rows written here.
 #[tokio::test]
-async fn absence_all() {
+async fn absent_relays_all() {
     let now = record::now_ms();
     let (db, env) = pages::installed(251, now).await;
     let created = u64::try_from((now - 2 * DAY) / 1000).unwrap();
@@ -52,8 +52,14 @@ async fn absence_all() {
     let covered = (created - 3_600, created + 3_600);
     sessions_of_each(&db, 250, covered, now - DAY).await;
 
-    let args = ["event", events[0].id.as_str(), "--absence"];
-    let walk = pages::pages(&args, &env, "bigbrotr.sightings/1");
+    let args = [
+        "event",
+        events[0].id.as_str(),
+        "--relays",
+        "--presence",
+        "absent",
+    ];
+    let walk = pages::pages(&args, &env, "bigbrotr.event_relays/1");
     assert_eq!(pages::sizes(&walk), [100, 100, 50]);
     let absent: Vec<Value> = pages::items(&walk)
         .iter()
@@ -64,12 +70,17 @@ async fn absence_all() {
     let rows = pages::printed(&[&args[..], &["--all"]].concat(), &env);
     assert_eq!(rows.lines().count(), 250, "{rows}");
 
-    let spanned = [&args[..], &["--at", "12h"]].concat();
-    let by_hand: Vec<Value> = pages::by_hand(&spanned, &env)
-        .iter()
-        .map(|i| i["relay"].clone())
-        .collect();
-    assert_eq!(by_hand, urls);
+    // Page 2 is a command of its own, later than page 1: the span as written is the filter of the cursor, and the instant
+    // that it had on page 1 is the instant of page 2.
+    let at_12h = |more: &[&str]| -> Value {
+        let page = [&args[..], &["--at", "12h", "--json"], more].concat();
+        serde_json::from_str(&pages::printed(&page, &env)).unwrap()
+    };
+    let first = at_12h(&[]);
+    let second = at_12h(&["--cursor", first["next"].as_str().unwrap()]);
+    assert_eq!(second["at_ms"], first["at_ms"]);
+    assert_eq!(first["items"], walk[0]["items"]);
+    assert_eq!(second["items"], walk[1]["items"]);
 
     let at = now - HOUR;
     record::pg(
@@ -89,7 +100,9 @@ async fn absence_all() {
     let other = [
         "event",
         &events[1].id,
-        "--absence",
+        "--relays",
+        "--presence",
+        "absent",
         "--json",
         "--cursor",
         next,
@@ -97,4 +110,84 @@ async fn absence_all() {
     let out = bigbrotr(&other, &env, "");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
     assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
+}
+
+mod event_relays {
+    use super::*;
+
+    // Property: `--relays --relay <relay>` gives one item, whatever the word of the relay: for a relay of each of the
+    // four words, by its URL, by its host and by its number, on a terminal and in a pipe one row. A relay that collect
+    // does not read, and one that the registry does not know, exit 4 with a problem that names a relay, never an event;
+    // an event that the record does not hold exits 4 as an event. Source of truth: the rows written here,
+    // docs/spec/api.md#res-event-relays and docs/spec/cli.md#exit-codes.
+    #[tokio::test]
+    async fn one_relay() {
+        let now = record::now_ms();
+        let (db, env) = pages::installed(4, now).await;
+        let created = u64::try_from((now - 2 * DAY) / 1000).unwrap();
+        let e = Ev {
+            id: record::hex_of(1, 1),
+            pubkey: record::hex_of(2, 1),
+            kind: 1,
+            created_at: created,
+            tags: Vec::new(),
+            content: "first light".into(),
+        };
+        record::event(&db, &e).await;
+        record::sighting(&db, &e, 1, now - 2 * DAY + 1_500).await;
+        let announced = "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+                         SELECT created_at, id, 2, 'neg', src, first_seen, ins, kind FROM sightings WHERE relay = 1";
+        record::ch(&db, announced).await;
+        // the relays 1 to 3 asked the time of the event, the relay 4 another one
+        sessions_of_each(&db, 3, (created - 3_600, created + 3_600), now - DAY).await;
+        record::session(&db, 9, 4, (created + 7_200, created + 7_300), now - DAY).await;
+        let of = |relay: &str, more: &[&str]| {
+            let args = [
+                &["event", e.id.as_str(), "--relays", "--relay", relay],
+                more,
+            ]
+            .concat();
+            bigbrotr(&args, &env, "")
+        };
+        for (n, word) in [
+            (1, "served"),
+            (2, "announced"),
+            (3, "absent"),
+            (4, "unknown"),
+        ] {
+            let url = format!("wss://r00{n}.example");
+            for relay in [url.clone(), format!("r00{n}.example"), n.to_string()] {
+                let out = of(&relay, &["--json"]);
+                assert_eq!(out.status.code(), Some(0), "{relay}: {}", text(&out.stderr));
+                let page: Value = serde_json::from_str(&text(&out.stdout)).unwrap();
+                assert_eq!(page["items"].as_array().unwrap().len(), 1, "{page}");
+                assert_eq!(page["items"][0]["relay"], *url);
+                assert_eq!(page["items"][0]["presence"], word);
+                assert_eq!(page["next"], Value::Null);
+            }
+            let row = text(&of(&url, &[]).stdout);
+            assert!(row.starts_with(&format!("{url}\t{word}\t")), "{row}");
+            assert_eq!(row.lines().count(), 1, "{row}");
+        }
+        for relay in ["wss://nobody.example", "wss://r001.example/other", "77"] {
+            let out = of(relay, &["--json"]);
+            assert_eq!(out.status.code(), Some(4), "{relay}: {}", text(&out.stderr));
+            assert_eq!(problem(&out), "/docs/problems#not-found");
+            assert!(text(&out.stderr).contains("relay"), "{}", text(&out.stderr));
+        }
+        let missing = [
+            "event",
+            &record::hex_of(1, 9),
+            "--relays",
+            "--relay",
+            "r001.example",
+        ];
+        let out = bigbrotr(&missing, &env, "");
+        assert_eq!(out.status.code(), Some(4));
+        assert!(
+            text(&out.stderr).contains("no event with this id"),
+            "{}",
+            text(&out.stderr)
+        );
+    }
 }

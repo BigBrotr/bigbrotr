@@ -9,15 +9,20 @@ mod common;
 #[path = "../../store/tests/lookup/fixture.rs"]
 mod fixture;
 
-use std::collections::BTreeMap;
+#[path = "../../bigbrotr/tests/common/schema.rs"]
+mod schema;
+
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{Presence, Sighting};
+use bigbrotr_core::doc::{DOCUMENTS, EventRelay, Presence, PresenceWord, RelaySighting, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::Time;
-use bigbrotr_query::{Budget, Query, Word};
+use bigbrotr_core::url;
+use bigbrotr_query::{Budget, EventRelayFilter, Query};
 use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
 
 use common::{ANSWER, done, query, run, too_broad};
 use fixture::{Ev, HOUR, Rec, Sg, Ss, database, hex_of, instant};
@@ -324,41 +329,51 @@ fn text(word: &impl serde::Serialize) -> String {
     word.as_str().unwrap().to_owned()
 }
 
-/// The answers of the three pages of `id` at `t` by relay, read `limit` items at a time.
-async fn pages(q: &Query, id: &EventId, t: i64, limit: u16) -> BTreeMap<String, Answer> {
-    let mut out = BTreeMap::new();
-    for word in [Word::Seen, Word::Absent, Word::Unknown] {
-        let mut after: Option<String> = None;
-        loop {
-            let page = q
-                .sightings(id, instant(t), word, limit, after.as_deref(), ANSWER)
-                .await
-                .unwrap();
-            assert_eq!(page.at_ms, t);
-            for item in page.items {
-                let (relay, answer) = match item {
-                    Sighting::Seen {
-                        relay, presence, ..
-                    } => (relay, (text(&presence), None, None)),
-                    Sighting::Absent {
-                        relay,
-                        absent_as_of_ms,
-                        ..
-                    } => (relay, ("absent".to_owned(), None, Some(absent_as_of_ms))),
-                    Sighting::Unknown { relay, reason, .. } => {
-                        (relay, ("unknown".to_owned(), Some(text(&reason)), None))
-                    }
-                };
-                if let Some(old) = out.insert(relay.clone(), answer.clone()) {
-                    // a relay has one word; the default page has an item for each of its methods
-                    assert_eq!((old, word), (answer, Word::Seen), "{relay}");
-                }
-            }
-            after = page.next;
-            if after.is_none() {
-                break;
-            }
+const WORDS: [PresenceWord; 4] = [
+    PresenceWord::Served,
+    PresenceWord::Announced,
+    PresenceWord::Absent,
+    PresenceWord::Unknown,
+];
+
+fn words(words: &[PresenceWord]) -> EventRelayFilter {
+    EventRelayFilter::Words(words.to_vec())
+}
+
+/// The items of a walk of the relays of `id` at `t` with one of `words`, read `limit` at a time, page by page.
+async fn walked(
+    q: &Query,
+    id: &EventId,
+    t: i64,
+    filter: &EventRelayFilter,
+    limit: u16,
+) -> Vec<Vec<EventRelay>> {
+    let (mut out, mut after) = (Vec::new(), None::<String>);
+    loop {
+        let page = q.event_relays(id, instant(t), filter, limit, after.as_deref(), ANSWER);
+        let page = page.await.unwrap();
+        assert_eq!(page.at_ms, t);
+        out.push(page.items);
+        after = page.next;
+        if after.is_none() {
+            return out;
         }
+    }
+}
+
+/// The answers of a walk of every relay of `id` at `t`, by relay: one item each, those with a sighting first.
+async fn pages(q: &Query, id: &EventId, t: i64, limit: u16) -> BTreeMap<String, Answer> {
+    let items = walked(q, id, t, &words(&WORDS), limit).await.concat();
+    let key = |i: &EventRelay| (i.first_seen_ms.is_none(), i.first_seen_ms, i.relay.clone());
+    assert!(items.is_sorted_by_key(key));
+    let mut out = BTreeMap::new();
+    for item in items {
+        let answer = (
+            item.presence.as_str().to_owned(),
+            item.reason.as_ref().map(text),
+            item.absent_as_of_ms,
+        );
+        assert_eq!(out.insert(item.relay.clone(), answer), None, "{item:?}");
     }
     out
 }
@@ -387,7 +402,7 @@ async fn view(db: &TempDb, relay: &str, id: &str, t: i64) -> BTreeMap<String, An
 const INSTANTS: [i64; 3] = [12, 30, 42];
 
 /// The answers of the event `n` at the instant `i`: those of the rule, which `bb.presence` has to give, and with
-/// `is_core` the pages of the sightings and the summary of the event document too.
+/// `is_core` the pages of its relays and the summary of the event document too.
 async fn compare(
     (db, q, rec): (&TempDb, &Query, &Rec),
     map: u32,
@@ -480,8 +495,8 @@ fn adds_up(p: &Presence, answers: &BTreeMap<String, Answer>) {
     );
 }
 
-// Property: with `coverage_span` a day behind the sessions, the summary of the event document, the pages of the
-// sightings (some of them 9 items at a time) and `bb.presence`, for every relay and for one, give one word, reason and
+// Property: with `coverage_span` a day behind the sessions, the summary of the event document, the pages of its
+// relays (some of them 9 items at a time) and `bb.presence`, for every relay and for one, give one word, reason and
 // `absent_as_of` for each (event, relay, instant), those of the rule. `bb.presence`, whose rows the other two read,
 // gives them too with the rows of the second day and the checkpoint of the first, as a step leaves them that failed
 // after its rows; with both days; and with the spans of an older relay map, after an address became one of another
@@ -544,7 +559,8 @@ async fn counts_add_up() {
         let id = event_id(&e.id);
         let doc = q.event(&Input::Event(id), None, ANSWER).await.unwrap();
         let summary = doc.presence.unwrap();
-        let page = q.sightings(&id, instant(summary.at_ms), Word::Absent, 1, None, ANSWER);
+        let absent = words(&[PresenceWord::Absent]);
+        let page = q.event_relays(&id, instant(summary.at_ms), &absent, 1, None, ANSWER);
         assert_eq!(page.await.unwrap().presence, Some(summary.counts.clone()));
         let answers = pages(&q, &id, summary.at_ms, 500).await;
         for relay in ["wss://r13.example", "wss://r19.example"] {
@@ -557,11 +573,292 @@ async fn counts_add_up() {
     assert!(unknown > 0);
 }
 
+/// One row of `bb.presence_of`: the relay, its word, reason, `absent_as_of` in ms and proof.
+type Proved = (String, String, Option<String>, Option<i64>, String);
+/// One row of `bb.sightings_of`: the relay, the method, the access, the import run, the first time seen and the delay.
+type Seen = (String, String, String, Option<u16>, i64, Option<i64>);
+
+// Property: on the record of `presence_words_match_bb_presence`, every item of every page of the relays of an event is
+// valid under one schema of an item, an object with no alternative; its word, reason and `absent_as_of_ms` are those of
+// `bb.presence_of`, the proof of an `absent` too, and the sighting that proves a `served` or an `announced` is one of
+// the item, whose `proof` is null; its sightings are the rows of `bb.sightings_of` up to the instant, whatever its
+// word: a removed month keeps its sightings beside `unknown`. Source of truth: the two views, read here as the user of
+// SQL, and a schema check that is not the one of schemars.
+#[tokio::test]
+async fn event_relays_one_shape() {
+    let db = database().await;
+    let mut rec = record();
+    // a relay that served the event of February before its month was removed
+    let served = Sg::of(&rec.events[6], 2, "live", at(5));
+    rec.sightings.push(served);
+    rec.write(&db).await;
+    alias(&db, 3, 1, 1).await;
+    cover(&db, D).await;
+    done(&db, "coverage_span", D, "ok").await;
+    let q = query(&db).await;
+    let sql = db.clickhouse_as(&db.reader().await);
+    let document = DOCUMENTS.iter().find(|d| d.name == "event_relays").unwrap();
+    let root = (document.schema)().to_value();
+    let shape = &root["$defs"]["EventRelay"];
+    assert!(
+        shape["type"] == "object" && shape.get("anyOf").is_none() && shape.get("oneOf").is_none()
+    );
+    let mut seen_words = BTreeSet::new();
+    let (mut unknown_and_seen, mut later) = (0, 0);
+    for e in &rec.events {
+        // an event of February, the month that the record removes, after its removal
+        let instant = INSTANTS[1 + usize::from((FEBRUARY..MARCH).contains(&e.created_at))];
+        let (id, t) = (event_id(&e.id), at(instant));
+        let items = walked(&q, &id, t, &words(&WORDS), 9).await.concat();
+        for item in &items {
+            let mut errors = Vec::new();
+            let value = serde_json::to_value(item).unwrap();
+            schema::validate(&root, shape, &value, &item.relay, &mut errors);
+            assert_eq!(errors, Vec::<String>::new());
+            seen_words.insert(item.presence);
+            if item.presence == PresenceWord::Unknown && !item.sightings.is_empty() {
+                unknown_and_seen += 1;
+            }
+        }
+        let proved: Vec<Proved> = sql
+            .query(&format!(
+                "SELECT relay, presence, reason, toUnixTimestamp64Milli(absent_as_of), proof \
+                 FROM {}.bb_presence_of(id = '{}', at = '{}.000') ORDER BY relay",
+                db.name(),
+                e.id,
+                t / 1_000
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        let want: BTreeMap<String, _> = proved
+            .into_iter()
+            .map(|(relay, word, why, at, proof)| {
+                let mut proof: Value = serde_json::from_str(&proof).unwrap();
+                if let Some(sighting) = proof.get("sighting") {
+                    let item = items.iter().find(|i| i.relay == relay).unwrap();
+                    let is_it = |s: &RelaySighting| {
+                        let s = serde_json::to_value(s).unwrap();
+                        sighting
+                            .as_object()
+                            .unwrap()
+                            .iter()
+                            .all(|(k, v)| s[k] == *v)
+                    };
+                    assert!(item.sightings.iter().any(is_it), "{proof}: {item:?}");
+                }
+                if word != "absent" {
+                    proof = Value::Null;
+                }
+                (relay, (word, why, at, proof))
+            })
+            .collect();
+        let got: BTreeMap<String, _> = items
+            .iter()
+            .map(|i| {
+                let word = i.presence.as_str().to_owned();
+                let proof = serde_json::to_value(&i.proof).unwrap();
+                let why = i.reason.as_ref().map(text);
+                (i.relay.clone(), (word, why, i.absent_as_of_ms, proof))
+            })
+            .collect();
+        assert_eq!(items.len(), got.len());
+        assert_eq!(got, want, "{}", e.id);
+
+        let rows: Vec<Seen> = sql
+            .query(&format!(
+                "SELECT relay, method, access, import_id, toUnixTimestamp64Milli(first_seen) AS at, delay_ms \
+                 FROM {}.bb_sightings_of(id = '{}') ORDER BY relay, at, method, access",
+                db.name(),
+                e.id
+            ))
+            .fetch_all()
+            .await
+            .unwrap();
+        let all = rows.len();
+        let want: Vec<Seen> = rows.into_iter().filter(|r| r.4 <= t).collect();
+        later += all - want.len();
+        let mut got: Vec<Seen> = items
+            .iter()
+            .flat_map(|i| i.sightings.iter().map(|s| (i.relay.clone(), s)))
+            .map(|(relay, s)| {
+                let how = (text(&s.method), text(&s.access));
+                (
+                    relay,
+                    how.0,
+                    how.1,
+                    s.import_id,
+                    s.first_seen_ms,
+                    s.delay_ms,
+                )
+            })
+            .collect();
+        got.sort_by(|a, b| (&a.0, a.4, &a.1, &a.2).cmp(&(&b.0, b.4, &b.1, &b.2)));
+        assert_eq!(got, want, "{}", e.id);
+    }
+    assert_eq!(seen_words, BTreeSet::from(WORDS));
+    assert!(
+        unknown_and_seen > 0 && later > 0,
+        "{unknown_and_seen} {later}"
+    );
+}
+
+mod event_relays {
+    use super::*;
+
+    // Property: a walk of the 1,234 collected relays of an event by 500 gives each relay once over three pages, those
+    // with a sighting first, by their first sighting; the last item of the first page has no sighting, and its cursor
+    // gives the next page. `presence=absent,unknown` gives those words alone. Source of truth: the rows as written
+    // here.
+    #[tokio::test]
+    async fn pages() {
+        let db = database().await;
+        let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, SEPTEMBER + DAY_S);
+        let covering = (SEPTEMBER, OCTOBER);
+        let mut rec = Rec {
+            relays: (1..=1_234)
+                .map(|id| (id, format!("wss://r{id:04}.example")))
+                .collect(),
+            events: vec![e.clone()],
+            // the odd relays asked the time of the event, the even ones another
+            sessions: (1..=1_234_u32)
+                .map(|relay| {
+                    let window = if relay % 2 == 1 {
+                        covering
+                    } else {
+                        (MARCH, APRIL)
+                    };
+                    walk(u64::from(relay), relay, window, D)
+                })
+                .collect(),
+            ..Rec::default()
+        };
+        // the last relay is the first seen
+        for (relay, hours) in [(1_234, 1), (7, 2), (600, 2), (3, 4)] {
+            let method = if relay == 7 { "neg" } else { "live" };
+            rec.sightings.push(Sg::of(&e, relay, method, at(hours)));
+        }
+        rec.write(&db).await;
+        let q = query(&db).await;
+        let (id, t) = (event_id(&e.id), at(42));
+        let pages = walked(&q, &id, t, &words(&WORDS), 500).await;
+        assert_eq!(
+            pages.iter().map(Vec::len).collect::<Vec<_>>(),
+            [500, 500, 234]
+        );
+        assert_eq!(pages[0].last().unwrap().first_seen_ms, None);
+        let url = |n: u32| format!("wss://r{n:04}.example");
+        let first = [1_234, 7, 600, 3];
+        let rest = (1..=1_234).filter(|n| !first.contains(n));
+        let want: Vec<String> = first.into_iter().chain(rest).map(url).collect();
+        let relays = |items: &[EventRelay]| -> Vec<String> {
+            items.iter().map(|i| i.relay.clone()).collect()
+        };
+        assert_eq!(relays(&pages.concat()), want);
+
+        let others = words(&[PresenceWord::Absent, PresenceWord::Unknown]);
+        let others = walked(&q, &id, t, &others, 500).await;
+        assert_eq!(relays(&others.concat()), want[4..]);
+        for item in others.concat() {
+            let number: u32 = item.relay[7..11].parse().unwrap();
+            let word = [PresenceWord::Unknown, PresenceWord::Absent][usize::from(number % 2 == 1)];
+            assert_eq!(item.presence, word, "{}", item.relay);
+        }
+    }
+
+    // Property: an imported sighting has the id of its import and no session, also when a session of this installation
+    // was open then, and a sighting that came by an alias URL names it, in an item of the canonical relay; one that
+    // came by the relay's own URL has no key `alias`. Source of truth: the rows as written here.
+    #[tokio::test]
+    async fn imported_sighting() {
+        let db = database().await;
+        let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, SEPTEMBER + DAY_S);
+        let mut import = Sg::of(&e, 1, "import", at(12));
+        import.src = 7;
+        let rec = Rec {
+            relays: vec![
+                (1, "wss://r1.example".into()),
+                (3, "wss://r3.example".into()),
+            ],
+            events: vec![e.clone()],
+            sessions: vec![walk(9, 1, (SEPTEMBER, OCTOBER), D)],
+            sightings: vec![import, Sg::of(&e, 3, "req", at(12) + 5_000)],
+            ..Rec::default()
+        };
+        rec.write(&db).await;
+        alias(&db, 3, 1, 1).await;
+        let q = query(&db).await;
+        let seen = EventRelayFilter::default();
+        let items = walked(&q, &event_id(&e.id), at(42), &seen, 500)
+            .await
+            .concat();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].relay, "wss://r1.example");
+        assert_eq!(
+            serde_json::to_value(&items[0].sightings).unwrap(),
+            json!([
+                { "method": "import", "access": "anon", "import_id": 7, "first_seen_ms": at(12), "delay_ms": null,
+                  "session": null },
+                { "method": "req", "access": "anon", "import_id": null, "first_seen_ms": at(12) + 5_000,
+                  "delay_ms": null, "session": 9, "alias": "wss://r3.example" }
+            ])
+        );
+    }
+
+    // Property: the filter of one relay gives its one item, for a relay of each word and for an alias of it, and no
+    // `next`; the URL of a relay that collect never read, or did not read up to the instant, and one that the registry
+    // does not know, are not found, as a relay. Source of truth: the item of the walk of every relay.
+    #[tokio::test]
+    async fn one_relay_of_the_core() {
+        let db = database().await;
+        let mut rec = record();
+        rec.relays.push((900, "wss://never.example".into()));
+        rec.write(&db).await;
+        alias(&db, 3, 1, 1).await;
+        let q = query(&db).await;
+        let t = at(42);
+        let mut found = BTreeSet::new();
+        for e in &rec.events {
+            let id = event_id(&e.id);
+            for item in walked(&q, &id, t, &words(&WORDS), 500).await.concat() {
+                if !found.insert(item.presence) {
+                    continue;
+                }
+                let one = EventRelayFilter::Relay(url::canonical(&item.relay).unwrap());
+                assert_eq!(walked(&q, &id, t, &one, 1).await, [[item]]);
+            }
+        }
+        assert_eq!(found, BTreeSet::from(WORDS));
+        let id = event_id(&rec.events[0].id);
+        let of = |url: &str| EventRelayFilter::Relay(url::canonical(url).unwrap());
+        let by_alias = walked(&q, &id, t, &of("wss://r3.example"), 1)
+            .await
+            .concat();
+        assert_eq!(by_alias[0].relay, "wss://r1.example");
+        for (url, t) in [
+            ("wss://never.example", t),
+            ("wss://nobody.example", t),
+            ("wss://r1.example/' OR 1 = 1 --", t),
+            ("wss://r1.example", at(0) - 1),
+        ] {
+            let page = q
+                .event_relays(&id, instant(t), &of(url), 1, None, ANSWER)
+                .await;
+            let problem = page.unwrap_err().problem();
+            assert_eq!(
+                (problem.status, problem.what),
+                (404, Some(Sought::Relay)),
+                "{url}"
+            );
+        }
+    }
+}
+
 // Property: a wrong parameter is refused and none reaches the engine as SQL or as a failure of it: a page size of 0, over
 // 500 or the largest; a cursor that is no cursor, of another event, of another word or of another instant. An id that
 // the record does not know is not found. The first instant of 1970, one before the first session and one past every
 // time that the engine holds has the answer of that end of the record. With no time in the budget nothing is read.
-// Source of truth: docs/spec/api.md#res-sightings and #errors, and the record.
+// Source of truth: docs/spec/api.md#res-event-relays and #errors, and the record.
 #[tokio::test]
 async fn wrong_parameters() {
     let db = database().await;
@@ -571,35 +868,43 @@ async fn wrong_parameters() {
     let q = query(&db).await;
     let (id, other) = (event_id(&rec.events[4].id), event_id(&rec.events[5].id));
     let now = instant(at(42));
-    let get =
-        async |id: &EventId, at: Option<Time>, word: Word, limit: u16, after: Option<&str>| {
-            q.sightings(id, at, word, limit, after, ANSWER).await
-        };
+    let get = async |id: &EventId, at, word: PresenceWord, limit: u16, after: Option<&str>| {
+        q.event_relays(id, at, &words(&[word]), limit, after, ANSWER)
+            .await
+    };
     for limit in [0, 501, u16::MAX] {
-        let err = get(&id, now, Word::Seen, limit, None).await.unwrap_err();
+        let err = get(&id, now, PresenceWord::Served, limit, None)
+            .await
+            .unwrap_err();
         assert_eq!(err.problem().status, 400, "{limit}: {err:?}");
     }
-    let next = get(&id, now, Word::Absent, 1, None)
+    let next = get(&id, now, PresenceWord::Absent, 1, None)
         .await
         .unwrap()
         .next
         .unwrap();
-    assert!(get(&id, now, Word::Absent, 500, Some(&next)).await.is_ok());
+    assert!(
+        get(&id, now, PresenceWord::Absent, 500, Some(&next))
+            .await
+            .is_ok()
+    );
     for (id, at, word, after) in [
-        (&id, now, Word::Absent, "' OR 1 = 1 --"),
-        (&id, now, Word::Absent, ""),
-        (&other, now, Word::Absent, next.as_str()),
-        (&id, now, Word::Unknown, next.as_str()),
-        (&id, instant(at(30)), Word::Absent, next.as_str()),
-        (&id, None, Word::Absent, next.as_str()),
+        (&id, now, PresenceWord::Absent, "' OR 1 = 1 --"),
+        (&id, now, PresenceWord::Absent, ""),
+        (&other, now, PresenceWord::Absent, next.as_str()),
+        (&id, now, PresenceWord::Unknown, next.as_str()),
+        (&id, instant(at(30)), PresenceWord::Absent, next.as_str()),
+        (&id, None, PresenceWord::Absent, next.as_str()),
     ] {
         let err = get(id, at, word, 1, Some(after)).await.unwrap_err();
         assert_eq!(err.problem().status, 400, "{after}: {err:?}");
     }
     let missing = EventId([0xee; 32]);
-    let err = get(&missing, now, Word::Seen, 1, None).await.unwrap_err();
+    let err = get(&missing, now, PresenceWord::Served, 1, None)
+        .await
+        .unwrap_err();
     assert_eq!(err.problem().status, 404, "{err:?}");
-    let whole = get(&id, instant(at(1_000)), Word::Seen, 500, None)
+    let whole = get(&id, instant(at(1_000)), PresenceWord::Served, 500, None)
         .await
         .unwrap();
     let all = whole.presence.unwrap().relays;
@@ -609,13 +914,15 @@ async fn wrong_parameters() {
         (instant(i64::MAX), all),
         (Some(Time::At(u64::MAX)), all),
     ] {
-        let page = get(&id, t, Word::Seen, 500, None).await.unwrap();
+        let page = get(&id, t, PresenceWord::Served, 500, None).await.unwrap();
         assert_eq!(page.presence.unwrap().relays, relays, "{t:?}");
     }
     let no_time = Budget {
         max_time: Duration::ZERO,
         ..ANSWER
     };
-    let page = q.sightings(&id, now, Word::Seen, 1, None, no_time).await;
+    let page = q
+        .event_relays(&id, now, &words(&WORDS), 1, None, no_time)
+        .await;
     too_broad(&page.unwrap_err());
 }

@@ -21,16 +21,16 @@ use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorsDoc,
     CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
     CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
-    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventsDoc, GoneByCause, KBand,
-    Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts, MonthRelays, MonthRow, Network,
-    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
-    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question,
-    RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
-    RemovalCause, Removals, Replication, ReplicationDoc, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceParams, SessionsDoc, Sighting, SightingsDoc, Source, SpotChecksDoc,
-    SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsPage,
-    StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
-    params_slot,
+    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
+    EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts,
+    MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
+    NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
+    ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc,
+    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
+    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
+    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
+    keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -130,7 +130,7 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
     match name {
         "status" => through::<StatusDoc>(text, pretty),
         "event" => through::<EventDoc>(text, pretty),
-        "sightings" => through::<SightingsDoc>(text, pretty),
+        "event_relays" => through::<EventRelaysDoc>(text, pretty),
         "relays" => through::<RelaysDoc>(text, pretty),
         "relay" => through::<RelayDoc>(text, pretty),
         "sessions" => through::<SessionsDoc>(text, pretty),
@@ -339,7 +339,9 @@ fn names_of_the_vocabulary() {
         ("event", "/marks", "vanish_requested", "vanished"),
         ("event", "/presence", "gone", "stopped"),
         ("event", "/presence", "gone_by_cause", "stopped_by_cause"),
-        ("sightings", "/presence", "gone", "stopped"),
+        ("event_relays", "/presence", "gone", "stopped"),
+        ("event_relays", "/items/0/transitions/0", "change", "state"),
+        ("event", "/links", "relays", "sightings"),
         ("relays", "/items/0", "open_p50_ms", "open_ms_p50"),
         ("relays", "/items/0", "seen_on_no_other", "seen_only_here"),
         (
@@ -1048,10 +1050,9 @@ fn presence_counts_add_up() {
         let err = round_trip("event", &bad.to_string()).unwrap_err();
         assert!(err.to_string().contains("add up"), "{path}: {err}");
     }
-    let sightings: Value = serde_json::from_str(&golden("sightings")).unwrap();
-    let mut bad = sightings.clone();
+    let mut bad: Value = serde_json::from_str(&golden("event_relays")).unwrap();
     bad["presence"]["absent"] = json!(1203);
-    assert!(round_trip("sightings", &bad.to_string()).is_err());
+    assert!(round_trip("event_relays", &bad.to_string()).is_err());
 }
 
 /// The values whose source comes in a later stage (the Design of issue #552), and the values that `status` did not read
@@ -1104,7 +1105,10 @@ fn value_without_source_is_null() {
                 "/presence/gone_by_cause",
             ],
         ),
-        ("sightings", &["/presence/gone", "/presence/gone_by_cause"]),
+        (
+            "event_relays",
+            &["/presence/gone", "/presence/gone_by_cause"],
+        ),
         (
             "relays",
             &[
@@ -1270,45 +1274,109 @@ fn problem_errors() {
     assert!(!schema_errors("problem", &broad).is_empty());
 }
 
-/// The items of the sightings page for the words `absent` and `unknown`: the `jq -c '.items[]'` lines of
-/// api.md#res-sightings.
+// Property: an item of the relays of an event has one shape for each word: every key of the type is there, a schema of
+// one object with no alternative takes it, and one key less is refused, but for `alias`, which only a sighting by an
+// alias URL has. Source of truth: the items of the example of docs/spec/api.md#res-event-relays (`absent` twice and
+// `unknown`), and a `served` one written here from the text of that section.
 #[test]
-fn sighting_items_of_every_word() {
-    let text = spec("api.md");
-    let section = &text[text.find("<a id=\"res-sightings\"></a>").unwrap()..];
-    let section = &section[..section.find("<a id=\"res-events\"></a>").unwrap()];
-    let lines: Vec<&str> = section
-        .lines()
-        .filter(|l| l.starts_with("{\"relay\":"))
-        .collect();
-    assert_eq!(lines.len(), 3, "two absent items and one unknown item");
-    let schema = (DOCUMENTS
-        .iter()
-        .find(|d| d.name == "sightings")
-        .unwrap()
-        .schema)()
-    .to_value();
-    let mut words = BTreeSet::new();
-    for line in lines {
-        let item: Sighting = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
-        let back = serde_json::to_string(&item).unwrap();
-        assert_eq!(
-            serde_json::from_str::<Ordered>(&back).unwrap(),
-            serde_json::from_str::<Ordered>(line).unwrap()
-        );
-        let value: Value = serde_json::from_str(line).unwrap();
-        let mut errors = Vec::new();
-        validate(
-            &schema,
-            &schema["$defs"]["Sighting"],
-            &value,
-            "item",
-            &mut errors,
-        );
-        assert_eq!(errors, Vec::<String>::new(), "{line}");
-        words.insert(value["presence"].as_str().unwrap().to_owned());
+fn event_relay_items_of_every_word() {
+    let page: Value = serde_json::from_str(&golden("event_relays")).unwrap();
+    let mut items = page["items"].as_array().unwrap().clone();
+    items.push(json!({
+        "relay": "wss://nos.lol", "presence": "served", "reason": null, "absent_as_of_ms": null,
+        "first_seen_ms": 5,
+        "sightings": [
+            { "method": "import", "access": "anon", "import_id": 3, "first_seen_ms": 5, "delay_ms": null,
+              "session": null, "alias": "wss://www.nos.lol" }
+        ],
+        "transitions": [], "proof": null
+    }));
+    let of_name = DOCUMENTS.iter().find(|d| d.name == "event_relays");
+    let schema = (of_name.unwrap().schema)().to_value();
+    let one = &schema["$defs"]["EventRelay"];
+    assert_eq!(one["type"], "object");
+    for word in ["anyOf", "oneOf"] {
+        assert!(one.get(word).is_none(), "{one}");
     }
-    assert_eq!(words, BTreeSet::from(["absent".into(), "unknown".into()]));
+    let mut words = BTreeSet::new();
+    for item in &items {
+        let line = item.to_string();
+        let read: EventRelay =
+            serde_json::from_str(&line).unwrap_or_else(|e| panic!("{line}: {e}"));
+        assert_eq!(serde_json::to_value(&read).unwrap(), *item);
+        let errors = |value: &Value| {
+            let mut errors = Vec::new();
+            validate(&schema, one, value, "item", &mut errors);
+            errors
+        };
+        assert_eq!(errors(item), Vec::<String>::new(), "{line}");
+        for key in item.as_object().unwrap().keys() {
+            let mut less = item.clone();
+            less.as_object_mut().unwrap().remove(key);
+            assert!(!errors(&less).is_empty(), "{line}: no {key}");
+        }
+        words.insert(read.presence.as_str());
+    }
+    assert_eq!(words, BTreeSet::from(["absent", "served", "unknown"]));
+}
+
+mod doc {
+    use super::*;
+
+    // Property: the event document reads and writes back unchanged with its two requests, `null` or not, and one
+    // without the keys fails the committed schema and the type; `over_budget` is a value of `missing` in the committed
+    // schema of each document that has the field. Source of truth: the golden event, and the committed schemas of every
+    // crate, read as files.
+    #[test]
+    fn event_requests_in_schema() {
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/..");
+        let committed = |path: &std::path::Path| -> Value {
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
+        };
+        let schema = committed(std::path::Path::new(&format!(
+            "{root}/core/schemas/event-1.json"
+        )));
+        let errors = |value: &Value| {
+            let mut errors = Vec::new();
+            validate(&schema, &schema, value, "event", &mut errors);
+            errors
+        };
+        let mut event: Value = serde_json::from_str(&golden("event")).unwrap();
+        let request = json!({ "id": "ab".repeat(32), "created_at": u64::MAX });
+        for (deletion, vanish) in [(Value::Null, request.clone()), (request, Value::Null)] {
+            event["deletion_request"] = deletion;
+            event["vanish_request"] = vanish;
+            let back: Value =
+                serde_json::from_str(&round_trip("event", &event.to_string()).unwrap()).unwrap();
+            assert_eq!(back, event);
+        }
+        for key in ["deletion_request", "vanish_request"] {
+            let mut less = event.clone();
+            less.as_object_mut().unwrap().remove(key);
+            assert!(errors(&less).iter().any(|e| e.contains(key)), "{key}");
+        }
+        let mut with_missing = 0;
+        for lane in std::fs::read_dir(root).unwrap() {
+            let Ok(files) = std::fs::read_dir(lane.unwrap().path().join("schemas")) else {
+                continue;
+            };
+            for file in files {
+                let path = file.unwrap().path();
+                let schema = committed(&path);
+                if schema["properties"].get("missing").is_none() {
+                    continue;
+                }
+                with_missing += 1;
+                let words = &schema["$defs"]["MissingWord"].to_string();
+                assert!(
+                    words.contains("\"over_budget\""),
+                    "{}: {words}",
+                    path.display()
+                );
+            }
+        }
+        assert!(with_missing > 0);
+    }
 }
 
 fn spec(name: &str) -> String {
@@ -3121,12 +3189,12 @@ fn inline(file: &str, anchor: &str, marker: &str) -> String {
 
 /// Property: the JSON examples of the v0.5 fields in the specification read into their types and are written back
 /// with the same keys in the same order, and are valid under the schemas: the documents of api.md#res-event,
-/// #res-sightings, #res-relays, #res-relay and #res-stats (`stats.relay`, `stats.delay`, `count_by`
-/// `held_at_last_audit`), the absent items of #res-sightings with each of their three proofs (a retention proof with
-/// and without `served_before`; one with another cause is refused), and the excerpt of `bigbrotr.relay/1` in
-/// census.md#reading, whose keys come back in its order with the same values.
-/// Source of truth: the text of api.md and census.md. The golden documents are these examples with their elisions
-/// filled (`fills` checks each against its example), so a golden file that drifts from the text fails here.
+/// #res-event-relays, #res-relays, #res-relay and #res-stats (`stats.relay`, `stats.delay`, `count_by`
+/// `held_at_last_audit`), the absent items of #res-event-relays with each of their three proofs (a retention proof
+/// with another cause is refused), and the excerpt of `bigbrotr.relay/1` in census.md#reading, whose keys come back in
+/// its order with the same values. Source of truth: the text of api.md and census.md. The golden documents are these
+/// examples with their elisions filled (`fills` checks each against its example), so a golden file that drifts from the
+/// text fails here.
 #[test]
 fn v05_examples_round_trip() {
     for (anchor, command, name) in [
@@ -3136,9 +3204,9 @@ fn v05_examples_round_trip() {
             "event",
         ),
         (
-            "res-sightings",
-            "$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/sightings?limit=2'",
-            "sightings",
+            "res-event-relays",
+            "$ curl -s 'http://localhost:7070/v1/events/9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b/relays?presence=absent,unknown&limit=3'",
+            "event_relays",
         ),
         (
             "res-relays",
@@ -3184,61 +3252,37 @@ fn v05_examples_round_trip() {
         reads_back("stats.replication", &text);
     }
 
-    // The absent items: a proof by a session, by a transition with its cause, by a retention horizon of a relay that
-    // served the event (`gone`) and of one that never served it (`absent` only, `served_before` null).
-    let absent = section("api.md", "res-sightings");
-    let mut items: Vec<String> = absent
-        .lines()
-        .filter(|l| l.starts_with("{\"relay\":") && l.contains("\"absent\""))
-        .map(str::to_owned)
-        .collect();
-    items.push(inline("api.md", "res-sightings", "A retention proof: `"));
-    items.push(inline(
-        "api.md",
-        "res-sightings",
-        "One of a relay that never served the event: `",
-    ));
+    // The absent items: a proof by a session, by a transition with its cause, and by a retention horizon.
+    let page: Value = serde_json::from_str(&golden("event_relays")).unwrap();
+    let mut items: Vec<Value> = page["items"].as_array().unwrap().clone();
+    items.retain(|i| i["presence"] == "absent");
+    let below = inline("api.md", "res-event-relays", "A retention proof: `");
+    items.push(serde_json::from_str(&below).unwrap());
     let mut proofs = BTreeSet::new();
-    for line in &items {
-        let item: Sighting = serde_json::from_str(line).unwrap_or_else(|e| panic!("{line}: {e}"));
-        assert_eq!(
-            serde_json::from_str::<Ordered>(&serde_json::to_string(&item).unwrap()).unwrap(),
-            serde_json::from_str::<Ordered>(line).unwrap(),
-            "{line}"
-        );
-        let mut page: Value = serde_json::from_str(&golden("sightings")).unwrap();
-        page["items"] = json!([serde_json::from_str::<Value>(line).unwrap()]);
-        assert_eq!(schema_errors("sightings", &page), Vec::<String>::new());
-        assert!(round_trip("sightings", &page.to_string()).is_ok());
-        if let Sighting::Absent { proof, .. } = item {
-            proofs.insert(match proof {
-                Proof::Session { .. } => "session",
-                Proof::Transition { .. } => "transition",
-                Proof::Retention {
-                    served_before: Some(_),
-                    ..
-                } => "retention, served before",
-                Proof::Retention {
-                    served_before: None,
-                    ..
-                } => "retention, never served",
-            });
-        }
+    for item in &items {
+        let mut one = page.clone();
+        one["items"] = json!([item]);
+        let back = round_trip("event_relays", &one.to_string()).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&back).unwrap(), one);
+        assert_eq!(schema_errors("event_relays", &one), Vec::<String>::new());
+        let read: EventRelay = serde_json::from_value(item.clone()).unwrap();
+        proofs.insert(match read.proof.unwrap() {
+            Proof::Session(_) => "session",
+            Proof::Transition(_) => "transition",
+            Proof::Retention(_) => "retention",
+        });
     }
     assert_eq!(
         proofs,
-        BTreeSet::from([
-            "session",
-            "transition",
-            "retention, served before",
-            "retention, never served"
-        ])
+        BTreeSet::from(["session", "transition", "retention"])
     );
     // A retention proof has the cause `retention` and no other.
-    let never = items.last().unwrap();
-    assert!(never.contains(r#""cause":"retention""#));
-    let other = never.replace(r#""cause":"retention""#, r#""cause":"unexplained""#);
-    assert!(serde_json::from_str::<Sighting>(&other).is_err(), "{other}");
+    assert!(below.contains(r#""cause":"retention""#));
+    let other = below.replace(r#""cause":"retention""#, r#""cause":"unexplained""#);
+    assert!(
+        serde_json::from_str::<EventRelay>(&other).is_err(),
+        "{other}"
+    );
 
     // census.md#reading: an excerpt of the relay document. Its keys, set in the golden relay, come back in its order
     // with the same values.

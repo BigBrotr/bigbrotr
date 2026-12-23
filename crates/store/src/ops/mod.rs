@@ -84,6 +84,8 @@ pub struct Facts {
     /// `bigbrotr.toml.restored` in the working folder: the install folder in the `cli` container, beside
     /// `bigbrotr.toml` (docs/spec/deploy.md#compose, `working_dir`).
     pub restored: PathBuf,
+    /// A daily job of maintain runs the command, no person.
+    pub daily: bool,
 }
 
 impl Default for Facts {
@@ -97,6 +99,7 @@ impl Default for Facts {
                 .map_or_else(|| PathBuf::from("/run/secrets"), PathBuf::from),
             users: migrations::users::USERS.map(str::to_owned).to_vec(),
             restored: PathBuf::from("bigbrotr.toml.restored"),
+            daily: false,
         }
     }
 }

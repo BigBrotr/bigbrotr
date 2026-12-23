@@ -48,6 +48,8 @@ pub struct Verify {
     pub lock_wait: Duration,
     /// The rows of `events` sampled per partition.
     pub sample: u64,
+    /// The daily step of maintain, which the busy message of another command names.
+    pub daily: bool,
 }
 
 /// Which partitions a run proves.
@@ -251,7 +253,15 @@ async fn act(
     };
     // Before the lock and the scratch schema: the proof builds its tables from the files of this binary.
     m.same_schema_files()?;
-    let lock = Lock::take(store, v.lock_wait, "backup verify", &m.id, m.tag.as_deref()).await?;
+    let lock = Lock::take(
+        store,
+        v.lock_wait,
+        "backup verify",
+        v.daily,
+        &m.id,
+        m.tag.as_deref(),
+    )
+    .await?;
     let mut doc = VerifyDoc {
         format: VerifyFormat::V1,
         ok: true,

@@ -245,7 +245,7 @@ fn backup(tag: String, global: &Global, out: &Out) -> Result<RunDoc, u8> {
         facts: Facts::default(),
     };
     let run = StoreCmd::Ops(OpsCmd::Backup(run));
-    let run = crate::with_disk_free_min(run, global, config::seeds::Seeds::load);
+    let run = crate::with_file(run, global, config::seeds::Seeds::load);
     crate::with_store(out, async |store| match run.run(&store).await {
         Ok(bigbrotr_store::Report::Ops(OpsReport::Backup(BackupReport::Run(doc)))) => Ok(doc),
         Ok(_) => Err(Failure::internal(

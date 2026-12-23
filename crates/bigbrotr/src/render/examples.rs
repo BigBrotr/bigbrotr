@@ -2,11 +2,11 @@
 //! and the documents of api.md as `crates/core/tests/golden/` holds them (the core tests check them equal to
 //! api.md).
 
-use bigbrotr_core::doc::{ChecksDoc, RelaysDoc, SessionsDoc, SightingsDoc};
+use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, RelaysDoc, SessionsDoc};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use serde::de::DeserializeOwned;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::form::Listing;
 use super::{backup, event, relay};
@@ -33,8 +33,8 @@ pub(super) fn checks(doc: &ChecksDoc, style: &Style) -> String {
     relay::checks(doc, style, &mut Listing::default())
 }
 
-pub(super) fn absence(page: &SightingsDoc, style: &Style) -> String {
-    event::absence(page, style, &mut Listing::default())
+pub(super) fn event_relays(page: &EventRelaysDoc, style: &Style) -> String {
+    event::relays(page, style, &mut Listing::default())
 }
 
 pub(super) fn backups(doc: &ListDoc, style: &Style) -> String {
@@ -94,13 +94,45 @@ pub(super) fn cli_status() -> Value {
     serde_json::from_str(&section[start..start + section[start..].find("\n```").unwrap()]).unwrap()
 }
 
-/// The items of `presence=absent` of docs/spec/api.md#res-sightings: one proof by an audit, one by a session.
-pub(super) fn absent_items() -> Vec<Value> {
-    let api = spec("api.md");
-    let section = &api[api.find("<a id=\"res-sightings\"></a>").unwrap()..];
-    section
-        .lines()
-        .filter(|l| l.starts_with("{\"relay\":") && l.contains("\"absent\""))
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect()
+/// The page of docs/spec/api.md#res-event-relays with more items: a relay by each way that a sighting comes, with
+/// `alias` as the other URL of one, and a proof by a retention horizon.
+pub(super) fn every_relay(alias: &str) -> Value {
+    let mut page: Value = golden("event_relays");
+    let seen = |method: &str, access: &str, import: Option<u16>, first: i64| {
+        json!({ "method": method, "access": access, "import_id": import, "first_seen_ms": first, "delay_ms": null,
+                "session": null })
+    };
+    let first = 1_795_885_502_118_i64;
+    let item = |relay: &str, word: &str, sightings: Value| {
+        json!({ "relay": relay, "presence": word, "reason": null, "absent_as_of_ms": null, "first_seen_ms": first,
+                "sightings": sightings, "transitions": [], "proof": null })
+    };
+    let mut by_alias = seen("req", "auth", None, first);
+    by_alias["alias"] = alias.into();
+    let mut below = item(
+        "wss://relay.example.org",
+        "absent",
+        json!([seen("req", "anon", None, first)]),
+    );
+    below["absent_as_of_ms"] = 1_796_480_412_000_i64.into();
+    below["proof"] = json!({ "retention": { "at_ms": 1_796_480_412_000_i64, "session": 81_711_502, "access": "anon",
+        "t_from": 1_793_491_200, "t_min": 1_795_910_400, "cause": "retention" } });
+    let mut never = below.clone();
+    (never["relay"], never["first_seen_ms"], never["sightings"]) =
+        ("wss://relay.example.net".into(), Value::Null, json!([]));
+    page["items"].as_array_mut().unwrap().extend([
+        item(
+            "wss://nos.lol",
+            "served",
+            json!([seen("import", "anon", Some(3), first), by_alias]),
+        ),
+        item(
+            "wss://relay.nostr.bg",
+            "announced",
+            json!([seen("neg", "anon", None, first)]),
+        ),
+        below,
+        never,
+    ]);
+    page
 }

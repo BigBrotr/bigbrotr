@@ -334,6 +334,8 @@ pub async fn fail_running(c: &impl GenericClient, name: &str, at: SystemTime) ->
 pub struct Holder {
     /// `args.by`, the command, and `args.id`, the backup that it works on.
     pub by: Option<String>,
+    /// `args.daily`: maintain runs the command.
+    pub daily: bool,
     pub id: Option<String>,
     /// `HH:MM` UTC.
     pub started: Option<String>,
@@ -350,7 +352,7 @@ pub async fn holder(
     let step = format!("read the holder of the job {name}");
     let row = c
         .query_opt(
-            "SELECT args ->> 'by', args ->> 'id', to_char(started AT TIME ZONE 'UTC', 'HH24:MI'), \
+            "SELECT args ->> 'by', coalesce((args ->> 'daily')::boolean, false), args ->> 'id', to_char(started AT TIME ZONE 'UTC', 'HH24:MI'), \
                floor(extract(epoch FROM $2::timestamptz - started) / 60)::bigint \
              FROM job WHERE name = $1 AND state = 'running' ORDER BY id DESC LIMIT 1",
             &[&name, &at],
@@ -360,9 +362,10 @@ pub async fn holder(
     row.map(|r| {
         Ok(Holder {
             by: get(&r, 0, &step)?,
-            id: get(&r, 1, &step)?,
-            started: get(&r, 2, &step)?,
-            minutes: get(&r, 3, &step)?,
+            daily: get(&r, 1, &step)?,
+            id: get(&r, 2, &step)?,
+            started: get(&r, 3, &step)?,
+            minutes: get(&r, 4, &step)?,
         })
     })
     .transpose()

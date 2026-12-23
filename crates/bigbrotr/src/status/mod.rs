@@ -26,7 +26,7 @@ use bigbrotr_census::canary::Pools;
 use bigbrotr_core::doc::{
     Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus, CollectRelays,
     CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag, MaintainStatus,
-    Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, SetupGap, SetupId,
+    Memory, MemoryUse, ProblemType, RoleState, Roles, SchemaVersions, Seen, SetupGap, SetupId,
     SetupState, Sought, StatusDoc, StatusFormat, Traffic, Verdict, VerdictState, VerifyCycle,
     every_key_required,
 };
@@ -44,6 +44,7 @@ use bigbrotr_store::pg::rows::governor::{Governor, Live};
 use bigbrotr_store::pg::rows::job::BackupStatus;
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -79,6 +80,8 @@ pub(crate) struct Rows {
     /// The growth of the ClickHouse tables in the last 7 days, bytes a day (docs/spec/flow.md#growth).
     pub(crate) growth_per_day: Option<u64>,
     pub(crate) backup: BackupStatus,
+    /// What collect has written since its first epoch.
+    pub(crate) seen: Option<seen::Seen>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -110,7 +113,24 @@ pub(crate) async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, 
         alerts: c.alerts().await?,
         growth_per_day: c.growth_per_day(now).await?,
         backup: c.backup_status(now).await?,
+        seen: s.seen,
     })
+}
+
+/// One day.
+const DAY_MS: i64 = 86_400_000;
+
+/// `seen` of the first screen at `now_ms`: the days are those of the reader.
+fn seen_doc(s: &seen::Seen, now_ms: i64) -> Seen {
+    let today = now_ms.div_euclid(DAY_MS);
+    Seen {
+        events: unsigned(s.events),
+        sightings: unsigned(s.sightings),
+        relays: u32::try_from(s.relays).unwrap_or(0),
+        since_ms: unix_ms(s.since),
+        events_today: unsigned(s.events_of(today)),
+        events_yesterday: unsigned(s.events_of(today - 1)),
+    }
 }
 
 /// The key of the setup gaps in `fields` of the `role_status` row of maintain, the role that reads the backup target
@@ -561,8 +581,7 @@ pub(crate) fn build(rows: &Rows, derived: &Derived, now_ms: i64) -> Result<View,
             postgres: rows.postgres_schema.and_then(|v| u32::try_from(v).ok()),
         },
         roles,
-        // The table `seen` comes with v0.3 (docs/spec/data.md#postgresql).
-        seen: None,
+        seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),
@@ -1117,7 +1136,7 @@ impl Failed {
     /// The problem, and its exit code.
     fn print(&self, out: &Out) -> u8 {
         match self {
-            Failed::Store(e) => out.problem(&crate::store_problem(e), crate::store_exit(e)),
+            Failed::Store(e) => Failure::store(e).print(out),
             Failed::Counts(e) => {
                 Failure::internal("status census has no document".into(), e.to_string()).print(out)
             }

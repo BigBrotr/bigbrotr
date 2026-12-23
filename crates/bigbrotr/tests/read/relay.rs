@@ -340,13 +340,13 @@ async fn block_refusal_and_dry_run() {
          collect closes its 2 sockets at its next registry read.\n\
          census stops checking it; nothing new is stored from it.\n\
          Its 3 copies in all sessions stay in the record.\n\
-         dry run: nothing was changed. To block it: bigbrotr relay block wss://nos.lol\n"
+         dry run: nothing was changed; to block it:\n  bigbrotr relay block wss://nos.lol\n"
     );
     let doc = document(&["relay", "block", "nos.lol", "--dry-run"], &env);
     assert_eq!(
         doc,
         serde_json::json!({
-            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay": 17, "was": "active",
+            "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay_id": 17, "was": "active",
             "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "received": 3}
         })
     );
@@ -360,7 +360,7 @@ async fn block_refusal_and_dry_run() {
         text(&out.stdout),
         "Block wss://new.example/$(id) (no relay of the registry)?\n\
          It enters the registry as blocked, so discovery skips it.\n\
-         dry run: nothing was changed. To block it: bigbrotr relay block 'wss://new.example/$(id)'\n"
+         dry run: nothing was changed; to block it:\n  bigbrotr relay block 'wss://new.example/$(id)'\n"
     );
     assert_eq!(registry_rows(&db).await, before);
 

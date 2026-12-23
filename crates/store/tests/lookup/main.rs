@@ -1,5 +1,5 @@
-//! `store::lookup` as the user `reader`: one event, its sightings and its presence words (docs/spec/api.md#res-event,
-//! docs/spec/api.md#res-sightings, docs/spec/data.md#presence, docs/spec/data.md#current-state), the addresses of
+//! `store::lookup` as the user `reader`: one event, its relays and its presence words (docs/spec/api.md#res-event,
+//! docs/spec/api.md#res-event-relays, docs/spec/data.md#presence, docs/spec/data.md#current-state), the addresses of
 //! the relay counts (docs/spec/api.md#res-relays), and the relay documents (docs/spec/api.md#res-relay).
 #![allow(clippy::unwrap_used, clippy::panic)]
 
@@ -15,17 +15,19 @@ mod versions;
 mod world;
 
 use bigbrotr_core::doc::{
-    EventDoc, MissingWord, Provenance, SeenWord, Sighting, Stored, WriteRelayCounts,
+    EventDoc, EventRelay, EventRelaysDoc, MissingWord, PresenceWord, Provenance, Stored,
+    WriteRelayCounts,
 };
 use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::{Axis, End};
 use bigbrotr_core::{EventId, Kind, PubKey};
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::lookup::{self, LookupError, Plan, Word};
+use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError, Plan};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::{Hooks, rebuild, repair};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
 
 use fixture::{DAY, Ev, HOUR, INS, NOW_MS, Rec, S0, Sg, Ss, hex_of, instant};
 
@@ -162,10 +164,10 @@ async fn write_relays_at_created_at() {
 
 // Property: a missing id is IndexIncomplete while an id_index day is marked, and NotFound once the mark is gone; a
 // mark of another locator changes nothing. Provenance off for the insert day gives null sightings, presence and
-// write_relays with the token `not_recorded`, a sightings page with no item and no summary, never 0, and no word on one
-// relay, not even an `absent` from a session that covered the event; an insert day
-// with an off period and a sighting of this installation written on it reads all, also after a later day wrote the
-// same sighting key again. A body with no sighting yet (an epoch between its steps) has null sighting counts, never 0.
+// write_relays with the token `not_recorded`, a page of its relays with no item and no summary, never 0, and none for
+// one relay, not even an `absent` from a session that covered the event; an insert day with an off period and a
+// sighting of this installation written on it reads all, also after a later day wrote the same sighting key again. A
+// body with no sighting yet (an epoch between its steps) has null sighting counts, never 0.
 // Source of truth: docs/spec/api.md#res-event and docs/spec/flow.md#epoch.
 #[tokio::test]
 async fn miss_is_index_incomplete() {
@@ -201,19 +203,10 @@ async fn miss_is_index_incomplete() {
         "{got:?}"
     );
     assert_eq!(err(got), Some(1));
-    assert!(matches!(
-        lookup::sightings(
-            &store,
-            &id(&hex_of(9, 9)),
-            instant(S0),
-            NOW_MS,
-            Word::Seen,
-            10,
-            None
-        )
-        .await,
-        Err(LookupError::IndexIncomplete(_))
-    ));
+    let seen = EventRelayFilter::default();
+    let no_id = id(&hex_of(9, 9));
+    let got = lookup::event_relays(&store, &no_id, instant(S0), NOW_MS, &seen, 10, None);
+    assert!(matches!(got.await, Err(LookupError::IndexIncomplete(_))));
     db.postgres()
         .execute("DELETE FROM marked_day", &[])
         .await
@@ -254,31 +247,26 @@ async fn miss_is_index_incomplete() {
         .map(|f| ((*f).to_owned(), MissingWord::NotRecorded))
         .collect();
     assert_eq!(doc.missing.0, words);
-    let page = lookup::sightings(
-        &store,
-        &id(&off.id),
-        instant(S0 + DAY),
-        NOW_MS,
-        Word::Absent,
-        10,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(page.provenance, Provenance::Off);
-    assert!(page.items.is_empty() && page.presence.is_none());
-    assert_eq!(
-        page.missing.0,
-        [("presence".to_owned(), MissingWord::NotRecorded)]
-    );
-    // one relay: session 2001 covered the event, but no sighting was recorded, so it proves no absence
-    let w1 = bigbrotr_core::url::canonical("wss://w1.example").unwrap();
-    assert_eq!(
-        lookup::presence(&store, &id(&off.id), &w1, Some(S0 + DAY), NOW_MS)
-            .await
-            .unwrap(),
-        lookup::OnRelay::NotRecorded
-    );
+    // no item and no summary, also for one relay: session 2001 covered the event, but no sighting was recorded, so it
+    // proves no absence
+    let one = EventRelayFilter::Relay(w1());
+    for filter in [fixture::words(&[PresenceWord::Absent]), one] {
+        let page = lookup::event_relays(
+            &store,
+            &id(&off.id),
+            instant(S0 + DAY),
+            NOW_MS,
+            &filter,
+            10,
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(page.provenance, Provenance::Off);
+        assert!(page.items.is_empty() && page.presence.is_none());
+        let not_recorded = |f: &str| (f.to_owned(), MissingWord::NotRecorded);
+        assert_eq!(page.missing.0, ["presence", "items"].map(not_recorded));
+    }
 
     let doc = lookup::event(
         &store,
@@ -360,6 +348,7 @@ async fn presence_defaults_to_now_before_collect() {
         relays: vec![relay(1)],
         events: vec![e.clone()],
         sightings: vec![Sg::of(&e, 1, "live", S0)],
+        sessions: vec![Ss::ok(2_001, 1, "req", C0 - 10, C0 + 10, S0)],
         ..Rec::default()
     };
     rec.write(&db).await;
@@ -371,17 +360,12 @@ async fn presence_defaults_to_now_before_collect() {
             .unwrap()
             .doc;
         let at = at_ms.and_then(instant);
-        let page = lookup::sightings(&store, &id(&e.id), at, now_ms, Word::Seen, 10, None)
+        let seen = EventRelayFilter::default();
+        let page = lookup::event_relays(&store, &id(&e.id), at, now_ms, &seen, 10, None)
             .await
             .unwrap();
-        let on = lookup::presence(&store, &id(&e.id), &w1(), at_ms, now_ms)
-            .await
-            .unwrap();
-        (
-            doc.presence.unwrap().at_ms,
-            page.at_ms,
-            matches!(on, lookup::OnRelay::Item(_)),
-        )
+        let on = fixture::on_relay(&store, &id(&e.id), "wss://w1.example", at_ms, now_ms).await;
+        (doc.presence.unwrap().at_ms, page.at_ms, on.is_some())
     };
     let batch = async |epoch: i64, w_ms: i64| {
         db.postgres()
@@ -631,10 +615,7 @@ async fn address_gives_the_current_version() {
         .unwrap()
         .doc;
     assert_eq!(plain.insert_day, "2026-11-28");
-    assert_eq!(
-        plain.links.sightings,
-        format!("/v1/events/{}/sightings", x.id)
-    );
+    assert_eq!(plain.links.relays, format!("/v1/events/{}/relays", x.id));
     assert!(matches!(
         lookup::event(&store, &Input::Author(key(&author)), None, NOW_MS).await,
         Err(LookupError::NotAnEvent)
@@ -693,13 +674,14 @@ async fn prefix_twins_are_told_apart() {
     ));
 }
 
-// Property: the served page lists one item per relay, method and source of the sightings seen up to `at`, in the
-// order of first time seen, each with its first time seen over the rows of its key, its delay (live only) and the
-// session of its relay and method that was open then (0 for an imported sighting); a cursor walk of 1 item a page,
-// and a page of 0 items followed by one of 10, give the same items. `lookup::presence` gives the item of the proof.
-// Source of truth: the rows below (docs/spec/api.md#res-sightings).
+// Property: the default page has one item per relay that served or announced the event up to `at`, in the order of its
+// first sighting, then by its URL, with one sighting per method, access and import run, by first time seen: the first
+// over the rows of its key, its delay (live only), the session of its relay and method that was open then, `null` for
+// an imported sighting, and the alias URL when it came by one. A walk of 1 item a page, and a page of 0 items followed
+// by one of 10, give the same items. `absent,unknown` gives the others, by URL, and a relay asked for by an alias is
+// the item of its canonical relay. Source of truth: the rows below (docs/spec/api.md#res-event-relays).
 #[tokio::test]
-async fn served_page_items() {
+async fn event_relays_items() {
     let db = fixture::database().await;
     let e = Ev::new(&hex_of(1, 1), &hex_of(2, 1), 1, C0);
     let at = S0 + DAY;
@@ -709,120 +691,126 @@ async fn served_page_items() {
     (live.t_to, live.started) = (0, S0 - HOUR);
     let mut late = Ss::ok(2_002, 1, "req", C0 - 10, C0 + 10, S0 + 4 * HOUR);
     late.started = S0 + 3 * HOUR;
+    let mut authed = Ss::ok(2_005, 1, "req", C0 - 10, C0 + 10, S0 + 4 * HOUR);
+    (authed.started, authed.access) = (S0 + 3 * HOUR - 1, "auth");
     let rec = Rec {
-        relays: vec![relay(1), relay(2), relay(3)],
+        relays: (1..=6).map(relay).collect(),
         events: vec![e.clone()],
         sightings: vec![
             Sg::of(&e, 1, "live", S0 + 500),
             Sg::of(&e, 1, "live", S0 + 10),
             import,
             Sg::of(&e, 1, "req", S0 + 3 * HOUR + 5),
+            Sg::of(&e, 1, "req_auth", S0 + 3 * HOUR + 6),
             Sg::of(&e, 3, "live", S0 + 2 * DAY),
+            // relay 5 is an alias of 4, which has the event by its own URL later; by both in one millisecond on `neg`
+            Sg::of(&e, 5, "live", S0 + 20),
+            Sg::of(&e, 4, "live", S0 + 30),
+            Sg::of(&e, 5, "neg", S0 + 40),
+            Sg::of(&e, 4, "neg", S0 + 40),
         ],
         sessions: vec![
             live,
             Ss::ok(2_001, 1, "req", C0 - 10, C0 + 10, S0 + 2 * HOUR),
             late,
+            authed,
             Ss::ok(2_003, 2, "req", C0 - 10, C0 + 10, S0 + HOUR),
             Ss::ok(2_004, 3, "req", C0 - 10, C0 + 10, S0 + HOUR),
+            Ss::ok(2_006, 6, "req", C0 + 100, C0 + 200, S0 + HOUR),
         ],
+        checks: vec![(4, S0)],
         ..Rec::default()
     };
     rec.write(&db).await;
+    let sql = format!(
+        "INSERT INTO {}.relay_canon VALUES (5, 4, 1, now64(3), 'alias-test')",
+        db.name()
+    );
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    let sql = format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name());
+    db.clickhouse().query(&sql).execute().await.unwrap();
     let store = db.store_as(&db.reader().await).await;
-    let want = [
-        (
-            "wss://w1.example",
-            "live",
-            0,
-            S0 + 10,
-            Some(S0 + 10 - 1000 * i64::try_from(C0).unwrap()),
-            2_000,
-        ),
-        ("wss://w2.example", "import", 7, S0 + 20, None, 0),
-        ("wss://w1.example", "req", 0, S0 + 3 * HOUR + 5, None, 2_002),
-    ];
-    let item = |s: &Sighting| match s {
-        Sighting::Seen {
-            relay,
-            presence,
-            method,
-            src,
-            first_seen_ms,
-            delay_ms,
-            session,
-            ..
-        } => {
-            assert_eq!(*presence, SeenWord::Served);
-            (
-                relay.clone(),
-                method.as_str(),
-                *src,
-                *first_seen_ms,
-                *delay_ms,
-                *session,
-            )
-        }
-        other => panic!("not a served item: {other:?}"),
+    let created = 1_000 * i64::try_from(C0).unwrap();
+    let sighting = |method: &str, access: &str, first: i64, session: Option<u64>| {
+        let delay = (method == "live").then_some(first - created);
+        json!({ "method": method, "access": access, "import_id": null, "first_seen_ms": first, "delay_ms": delay,
+                "session": session })
     };
-    let want: Vec<_> = want
-        .iter()
-        .map(|(r, m, s, f, d, x)| (r.to_string(), *m, *s, *f, *d, *x))
-        .collect();
+    let served = |relay: &str, first: i64, sightings: Value| {
+        json!({ "relay": relay, "presence": "served", "reason": null, "absent_as_of_ms": null, "first_seen_ms": first,
+                "sightings": sightings, "transitions": [], "proof": null })
+    };
+    let mut by_alias = sighting("live", "anon", S0 + 20, None);
+    by_alias["alias"] = "wss://w5.example".into();
+    let want = [
+        served(
+            "wss://w1.example",
+            S0 + 10,
+            json!([
+                sighting("live", "anon", S0 + 10, Some(2_000)),
+                sighting("req", "anon", S0 + 3 * HOUR + 5, Some(2_002)),
+                sighting("req", "auth", S0 + 3 * HOUR + 6, Some(2_005)),
+            ]),
+        ),
+        served(
+            "wss://w2.example",
+            S0 + 20,
+            json!([{ "method": "import", "access": "anon", "import_id": 7, "first_seen_ms": S0 + 20,
+                     "delay_ms": null, "session": null }]),
+        ),
+        served(
+            "wss://w4.example",
+            S0 + 20,
+            json!([by_alias, sighting("neg", "anon", S0 + 40, None)]),
+        ),
+    ];
     let id = id(&e.id);
+    let seen = EventRelayFilter::default();
+    let page = async |filter: &EventRelayFilter, limit: usize, after: Option<String>| {
+        let after = after.as_deref();
+        lookup::event_relays(&store, &id, instant(at), NOW_MS, filter, limit, after)
+            .await
+            .unwrap()
+    };
+    let items = |page: &EventRelaysDoc| -> Vec<Value> {
+        let items = page.items.iter();
+        items.map(|i| serde_json::to_value(i).unwrap()).collect()
+    };
     let (mut got, mut after) = (Vec::new(), None);
     loop {
-        let page = lookup::sightings(
-            &store,
-            &id,
-            instant(at),
-            NOW_MS,
-            Word::Seen,
-            1,
-            after.as_deref(),
-        )
-        .await
-        .unwrap();
-        got.extend(page.items.iter().map(item));
-        after = page.next;
+        let one = page(&seen, 1, after).await;
+        got.extend(items(&one));
+        after = one.next;
         if after.is_none() {
             break;
         }
     }
     assert_eq!(got, want);
     // a limit of 0 gives the page of 1: a page of no item would give a next that a walk follows for ever
-    let first = lookup::sightings(&store, &id, instant(at), NOW_MS, Word::Seen, 0, None)
-        .await
-        .unwrap();
-    assert_eq!(first.items.iter().map(item).collect::<Vec<_>>(), want[..1]);
-    let rest = lookup::sightings(
-        &store,
-        &id,
-        instant(at),
-        NOW_MS,
-        Word::Seen,
-        10,
-        first.next.as_deref(),
-    )
-    .await
-    .unwrap();
-    assert_eq!(rest.items.iter().map(item).collect::<Vec<_>>(), want[1..]);
+    let first = page(&seen, 0, None).await;
+    assert_eq!(items(&first), want[..1]);
+    let rest = page(&seen, 10, first.next).await;
+    assert_eq!(items(&rest), want[1..]);
     assert_eq!(rest.next, None);
-    let r1 = bigbrotr_core::url::canonical("wss://w1.example").unwrap();
-    let one = fixture::recorded(
-        lookup::presence(&store, &id, &r1, Some(at), NOW_MS)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(item(&one), want[0]);
-    let absent = lookup::sightings(&store, &id, instant(at), NOW_MS, Word::Absent, 10, None)
-        .await
-        .unwrap();
+
+    let others = fixture::words(&[PresenceWord::Unknown, PresenceWord::Absent]);
+    let others = page(&others, 10, None).await;
+    let of = |i: &EventRelay| (i.relay.clone(), i.presence, i.sightings.len());
     assert_eq!(
-        absent.items.len(),
-        1,
-        "w3: seen only after the instant, covered by session 2004"
+        others.items.iter().map(of).collect::<Vec<_>>(),
+        [
+            // seen only after the instant, covered by session 2004
+            ("wss://w3.example".to_owned(), PresenceWord::Absent, 0),
+            ("wss://w6.example".to_owned(), PresenceWord::Unknown, 0),
+        ]
     );
+    for (url, item) in [
+        ("wss://w5.example", &want[2]),
+        ("wss://w1.example", &want[0]),
+    ] {
+        let one = fixture::on_relay(&store, &id, url, Some(at), NOW_MS).await;
+        assert_eq!(serde_json::to_value(one.unwrap()).unwrap(), *item);
+    }
 }
 
 // Property: a rebuild of the id index that ends between the look of a lookup and its read of the id gives the event,
@@ -988,9 +976,9 @@ fn b64_bits(bytes: &[u8]) -> String {
 
 // Property: `next` is the cursor of docs/spec/api.md#pagination, base64url with no padding of {"k": the sort key of
 // the last item, "f": the first 8 bytes of BLAKE3 over the canonical JSON of the filter}; the filter is the event, the
-// word and the instant when one is given. A cursor of another event, word or instant and a cursor that names an item
-// of the other form give `Cursor`, a text that is no cursor `NoCursor`, never a page. Source of truth: the spec text,
-// computed here with the blake3 crate and a second base64url form; the rows below.
+// words and the instant when one is given. A cursor of another event, word or instant, one beside the filter of one
+// relay and one whose key has another form give `Cursor`, a text that is no cursor `NoCursor`, never a page. Source of
+// truth: the spec text, computed here with the blake3 crate and a second base64url form; the rows below.
 #[tokio::test]
 async fn cursor_is_bound_to_its_page() {
     let db = fixture::database().await;
@@ -1015,51 +1003,55 @@ async fn cursor_is_bound_to_its_page() {
     let store = db.store_as(&db.reader().await).await;
     let at = S0 + DAY;
     let (ia, ib) = (id(&a.id), id(&b.id));
-    let page = |e, at: Option<i64>, word, after: Option<String>| {
-        let store = &store;
-        async move {
+    let (seen, absent) = (
+        EventRelayFilter::default(),
+        fixture::words(&[PresenceWord::Absent]),
+    );
+    let page =
+        async |e: EventId, at: Option<i64>, filter: &EventRelayFilter, after: Option<String>| {
             let at = at.and_then(instant);
-            lookup::sightings(store, &e, at, NOW_MS, word, 1, after.as_deref())
+            lookup::event_relays(&store, &e, at, NOW_MS, filter, 1, after.as_deref())
                 .await
                 .map(|p| (p.items.len(), p.next))
-        }
-    };
-    let next = page(ia, Some(at), Word::Seen, None)
-        .await
-        .unwrap()
-        .1
-        .unwrap();
+        };
+    let next = page(ia, Some(at), &seen, None).await.unwrap().1.unwrap();
     let filter = format!(
-        "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":\"seen\"}}",
+        "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":[\"served\",\"announced\"]}}",
         a.id
     );
     let f = hex::encode(&blake3::hash(filter.as_bytes()).as_bytes()[..8]);
-    let k = format!("[{},\"wss://w1.example\",\"req\",0]", S0 + 5 * HOUR);
+    let k = format!("[{},\"wss://w1.example\"]", S0 + 5 * HOUR);
     assert_eq!(
         next,
         b64_bits(format!("{{\"k\":{k},\"f\":\"{f}\"}}").as_bytes())
     );
-    assert_eq!(
-        page(ia, Some(at), Word::Seen, Some(next.clone()))
-            .await
-            .unwrap(),
-        (1, None)
-    );
+    // the same words in another order, one of them twice, are the same filter
+    let same = fixture::words(&[
+        PresenceWord::Announced,
+        PresenceWord::Served,
+        PresenceWord::Announced,
+    ]);
+    for filter in [&seen, &same] {
+        let last = page(ia, Some(at), filter, Some(next.clone())).await;
+        assert_eq!(last.unwrap(), (1, None));
+    }
     let other_form = b64_bits(format!("{{\"k\":\"wss://w1.example\",\"f\":\"{f}\"}}").as_bytes());
+    let one = EventRelayFilter::Relay(w1());
     let is_other: fn(&LookupError) -> bool = |e| matches!(e, LookupError::Cursor);
     let is_none: fn(&LookupError) -> bool = |e| matches!(e, LookupError::NoCursor);
-    for (is, e, at, word, cursor) in [
-        (is_other, ib, Some(at), Word::Seen, next.clone()),
-        (is_other, ia, Some(at), Word::Absent, next.clone()),
-        (is_other, ia, Some(at + 1), Word::Seen, next.clone()),
-        (is_other, ia, None, Word::Seen, next.clone()),
-        (is_other, ia, Some(at), Word::Seen, other_form),
-        (is_none, ia, Some(at), Word::Seen, next[1..].to_owned()),
-        (is_none, ia, Some(at), Word::Seen, format!("{next}=")),
-        (is_none, ia, Some(at), Word::Seen, b64_bits(b"not json")),
-        (is_none, ia, Some(at), Word::Seen, String::new()),
+    for (is, e, at, filter, cursor) in [
+        (is_other, ib, Some(at), &seen, next.clone()),
+        (is_other, ia, Some(at), &absent, next.clone()),
+        (is_other, ia, Some(at), &one, next.clone()),
+        (is_other, ia, Some(at + 1), &seen, next.clone()),
+        (is_other, ia, None, &seen, next.clone()),
+        (is_other, ia, Some(at), &seen, other_form),
+        (is_none, ia, Some(at), &seen, next[1..].to_owned()),
+        (is_none, ia, Some(at), &seen, format!("{next}=")),
+        (is_none, ia, Some(at), &seen, b64_bits(b"not json")),
+        (is_none, ia, Some(at), &seen, String::new()),
     ] {
-        let got = page(e, at, word, Some(cursor.clone())).await;
+        let got = page(e, at, filter, Some(cursor.clone())).await;
         assert!(got.as_ref().is_err_and(is), "{cursor}: {got:?}");
     }
     // with no instant, the cursor binds none: a walk at as_of, the W of the newest batch row of collect
@@ -1071,10 +1063,10 @@ async fn cursor_is_bound_to_its_page() {
         )
         .await
         .unwrap();
-    let next = page(ib, None, Word::Seen, None).await.unwrap().1;
-    let (n, next) = page(ib, None, Word::Seen, next).await.unwrap();
+    let next = page(ib, None, &seen, None).await.unwrap().1;
+    let (n, next) = page(ib, None, &seen, next).await.unwrap();
     assert_eq!(n, 1);
-    assert_eq!(page(ib, None, Word::Seen, next).await.unwrap(), (1, None));
+    assert_eq!(page(ib, None, &seen, next).await.unwrap(), (1, None));
 }
 
 // Property: a walk of the relays of an event at a span back from now has on every page the instant of page 1: page 2,
@@ -1105,12 +1097,13 @@ async fn one_instant_of_a_span() {
     .await;
     let store = db.store_as(&db.reader().await).await;
     let id = id(&e.id);
+    let absent = fixture::words(&[PresenceWord::Absent]);
     let page = async |at: &str, now_ms: i64, after: Option<&str>| {
         let at = bigbrotr_core::time::parse(at, Axis::Clock, End::First).unwrap();
-        lookup::sightings(&store, &id, Some(at), now_ms, Word::Absent, 1, after)
+        lookup::event_relays(&store, &id, Some(at), now_ms, &absent, 1, after)
             .await
             .map(|p| {
-                let relays: Vec<String> = p.items.iter().map(|i| absent_relay(i)).collect();
+                let relays: Vec<String> = p.items.into_iter().map(|i| i.relay).collect();
                 (p.at_ms, relays, p.next)
             })
     };
@@ -1139,13 +1132,13 @@ async fn one_instant_of_a_span() {
 
     let f = |at: &str| {
         let filter = format!(
-            "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":\"absent\"}}",
+            "{{\"at_ms\":{at},\"id\":\"{}\",\"presence\":[\"absent\"]}}",
             e.id
         );
         hex::encode(&blake3::hash(filter.as_bytes()).as_bytes()[..8])
     };
     let cursor = |f: &str, b: &str| {
-        b64_bits(format!("{{\"k\":\"wss://w1.example\",\"f\":\"{f}\"{b}}}").as_bytes())
+        b64_bits(format!("{{\"k\":[null,\"wss://w1.example\"],\"f\":\"{f}\"{b}}}").as_bytes())
     };
     let span = f("\"12h\"");
     assert_eq!(next, cursor(&span, &format!(",\"b\":[{at_ms}]")));
@@ -1176,12 +1169,5 @@ async fn one_instant_of_a_span() {
         )
         .await;
         assert_eq!(got.unwrap().1.len(), relays, "{b}");
-    }
-}
-
-fn absent_relay(item: &Sighting) -> String {
-    match item {
-        Sighting::Absent { relay, .. } => relay.clone(),
-        other => panic!("{other:?}"),
     }
 }

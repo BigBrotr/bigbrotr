@@ -302,14 +302,14 @@ mod tests {
     #[test]
     fn hostile_documents_render_inert() {
         use bigbrotr_core::doc::{
-            ChecksDoc, EventDoc, RelayDoc, RelaysDoc, SessionsDoc, SightingsDoc, StatusDoc,
+            ChecksDoc, EventDoc, EventRelaysDoc, RelayDoc, RelaysDoc, SessionsDoc, StatusDoc,
         };
         use bigbrotr_store::ops::backup::list::ListDoc;
         use serde_json::Value;
 
         use crate::cli::Style;
         use crate::render::examples::{
-            absence, absent_items, backup_list, backups, checks, cli_status, golden, relays,
+            backup_list, backups, checks, cli_status, event_relays, every_relay, golden, relays,
             sessions,
         };
         use crate::render::status::tests as screens;
@@ -330,13 +330,9 @@ mod tests {
             width: 80,
         });
         let quiet = styles.map(|s| Style { quiet: true, ..s });
-        // The sightings of api.md with its two `absent` items, so each kind of proof is in the page.
-        let mut sightings: Value = golden("sightings");
-        sightings["items"]
-            .as_array_mut()
-            .unwrap()
-            .extend(absent_items());
-        let page: SightingsDoc = serde_json::from_value(sightings.clone()).unwrap();
+        // A relay of each word, with each kind of proof and an alias URL.
+        let of_event = every_relay("wss://www.nos.lol");
+        let page: EventRelaysDoc = serde_json::from_value(of_event.clone()).unwrap();
         let event_doc: EventDoc = golden("event");
         type Render = Box<dyn Fn(&Style) -> String>;
         let mut renders: Vec<(String, Render)> = Vec::new();
@@ -458,19 +454,20 @@ mod tests {
             move |d: &EventDoc, st: &Style| event::event(d, &page, st)
         );
         each!(
-            "sightings",
-            sightings,
-            SightingsDoc,
-            move |d: &SightingsDoc, st: &Style| {
-                event::event(&event_doc, d, st) + &absence(d, st)
-            }
+            "event table",
+            of_event.clone(),
+            EventRelaysDoc,
+            move |d: &EventRelaysDoc, st: &Style| event::event(&event_doc, d, st)
         );
+        each!("event_relays", of_event, EventRelaysDoc, event_relays);
         // The strings of strangers, each at least once: content and tags, a relay URL and its reasons, an alert.
         let names: Vec<&str> = renders.iter().map(|(n, _)| n.as_str()).collect();
         for field in [
             "event/event/content",
             "event/event/tags/0/1",
-            "sightings/items/0/relay",
+            "event table/items/0/relay",
+            "event_relays/items/0/relay",
+            "event_relays/items/3/sightings/1/alias",
             "relays/items/0/url",
             "relay/state_reason",
             "relay/latest/nip11/software",
@@ -497,9 +494,11 @@ mod tests {
         ] {
             assert!(names.contains(&field), "{field} not among {names:?}");
         }
-        // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it count.
-        let shape = |tty: bool, text: &str| {
-            let own = |l: &&str| !tty || !l.starts_with("         ");
+        // A long value goes on in its own column, 9 or more, so on a terminal the lines that start before it count; the
+        // proof under a row of `--relays` goes on in column 2, where no row starts.
+        let shape = |doc: &str, tty: bool, text: &str| {
+            let column = " ".repeat(if doc == "event_relays" { 2 } else { 9 });
+            let own = |l: &&str| !tty || !l.starts_with(&column);
             (text.lines().filter(own).count(), text.matches('\t').count())
         };
         let mut own = std::collections::BTreeMap::new();
@@ -511,7 +510,7 @@ mod tests {
                     .map_or(name.trim_end_matches(" (own strings)"), |(d, _)| d);
                 let key = (doc.to_owned(), style.tty, style.quiet);
                 if name.ends_with("(own strings)") {
-                    own.insert(key, shape(style.tty, &text));
+                    own.insert(key, shape(doc, style.tty, &text));
                     continue;
                 }
                 assert!(
@@ -520,7 +519,7 @@ mod tests {
                 );
                 assert!(!text.chars().any(|c| listed().contains(&c)), "{name}");
                 assert_eq!(
-                    Some(&shape(style.tty, &text)),
+                    Some(&shape(doc, style.tty, &text)),
                     own.get(&key),
                     "{name} tty={} quiet={}: {text}",
                     style.tty,

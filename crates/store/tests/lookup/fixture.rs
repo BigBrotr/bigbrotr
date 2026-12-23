@@ -1,10 +1,13 @@
 //! A record written as SQL rows by the admin user of a test database: the tests state their expected answers from
 //! these values and the rules of docs/spec/data.md, never from a view.
 
-use bigbrotr_core::doc::Sighting;
+use bigbrotr_core::EventId;
+use bigbrotr_core::doc::{EventRelay, PresenceWord};
 use bigbrotr_core::time::Time;
+use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Kind, Level};
-use bigbrotr_store::lookup;
+use bigbrotr_store::Store;
+use bigbrotr_store::lookup::{self, EventRelayFilter};
 use bigbrotr_store::testkit::TempDb;
 
 /// 2026-12-01 00:00 UTC, ms: the sessions start around it.
@@ -394,10 +397,31 @@ pub(crate) fn n64(n: usize) -> u64 {
     u64::try_from(n).unwrap()
 }
 
-/// The item of a `lookup::presence` answer for an event whose sightings were recorded.
-pub(crate) fn recorded(answer: lookup::OnRelay) -> Sighting {
-    match answer {
-        lookup::OnRelay::Item(item) => item,
-        lookup::OnRelay::NotRecorded => panic!("not recorded"),
-    }
+/// The filter of the relays with these words.
+pub(crate) fn words(words: &[PresenceWord]) -> EventRelayFilter {
+    EventRelayFilter::Words(words.to_vec())
+}
+
+/// The one item of the relay of `url`, whatever its word; `None` when the page has none.
+pub(crate) async fn on_relay(
+    store: &Store,
+    id: &EventId,
+    url: &str,
+    at_ms: Option<i64>,
+    now_ms: i64,
+) -> Option<EventRelay> {
+    let filter = EventRelayFilter::Relay(canonical(url).unwrap());
+    let page = lookup::event_relays(
+        store,
+        id,
+        at_ms.and_then(instant),
+        now_ms,
+        &filter,
+        10,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(page.items.len() <= 1 && page.next.is_none(), "{page:?}");
+    page.items.into_iter().next()
 }

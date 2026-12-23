@@ -18,15 +18,18 @@ pub(crate) enum Class {
     Check,
     /// The object does not exist, and the index that says so is complete.
     NotFound,
+    /// Ctrl-C.
+    Interrupted,
 }
 
 impl Class {
-    /// The class of the exit code that another crate gives its error.
+    /// The class of the exit code that a crate under the binary gives its error.
     fn of(exit: u8) -> Class {
         match exit {
             2 => Class::Usage,
             3 => Class::Check,
             4 => Class::NotFound,
+            130 => Class::Interrupted,
             _ => Class::Runtime,
         }
     }
@@ -105,21 +108,22 @@ impl Failure {
 
     /// An error of the store: its problem and the class of its exit code (`main::store_exit`).
     pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
-        Failure {
-            class: Class::of(crate::store_exit(e)),
-            problem: Box::new(crate::store_problem(e)),
+        Failure::exit(crate::store_problem(e), crate::store_exit(e))
+    }
+
+    /// An error of the query core.
+    pub(crate) fn read(e: &ReadError) -> Failure {
+        match e {
+            ReadError::Store(e) => Failure::store(e),
+            e => Failure::exit(e.problem(), e.exit_code()),
         }
     }
 
-    /// An error of the query core: its problem, and the class of its exit code.
-    pub(crate) fn read(e: &ReadError) -> Failure {
-        let class = match e {
-            ReadError::Store(e) => return Failure::store(e),
-            e => Class::of(e.exit_code()),
-        };
+    /// An error whose crate gives its problem and its exit code.
+    pub(crate) fn exit(problem: ProblemDoc, exit: u8) -> Failure {
         Failure {
-            class,
-            problem: Box::new(e.problem()),
+            class: Class::of(exit),
+            problem: Box::new(problem),
         }
     }
 

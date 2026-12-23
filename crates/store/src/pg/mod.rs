@@ -28,7 +28,7 @@ use rows::marked_day::{self, Locator};
 use rows::open_epoch::BodyWriter;
 use rows::{
     batch, collect_fence, collect_stop, epoch_journal, level_raise, open_epoch, relay_status,
-    repeats, text_enum, wanted,
+    repeats, seen, text_enum, wanted,
 };
 
 /// The session ids of one `nextval('session_id')` (docs/spec/collect.md#sessions).
@@ -200,11 +200,7 @@ impl Store {
                 Ok(Probed {
                     relay: RelayId(u32::try_from(relay).unwrap_or(0)),
                     probe: Probe {
-                        class: class.map(|c| match c {
-                            relay_status::Class::Nip77 => Class::Nip77,
-                            relay_status::Class::Paged => Class::Paged,
-                            relay_status::Class::Live => Class::Live,
-                        }),
+                        class: class.map(Class::from),
                         probed_at: r.try_get(2).map_err(get)?,
                         page: r.try_get(3).map_err(get)?,
                         auth_required: r.try_get(4).map_err(get)?,
@@ -1160,15 +1156,16 @@ pub(crate) fn wanted_keys(left: &[wanted::Key], epoch: &Epoch) -> Result<Vec<wan
 /// The transaction of an epoch, with `limit` as the `statement_timeout` of each statement, the limit of the writer's
 /// wait for the whole (docs/spec/flow.md#commit-limit): its `batch` row with W, then the cursor positions and `pinned`
 /// times that moved, the first of `wanted`, the keys whose bodies arrived (docs/spec/flow.md#epoch, step 5), the insert
-/// day of each locator in `skipped`, marked since the seal of the epoch, the richer rows of stored ids that a rebuilt
-/// table has not read, and the deletes of the `epoch_journal` and `open_epoch` rows of the epoch. Returns how many keys of `wanted` it deleted: in statements of
-/// `WANTED_STATEMENT_KEYS`, the first one always and the next ones while the transaction is younger than
-/// `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this epoch and committed, its answer was lost (or the
-/// epoch is sent again after its ack): only the journal row, which a send after the ack wrote again, is deleted, and
-/// the keys that it deleted are returned. Any other `batch` row of this epoch number, of another writer, makes the
-/// INSERT fail: it never confirms this epoch. On both paths a journal row of this epoch number that this writer did not
-/// write is `CollectLocked` (`end_journal`), and the transaction is not committed. `limit` is a whole number of
-/// milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the server gets the limit of the writer.
+/// day of each locator in `skipped`, marked since the seal of the epoch, the counts of `seen`, the richer rows of
+/// stored ids that a rebuilt table has not read, and the deletes of the `epoch_journal` and `open_epoch` rows of the
+/// epoch. Returns how many keys of `wanted` it deleted: in statements of `WANTED_STATEMENT_KEYS`, the first one always
+/// and the next ones while the transaction is younger than `WANTED_BUDGET_MS` on `clock`. `sent` is the last transaction sent before this one. When that transaction is of this
+/// epoch and committed, its answer was lost (or the epoch is sent again after its ack): only the journal row, which a
+/// send after the ack wrote again, is deleted, and the keys that it deleted are returned. Any other `batch` row of this
+/// epoch number, of another writer, makes the INSERT fail: it never confirms this epoch. On both paths a journal row of
+/// this epoch number that this writer did not write is `CollectLocked` (`end_journal`), and the transaction is not
+/// committed. `limit` is a whole number of milliseconds (`writer::commit_limit`), the unit of `statement_timeout`: the
+/// server gets the limit of the writer.
 #[allow(clippy::too_many_arguments, reason = "the parts of one transaction")]
 pub(crate) async fn commit_epoch(
     pg: &tokio_postgres::Client,
@@ -1179,6 +1176,7 @@ pub(crate) async fn commit_epoch(
     wanted: &[wanted::Key],
     skipped: &[Locator],
     repeated: &[(repeats::Table, i32, u64)],
+    added: &seen::Added,
     sent: &mut Option<Sent>,
 ) -> Result<usize, Error> {
     let at = "epoch transaction";
@@ -1267,6 +1265,7 @@ pub(crate) async fn commit_epoch(
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
+    seen::add(pg, added).await?;
     level_raise::add_late(pg, &epoch.richer_kinds()).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;

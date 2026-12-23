@@ -4,9 +4,11 @@
 //! `crates/core/tests/golden/` holds them, checked equal to api.md by the core tests). A text is compared line by
 //! line and space by space, as docs/spec/cli.md#first-screen asks.
 
+use std::num::NonZeroU64;
+
 use bigbrotr_core::doc::{
-    ChecksDoc, EventDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc, Sighting,
-    SightingsDoc, StatusDoc,
+    ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, SessionsDoc,
+    StatusDoc,
 };
 use bigbrotr_core::relay_state::Words;
 use bigbrotr_store::lookup::Candidates;
@@ -18,8 +20,8 @@ use serde_json::{Value, json};
 
 use super::event::event;
 use super::examples::{
-    absence, absent_items, backup_list, backups, candidates, checks, cli_status, golden, output,
-    relays, sessions, sockets, spec,
+    backup_list, backups, candidates, checks, cli_status, event_relays, every_relay, golden,
+    output, relays, sessions, sockets, spec,
 };
 use super::form::Listing;
 use super::relay::relay;
@@ -301,20 +303,17 @@ pub(super) fn largest_reads(style: &Style) -> Vec<(&'static str, String)> {
         "unknown": 5 * n, "gone_by_cause": null,
         "unknown_by_reason": { "not_asked": n, "refused": n, "not_provable": n, "restricted_kind": n, "removed": n } });
     doc.presence.as_mut().unwrap().counts = serde_json::from_value(counts).unwrap();
-    if let Sighting::Seen { relay, .. } = &mut page.items[0] {
-        relay.clone_from(&far);
-    }
-    let mut proofs: Value = golden("sightings");
-    proofs["items"] = Value::Array(absent_items());
+    page.items[0].relay.clone_from(&far);
+    let mut proofs = every_relay(&far);
     proofs["items"][0]["relay"] = json!(far);
-    let proofs: SightingsDoc = serde_json::from_value(proofs).unwrap();
+    let proofs: EventRelaysDoc = serde_json::from_value(proofs).unwrap();
     vec![
         ("relay list", relays(&list, style)),
         ("relay show", relay(&one, style)),
         ("relay show --sessions", sessions(&sessions_page, style)),
         ("relay show --checks", checks(&checks_page, style)),
         ("event", event(&doc, &page, style)),
-        ("event --absence", absence(&proofs, style)),
+        ("event --relays", event_relays(&proofs, style)),
     ]
 }
 
@@ -645,7 +644,7 @@ fn state_line_of_a_relay() {
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
 /// presence at 2027-05-14 09:41:12 UTC over 100 collected relays, the author's write relays, and the page of the
 /// five relays that served or announced it. `references` is `null`, as before v0.4.
-fn attic_event() -> (EventDoc, SightingsDoc) {
+fn attic_event() -> (EventDoc, EventRelaysDoc) {
     let at_ms = 1_810_287_672_000_i64;
     let presence = json!({ "relays": 100, "served": 4, "announced": 1, "absent": 61, "gone": null,
         "unknown": 34, "gone_by_cause": null,
@@ -668,14 +667,16 @@ fn attic_event() -> (EventDoc, SightingsDoc) {
         "write_relays": { "relay_list": "5c1e88a0…a0b2", "list_created_at": 1_809_252_900_u64, "declared": 4,
                           "served": 3, "announced": 0, "absent": 1, "unknown": 0 },
         "marks": { "deletion_requested": null, "expired": null, "vanish_requested": null, "replaced": false },
-        "references": null, "missing": {}, "links": { "sightings": "/v1/events/a095f20f…5f18/sightings" }
+        "references": null, "missing": {}, "links": { "relays": "/v1/events/a095f20f…5f18/relays" }
     });
     let seen = |relay: &str, presence: &str, method: &str, first: i64, delay: Option<i64>| {
-        json!({ "relay": relay, "presence": presence, "method": method, "src": 0, "first_seen_ms": first,
-                "delay_ms": delay, "session": 1, "transitions": [] })
+        let sighting = json!({ "method": method, "access": "anon", "import_id": null, "first_seen_ms": first,
+                               "delay_ms": delay, "session": 1 });
+        json!({ "relay": relay, "presence": presence, "reason": null, "absent_as_of_ms": null,
+                "first_seen_ms": first, "sightings": [sighting], "transitions": [], "proof": null })
     };
     let page = json!({
-        "format": "bigbrotr.sightings/1", "at_ms": at_ms,
+        "format": "bigbrotr.event_relays/1", "at_ms": at_ms,
         "items": [
             seen("wss://relay.damus.io", "served", "live", 1_810_285_102_104, Some(1104)),
             seen("wss://nos.lol", "served", "live", 1_810_285_102_231, Some(1231)),
@@ -709,13 +710,38 @@ fn event_of_cli_md() {
     assert_eq!(event(&doc, &page, &TTY), v03);
 }
 
-/// The event of docs/spec/api.md#res-event with the first page of its sightings: its presence line holds the
-/// numbers of the `--json` excerpt of docs/spec/cli.md#event, and each item of the page is a row.
+/// The address of the coordinate in docs/spec/cli.md#event: the current version with the number of the stored ones; with
+/// no other version it names no older one, and a replaced version says so.
+#[test]
+fn event_of_a_coordinate() {
+    let (mut doc, page) = attic_event();
+    doc.event.kind = 30_023;
+    doc.event.tags = Some(vec![vec!["d".into(), "attic-log".into()]]);
+    let mut address = |versions: u64, replaced: bool| {
+        doc.versions = NonZeroU64::new(versions);
+        doc.marks.replaced = replaced;
+        let text = event(&doc, &page, &TTY);
+        let (_, rest) = text.split_once("address  ").unwrap();
+        rest.split_once("verified ").unwrap().0.to_owned()
+    };
+    let example = output(
+        "cli.md",
+        "event",
+        "$ ./bigbrotr event 30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log",
+    );
+    let lines = address(3, false);
+    assert!(example.contains(&lines), "{lines}\n{example}");
+    assert!(address(1, false).ends_with("         current version, the only one stored\n"));
+    assert!(address(3, true).ends_with("         replaced by a newer version\n"));
+}
+
+/// The event of docs/spec/api.md#res-event with a page of its relays: its presence line holds the
+/// numbers of the `--json` excerpt of docs/spec/cli.md#event, and each sighting of the page is a row.
 #[test]
 fn event_of_api_md() {
     let doc: EventDoc = golden("event");
-    let page: SightingsDoc = golden("sightings");
-    let text = event(&doc, &page, &Style { width: 96, ..TTY });
+    let page = serde_json::from_value(every_relay("wss://www.nos.lol")).unwrap();
+    let text = event(&doc, &page, &Style { width: 120, ..TTY });
     for line in [
         "of 1,482 collected relays, at 2026-12-09 10:42:17 UTC",
         "  ● served    24",
@@ -730,32 +756,72 @@ fn event_of_api_md() {
     let lines = content(&text);
     for row in [
         "relay presence method first seen (UTC) after created_at",
-        "wss://relay.damus.io ● served live 2026-11-28 14:03:11.412 < 2 s",
-        "wss://relay.nostr.bg ● served req 2026-11-28 17:05:02.118 —",
+        "wss://relay.snort.social ○ absent live 2026-11-28 14:03:11.902 < 2 s",
+        "wss://nos.lol ● served imported (import 3) 2026-11-28 17:05:02.118 —",
+        "wss://nos.lol ● served req auth 2026-11-28 17:05:02.118 —",
     ] {
         assert!(lines.contains(&row.to_owned()), "{row}: {text}");
     }
 }
 
-/// The items of `presence=absent` of docs/spec/api.md#res-sightings as a page: the `--absence` text of
+/// The absent items of docs/spec/api.md#res-event-relays as a page: the `--relays --presence absent` text of
 /// docs/spec/cli.md#event.
 #[test]
-fn absence_of_api_md() {
-    let mut page: Value = golden("sightings");
-    page["items"] = Value::Array(absent_items());
-    // The cursor of the last of the two: `{"k": <its URL>, "f": <the hash of the filter>}`
+fn absent_relays_of_api_md() {
+    let mut page: Value = golden("event_relays");
+    let items = page["items"].as_array_mut().unwrap();
+    items.retain(|i| i["presence"] == "absent");
+    assert_eq!(items.len(), 2);
+    // The cursor of the last of the two: `{"k": [null, <its URL>], "f": <the hash of the filter>}`
     // (docs/spec/api.md#pagination).
     page["next"] =
-        "eyJrIjoid3NzOi8vbm9zdHIuZWludW5kendhbnppZy5zcGFjZSIsImYiOiIzZjFjOGE2ZTUyZDkwYjQ3In0"
-            .into();
-    let page: SightingsDoc = serde_json::from_value(page).unwrap();
-    assert_eq!(page.items.len(), 2);
+        "eyJrIjpbbnVsbCwid3NzOi8vYXRsYXMubm9zdHIubGFuZCJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9".into();
+    let page: EventRelaysDoc = serde_json::from_value(page).unwrap();
     let want = output(
         "cli.md",
         "event",
-        "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence --limit 2",
+        "$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --relays --presence absent --limit 2",
     );
-    assert_eq!(absence(&page, &TTY), want);
+    assert_eq!(event_relays(&page, &TTY), want);
+}
+
+/// `event --relays` has one row for each relay and under it, in a pipe as its last field, what proves its word: each sighting of a relay that has the event
+/// (its method, an import by its number, a login, the alias URL), the reason of an `unknown`, and a retention horizon
+/// with and without a sighting before it, as docs/spec/cli.md#event writes them.
+#[test]
+fn relays_of_every_word() {
+    let page = serde_json::from_value(every_relay("wss://www.nos.lol")).unwrap();
+    let text = event_relays(&page, &Style { tty: false, ..TTY });
+    let lines: Vec<&str> = text.lines().collect();
+    assert_eq!(lines.len(), 7, "{text}");
+    let screen = content(&event_relays(&page, &TTY)).join(" ");
+    for (mark, row) in [
+        ("◌", "wss://bitcoiner.social\tunknown\t—\tnot asked"),
+        (
+            "●",
+            "wss://nos.lol\tserved\t—\timported (import 3) 2026-11-28 17:05:02.118, req auth 2026-11-28 17:05:02.118 by \
+         wss://www.nos.lol",
+        ),
+        (
+            "◐",
+            "wss://relay.nostr.bg\tannounced\t—\tneg 2026-11-28 17:05:02.118",
+        ),
+        (
+            "○",
+            "wss://relay.example.org\tabsent\t2026-12-05 14:20\tserved req 2026-11-28 17:05:02.118, below the horizon \
+         2026-11-29 00:00:00 of session 81711502 (retention)",
+        ),
+        (
+            "○",
+            "wss://relay.example.net\tabsent\t2026-12-05 14:20\tbelow the horizon 2026-11-29 00:00:00 of session 81711502 \
+         (retention)",
+        ),
+    ] {
+        assert!(lines.contains(&row), "{row}: {text}");
+        let (relay, rest) = row.split_once('\t').unwrap();
+        let shown = format!("{relay} {mark} {}", rest.replace('\t', " "));
+        assert!(screen.contains(&shown), "{shown}: {screen}");
+    }
 }
 
 /// The document of `backup list` of docs/spec/cli.md#backup gives the text of its example, and in a pipe its row with

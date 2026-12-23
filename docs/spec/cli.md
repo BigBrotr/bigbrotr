@@ -85,7 +85,7 @@ Each release adds the commands its need asks for: v0.3 keep (install, collect fr
 | `relay check <relay> [--store]` | test one relay now: its class (`nip77`, `paged`, `live`, [collect.md#class](collect.md#class)); from v0.5 also every census check, and `--store` writes them as a round ([census.md#checks](census.md#checks)) | v0.2 (the class); v0.5 (the checks, `--store`) |
 | `relay discover [--dry-run] [--since D]` | run one discovery pass now | v0.5 |
 | **Read** (ClickHouse user `reader`) | | |
-| `event <ref> [--at T] [--raw] [--absence] [--scan --since D]` · from v0.4 `event <ref> --relays [--presence <list>] [--relay <relay>]` | one event with its provenance and presence; `--relays` replaces `--absence` at v0.4 ([event](#event)) | v0.3; `--relays` v0.4 |
+| `event <ref> [--at T] [--raw] [--scan --since D]` · `event <ref> --relays [--presence <list>] [--relay <relay>]` | one event with its provenance and presence; its relays, one row each ([event](#event)) | v0.3; `--relays` v0.4 |
 | `sql [QUERY] [--out FILE] [--dry-run]` | run SQL (`--dry-run`: print the estimate and run nothing), or open the ClickHouse client, as `reader` ([sql](#sql)) | v0.3; `--dry-run` v0.4 |
 | `author <hex\|npub\|nprofile>` | an author's summary ([author, coverage, query](#author-coverage-query)) | v0.4 |
 | `kinds [--kinds <list>] [--family <list>]` | the kind registry: name, NIP, family, class and the storage level here ([api.md#res-kinds](api.md#res-kinds)) | v0.4 |
@@ -366,7 +366,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time                       204 B    19 GB [1]
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -393,7 +393,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 5a71497a
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash c83d397e
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -438,7 +438,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time                       204 B    19 GB [1]
+    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
 
@@ -490,7 +490,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 150d378d
+✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash c5cc65b8
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -546,7 +546,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
-# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
+# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -956,9 +956,9 @@ Release: v0.3 (`status census`), v0.5 (`relay discover`, the full status)
 <a id="event"></a>
 ## event
 
-`event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of its stored versions (`versions` of `bigbrotr.event/1`, "current version of 3"); the older ones carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
+`event` answers "do you have this event, from which relays, since when?" in three blocks: the event, where it was seen, and where its absence is proven. It accepts hex, `note1…`, `nevent1…`, `naddr1…` and `kind:pubkey:d`. A coordinate (`naddr`, `kind:pubkey:d`) gives the current version of that addressable or replaceable event, with the number of its stored versions (`versions` of `bigbrotr.event/1`, "current version of 3", and with no other one "current version, the only one stored"); the older ones carry `marks.replaced` ([data.md#current-state](data.md#current-state)).
 
-The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.sightings/1` (the relays that served or announced it), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-sightings](api.md#res-sightings)). It leads with the author's own write relays, the comparison a person has in mind, then one line for each of the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
+The text is a rendering of `bigbrotr.event/1` and of the first page of its `bigbrotr.event_relays/1` (the relays that served or announced it, one row per sighting), and nothing more ([api.md#res-event](api.md#res-event), [api.md#res-event-relays](api.md#res-event-relays)). It leads with the author's own write relays, the comparison a person has in mind, then one line for each of the four words `served`, `announced`, `absent`, `unknown` over the collected relays at one instant ([data.md#presence](data.md#presence)). `unknown` is printed with its split by reason (`unknown_by_reason`).
 
 ```
 $ ./bigbrotr event a095f20f9395650cf9380b8edb224a6b248a1e924e8fd0ae2e1a9492a3305f18
@@ -985,7 +985,7 @@ of 100 collected relays, at 2027-05-14 09:41:12 UTC
   wss://relay.snort.social  ◐ announced  neg     2027-05-14 09:31:07.112
 absent    an ok history session covered 08:58:21 without it, or a later audit
           found it gone; each as of its session's end
-          --absence lists them with proofs and dates
+          --relays --presence absent lists them with proofs and dates
 unknown   not asked: no ok session covers that time yet
           refused: the relay refused that window
           not provable: a session exists but cannot prove absence
@@ -994,21 +994,21 @@ cited by 2 notes · reactions 14 · reposts 1 · zaps 0
 
 A terminal of 96 columns adds the column `after created_at` (`< 2 s`, `+4.1 s`). The lines under `unknown` explain the reasons that hold a relay: `removed: the window was removed (prune, keep)` and `restricted kind: relays serve this kind only to a party, so absence is never claimed`, with its page of the documentation, are the two others. In a pipe the content is whole and each tag is a field.
 
-"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the line `absent` says "at the last check" and `--absence` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the line `absent` adds `stopped`, with its removal causes (`○ absent    61 · at the last check · stopped 1: unexplained 1`): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
+"Absent" is proof: an `ok` history session covered that moment and did not have the event, or (from v0.5) a later audit found it gone. "Unknown" is not, and it carries one reason; a window removed by `prune` or `keep` is `unknown` with the reason `removed` ([data.md#presence](data.md#presence)). `method` is `live` or `req` (the relay served the bytes), `neg` (the relay listed the id in a NIP-77 set: announced), or `import` (shown as "imported", never as a local observation). "after created_at" is `delay_ms`, given for `live` sightings only, printed "< 2 s" under 2 s: `created_at` has whole seconds and client clocks differ by seconds. A session proves absence at its end, so the line `absent` says "at the last check" and `--relays --presence absent` gives each relay's date (`absent_as_of_ms`). The write-relay line reads the author's kind 10002 version that held at `created_at`, among the versions stored here ([statistics.md#write-relay-span](statistics.md#write-relay-span)). From v0.5 the line `absent` adds `stopped`, with its removal causes (`○ absent    61 · at the last check · stopped 1: unexplained 1`): the causes that hold a relay, in the order of [statistics.md#removal-causes](statistics.md#removal-causes), each word with a space for "_", a comma between them ("stopped 3: retention 2, unexplained 1"); "stopped 0" when it is 0; no `stopped` part when `stopped` is `null` (no audit). With `provenance = "off"` for the period the block reads "provenance not recorded in this period". "cited by notes" counts kind 1 events that tag the id, mentions and quotes included.
 
-`--at <time>` gives the presence at an earlier instant (a time value, [api.md#time-values](api.md#time-values); the API parameter `at`); the default is now. `--absence` lists the collected relays where the event is `absent`, each with its proof: the page `presence=absent` of `bigbrotr.sightings/1`; with `--json` it prints that page. The example is the page of [api.md#res-sightings](api.md#res-sightings): a later audit found the event gone from the first relay (v0.5), and an `ok` session covered its time on the second without it. From v0.4 `--relays` gives the page `bigbrotr.event_relays/1` (`api.md#res-event-relays`), one row per collected relay: `--presence <list>` takes the four words (the default is `served,announced`), and `--relay <relay>` gives the one row of that relay, whatever its word. It replaces `--absence`, which is `--relays --presence absent`. In the text the word for a relay that stopped serving the event is `gone` (`presence.gone`, `gone_by_cause`), a mark reads `deletion requested 2026-12-01` (`marks.deletion_requested`), an imported sighting reads `imported (import 3)` from `import_id`, and the name of a replaceable or addressable event is its `coordinate`.
+`--at <time>` gives the presence at an earlier instant (a time value, [api.md#time-values](api.md#time-values); the API parameter `at`); the default is now. `--relays` gives the page `bigbrotr.event_relays/1` ([api.md#res-event-relays](api.md#res-event-relays)), one row per collected relay: `--presence <list>` takes the four words (the default is `served,announced`), and `--relay <relay>` gives the one row of that relay, whatever its word, and exits 4 for a relay that collect does not read; with `--json` it prints that page. Under each relay, and in a pipe as the last field of its row, stands what proves the word: each sighting of a relay that has the event ("live 2027-05-14 08:58:22.104", with "auth" after the method when the session was logged in, and "by" the alias URL when it came by one), the proof of an `absent`, the reason of an `unknown`. The example is the absent relays of [api.md#res-event-relays](api.md#res-event-relays): a later audit found the event gone from the first (v0.5), and an `ok` session covered its time on the second without it. In the text the word for a relay that stopped serving the event is `gone` (`presence.gone`, `gone_by_cause`), a mark reads `deletion requested 2026-12-01` (`marks.deletion_requested`), an imported sighting reads `imported (import 3)` from `import_id`, and the name of a replaceable or addressable event is its `coordinate`.
 
 ```
-$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --absence --limit 2
-RELAY                            PRESENCE  AS OF (UTC)
-wss://relay.snort.social         ○ absent  2026-12-02 15:10
+$ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --relays --presence absent --limit 2
+RELAY                     PRESENCE  AS OF (UTC)
+wss://relay.snort.social  ○ absent  2026-12-02 15:10
   served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
-wss://nostr.einundzwanzig.space  ○ absent  2026-12-03 13:00
+wss://atlas.nostr.land    ○ absent  2026-12-03 13:00
   session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
-next: --cursor eyJrIjoid3NzOi8vbm9zdHIuZWludW5kendhbnppZy5zcGFjZSIsImYiOiIzZjFjOGE2ZTUyZDkwYjQ3In0
+next: --cursor eyJrIjpbbnVsbCwid3NzOi8vYXRsYXMubm9zdHIubGFuZCJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9
 ```
 
-The third proof (v0.5) is a retention horizon ([api.md#res-sightings](api.md#res-sightings)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its PROOF prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". With `served_before` `null` (the relay never served the event: `absent`, not `gone`) the part up to the comma is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
+The third proof (v0.5) is a retention horizon ([api.md#res-event-relays](api.md#res-event-relays)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its proof prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". The part up to the comma is the first of the relay's `sightings` that served the event before the removal; a relay that never served it (`absent`, not `gone`) has none, and the part is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
 
 `--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row.
 
@@ -1059,7 +1059,7 @@ $ ./bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf
 {"provenance":"all","sightings":{"rows":27,"first_seen_ms":1795874591412,"first_live_ms":1795874591412,"by_method":{"live":10,"req":15,"neg":2}},"presence":{"at_ms":1796812937104,"relays":1482,"served":24,"announced":2,"absent":1204,"gone":1,"unknown":252,"gone_by_cause":{"retention":0,"superseded":0,"deleted":0,"expired":0,"unexplained":1},"unknown_by_reason":{"not_asked":230,"refused":14,"not_provable":8,"restricted_kind":0,"removed":0}}}
 ```
 
-Release: v0.3 (`--at`, `--absence`, `unknown_by_reason`); v0.4 (marks, references, `--relays` with `--presence` and `--relay`, which replaces `--absence`); v0.5 (`gone`, `gone_by_cause`, the retention proof)
+Release: v0.3 (`--at`, `unknown_by_reason`); v0.4 (marks, references, `--relays` with `--presence` and `--relay`); v0.5 (`gone`, `gone_by_cause`, the retention proof)
 
 <a id="author-coverage-query"></a>
 ## author, coverage, query

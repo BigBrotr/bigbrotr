@@ -315,7 +315,7 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
     serde_json::from_str(&serde_json::to_string(doc).unwrap()).unwrap()
 }
 
-// Property: the text of `event`, `event --absence`, `relay list`, `relay show`, `relay show --sessions` and `relay show
+// Property: the text of `event`, `event --relays`, `relay list`, `relay show`, `relay show --sessions` and `relay show
 // --checks` on a record with sightings, sessions and checks is the rendering of the document that `--json` prints,
 // written as JSON and read back: equal on a terminal and in a pipe, and not empty. Source of truth:
 // docs/spec/cli.md#rules (the text is a rendering of the document and nothing more), docs/spec/cli.md#event and #relay.
@@ -323,7 +323,7 @@ fn saved<T: serde::Serialize + serde::de::DeserializeOwned>(doc: &T) -> T {
 async fn text_renders_from_document() {
     use bigbrotr_store::ops::page::Page;
 
-    use crate::cli::{EventArgs, RelayListArgs, RelayShowArgs};
+    use crate::cli::{EventArgs, PresenceWord, RelayListArgs, RelayShowArgs};
     use crate::event::{self, Read};
     use crate::render;
     use crate::render::form::Listing;
@@ -368,7 +368,9 @@ async fn text_renders_from_document() {
         // The default is the time of the newest epoch of collect, which this record has none of.
         at: Some(Time::At(u64::try_from(now).unwrap())),
         raw: false,
-        absence: false,
+        relays: false,
+        presence: vec![PresenceWord::Absent, PresenceWord::Served],
+        relay: None,
         scan: false,
         since: None,
         page: Page::default(),
@@ -376,21 +378,24 @@ async fn text_renders_from_document() {
     let Read::Event(doc, page) = event::read(&store, &input, &args, now).await.unwrap() else {
         panic!("not the event")
     };
-    args.absence = true;
-    let Read::Absence(id) = event::read(&store, &input, &args, now).await.unwrap() else {
-        panic!("not the absence pages")
+    args.relays = true;
+    let Read::Relays(id) = event::read(&store, &input, &args, now).await.unwrap() else {
+        panic!("not the pages of the relays")
     };
-    let absent = event::absent(&store, &id, &args, now, None).await.unwrap();
+    let filter = event::words(&args);
+    let relays = event::relays(&store, &id, &filter, &args, now, None)
+        .await
+        .unwrap();
     assert_eq!(page.items.len(), 1, "{page:?}");
-    assert_eq!(absent.items.len(), 1, "{absent:?}");
-    let (doc_s, page_s, absent_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&absent));
+    assert_eq!(relays.items.len(), 2, "{relays:?}");
+    let (doc_s, page_s, relays_s) = (saved(doc.as_ref()), saved(page.as_ref()), saved(&relays));
     for style in [PIPE, TTY] {
         let text = render::event::event(&doc, &page, &style);
         assert!(!text.is_empty());
         assert_eq!(text, render::event::event(&doc_s, &page_s, &style));
         assert_eq!(
-            render::event::absence(&absent, &style, &mut Listing::default()),
-            render::event::absence(&absent_s, &style, &mut Listing::default())
+            render::event::relays(&relays, &style, &mut Listing::default()),
+            render::event::relays(&relays_s, &style, &mut Listing::default())
         );
     }
 

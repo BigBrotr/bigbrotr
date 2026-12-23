@@ -106,6 +106,8 @@ pub struct Run {
     pub lock_wait: Duration,
     /// `[resources] disk_free_min`: the history guard of the room check before each piece read.
     pub disk_free_min: DiskFreeMin,
+    /// The daily run of maintain, which the busy message of another command names.
+    pub daily: bool,
 }
 
 impl BackupCmd {
@@ -125,6 +127,7 @@ impl BackupCmd {
                     disk_free_min: facts.config("backup verify")?.disk_free_min,
                     lock_wait: LOCK_WAIT,
                     sample: verify::SAMPLE,
+                    daily: facts.daily,
                 };
                 let target = facts.target()?;
                 let stop = all.then(verify::stop);
@@ -174,6 +177,7 @@ fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
         config,
         lock_wait: LOCK_WAIT,
         disk_free_min: checked.disk_free_min,
+        daily: facts.daily,
     };
     Ok((target, plan))
 }
@@ -490,6 +494,7 @@ async fn act(
         store,
         run.lock_wait,
         job::BACKUP_RUN,
+        run.daily,
         &id,
         run.tag.as_deref(),
     )
@@ -584,11 +589,13 @@ pub(crate) struct Lock {
 }
 
 impl Lock {
-    /// `by`: the command, as the busy message of another command names it; `id`: the backup it works on.
+    /// `by`: the command, as the busy message of another command names it, and `daily`: maintain runs it; `id`: the
+    /// backup it works on.
     pub(crate) async fn take(
         store: &Store,
         wait: Duration,
         by: &str,
+        daily: bool,
         id: &str,
         tag: Option<&str>,
     ) -> Result<Lock, Error> {
@@ -605,7 +612,10 @@ impl Lock {
         // A running row whose lock nobody held belongs to a dead process.
         let now = SystemTime::now();
         job::fail_running(pg, job::BACKUP, now).await?;
-        let args = serde_json::json!({ "by": by, "id": id, "tag": tag });
+        let mut args = serde_json::json!({ "by": by, "id": id, "tag": tag });
+        if daily {
+            args["daily"] = true.into();
+        }
         lock.job = Some(job::start(pg, job::BACKUP, &args, now).await?);
         Ok(lock)
     }
@@ -657,13 +667,21 @@ async fn busy(pg: &tokio_postgres::Client, wait: Duration) -> Error {
         .ok()
         .flatten()
     {
-        Some(h) => format!(
-            "{} holds the job lock backup (backup {}, started {} UTC, {} min ago)",
-            h.by.as_deref().unwrap_or("a process"),
-            h.id.as_deref().unwrap_or_default(),
-            h.started.as_deref().unwrap_or("?"),
-            h.minutes.unwrap_or(0)
-        ),
+        Some(h) => {
+            let by = h.by.as_deref().unwrap_or("a process");
+            let (who, what) = if h.daily {
+                let what = if by == job::BACKUP_RUN { "backup" } else { by };
+                ("maintain", format!("daily {what}"))
+            } else {
+                (by, "backup".to_owned())
+            };
+            format!(
+                "{who} holds the job lock backup ({what} {}, started {} UTC, {} min ago)",
+                h.id.as_deref().unwrap_or_default(),
+                h.started.as_deref().unwrap_or("?"),
+                h.minutes.unwrap_or(0)
+            )
+        }
         None => "another process holds the job lock backup".to_owned(),
     };
     Error::BackupFailed {

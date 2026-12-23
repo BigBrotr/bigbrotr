@@ -43,6 +43,16 @@ text_enum! {
     }
 }
 
+impl From<Class> for bigbrotr_core::Class {
+    fn from(class: Class) -> Self {
+        match class {
+            Class::Nip77 => Self::Nip77,
+            Class::Paged => Self::Paged,
+            Class::Live => Self::Live,
+        }
+    }
+}
+
 text_enum! {
     /// The outcome of the last new connection, any role.
     Outcome {
@@ -74,6 +84,20 @@ impl Refusal {
             Refusal::Http503 => "503",
             Refusal::RateLimited => "rate-limited",
             Refusal::Notice => "notice",
+        }
+    }
+}
+
+impl From<bigbrotr_core::refusal::Refusal> for Refusal {
+    fn from(refusal: bigbrotr_core::refusal::Refusal) -> Refusal {
+        use bigbrotr_core::refusal::Refusal as Answer;
+        match refusal {
+            Answer::Http(429) => Refusal::Http429,
+            Answer::Http(403) => Refusal::Http403,
+            // The refused class holds one more status: 503 with `Retry-After` (`Answer::from_upgrade`).
+            Answer::Http(_) => Refusal::Http503,
+            Answer::ClosedRateLimited => Refusal::RateLimited,
+            Answer::Notice => Refusal::Notice,
         }
     }
 }
@@ -180,6 +204,15 @@ impl Tick {
             silence_closes: None,
             seen_on_no_other: None,
         }
+    }
+
+    /// The newest success of collect with the relay that the row holds: a new connection that the relay answered, or
+    /// an event on the live socket. A refused upgrade in the 24 h after it is refused after a success
+    /// (docs/spec/collect.md#limits, the refusal measure).
+    pub fn success_at(&self) -> Option<SystemTime> {
+        self.outcome_at
+            .filter(|_| self.outcome == Some(Outcome::Answered))
+            .max(self.live_event_at)
     }
 }
 

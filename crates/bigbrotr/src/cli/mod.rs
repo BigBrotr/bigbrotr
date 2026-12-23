@@ -23,8 +23,8 @@ pub(crate) mod read;
 mod reference;
 
 pub(crate) use args::{
-    EventArgs, InitArgs, KeyCmd, NewKey, RebuildArgs, RelayAddArgs, RelayAliasArgs, RelayBlockArgs,
-    RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
+    EventArgs, InitArgs, KeyCmd, NewKey, PresenceWord, RebuildArgs, RelayAddArgs, RelayAliasArgs,
+    RelayBlockArgs, RelayListArgs, RelayShowArgs, RelaySyncArgs, Shell, UpgradeArgs,
 };
 pub(crate) use fail::{Action, Class, Confirm, Failure, relay_url};
 use read::{AuthorArgs, CoverageArgs, QueryArgs, StatsCmd};

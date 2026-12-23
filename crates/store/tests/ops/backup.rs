@@ -287,6 +287,7 @@ pub(crate) fn plan(at: i64) -> Run {
         lock_wait: Duration::from_secs(5),
         // A guard of 1 byte: the disk of the test engine always has room for a piece read.
         disk_free_min: DiskFreeMin::Bytes(1),
+        daily: false,
     }
 }
 
@@ -729,7 +730,7 @@ async fn backup_lock_single_writer() {
         .unwrap();
     pg.execute(
         "INSERT INTO job (name, args, state, started) VALUES \
-         ('backup', '{\"by\": \"maintain\", \"id\": \"daily\"}', 'running', now())",
+         ('backup', '{\"by\": \"backup run\", \"daily\": true, \"id\": \"2026-01-02T0304Z\"}', 'running', now())",
         &[],
     )
     .await
@@ -741,8 +742,9 @@ async fn backup_lock_single_writer() {
     assert_eq!(e.exit_code(), 1, "{e}");
     let text = e.to_string();
     assert!(
-        text.contains("busy: maintain holds the job lock backup (backup daily, started")
-            && text.contains("waited 1 s; nothing was written"),
+        text.contains(
+            "busy: maintain holds the job lock backup (daily backup 2026-01-02T0304Z, started"
+        ) && text.contains("waited 1 s; nothing was written"),
         "{text}"
     );
     assert!(target.children("backups").await.unwrap().is_empty());
