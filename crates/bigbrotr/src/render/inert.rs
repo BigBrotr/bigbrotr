@@ -82,15 +82,7 @@ pub(crate) fn ascii(text: &str) -> String {
             out.push(c);
             continue;
         }
-        let word = Mark::ascii(c).or(match c {
-            '–' => Some("-"),
-            '←' => Some("<-"),
-            '×' => Some("x"),
-            '≥' => Some(">="),
-            '≤' => Some("<="),
-            _ => None,
-        });
-        match word {
+        match sign(c) {
             Some(word) => out.push_str(word),
             None => {
                 let _ = write!(out, "\\u{{{:04x}}}", u32::from(c));
@@ -98,6 +90,41 @@ pub(crate) fn ascii(text: &str) -> String {
         }
     }
     out
+}
+
+/// The ASCII form of a mark or of a sign that a sentence uses.
+fn sign(c: char) -> Option<&'static str> {
+    Mark::ascii(c).or(match c {
+        '–' => Some("-"),
+        '←' => Some("<-"),
+        '×' => Some("x"),
+        '≥' => Some(">="),
+        '≤' => Some("<="),
+        _ => None,
+    })
+}
+
+/// The columns of `c` on a terminal. A mark or a sign has those of its ASCII form, the widest that a terminal shows for
+/// it; a character of a wide script has two, any other one.
+pub(crate) fn columns(c: char) -> usize {
+    sign(c).map_or(1 + usize::from(wide(c)), str::len)
+}
+
+/// A character that a terminal shows in two columns: the wide blocks of Unicode UAX #11.
+pub(crate) fn wide(c: char) -> bool {
+    matches!(
+        u32::from(c),
+        0x1100..=0x115f
+            | 0x2e80..=0xa4cf
+            | 0xa960..=0xa97f
+            | 0xac00..=0xd7a3
+            | 0xf900..=0xfaff
+            | 0xfe30..=0xfe6f
+            | 0xff01..=0xff60
+            | 0xffe0..=0xffe6
+            | 0x1f300..=0x1faff
+            | 0x20000..=0x3fffd
+    )
 }
 
 #[cfg(test)]

@@ -6,6 +6,7 @@ use std::fmt::Write;
 use serde_json::Value;
 
 use super::form::{DOT, about, about_bytes, first_items, gb, gb_short, gb1, table, thousands};
+use super::inert::wide;
 use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
@@ -155,6 +156,8 @@ fn row(s: &mut String, key: &str, value: &str, origin: &str, below: &[String]) {
     let width = ORIGIN - VALUE;
     let origin = end_of(origin, WIDTH - ORIGIN);
     for (i, line) in words(value, width - 2).iter().enumerate() {
+        // `{:<width$}` counts a wide character as one column.
+        let width = width - line.chars().filter(|c| wide(*c)).count();
         let _ = match i {
             0 => writeln!(s, "{key:<VALUE$}{line:<width$}{origin}"),
             _ => writeln!(s, "{:VALUE$}{line}", ""),

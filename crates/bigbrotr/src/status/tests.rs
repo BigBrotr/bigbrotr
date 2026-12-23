@@ -376,6 +376,34 @@ fn traffic_against_cap() {
     }
 }
 
+// Property: the used bytes and the cap have one unit, the one that the line writes: that of the cap as the file writes
+// it, and the cap reads as `config check` prints it; bytes that round to nothing in that unit say so and are never
+// `0.0`. Source of truth: the rule of docs/spec/cli.md#first-screen ("the unit that the configuration file writes"); the
+// caps are read by the parser of the file, the numbers by hand.
+#[test]
+fn traffic_in_the_unit_of_the_cap() {
+    const MB: u64 = 1_000_000;
+    for (cap, used, want) in [
+        ("1.5TB", 612_000 * MB, "0.6 of 1.5TB"),
+        ("2.5TB", 2_000_000 * MB, "2.0 of 2.5TB"),
+        ("2TB", 49_999 * MB, "less than 0.1 of 2TB"),
+        ("2TB", 50_000 * MB, "0.1 of 2TB"),
+        ("1.5TB", 600 * MB, "less than 0.1 of 1.5TB"),
+        ("1.5TB", 1, "less than 0.1 of 1.5TB"),
+        ("1250GB", 612_000 * MB, "612.0 of 1250GB"),
+        ("800GB", 612_340 * MB, "612.3 of 800GB"),
+        ("800GB", 600 * MB, "0.6 of 800GB"),
+        ("1.5GB", 600 * MB, "0.6 of 1.5GB"),
+        ("500MB", 41 * MB, "41.0 of 500MB"),
+        ("2TiB", 1 << 40, "1.0 of 2TiB"),
+    ] {
+        let v = month(Some(used), Some(config::size::parse(cap).unwrap()));
+        let line = first_line(&v, "traffic").unwrap();
+        let fact = line.strip_prefix("traffic   ").unwrap();
+        assert_eq!(fact.split(" this month").next(), Some(want), "{used} {cap}");
+    }
+}
+
 // Property: 1.6 TB in 10 days, 160 GB a day, reach a cap of 2 TB after 12.5 days: the line gives the day with `!`; a
 // cap that is reached says so, and one that the mean rate reaches a second after the end of the month is not reached in
 // it. Source of truth: the arithmetic here, docs/spec/flow.md#transfer (the calendar month in UTC) and

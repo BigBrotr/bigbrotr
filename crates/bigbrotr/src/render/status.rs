@@ -427,7 +427,7 @@ pub(super) fn history_done(style: &Style, c: &CollectStatus) -> Vec<String> {
     facts
 }
 
-/// `0.4 of 2TB this month`, and with `!` the day the cap is reached before the month ends.
+/// `0.4 of 1.5TB this month`, and with `!` the day the cap is reached before the month ends.
 fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let Some(t) = &doc.traffic else {
         return;
@@ -445,17 +445,12 @@ fn traffic(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     s.row("traffic", &[facts]);
 }
 
-/// `used` in the unit of `cap`, without the unit; with its own unit when it is under a tenth of that one.
+/// `used` in the unit of the text of `cap`, which stands beside it, so it names no unit of its own.
 fn used_of(used: u64, cap: u64) -> String {
-    const TB: u64 = 1_000_000_000_000;
-    const GB: u64 = 1_000_000_000;
-    let unit = [TB, GB].into_iter().find(|u| cap >= *u);
-    match unit {
-        Some(unit) if used >= unit / 10 || used == 0 => {
-            let tenths = (u128::from(used) * 10 + u128::from(unit / 2)) / u128::from(unit);
-            format!("{}.{}", tenths / 10, tenths % 10)
-        }
-        _ => disk_size(used),
+    let unit = size::unit(cap);
+    match (u128::from(used) * 10 + u128::from(unit / 2)) / u128::from(unit) {
+        0 if used > 0 => "less than 0.1".to_owned(),
+        tenths => format!("{}.{}", tenths / 10, tenths % 10),
     }
 }
 

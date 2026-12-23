@@ -505,9 +505,9 @@ mod tests {
         assert_eq!(thousands(999), "999");
     }
 
-    // Property: a size on a disk has the digits that a reader needs and no more, and a count of a million or more is short on a terminal alone, at each boundary and at the largest
-    // value. Source of truth: the examples of docs/spec/cli.md#status, #first-screen and #output, the units of
-    // docs/spec/config.md#resources; the rest by hand.
+    // Property: a size on a disk has the digits that a reader needs and no more, and a count of a million or more is
+    // short on a terminal alone, at each boundary and at the largest value. Source of truth: the examples of
+    // docs/spec/cli.md#status, #first-screen and #output; the rest by hand.
     #[test]
     fn short_sizes_and_counts() {
         for (b, want) in [

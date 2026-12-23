@@ -3,7 +3,7 @@
 //! cut. `Screen` is the one place that measures and breaks a line, so no renderer counts columns.
 
 use super::form::DOT;
-use super::inert::ascii;
+use super::inert::columns;
 use super::mark::Mark;
 use crate::cli::Style;
 
@@ -148,8 +148,7 @@ impl<'a> Screen<'a> {
     }
 }
 
-/// The columns of `text` on a terminal: a color sequence has none, and a character has those of its ASCII form, the
-/// widest that a terminal shows for it (docs/spec/cli.md#output).
+/// The columns of `text` on a terminal: a color sequence has none, a character those of `inert::columns`.
 pub(crate) fn width(text: &str) -> usize {
     pieces(text).map(|(_, w)| w).sum()
 }
@@ -166,12 +165,8 @@ fn pieces(text: &str) -> impl Iterator<Item = (&str, usize)> {
         };
         let (piece, after) = rest.split_at(end);
         rest = after;
-        let columns = if first == '\x1b' {
-            0
-        } else {
-            ascii(piece).chars().count()
-        };
-        Some((piece, columns))
+        let width = if first == '\x1b' { 0 } else { columns(first) };
+        Some((piece, width))
     })
 }
 
@@ -284,7 +279,10 @@ mod tests {
         assert_eq!(words("a → bc de", 7), ["a → bc", "de"]);
         assert_eq!(words("a /long/paths b", 5), ["a", "/long", "/path", "s b"]);
         assert_eq!(words("abcde f", 5), ["abcde", "f"]);
-        assert_eq!(words("abcde→", 5), ["abcde", "→"]);
+        assert_eq!(words("àèìòù→", 5), ["àèìòù", "→"]);
+        assert_eq!(words("Обсерватория Nostr", 18), ["Обсерватория Nostr"]);
+        assert_eq!(words("Обсерватория Nostr", 17), ["Обсерватория", "Nostr"]);
+        assert_eq!((width("日本"), width("é"), width("≥")), (4, 1, 2));
         assert_eq!(words("", 5), [""]);
         assert_eq!(pad("ab", 4), "ab  ");
         assert_eq!(pad("abcd", 4), "abcd ");

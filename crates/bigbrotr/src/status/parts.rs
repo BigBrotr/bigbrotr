@@ -180,7 +180,7 @@ format_word!(DiskFormat, "bigbrotr.status.disk/1");
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub(crate) struct FreeMin {
-    /// As the file writes it: `auto`, `200GB`, `15%`.
+    /// `auto`, `15%`, or the size in its shortest text (`200GB`, `1.5TB`).
     pub(crate) setting: String,
     pub(crate) bytes: u64,
     /// The partition that `auto` follows; null for a size, a percent and the floor.
@@ -325,7 +325,7 @@ impl View {
         }
     }
 
-    /// `min`: `disk_free_min` as the file writes it, which the row does not hold.
+    /// `min`: `disk_free_min` of the file, which the row does not hold.
     pub(crate) fn disk_part(&self, min: DiskFreeMin) -> DiskDoc {
         let g = &self.governor;
         let guards = g.guards();
