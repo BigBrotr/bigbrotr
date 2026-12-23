@@ -339,11 +339,25 @@ struct Sweep {
     lacks: usize,
     /// The session of each relay under which the fetch asks the ids of a refetch (`Hub::refetch`).
     refetches: HashMap<RelayId, SessionId>,
-    /// The ids of a refetch none of whose relays could be asked at the last step, each since the first such step.
-    unasked: HashMap<EventId, SystemTime>,
+    /// The ids of a refetch none of whose relays could be asked at the last step with credit, each with the value of
+    /// `credited` at the first such step.
+    unasked: HashMap<EventId, Duration>,
+    /// How long the plan has had credit, step by step, and the time of the last step when it had some: at credit 0
+    /// nothing is asked, so that time is no wait for a relay.
+    credited: Duration,
+    credit_at: Option<SystemTime>,
 }
 
 impl Sweep {
+    /// The time with credit up to the plan step at `now`, which has credit or not.
+    fn credited(&mut self, now: SystemTime, credit: bool) -> Duration {
+        if let Some(at) = self.credit_at {
+            self.credited += now.duration_since(at).unwrap_or_default();
+        }
+        self.credit_at = credit.then_some(now);
+        self.credited
+    }
+
     /// A pass starts before the first row.
     fn begin(&mut self, looks: bool) {
         self.at = Some(None);
@@ -3201,20 +3215,24 @@ impl Runner {
     /// most one request of them a relay, and only on the turns that the sweep leaves and at relays with no other work,
     /// so no NIP-77 id waits for them. The store holds these ids, so what the map knows says nothing here: the stage
     /// reads the level of each body (`Hub::refetch`). An id none of whose relays could be asked for `REFETCH_WAIT`
-    /// loses its rows, or a relay that never comes back would hold the job for ever.
+    /// of the time with credit loses its rows, or a relay that never comes back would hold the job for ever.
     async fn refetch(&mut self) {
-        if self.credit() == 0 {
-            self.sweep.unasked.clear();
+        let credit = self.credit() > 0;
+        let clock = self.sweep.credited(self.now, credit);
+        if !credit {
             return;
         }
         if self.parts.keys.borrow().waiting > 0 || !self.parts.hub.page(SWEEP_PAGE) {
             return;
         }
-        let rows = self.parts.store.refetch_rows().await;
-        let rows = rows.unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "wanted rows of a refetch not read; read again at the next step");
-            Vec::new()
-        });
+        let rows = match self.parts.store.refetch_rows().await {
+            Ok(rows) => rows,
+            Err(e) => {
+                tracing::warn!(error = %e, "wanted rows of a refetch not read; read again at the next step");
+                self.parts.hub.leaving(&[]);
+                return;
+            }
+        };
         let same = |a: &wanted::Wanted, b: &wanted::Wanted| a.key.id == b.key.id;
         let ids: Vec<EventId> = rows.chunk_by(same).map(|w| EventId(w[0].key.id)).collect();
         // Also with no row: the hub keeps no id for the page any more.
@@ -3248,8 +3266,8 @@ impl Runner {
                 .filter(|r| askable.contains(r))
                 .collect();
             if holders.is_empty() {
-                let since = *self.sweep.unasked.get(&id).unwrap_or(&self.now);
-                if self.now.duration_since(since).unwrap_or_default() >= REFETCH_WAIT {
+                let since = *self.sweep.unasked.get(&id).unwrap_or(&clock);
+                if clock.saturating_sub(since) >= REFETCH_WAIT {
                     lost.push(id);
                 } else {
                     unasked.insert(id, since);

@@ -159,10 +159,7 @@ async fn raise_then_refetch() {
         .chain([(imported, pseudo)])
         .collect();
     store_at(&db, &copies, Level::Lean).await;
-    let mark = "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins, lowered) \
-                SELECT kind, pubkey, created_at, id, content_len, 'meta', ins, 1 FROM events WHERE id = unhex(?)";
-    let mark = db.clickhouse().query(mark).bind(hex_of(lowered));
-    mark.execute().await.unwrap();
+    db.lower(&lowered.id).await;
     let before = stored(&db).await;
     assert_eq!(before.len(), 15);
     assert!(
@@ -416,13 +413,10 @@ async fn a_prune_beside_it_brings_nothing_back() {
     command(&db, "30023", false).await;
     step(&db).await;
     assert_eq!(wanted_rows(&db, relay).await, 3);
-    let lowered = "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins, lowered) \
-                   SELECT kind, pubkey, created_at, id, content_len, 'meta', ins, 1 FROM events WHERE id = unhex(?)";
+    db.lower(&events[1].id).await;
     let deleted = "DELETE FROM events WHERE id = unhex(?) SETTINGS lightweight_deletes_sync = 2";
-    for (sql, e) in [(lowered, &events[1]), (deleted, &events[0])] {
-        let statement = db.clickhouse().query(sql).bind(hex_of(e));
-        statement.execute().await.unwrap();
-    }
+    let deleted = db.clickhouse().query(deleted).bind(hex_of(&events[0]));
+    deleted.execute().await.unwrap();
 
     let mut role = refetch_only(&db, &own.relays).await;
     to_its_end(&mut role, &db).await;
@@ -518,5 +512,48 @@ async fn a_relay_that_left_ends_the_wait() {
     }
     assert_eq!(wanted_rows(&db, left).await, 0);
     assert_eq!(to_its_end(&mut role, &db).await, (1, 1, 0));
+    role.stop().await;
+}
+
+// Property: the time at credit 0 is no part of the hour that an id waits for a relay, and it does not start that hour
+// again: with every third step at credit 0 the row stays for 3,000 s with credit, 4,200 s of the plan's clock, and goes
+// at 3,600 s with credit, so the job ends. The one relay of the event is dormant. Source of truth: `wanted` at the steps
+// of the plan, 600 s each.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn credit_0_stops_the_hour_of_an_id() {
+    let db = TempDb::new().await;
+    let events = of_kind(1, LONG, NOV_1);
+    let mut own = Own::default();
+    own.add(&db, &[], ReplayClass::Paged, None).await;
+    let left = db
+        .store()
+        .relay_id(&canonical("ws://left.test").unwrap(), "operator")
+        .await
+        .unwrap();
+    store_at(&db, &[(&events[0], left)], Level::Lean).await;
+    raised(&db).await;
+    command(&db, "30023", false).await;
+    step(&db).await;
+    set_state(&db, left, "dormant").await;
+    let wiring = Wiring {
+        every: Duration::from_secs(86_400),
+        ..Wiring::default()
+    };
+    let mut role = Role::start_with(&db, &own.relays, NO_HISTORY, wiring).await;
+    let mut rows = Vec::new();
+    while role.steps() < 11 {
+        let credit = if (role.steps() + 1) % 3 == 0 {
+            0
+        } else {
+            CREDIT
+        };
+        role.credit.set(credit);
+        role.step_and_epoch().await;
+        rows.push((role.steps(), wanted_rows(&db, left).await));
+    }
+    let gone = rows.iter().find(|(_, n)| *n == 0).map(|(step, _)| *step);
+    assert_eq!(gone, Some(10), "{rows:?}");
+    role.credit.set(CREDIT);
+    assert_eq!(to_its_end(&mut role, &db).await, (0, 1, 0));
     role.stop().await;
 }

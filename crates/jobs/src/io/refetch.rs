@@ -37,6 +37,9 @@ const ROOM: i64 = 16_000;
 /// The relays asked for an id, at most, those that served or announced it last (start value). With `PAGE` and `ROOM` a
 /// job has at most 32,000 rows.
 const HOLDERS: usize = 8;
+/// The pages of one step, at most (start value): a kind whose events have no relay to ask fills no room, and the other
+/// light jobs of maintain start between two steps.
+const PAGES: usize = 50;
 /// The events of one slice of `refetch_held`, which the engine holds in memory.
 const SLICE: u64 = 2_000_000;
 
@@ -523,8 +526,8 @@ struct Holders {
     relays: Vec<u32>,
 }
 
-/// One step of the oldest refetch: it starts it, writes pages while the job has room in `wanted`, and ends it once
-/// every page is written and no row of it is left.
+/// One step of the oldest refetch: it starts it, writes at most `PAGES` pages while the job has room in `wanted`, and
+/// ends it once every page is written and no row of it is left.
 pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
     let mut session = Session::open(job).await?;
     let at = "read the refetches";
@@ -559,7 +562,10 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
         }
     };
     let relays: HashSet<u32> = active(&session).await?.into_iter().collect();
-    while let Some(part) = progress.parts.first().cloned() {
+    for _ in 0..PAGES {
+        let Some(part) = progress.parts.first().cloned() else {
+            break;
+        };
         if wanted::count_refetch(&session.pg, id).await? > ROOM {
             return Ok(Step::Runs(kind));
         }
@@ -582,7 +588,7 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
             return Ok(Step::Runs(kind));
         }
     }
-    if wanted::count_refetch(&session.pg, id).await? > 0 {
+    if !progress.parts.is_empty() || wanted::count_refetch(&session.pg, id).await? > 0 {
         return Ok(Step::Runs(kind));
     }
     let end = end(job, kind, level, args.since, &progress).await?;

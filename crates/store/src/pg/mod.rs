@@ -404,12 +404,7 @@ impl Store {
     pub async fn drop_refetch(&self, ids: &[EventId]) -> Result<u64, Error> {
         let ids: &[&[u8]] = &ids.iter().map(|id| &id.0[..]).collect::<Vec<_>>();
         self.postgres_run(Again::Always, |pg| async move {
-            pg.execute(
-                "DELETE FROM wanted WHERE job IS NOT NULL AND id = ANY($1)",
-                &[&ids],
-            )
-            .await
-            .map_err(pg_error("delete the wanted rows of a refetch"))
+            wanted::drop_refetch(pg, ids).await
         })
         .await
     }

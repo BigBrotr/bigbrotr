@@ -7,6 +7,7 @@
 use std::time::SystemTime;
 
 use tokio_postgres::GenericClient;
+use tokio_postgres::types::ToSql;
 
 use super::get;
 use crate::{Error, pg_error};
@@ -35,8 +36,8 @@ fn columns(keys: &[Key]) -> (Vec<&[u8]>, Vec<i32>) {
 }
 
 /// Adds the ids that `relay` announced at `at`. An id already wanted from that relay keeps its row and its
-/// attempts; the row of a refetch gives its place, as its id is stored no more, and the triggers count the new one.
-/// Returns the rows added.
+/// attempts; the row of a refetch gives its place, as its id is stored no more, and the triggers count the new one:
+/// the insert runs again without it. Returns the rows added.
 pub async fn insert(
     c: &impl GenericClient,
     relay: i32,
@@ -44,19 +45,22 @@ pub async fn insert(
     ids: &[[u8; 32]],
 ) -> Result<u64, Error> {
     let ids: Vec<&[u8]> = ids.iter().map(|id| &id[..]).collect();
-    c.execute(
-        "DELETE FROM wanted WHERE job IS NOT NULL AND relay = $2 AND id = ANY($1)",
-        &[&ids, &relay],
-    )
-    .await
-    .map_err(pg_error("insert wanted rows"))?;
-    c.execute(
-        "INSERT INTO wanted (id, relay, at) SELECT id, $2, $3 FROM unnest($1::bytea[]) AS u(id) \
-         ON CONFLICT (id, relay) DO NOTHING",
-        &[&ids, &relay, &at],
-    )
-    .await
-    .map_err(pg_error("insert wanted rows"))
+    let add = async || {
+        c.execute(
+            "INSERT INTO wanted (id, relay, at) SELECT id, $2, $3 FROM unnest($1::bytea[]) AS u(id) \
+             ON CONFLICT (id, relay) DO NOTHING",
+            &[&ids, &relay, &at],
+        )
+        .await
+        .map_err(pg_error("insert wanted rows"))
+    };
+    let added = add().await?;
+    if usize::try_from(added).is_ok_and(|n| n == ids.len())
+        || delete_refetched(c, "id = ANY($1) AND relay = $2", &[&ids, &relay]).await? == 0
+    {
+        return Ok(added);
+    }
+    Ok(added + add().await?)
 }
 
 /// Adds the rows of `keys`, in key order, for the refetch `job`. An id that a NIP-77 session already wants from the
@@ -80,7 +84,27 @@ pub async fn insert_refetch(
 
 /// Deletes every row of the refetch `job`. Returns the rows deleted.
 pub async fn delete_refetch(c: &impl GenericClient, job: i64) -> Result<u64, Error> {
-    c.execute("DELETE FROM wanted WHERE job = $1", &[&job])
+    delete_refetched(c, "job = $1", &[&job]).await
+}
+
+/// Deletes the rows of refetches for each id of `ids`. Returns the rows deleted.
+pub async fn drop_refetch(c: &impl GenericClient, ids: &[&[u8]]) -> Result<u64, Error> {
+    delete_refetched(c, "id = ANY($1)", &[&ids]).await
+}
+
+/// Deletes the rows of refetches that `of` names. It locks them in key order, as every statement on several rows of
+/// `wanted` takes them: two at once on the same rows end in no deadlock.
+async fn delete_refetched(
+    c: &impl GenericClient,
+    of: &str,
+    params: &[&(dyn ToSql + Sync)],
+) -> Result<u64, Error> {
+    let sql = format!(
+        "DELETE FROM wanted w USING (SELECT id, relay FROM wanted WHERE job IS NOT NULL AND {of} \
+                                     ORDER BY id, relay FOR UPDATE) AS d \
+         WHERE w.id = d.id AND w.relay = d.relay"
+    );
+    c.execute(&sql, params)
         .await
         .map_err(pg_error("delete the wanted rows of a refetch"))
 }

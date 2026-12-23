@@ -393,3 +393,33 @@ async fn cancel_leaves_no_row() {
         assert_eq!(pg(&rig, WANTED).await, other);
     }
 }
+
+// Property: a kind whose events have no relay to ask is read in steps of 50 pages of 2,000 events, so another light job
+// of maintain can start between two; no event is counted twice and the job ends with no row written. Source of truth:
+// the 101,000 events of this test, by its SQL, and none in `sightings`.
+#[tokio::test]
+async fn events_with_no_holder_are_read_in_steps() {
+    let rig = raised().await;
+    rig.ch(&format!(
+        "INSERT INTO events (kind, pubkey, created_at, id, content_len, level, ins) \
+         SELECT 30023, unhex('{}'), {T}, unhex(leftPad(hex(number), 64, '0')), 1, 'lean', {D} FROM numbers(101000)",
+        hex32(1, 0)
+    ))
+    .await;
+    run(&rig, "--kinds 30023").await.unwrap();
+    assert_eq!(step(&rig).await, Step::Runs(Kind(30_023)));
+    let read = "SELECT checkpoint->>'no_holder' FROM job";
+    assert_eq!(pg(&rig, read).await, ["100000"]);
+    let Step::Ended {
+        events,
+        no_holder,
+        end,
+        ..
+    } = step(&rig).await
+    else {
+        panic!("the job goes on");
+    };
+    assert_eq!((events, no_holder), (101_000, 101_000));
+    assert_eq!((end.raised, end.not_served), (0, 0));
+    assert_eq!(pg(&rig, WANTED).await, Vec::<String>::new());
+}

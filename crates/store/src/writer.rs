@@ -38,6 +38,8 @@ pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter};
 pub(crate) use level::Rewrite;
+#[cfg(feature = "testkit")]
+pub(crate) use level::lower;
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
 pub use transitions::{Retention, Transition};

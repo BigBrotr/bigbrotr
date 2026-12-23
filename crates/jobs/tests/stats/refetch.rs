@@ -48,8 +48,8 @@ async fn state(rig: &Rig) -> String {
 
 // Property: the mark of a kind raised from `meta` stays `waiting` while a refetch of the kind waits or runs, also past
 // the day that a mark waits with none, and richer rows that came late wait too; the rebuild runs as soon as the refetch
-// has ended, with the targets that it brought, and at once after a cancel. A refetch that ended before the raise ends
-// no wait. Source of truth: docs/spec/statistics.md#level-raise, with the times and the rows of this test.
+// has ended, with the targets that it brought, and at once after a cancel. A refetch that started before the raise read
+// the old levels and ends no wait, also when it ended after it. Source of truth: docs/spec/statistics.md#level-raise, with the times and the rows of this test.
 #[tokio::test]
 async fn level_raise_waits() {
     let rig = rig().await;
@@ -83,12 +83,12 @@ async fn level_raise_waits() {
     assert_eq!(rig.read(targets).await, [hex32(3, 3)]);
     assert_eq!(state(&rig).await, "done 0");
 
-    rig.pg("UPDATE job SET ended = ended - interval '2 hours' WHERE name = 'refetch:5'")
+    rig.pg("UPDATE job SET started = started - interval '2 hours' WHERE name = 'refetch:5'")
         .await;
     mark(&rig, hour).await;
     assert!(
         trigger(&rig, D).await.is_none(),
-        "the refetch was before the raise"
+        "the refetch started before the raise"
     );
     command(&rig, false).await;
     command(&rig, true).await;
