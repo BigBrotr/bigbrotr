@@ -233,7 +233,8 @@ pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
     if !leaving.months.is_empty() {
         leaving.tables = losing_with(table)?;
         for read in table.after().iter().filter(|_| !table.keeps()) {
-            if counted(job, find(read)?, &gone).await?.0 == leaving.months {
+            let (held, _) = counted(job, find(read)?, &gone).await?;
+            if leaving.months.iter().all(|month| held.contains(month)) {
                 leaving.made_from.push(read);
             }
         }
@@ -951,7 +952,8 @@ impl Rebuild<'_> {
         Ok(read)
     }
 
-    /// Step 7. `lost`: `uncounted` of the table before its rows went in place.
+    /// Step 7. `lost`: `uncounted` of the table. One that is made from another table gives it before its new rows are in
+    /// place, because they no longer have these months.
     async fn end(
         &self,
         table: Table,

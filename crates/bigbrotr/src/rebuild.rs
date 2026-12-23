@@ -227,7 +227,7 @@ fn confirmed<T>(
 ) -> Result<T, Failure> {
     check(&Action {
         title: "rebuild --drop-removed",
-        effect: "deletes numbers that cannot be computed again",
+        effect: "takes removed months out of the table",
         command: &format!("bigbrotr rebuild {table} --drop-removed"),
         name: table,
         also: None,

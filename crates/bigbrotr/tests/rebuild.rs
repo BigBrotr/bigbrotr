@@ -1169,6 +1169,87 @@ async fn months_go_with_the_table_that_lost_them() {
     assert_eq!(months().await, [left.clone(), left]);
 }
 
+// Property: while `author_day` has the removed months, `--drop-removed` of `active_authors` or `author_cohort` takes
+// nothing for good, and neither the plan nor the refusal says so: they name `author_day`, also when that one has a removed
+// month more, the time before 2020, which `author_cohort` never has. The next plain rebuild gives every row back. Once
+// `author_day` lost the months, the plan says that they go for good. Source of truth: docs/spec/cli.md#rebuild, the rows
+// before by this test's SQL.
+#[tokio::test]
+async fn months_still_in_the_source_come_back() {
+    let (db, collect) = observed().await;
+    observe(&db, 7, 1_500_000_000, &[(1, INS)]).await;
+    ran(&db, &collect, &["rebuild", "author_day", "-q"]).await;
+    ran(&db, &collect, &["rebuild", "active_authors", "-q"]).await;
+    ran(&db, &collect, &["rebuild", "author_cohort", "-q"]).await;
+    let collect = prune_2024(&db, collect).await;
+    let every = async || {
+        let active = "SELECT concat(toString(period), ' ', toString(start), ' ', toString(n)) FROM active_authors FINAL";
+        let cohort = "SELECT concat(toString(class), ' ', toString(month), ' ', key, ' ', toString(sum(authors))) \
+                      FROM author_cohort GROUP BY class, month, key";
+        [rows(&db, active).await, rows(&db, cohort).await]
+    };
+    let before = every().await;
+    assert!(before[0].iter().any(|row| row.contains(" 2017-")));
+    assert!(!before[1].iter().any(|row| row.contains(" 2017-")));
+    let of: [(&str, [&[&str]; 3]); 2] = [
+        (
+            "active_authors",
+            [
+                &["rebuild", "active_authors", "--drop-removed"],
+                &[
+                    "rebuild",
+                    "active_authors",
+                    "--drop-removed",
+                    "--confirm=active_authors",
+                ],
+                &["rebuild", "active_authors", "-q"],
+            ],
+        ),
+        (
+            "author_cohort",
+            [
+                &["rebuild", "author_cohort", "--drop-removed"],
+                &[
+                    "rebuild",
+                    "author_cohort",
+                    "--drop-removed",
+                    "--confirm=author_cohort",
+                ],
+                &["rebuild", "author_cohort", "-q"],
+            ],
+        ),
+    ];
+    for (nth, (table, [asks, drop, plain])) in of.into_iter().enumerate() {
+        let out = with_go_ahead(&db, &collect, asks).await;
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        let said = String::from_utf8_lossy(&out.stdout).into_owned() + &stderr(&out);
+        let again = format!(
+            "these months are still in author_day: a later run of {table} counts them again\n"
+        );
+        assert!(said.contains(&again), "{said}");
+        assert!(!said.contains("cannot be computed again"), "{said}");
+        ran(&db, &collect, drop).await;
+        assert_ne!(every().await[nth], before[nth], "{table}");
+        ran(&db, &collect, plain).await;
+        assert_eq!(every().await, before, "{table}");
+    }
+
+    let drop = &[
+        "rebuild",
+        "author_day",
+        "--drop-removed",
+        "--confirm=author_day",
+        "-q",
+    ];
+    ran(&db, &collect, drop).await;
+    for (_, [asks, ..]) in of {
+        let out = with_go_ahead(&db, &collect, asks).await;
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.ends_with(&format!("{FOR_GOOD}\n")), "{text}");
+    }
+}
+
 // Property: `author_kind` has no month in its rows, so every rebuild of it counts the record as it is, with no question:
 // `--drop-removed` names the removed months before the run, and `--dry-run` alone; a plain rebuild names them too. None of
 // them says that the rows stay, and each run ends with the months. A table made from it says which tables it counts.
