@@ -368,7 +368,8 @@ async fn import_at_meta_pruned() {
 }
 
 // Property: `prune --kinds 7 --to meta` takes the tags of the stored reactions, so the references are `null` from there,
-// while every period is at `full`; `--to lean` keeps the tags, and the numbers. The marks, of other kinds, stay known.
+// also with the file back at `full` and no start of collect in between, so no period at `meta`; `--to lean` keeps the
+// tags, and the numbers. The marks, of other kinds, stay known.
 // Source of truth: docs/spec/data.md#prune ("Order of `--to`"), docs/spec/api.md#res-event, and direct SQL over the bodies.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_kind_pruned_to_meta() {
@@ -379,14 +380,14 @@ async fn a_kind_pruned_to_meta() {
     imported(&here, &own, Some("own")).await;
     requests_read(&here).await;
     let q = core(&here).await;
-    for to in [Poorer::Lean, Poorer::Meta] {
+    for (to, stores) in [(Poorer::Lean, Level::Lean), (Poorer::Meta, Level::Meta)] {
         let before = counted(&here, &note).await;
         assert_eq!(before.0.unwrap().reactions, 1);
         let action = Action::Kinds {
             list: KindList::parse("7").unwrap(),
             to: Some(to),
             before: None,
-            stores: vec![Level::Lean],
+            stores: vec![stores],
         };
         let name = action.name();
         let doc = prune::apply(here.db.store(), action, Some(&name), false).await;
