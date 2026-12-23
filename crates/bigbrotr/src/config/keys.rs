@@ -20,9 +20,13 @@ pub(crate) enum Service {
 }
 
 /// One key of the file.
+#[derive(Clone, Copy)]
 pub(crate) struct Key {
     pub(super) table: &'static str,
     pub(super) name: &'static str,
+    /// The release that added it, as docs/spec/config.md names it: `v0.5` is a stage before the first release `0.1.0`,
+    /// a key of a later release has its version, `0.2.0`.
+    pub(super) release: &'static str,
     /// The column "Read by" of docs/spec/config.md#reload in this release. A service that is not here runs on the
     /// default, whatever the file says.
     pub(super) readers: &'static [Service],
@@ -46,6 +50,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "relays",
+        release: "v0.1",
         readers: &[Collect, Census, Maintain],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("collect.relays", item, true) {
@@ -62,6 +67,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "networks",
+        release: "v0.1",
         readers: &[Collect, Census, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(networks) = file.networks(item) {
@@ -73,6 +79,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "since",
+        release: "v0.2",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(since) = file.since(item) {
@@ -84,6 +91,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "keep",
+        release: "v0.4",
         readers: &[Collect, Maintain],
         read: |file, item, config| {
             if let Some(keep) = file.keep(item) {
@@ -95,6 +103,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "provenance",
+        release: "v0.3",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(provenance) = file.provenance(item) {
@@ -106,6 +115,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "default",
+        release: "v0.3",
         readers: &[Collect, Census],
         read: |file, item, config| {
             if let Some(level) = file.level("collect.default", "default", item) {
@@ -118,6 +128,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "kinds",
+        release: "v0.3",
         readers: &[Collect, Census],
         read: |file, item, config| {
             if let Some(rules) = file.table("collect.kinds", item) {
@@ -129,6 +140,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "max_event_size",
+        release: "v0.1",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(bytes) = file.event_size(item) {
@@ -140,6 +152,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "collect",
         name: "auth",
+        release: "v0.5",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(auth) = file.auth(item) {
@@ -151,6 +164,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "identity",
         name: "name",
+        release: "v0.4",
         readers: &[Collect, Census, Maintain],
         read: |file, item, config| config.identity.name = file.identity_name(item),
         write: |c| c.identity.name.as_deref().map(string),
@@ -158,6 +172,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "identity",
         name: "contact",
+        release: "v0.5",
         readers: &[Collect, Census, Maintain],
         read: |file, item, config| config.identity.contact = file.contact(item),
         write: |c| c.identity.contact.as_deref().map(string),
@@ -165,6 +180,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "identity",
         name: "nip05",
+        release: "v0.5",
         readers: &[Collect, Census, Maintain],
         read: |file, item, config| config.identity.nip05 = file.nip05(item),
         write: |c| c.identity.nip05.as_deref().map(string),
@@ -172,6 +188,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "identity",
         name: "licence",
+        release: "v0.4",
         readers: &[],
         read: |file, item, config| config.identity.licence = file.licence(item),
         write: |c| c.identity.licence.as_deref().map(string),
@@ -179,6 +196,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "resources",
         name: "memory",
+        release: "v0.1",
         readers: &[Collect, Maintain, Migrate],
         read: |file, item, config| config.memory = file.memory(item),
         write: |c| c.memory.map(|bytes| string(&size::text(bytes))),
@@ -186,6 +204,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "resources",
         name: "connections",
+        release: "v0.1",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(connections) = file.connections(item) {
@@ -202,6 +221,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "resources",
         name: "disk_free_min",
+        release: "v0.2",
         readers: &[Collect, Maintain],
         read: |file, item, config| {
             if let Some(min) = file.disk_free_min(item) {
@@ -219,6 +239,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "resources",
         name: "bandwidth",
+        release: "v0.2",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(limit) = file.limit("resources.bandwidth", item, Quantity::Rate) {
@@ -235,6 +256,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "resources",
         name: "transfer_per_month",
+        release: "v0.3",
         readers: &[Collect],
         read: |file, item, config| {
             if let Some(limit) = file.limit("resources.transfer_per_month", item, Quantity::Size) {
@@ -251,6 +273,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "resources",
         name: "new_connections_per_second",
+        release: "v0.3",
         readers: &[Collect, Census],
         read: |file, item, config| {
             if let Some(n) = file.new_connections(item) {
@@ -262,6 +285,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census",
         name: "canary",
+        release: "v0.3",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("census.canary", item, false) {
@@ -273,6 +297,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census",
         name: "directories",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(directories) = file.directories(item) {
@@ -284,6 +309,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census",
         name: "write_probe",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(flag) = file.flag("census.write_probe", item) {
@@ -295,6 +321,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census",
         name: "geo_database",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             config.census.geo_database = file.database("census.geo_database", item);
@@ -304,6 +331,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census",
         name: "asn_database",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             config.census.asn_database = file.database("census.asn_database", item);
@@ -313,6 +341,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census",
         name: "geohash_precision",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(digits) = file.geohash_precision(item) {
@@ -324,6 +353,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census.publish",
         name: "enabled",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(flag) = file.flag("census.publish.enabled", item) {
@@ -335,6 +365,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census.publish",
         name: "relays",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("census.publish.relays", item, false) {
@@ -346,6 +377,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census.publish",
         name: "key_file",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| config.publish.key_file = file.key_file(item),
         write: |c| Some(string(c.publish.key_file.as_deref().unwrap_or(""))),
@@ -353,6 +385,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census.publish",
         name: "extended",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(flag) = file.flag("census.publish.extended", item) {
@@ -364,6 +397,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "census.publish",
         name: "vantage",
+        release: "v0.5",
         readers: &[Census],
         read: |file, item, config| {
             if let Some(vantage) = file.vantage(item) {
@@ -375,6 +409,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "rank",
         name: "seeds",
+        release: "v0.10",
         readers: &[Maintain, Collect, Migrate],
         read: |file, item, config| {
             if let Some(seeds) = file.seeds(item) {
@@ -389,6 +424,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "rank.publish",
         name: "enabled",
+        release: "v0.10",
         readers: &[Maintain, Census],
         read: |file, item, config| {
             if let Some(flag) = file.flag("rank.publish.enabled", item) {
@@ -400,6 +436,7 @@ pub(crate) const KEYS: &[Key] = &[
     Key {
         table: "rank.publish",
         name: "relays",
+        release: "v0.10",
         readers: &[Maintain, Census],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("rank.publish.relays", item, false) {

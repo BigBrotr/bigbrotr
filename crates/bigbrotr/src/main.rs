@@ -368,6 +368,8 @@ fn machine(cmd: &StoreCmd, global: &Global) -> Option<Machine> {
 fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
     let users = matches!(&cmd, StoreCmd::Migrate(m) if !m.dry_run);
     let machine = machine(&cmd, global);
+    let dry_run = matches!(&cmd, StoreCmd::Migrate(m) if m.dry_run);
+    let config = dry_run.then(|| config::changes(&global.config, date::Date::today()));
     let ((ch, pg), runtime) = match engines_and_runtime(out) {
         Ok(ready) => ready,
         Err(code) => return code,
@@ -392,7 +394,8 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         Ok(report)
     });
     match report {
-        Ok(Report::Migrate(doc)) => {
+        Ok(Report::Migrate(store)) => {
+            let doc = doc::MigrateDoc { store, config };
             out.document(&doc, |style| render::migrate::migrate(&doc, style))
         }
         Ok(Report::Ops(report)) => match out.document(&report, |style| render::ops(&report, style))

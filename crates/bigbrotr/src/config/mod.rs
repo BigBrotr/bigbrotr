@@ -5,6 +5,7 @@
 
 pub(crate) mod build;
 mod census;
+mod changes;
 mod derived;
 pub(crate) mod estimate;
 pub(crate) mod filters;
@@ -37,6 +38,7 @@ use crate::date::Date;
 use crate::init::answers::shown;
 use crate::key::{KeyFile, Needs};
 pub(crate) use census::{Census, Directory, Publish};
+pub(crate) use changes::{Changes, RemovedKey, changes};
 #[cfg(test)]
 pub(crate) use derived::COLD_PER_RELAY;
 use derived::Load;
@@ -457,6 +459,8 @@ struct File {
     /// The byte offset of the value of each key written in the file: an origin names its line, a finding about
     /// the value its line and column.
     origins: HashMap<String, Origin>,
+    /// The keys and tables that this build does not read, each with its byte offset.
+    unread: Vec<(usize, RemovedKey)>,
     /// A `since` after it is an error.
     today: Date,
     /// The service that starts from the file: it takes the keys of its rows and no other, and runs the checks whose
@@ -465,7 +469,7 @@ struct File {
 }
 
 /// Where the file gives a value, and the value as written: the text of a string, the digits of a number; empty for a
-/// list and a table.
+/// list, a table and a text that holds a secret key.
 struct Origin {
     at: usize,
     written: String,
@@ -475,7 +479,7 @@ impl Origin {
     fn of(item: &Item<'_>, text: &str) -> Origin {
         let at = item.span();
         let written = match item.get_ref() {
-            DeValue::String(s) => s.to_string(),
+            DeValue::String(s) if !holds_secret_key(item.get_ref()) => s.to_string(),
             DeValue::Integer(_) => text.get(at.clone()).unwrap_or_default().to_owned(),
             _ => String::new(),
         };
@@ -486,6 +490,8 @@ impl Origin {
     }
 }
 
+/// The place of a key that stands in no table.
+const TOP_LEVEL: &str = "the top level";
 const KINDS_KEYS: &[&str] = &["encrypted", "regular", "replaceable", "addressable"];
 /// The most of `new_connections_per_second`: at it collect opens the 2,212 sockets of the example file in about 6 s,
 /// so a larger value paces nothing.
@@ -529,6 +535,7 @@ impl File {
             notes: Vec::new(),
             needs: Needs::default(),
             origins: HashMap::new(),
+            unread: Vec::new(),
             today,
             service,
         }
@@ -785,11 +792,12 @@ impl File {
                 continue;
             };
             if self.reads(&[&path]) {
+                let origin = Origin::of(item, &self.text);
+                self.origins.insert(path.clone(), origin);
                 if holds_secret_key(item.get_ref()) {
                     self.secret_key(&path, item);
                     continue;
                 }
-                self.origins.insert(path, Origin::of(item, &self.text));
                 (row.read)(self, item, config);
             }
         }
@@ -833,21 +841,34 @@ impl File {
         let whole = format!("[{path}]");
         match (release(&whole), release(&path)) {
             (Some(_), _) if is_empty_table(item) => {}
-            (Some(release), _) => self.later(&whole, at, release),
-            (None, Some(release)) => self.later(&format!("{name} in [{table}]"), at, release),
+            (Some(release), _) => self.later(&whole, whole.clone(), at, release),
+            (None, Some(release)) => {
+                let what = format!("{name} in [{table}]");
+                self.later(&what, format!("[{table}] {name}"), at, release);
+            }
             (None, None) if table.is_empty() => {
-                self.unknown(name, "the top level", candidates, at);
+                self.unknown(name, TOP_LEVEL, candidates, at);
             }
             (None, None) => self.unknown(name, &format!("[{table}]"), candidates, at),
         }
     }
 
-    fn later(&mut self, what: &str, at: usize, release: &str) {
+    /// An error at `at` of what this build does not read; `name` is what `migrate --dry-run` calls it.
+    fn unread(&mut self, name: String, key: &str, at: usize, rule: &str, message: String) {
+        let removed = RemovedKey {
+            key: name,
+            message: message.clone(),
+        };
+        self.unread.push((at, removed));
+        self.error_at(key, at, rule, message);
+    }
+
+    fn later(&mut self, what: &str, name: String, at: usize, release: &str) {
         let message = format!(
             "{what} is read from {release}; this binary is bigbrotr {} ({RELEASE}); remove it",
             env!("CARGO_PKG_VERSION")
         );
-        self.error_at(what, at, "later-release", message);
+        self.unread(name, what, at, "later-release", message);
     }
 
     fn unknown(&mut self, key: &str, place: &str, candidates: &[&str], at: usize) {
@@ -862,7 +883,12 @@ impl File {
                 "unknown key `{key}` in {place}; remove it (every key: docs/spec/config.md)"
             ),
         };
-        self.error_at(key, at, "unknown-key", message);
+        let name = if place == TOP_LEVEL {
+            key.to_owned()
+        } else {
+            format!("{place} {key}")
+        };
+        self.unread(name, key, at, "unknown-key", message);
     }
 
     /// An `[alerts]` table, or a key `notify_url` or `heartbeat_url` in any table: the message names the secret file
@@ -872,7 +898,8 @@ impl File {
             let name = key.get_ref().as_ref();
             let at = key.span().start;
             if path.is_empty() && name == "alerts" {
-                self.error_at(
+                self.unread(
+                    "[alerts]".to_owned(),
                     "alerts",
                     at,
                     "alert-target",
@@ -885,7 +912,11 @@ impl File {
                     "{name} is an alert target, a credential that never goes in this file; remove the line and \
                      write the URL into the secret file {name} (docs/spec/deploy.md#monitoring)"
                 );
-                self.error_at(&format!("{path}{name}"), at, "alert-target", message);
+                let key = format!("{path}{name}");
+                let shown = path
+                    .strip_suffix('.')
+                    .map_or_else(|| name.to_owned(), |table| format!("[{table}] {name}"));
+                self.unread(shown, &key, at, "alert-target", message);
             }
             self.alert_targets_in(item.get_ref(), &format!("{path}{name}"));
         }
@@ -1676,6 +1707,10 @@ pub(crate) mod check_tests;
 #[cfg(test)]
 #[path = "../../tests/config/role.rs"]
 mod role_tests;
+
+#[cfg(test)]
+#[path = "../../tests/config/changes.rs"]
+mod changes_tests;
 
 #[cfg(test)]
 pub(crate) mod tests {

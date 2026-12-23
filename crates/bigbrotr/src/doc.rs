@@ -8,13 +8,19 @@ use serde::Serialize;
 
 use crate::around::Around;
 use crate::config::{
-    self, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays, Setting, kinds,
+    self, Changes, Checked, Config, Derived, DiskFreeMin, Finding, HistoryDownload, Relays,
+    Setting, kinds,
 };
 use crate::deploy::FilesPlan;
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
     let own = [
+        Document {
+            name: "migrate",
+            major: 1,
+            schema: || schemars::schema_for!(MigrateDoc),
+        },
         Document {
             name: "config.check",
             major: 1,
@@ -119,6 +125,17 @@ pub(crate) fn documents() -> Vec<Document> {
         .chain(bigbrotr_jobs::JobsCmd::documents())
         .chain(own)
         .collect()
+}
+
+/// `bigbrotr.migrate/1`: the document of the store, which knows no key of the file, then what the release of this binary
+/// changes in `bigbrotr.toml` (docs/spec/cli.md#migrate).
+#[derive(Debug, Serialize, JsonSchema)]
+pub(crate) struct MigrateDoc {
+    #[serde(flatten)]
+    pub(crate) store: bigbrotr_store::MigrateDoc,
+    /// With `--dry-run`: the keys that this release adds and the file of `-c` does not write, and the keys of the file
+    /// that this binary does not read; else `null`.
+    pub(crate) config: Option<Changes>,
 }
 
 /// `bigbrotr.config.check/1`: every value used with its origin, what memory becomes, the errors and the warnings
