@@ -2022,7 +2022,7 @@ async fn lagging<'a>(db: &'a TempDb, table: &'static [Job]) -> (Maintain<'a>, Re
 }
 
 /// The age `ms` as the metric shows it.
-#[allow(clippy::cast_precision_loss)]
+#[allow(clippy::as_conversions)] // 2^53 ms are 285,000 years.
 fn age(ms: i64) -> Option<f64> {
     Some(ms as f64 / 1000.0)
 }

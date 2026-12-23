@@ -14,6 +14,7 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::registry::Registry;
 
 use crate::date::unix_ms;
+use crate::render::form::float;
 
 const DAY_MS: i64 = 86_400_000;
 pub(crate) const STATS: &str = "stats";
@@ -46,9 +47,9 @@ impl Lag {
         let label = JobLabel { job };
         match ms {
             // A clock that went back is behind the time that it wrote: nothing waits for less than no time.
-            #[allow(clippy::cast_precision_loss)] // 2^53 ms are 285,000 years.
             Some(ms) => {
-                let _ = self.0.get_or_create(&label).set(ms.max(0) as f64 / 1000.0);
+                let ms = float(u64::try_from(ms).unwrap_or(0));
+                let _ = self.0.get_or_create(&label).set(ms / 1000.0);
             }
             None => {
                 let _ = self.0.remove(&label);
