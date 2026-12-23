@@ -5,23 +5,31 @@
 
 mod common;
 
-use bigbrotr_core::doc::{AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, Stored};
+#[allow(dead_code)]
+#[path = "../../store/tests/lookup/fixture.rs"]
+mod fixture;
+
+use std::collections::BTreeMap;
+
+use bigbrotr_core::doc::{
+    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, Sighting, Stored,
+};
 use bigbrotr_core::policy::{KindPolicy, Selector};
-use bigbrotr_core::{Kind, Level, PubKey};
-use bigbrotr_query::{Query, ReadError};
+use bigbrotr_core::{EventId, Kind, Level, PubKey};
+use bigbrotr_query::{Query, ReadError, Word};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 use common::{ANSWER, budget, database, done, query, query_storing, rebuild, run, too_broad};
+use fixture::{Rec, Ss};
 
 /// The insert day 2026-12-09, the last closed one.
 const D: u16 = 20_796;
 const DAY: u64 = 86_400;
 const A: [u8; 32] = [0xaa; 32];
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 5] = [
     "author_kind",
     "author_relay",
-    "coverage_span",
     "relay_declared",
     "relay_list",
     "write_relay_span",
@@ -87,11 +95,11 @@ async fn seen(db: &TempDb, n: u8, relay: u32, ins: u16) {
     .await;
 }
 
-/// The registry `wss://r<id>.example` of these addresses.
+/// The registry `wss://r<id>.example` of these addresses, each on the host of its number.
 async fn relays(db: &TempDb, ids: impl IntoIterator<Item = u32>) {
     let rows: Vec<String> = ids
         .into_iter()
-        .map(|id| format!("({id}, 'wss://r{id}.example', 'clearnet', 0, now64(3), 'seed')"))
+        .map(|id| format!("({id}, 'wss://r{id}.example', 'clearnet', {id}, now64(3), 'seed')"))
         .collect();
     run(
         db,
@@ -134,34 +142,31 @@ async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads
     .await;
 }
 
-/// The row of a relay in `coverage_span` by the job of the day `day`: `spans` as `(from, to, skipped)`.
-async fn covered(db: &TempDb, relay: u32, spans: &[(u64, u64, &str)], holes: &[u64], day: u16) {
-    let spans: Vec<String> = spans
-        .iter()
-        .map(|(from, to, skipped)| format!("({from}, {to}, [{skipped}])"))
-        .collect();
-    run(
-        db,
-        &format!(
-            "INSERT INTO coverage_span VALUES ({relay}, 'anon', 'req', [{}], {holes:?}, [], {day})",
-            spans.join(", ")
-        ),
-    )
-    .await;
+/// An `ok` session of collect on the address `relay`, which ended on the day `day`: it asked and covered `[from, to)`
+/// for every kind but the ephemeral ones.
+fn walk(id: u64, relay: u32, (from, to): (u64, u64), day: u16) -> Ss {
+    let ended = i64::from(day) * 86_400_000 + 110_000;
+    let mut s = Ss::ok(id, relay, "req", from, to, ended);
+    s.started = ended - 10_000;
+    s.skipped = vec![EPHEMERAL];
+    s
 }
 
-/// A session of collect on the address `relay` that ended on the day `day`.
-async fn session(db: &TempDb, relay: u32, day: u16) {
-    let started = u64::from(day) * DAY + 100;
-    run(
-        db,
-        &format!(
-            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
-             VALUES ({relay}, {relay}, 'anon', 'req', '{{}}', 0, 0, {started}, {}, 'ok')",
-            started + 10
-        ),
-    )
-    .await;
+/// `s` with this status, which covered nothing of what it asked.
+fn failed(status: &'static str, s: Ss) -> Ss {
+    Ss {
+        t_to: s.t_from,
+        status,
+        ..s
+    }
+}
+
+async fn sessions(db: &TempDb, sessions: Vec<Ss>) {
+    let rec = Rec {
+        sessions,
+        ..Rec::default()
+    };
+    rec.write(db).await;
 }
 
 /// The rows of the steps `current` and `author_kind` of the day job, from the events of the days up to `day`, and the
@@ -218,7 +223,7 @@ fn outbox(doc: &AuthorDoc) -> Vec<String> {
 
 const TAGS: &str = "[]";
 /// The kinds that a session of history always skips.
-const EPHEMERAL: &str = "(20000, 29999)";
+const EPHEMERAL: (u16, u16) = (20_000, 29_999);
 
 /// The author `A` with a list of the day before the window and one of 20 days ago:
 ///
@@ -281,21 +286,20 @@ async fn outbox_record() -> TempDb {
     event(&db, 13, near, 1, ago(12), TAGS).await;
 
     let end = start(0) + DAY;
-    let both = format!("{EPHEMERAL}, (30023, 30023)");
-    let spans = [
-        (start(100), start(6), EPHEMERAL),
-        (start(4), end, both.as_str()),
+    let whole = |relay: u32| walk(relay.into(), relay, (0, end), D - 1);
+    let mut read = vec![
+        walk(1, 1, (start(100), start(6)), D - 1),
+        Ss {
+            skipped: vec![EPHEMERAL, (30_023, 30_023)],
+            saturated: vec![ago(2)],
+            ..walk(2, 1, (start(4), end), D - 1)
+        },
+        failed("refused_auth", whole(6)),
+        // r5: collect stopped to read it before the window, and the census still checks it
+        walk(5, 5, (0, start(96)), D - 95),
     ];
-    covered(&db, 1, &spans, &[ago(2)], D).await;
-    for relay in [3, 4, 10] {
-        covered(&db, relay, &[(0, end, EPHEMERAL)], &[], D).await;
-    }
-    covered(&db, 6, &[], &[], D).await;
-    for relay in [1, 3, 4, 6, 10] {
-        session(&db, relay, D - 1).await;
-    }
-    // r5: collect stopped to read it before the window, and the census still checks it
-    session(&db, 5, D - 95).await;
+    read.extend([3, 4, 10].map(whole));
+    sessions(&db, read).await;
     run(
         &db,
         &format!(
@@ -420,33 +424,12 @@ async fn outbox_share_direct() {
     assert_eq!(outbox(&author(&q, b).await), ["r1 0/1 0"]);
     assert_eq!(outbox(&author(&q, c).await), ["r1 NoEvents"]);
 
-    // a prune by id takes the event 3, the one that r1 did not give, and has removed nothing yet
-    run(
-        &db,
-        &format!(
-            "INSERT INTO prune_keys VALUES (1, {}, unhex(repeat('03', 32)))",
-            ago(30)
-        ),
-    )
-    .await;
-    for (state, r1) in [("running", "r1 5/5 1"), ("done", "r1 5/6 0.8333")] {
-        run(
-            &db,
-            &format!(
-                "INSERT INTO prune_log VALUES (1, {}, 'id', '[]', ['events'], '{state}', 0, 0, now64(3))",
-                ago(0)
-            ),
-        )
-        .await;
-        assert_eq!(outbox(&author(&q, A).await)[0], r1, "{state}");
-    }
-
     // `prune --provenance --month 2026-10`, first still running
     for (state, step) in [("running", 0), ("done", 3)] {
         run(
             &db,
             &format!(
-                "INSERT INTO prune_log VALUES (2, {}, 'provenance', '[202610]', ['sightings'], '{state}', {step}, 4, \
+                "INSERT INTO prune_log VALUES (1, {}, 'provenance', '[202610]', ['sightings'], '{state}', {step}, 4, \
                  now64(3))",
                 ago(0)
             ),
@@ -472,40 +455,307 @@ async fn outbox_share_direct() {
         assert_eq!(outbox(&author(&q, A).await), removed, "{state}");
     }
 
-    // The next day closes: its job cuts the month out of the spans, and the rest of the day is not covered yet.
-    let (october, november) = (start(69), start(38));
-    let spans = [
-        (start(100), october, EPHEMERAL),
-        (november, start(6), EPHEMERAL),
-        (start(4), start(2), "(20000, 29999), (30023, 30023)"),
-    ];
-    covered(&db, 1, &spans, &[], D + 1).await;
+    // The next day closes, with the event 12, which r1 gave.
     close(&db, D + 1).await;
     assert_eq!(outbox(&author(&q, b).await), ["r1 Removed"]);
-    assert_eq!(outbox(&author(&q, A).await)[0], "r1 3/4 0.75");
+    assert_eq!(outbox(&author(&q, A).await)[0], "r1 4/5 0.8");
 }
 
-// Property (the race: the day closes between two reads): while the job writes the tables of the next day, the rows of
-// that day stand beside the checkpoint of the day before. A window that only the new row covers makes no miss of an
-// event that the relay gave on that day. Source of truth: the relay served every event of the author, by the rows
-// written here.
+/// What the outbox check says of the one event of an author on each relay: `seen`, `missed`, or the reason.
+fn verdicts(doc: &AuthorDoc) -> BTreeMap<String, String> {
+    let list = doc.relay_list.iter().flatten();
+    list.map(|r| {
+        let word = match (r.reason, r.seen) {
+            (Some(reason), _) => format!("{reason:?}"),
+            (None, Some(1)) => "seen".to_owned(),
+            (None, _) => "missed".to_owned(),
+        };
+        (r.relay.clone(), word)
+    })
+    .collect()
+}
+
+/// The presence of the event `n` on each relay that collect read, as the outbox check has to say it.
+async fn presences(q: &Query, n: u8) -> BTreeMap<String, String> {
+    let (id, at) = (EventId([n; 32]), i64::from(D + 1) * 86_400_000);
+    let mut out = BTreeMap::new();
+    for word in [Word::Seen, Word::Absent, Word::Unknown] {
+        let page = q.sightings(&id, Some(at), word, 100, None, ANSWER);
+        for item in page.await.unwrap().items {
+            let (relay, word) = match item {
+                Sighting::Seen { relay, .. } => (relay, "seen"),
+                Sighting::Absent { relay, .. } => (relay, "missed"),
+                Sighting::Unknown { relay, reason, .. } => {
+                    let reason = serde_json::to_value(reason).unwrap();
+                    let word = match reason.as_str().unwrap() {
+                        "removed" => "Removed",
+                        // it is no event of the check
+                        "restricted_kind" => "NoEvents",
+                        "not_provable" | "refused" | "not_asked" => "NotCovered",
+                        other => panic!("{other}"),
+                    };
+                    (relay, word)
+                }
+            };
+            out.insert(relay, word.to_owned());
+        }
+    }
+    out
+}
+
+// Property: the outbox check misses an event exactly where the presence of that event on that relay is `absent`, and
+// expects none of it where the presence is `unknown`, for every reason of it, and also when the event came again after
+// a prune took it. One difference is meant: an event of a restricted kind, or that a prune removed, is not expected on
+// a relay that holds it either (`NOT_EXPECTED`). Source of truth: the answers of the event `1` by hand, and for each pair of an event and a relay the
+// answer of `Query::sightings`, which `every_reason_of_the_rule` holds against the rule of docs/spec/data.md#presence.
+#[tokio::test]
+async fn a_miss_is_an_absence() {
+    const ALL: [u32; 16] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 16, 18];
+    /// The event of a restricted kind, and those that a prune removed, each stored again since.
+    const NOT_EXPECTED: [(u8, &str); 6] = [
+        (2, "NoEvents"),
+        (3, "Removed"),
+        (4, "Removed"),
+        (5, "Removed"),
+        (7, "Removed"),
+        (9, "Removed"),
+    ];
+    let db = database().await;
+    relays(&db, 1..=18).await;
+    // 14 is another address of 15; a table of an older relay map says that 16 covered all
+    for sql in [
+        "INSERT INTO relay_canon VALUES (14, 15, 2, now64(3), 'alias-test')".to_owned(),
+        format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+        format!(
+            "INSERT INTO coverage_span VALUES (16, 'anon', 'req', [(0, {}, [])], [], [], {D})",
+            start(0)
+        ),
+    ] {
+        run(&db, &sql).await;
+    }
+
+    // One event for each author; 2 is of a restricted kind.
+    let key = |n: u8| [0x80 + n; 32];
+    let events = [
+        (1, 1, 20),
+        (2, 4, 20),
+        // by its author, its id, its kind; by the kind, and newer than the prune
+        (3, 1, 20),
+        (4, 1, 20),
+        (5, 9, 20),
+        (6, 9, 3),
+        // by a kind before 2026-11, and in 2026-11; by its month; by the author, and newer than the prune
+        (7, 11, 50),
+        (8, 11, 20),
+        (9, 1, 80),
+        (10, 1, 3),
+    ];
+    for (n, kind, days) in events {
+        event(&db, n, key(n), kind, ago(days), TAGS).await;
+        event(
+            &db,
+            0x40 + n,
+            key(n),
+            10_002,
+            ago(100),
+            "[['r', 'wss://r1.example']]",
+        )
+        .await;
+        lists(&db, key(n), &[(ago(100), 0x40 + n, &ALL)], &[]).await;
+        seen(&db, n, 1, D).await;
+    }
+    run(
+        &db,
+        "INSERT INTO id_index SELECT substring(id, 1, 8), created_at, kind, substring(pubkey, 1, 4) FROM events",
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT created_at, id, 2, 'neg', 0, fromUnixTimestamp64Milli({}), {D}, kind FROM events \
+             WHERE id = unhex(repeat('01', 32))",
+            ago(0) * 1_000
+        ),
+    )
+    .await;
+
+    let end = start(0) + DAY;
+    let whole = |relay: u32| walk(relay.into(), relay, (0, end), D);
+    // ids that the relay announced and did not serve: those listed, and how many in all
+    let unserved = |ids: &[u8], missing: u64, s: Ss| Ss {
+        method: "neg",
+        unserved: ids.iter().map(|n| hex::encode([*n; 32])).collect(),
+        missing,
+        ..s
+    };
+    let skipping = |kind: u16, s: Ss| Ss {
+        skipped: vec![(kind, kind), EPHEMERAL],
+        ..s
+    };
+    let keeping = |kind: u16, s: Ss| Ss {
+        kept: Some(vec![(kind, kind)]),
+        ..s
+    };
+    sessions(
+        &db,
+        vec![
+            whole(1),
+            whole(2),
+            whole(3),
+            unserved(&[1], 1, whole(4)),
+            unserved(&[0x77], 2, whole(5)),
+            unserved(&[1], 1, whole(6)),
+            walk(106, 6, (start(30), start(10)), D),
+            skipping(1, whole(7)),
+            keeping(7, whole(8)),
+            keeping(1, whole(9)),
+            Ss {
+                saturated: vec![ago(20)],
+                ..whole(10)
+            },
+            failed("inconsistent", whole(11)),
+            failed("refused_age", whole(12)),
+            walk(13, 13, (start(95), start(94)), D),
+            whole(14),
+            walk(16, 16, (start(95), start(94)), D),
+        ],
+    )
+    .await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO checks (type, host, relay, at, method, status) VALUES ('open', 18, 18, {}, 1, 'ok')",
+            ago(3)
+        ),
+    )
+    .await;
+    close(&db, D).await;
+    let q = query(&db).await;
+
+    for state in ["running", "done"] {
+        let hex = |n: u8| hex::encode([n; 32]);
+        for (id, what, arg) in [
+            (1, "author", format!("\"{}\"", hex(0x83))),
+            (2, "id", format!("[\"{}\"]", hex(4))),
+            (3, "kind", "{\"kinds\":[9]}".to_owned()),
+            (4, "kind", "{\"kinds\":[11],\"before\":202611}".to_owned()),
+            (5, "provenance", "[202609]".to_owned()),
+            (6, "author", format!("\"{}\"", hex(0x8a))),
+        ] {
+            run(
+                &db,
+                &format!(
+                    "INSERT INTO prune_log VALUES ({id}, {}, '{what}', '{arg}', ['sightings', 'events'], '{state}', 0, \
+                     0, now64(3))",
+                    ago(5)
+                ),
+            )
+            .await;
+        }
+        for (n, ..) in events {
+            let checked = verdicts(&author(&q, key(n)).await);
+            let mut want = presences(&q, n).await;
+            // the document names a relay by the address of the list, the presence by the canonical one
+            let canonical = want.remove("wss://r15.example").unwrap();
+            want.insert("wss://r14.example".to_owned(), canonical);
+            want.insert("wss://r18.example".to_owned(), "NotCollected".to_owned());
+            if let Some((_, word)) = NOT_EXPECTED.iter().find(|(of, _)| *of == n) {
+                let given = want.insert("wss://r1.example".to_owned(), (*word).to_owned());
+                assert_eq!(given.as_deref(), Some("seen"), "the event {n}, {state}");
+                let all = want.values().filter(|w| *w != "NotCollected");
+                assert!(
+                    all.clone().all(|w| w == word),
+                    "the event {n}, {state}: {want:?}"
+                );
+            }
+            assert_eq!(checked, want, "the event {n}, {state}");
+            if n == 1 {
+                let by_hand: Vec<&str> = ALL
+                    .iter()
+                    .map(|id| checked[&format!("wss://r{id}.example")].as_str())
+                    .collect();
+                assert_eq!(
+                    by_hand,
+                    [
+                        "seen",
+                        "seen",
+                        "missed",
+                        "NotCovered",
+                        "NotCovered",
+                        "missed",
+                        "NotCovered",
+                        "NotCovered",
+                        "missed",
+                        "NotCovered",
+                        "NotCovered",
+                        "NotCovered",
+                        "NotCovered",
+                        "missed",
+                        "NotCovered",
+                        "NotCollected",
+                    ]
+                );
+            }
+        }
+    }
+}
+
+// Property: the rows that the check reads do not grow with the checks of other relays. Source of truth: the rows read
+// in the log of the engine, against the rows of `checks` written here.
+#[tokio::test]
+async fn checks_by_their_key() {
+    let db = database().await;
+    relays(&db, 1..=100).await;
+    event(&db, 1, A, 10_002, ago(8), "[['r', 'wss://r1.example']]").await;
+    lists(&db, A, &[(ago(8), 1, &[1])], &[]).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO checks (type, host, relay, at, method, status) \
+             SELECT 'live', 1 + number % 100, 1 + number % 100, \
+                    fromUnixTimestamp64Milli(toInt64({} + intDiv(number, 100) * 60) * 1000), 128, 'ok' \
+             FROM numbers(1000000)",
+            start(9)
+        ),
+    )
+    .await;
+    close(&db, D).await;
+    let q = query(&db).await;
+    // read by the checks alone: collected, and no session covered the event
+    assert_eq!(outbox(&author(&q, A).await), ["r1 NotCovered"]);
+    let read: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND log_comment = 'query outbox check of the author'",
+            1,
+        )
+        .await;
+    // the 10,000 rows of the relay, by granules of 8,192
+    assert!((10_000..50_000).contains(&read[0]), "{read:?} rows");
+}
+
+// Property (the race: the day closes between two reads): while the job writes the tables of the next day, that day is
+// in the record beside the checkpoint of the day before. Its sessions make no miss of an event that no session of the
+// closed days covered, and its sightings take a miss away. Source of truth: the relay served every event of the author
+// in the end, by the rows written here.
 #[tokio::test]
 async fn day_closes_beside_the_check() {
     let db = database().await;
     relays(&db, [1]).await;
-    event(&db, 1, A, 10_002, ago(3), "[['r', 'wss://r1.example']]").await;
-    event(&db, 2, A, 1, ago(2), TAGS).await;
-    lists(&db, A, &[(ago(3), 1, &[1])], &[]).await;
-    session(&db, 1, D).await;
-    covered(&db, 1, &[(0, start(2), "")], &[], D).await;
+    event(&db, 1, A, 10_002, ago(4), "[['r', 'wss://r1.example']]").await;
+    event(&db, 2, A, 1, ago(3), TAGS).await;
+    event(&db, 3, A, 1, ago(2), TAGS).await;
+    lists(&db, A, &[(ago(4), 1, &[1])], &[]).await;
+    sessions(&db, vec![walk(1, 1, (0, start(2)), D)]).await;
     seen(&db, 1, 1, D).await;
     close(&db, D).await;
     let q = query(&db).await;
-    assert_eq!(outbox(&author(&q, A).await), ["r1 1/1 1"]);
+    assert_eq!(outbox(&author(&q, A).await), ["r1 1/2 0.5"]);
 
-    // a session of the next day gives the event 2; its step has ended, its checkpoint is not written
+    // a session of the next day covers all, and has given the event 2 only so far
+    sessions(&db, vec![walk(2, 1, (0, start(0)), D + 1)]).await;
     seen(&db, 2, 1, D + 1).await;
-    covered(&db, 1, &[(0, start(0) + 2 * DAY, "")], &[], D + 1).await;
     let doc = author(&q, A).await;
     assert_eq!(outbox(&doc), ["r1 2/2 1"]);
     assert_eq!(doc.complete_to.as_deref(), Some("2026-12-09"));
@@ -521,8 +771,7 @@ async fn provenance_off_is_no_miss() {
     relays(&db, [1]).await;
     event(&db, 1, A, 10_002, ago(80), "[['r', 'wss://r1.example']]").await;
     lists(&db, A, &[(ago(80), 1, &[1])], &[]).await;
-    session(&db, 1, D).await;
-    covered(&db, 1, &[(0, start(0) + DAY, "")], &[], D).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0) + DAY), D)]).await;
     close(&db, D).await;
     let config = async |at: u64, provenance: &str| {
         run(
@@ -553,7 +802,6 @@ async fn provenance_off_is_no_miss() {
     config(ago(0) + DAY, "all").await;
     insert(&db, 2, A, 1, ago(5), TAGS, "full", D + 1).await;
     insert(&db, 3, A, 1, ago(4), TAGS, "full", D + 2).await;
-    covered(&db, 1, &[(0, start(0) + 3 * DAY, "")], &[], D + 2).await;
     close(&db, D + 2).await;
     let doc = author(&q, A).await;
     assert_eq!(
@@ -786,6 +1034,41 @@ async fn parts_and_their_words() {
 
     let e = q.author(&PubKey(A), budget(1)).await.unwrap_err();
     assert_eq!(too_broad(&e).1, ["use SQL for scans"]);
+}
+
+// Property: an author with more events than the budget reads has every part of the document but `months`, which is
+// `null`; the time is in `months_with_no_time`. Source of truth: the same document with a budget for all of its rows,
+// and the number of rows written here.
+#[tokio::test]
+async fn months_over_the_budget() {
+    let db = database().await;
+    relays(&db, [1]).await;
+    event(&db, 1, A, 10_002, ago(8), "[['r', 'wss://r1.example']]").await;
+    event(&db, 2, A, 1, ago(7), TAGS).await;
+    lists(&db, A, &[(ago(8), 1, &[1])], &[]).await;
+    sessions(&db, vec![walk(1, 1, (0, start(0)), D)]).await;
+    seen(&db, 1, 1, D).await;
+    close(&db, D).await;
+    rebuild_by_author(&db).await;
+    run(
+        &db,
+        &format!(
+            "INSERT INTO by_author SELECT unhex('{}'), 1700000000 + number, 1, reinterpretAsFixedString(sipHash64(number)) \
+             FROM numbers(200000)",
+            hex::encode(&A[..8])
+        ),
+    )
+    .await;
+    let q = query(&db).await;
+    let mut whole = author(&q, A).await;
+    let events: u64 = whole.months.iter().flatten().map(|m| m.events).sum();
+    assert_eq!(events, 200_002);
+    let mut cut = q.author(&PubKey(A), budget(100_000)).await.unwrap();
+    assert_eq!(cut.months, None);
+    assert_eq!(outbox(&cut), ["r1 1/2 0.5"]);
+    whole.months = None;
+    cut.as_of_ms = whole.as_of_ms;
+    assert_eq!(cut, whole);
 }
 
 /// `by_author` from the stored events, as maintain rebuilds it.

@@ -27,10 +27,9 @@ const FOLLOWS: u16 = 3;
 const RELAY_LIST: u16 = 10_002;
 const GIFT_WRAP: u16 = 1059;
 /// The statistics tables of the document, all of the day job.
-const TABLES: [&str; 6] = [
+const TABLES: [&str; 5] = [
     "author_kind",
     "author_relay",
-    "coverage_span",
     "relay_declared",
     "relay_list",
     "write_relay_span",
@@ -83,9 +82,12 @@ impl Query {
         let rest = Rest::of(budget);
         let as_of_ms = self.as_of().await?;
         let author = Author::of(self, pubkey, rest);
-        rest.within(author.document(hex::encode(pubkey.0), as_of_ms))
-            .await
-            .map_err(|e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]))
+        let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
+        let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
+        let mut doc = doc.await.map_err(refused)?;
+        // Last, so that a count that takes the time of the request takes it from no other part.
+        doc.months = author.months(doc.gift_wrap_key).await.map_err(refused)?;
+        Ok(doc)
     }
 
     /// Whether an event of `pubkey` is stored; `503 index-incomplete` when a miss would prove nothing.
@@ -115,6 +117,7 @@ impl<'a> Author<'a> {
         }
     }
 
+    /// The document without `months`.
     async fn document(&self, pubkey: String, as_of_ms: i64) -> Result<AuthorDoc, LookupError> {
         let stored = self.stored().await?;
         let gift_wrap_key = stored.iter().eq([&GIFT_WRAP]);
@@ -193,8 +196,7 @@ impl<'a> Author<'a> {
             last: "90d".to_owned(),
             relay_list,
             found_on,
-            // Last, so that a count that takes the time of the request takes it from no other part.
-            months: self.months(gift_wrap_key).await?,
+            months: None,
             rank: None,
             rank_state: None,
             counts: None,
@@ -236,18 +238,35 @@ impl<'a> Author<'a> {
         look.map_err(LookupError::Store)
     }
 
-    /// The kinds of the stored events, by the full key.
+    /// Kinds of the stored events, by the full key: 0, 3 and 10002 whenever one is stored, and enough of the others to
+    /// tell a key with only gift wraps from every other one. `NotFound` for a key with no stored event.
     async fn stored(&self) -> Result<BTreeSet<u16>, LookupError> {
         let (key, pk8) = (&self.key, &self.pk8);
+        // The newest event of each kind up to the last closed day: few rows, however many events the author has.
+        let newest = format!(
+            "SELECT DISTINCT kind FROM bigbrotr.events \
+             WHERE pubkey = {key} AND kind IN ({PROFILE}, {FOLLOWS}, {RELAY_LIST}) \
+             UNION DISTINCT SELECT DISTINCT kind FROM bigbrotr.events \
+             WHERE pubkey = {key} AND (kind, created_at) IN ( \
+               SELECT kind, max(last_ca) FROM bigbrotr.author_kind WHERE pubkey = {key} GROUP BY kind)"
+        );
+        let kinds: Vec<u16> = self
+            .q
+            .read(&newest, "newest kinds of the author", self.rest)
+            .await?;
+        if kinds.iter().any(|kind| *kind != GIFT_WRAP) {
+            return Ok(kinds.into_iter().collect());
+        }
+        // Nothing yet, or gift wraps alone: every event of the key decides.
         let before = self.look().await?;
-        let sql = format!(
+        let every = format!(
             "SELECT DISTINCT kind FROM bigbrotr.events WHERE pubkey = {key} AND kind IN ( \
                SELECT kind FROM bigbrotr.by_author WHERE pk8 = {pk8} \
                UNION DISTINCT SELECT kind FROM bigbrotr.author_kind WHERE pubkey = {key})"
         );
         let kinds: Vec<u16> = self
             .q
-            .read(&sql, "stored kinds of the author", self.rest)
+            .read(&every, "stored kinds of the author", self.rest)
             .await?;
         if kinds.is_empty() {
             before.proves_miss(&self.look().await?)?;
@@ -379,21 +398,23 @@ impl<'a> Author<'a> {
              GROUP BY month ORDER BY month",
             self.pk8
         );
-        let before = self.look().await?;
-        let rows: Result<Vec<(u32, u64)>, _> =
-            self.q.read(&sql, "months of the author", self.rest).await;
-        let rows = match rows {
-            Err(e) if e.limit().is_some() => return Ok(None),
-            rows => rows?,
-        };
-        if before.proves_miss(&self.look().await?).is_err() {
-            return Ok(None);
-        }
         let month = |(month, events): (u32, u64)| MonthEvents {
             month: format!("{:04}-{:02}", month / 100, month % 100),
             events,
         };
-        Ok(Some(rows.into_iter().map(month).collect()))
+        let count = async {
+            let before = self.look().await?;
+            let rows: Vec<(u32, u64)> =
+                self.q.read(&sql, "months of the author", self.rest).await?;
+            if before.proves_miss(&self.look().await?).is_err() {
+                return Ok(None);
+            }
+            Ok(Some(rows.into_iter().map(month).collect()))
+        };
+        match self.rest.within(count).await {
+            Err(e) if e.limit().is_some() => Ok(None),
+            count => count,
+        }
     }
 }
 
@@ -458,5 +479,54 @@ fn level_of(level: &str) -> Result<Stored, LookupError> {
             view: "events",
             detail: format!("the level {other}"),
         }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use std::time::Duration;
+
+    use bigbrotr_core::policy::KindPolicy;
+    use bigbrotr_store::coordination::Coordination;
+    use bigbrotr_store::testkit::TempDb;
+
+    use super::*;
+    use crate::{Collect, Relays};
+
+    // Property: `months` is `null` where its count has no time left, and the count where it has. The reads before it
+    // take part of the same time, so the test calls the count itself; the rows are in `months_over_the_budget`. Source
+    // of truth: the rows of `by_author` written here.
+    #[tokio::test]
+    async fn months_with_no_time() {
+        let db = TempDb::new().await;
+        let insert = "INSERT INTO by_author SELECT repeat('a', 8), 1796083200 + number, 1, toString(number) FROM numbers(12)";
+        db.clickhouse().query(insert).execute().await.unwrap();
+        let reader = db.reader().await;
+        let q = Query::new(
+            db.store_as(&reader).await,
+            db.clickhouse_as(&reader),
+            Coordination::connect(&db.postgres_url()).await.unwrap(),
+            Collect {
+                runs: true,
+                relays: Relays::Discovered,
+            },
+            KindPolicy::all(Level::Full),
+        )
+        .await
+        .unwrap();
+        let whole = MonthEvents {
+            month: "2026-12".to_owned(),
+            events: 12,
+        };
+        for (seconds, want) in [(0, None), (3_600, Some(vec![whole]))] {
+            let rest = Rest::of(Budget {
+                max_time: Duration::from_secs(seconds),
+                ..Budget::OPERATOR
+            });
+            let author = Author::of(&q, &PubKey([b'a'; 32]), rest);
+            assert_eq!(author.months(false).await.unwrap(), want, "{seconds} s");
+        }
     }
 }

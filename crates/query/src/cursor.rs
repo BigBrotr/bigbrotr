@@ -54,13 +54,7 @@ impl Cursor {
     /// The text of a `next` value. A text that is not one, or over `MAX_BYTES`, is `400 invalid-filter` on the field
     /// `cursor`; its filter is checked by `key`.
     pub fn parse(text: &str) -> Result<Cursor, ReadError> {
-        let bad = |reason: &str| invalid(vec![ProblemField::new("cursor", reason.to_owned())]);
-        if text.len() > MAX_CHARS {
-            return Err(bad("longer than 512 bytes"));
-        }
-        let bytes = from_b64url(text).ok_or_else(|| bad("not base64url without padding"))?;
-        let wire: Wire =
-            serde_json::from_slice(&bytes).map_err(|_| bad("not a cursor of a page"))?;
+        let wire: Wire = decode(text)?;
         let id = hex32(&wire.k.1).ok_or_else(|| bad("not a cursor of a page"))?;
         let hash = hex8(&wire.f).ok_or_else(|| bad("not a cursor of a page"))?;
         Ok(Cursor {
@@ -88,10 +82,26 @@ impl fmt::Display for Cursor {
             k: (self.key.at, hex::encode(self.key.id.0)),
             f: hex::encode(self.hash),
         };
-        // a number and two strings of hex: serde_json has no error to give for them
-        let json = serde_json::to_vec(&wire).unwrap_or_default();
-        f.write_str(&b64url(&json))
+        f.write_str(&encode(&wire))
     }
+}
+
+/// The JSON `T` of a cursor from its text; `400 invalid-filter` for a text that is none, or over `MAX_BYTES`.
+pub(crate) fn decode<T: DeserializeOwned>(text: &str) -> Result<T, ReadError> {
+    if text.len() > MAX_CHARS {
+        return Err(bad("longer than 512 bytes"));
+    }
+    let bytes = from_b64url(text).ok_or_else(|| bad("not base64url without padding"))?;
+    serde_json::from_slice(&bytes).map_err(|_| bad("not a cursor of a page"))
+}
+
+/// The text of the cursor `wire`, a struct of numbers and strings: `serde_json` has no error to give for one.
+pub(crate) fn encode(wire: &impl Serialize) -> String {
+    b64url(&serde_json::to_vec(wire).unwrap_or_default())
+}
+
+fn bad(reason: &str) -> ReadError {
+    invalid(vec![ProblemField::new("cursor", reason.to_owned())])
 }
 
 /// The filter of a list that is no `Filter`: each field that the caller gave, by name.
@@ -108,15 +118,17 @@ struct Of<K> {
 /// `next` after the item of key `k` on a page of `filter`.
 pub(crate) fn next<K: Serialize>(k: &K, filter: &Fields) -> String {
     let f = hash(filter);
-    // strings, numbers and arrays of them: serde_json has no error to give for them
-    b64url(&serde_json::to_vec(&Of { k, f }).unwrap_or_default())
+    encode(&Of { k, f })
 }
 
-/// The key of `text`, a `next` of a page of `filter`; `400 cursor-filter-mismatch` for any other text.
+/// The key of `text`, a `next` of a page of `filter`; `400 cursor-filter-mismatch` for a cursor of another filter, whose
+/// key can have another form.
 pub(crate) fn read<K: DeserializeOwned>(text: &str, filter: &Fields) -> Result<K, ReadError> {
-    let cursor = from_b64url(text).and_then(|json| serde_json::from_slice::<Of<K>>(&json).ok());
-    let cursor = cursor.filter(|c| c.f == hash(filter));
-    cursor.map(|c| c.k).ok_or(ReadError::CursorFilterMismatch)
+    let cursor: Of<Value> = decode(text)?;
+    if cursor.f != hash(filter) {
+        return Err(ReadError::CursorFilterMismatch);
+    }
+    serde_json::from_value(cursor.k).map_err(|_| bad("not a cursor of a page"))
 }
 
 /// The hash of `filter`, as `Filter::hash` makes its own.

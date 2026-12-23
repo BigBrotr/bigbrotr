@@ -287,8 +287,22 @@ async fn document_words() {
         months(&page(&q, By::Month, &one, 1, None).await),
         [november]
     );
-    let e = q.coverage(By::Month, &one, 1, next, ANSWER).await;
-    assert!(matches!(e, Err(ReadError::CursorFilterMismatch)), "{e:?}");
+    // a cursor of another filter, also one of the other list; a text that is no cursor
+    for (by, f, cursor, problem) in [
+        (By::Month, &one, next, "cursor-filter-mismatch"),
+        (By::Relay, &all, next, "cursor-filter-mismatch"),
+        (By::Month, &all, Some("e30"), "invalid-filter"),
+        (By::Month, &all, Some("no cursor"), "invalid-filter"),
+    ] {
+        let e = q.coverage(by, f, 1, cursor, ANSWER).await.unwrap_err();
+        let e = serde_json::to_value(e.problem()).unwrap();
+        let of = e["type"].as_str().unwrap();
+        assert_eq!(
+            (e["status"].as_u64(), of.rsplit('#').next()),
+            (Some(400), Some(problem)),
+            "{cursor:?}"
+        );
+    }
     let before = CoverageFilter {
         until: Some(OCTOBER * DAY - 1),
         ..CoverageFilter::default()

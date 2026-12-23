@@ -189,7 +189,10 @@ impl Query {
                 let next = next.map(|key| cursor::next(&key, &fields));
                 (CoverageItems::Relays(items), next)
             }
-            (By::Month, None) => (CoverageItems::Months(Vec::new()), None),
+            (By::Month, None) => {
+                after.map(|c| cursor::read::<u32>(c, &fields)).transpose()?;
+                (CoverageItems::Months(Vec::new()), None)
+            }
             (By::Month, Some(day)) => {
                 let after = after.map(|c| cursor::read(c, &fields)).transpose()?;
                 let months = rest.within(self.asked_months(f, day, rest)).await;
