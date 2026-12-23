@@ -68,6 +68,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             db.postgres_url(),
             checked(),
             Facts::default(),
+            crate::maintain::keep(),
         ),
     }
 }
