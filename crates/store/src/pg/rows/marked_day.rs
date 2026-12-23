@@ -1,7 +1,7 @@
 //! `marked_day`: an insert day whose locator rows were skipped (a locator insert past its deadline, collect) or may
 //! be lost (the repair after an unclean stop, maintain; a block of an import that stopped, `open_epoch::release`).
-//! maintain rebuilds the day; a read that misses while a mark is
-//! open answers "index incomplete" (docs/spec/flow.md#epoch).
+//! maintain rebuilds the day; a read that misses while a mark is open answers "index incomplete"
+//! (docs/spec/flow.md#epoch).
 
 use std::time::SystemTime;
 
