@@ -1331,7 +1331,7 @@ async fn no_unclean_stop_in_a_prune_pause() {
 }
 
 /// A PostgreSQL session of its own on the database of `db`; dropping it ends the session.
-async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
+pub(super) async fn pg_session(db: &TempDb) -> tokio_postgres::Client {
     let (client, connection) = tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
         .await
         .unwrap();
