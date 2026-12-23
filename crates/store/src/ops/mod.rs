@@ -76,7 +76,7 @@ pub struct Facts {
     /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
-    pub file: Option<applied::File>,
+    pub file: Option<Box<applied::File>>,
     /// Serve answers without a token and nothing stands in front of it (docs/spec/security.md#public-mode), as the app
     /// reads it from the file and `.env`: a warning of `doctor`.
     pub public_without_proxy: bool,
@@ -344,7 +344,7 @@ impl OpsCmd {
                     if let Some(stop) = &stop {
                         begin(&Plan::Stop(stop.clone()));
                     }
-                    doctor::run(store, full, &facts).await
+                    Box::pin(doctor::run(store, full, &facts)).await
                 })
                 .await?;
                 doc.ok &= !strict || doc.summary.warn == 0;

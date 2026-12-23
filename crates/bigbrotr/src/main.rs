@@ -378,7 +378,7 @@ fn with_file(
     use bigbrotr_store::ops::backup::BackupCmd;
     if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
         facts.setup = Some(config::setup_gaps(deploy::env::variable).0);
-        facts.file = deploy::file(&global.config);
+        facts.file = deploy::file(&global.config).map(Box::new);
     }
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
