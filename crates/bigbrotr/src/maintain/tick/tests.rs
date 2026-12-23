@@ -1145,7 +1145,7 @@ async fn a_block_ends_it_whatever_collect_does() {
 }
 
 // alerts::seen_on_no_other_ends. Property: `SeenOnNoOtherHigh` ends when the share of its relay is known and no known
-// share is above 25%, and only then. A NULL share of a sample that is new (a start of collect), and NULL shares beside a
+// share is above 25%. A NULL share of a sample that is new (a start of collect), and NULL shares beside a
 // part that still says "enough ids" (the first tick of a new collect wrote the rows and not yet its part), keep it, with
 // its `since`; NULL with a sample of 24 h ends it (the flood is over, and a small installation gets too few ids for a
 // share). A relay that collect no longer asks ends it too, though its row keeps the last share: `relay block`, the `fix`
@@ -1212,6 +1212,67 @@ async fn seen_on_no_other_ends() {
         let r = tick(&mut m, Some(0.61), 30, true).await;
         assert_eq!(r.0, state, "after the block of {url:?}");
     }
+    unlock(m).await;
+}
+
+// alerts::two_relays_above. Property: while a second relay is above 25%, `SeenOnNoOtherHigh` goes on with its `since`,
+// posts nothing and names the relay with the higher share: when the share of the first falls to 25%, and when the first
+// is blocked. The block of the last one above ends it, with one post. Source of truth:
+// docs/spec/flow.md#seen-on-no-other (when the alert ends) and #alerts (a post when it starts and when it ends), the
+// rows planted here, the bodies that the receiver reads.
+#[tokio::test]
+async fn two_relays_above() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let (hook, mut got) = receiver(Answering::Status(200)).await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(Some(hook), None)).await;
+    let mut ids = Vec::new();
+    for url in ["wss://one.example.net", "wss://two.example.org"] {
+        let url = canonical(url).unwrap();
+        let id = db.store().relay_id(&url, "operator").await.unwrap();
+        ids.push((url, i32::try_from(id.0).unwrap()));
+    }
+    let [(one, a), (two, b)] = &ids[..] else {
+        panic!("two relays");
+    };
+    let mut now = NOW;
+    let mut tick = async |m: &mut Maintain<'_>, of_one: f32, of_two: f32| {
+        now += 10_000;
+        let rows = [(*a, of_one), (*b, of_two)].map(|(relay, share)| relay_status::Tick {
+            seen_on_no_other: Some(share),
+            ..relay_status::Tick::new(relay)
+        });
+        relay_status::upsert_changed(pg, at(now), &rows)
+            .await
+            .unwrap();
+        let mut g = collect(now, now);
+        g.stages["collect"]["no_other"] =
+            serde_json::json!({ "since_ms": now - 30 * HOUR, "enough": true });
+        row::upsert(pg, &g).await.unwrap();
+        m.tick(at(now)).await;
+        let r = stored_row(&db, "SeenOnNoOtherHigh").await;
+        (r.state, r.since.map(unix_ms), r.value.unwrap_or_default())
+    };
+    let since = Some(NOW + 10_000);
+    let goes_on = |relay: &i32, share: &str| {
+        let value = format!("relay {relay}: seen on no other {share}%");
+        (alert_state::State::Firing, since, value)
+    };
+    let clock = bigbrotr_store::chain::Wall;
+
+    assert_eq!(tick(&mut m, 0.5, 0.375).await, goes_on(a, "50.0"));
+    assert_eq!(doc(&got.recv().await.unwrap()).kind, Kind::Firing);
+    answered(&mut m).await;
+    assert_eq!(tick(&mut m, 0.25, 0.375).await, goes_on(b, "37.5"));
+    assert!(idle(&m.courier), "a post while the second is above");
+    assert_eq!(tick(&mut m, 0.5, 0.375).await, goes_on(a, "50.0"));
+    m.coordination.relay_block(one, &clock).await.unwrap();
+    assert_eq!(tick(&mut m, 0.5, 0.375).await, goes_on(b, "37.5"));
+    assert!(idle(&m.courier), "a post at the block of the first");
+    m.coordination.relay_block(two, &clock).await.unwrap();
+    let (state, ..) = tick(&mut m, 0.5, 0.375).await;
+    assert_eq!(state, alert_state::State::Resolved);
+    assert_eq!(doc(&got.recv().await.unwrap()).kind, Kind::Resolved);
     unlock(m).await;
 }
 
