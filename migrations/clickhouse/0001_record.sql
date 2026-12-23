@@ -568,8 +568,8 @@ CREATE TABLE IF NOT EXISTS relay_day (
   n       UInt64 COMMENT 'New (event, relay) pairs.',
   readded UInt64 COMMENT 'Pairs of a removed month that arrived again; never in n.'
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         default_compression_codec = 'ZSTD(3)', storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_kind_month (
   relay UInt32 COMMENT 'Canonical relay.',
@@ -578,8 +578,8 @@ CREATE TABLE IF NOT EXISTS relay_kind_month (
   ins   UInt16 COMMENT 'Insert day.',
   n     UInt64 COMMENT 'New (event, relay) pairs.'
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         default_compression_codec = 'ZSTD(3)', storage_policy = 'derived';
 
 CREATE TABLE IF NOT EXISTS relay_span (
   relay      UInt32 COMMENT 'Canonical relay.',

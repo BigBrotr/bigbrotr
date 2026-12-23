@@ -734,7 +734,7 @@ aliases     wss://relay.example.com/inbox · wss://relay.example.com/nostr (thei
 twin        same host also as ws://relay.example.com
 live        socket connected · sockets live 1, history 1 · session 4,118,022 open since 2026-12-09 04:20:00 UTC
 received    544,918 in the sessions of the last 24 h · 1,733,207 in all sessions · 0 rejected
-history     from 2021-01-01 · 98.0 % of the window covered by ok sessions · last history session ok
+history     from 2021-01-01 · 98.0 % of the window covered · last history session ok
 collection  seen 30 d 38,204,117 · on no other relay 2026-11: 0.4 % (of 1,294 covering; declared by the author 64 %)
 removals    2026-11: superseded 2,611 · deleted 340 · expired 41 · retention 0 · unexplained 112 (0.009 % of 1,220,400 audited) · back 12
 checks      14:05 UTC · open 187 ms ok (dns 18 · tcp 61 · tls 72 · upgrade 54) v4 · read 243 ms ok · write —

@@ -268,7 +268,7 @@ impl Query {
         let found: Vec<Spans> = self
             .read_with(&sql, &params, "coverage of the relays", rest)
             .await?;
-        let asked = self.store.asked_at(day).await?;
+        let asked = self.door(rest).asked_at(day).await?;
         let since = asked.map_or(u64::MAX, |asked| asked.since);
         // The end of the last closed day: nothing after it is asked for yet.
         let end = (u64::from(day) + 1) * DAY_S;
@@ -358,7 +358,7 @@ impl Query {
         day: u16,
         rest: Rest,
     ) -> Result<Vec<u32>, LookupError> {
-        let asked = self.store.asked_at(day).await?;
+        let asked = self.door(rest).asked_at(day).await?;
         let since = asked.map_or(u64::MAX, |asked| asked.since);
         let last = u64::from(day);
         let first = since.max(f.since.unwrap_or(0)) / DAY_S;

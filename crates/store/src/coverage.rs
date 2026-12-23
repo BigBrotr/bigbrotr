@@ -32,7 +32,7 @@ pub use denominators::{Count, Denominators, denominators};
 /// (`until` + 1) is above its started second (`net::actor`, `subscribe`), and a history window ends at or below the
 /// clock of the plan, before the session starts (docs/spec/collect.md#history-asks: a live recovery is no history
 /// session). In `Int128`: `t_to` × 1000 does not fit in 64 bits for every stored value.
-const HISTORY: &str =
+pub const HISTORY: &str =
     "method IN ('req', 'neg') AND toInt128(t_to) * 1000 <= toUnixTimestamp64Milli(started)";
 
 /// A live recovery: the `req` row whose `t_to` (`until` + 1) is above the second of its `started`
@@ -43,7 +43,7 @@ const RECOVERY: &str = "method = 'req' AND toInt128(t_to) * 1000 > toUnixTimesta
 /// history of its relay: it stops nothing and counts in no sum, and only what it covers history does not ask again. No
 /// window and no clock tells it apart: a revisit that a relay refused in a live gap has its top inside the window of the
 /// recovery that follows, and a history session lies above the cursor that it moved.
-const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
+pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the
 /// written one; when that covers nothing, the asked one, `[since, until + 1)` of `filter`

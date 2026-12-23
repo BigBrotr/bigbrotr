@@ -216,8 +216,8 @@ pub(crate) fn relay(doc: &RelayDoc, style: &Style) -> String {
             &[
                 format!("from {}", or_dash(h.t_from, |t| day(secs_ms(t)))),
                 format!(
-                    "{} of the window covered by ok sessions",
-                    percent(h.covered_share)
+                    "{} of the window covered",
+                    or_dash(h.covered_share, percent)
                 ),
                 format!("last history session {}", word(&h.last_status)),
             ],

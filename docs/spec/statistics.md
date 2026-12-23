@@ -466,8 +466,8 @@ CREATE TABLE bigbrotr.relay_day (
   n     UInt64,           -- new (event, relay) pairs
   readded UInt64          -- pairs of a removed month that arrived again; never in n
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, day, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         default_compression_codec = 'ZSTD(3)', storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_day
 SELECT relay, toDate(toDateTime(least(created_at, 4294967295))) AS day, mi,
@@ -486,8 +486,8 @@ Release: v0.4
 CREATE TABLE bigbrotr.relay_kind_month (
   relay UInt32, month UInt32, kind UInt16, ins UInt16, n UInt64
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
-         storage_policy = 'derived';
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
+         default_compression_codec = 'ZSTD(3)', storage_policy = 'derived';
 
 INSERT INTO bigbrotr.relay_kind_month
 SELECT relay, toYYYYMM(toDateTime(least(created_at, 4294967295))) AS month, kind, mi, count()

@@ -15,6 +15,7 @@ use bigbrotr_store::lookup::{
 };
 
 use crate::filter::{MAX_LIMIT, invalid};
+use crate::stats::collections;
 use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 
 /// What a client changes in every lookup that does not fit its budget.
@@ -43,18 +44,18 @@ impl Query {
 
     /// The relay of `url`, any address of it (docs/spec/api.md#res-relay).
     pub async fn relay(&self, url: &RelayUrl, budget: Budget) -> Result<RelayDoc, ReadError> {
-        lookup::relay(
-            self.door(Rest::of(budget)),
-            url,
-            &self.collect,
-            Wall.now_ms(),
-        )
-        .await
-        .map_err(|e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]))
+        let rest = Rest::of(budget);
+        let refused = |e| of_relay(e, url, budget, vec![USE_SQL.to_owned()]);
+        let id = lookup::relay_id(self.door(rest), url).await;
+        let all = collections(self, Some(id.map_err(refused)?), rest).await?;
+        lookup::relay_with(self.door(rest), url, &self.collect, Wall.now_ms(), &all)
+            .await
+            .map_err(refused)
     }
 
     /// The page of the relays of `filter` after the cursor `after`, a `next` of this list
-    /// (docs/spec/api.md#res-relays).
+    /// (docs/spec/api.md#res-relays). A cursor holds the value and the URL of the last item, so a relay whose value
+    /// changes between two pages can come twice or not at all, and no page fails.
     pub async fn relays(
         &self,
         filter: &RelayFilter,
@@ -63,8 +64,10 @@ impl Query {
         budget: Budget,
     ) -> Result<RelaysDoc, ReadError> {
         let limit = rows(limit)?;
-        let door = self.door(Rest::of(budget));
-        lookup::relays(door, &self.collect, filter, limit, after, Wall.now_ms())
+        let rest = Rest::of(budget);
+        let all = collections(self, None, rest).await?;
+        let (door, now_ms) = (self.door(rest), Wall.now_ms());
+        lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
             .await
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }

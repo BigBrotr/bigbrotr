@@ -1,0 +1,280 @@
+//! The documents of the query core over the tables that the jobs filled, against the record that the jobs read.
+
+use std::collections::BTreeSet;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use bigbrotr_core::doc::{DayEvents, RelayItem, Source, YesNoUnknown};
+use bigbrotr_core::url::canonical;
+use bigbrotr_core::{KindPolicy, Level};
+use bigbrotr_query::{Budget, Collect, Query, RelayFilter, Relays};
+use bigbrotr_store::coordination::Coordination;
+use clickhouse::Row;
+use serde::Deserialize;
+
+use crate::coverage::{SINCE, Walk, on, sessions, walks};
+use crate::overlap::{self, monthly_rows};
+use crate::rig::{A, ALIAS, B, D, DAY, Ev, ONE, Rig, T, hex32};
+
+/// 00:00 UTC of 2026-11-01, the last complete month of the insert days of the test.
+const NOVEMBER: u64 = 1_793_491_200;
+/// The last insert day that the jobs close, and its first second.
+const LAST: i32 = D + 2;
+const TODAY: u64 = T + 2 * DAY;
+/// Relays of `sessions` with no other URL here, and one that history never asked.
+const FIVE: &str = "wss://five.example";
+const SIX: &str = "wss://six.example";
+const NEVER: &str = "wss://never.example";
+/// No limit of the test's own: a statement on the shared server can wait for the disk.
+const ANSWER: Budget = Budget {
+    max_time: std::time::Duration::from_secs(3_600),
+    ..Budget::OPERATOR
+};
+
+/// The registry of PostgreSQL for the relays of the test, whose copies are in ClickHouse.
+async fn registry(rig: &Rig) {
+    let relays = [(1, A), (2, B), (3, ALIAS), (5, FIVE), (6, SIX), (7, NEVER)];
+    for (id, url) in relays {
+        let name = url.trim_start_matches("wss://");
+        let (state, target) = match id {
+            3 => ("alias", "1"),
+            _ => ("active", "NULL"),
+        };
+        rig.pg(&format!(
+            "INSERT INTO host (id, name, network) OVERRIDING SYSTEM VALUE VALUES ({id}, '{name}', 'clearnet'); \
+             INSERT INTO relay (id, url, norm_version, host, network, state, state_at, alias_of, discovered_at, \
+                                discovered_source) OVERRIDING SYSTEM VALUE \
+             VALUES ({id}, '{url}', 1, {id}, 'clearnet', '{state}', now(), {target}, now(), 'seed')"
+        ))
+        .await;
+    }
+    rig.pg(
+        "INSERT INTO relay (id, url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+         OVERRIDING SYSTEM VALUE VALUES (4, 'import:corpus', 1, 'import', 'active', now(), now(), 'import:1')",
+    )
+    .await;
+}
+
+/// The events of three insert days and of one that no job has closed: on the days around the 30 that end with `LAST`,
+/// in November with some on one relay alone, and in October for the weights.
+async fn events(rig: &Rig) {
+    let first = TODAY - 29 * DAY;
+    let october = NOVEMBER - 10 * DAY;
+    let november = NOVEMBER + 14 * DAY;
+    // its author declares the relay A
+    let list = Ev::new(10_002, &hex32(0xa3, 1), october, &hex32(0x30, 1), D).tag(&["r", A]);
+    let declared = Ev::new(1, &hex32(0xa3, 1), november, &hex32(0x30, 2), D);
+    rig.write(&[
+        list.seen(2, "req", T, D),
+        declared,
+        on(D, 1_000, october + 1, &[1]),
+        on(D, 1_001, october + 2, &[1]),
+        // both addresses of A are one relay
+        on(D, 1_002, november, &[1, 3]),
+        on(D, 1_003, november, &[1, 2]),
+        on(D, 1_004, november + 1, &[2]),
+        on(D, 1_005, november + DAY, &[5]),
+        on(D, 1_006, first - 1, &[1, 2]),
+        on(D, 1_007, first, &[1, 2]),
+        // the pseudo relay of an import is no relay: alone, and beside one
+        on(D, 1_008, november, &[4]),
+        on(D, 1_009, november, &[4, 5]),
+    ])
+    .await;
+    rig.write(&[
+        on(D + 1, 1_010, T + DAY, &[2]),
+        // it was there on the day before
+        on(D + 1, 1_002, november, &[3]),
+        on(D + 1, 1_004, november + 1, &[5]),
+    ])
+    .await;
+    rig.write(&[
+        on(LAST, 1_011, TODAY + DAY - 1, &[1]),
+        on(LAST, 1_012, TODAY + DAY, &[1]),
+    ])
+    .await;
+    rig.write(&[on(LAST + 1, 1_013, november, &[1, 2, 5])])
+        .await;
+}
+
+/// The events of November of a relay up to `LAST`: all, and those on no other relay.
+#[derive(Row, Deserialize)]
+struct November {
+    events: u64,
+    alone: u64,
+}
+
+/// What the relay `relay` has, by the record alone.
+struct Direct {
+    days: Vec<DayEvents>,
+    november: November,
+}
+
+/// The bodies with a sighting of this installation up to `LAST`, each with its relays by the relay map.
+const PAIRS: &str = "SELECT id, any(s.created_at) AS created_at, \
+           groupUniqArray(dictGetOrDefault('canon', 'canonical', toUInt64(s.relay), s.relay)) AS relays \
+    FROM sightings AS s INNER JOIN events AS e ON e.id = s.id AND e.created_at = s.created_at \
+    WHERE s.src = 0 AND s.relay != 4";
+
+async fn direct(rig: &Rig, relay: u32) -> Direct {
+    let pairs = format!("{PAIRS} AND s.ins <= {LAST} GROUP BY id");
+    let sql = format!(
+        "SELECT toString(toDate(toDateTime(created_at, 'UTC'))) AS day, count() FROM ({pairs}) \
+         WHERE has(relays, {relay}) AND created_at >= {} AND created_at < {} GROUP BY day ORDER BY day",
+        TODAY - 29 * DAY,
+        TODAY + DAY
+    );
+    let days: Vec<(String, u64)> = rig.db.clickhouse().query(&sql).fetch_all().await.unwrap();
+    let sql = format!(
+        "SELECT countIf(has(relays, {relay})) AS events, countIf(relays = [{relay}]) AS alone FROM ({pairs}) \
+         WHERE created_at >= {NOVEMBER} AND created_at < {}",
+        NOVEMBER + 30 * DAY
+    );
+    let days = days
+        .into_iter()
+        .map(|(day, events)| DayEvents { day, events });
+    Direct {
+        days: days.collect(),
+        november: rig.db.clickhouse().query(&sql).fetch_one().await.unwrap(),
+    }
+}
+
+fn now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+// Property: with three insert days closed and the job of November run, the `collection` of each collected relay equals
+// the record: the events of the 30 days and of each of them, a pair once whatever the addresses and the days that saw
+// it; those of November on no other relay, by what their author declared, with their share and the denominators of the
+// month; and the history of its sessions, of every address: the oldest hour that one wrote, the part of the hours from
+// `since` to now that at least one wrote, and the status of the last one. A relay with no session has no history, one
+// with no event has 0 and no share, and the pseudo relay of an import is no relay. The list says the same. An alias has
+// no collection. Source of truth: direct queries over `events` and `sightings`, the hours of the sessions as the test
+// wrote them, the denominators by hand, and the wall clock before and after the answer.
+#[tokio::test]
+async fn relay_collection() {
+    let rig = Rig::new().await;
+    rig.ch(&format!(
+        "INSERT INTO relays (id, url, network, host) VALUES (5, '{FIVE}', 'clearnet', 5), (6, '{SIX}', 'clearnet', 6), \
+         (7, '{NEVER}', 'clearnet', 7)"
+    ))
+    .await;
+    registry(&rig).await;
+    let mut all = sessions(&rig).await;
+    // November has a relay that covered it: 2, with one of the four events of October
+    let november = Walk::ok(2, (NOVEMBER, NOVEMBER + 30 * DAY));
+    walks(&rig, 600, &[november]).await;
+    all.push(november);
+    events(&rig).await;
+    for day in [D, D + 1, LAST] {
+        rig.run(day).await;
+    }
+    monthly_rows(&rig).await;
+    overlap::run(&rig, "seen_only_here", 202_611, ONE)
+        .await
+        .unwrap();
+
+    let reader = rig.db.reader().await;
+    let q = Query::new(
+        rig.db.store_as(&reader).await,
+        rig.db.clickhouse_as(&reader),
+        Coordination::connect(&rig.db.postgres_url()).await.unwrap(),
+        Collect {
+            runs: true,
+            relays: Relays::Discovered,
+        },
+        KindPolicy::all(Level::Full),
+        Source {
+            name: None,
+            npub: None,
+        },
+    )
+    .await
+    .unwrap();
+    let before = now();
+    let list = q
+        .relays(&RelayFilter::default(), 500, None, ANSWER)
+        .await
+        .unwrap();
+    let item = |url: &str| -> RelayItem {
+        let mut of = list.items.iter().filter(|i| i.url == url);
+        of.next().unwrap().clone()
+    };
+    assert_eq!(list.items.len(), 5);
+
+    let mut events = Vec::new();
+    for (relay, url) in [(1, A), (2, B), (5, FIVE), (6, SIX), (7, NEVER)] {
+        let doc = q.relay(&canonical(url).unwrap(), ANSWER).await.unwrap();
+        assert!(doc.missing.0.is_empty(), "{url}: {:?}", doc.missing);
+        let got = doc.collection.unwrap();
+        let of_list = item(url);
+        assert_eq!(of_list.events_30d, got.events_30d, "{url}");
+        assert_eq!(of_list.seen_on_no_other, got.seen_on_no_other, "{url}");
+
+        let want = direct(&rig, relay).await;
+        let sum = want.days.iter().map(|d| d.events).sum();
+        assert_eq!(got.events_30d, Some(sum), "{url}");
+        assert_eq!(got.days, Some(want.days), "{url}");
+        events.push(sum);
+
+        let November { events, alone } = want.november;
+        assert_eq!(got.seen_on_no_other.is_some(), events > 0, "{url}");
+        if let Some(got) = got.seen_on_no_other {
+            // the author of one event of A declares it, the others no relay at all
+            let yes = u64::from(relay == 1);
+            let declared = YesNoUnknown {
+                yes,
+                no: 0,
+                unknown: alone - yes,
+            };
+            assert_eq!((got.events, got.declared), (alone, declared), "{url}");
+            #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+            let share = alone as f64 / events as f64;
+            assert!((got.share - share).abs() < 1e-12, "{url}: {}", got.share);
+            assert_eq!(
+                (got.month.as_str(), got.as_of.as_str()),
+                ("2026-11", "2026-12-11")
+            );
+            // the 49 relays that `coverage_tables_equal_sessions` counts; the relay 2 alone covered November
+            assert_eq!(
+                (got.relays_covered, got.relays_collected),
+                (Some(1), Some(49))
+            );
+            assert_eq!(
+                (got.weighted_share, got.low_coverage),
+                (Some(0.25), Some(true))
+            );
+        }
+
+        let of: Vec<&Walk> = all
+            .iter()
+            .filter(|w| w.relay == relay || (relay, w.relay) == (1, 3))
+            .collect();
+        assert_eq!(got.history.is_some(), !of.is_empty(), "{url}");
+        for history in [got.history, of_list.history].into_iter().flatten() {
+            let written = |w: &&Walk| (w.written.0..w.written.1).step_by(3_600);
+            let hours: BTreeSet<u64> = of.iter().flat_map(written).collect();
+            assert_eq!(history.t_from, hours.first().copied(), "{url}");
+            let covered = u32::try_from(hours.range(SINCE..).count()).unwrap();
+            let part = |now: u64| {
+                let window = u32::try_from(now - SINCE).unwrap();
+                f64::from(covered * 3_600) / f64::from(window)
+            };
+            let share = history.covered_share.unwrap();
+            let (most, least) = (part(before), part(now()));
+            assert!(
+                (least..=most).contains(&share),
+                "{url}: {share} is not in {least} to {most}"
+            );
+            let last = of.iter().max_by_key(|w| w.day).unwrap();
+            assert_eq!(history.last_status.as_str(), last.status, "{url}");
+        }
+    }
+    // by hand, from `events`: A has 5 of the window, B 1,003, 1,004, 1,007 and 1,010, the relay 5 1,004, 1,005 and 1,009
+    assert_eq!(events, [5, 4, 3, 0, 0]);
+
+    let alias = q.relay(&canonical(ALIAS).unwrap(), ANSWER).await.unwrap();
+    assert_eq!((alias.collected, alias.collection), (false, None));
+}

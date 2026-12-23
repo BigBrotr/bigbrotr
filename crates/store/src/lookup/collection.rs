@@ -1,0 +1,45 @@
+//! What the record has of the collected relays (docs/spec/api.md#res-relay, `collection`), as its caller read it: the
+//! relay document and each item of the relay list show the same values.
+
+use std::collections::HashMap;
+
+use bigbrotr_core::doc::{Collection, Missing, MissingWord, RelayItem};
+
+/// The values of every collected relay, or of the one that a document asks for.
+#[derive(Clone, Debug, Default)]
+pub struct Collections {
+    /// By registry number.
+    pub of: HashMap<u32, Collection>,
+    /// Those of a relay that no row of the record names.
+    pub other: Collection,
+    /// The fields that no relay has a value of, each with its word.
+    pub missing: Vec<(&'static str, MissingWord)>,
+}
+
+impl Collections {
+    /// The `collection` of the relay with the number `relay`, and the paths that its document adds to `missing`.
+    pub(super) fn object(&self, relay: u32) -> (Collection, Vec<(String, MissingWord)>) {
+        let missing = self.missing.iter();
+        let missing = missing.map(|(field, word)| (format!("collection.{field}"), *word));
+        (self.of(relay).clone(), missing.collect())
+    }
+
+    /// Fills the fields of the record of `item`, the item of the relay with the number `relay`.
+    pub(super) fn fill(&self, item: &mut RelayItem, relay: u32) {
+        let of = self.of(relay);
+        item.events_30d = of.events_30d;
+        item.seen_on_no_other.clone_from(&of.seen_on_no_other);
+        item.removals.clone_from(&of.removals);
+        item.history.clone_from(&of.history);
+        let missing = self.missing.iter().filter(|(field, _)| *field != "days");
+        item.missing = Missing(
+            missing
+                .map(|(field, word)| ((*field).to_owned(), *word))
+                .collect(),
+        );
+    }
+
+    fn of(&self, relay: u32) -> &Collection {
+        self.of.get(&relay).unwrap_or(&self.other)
+    }
+}

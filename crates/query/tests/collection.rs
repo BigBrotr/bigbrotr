@@ -1,0 +1,689 @@
+//! What the record has of the collected relays, on the relay document and on each item of the relay list
+//! (docs/spec/api.md#res-relay, #res-relays). The registry, the sessions and the rows of the statistics tables are
+//! written by hand, each with the insert day that its job would give it, so every expected number is a sum on paper.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod common;
+#[allow(dead_code)]
+#[path = "../../store/tests/lookup/world.rs"]
+mod world;
+
+use std::time::SystemTime;
+
+use bigbrotr_core::doc::{Collection, DayEvents, History, MissingWord, RelayDoc, RelayItem};
+use bigbrotr_core::session::Status;
+use bigbrotr_query::{Collect, Query, ReadError, RelayFilter, Relays, Scope};
+use bigbrotr_store::pg::rows::job;
+use bigbrotr_store::testkit::TempDb;
+use serde_json::{Value, json};
+
+use common::{ANSWER, budget, database, done, now, query, query_of, run, too_broad};
+use world::{R, url};
+
+/// The last closed insert day, 2026-12-09.
+const D: u16 = 20_796;
+const DAY: u64 = 86_400;
+/// 00:00 UTC of 2026-11-01.
+const NOVEMBER: u64 = 1_793_491_200;
+/// The start of the time that history asks for, 2026-10-02.
+const SINCE: u64 = NOVEMBER - 30 * DAY;
+
+/// The relays: three that collect reads, a dormant one and an old address of C. B has events and no history session, as
+/// a relay that history has not reached yet.
+const A: &str = "wss://a.example.com";
+const B: &str = "wss://b.example.com";
+const C: &str = "wss://c.example.com";
+const DORMANT: &str = "wss://d.example.com";
+const OLD_C: &str = "wss://old.example.com";
+
+/// The seconds that the sessions of C covered: 20 days without one saturated second.
+const COVERED_C: u64 = 20 * DAY - 1;
+
+async fn insert(db: &TempDb, table: &str, columns: &str, rows: &[&str]) {
+    let rows = format!("({})", rows.join("), ("));
+    run(
+        db,
+        &format!("INSERT INTO {table} ({columns}) VALUES {rows}"),
+    )
+    .await;
+}
+
+/// Collect starts on `day` with this `since` and `provenance`.
+async fn configure(db: &TempDb, day: u16, since: u64, provenance: &str) {
+    let row = format!(
+        "{}, '{provenance}', '{{\"default\":\"full\"}}', {since}",
+        u64::from(day) * DAY
+    );
+    insert(db, "config_log", "at, provenance, levels, since", &[&row]).await;
+}
+
+/// The runs of the job of a month for `seen_only_here`: the months with the last insert day of each.
+async fn ran(db: &TempDb, months: Value) {
+    let name = job::monthly("seen_only_here");
+    job::set_position(db.postgres(), &name, &months, SystemTime::now())
+        .await
+        .unwrap();
+}
+
+/// The session `id` of the address `relay`: `filter` as collect writes it, the written window, the seconds of its start
+/// and of its end, and its status.
+async fn session(
+    db: &TempDb,
+    (id, relay, method): (u32, u32, &str),
+    filter: &Value,
+    (from, to): (u64, u64),
+    (started, ended): (u64, u64),
+    status: &str,
+) {
+    let row = format!(
+        "{id}, {relay}, 'anon', '{method}', '{filter}', {from}, {to}, {started}, {ended}, '{status}'"
+    );
+    let columns = "id, relay, access, method, filter, t_from, t_to, started, ended, status";
+    insert(db, "sessions", columns, &[&row]).await;
+}
+
+/// The filter of a session that asked `[from, to)`.
+fn asked(from: u64, to: u64) -> Value {
+    json!({"since": from, "until": to - 1})
+}
+
+/// Five relays with their events, the run of the job for 2026-11, and the history sessions of A and C.
+async fn installation() -> TempDb {
+    let db = database().await;
+    let relays = [
+        R::active(1, A, 1, "up"),
+        R::active(2, B, 2, "up"),
+        R::active(3, C, 3, "up"),
+        R::active(4, DORMANT, 4, "up").state("dormant"),
+        R::active(5, OLD_C, 5, "up").alias_of(3),
+    ];
+    world::registry(&db, &relays).await;
+    configure(&db, D - 40, SINCE, "all").await;
+    insert(
+        &db,
+        "relay_day",
+        "relay, day, ins, n, readded",
+        &[
+            // the first and the last of the 30 days, and the days around them
+            "1, 20766, 20793, 100, 0",
+            "1, 20767, 20793, 1, 0",
+            "2, 20796, 20794, 3, 1",
+            "2, 20796, 20796, 2, 0",
+            "2, 20797, 20796, 200, 0",
+            "3, 20785, 20793, 4, 0",
+            "3, 20786, 20796, 5, 0",
+            // a day that the job has not closed
+            "3, 20786, 20797, 50, 0",
+            "4, 20785, 20793, 70, 0",
+        ],
+    )
+    .await;
+    insert(
+        &db,
+        "relay_kind_month",
+        "relay, month, kind, ins, n",
+        &[
+            "1, 202611, 1, 20793, 8",
+            "2, 202612, 1, 20796, 5",
+            "3, 202611, 1, 20793, 12",
+            "3, 202611, 7, 20795, 8",
+            // after the run of the month
+            "3, 202611, 1, 20796, 10",
+            "3, 202610, 1, 20793, 900",
+        ],
+    )
+    .await;
+    insert(
+        &db,
+        "seen_only_here",
+        "relay, month, declared, n, as_of",
+        &[
+            "3, 202610, 'yes', 900, 20795",
+            "3, 202611, 'yes', 2, 20795",
+            "3, 202611, 'yes', 1, 20795",
+            "3, 202611, 'no', 1, 20795",
+            "3, 202611, 'unknown', 1, 20795",
+        ],
+    )
+    .await;
+    ran(&db, json!({"0": 20795, "202610": 20795, "202611": 20795})).await;
+    for table in ["relay_day", "relay_kind_month"] {
+        done(&db, table, D, "ok").await;
+    }
+
+    let at = NOVEMBER + 20 * DAY;
+    let refused = (SINCE, SINCE);
+    let nothing = asked(SINCE, SINCE + DAY);
+    session(
+        &db,
+        (1, 1, "req"),
+        &nothing,
+        refused,
+        (at, at + 5),
+        "refused_auth",
+    )
+    .await;
+    let whole = (SINCE, SINCE + 10 * DAY);
+    let mut filter = asked(whole.0, whole.1);
+    filter["saturated"] = json!([{"second": SINCE + 100, "kinds": [1, 7]}]);
+    session(&db, (2, 3, "req"), &filter, whole, (at, at + 5), "ok").await;
+    // the old address: stopped after a part of what it asked
+    let part = (SINCE + 8 * DAY, SINCE + 20 * DAY);
+    let filter = asked(SINCE + 5 * DAY, part.1);
+    session(
+        &db,
+        (3, 5, "neg"),
+        &filter,
+        part,
+        (at, at + 9),
+        "interrupted",
+    )
+    .await;
+    // no history: a recovery up to its start, the events before the EOSE of a live subscription, an open session, and
+    // the live subscription
+    let later = at + DAY;
+    let recovery = (later - DAY, later + 1);
+    let filter = asked(recovery.0, recovery.1);
+    session(
+        &db,
+        (4, 3, "req"),
+        &filter,
+        recovery,
+        (later, later + 5),
+        "ok",
+    )
+    .await;
+    let before = json!({"since": SINCE + 25 * DAY});
+    let window = (SINCE + 25 * DAY, SINCE + 26 * DAY);
+    session(
+        &db,
+        (5, 3, "req"),
+        &before,
+        window,
+        (later, later + 6),
+        "refused",
+    )
+    .await;
+    let next = (SINCE + 20 * DAY, SINCE + 21 * DAY);
+    session(
+        &db,
+        (6, 3, "req"),
+        &asked(next.0, next.1),
+        next,
+        (later, 0),
+        "open",
+    )
+    .await;
+    session(
+        &db,
+        (7, 3, "live"),
+        &json!({}),
+        (0, 0),
+        (later, later + 7),
+        "ok",
+    )
+    .await;
+    db
+}
+
+fn known() -> RelayFilter {
+    RelayFilter {
+        scope: Scope::Known,
+        ..RelayFilter::default()
+    }
+}
+
+async fn relay(q: &Query, of: &str) -> RelayDoc {
+    q.relay(&url(of), ANSWER).await.unwrap()
+}
+
+async fn collection(q: &Query, of: &str) -> Collection {
+    relay(q, of).await.collection.unwrap()
+}
+
+/// Every known relay, by URL.
+async fn list(q: &Query) -> Vec<RelayItem> {
+    let doc = q.relays(&known(), 100, None, ANSWER).await.unwrap();
+    let mut items = doc.items;
+    items.sort_by(|a, b| a.url.cmp(&b.url));
+    items
+}
+
+fn value(doc: &impl serde::Serialize) -> Value {
+    serde_json::to_value(doc).unwrap()
+}
+
+fn urls(items: &[RelayItem]) -> Vec<&str> {
+    items.iter().map(|i| i.url.as_str()).collect()
+}
+
+fn missing(of: &[(&str, MissingWord)]) -> Value {
+    value(&bigbrotr_core::doc::Missing(
+        of.iter().map(|(k, w)| ((*k).to_owned(), *w)).collect(),
+    ))
+}
+
+/// Asserts that `history` says that `covered_s` seconds of the window from `since` to now are covered; `before`: the
+/// second at which the test asked for it.
+fn covers(history: &History, covered_s: u64, since: u64, before: u64) {
+    #[allow(clippy::cast_precision_loss, clippy::as_conversions)]
+    let share = |now: u64| covered_s as f64 / (now - since) as f64;
+    let (got, most, least) = (history.covered_share.unwrap(), share(before), share(now()));
+    assert!(
+        (least..=most).contains(&got),
+        "{got} is not in {least} to {most}"
+    );
+}
+
+// Property: with the default sort the relays with more events of the 30 days that end with the last closed insert day
+// come first, the page is cut after the sort, and its cursor goes on where it ended; a relay that is not collected has
+// null and "not collected" in place of a 0, and comes last, as an alias does. Source of truth: the rows of
+// `installation`, with events on the days around the 30 and on a day that is not closed.
+#[tokio::test]
+async fn relay_list_by_events() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let page = async |after: Option<&str>| q.relays(&known(), 2, after, ANSWER).await.unwrap();
+
+    let first = page(None).await;
+    assert_eq!((urls(&first.items), first.matching), (vec![C, B], 5));
+    let events: Vec<Option<u64>> = first.items.iter().map(|i| i.events_30d).collect();
+    assert_eq!(events, [Some(9), Some(5)]);
+    let second = page(first.next.as_deref()).await;
+    assert_eq!(urls(&second.items), [A, DORMANT]);
+    let [a, d] = &second.items[..] else {
+        panic!("two items");
+    };
+    assert_eq!((a.events_30d, d.events_30d), (Some(1), None));
+    assert_eq!((&d.seen_on_no_other, &d.history), (&None, &None));
+    let not_collected = MissingWord::NotCollected;
+    let words =
+        ["events_30d", "seen_on_no_other", "removals", "history"].map(|f| (f, not_collected));
+    assert_eq!(value(&d.missing), missing(&words));
+    let last = page(second.next.as_deref()).await;
+    assert_eq!((urls(&last.items), last.next), (vec![OLD_C], None));
+    assert_eq!(value(&last.items[0].missing), missing(&words));
+
+    let q = query_of(&db, listed(&[A, DORMANT], true)).await;
+    let only: Vec<(String, Option<u64>)> = list(&q)
+        .await
+        .into_iter()
+        .map(|i| (i.url, i.events_30d))
+        .collect();
+    let want = [
+        (A, Some(1)),
+        (B, None),
+        (C, None),
+        (DORMANT, None),
+        (OLD_C, None),
+    ];
+    assert_eq!(only, want.map(|(url, n)| (url.to_owned(), n)));
+}
+
+fn listed(relays: &[&str], runs: bool) -> Collect {
+    Collect {
+        runs,
+        relays: Relays::List(relays.iter().map(|u| url(u)).collect()),
+    }
+}
+
+// Property: each item of the list has the three fields of the document of its relay, null and with the same word where
+// the document has none. A relay with no event of the month has no share, so no object and no word; one with events of
+// which none is on it alone has 0. A relay that was never asked has no history, whatever its events. Source of truth:
+// the rows of `installation`: of 20 events of C up to the run of 2026-11 five are on no other relay, and its 20 days
+// are those of its two addresses.
+#[tokio::test]
+async fn relay_list_v04_fields() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let before = now();
+    for item in list(&q).await {
+        let doc = relay(&q, &item.url).await;
+        assert_eq!(doc.collected, item.collected, "{}", item.url);
+        let Some(of) = &doc.collection else {
+            assert!(!item.collected, "{}", item.url);
+            assert_eq!(value(&doc.missing)["collection"], "not_collected");
+            continue;
+        };
+        assert_eq!(value(&item.missing), json!({}), "{}", item.url);
+        assert_eq!(value(&doc.missing), json!({}), "{}", item.url);
+        assert_eq!(item.events_30d, of.events_30d, "{}", item.url);
+        assert_eq!(item.seen_on_no_other, of.seen_on_no_other, "{}", item.url);
+        let [in_list, in_doc] = [&item.history, &of.history].map(|h| {
+            let h = h.as_ref()?;
+            covers(h, if item.url == C { COVERED_C } else { 0 }, SINCE, before);
+            Some((h.t_from, h.last_status))
+        });
+        assert_eq!(in_list, in_doc, "{}", item.url);
+    }
+
+    let c = collection(&q, C).await;
+    let days = [("2026-11-28", 4), ("2026-11-29", 5)];
+    let days = days.map(|(day, events)| DayEvents {
+        day: day.to_owned(),
+        events,
+    });
+    assert_eq!((c.events_30d, c.days), (Some(9), Some(days.to_vec())));
+    let history = c.history.unwrap();
+    assert_eq!(history.t_from, Some(SINCE));
+    assert_eq!(history.last_status, Status::Interrupted);
+    let alone = |events: u64, share: f64, [yes, no, unknown]: [u64; 3]| {
+        json!({"month": "2026-11", "as_of": "2026-12-08", "events": events, "share": share,
+               "declared": {"yes": yes, "no": no, "unknown": unknown}})
+    };
+    let of_c = value(&c.seen_on_no_other);
+    let a = collection(&q, A).await;
+    let of_a = value(&a.seen_on_no_other);
+    for (got, want) in [
+        (of_c, alone(5, 0.25, [3, 1, 1])),
+        (of_a, alone(0, 0.0, [0; 3])),
+    ] {
+        for (field, want) in want.as_object().unwrap() {
+            assert_eq!(&got[field], want, "{field}");
+        }
+    }
+    let history = a.history.unwrap();
+    assert_eq!(
+        (history.t_from, history.last_status),
+        (None, Status::RefusedAuth)
+    );
+    let b = collection(&q, B).await;
+    assert_eq!(
+        (b.events_30d, b.seen_on_no_other, b.history),
+        (Some(5), None, None)
+    );
+}
+
+// Property: the window of `covered_share` starts at `since` of the last start of collect; with "all" at the oldest
+// `created_at` that a history session of the relay asked, which one that covered nothing asked too, and with "none"
+// there is no share, and the rest of the history stays. What a revisit of the recent window covered counts; its status
+// and its window say nothing, and it alone is no history. Source of truth: docs/spec/api.md#res-relays and the sessions
+// of `installation`; the wall clock before and after each answer bounds its share.
+#[tokio::test]
+async fn history_window() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let history = async |of| collection(&q, of).await.history.unwrap();
+
+    // a later start: what was covered before it is not in the window, and is still the oldest
+    configure(&db, D - 20, SINCE + 9 * DAY, "all").await;
+    let before = now();
+    let c = history(C).await;
+    covers(&c, 11 * DAY, SINCE + 9 * DAY, before);
+    assert_eq!(c.t_from, Some(SINCE));
+
+    configure(&db, D - 19, 0, "all").await;
+    let early = asked(SINCE - DAY, SINCE);
+    let at = NOVEMBER + 21 * DAY;
+    session(
+        &db,
+        (8, 3, "neg"),
+        &early,
+        (SINCE, SINCE),
+        (at, at + 1),
+        "violation",
+    )
+    .await;
+    let before = now();
+    let c = history(C).await;
+    covers(&c, COVERED_C, SINCE - DAY, before);
+    assert_eq!((c.t_from, c.last_status), (Some(SINCE), Status::Violation));
+
+    // of C and of B, which history never asked: one day more, of a window that starts before all others
+    let day = (SINCE + 20 * DAY, SINCE + 21 * DAY);
+    let mut filter = asked(SINCE - 2 * DAY, day.1);
+    filter["revisit"] = json!(true);
+    for (id, relay) in [(9, 3), (10, 2)] {
+        let session = (id, relay, "req");
+        self::session(&db, session, &filter, day, (at + 2, at + 3), "interrupted").await;
+    }
+    let before = now();
+    let c = history(C).await;
+    covers(&c, COVERED_C + DAY, SINCE - DAY, before);
+    assert_eq!((c.t_from, c.last_status), (Some(SINCE), Status::Violation));
+    assert_eq!(collection(&q, B).await.history, None);
+
+    configure(&db, D - 18, u64::MAX, "all").await;
+    let c = history(C).await;
+    assert_eq!((c.covered_share, c.t_from), (None, Some(SINCE)));
+}
+
+// Property: a month whose covered relays have 0.7 of the events of the months before has low coverage on the object of
+// every relay, and each number is still there. Source of truth: the counts by hand, 9 of 10 relays and 70 of 100
+// events, and the limit 0.8 of docs/spec/api.md#denominators.
+#[tokio::test]
+async fn collection_low_coverage() {
+    let db = database().await;
+    let name = |id: u32| format!("wss://r{id}.example.com");
+    let relays: Vec<R> = (1..=10)
+        .map(|id| R::active(id, &name(id), id, "up"))
+        .collect();
+    world::registry(&db, &relays).await;
+    configure(&db, D - 90, 0, "all").await;
+    for id in 1..=10_u32 {
+        let events = match id {
+            1 => 62,
+            10 => 30,
+            _ => 1,
+        };
+        let october = D - 60;
+        insert(
+            &db,
+            "relay_day",
+            "relay, day, ins, n, readded",
+            &[&format!("{id}, {october}, {D}, {events}, 0")],
+        )
+        .await;
+        insert(
+            &db,
+            "relay_kind_month",
+            "relay, month, kind, ins, n",
+            &[&format!("{id}, 202611, 1, {D}, 10")],
+        )
+        .await;
+        insert(
+            &db,
+            "seen_only_here",
+            "relay, month, declared, n, as_of",
+            &[&format!("{id}, 202611, 'yes', {id}, {D}")],
+        )
+        .await;
+        let covered = if id == 10 { 0 } else { 30 * DAY };
+        insert(
+            &db,
+            "coverage_month",
+            "relay, month, access, method, covered_s, window_s, kinds_skipped, as_of",
+            &[&format!(
+                "{id}, 202611, 'anon', 'req', {covered}, {}, [], {D}",
+                30 * DAY
+            )],
+        )
+        .await;
+        let window = (NOVEMBER, NOVEMBER + covered);
+        let at = u64::from(D) * DAY;
+        session(
+            &db,
+            (id, id, "req"),
+            &asked(NOVEMBER, NOVEMBER + 30 * DAY),
+            window,
+            (at, at + 5),
+            "ok",
+        )
+        .await;
+    }
+    for table in ["relay_day", "relay_kind_month", "coverage_month"] {
+        done(&db, table, D, "ok").await;
+    }
+    ran(&db, json!({"202611": D})).await;
+
+    let q = query(&db).await;
+    let items = list(&q).await;
+    assert_eq!(items.len(), 10);
+    for item in items {
+        let id: u64 = item
+            .url
+            .trim_matches(|c: char| !c.is_ascii_digit())
+            .parse()
+            .unwrap();
+        let of = collection(&q, &item.url).await.seen_on_no_other.unwrap();
+        assert_eq!(item.seen_on_no_other.as_ref(), Some(&of), "{id}");
+        assert_eq!((of.events, of.declared.yes), (id, id));
+        assert_eq!(
+            (of.relays_covered, of.relays_collected),
+            (Some(9), Some(10))
+        );
+        assert_eq!(
+            (of.weighted_share, of.low_coverage),
+            (Some(0.7), Some(true))
+        );
+    }
+}
+
+// Property: a value that is not there is null with the word of its cause, on the list and on the document alike, and
+// never a 0 or an error: before the first closed day, before the run of the job for the last complete month, with a
+// month that is not recorded, and with collect off. A table that is being rebuilt answers its last good state. Source of
+// truth: docs/spec/api.md#conventions, "Missing words", and the rows of `installation`.
+#[tokio::test]
+async fn collection_not_there() {
+    let db = installation().await;
+    let q = query(&db).await;
+    // the words of C on its item and on its document, which has `days` too; its history is there whatever the rest
+    let words = async |of: &[(&str, MissingWord)]| {
+        let doc = Box::pin(relay(&q, C)).await;
+        let with_days = of.iter().flat_map(|(field, word)| {
+            let days = (*field == "events_30d").then(|| ("collection.days".to_owned(), *word));
+            [(format!("collection.{field}"), *word)]
+                .into_iter()
+                .chain(days)
+        });
+        assert_eq!(
+            value(&doc.missing),
+            value(&bigbrotr_core::doc::Missing(with_days.collect()))
+        );
+        let items = Box::pin(list(&q)).await;
+        let item = items.into_iter().find(|i| i.url == C).unwrap();
+        assert_eq!(value(&item.missing), missing(of));
+        let c = doc.collection.unwrap();
+        assert!(c.history.is_some() && item.history.is_some());
+        assert_eq!(
+            (c.events_30d, &c.seen_on_no_other),
+            (item.events_30d, &item.seen_on_no_other)
+        );
+        assert_eq!(c.events_30d.is_some(), c.days.is_some());
+        (c.events_30d, c.seen_on_no_other.map(|s| s.events))
+    };
+    assert_eq!(words(&[]).await, (Some(9), Some(5)));
+
+    done(&db, "relay_day", D, "rebuilding").await;
+    assert_eq!(words(&[]).await, (Some(9), Some(5)));
+
+    // the job ran for the months before the last complete one, or on a day that is not closed for the other tables
+    let not_measured = ("seen_on_no_other", MissingWord::NotMeasured);
+    for runs in [
+        json!({"202610": D}),
+        json!({"202611": D + 1}),
+        json!("no list"),
+    ] {
+        ran(&db, runs).await;
+        assert_eq!(words(&[not_measured]).await, (Some(9), None));
+    }
+    ran(&db, json!({"202611": 20795})).await;
+
+    // a month of the 30 days has an event that came while provenance was off, after the run of the month before
+    configure(&db, D, SINCE, "off").await;
+    insert(
+        &db,
+        "kind_day",
+        "day, kind, ins, n",
+        &["20790, 1, 20796, 1", "20785, 1, 20793, 1"],
+    )
+    .await;
+    insert(
+        &db,
+        "seen_day",
+        "month, ins, events",
+        &["'2026-12-01', 20796, 1", "'2026-11-01', 20793, 1"],
+    )
+    .await;
+    for table in ["kind_day", "seen_day"] {
+        done(&db, table, D, "ok").await;
+    }
+    let events = ("events_30d", MissingWord::NotRecorded);
+    assert_eq!(words(&[events]).await, (None, Some(5)));
+    // and one of the month itself, on the day of its run
+    configure(&db, D - 1, SINCE, "off").await;
+    insert(
+        &db,
+        "seen_day",
+        "month, ins, events",
+        &["'2026-11-01', 20795, 1"],
+    )
+    .await;
+    let alone = ("seen_on_no_other", MissingWord::NotRecorded);
+    assert_eq!(words(&[events, alone]).await, (None, None));
+
+    run(&db, "TRUNCATE TABLE derived_state").await;
+    let events = ("events_30d", MissingWord::NotMeasured);
+    assert_eq!(words(&[events, not_measured]).await, (None, None));
+
+    let q = query_of(&db, listed(&[C], false)).await;
+    assert_eq!(relay(&q, C).await.collection, None);
+    assert!(
+        list(&q)
+            .await
+            .iter()
+            .all(|i| !i.collected && i.events_30d.is_none() && i.history.is_none())
+    );
+}
+
+// Property: a value that changes between two pages fails no page, and the cursor keeps the place of the value that it
+// was given for: a relay that grew over it is not on the second page, one that shrank below it comes again. A text
+// that is no cursor is refused. Source of truth:
+// docs/spec/api.md#res-relays, "What is not there yet", and #pagination.
+#[tokio::test]
+async fn list_value_changes_between_pages() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let page = async |after: &str| q.relays(&known(), 2, Some(after), ANSWER).await;
+    let first = q.relays(&known(), 2, None, ANSWER).await.unwrap();
+    assert_eq!(urls(&first.items), [C, B]);
+    let next = first.next.unwrap();
+
+    insert(
+        &db,
+        "relay_day",
+        "relay, day, ins, n, readded",
+        &["1, 20786, 20796, 60, 0"],
+    )
+    .await;
+    assert_eq!(urls(&page(&next).await.unwrap().items), [DORMANT, OLD_C]);
+    run(
+        &db,
+        "ALTER TABLE relay_day DELETE WHERE relay = 3 AND day = toDate(20786) SETTINGS mutations_sync = 2",
+    )
+    .await;
+    assert_eq!(urls(&page(&next).await.unwrap().items), [C, DORMANT]);
+
+    let refused = |answer: Result<_, ReadError>| match answer {
+        Err(ReadError::InvalidFilter { errors }) => errors[0].field.clone(),
+        other => panic!("{other:?}"),
+    };
+    for text in ["", "abc", "eyJrIjpbXX0", "🜂"] {
+        assert_eq!(refused(page(text).await), "cursor", "{text}");
+    }
+}
+
+// Property: a read of the record values over the budget of the request is `422 query-too-broad`, whose fix is SQL, on
+// the list and on the document: never an answer without them. Source of truth: docs/spec/api.md#budget.
+#[tokio::test]
+async fn collection_over_the_budget() {
+    let db = installation().await;
+    let q = query(&db).await;
+    let small = budget(4);
+    for e in [
+        q.relays(&known(), 2, None, small).await.unwrap_err(),
+        q.relay(&url(C), small).await.unwrap_err(),
+    ] {
+        assert_eq!(too_broad(&e), (None, vec!["use SQL for scans".to_owned()]));
+    }
+}

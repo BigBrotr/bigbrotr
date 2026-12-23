@@ -13,6 +13,7 @@ use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::ops::prune::Month;
 use bigbrotr_store::pg::rows::derived::{self, State};
+use bigbrotr_store::pg::rows::job::monthly;
 use clickhouse::Row;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -358,7 +359,7 @@ async fn locked(
     if table.reads == Some(Reads::Authors) {
         put(session, &names_of(table.name), month, names).await?;
     }
-    put(session, &runs_of(table.name), month, d).await?;
+    put(session, &monthly(table.name), month, d).await?;
     Ok(Run::Done { as_of: day })
 }
 
@@ -413,16 +414,12 @@ async fn as_of(session: &Session, table: Table) -> Result<Option<Day>, Error> {
     Ok(row.map(|row| row.done_ins))
 }
 
-fn runs_of(table: &str) -> String {
-    format!("monthly:{table}")
-}
-
 fn names_of(table: &str) -> String {
     format!("names:{table}")
 }
 
 async fn last_runs(session: &Session, table: &str) -> Result<Runs, Error> {
-    position(session, &runs_of(table)).await
+    position(session, &monthly(table)).await
 }
 
 /// The position of the job `name`, by month; none yet: no month.

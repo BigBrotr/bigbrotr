@@ -41,7 +41,7 @@ pub struct Candidates {
     pub next: Option<String>,
 }
 
-/// The page after the cursor `after`, a `next` of an earlier page of this queue; a cursor of another page is
+/// The page after the cursor `after`, a `next` of an earlier page of this queue; a cursor of another list is
 /// `Cursor`. One statement gives the count and the page, so `matching` is the queue that the page was cut from: the
 /// count comes on every row, and on one row with no candidate when the page is empty.
 pub(super) async fn candidates(
@@ -51,9 +51,7 @@ pub(super) async fn candidates(
 ) -> Result<Candidates, LookupError> {
     let limit = limit.max(1);
     let hash = cursor::hash(&cursor::Fields::from([("page", "candidates".into())]));
-    let after: Option<String> = after
-        .map(|c| cursor::key(c, &hash).ok_or(LookupError::Cursor))
-        .transpose()?;
+    let after: Option<String> = after.map(|c| cursor::key(c, &hash)).transpose()?;
     let take = i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX);
     let at = "read a page of the candidates";
     let rows = store
