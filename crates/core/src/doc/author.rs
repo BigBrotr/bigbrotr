@@ -184,7 +184,7 @@ pub struct AuthorCounts {
     pub first_created_at: Option<u64>,
 }
 
-/// The follows that the author gained and lost since a day (`follow_span`); only the stored versions of its kind 3
+/// The followers that the author gained and lost since a day (`follow_span`); only the stored versions of a kind 3
 /// count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FollowsChange {

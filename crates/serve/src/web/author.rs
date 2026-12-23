@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{
     KindEvents, Marker, MonthEvents, OutboxReason, Profile, RankState, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
-use bigbrotr_core::{Kind, PubKey, url};
+use bigbrotr_core::{Kind, PubKey};
 use bigbrotr_query::Filter;
 use serde_json::Value as Json;
 
@@ -98,7 +98,7 @@ struct Declared {
     counts: Option<(u64, u64)>,
     meter: Html,
     /// The events of the author that this relay had.
-    events: String,
+    events: Option<String>,
     reason: &'static str,
 }
 
@@ -129,7 +129,7 @@ struct AuthorPage<'a> {
     person: Person,
     named: Vec<Named>,
     declared: Vec<Declared>,
-    found: Vec<(&'a FoundOn, Html, String)>,
+    found: Vec<(&'a FoundOn, Html, Option<String>)>,
     /// The relays not declared with 90 % of the events or more, whose events come from authors who declare them.
     holds_most: Vec<&'a FoundOn>,
     kinds: Vec<Kept>,
@@ -160,13 +160,15 @@ impl<'a> AuthorPage<'a> {
             let own = ("authors".to_owned(), person.npub.clone());
             Address(vec![own]).to("/events", &[], more)
         };
+        // a list cannot be asked for by a relay whose path is hidden
+        let seen_on = |relay: &str| relay::whole(relay).map(|_| address(&[("relay", relay)]));
         let list = doc.relay_list.as_deref().unwrap_or_default();
         let found_on = doc.found_on.as_deref().unwrap_or_default();
         let total = doc.events.map_or(0, |events| events.total);
-        let found = found_on.iter().take(RELAYS).map(|found| {
-            let events = address(&[("relay", &found.relay)]);
-            (found, relay::link(&found.relay), events)
-        });
+        let found = found_on
+            .iter()
+            .take(RELAYS)
+            .map(|found| (found, relay::link(&found.relay), seen_on(&found.relay)));
         let holds_most = doc.listed().filter(|found| {
             !found.declared && u128::from(found.events) * 10 >= u128::from(total) * 9
         });
@@ -192,7 +194,7 @@ impl<'a> AuthorPage<'a> {
             named: list.iter().take(NAMED).map(named).collect(),
             declared: list
                 .iter()
-                .map(|item| declared(item, address(&[("relay", &item.relay)])))
+                .map(|item| declared(item, seen_on(&item.relay)))
                 .collect(),
             found: found.collect(),
             holds_most: holds_most.collect(),
@@ -352,18 +354,22 @@ fn counts(item: &DeclaredRelay) -> Option<(u64, u64)> {
     item.seen.zip(item.expected).filter(|_| !has_none)
 }
 
+/// A relay that this installation does not collect is a name: it can have no page here.
+fn has_page(item: &DeclaredRelay) -> bool {
+    item.reason != Some(OutboxReason::NotCollected)
+}
+
 fn named(item: &DeclaredRelay) -> Named {
-    let canonical = url::canonical(&item.relay).ok();
-    let canonical = canonical.filter(|relay| relay.as_str() == item.relay);
+    let relay = relay::whole(&item.relay).filter(|_| has_page(item));
     Named {
         name: item.relay.trim_start_matches("wss://").to_owned(),
-        href: canonical.map(|relay| crate::http::link("/relays", &relay, None)),
+        href: relay.map(|relay| crate::http::link("/relays", &relay, None)),
         counts: counts(item),
         reason: reason(item.reason),
     }
 }
 
-fn declared(item: &DeclaredRelay, events: String) -> Declared {
+fn declared(item: &DeclaredRelay, events: Option<String>) -> Declared {
     let counts = counts(item);
     let meter = counts.map(|(seen, expected)| {
         let part = |share, name, count| Part { share, name, count };
@@ -381,7 +387,10 @@ fn declared(item: &DeclaredRelay, events: String) -> Declared {
         )
     });
     Declared {
-        relay: relay::link(&item.relay),
+        relay: match has_page(item) {
+            true => relay::link(&item.relay),
+            false => relay::name(&item.relay),
+        },
         marker: match item.marker {
             Marker::None => "none",
             Marker::Read => "read",
@@ -510,42 +519,40 @@ mod tests {
         serde_json::from_str(DOC).unwrap()
     }
 
-    /// The text of the page of `doc`, or of its part `id`, with one space for each run of white space.
-    fn text(doc: &AuthorDoc, id: Option<&str>, operator: Operator) -> String {
+    /// The page of `doc`, or its part `id`.
+    fn html(doc: &AuthorDoc, id: Option<&str>, operator: Operator) -> String {
         let latest = serde_json::from_str(EVENTS).unwrap();
         let person = Person::of(&doc.pubkey, doc.profile.as_ref()).unwrap();
-        let page = AuthorPage::new(
-            Page::default(),
-            doc,
-            &latest,
-            person,
-            operator,
-            Tables::Closed,
-        );
-        let html = Html::of(&page).to_string();
-        let part = match id {
-            None => html.as_str(),
-            Some(id) => {
-                let start = html.find(&format!("id=\"{id}\""));
-                let part = &html[start.unwrap_or_else(|| panic!("no part {id}"))..];
-                part.split("</section>").next().unwrap()
-            }
+        let (base, tables) = (Page::default(), Tables::Closed);
+        let html = Html::of(&AuthorPage::new(
+            base, doc, &latest, person, operator, tables,
+        ))
+        .to_string();
+        let Some(id) = id else {
+            return html;
         };
-        let mut words = String::new();
-        let mut is_tag = id.is_some();
-        for c in part.chars() {
-            match c {
-                '<' => is_tag = true,
-                '>' => {
-                    is_tag = false;
-                    words.push(' ');
-                }
-                c if !is_tag => words.push(c),
-                _ => {}
-            }
-        }
-        let words = words.replace("&nbsp;", " ").replace("&#38;", "&");
-        words.split_whitespace().collect::<Vec<_>>().join(" ")
+        let start = html.find("<section class=\"block").unwrap_or_default();
+        let parts = html[start..].split("<section ");
+        let part = parts
+            .into_iter()
+            .find(|part| part.contains(&format!("id=\"{id}\"")));
+        part.unwrap_or_else(|| panic!("no part {id}")).to_owned()
+    }
+
+    /// Its text, with one space for each run of white space.
+    fn text(doc: &AuthorDoc, id: Option<&str>, operator: Operator) -> String {
+        let html = html(doc, id, operator);
+        let html = html
+            .split("</section>")
+            .next()
+            .filter(|_| id.is_some())
+            .unwrap_or(&html);
+        let text: Vec<&str> = html
+            .split('<')
+            .map(|part| part.split_once('>').map_or("", |(_, text)| text))
+            .collect();
+        let text = text.join(" ").replace("&nbsp;", " ").replace("&#38;", "&");
+        text.split_whitespace().collect::<Vec<_>>().join(" ")
     }
 
     #[track_caller]
@@ -588,8 +595,8 @@ mod tests {
             &doc,
             "follows",
             &[
-                "Gained 41",
-                "Lost 9",
+                "Followers gained 41",
+                "Followers lost 9",
                 "Only the follow lists this installation stored",
             ],
         );
@@ -666,6 +673,16 @@ mod tests {
         );
         // 1,771 of 1,840 events on a relay that is declared, 1,102 on one that is not: neither is listed apart
         assert!(!page.contains("Not declared, holds"), "{page}");
+
+        // a secret path that the document hides is in no link
+        let mut hidden = golden();
+        hidden.found_on.as_mut().unwrap()[0].relay = "wss://relay.damus.io/…".to_owned();
+        says(&hidden, "found", &["wss:// relay.damus.io/… 1,771 yes"]);
+        let found = html(&hidden, Some("found"), Operator::default());
+        assert!(
+            !found.contains("%E2%80%A6") && !found.contains("relay=wss://relay.damus.io"),
+            "{found}"
+        );
 
         doc.relay_list = None;
         says(&doc, "declared", &["No relay list stored"]);

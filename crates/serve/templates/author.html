@@ -31,7 +31,7 @@
   <p class="say">An event is <b>expected</b> on a relay when the author declared the relay at the <code>created_at</code> of the event, the event is inside a window that the relay covered, and it is above the retention horizon of the relay. <b>Seen</b>: the relay was seen holding it.</p>
   <table class="tbl rows mid"><thead><tr><th>Relay</th><th>Marker</th><th>Declared since</th><th>Seen of expected, {{ fmt::quantity("90", "d") }}</th></tr></thead><tbody>
   {%- for r in declared -%}
-  <tr><td class="lead">{{ r.relay }}</td><td class="r" data-k="marker">{% if r.marker == "none" %}<span class="words muted">none</span>{% else %}<span class="d">{{ r.marker }}</span>{% endif %}</td><td data-k="declared since">{% if let Some(day) = r.since %}<span class="d nowrap">{{ day }}</span>{% else %}<span class="muted">–</span>{% endif %}</td><td class="w" data-k="seen of expected"><span class="say">{% if let Some((seen, expected)) = r.counts %}<span class="with-meter"><span class="nowrap"><a href="{{ r.events }}">{{ fmt::number(seen) }}</a> of {{ fmt::number(expected) }}</span>{{ r.meter }}</span>{% else %}{{ self.unknown(r.reason) }}{% endif %}</span></td></tr>
+  <tr><td class="lead">{{ r.relay }}</td><td class="r" data-k="marker">{% if r.marker == "none" %}<span class="words muted">none</span>{% else %}<span class="d">{{ r.marker }}</span>{% endif %}</td><td data-k="declared since">{% if let Some(day) = r.since %}<span class="d nowrap">{{ day }}</span>{% else %}<span class="muted">–</span>{% endif %}</td><td class="w" data-k="seen of expected"><span class="say">{% if let Some((seen, expected)) = r.counts %}<span class="with-meter"><span class="nowrap">{% if let Some(events) = r.events %}<a href="{{ events }}">{{ fmt::number(seen) }}</a>{% else %}{{ fmt::number(seen) }}{% endif %} of {{ fmt::number(expected) }}</span>{{ r.meter }}</span>{% else %}{{ self.unknown(r.reason) }}{% endif %}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   <p class="cap">The relays of the current kind <span class="d">10002</span>. A relay with no marker is declared for reading and for writing. Each relay has its own base: the events outside its covered windows or below its retention horizon are not expected there.</p>
@@ -48,7 +48,7 @@
   {%- else %}
   <table class="tbl rows mid"><thead><tr><th>Relay</th><th class="num">Events</th><th>Declared</th><th>First insert day</th></tr></thead><tbody>
   {%- for (item, relay, events) in found -%}
-  <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events"><a href="{{ events }}">{{ fmt::number(item.events) }}</a></td><td data-k="declared"><span class="words">{% if item.declared %}yes{% else %}no{% endif %}</span></td><td data-k="first insert day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
+  <tr><td class="lead">{{ relay }}</td><td class="num r" data-k="events">{% if let Some(events) = events %}<a href="{{ events }}">{{ fmt::number(item.events) }}</a>{% else %}{{ fmt::number(item.events) }}{% endif %}</td><td data-k="declared"><span class="words">{% if item.declared %}yes{% else %}no{% endif %}</span></td><td data-k="first insert day"><span class="d nowrap">{{ item.first_insert_day }}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   <p class="cap">First insert day: the day an event of this author from the relay first entered this installation.</p>
@@ -150,7 +150,7 @@
 {%- if let Some(f) = self.follows() %}
 <section class="block" id="follows" aria-labelledby="h-follows">
   <div class="head"><h2 id="h-follows">Follows gained and lost</h2><span class="aside">since <span class="d nowrap">{{ f.since }}</span></span></div>
-  <div class="figs n2" role="group" aria-label="Follows since {{ f.since }}"><div><p class="fig-label">Gained</p><p class="fig-num">{{ fmt::number(f.gained) }}</p></div><div><p class="fig-label">Lost</p><p class="fig-num">{{ fmt::number(f.lost) }}</p></div></div>
+  <div class="figs n2" role="group" aria-label="Followers since {{ f.since }}"><div><p class="fig-label">Followers gained</p><p class="fig-num">{{ fmt::number(f.gained) }}</p></div><div><p class="fig-label">Followers lost</p><p class="fig-num">{{ fmt::number(f.lost) }}</p></div></div>
   <p class="say">Only the follow lists this installation stored: a list version that no collected relay served is not seen, so a change in it is not counted.</p>
   {{ source }}
 </section>

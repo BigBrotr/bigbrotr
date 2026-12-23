@@ -2,7 +2,7 @@
 //! by `http::link`.
 
 use askama::Template;
-use bigbrotr_core::url::canonical;
+use bigbrotr_core::url::{RelayUrl, canonical};
 
 use super::fmt;
 use super::html::Html;
@@ -10,11 +10,15 @@ use super::html::Html;
 /// `wss://relay.example.org/inbox` as the link to the page of the relay. A URL whose secret path a document hides
 /// (`wss://relay.example.org/…`) is text: no page has that address.
 pub(super) fn link(url: &str) -> Html {
-    let relay = canonical(url).ok().filter(|relay| relay.as_str() == url);
     written(
         url,
-        relay.map(|relay| crate::http::link("/relays", &relay, None)),
+        whole(url).map(|relay| crate::http::link("/relays", &relay, None)),
     )
+}
+
+/// The relay of a URL that a document writes whole: a link can name it.
+pub(super) fn whole(url: &str) -> Option<RelayUrl> {
+    canonical(url).ok().filter(|relay| relay.as_str() == url)
 }
 
 /// The same words with no link: a relay that this installation has no page of.
