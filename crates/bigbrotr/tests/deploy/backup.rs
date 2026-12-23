@@ -11,9 +11,9 @@ use super::apply::set;
 use super::stack::{BUCKET, KEY, Release, text, with_object_store};
 use super::{EXEC, until};
 
-/// The file system of the ClickHouse data. The month takes 290 MB, and ClickHouse itself about 40 MB.
-const DISK: u64 = 512 << 20;
-const ROWS: u64 = 9_000_000;
+/// The file system of the ClickHouse data, and the rows of the month, which takes 145 MB of it.
+const DISK: u64 = 256 << 20;
+const ROWS: u64 = 4_500_000;
 
 /// 2024-12-01, UTC.
 const DEC: u64 = 1_733_011_200;
@@ -113,10 +113,12 @@ fn on_a_full_disk(release: &Release, target: &Target) {
     // The parts stay apart by this setting, which holds no `DELETE` back.
     let events = |sql: &str| release.admin(&sql.replace("events", "bigbrotr.events"));
     events("ALTER TABLE events MODIFY SETTING max_bytes_to_merge_at_max_space_in_pool = 1");
+    // ClickHouse reserves for each part the bytes that its rows have in memory, so a part is small.
     let insert = |from: u64, rows: u64| {
         let id = "toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32)";
         events(&format!(
-            "INSERT INTO events (id, created_at) SELECT {id}, {DEC} + intDiv(number, 10) FROM numbers({from}, {rows})"
+            "INSERT INTO events (id, created_at) SELECT {id}, {DEC} + intDiv(number, 10) FROM numbers({from}, {rows}) \
+             SETTINGS max_block_size = 250000, min_insert_block_size_rows = 250000"
         ));
     };
     insert(0, ROWS);
@@ -178,8 +180,10 @@ fn on_a_full_disk(release: &Release, target: &Target) {
     let manifest = target.manifest(release, id);
     assert_eq!(month(&manifest, "tables").unwrap()["rows"], rows);
 
+    // Without the setting the files of a dropped part stay for 8 minutes.
+    events("ALTER TABLE events MODIFY SETTING old_parts_lifetime = 0");
     events(&format!("ALTER TABLE events DROP PARTITION ID '{MONTH}'"));
-    until("the month is off the disk", || room().0 > free + bytes / 2);
+    assert!(room().0 > bytes, "{:?}", room());
     let (code, proof) = verify(release, &[id, "--all"]);
     assert_eq!(code, Some(0), "{proof}");
     let restored = month(&proof, "partitions").unwrap();
