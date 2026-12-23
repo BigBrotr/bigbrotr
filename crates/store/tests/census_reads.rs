@@ -585,8 +585,9 @@ async fn host_rows(db: &TempDb, host: i32) -> Vec<(i32, Option<SystemTime>, i16)
         .collect()
 }
 
-// Property: a URL with no relay row, of a host with 2 relays, reads the pause and the summed counts of that host;
-// `count_url` adds 1 to the host's sum, in the row of its lowest relay id; `pause_url` reaches both rows. A URL of a
+// Property: a URL with no relay row, of a host with 2 relays, reads the pause and the summed counts of that host and
+// the state and the count of its lowest relay id, a URL of a relay those of that relay; a count of the hour before is 0.
+// `count_url` adds 1 to the host's sum, in the row that was read; `pause_url` reaches both rows. A URL of a
 // host with no relay (no host row, or a host row with no relay) gives `None`, counts nothing and pauses nothing, and
 // the status table is as before. Two connections that count the URL at once lose no count. Source of truth: the rows
 // read by the test's SQL, hand counts.
@@ -629,11 +630,22 @@ async fn url_budget() {
         .unwrap();
 
     let new = canonical("wss://two.example.com/new").unwrap();
-    let (got_host, status) = coord.url_host(&new, t(at)).await.unwrap().unwrap();
-    assert_eq!(got_host, u32::try_from(h).unwrap());
+    let (_, status) = coord.url_host(&new, t(at)).await.unwrap().unwrap();
     assert_eq!(status.conns_hour, 3);
     assert_eq!(status.refused_until, Some(t(at + 60_000)));
     assert_eq!(status.refused_wait, Some(60));
+    let lowest = ("wss://two.example.com/a", RelayState::Active);
+    let own = ("wss://two.example.com/b", RelayState::Dormant);
+    for (url, now, (counts, state), conns) in [
+        ("wss://two.example.com/new", at, lowest, 1),
+        ("wss://two.example.com/b", at, own, 2),
+        ("wss://two.example.com/b", at + HOUR, own, 0),
+    ] {
+        let url = canonical(url).unwrap();
+        let (row, _) = coord.url_host(&url, t(now)).await.unwrap().unwrap();
+        let got = (row.url.as_str(), row.state, row.conns_hour);
+        assert_eq!(got, (counts, state, conns), "{url} {now}");
+    }
 
     assert!(coord.count_url(&new, t(at + 1)).await.unwrap());
     assert_eq!(
