@@ -123,6 +123,10 @@ pub struct CanaryCount {
     pub rows: u64,
 }
 
+/// The most relays or documents in one statement of `doc_versions` and `stored_docs`, whose text the engine takes up to
+/// 262,144 bytes (`max_query_size`); a sha256 takes at most 75 bytes, so 2,048 take at most 153,600.
+const KEYS: usize = 2_048;
+
 /// The document that the newest `nip11` row with one names: the version that the next document of the relay is compared
 /// with.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -495,52 +499,55 @@ impl Store {
             norm: [u8; 32],
             rule_version: u8,
         }
-        if relays.is_empty() {
-            return Ok(Vec::new());
+        let mut out = Vec::new();
+        for relays in relays.chunks(KEYS) {
+            let rows: Vec<R> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT relay, assumeNotNull(doc) AS sha256, assumeNotNull(doc_norm) AS norm, rule_version \
+                     FROM checks \
+                     WHERE type = 'nip11' AND (host, relay) IN ({}) AND doc IS NOT NULL AND doc_norm IS NOT NULL \
+                     ORDER BY relay, at DESC LIMIT 1 BY relay",
+                    keys(relays)
+                ))
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the document versions of the relays"))?;
+            out.extend(rows.into_iter().map(|r| {
+                let version = DocVersion {
+                    doc: r.sha256,
+                    doc_norm: r.norm,
+                    rule_version: r.rule_version,
+                };
+                (RelayId(r.relay), version)
+            }));
         }
-        let rows: Vec<R> = self
-            .clickhouse()
-            .query(&format!(
-                "SELECT relay, assumeNotNull(doc) AS sha256, assumeNotNull(doc_norm) AS norm, rule_version \
-                 FROM checks \
-                 WHERE type = 'nip11' AND (host, relay) IN ({}) AND doc IS NOT NULL AND doc_norm IS NOT NULL \
-                 ORDER BY relay, at DESC LIMIT 1 BY relay",
-                keys(relays)
-            ))
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the document versions of the relays"))?;
-        let version = |r: R| DocVersion {
-            doc: r.sha256,
-            doc_norm: r.norm,
-            rule_version: r.rule_version,
-        };
-        Ok(rows
-            .into_iter()
-            .map(|r| (RelayId(r.relay), version(r)))
-            .collect())
+        Ok(out)
     }
 
     /// The stored documents among `docs`, by sha256, each with its body when rules older than `rules` made its facts.
     pub async fn stored_docs(&self, docs: &[[u8; 32]], rules: u8) -> Result<Vec<StoredDoc>, Error> {
-        if docs.is_empty() {
-            return Ok(Vec::new());
+        let mut out = Vec::new();
+        for docs in docs.chunks(KEYS) {
+            let keys: Vec<String> = docs
+                .iter()
+                .map(|d| format!("unhex('{}')", hex::encode(d)))
+                .collect();
+            let rows: Vec<StoredDoc> = self
+                .clickhouse()
+                .query(&format!(
+                    "SELECT sha256, toUnixTimestamp64Milli(first_at) AS first_at_ms, rule_version, \
+                       if(rule_version < ?, body, NULL) AS body \
+                     FROM docs FINAL WHERE sha256 IN ({})",
+                    keys.join(", ")
+                ))
+                .bind(rules)
+                .fetch_all()
+                .await
+                .map_err(ch_error("read the stored documents"))?;
+            out.extend(rows);
         }
-        let keys: Vec<String> = docs
-            .iter()
-            .map(|d| format!("unhex('{}')", hex::encode(d)))
-            .collect();
-        self.clickhouse()
-            .query(&format!(
-                "SELECT sha256, toUnixTimestamp64Milli(first_at) AS first_at_ms, rule_version, \
-                   if(rule_version < ?, body, NULL) AS body \
-                 FROM docs FINAL WHERE sha256 IN ({})",
-                keys.join(", ")
-            ))
-            .bind(rules)
-            .fetch_all()
-            .await
-            .map_err(ch_error("read the stored documents"))
+        Ok(out)
     }
 
     /// The relays whose newest census check since `from` made its `nip11` check too (docs/spec/census.md#cadence): a

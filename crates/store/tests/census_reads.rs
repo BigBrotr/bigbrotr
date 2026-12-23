@@ -10,7 +10,7 @@ use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Open, Outcome, Read, Writer};
 use bigbrotr_core::url::{Network, RelayUrl, canonical};
-use bigbrotr_store::census_reads::{CanaryCount, Check, LogHead};
+use bigbrotr_store::census_reads::{CanaryCount, Check, DocVersion, LogHead, StoredDoc};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_state::Change;
 use bigbrotr_store::pg::rows::relay_status::HostStatus;
@@ -1167,6 +1167,97 @@ async fn canary_and_rounds() {
                 Some(64_500)
             ),
         ]
+    );
+}
+
+// Property: the version of the document of a relay is the one that its newest `nip11` row with a document names, also
+// after a failed check, and a relay with none has no version; a stored document has its body only when older rules made
+// its facts, of its newest row; the relays whose last check made the `nip11` check are those with a `nip11` row at
+// their last census `open` or after it: one that a pause skipped is none, collect's rows do not count, and rows before
+// the range neither. A list of more relays and documents than one statement takes gives the same answer. Source of
+// truth: docs/spec/census.md#check-result (`docs`), #cadence (row `nip11`); the rows written here by hand.
+#[tokio::test]
+async fn documents() {
+    let db = TempDb::new().await;
+    let store = db.store_as("census").await;
+    // (relay, type, method, status, at, document).
+    let row = |(relay, kind, method, status, at, doc): (u32, &str, u8, &str, i64, u8)| {
+        let doc = match doc {
+            0 => "NULL, NULL, 0".to_owned(),
+            n => format!("unhex(repeat('{n:02x}', 32)), unhex(repeat('f{n:x}', 32)), {n}"),
+        };
+        format!(
+            "('{kind}', 1, {relay}, fromUnixTimestamp64Milli(toInt64({at})), {method}, '{status}', {doc})"
+        )
+    };
+    let rows = [
+        (1, "open", 1, "ok", MONTH - 2_000, 0),
+        (1, "nip11", 1, "ok", MONTH - 1_000, 1),
+        (1, "open", 1, "ok", MONTH + HOUR, 0),
+        (1, "nip11", 1, "ok", MONTH + HOUR + 20_000, 2),
+        (1, "open", 128, "ok", MONTH + 2 * HOUR, 0),
+        (2, "open", 1, "fail", MONTH + HOUR, 0),
+        (2, "nip11", 1, "ok", MONTH + HOUR, 3),
+        (2, "nip11", 1, "fail", MONTH + 2 * HOUR, 0),
+        (2, "open", 1, "ok", MONTH + 3 * HOUR, 0),
+        (3, "open", 1, "ok", MONTH + HOUR, 0),
+        (3, "nip11", 1, "skip", MONTH + 2 * HOUR, 0),
+        (4, "nip11", 1, "fail", MONTH + HOUR, 0),
+        (5, "nip11", 1, "ok", MONTH - 1, 1),
+    ];
+    let columns = "type, host, relay, at, method, status, doc, doc_norm, rule_version";
+    let insert = |table: &str, rows: Vec<String>| {
+        let sql = format!("INSERT INTO {table} VALUES {}", rows.join(", "));
+        db.clickhouse().query(&sql).execute()
+    };
+    let checks = format!("checks ({columns})");
+    insert(&checks, rows.map(row).into()).await.unwrap();
+    let doc = |n: u8, first_at: i64, version: u8| {
+        format!(
+            "(unhex(repeat('{n:02x}', 32)), 'body {n}', fromUnixTimestamp64Milli(toInt64({first_at})), '', {version})"
+        )
+    };
+    let docs = vec![doc(1, MONTH, 0), doc(2, MONTH, 0)];
+    insert("docs", docs).await.unwrap();
+    insert("docs", vec![doc(2, MONTH, 1)]).await.unwrap();
+
+    let relays: Vec<(RelayId, u32)> = (1..=12_000).map(|r| (RelayId(r), 1)).collect();
+    let version = |n: u8| DocVersion {
+        doc: [n; 32],
+        doc_norm: [0xF0 + n; 32],
+        rule_version: n,
+    };
+    assert_eq!(
+        store.doc_versions(&relays).await.unwrap(),
+        [
+            (RelayId(1), version(2)),
+            (RelayId(2), version(3)),
+            (RelayId(5), version(1))
+        ]
+    );
+    assert_eq!(store.doc_versions(&[]).await.unwrap(), []);
+
+    let mut keys: Vec<[u8; 32]> = (0..5_000u32)
+        .map(|n| {
+            let mut key = [0xEE; 32];
+            key[..4].copy_from_slice(&n.to_be_bytes());
+            key
+        })
+        .collect();
+    keys.extend([[1; 32], [2; 32], [3; 32]]);
+    let mut stored = store.stored_docs(&keys, 1).await.unwrap();
+    stored.sort_by_key(|d| d.sha256);
+    let of = |n: u8, rule_version, body: Option<&str>| StoredDoc {
+        sha256: [n; 32],
+        first_at_ms: MONTH,
+        rule_version,
+        body: body.map(str::to_owned),
+    };
+    assert_eq!(stored, [of(1, 0, Some("body 1")), of(2, 1, None)]);
+
+    assert_eq!(
+        store.nip11_checked(t(MONTH)).await.unwrap(),
+        [RelayId(1), RelayId(4)]
     );
 }
 
