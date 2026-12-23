@@ -160,7 +160,7 @@ async fn reader_reads_what_admin_reads() {
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
-    assert_eq!(read.len(), 52);
+    assert_eq!(read.len(), 59);
     let event = read.iter().find(|v| v.name == "event").unwrap();
     assert!(
         event.comment.contains("one id is bb.event_by_id."),
@@ -220,7 +220,7 @@ async fn declared_columns_equal_system_columns() {
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(rows.len(), 44);
+    assert_eq!(rows.len(), 51);
     for (name, create) in rows {
         let listed: Vec<(String, String, String)> = db
             .clickhouse()
@@ -313,9 +313,9 @@ async fn hostile_comments_stay_in_their_cell() {
         section("lookup_bare")
             .starts_with("## bb.lookup_bare\n\nNot in bb.help.\n\nNo comment.\n\nNo column list")
     );
-    // 52 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
+    // 59 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
     // the generator did not write.
-    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 55);
+    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 62);
     let mut example = false;
     for line in text.lines() {
         if line.starts_with("```") {

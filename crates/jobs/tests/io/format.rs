@@ -306,7 +306,7 @@ fn duckdb_reads_golden() {
         ),
         ["1,live,NULL", "2,req,NULL", "3,req,NULL", "4,neg,4"]
     );
-    // the two checks of the relay a.example are its own and the one of its host; the live bucket is no check of it
+    // the checks of the relay a.example are its own two and the one of its host; the live bucket is no check of it
     assert_eq!(
         duckdb(
             &folder,
@@ -314,7 +314,9 @@ fn duckdb_reads_golden() {
         ),
         [
             "wss://a.example,dns,ok,NULL,NULL,up".to_owned(),
+            "wss://a.example,nip11,ok,NULL,NULL,up".to_owned(),
             "wss://a.example,open,ok,NULL,40,up".to_owned(),
+            format!("{},nip11,fail,timeout,NULL,NULL", fixture::SECRET),
             format!("{},open,fail,timeout,NULL,NULL", fixture::SECRET),
         ]
     );
@@ -588,6 +590,24 @@ fn only_the_writer_is_left_out() {
         let mut changed = file.clone();
         changed[at] ^= 1;
         assert_ne!(without_writer(&changed, version), bare, "byte {at}");
+    }
+}
+
+// Property: `bb.relay` of a golden folder gives each URL the software and the version of the document of its latest
+// `nip11` check up to the cut: not those of a check after it, and NULL for a URL whose latest check got no document or
+// that no check asked. Source of truth: the checks and the documents of `fixture`, written by hand.
+#[test]
+fn relays_state_their_software() {
+    if !has_duckdb() {
+        return;
+    }
+    for form in FORMS {
+        let stated = duckdb(
+            &golden(form),
+            "SELECT concat_ws(' ', relay_id, software, version) FROM bb.relay \
+             WHERE relay_id IN (1, 3) OR software IS NOT NULL OR version IS NOT NULL ORDER BY relay_id",
+        );
+        assert_eq!(stated, ["1 https://a.example/relay 1.0", "3"], "{form}");
     }
 }
 

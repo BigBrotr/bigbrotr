@@ -4,7 +4,7 @@
   "software": {
     "version": "0.4.0",
     "commit": "3f9c2ab",
-    "clickhouse": "26.8.59.11"
+    "clickhouse": "26.8.73.10"
   },
   "source": null,
   "coverage": null,
@@ -54,7 +54,7 @@
   },
   "tables": {
     "checks": {
-      "rows": 4,
+      "rows": 8,
       "files": 1,
       "columns": null
     },
@@ -87,17 +87,17 @@
   "files": [
     {
       "path": "SCHEMA.md",
-      "bytes": 8583,
+      "bytes": 8766,
       "rows": null,
       "created_at": null,
-      "sha256": "55eba2af9d45804ed7197ae37ba5d749b9674859931d7bab9e9e2a3f1a6d5115"
+      "sha256": "92a80410034dfab577a9d1935405fa7f24a782e04112d84215fc6bbb1129a479"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 15547,
-      "rows": 4,
+      "bytes": 16186,
+      "rows": 8,
       "created_at": null,
-      "sha256": "5299b149a8471e91c30568029b09ed0ff666c1277298831fc1c74572abf5d0f7"
+      "sha256": "a5a2a28f6c1f01a68dc7b470142dc2e5469887d3f131043f92e578c484451028"
     },
     {
       "path": "events/month=2026-11/part-0000.jsonl.zst",
@@ -111,24 +111,24 @@
     },
     {
       "path": "relays/part-0000.parquet",
-      "bytes": 5322,
+      "bytes": 6269,
       "rows": 4,
       "created_at": null,
-      "sha256": "70dede8a48d2c6f8bf12a3c19992d169ae36069191305d49f288cc81b537caaf"
+      "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
     },
     {
       "path": "samples/part-0000.parquet",
       "bytes": 4197,
       "rows": 1,
       "created_at": null,
-      "sha256": "fb7f337184ce964b284dad8cc4de796e887e3f6370069f123f0ed34e1387dfd4"
+      "sha256": "26de3692893cc9dfb13a7b71868aac217f8fac81082ec01bc18c1b3ae6dd6b9b"
     },
     {
       "path": "sessions/part-0000.parquet",
       "bytes": 9839,
       "rows": 2,
       "created_at": null,
-      "sha256": "1c115e9b90bc55da504fa96de6a7538fd1a9641991aaae26e8db7daf05d4fe9c"
+      "sha256": "e63712fc4eab0b38bf88e93596aa3302cc70f5d1be70522eea43a31f6c0be379"
     },
     {
       "path": "sightings/month=2026-11/part-0000.jsonl.zst",
@@ -142,10 +142,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 5291,
+      "bytes": 5310,
       "rows": null,
       "created_at": null,
-      "sha256": "4cd2bda675b7c8ade1c672520290cb317779c669e2d73a233876e1cf4dfa27ed"
+      "sha256": "f5eac4a31806954a8ed508e144c2d2b73af4f1e0d59c6ec023f03bc439db5172"
     }
   ]
 }

@@ -19,6 +19,8 @@ One row per relay URL of the registry, with its state at the cut. Files: `relays
 | `alias_of` | VARCHAR | The canonical relay of the target when state = alias, else NULL. |
 | `discovered_at` | TIMESTAMP WITH TIME ZONE | When the URL entered the registry, UTC milliseconds. |
 | `discovered_source` | VARCHAR | Where the URL was found first. |
+| `software` | VARCHAR | The software that the latest NIP-11 document of the URL states; NULL with no document. |
+| `version` | VARCHAR | The version that the same document states. |
 
 ## sessions
 

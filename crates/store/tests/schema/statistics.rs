@@ -64,9 +64,9 @@ const RANKING: [&str; 2] = ["rank", "rank_runs"];
 /// which each run makes new.
 pub(crate) const WORKING: [&str; 4] = ["absence_pairs", "day_events", "day_new", "day_pairs"];
 
-/// The statistics tables of the questions q-108 to q-145 at v0.4. Source of truth: the release lines of
-/// docs/spec/statistics.md, `seen_day` to `relay_list_stats`.
-pub(crate) const QUESTIONS: [&str; 7] = [
+/// The statistics tables of the questions q-108 to q-145 at v0.4 and v0.5. Source of truth: the release lines of
+/// docs/spec/statistics.md, `seen_day` to `relay_census_day`.
+pub(crate) const QUESTIONS: [&str; 11] = [
     "author_cohort",
     "author_dist",
     "author_volume_month",
@@ -74,11 +74,21 @@ pub(crate) const QUESTIONS: [&str; 7] = [
     "holder_month",
     "relay_list_stats",
     "seen_day",
+    "relay_first",
+    "restricted_served",
+    "gone_month",
+    "relay_census_day",
 ];
 
-/// The tables beside them: the record of what was shown, the kind registry, and the working table of
-/// `author_volume_month` (docs/spec/data.md#small-record, #kind-registry, docs/spec/statistics.md#author-volume-month).
-pub(crate) const BESIDE_QUESTIONS: [&str; 3] = ["author_month_work", "headline_log", "kinds"];
+/// The tables beside them: the record of what was shown, the kind registry, and the working tables of
+/// `author_volume_month` and `holder_month` (docs/spec/data.md#small-record, #kind-registry,
+/// docs/spec/statistics.md#author-volume-month, #holder-month).
+pub(crate) const BESIDE_QUESTIONS: [&str; 4] = [
+    "author_month_work",
+    "headline_log",
+    "holder_groups",
+    "kinds",
+];
 
 /// Table name to its storage policy, then its values of `fsync_after_insert`, `fsync_part_directory`,
 /// `non_replicated_deduplication_window` and `default_compression_codec`, as `system.tables` shows them; empty when
@@ -108,7 +118,7 @@ async fn settings(db: &TempDb) -> BTreeMap<String, [String; 5]> {
 // file; every statistics table names its codec. The default of
 // the engine for the window is 0, so a table that names none drops no repeated insert. Source of truth:
 // docs/spec/statistics.md#sum-once ("no insert token"), the DDL of docs/spec/statistics.md#day-job,
-// docs/spec/statistics.md#v08, #v010 and #author-volume-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
+// docs/spec/statistics.md#v08, #v010, #author-volume-month, #relay-first and #holder-month, docs/spec/data.md#transitions, #small-record, #kind-registry and
 // #locators, and the policies and the codec rule of
 // docs/spec/data.md#engines and #codec-rule.
 #[tokio::test]
@@ -129,7 +139,10 @@ async fn stats_tables_sync() {
     for table in RANKING {
         assert_eq!(of(table), ["record", "1", "1", "", ""], "{table}");
     }
-    for table in WORKING.into_iter().chain(["author_month_work", "kinds"]) {
+    for table in WORKING
+        .into_iter()
+        .chain(["author_month_work", "holder_groups", "kinds"])
+    {
         assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
     }
     assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);

@@ -232,6 +232,16 @@ pub const TABLES: [Table; 6] = [
                 "VARCHAR",
                 "Where the URL was found first.",
             ),
+            col(
+                "software",
+                "VARCHAR",
+                "The software that the latest NIP-11 document of the URL states; NULL with no document.",
+            ),
+            col(
+                "version",
+                "VARCHAR",
+                "The version that the same document states.",
+            ),
         ],
         jsonl: None,
     },

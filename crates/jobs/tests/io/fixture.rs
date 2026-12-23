@@ -544,6 +544,24 @@ pub(crate) async fn record() -> TempDb {
              ('dns', 1, {}, 3, 1, 1, 'ok', ['192.0.2.1', '192.0.2.2'], ['2001:db8::1'], ['ns1.example'])",
             at(CUT, 4)
         ),
+        // the documents of two URLs: the one of the first changed after the cut, the second URL gave none at the cut
+        format!(
+            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, reason, doc) VALUES \
+             ('nip11', 1, 1, {a}, 2, 1, 1, 'ok', '', NULL), \
+             ('nip11', 1, 1, {b}, 3, 1, 1, 'ok', '', unhex(repeat('d1', 32))), \
+             ('nip11', 1, 1, {c}, 9, 1, 1, 'ok', '', unhex(repeat('d2', 32))), \
+             ('nip11', 2, 3, {a}, 2, 1, 1, 'ok', '', unhex(repeat('d1', 32))), \
+             ('nip11', 2, 3, {b}, 3, 1, 1, 'fail', 'timeout', NULL)",
+            a = at(CUT, 5),
+            b = at(CUT, 6),
+            c = at(TODAY, 5)
+        ),
+        format!(
+            "INSERT INTO docs VALUES \
+             (unhex(repeat('d1', 32)), '{{}}', {a}, '{{\"software\":\"https://a.example/relay\",\"version\":\"1.0\"}}', 1), \
+             (unhex(repeat('d2', 32)), '{{}}', {a}, '{{\"software\":\"later\",\"version\":\"2.0\"}}', 1)",
+            a = at(CUT, 5)
+        ),
     ] {
         exec(&db, &sql).await;
     }

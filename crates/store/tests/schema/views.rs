@@ -1256,7 +1256,7 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
 }
 
 // Property: the views are exactly the base and lookup views of v0.3, the statistics and current-state views of v0.4,
-// bb.relay_health_day of v0.5 and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
+// bb.relay_health_day, the question views and the summaries of v0.5, and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
 // column, and each column a reader gets has the name and type that the view declares. Source of truth: the list of views
 // of docs/spec/data.md#views, and the result columns that the engine gives the reader (DESCRIBE of a SELECT * through
 // the view), against the column list of its CREATE text.
@@ -1289,6 +1289,7 @@ async fn views_declare_their_columns() {
             "current_follows",
             "current_profile",
             "current_relay_list",
+            "delay_summary",
             "deletion",
             "deletion_compliance",
             "derived_state",
@@ -1298,6 +1299,7 @@ async fn views_declare_their_columns() {
             "feed",
             "follow_span",
             "follows",
+            "gone_month",
             "help",
             "id_checks",
             "kind_day",
@@ -1309,15 +1311,20 @@ async fn views_declare_their_columns() {
             "rank",
             "rank_runs",
             "relay",
+            "relay_census_day",
             "relay_check_latest",
             "relay_day",
             "relay_declared",
+            "relay_first",
             "relay_health_day",
             "relay_kind_month",
+            "relay_lag_summary",
             "relay_list",
             "relay_span",
             "replication",
             "replication_month",
+            "restricted_served",
+            "retention_horizon",
             "seen_on_no_other",
             "selective_absence",
             "selective_absence_author",

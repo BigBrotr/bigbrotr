@@ -23,7 +23,7 @@ GROUP BY s.id, s.created_at, s.relay, s.method, s.access, s.import_id;
 -- One row per relay URL, with its state at the cut of the folder.
 CREATE OR REPLACE VIEW bb.relay AS
 SELECT relay_id, url, relay, network, state, state_reason, health, round_outcome, alias_of, discovered_at,
-       discovered_source
+       discovered_source, software, version
 FROM read_parquet('relays/*.parquet');
 
 -- One row per closed session: what was asked of which URL, over which window, and how it ended.

@@ -909,6 +909,16 @@ CREATE TABLE IF NOT EXISTS holder_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The groups of a run of holder_month by what the census says of each relay, made new for each run: no fsync, as for
+-- day_pairs
+CREATE TABLE IF NOT EXISTS holder_groups (
+  dim   LowCardinality(String) COMMENT 'no_other_address, no_other_asn, no_other_country, no_other_operator or no_other_software.',
+  relay UInt32                 COMMENT 'The canonical relay.',
+  grp   UInt32                 COMMENT 'Number of the group in the dim, from 1.',
+  name  String                 COMMENT 'The group: the key of its holder_month rows.'
+) ENGINE = MergeTree ORDER BY (dim, relay)
+SETTINGS storage_policy = 'derived';
+
 CREATE TABLE IF NOT EXISTS relay_list_stats (
   class   Enum8('relay' = 1, 'size' = 2, 'age' = 3, 'known' = 4, 'active' = 5) COMMENT 'What key says about the current kind 10002 lists.',
   key     String               COMMENT 'relay: the relay id. size: URLs of the list; 20: 20 or more. age: its age in whole years. known: not_known, else state or health of the relay. active: listed or not_listed.',
@@ -918,6 +928,58 @@ CREATE TABLE IF NOT EXISTS relay_list_stats (
   read_authors  UInt64         COMMENT 'Class relay: authors that declare it for reading (no marker, or read); else 0.',
   as_of   UInt16               COMMENT 'Insert day of the run.'
 ) ENGINE = MergeTree ORDER BY (class, key)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_first (
+  relay    UInt32          COMMENT 'The canonical relay.',
+  month    Date            COMMENT 'Month of created_at; 1970-01-01: before 2020; 2040-01-01: from 2040.',
+  declared Enum8('yes' = 1, 'no' = 2, 'unknown' = 3) COMMENT 'Whether the author declares the relay as a write relay at created_at.',
+  ins      UInt16          COMMENT 'Insert day.',
+  arrived_first UInt64     COMMENT 'Events whose first local live arrival came from this relay.',
+  arrived_live  UInt64     COMMENT 'Events that the relay delivered live on the insert day of their first pair: the denominator.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, month, declared, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS restricted_served (
+  relay  UInt32 COMMENT 'The canonical relay.',
+  month  Date   COMMENT 'Month of created_at; 1970-01-01: before 2020; 2040-01-01: from 2040.',
+  kind   UInt16 COMMENT 'A restricted kind: relays serve it only to a party of the event.',
+  ins    UInt16 COMMENT 'Insert day.',
+  events UInt64 COMMENT 'Events of the kind that the relay gave this installation with no AUTH.'
+) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- relay_removal_month over all relays: a day step writes the audit months of its rows again, the newest run wins
+CREATE TABLE IF NOT EXISTS gone_month (
+  month    Date      COMMENT 'Month of the audit day.',
+  w_month  Date      COMMENT 'Month of the created_at window.',
+  retention   UInt64 COMMENT 'Ids gone below the horizon of a relay.',
+  superseded  UInt64 COMMENT 'Ids gone with a newer version stored.',
+  deleted     UInt64 COMMENT 'Ids gone after a request of the author to delete or to vanish.',
+  expired     UInt64 COMMENT 'Ids gone after their expiration.',
+  unexplained UInt64 COMMENT 'Ids gone with no cause in the record.',
+  back        UInt64 COMMENT 'Ids that a relay gave again.',
+  audited     UInt64 COMMENT 'The ids of one audit pass of each relay, summed over the relays.',
+  unexplained_audited UInt64 COMMENT 'unexplained, of the relays with audited above 0: the numerator of the share.',
+  relays      UInt32 COMMENT 'Relays with audited above 0 in this window month: never summed over rows.',
+  as_of       UInt16 COMMENT 'Insert day of the run.'
+) ENGINE = ReplacingMergeTree(as_of) ORDER BY (month, w_month)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+CREATE TABLE IF NOT EXISTS relay_census_day (
+  day    Date                                COMMENT 'The ended UTC day.',
+  scope  Enum8('known' = 1, 'answered' = 2)  COMMENT 'known: every relay of the registry at the end of the day; answered: those with an answered round on the day.',
+  dim    LowCardinality(String)              COMMENT 'The fact, such as network, software or nip_tested; all: the relays of the scope.',
+  value  String                              COMMENT 'The value of the fact; empty: every relay of the dim all, and the stated keys of one relay of the dim operator.',
+  relays UInt32                              COMMENT 'Relays of the scope with this value.',
+  counted UInt32                             COMMENT 'Relays of the scope that the dim counted: the denominator of the row.',
+  addresses     UInt32                       COMMENT 'Distinct addresses of the relays of the row outside the CDN ranges.',
+  addresses_cdn UInt32                       COMMENT 'Distinct addresses of the relays of the row inside them.'
+) ENGINE = ReplacingMergeTree ORDER BY (day, scope, dim, value)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
@@ -1163,7 +1225,12 @@ REVOKE INSERT ON author_month_work FROM collect;
 REVOKE INSERT ON author_cohort FROM collect;
 REVOKE INSERT ON author_dist FROM collect;
 REVOKE INSERT ON holder_month FROM collect;
+REVOKE INSERT ON holder_groups FROM collect;
 REVOKE INSERT ON relay_list_stats FROM collect;
+REVOKE INSERT ON relay_first FROM collect;
+REVOKE INSERT ON restricted_served FROM collect;
+REVOKE INSERT ON gone_month FROM collect;
+REVOKE INSERT ON relay_census_day FROM collect;
 
 -- The disk volume, which doctor and the governor read (crates/store/src/disk.rs, docs/spec/flow.md#disk). The two
 -- tables hold no row of any database, only the disks and their policies.
@@ -1389,6 +1456,15 @@ GROUP BY s.created_at, s.id, r.url, method, access, s.src
 SETTINGS optimize_aggregation_in_order = 1
 COMMENT 'One row per event, canonical relay, method, access and import run. Slow: give a kind and a created_at range; one id is bb.sightings_of. Exact: grouped by the key.';
 
+-- What the latest NIP-11 document of each address states, for bb.relay and bb.retention_horizon: an address whose latest
+-- check got no document has no row. Not a view of bb.
+CREATE OR REPLACE VIEW nip11_facts AS
+SELECT l.relay AS relay, d.facts AS facts
+FROM (SELECT relay, argMax(tuple(doc), at).1 AS doc   -- a tuple: argMax itself skips a NULL
+      FROM bigbrotr.relay_latest WHERE type = 'nip11' GROUP BY relay) AS l
+INNER JOIN (SELECT sha256, argMax(facts, rule_version) AS facts FROM bigbrotr.docs GROUP BY sha256) AS d
+        ON d.sha256 = l.doc;
+
 CREATE OR REPLACE VIEW bb.relay (
   relay_id          UInt32                   COMMENT 'Registry number of the address.',
   url               String                   COMMENT 'The address: canonical URL with its path.',
@@ -1400,7 +1476,9 @@ CREATE OR REPLACE VIEW bb.relay (
   round_outcome     Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)) COMMENT 'Outcome of the latest census round that changed it; NULL when no round wrote a row.',
   alias_of          Nullable(String)         COMMENT 'The canonical relay of the target when state = alias, else NULL.',
   discovered_at     DateTime64(3)            COMMENT 'When the address entered the registry, UTC milliseconds.',
-  discovered_source String                   COMMENT 'Where the address was found first.'
+  discovered_source String                   COMMENT 'Where the address was found first.',
+  software          Nullable(String)         COMMENT 'The software that the latest NIP-11 document of the address states; NULL with no document, or when it states none.',
+  version           Nullable(String)         COMMENT 'The version that the same document states.'
 ) AS
 SELECT r.id AS relay_id, r.url AS url, c.url AS relay, r.network AS network,
        CAST(nullIf(toString(l.state), '')
@@ -1412,7 +1490,9 @@ SELECT r.id AS relay_id, r.url AS url, c.url AS relay, r.network AS network,
             AS Nullable(Enum8('answered' = 1, 'limited' = 2, 'failed' = 3, 'refused' = 4, 'unknown' = 5)))
          AS round_outcome,
        if(l.state = 'alias', a.url, NULL) AS alias_of, r.discovered_at AS discovered_at,
-       toString(r.discovered_source) AS discovered_source
+       toString(r.discovered_source) AS discovered_source,
+       JSONExtract(f.facts, 'software', 'Nullable(String)') AS software,
+       JSONExtract(f.facts, 'version', 'Nullable(String)') AS version
 FROM bigbrotr.relays AS r FINAL
 LEFT JOIN (SELECT relay, argMax(to_state, at) AS state, argMaxIf(reason, at, from_state != to_state) AS state_reason,
                   argMax(health, at) AS health, argMax(round_outcome, at) AS round_outcome,
@@ -1422,6 +1502,7 @@ LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GRO
        ON c.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)
 LEFT JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS a
        ON a.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(l.alias_of), l.alias_of)
+LEFT JOIN bigbrotr.nip11_facts AS f ON f.relay = r.id
 SETTINGS join_use_nulls = 0
 COMMENT 'One row per relay address, with its latest state. url is the address; relay applies the relay map.';
 
@@ -2033,6 +2114,151 @@ SETTINGS join_use_nulls = 0
 COMMENT 'Which relays each author declared for writes (NIP-65), from when to when: one row per relay of each stored kind 10002, and one for the list.';
 
 -- v0.8: what relays give and keep.
+
+CREATE OR REPLACE VIEW bb.relay_first (
+  relay         String         COMMENT 'The relay that the table counted, as its canonical URL (relay map).',
+  month         Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: before 2020; 2040-01-01: from 2040.',
+  declared      Enum8('yes' = 1, 'no' = 2, 'unknown' = 3) COMMENT 'Whether the author declares the relay as a write relay at created_at (NIP-65); unknown: no list held then.',
+  arrived_first UInt64         COMMENT 'Events whose first live arrival at this host came from the relay.',
+  arrived_live  UInt64         COMMENT 'Events that the relay delivered live on the day they were first seen: the denominator.',
+  as_of         Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_first') AS done
+SELECT r.url AS relay, t.month AS month, t.declared AS declared, t.arrived_first AS arrived_first,
+       t.arrived_live AS arrived_live, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, month, declared, sum(arrived_first) AS arrived_first, sum(arrived_live) AS arrived_live
+      FROM bigbrotr.relay_first FINAL WHERE ins <= done
+      GROUP BY relay, month, declared) AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
+COMMENT 'Live events per relay and month, and those of which the first live arrival at this host came from the relay. Not the fastest relay: the time holds the network distance from this host, and only relays with a live socket enter.';
+
+CREATE OR REPLACE VIEW bb.restricted_served (
+  relay  String         COMMENT 'The relay that the table counted, as its canonical URL (relay map).',
+  month  Date           COMMENT 'Month of created_at, UTC, as its first day; 1970-01-01: before 2020; 2040-01-01: from 2040.',
+  kind   UInt16         COMMENT 'A restricted kind: a relay that follows NIP-17 and NIP-42 serves it only to a party of the event.',
+  events UInt64         COMMENT 'Events of the kind that the relay gave this installation, never a party, with no AUTH.',
+  as_of  Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'restricted_served') AS done
+SELECT r.url AS relay, t.month AS month, t.kind AS kind, t.events AS events, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, month, kind, sum(events) AS events
+      FROM bigbrotr.restricted_served FINAL WHERE ins <= done
+      GROUP BY relay, month, kind) AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
+COMMENT 'Events of the restricted kinds that a relay served with no AUTH. It says nothing of a relay that this installation does not read live or with REQ.';
+
+CREATE OR REPLACE VIEW bb.gone_month (
+  month        Date   COMMENT 'Month of the audit day, UTC, as its first day.',
+  window_month Date   COMMENT 'Month of created_at of the events, UTC, as its first day.',
+  retention    UInt64 COMMENT 'Copies gone below the horizon of a relay.',
+  superseded   UInt64 COMMENT 'Copies gone with a newer version stored.',
+  deleted      UInt64 COMMENT 'Copies gone after a request of the author to delete or to vanish.',
+  expired      UInt64 COMMENT 'Copies gone after their expiration.',
+  unexplained  UInt64 COMMENT 'Copies gone with no cause in the record.',
+  back         UInt64 COMMENT 'Copies that a relay gave again.',
+  audited      UInt64 COMMENT 'Ids of one audit pass of each relay, summed over the relays.',
+  unexplained_audited UInt64          COMMENT 'unexplained, of the relays with audited above 0.',
+  unexplained_share Nullable(Float64) COMMENT 'unexplained_audited / audited, the one share of this view; NULL when no relay was audited.',
+  relays       UInt32 COMMENT 'Relays with audited above 0 in this window month: never sum it over rows.',
+  as_of        Nullable(Date)         COMMENT 'The insert day of the run that counted the row, UTC.'
+) AS
+SELECT month, w_month AS window_month, retention, superseded, deleted, expired, unexplained, back, audited,
+       unexplained_audited, if(audited = 0, NULL, unexplained_audited / audited) AS unexplained_share, relays,
+       toDate(nullIf(as_of, 0)) AS as_of
+FROM bigbrotr.gone_month FINAL
+COMMENT 'Copies that the relays stopped returning, over all relays, per audit month and month of the event, by removal cause. Only unexplained has no reason in the protocol.';
+
+CREATE OR REPLACE VIEW bb.relay_census_day (
+  day           Date             COMMENT 'The ended UTC day.',
+  scope         Enum8('known' = 1, 'answered' = 2) COMMENT 'known: every relay of the registry at the end of the day; answered: those that answered a round of the day. Never add the two.',
+  dim           String           COMMENT 'The fact, such as network, software or nip_tested; all: the relays of the scope.',
+  value         Nullable(String) COMMENT 'The value of the fact; NULL in the row of the dim all, and for the keys that one relay states in the dim operator.',
+  relays        UInt32           COMMENT 'Relays of the scope with this value.',
+  counted       UInt32           COMMENT 'Relays of the scope that the dim counted: the denominator of the row.',
+  addresses     UInt32           COMMENT 'Distinct addresses of these relays outside the CDN ranges: never sum it over rows.',
+  addresses_cdn UInt32           COMMENT 'Distinct addresses of these relays inside the CDN ranges: never sum it over rows.',
+  as_of         Nullable(Date)   COMMENT 'The last day in the table, UTC; NULL until its job has ended one.'
+) AS
+SELECT day, scope, dim, nullIf(value, '') AS value, relays, counted, addresses, addresses_cdn,
+       (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_census_day') AS as_of
+FROM bigbrotr.relay_census_day FINAL
+COMMENT 'The relays as a population, per ended UTC day: how many have each value of each fact. A relay can have several values of a fact, or none: the rows of a fact do not add up to counted.';
+
+CREATE OR REPLACE VIEW bb.delay_summary (
+  month       Date             COMMENT 'Month of created_at, UTC, as its first day.',
+  kind        UInt16           COMMENT 'Event kind; 1059 is left out: NIP-59 sets its created_at in the past.',
+  events      UInt64           COMMENT 'Distinct events seen of the month and kind.',
+  events_live UInt64           COMMENT 'Of them, those with a live arrival: the denominator of the two buckets.',
+  p50_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the median delay (nearest rank), included, seconds; NULL for an arrival before created_at, and with no live arrival.',
+  p50_to_s    Nullable(UInt64) COMMENT 'End of that bucket, excluded; 0 for an arrival before created_at, NULL with no live arrival.',
+  p95_from_s  Nullable(UInt64) COMMENT 'Start of the bucket that holds the 95th percentile, as p50_from_s.',
+  p95_to_s    Nullable(UInt64) COMMENT 'End of that bucket, as p50_to_s.',
+  as_of       Nullable(Date)   COMMENT 'The last insert day in both counts, UTC.'
+) AS
+WITH (SELECT if(uniqExact(tbl) = 2, min(done), 0)   -- the days that both tables hold
+      FROM (SELECT tbl, max(done_ins) AS done FROM bigbrotr.derived_state FINAL
+            WHERE tbl IN ('kind_day', 'delay_first') GROUP BY tbl)) AS done
+SELECT k.month AS month, k.kind AS kind, k.events AS events, d.live AS events_live,
+       d.p50.1 AS p50_from_s, if(d.live = 0, NULL, d.p50.2) AS p50_to_s,
+       d.p95.1 AS p95_from_s, if(d.live = 0, NULL, d.p95.2) AS p95_to_s,
+       toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT toStartOfMonth(day) AS month, kind, sum(n) AS events
+      FROM bigbrotr.kind_day FINAL WHERE ins <= done AND kind != 1059
+      GROUP BY month, kind HAVING events > 0) AS k
+LEFT JOIN (
+  SELECT toDateOrZero(toString(month * 100 + 1)) AS month, kind, sum(n) AS live,
+         arraySort(x -> x.1, groupArray((b, n))) AS h, arrayCumSum(x -> x.2, h) AS c,
+         arrayMap(p -> h[arrayFirstIndex(x -> x * 100 >= live * p, c)].1, [50, 95]) AS q,
+         -- the bounds of a bucket: -1 is before created_at, 0 the same second, i from 2^(i-1) to 2^i
+         arrayMap(b -> if(b < 0, (NULL, toUInt64(0)),
+                          (toNullable(intDiv(bitShiftLeft(toUInt64(1), toUInt8(b)), 2)),
+                           bitShiftLeft(toUInt64(1), toUInt8(b)))), q) AS bounds,
+         bounds[1] AS p50, bounds[2] AS p95
+  FROM bigbrotr.delay_first FINAL WHERE ins <= done
+  GROUP BY month, kind HAVING live > 0) AS d ON d.month = k.month AND d.kind = k.kind
+SETTINGS join_use_nulls = 0
+COMMENT 'How long after created_at the events of a month and kind first arrived live at this host: the buckets of the median and of the 95th percentile. The histogram is in bb.delay_first.';
+
+CREATE OR REPLACE VIEW bb.relay_lag_summary (
+  relay       String         COMMENT 'The relay that the table counted, as its canonical URL (relay map).',
+  month       Date           COMMENT 'Month of created_at, UTC, as its first day.',
+  events      UInt64         COMMENT 'Live copies on the relay whose author declares it as a write relay at created_at: the denominator of the two buckets.',
+  p50_from_ms UInt64         COMMENT 'Start of the bucket that holds the median lag (nearest rank), included, milliseconds.',
+  p50_to_ms   UInt64         COMMENT 'End of that bucket, excluded.',
+  p95_from_ms UInt64         COMMENT 'Start of the bucket that holds the 95th percentile, included, milliseconds.',
+  p95_to_ms   UInt64         COMMENT 'End of that bucket, excluded.',
+  as_of       Nullable(Date) COMMENT 'The last insert day in the counts, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_lag') AS done
+SELECT r.url AS relay, t.month AS month, t.events AS events, intDiv(t.ends[1], 2) AS p50_from_ms, t.ends[1] AS p50_to_ms,
+       intDiv(t.ends[2], 2) AS p95_from_ms, t.ends[2] AS p95_to_ms, toDate(nullIf(done, 0)) AS as_of
+FROM (SELECT relay, toDateOrZero(toString(month * 100 + 1)) AS month, sum(n) AS events,
+             arraySort(x -> x.1, groupArray((b, n))) AS h, arrayCumSum(x -> x.2, h) AS c,
+             arrayMap(p -> bitShiftLeft(toUInt64(1), toUInt8(h[arrayFirstIndex(x -> x * 100 >= events * p, c)].1)), [50, 95]) AS ends
+      FROM bigbrotr.relay_lag FINAL WHERE ins <= done
+      GROUP BY relay, month HAVING events > 0) AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
+COMMENT 'The arrival delay of copies on a relay, measured from this host: first live arrival on the relay less the first live arrival anywhere, as the buckets of the median and of the 95th percentile. It holds the network distance from this host.';
+
+CREATE OR REPLACE VIEW bb.retention_horizon (
+  relay       String           COMMENT 'The canonical relay (relay map).',
+  access      String           COMMENT 'anon, or auth for a session after NIP-42 AUTH.',
+  observed_at DateTime64(3)    COMMENT 'End of the audit session that found the horizon, UTC milliseconds.',
+  t_from      UInt64           COMMENT 'Start of the audited window of created_at, Unix seconds.',
+  t_min       UInt64           COMMENT 'The horizon: the relay held no event with created_at in [t_from, t_min).',
+  horizon_s   Int64            COMMENT 'observed_at less t_min in whole seconds: how far back the relay reached.',
+  declared    Nullable(String) COMMENT 'The retention entries of the latest NIP-11 document of the relay, as JSON: a policy that it states; NULL when it states none.'
+) AS
+SELECT r.url AS relay, toString(h.access) AS access, h.x.1 AS observed_at, h.x.2 AS t_from, h.x.3 AS t_min,
+       toInt64(toUnixTimestamp(observed_at)) - toInt64(t_min) AS horizon_s,
+       nullIf(JSONExtractRaw(f.facts, 'retention'), '') AS declared
+FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS relay, access,
+             argMax((at, t_from, t_min), (toDate(at, 'UTC'), t_min, at)) AS x   -- the newest horizon of the latest audit day
+      FROM bigbrotr.retention GROUP BY relay, access) AS h
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.relay
+LEFT JOIN bigbrotr.nip11_facts AS f ON f.relay = h.relay
+SETTINGS join_use_nulls = 0
+COMMENT 'The newest horizon of the latest audit day of each relay and access, beside the retention that the relay declares. A relay whose audits found no horizon has no row.';
 
 CREATE OR REPLACE VIEW bb.arrival_spread (
   month   Date           COMMENT 'Month of created_at, UTC, as its first day.',
@@ -2976,6 +3202,34 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What is the current relay list of each author, as signed?',
    'seconds: it reads the events of kind 10002; the relays are in bb.relay_list',
    'SELECT count() AS lists, countIf(deletion_requested) AS asked_to_delete FROM bb.current_relay_list'),
+  ('bb.relay_first', 'statistics', NULL,
+   'From which relays do events first arrive live at this host, and does their author declare that relay?',
+   'ms: up to three rows per relay and month',
+   'SELECT relay, sum(arrived_first) / sum(arrived_live) AS first_share, sum(arrived_live) AS live FROM bb.relay_first WHERE month = ''2026-11-01'' GROUP BY relay ORDER BY live DESC LIMIT 20'),
+  ('bb.restricted_served', 'statistics', NULL,
+   'Which relays give events of the restricted kinds with no AUTH?',
+   'ms: one row per relay, month and restricted kind',
+   'SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY relay, kind ORDER BY events DESC LIMIT 20'),
+  ('bb.gone_month', 'statistics', NULL,
+   'What did the audited relays stop returning, by cause, and how old were the events?',
+   'ms: one row per audit month and month of the event',
+   'SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = ''2026-11-01'' ORDER BY window_month'),
+  ('bb.relay_census_day', 'statistics', NULL,
+   'How many relays have each network, software, country, tested NIP or requirement, per day?',
+   'ms: about 3,000 rows per day; give a day and a dim',
+   'SELECT value, relays, counted FROM bb.relay_census_day WHERE day = today() - 1 AND scope = ''answered'' AND dim = ''software'' ORDER BY relays DESC LIMIT 20'),
+  ('bb.delay_summary', 'statistics', NULL,
+   'How long after created_at do the events of a kind first arrive live?',
+   'ms: one row per month and kind',
+   'SELECT month, events, events_live, p50_from_s, p50_to_s, p95_to_s FROM bb.delay_summary WHERE kind = 1 ORDER BY month DESC LIMIT 12'),
+  ('bb.relay_lag_summary', 'statistics', NULL,
+   'How late do copies of events come to a relay that their author declares?',
+   'ms: one row per relay and month',
+   'SELECT relay, events, p50_from_ms, p50_to_ms, p95_to_ms FROM bb.relay_lag_summary WHERE month = ''2026-11-01'' ORDER BY events DESC LIMIT 20'),
+  ('bb.retention_horizon', 'scan', NULL,
+   'How far back does a relay still hold events, and which retention does it declare?',
+   'ms: one row per audit session that found a horizon',
+   'SELECT relay, horizon_s / 86400 AS days, declared FROM bb.retention_horizon WHERE access = ''anon'' ORDER BY horizon_s LIMIT 20'),
   ('bb.arrival_spread', 'statistics', NULL,
    'How far apart did the live arrivals of one event on several relays come?',
    'ms: a few rows per month, kind and band',

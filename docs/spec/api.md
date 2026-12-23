@@ -1904,13 +1904,16 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | New events per relay and day | `bb.relay_day` | ms | v0.4 |
 | Events seen on only one collected relay, by whether the author declares it | `bb.seen_on_no_other`, which carries its denominator | under 1 s | v0.4 |
 | Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month`; `bb.relay_span` | ms | v0.4 |
-| How long after `created_at` events arrive live, by kind; late first live arrivals by class | `bb.delay_first` | ms | v0.5 |
+| How long after `created_at` events arrive live, by kind; late first live arrivals by class | `bb.delay_first`; the median and the 95th percentile: `bb.delay_summary`, of the copies on one relay: `bb.relay_lag_summary` | ms | v0.5 |
+| From which relays events first arrive live, and whether their author declares them; restricted kinds served with no AUTH | `bb.relay_first`; `bb.restricted_served` | ms | v0.5 |
 | Which relays hold the same events | `bb.overlap` | under 1 s, with a month | v0.4 |
 | How much history each relay gave, per month | `bb.coverage_month` | ms | v0.4 |
 | Deletion and vanish requests per month, and the current events they mark | `bb.kind_day` (kinds 5 and 62), `bb.deletion`, `bb.current_*` | ms; seconds for `bb.deletion` and `bb.current_*` | v0.4 |
 | Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | seconds: they read every row. One key in ms: `bigbrotr.author_relay` by `pk8`, `bigbrotr.follows` by `dst`, `bigbrotr.relay_list` and `bigbrotr.write_relay_span` by `pubkey`, each `= unhex('…')` | v0.4 |
 | Authors active in any range of days; the kinds of every author; how many of the events on a relay come from authors who list it | `bb.author_day`, `bb.author_kind`; `bb.relay_declared` | seconds; ms for `bb.relay_declared` | v0.4 |
-| Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; one row per transition: `bb.transition` | ms | v0.5 |
+| Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; over all relays, by the age of the events: `bb.gone_month`; one row per transition: `bb.transition` | ms | v0.5 |
+| How far back each relay still holds events, beside the retention that it declares | `bb.retention_horizon` | ms | v0.5 |
+| How many relays have each network, software, country, tested NIP or requirement, per day | `bb.relay_census_day` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
 | Relay reach | `bb.relay_reach(days)` | ms | v0.5 |
