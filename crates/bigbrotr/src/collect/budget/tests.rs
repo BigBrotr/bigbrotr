@@ -212,8 +212,8 @@ mod host {
     // Property: one replay host with 40 relays, both roles, 2 simulated hours: collect opens at every 10 s all that its
     // table lets through, the census runs its rounds of 5 min, and in each UTC hour no relay gets more than 12
     // connections and the host no more than 60, all of them in `conns_hour`. Neither role takes it all: the census
-    // opens at least the 10 that collect leaves it. Source of truth: the upgrades that each replay relay counted, the
-    // ceilings of docs/spec/collect.md#limits, `relay_status` read back. Race: both roles take the budget between two
+    // makes at least the 10 that collect leaves it, its `GET`s among them. Source of truth: the upgrades and the `GET`s
+    // that each replay relay counted, the ceilings of docs/spec/collect.md#limits, `relay_status` read back. Race: both roles take the budget between two
     // reads of collect, and at the first instant of an hour. Hostile to the budget: a collect whose every relay
     // reconnects without end.
     #[tokio::test]
@@ -247,9 +247,9 @@ mod host {
         );
         let mut checks = Checks::new(&census, Installation::new(1), None);
         let store = db.store_as("census").await;
-        let upgrades = || -> Vec<usize> {
+        let connections = || -> Vec<usize> {
             (0..urls.len())
-                .map(|i| net.counters(i).upgrades.len())
+                .map(|i| net.counters(i).http.len())
                 .collect()
         };
 
@@ -265,13 +265,13 @@ mod host {
                 of_census += checked
                     .rows
                     .iter()
-                    .filter(|r| r.kind == CheckKind::Open && r.status != CheckStatus::Skip)
+                    .filter(|r| r.kind != CheckKind::Read && r.status != CheckStatus::Skip)
                     .count();
                 // The hour is read before its last instant ends: at the next one both roles open again.
                 let end = (started + SLICE).min(from + HOUR_MS - 1);
                 pass(time.clone(), steps.clone(), end).await;
             }
-            let after = upgrades();
+            let after = connections();
             let got: Vec<usize> = after.iter().zip(&before).map(|(a, b)| a - b).collect();
             let all: usize = got.iter().sum();
             assert!(got.iter().all(|&n| n <= PER_RELAY), "hour {hour}: {got:?}");
@@ -301,9 +301,10 @@ mod host {
     }
 
     // Property: a collect that starts in an hour in which other processes opened connections counts them before its
-    // first dial: 11 of another role to one relay leave it 1; 12 leave none; and a relay that comes after the start and
-    // has no row yet gets the ten that a relay gets beside the census. A count that PostgreSQL refused is written at
-    // the next read. Source of truth: docs/spec/collect.md#limits (12 an hour, 2 of them the census's); the upgrades of
+    // first dial: 11 of another role to one relay leave it none, as one more can be the census's; 12 leave none; and
+    // a relay that comes after the start and has no row yet gets the nine that a relay gets beside the census. A count
+    // that PostgreSQL refused is written at the next read. Source of truth: docs/spec/collect.md#limits (12 an hour, 3 of
+    // them the census's; collect counts max(what it read + 1, 3) for the others); the upgrades of
     // the replay relays; `conns_hour` read back. Restricted: PostgreSQL takes no connection at the count.
     #[tokio::test]
     async fn others_counted_before_the_first_dial() {
@@ -326,9 +327,9 @@ mod host {
             while opened(&table, url).await {}
         }
         let got = |i: usize| net.counters(i).upgrades.len();
-        assert_eq!([got(0), got(1), got(2)], [1, 0, 10]);
+        assert_eq!([got(0), got(1), got(2)], [0, 0, 9]);
 
-        // The writes of the 11 connections fail once: the next read writes them.
+        // The writes of the 9 connections fail once: the next read writes them.
         db.postgres()
             .batch_execute("ALTER TABLE relay_status RENAME COLUMN conns_hour TO away")
             .await
@@ -336,7 +337,7 @@ mod host {
         while let Ok(new) = budget.opened.try_recv() {
             budget.count(new).await;
         }
-        assert_eq!(budget.waiting.len(), 11);
+        assert_eq!(budget.waiting.len(), 9);
         db.postgres()
             .batch_execute("ALTER TABLE relay_status RENAME COLUMN away TO conns_hour")
             .await
@@ -345,7 +346,7 @@ mod host {
         assert!(budget.waiting.is_empty());
         let rows = rows(&db).await;
         let counted = |i: usize| rows[urls[i].as_str()].conns_hour;
-        assert_eq!([counted(0), counted(1), counted(2)], [12, 12, 10]);
+        assert_eq!([counted(0), counted(1), counted(2)], [11, 12, 9]);
 
         // The next hour starts with none of them, and a count of the hour before is dropped with it.
         time.set(T0 + HOUR_MS);
@@ -353,6 +354,6 @@ mod host {
         for url in &urls {
             while opened(&table, url).await {}
         }
-        assert_eq!([got(0), got(1), got(2)], [11, 10, 20]);
+        assert_eq!([got(0), got(1), got(2)], [9, 9, 18]);
     }
 }

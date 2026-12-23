@@ -8,6 +8,7 @@ use std::future::Future;
 use std::net::{Ipv4Addr, TcpListener};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::dial::Dns;
@@ -42,10 +43,28 @@ impl chain::Clock for Jump {
     }
 }
 
+/// The clock of the dialer: a wait ends at once and moves it, as the 20 s from an `open` to its `GET`.
+struct Skip(TokioClock, Mutex<Duration>);
+
+impl Clock for Skip {
+    fn now(&self) -> Duration {
+        self.0.now() + *self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn unix_ms(&self) -> i64 {
+        self.0.unix_ms()
+    }
+
+    fn sleep(&self, wait: Duration) -> Pin<Box<dyn Future<Output = ()> + Send>> {
+        *self.1.lock().unwrap_or_else(PoisonError::into_inner) += wait;
+        Box::pin(std::future::ready(()))
+    }
+}
+
 // Property: the dialer of the role (`census::net`, with the engine addresses that the role resolves from the engine
-// URLs) runs a round of `cycle::run` whose open and read checks of two replay relays are stored `ok`, and refuses the
-// relay whose name resolves to the engine address 127.0.0.1: its `open` row fails with `blocked-address` and its
-// listener gets no TCP connection, on a port that is no engine port. A `test-dial` build allows all of loopback, so
+// URLs) runs a round of `cycle::run` whose open and read checks of two replay relays are stored `ok`, and their `nip11`
+// check `fail` with `http`, as they have no document; it refuses the relay whose name resolves to the engine address
+// 127.0.0.1: its `open` and its `nip11` row fail with `blocked-address` and its listener gets no TCP connection, on a port that is no engine port. A `test-dial` build allows all of loopback, so
 // the refusal is the engine rule. Source of truth: docs/spec/census.md#dial-guard (step 8) and #check-result, the rows
 // read here and the kernel queue of the listener.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -130,7 +149,7 @@ async fn checks_dial() {
         "{engines:?}"
     );
     let coordination = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
+    let clock: Arc<dyn Clock> = Arc::new(Skip(TokioClock::default(), Mutex::default()));
     let gap = Duration::from_millis(200);
     let net = net(
         engines,
@@ -182,7 +201,14 @@ async fn checks_dial() {
         let kinds = of(relay);
         let opens = kinds.iter().filter(|k| k.0 == "open").count();
         assert!(opens >= 1, "{rows:?}");
-        assert!(kinds.iter().all(|k| k.1 == "ok"), "{rows:?}");
+        assert!(
+            kinds.contains(&("nip11".into(), "fail".into(), "http".into())),
+            "{rows:?}"
+        );
+        assert!(
+            kinds.iter().all(|k| k.0 == "nip11" || k.1 == "ok"),
+            "{rows:?}"
+        );
         assert_eq!(
             kinds.iter().filter(|k| k.0 == "read").count(),
             opens,
@@ -195,10 +221,12 @@ async fn checks_dial() {
         );
     }
     let trapped = of(3);
-    assert!(
-        trapped.contains(&("open".into(), "fail".into(), "blocked-address".into())),
-        "{rows:?}"
-    );
+    for kind in ["open", "nip11"] {
+        assert!(
+            trapped.contains(&(kind.into(), "fail".into(), "blocked-address".into())),
+            "{rows:?}"
+        );
+    }
     assert!(
         matches!(trap.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
         "the engine address got a connection"
