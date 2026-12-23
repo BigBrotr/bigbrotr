@@ -3429,6 +3429,13 @@ impl Runner {
     fn asks(&mut self, page: &[wanted::Wanted]) -> Vec<Wanted> {
         let mut ids: Vec<EventId> = page.iter().map(|w| EventId(w.key.id)).collect();
         ids.dedup();
+        // The map first: a body that a fetch brought is marked before the map holds it (`Stage::mark_fetched`), so one
+        // that comes between the two reads is not taken as left over.
+        let here: HashSet<EventId> = {
+            let map = super::admit::read_map(&self.parts.map);
+            let here = |id: &&EventId| map.known_id(id).is_some() || map.skipped(id);
+            ids.iter().filter(here).copied().collect()
+        };
         let leaving = self.parts.hub.leaving(&ids);
         // The sessions that compare their window, by relay.
         let compares: Vec<(SessionId, RelayId)> = self
@@ -3437,11 +3444,6 @@ impl Runner {
             .filter(|(_, r)| r.class == Class::Nip77 && r.ended.is_none())
             .map(|(session, r)| (*session, r.relay))
             .collect();
-        let here: HashSet<EventId> = {
-            let map = super::admit::read_map(&self.parts.map);
-            let here = |id: &EventId| map.known_id(id).is_some() || map.skipped(id);
-            ids.into_iter().filter(here).collect()
-        };
         let deleting = self.sweep.deleting();
         let (mut asks, mut known) = (Vec::new(), Vec::new());
         for rows in page.chunk_by(|a, b| a.key.id == b.key.id) {

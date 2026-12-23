@@ -683,9 +683,11 @@ async fn unserved_kept_row() {
     );
     assert_eq!(times_asked(&net, 0, &e.id), 4);
     assert!(attempts(&db, r).await.is_empty());
+    // The stop can cut a session of the newest window, whose row ends above.
     let rows = neg_rows(&db, r).await;
+    let november = |(s, _, to): &&(String, u64, u64)| s == "interrupted" && *to == DEC_1;
     assert_eq!(
-        rows.iter().filter(|(s, ..)| s == "interrupted").count(),
+        rows.iter().filter(november).count(),
         1,
         "the session of the first run: {rows:?}"
     );
@@ -1525,7 +1527,14 @@ async fn dropped_wanted_keys_leave() {
     let mut role = Role::start_with(&db, &own.relays, NOV_1, wiring).await;
     role.hold_chain.send_replace(true);
     let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
-    role.until("the deletes of every body, the window held", || async {
+    let seen = std::fmt::from_fn(|f| {
+        let (deletes, held) = (&deletes, tapped.lock().unwrap().held_from.len());
+        write!(
+            f,
+            "{EVENTS} deletes, the window held: {deletes:?} deletes, {held} reports held"
+        )
+    });
+    role.until(&seen, || async {
         deletes.load(Ordering::SeqCst) == EVENTS && !tapped.lock().unwrap().held_from.is_empty()
     })
     .await;
@@ -1561,6 +1570,47 @@ async fn dropped_wanted_keys_leave() {
             .any(|p| (dropped(2)..=dropped(1)).contains(&p.1)),
         "no page with the rows of the dropped keys: {pages:?}"
     );
+}
+
+// neg::body_leaves_wanted_once. Property: the sweep delivers no body that is on its way to the chain. One NIP-77 replay
+// relay serves 2,000 events of 2023-11: each `wanted` row is deleted once, and the relay gets no `neg` sighting beside
+// its `req` one. Race: the stage waits in the middle of a copy, as the channel to the chain is full, while the sweep
+// reads two pages with the rows. Restricted: the range is proven, so no copy waits for a fallback read
+// (docs/spec/collect.md#dedupe-map). Oracles: the deletes that the stage sent; `wanted` and `sightings` read with SQL of
+// this test; docs/spec/collect.md#sweep.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn body_leaves_wanted_once() {
+    const EVENTS: usize = 2_000;
+    let db = TempDb::new().await;
+    let mut own = sweep::Own::default();
+    let nip77 = ReplayClass::Nip77(Nip77::default());
+    let a = own.add(&db, &synthetic(EVENTS), nip77, None).await;
+    let mut role = Role::start_with(&db, &own.relays, NOV_1, Wiring::default()).await;
+    role.hold_items.send_replace(true);
+    let (tapped, deletes) = (Arc::clone(&role.tapped), Arc::clone(&role.deletes));
+    let items = role.items.clone();
+    let full = || items.upgrade().is_some_and(|items| items.capacity() == 0);
+    role.until("the stage waits", || async { full() }).await;
+    let read = tapped.lock().unwrap().pages.len();
+    role.until("two pages of the sweep", || async {
+        let pages = &tapped.lock().unwrap().pages;
+        pages.iter().skip(read).filter(|p| p.1 > 0).count() >= 2
+    })
+    .await;
+    assert!(full());
+    role.hold_items.send_replace(false);
+    role.until("no wanted row", || async { wanted_rows(&db, a).await == 0 })
+        .await;
+    role.stop().await;
+    assert_eq!(deletes.load(Ordering::SeqCst), EVENTS);
+    let announced = db
+        .clickhouse()
+        .query("SELECT count() FROM sightings WHERE relay = ? AND method = 'neg'")
+        .bind(a.0)
+        .fetch_one::<u64>()
+        .await
+        .unwrap();
+    assert_eq!(announced, 0);
 }
 
 // neg::sweep_reads_at_steps (review of PR #1924, must-fix 2). Property: the sweep reads `wanted` at the plan steps and

@@ -231,6 +231,12 @@ impl HubState {
         }
     }
 
+    /// The rows of `ids` stay: no delivery takes them.
+    fn stay<'a>(&mut self, ids: impl ExactSizeIterator<Item = &'a EventId>) {
+        self.waiting -= ids.len();
+        self.left(ids);
+    }
+
     /// One body of each of `ids` holds its rows no more.
     fn left<'a>(&mut self, ids: impl Iterator<Item = &'a EventId>) {
         for id in ids {
@@ -1431,25 +1437,22 @@ impl Stage {
         if copy.method() == Method::Live {
             self.tally.live(copy.recv_ms());
         }
-        let seen = read_map(&self.map).lookup(&copy.event().id, copy.event().created_at);
-        let mut p = Pending {
+        let id = copy.event().id;
+        let seen = read_map(&self.map).lookup(&id, copy.event().created_at);
+        let refetch = self.hub.as_ref().is_some_and(|h| h.refetches(session));
+        let read = seen == Seen::Unsure || refetch;
+        open.pending += u32::from(read);
+        let p = Pending {
             hold: open.hold(copy.method()),
             copy,
             permit,
-            fetched: false,
-            refetch: self.hub.as_ref().is_some_and(|h| h.refetches(session)),
+            fetched: self.mark_fetched(session, &id),
+            refetch,
         };
         self.metrics
             .count("extra_key", u64::from(p.copy.extra_keys()));
-        if seen != Seen::Unsure && !p.refetch {
+        if !read {
             return self.write(p, By::Map).await;
-        }
-        open.pending += 1;
-        if let Some(hub) = &self.hub
-            && self.fetches(session)
-        {
-            p.fetched = true;
-            hub.state().leaves(std::iter::once(&p.copy.event().id));
         }
         self.queue_or_wait(p).await
     }
@@ -1458,21 +1461,25 @@ impl Stage {
     /// need split of a NIP-77 session counts it as present (docs/spec/collect.md#dedupe-map, fill rule 4). The
     /// `wanted` rows of its id go as those of a body (`came`), with no sighting (`bodies`). Its permit drops here.
     async fn skipped(&mut self, k: Skipped) -> Result<(), Closed> {
-        let fresh = {
+        let fetched = self.mark_fetched(k.session, &k.event.id);
+        let (fresh, skips) = {
             let mut map = write_map(&self.map);
             let fresh = !map.skipped(&k.event.id);
-            if !map.skip(&k.event, k.recv_ms) {
-                return Ok(());
-            }
-            fresh
+            (fresh, map.skip(&k.event, k.recv_ms))
         };
+        if !skips {
+            if let Some(hub) = self.hub.as_ref().filter(|_| fetched) {
+                hub.state().stay([k.event.id].iter());
+            }
+            return Ok(());
+        }
         let body = Body {
             id: k.event.id,
             server: Some(k.relay),
             at_ms: k.recv_ms,
             refetch: false,
         };
-        self.came(body, k.session, fresh);
+        self.came(body, fetched, fresh);
         Ok(())
     }
 
@@ -2025,7 +2032,6 @@ impl Stage {
         self.metrics.count(result, 1);
         // Before the copy goes: the W that covers it goes after it.
         self.tally.copy(now, p.copy.recv_ms(), by.decided(seen));
-        let session = p.copy.session();
         let body = body_of(&p);
         let item = match (raised, seen, by) {
             (Some(ins), ..) => Item::Raised(p.copy, ins, p.permit),
@@ -2034,36 +2040,43 @@ impl Stage {
             (None, ..) => Item::Copy(p.copy, seen, p.permit),
         };
         self.send(item).await?;
-        match (&self.hub, p.fetched) {
-            (Some(hub), true) => {
-                hub.state().came.push_back(body);
-                self.came_full();
-            }
-            _ => self.came(body, session, fresh),
-        }
+        self.came(body, p.fetched, fresh);
         Ok(())
     }
 
-    /// The rows of a body that came on `session` after its copy went to the chain, or after its id became skipped
-    /// (`Report::Skipped`), go now (docs/spec/collect.md#nip77, "When a body arrives"): each other relay with a
-    /// `wanted` row of it gets its `neg` sighting, then the rows are deleted (`bodies`). A body that a body fetch
-    /// asked, for a NEG session or for the sweep, takes the next batch (`came_rows`), so its row leaves long before a
-    /// session with many ids ends. Any other body has rows only when it is `fresh` and an open NEG session waits on it.
-    fn came(&mut self, body: Body, session: SessionId, fresh: bool) {
+    /// The rows of a body whose copy went to the chain, or whose id became skipped (`Report::Skipped`), go now
+    /// (docs/spec/collect.md#nip77, "When a body arrives"): each other relay with a `wanted` row of it gets its `neg`
+    /// sighting, then the rows are deleted (`bodies`). A body that a body fetch asked, for a NEG session or for the
+    /// sweep, takes the next batch (`came_rows`), so its row leaves long before a session with many ids ends. Any other
+    /// body has rows only when it is `fresh` and an open NEG session waits on it.
+    fn came(&mut self, body: Body, fetched: bool, fresh: bool) {
         let Some(hub) = &self.hub else {
             return;
         };
-        if self.fetches(session) {
-            hub.state().comes(body);
+        let mut s = hub.state();
+        if fetched {
+            s.came.push_back(body);
+            drop(s);
             self.came_full();
             return;
         }
-        let mut s = hub.state();
         if fresh && s.tallies.is_open(&body.id) {
             s.leaves(std::iter::once(&body.id));
             drop(s);
             self.rows(vec![body], Vec::new());
         }
+    }
+
+    /// Marks the rows of the body `id` of `session` as going (`HubState::leaving`) when a body fetch asked it; whether one
+    /// did. Before the map holds the id: the sweep takes the rows of an id that the map holds and that has no mark as
+    /// left over (`Runner::asks`), and the copy can wait long for room in the channel of the chain. A stage that stops
+    /// there ends its run, and the next run has a new hub, with no mark: it asks the ids whose rows are left.
+    fn mark_fetched(&self, session: SessionId, id: &EventId) -> bool {
+        let Some(hub) = self.hub.as_ref().filter(|_| self.fetches(session)) else {
+            return false;
+        };
+        hub.state().leaves(std::iter::once(id));
+        true
     }
 
     /// Whether the bodies of `session` are those that a body fetch asked: it is a NIP-77 session, also one whose final
@@ -2141,9 +2154,7 @@ impl Stage {
             }
         }
         if !lost.is_empty() {
-            let mut s = self.hub.as_ref()?.state();
-            s.waiting -= lost.len();
-            s.left(lost.iter());
+            self.hub.as_ref()?.state().stay(lost.iter());
         }
         (d.asks().next().is_some() || !d.cursors.is_empty()).then_some(d)
     }
