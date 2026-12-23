@@ -77,6 +77,12 @@ only after you formed your findings.
    (a pinned schema, a settled list or manifest, a held-out script, an exit
    row) that the PR body names under "Left for the harden phase" is no
    must-fix.
+   The first read is complete: it names every point. From the second read
+   on a must-fix is only: data lost, false or counted twice; a crash, a
+   stall or memory without a bound; a broken security rule; a feature of the
+   PR that does not work; a red or unstable test. The rest goes under "After
+   the merge" and as boxes in one comment on the issue of small findings
+   (step 3), and the first line says `no must-fix`.
 
 **Mode plan** (a plan PR, `docs/LOOP.md`): read its files, `ROADMAP.md`,
 `docs/EXIT.md`, `DECISIONS.md` and `docs/ARCHITECTURE.md`. For each row that settles or freezes a
