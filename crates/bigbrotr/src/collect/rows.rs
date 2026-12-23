@@ -1253,10 +1253,11 @@ pub(super) mod tests {
         }
     }
 
-    // Property: the counts of the actors are in the row once, whatever the tick does: a tick that PostgreSQL refuses
-    // gives them back and the next one that writes adds them with the later ones; the counts of a relay with no
-    // snapshot wait for the tick that has one. Source of truth: docs/spec/data.md#postgresql (the day counters), and
-    // the counts made here, summed by hand. Restricted: PostgreSQL takes no connection.
+    // Property: the counts of the actors are in the row once, whatever the tick does: a tick whose write PostgreSQL
+    // refuses gives them back, one that cannot read the rows leaves them, and the next one that writes adds them with
+    // the later ones; the counts of a relay with no snapshot wait for the tick that has one. Source of truth:
+    // docs/spec/data.md#postgresql (the day counters), and the counts made here, summed by hand. Restricted: a trigger
+    // that refuses the write; a PostgreSQL that takes no connection.
     #[tokio::test]
     async fn counts_wait_for_a_tick_that_writes() {
         let db = TempDb::new().await;
@@ -1286,7 +1287,17 @@ pub(super) mod tests {
         let s = |n: i64| at(day_ms(20_000, n * 10_000));
         let relay = |i: usize| i32::try_from(ids[i].0).unwrap();
 
-        add(3, 1);
+        add(2, 1);
+        let refuse = "CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS \
+                        $$ BEGIN RAISE EXCEPTION 'refused'; END $$; \
+                      CREATE TRIGGER refused BEFORE INSERT ON relay_status EXECUTE FUNCTION refuse()";
+        db.postgres().batch_execute(refuse).await.unwrap();
+        collect.tick(&[relay(0)], s(0)).await;
+        let accept = "DROP TRIGGER refused ON relay_status";
+        db.postgres().batch_execute(accept).await.unwrap();
+        assert_eq!(rows().await, []);
+
+        add(1, 0);
         db.allow_connections(false).await;
         db.postgres()
             .execute(

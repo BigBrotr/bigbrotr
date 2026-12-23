@@ -1101,7 +1101,8 @@ async fn a_held_engine_holds_no_tick() {
     assert!(r.reason.contains("engine read failed"), "{}", r.reason);
 }
 
-/// A proxy of `address` that passes its bytes while the channel says `false`: its port.
+/// A proxy of `address` that passes its bytes, and the ends of its connections, while the channel says `false`: its
+/// port. ClickHouse closes an idle connection after some time, and an engine that hangs does not.
 async fn held_proxy(address: String) -> (u16, watch::Sender<bool>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -1127,6 +1128,7 @@ async fn pass(mut from: OwnedReadHalf, mut to: OwnedWriteHalf, mut held: watch::
             return;
         }
     }
+    let _ = held.wait_for(|h| !h).await;
 }
 
 // Property: a governor whose first tick cannot read ClickHouse keeps the credit at 0 and writes no row, so no reader
