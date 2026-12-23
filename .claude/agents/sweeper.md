@@ -30,9 +30,8 @@ since the last comment with your word on the issue (none: 7 days).
 
 Bounds. Run `gh pr list --state open --json files --jq '.[].files[].path'`
 and `tools/next --locks`. Never touch a file of an open PR; a path under a
-lock only when no in-flight issue holds it; never a settled or frozen format
-(`docs/ARCHITECTURE.md`) or a core file (`PROTECTED` in `tools/profile`):
-those are boxes. The gate passes before and after. A move or a split shows
+lock only when no in-flight issue holds it; never a stored or printed
+format or a core file (`PROTECTED` in `tools/profile`): those are boxes. The gate passes before and after. A move or a split shows
 the same test list and equal outputs before and after.
 
 **code**: start from the `Simpler:` and `Comments:` lines (not "none") of
