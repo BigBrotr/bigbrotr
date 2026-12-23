@@ -244,13 +244,14 @@ fn listen_address() {
     const { assert!(COLLECT_PORT > 1023) };
 }
 
-// Property: `/readyz` follows the engine: ready with a W of now; not ready, naming PostgreSQL, while PostgreSQL
-// does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the engine
-// client; ready again when it is back; not ready with the age when the `batch` row is 31 s old.
+// Property: `/readyz` follows the engine: ready with a W that is not old; not ready, naming PostgreSQL, while
+// PostgreSQL does not answer, with the text of `bigbrotr health collect`, which holds the cause under the error of the
+// engine client; ready again when it is back; not ready with the age when the `batch` row is 31 s old or older.
 // Source of truth: docs/spec/deploy.md#monitoring (`/readyz`: engines reachable and an epoch acknowledged in the
 // last 30 s; else 503 with the reason); the owner's choice of 2026-12-18 on #1671 (`/readyz` uses the check of
 // `health collect` with its cause text); the error of `Store::connect` on the same URL, read here; `batch` rows
-// written by this SQL with the clock of PostgreSQL, the clock of this host.
+// written by this SQL with the clock of PostgreSQL, the clock of this host. The first W is an hour ahead, so no load of
+// the host makes it old.
 #[tokio::test]
 async fn readyz_follows_the_engine() {
     let db = TempDb::new().await;
@@ -271,7 +272,7 @@ async fn readyz_follows_the_engine() {
     let (addr, _stop, _task) = server(ready).await;
     db.postgres()
         .execute(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now(), 0, 0, 0)",
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'collect', now() + interval '1 h', 0, 0, 0)",
             &[],
         )
         .await
@@ -293,7 +294,15 @@ async fn readyz_follows_the_engine() {
         .unwrap();
     let (status, body) = get(addr, "/readyz").await;
     assert_eq!(status, 503);
-    assert!(body.starts_with("collect is not ready: W is 31,"), "{body}");
+    let age: u64 = body
+        .strip_prefix("collect is not ready: W is ")
+        .and_then(|rest| rest.split_once(" ms old, over 30,000 ms"))
+        .unwrap_or_else(|| panic!("{body}"))
+        .0
+        .replace(',', "")
+        .parse()
+        .unwrap();
+    assert!(age >= 31_000, "{body}");
 
     // PostgreSQL at port 0, where no socket can listen: every connection is refused, the same way each time, also
     // while other tests take ports.
@@ -361,9 +370,10 @@ where
 #[test]
 fn handles_reach_the_role() {
     use bigbrotr_census::metrics::{CensusMetrics, RelaysLabel};
+    use bigbrotr_core::Method;
     use bigbrotr_core::doc::{Health, RelayState};
     use bigbrotr_core::permit::{Pool, PoolKind};
-    use bigbrotr_net::metrics::{AnswerLabel, NetMetrics};
+    use bigbrotr_net::metrics::{AnswerLabel, MethodLabel, NetMetrics, StateLabel};
     use bigbrotr_store::metrics::{StepLabel, StoreMetrics, TableLabel};
 
     use crate::alerts::metrics::AlertMetrics;
@@ -389,10 +399,10 @@ fn handles_reach_the_role() {
             connections_opened,
             refused,
             hosts_paused,
-            read_pause_seconds: _,
-            live_pause_ends: _,
-            received: _,
-            sockets: _,
+            read_pause_seconds,
+            live_pause_ends,
+            received,
+            sockets,
         } = net;
         requests.inc_by(11);
         connections_opened.inc_by(12);
@@ -402,6 +412,16 @@ fn handles_reach_the_role() {
             })
             .inc_by(13);
         hosts_paused.set(14);
+        read_pause_seconds.inc_by(1.25);
+        live_pause_ends.inc_by(15);
+        received
+            .get_or_create(&MethodLabel::of(Method::Neg))
+            .inc_by(16);
+        sockets
+            .get_or_create(&StateLabel {
+                state: "connected".into(),
+            })
+            .set(17);
         let StoreMetrics {
             chain_seconds,
             epoch_rows_total,
@@ -416,8 +436,8 @@ fn handles_reach_the_role() {
             cold_bytes,
             disk_free_ratio,
             disk_free_min_bytes,
-            epoch_commit_limit_seconds: _,
-            dedupe_entries: _,
+            epoch_commit_limit_seconds,
+            dedupe_entries,
         } = store;
         let events = TableLabel {
             table: "events".into(),
@@ -439,6 +459,8 @@ fn handles_reach_the_role() {
         cold_bytes.set(28);
         disk_free_ratio.set(0.75);
         disk_free_min_bytes.set(29);
+        epoch_commit_limit_seconds.set(7.5);
+        dedupe_entries.set(30);
         let BigbrotrMetrics {
             live_lag_seconds,
             relays_without_live,
@@ -455,7 +477,7 @@ fn handles_reach_the_role() {
         relays_without_live.set(32);
         dedupe_hit_ratio.set(0.375);
         let AdmitMetrics {
-            admitted: _,
+            admitted: _, // `count` below is its one writer
             fallback_queue,
             unserved_ids,
         } = admission.clone();
@@ -488,6 +510,12 @@ fn handles_reach_the_role() {
             ("bb_net_connections_opened_total", 12.0),
             ("bb_net_refused_total{answer=\"429\"}", 13.0),
             ("bb_net_hosts_paused", 14.0),
+            ("bb_net_read_pause_seconds_total", 1.25),
+            ("bb_net_live_pause_ends_total", 15.0),
+            ("bb_net_received_bytes_total{method=\"neg\"}", 16.0),
+            ("bb_net_sockets{state=\"connected\"}", 17.0),
+            ("bb_store_epoch_commit_limit_seconds", 7.5),
+            ("bb_store_dedupe_entries", 30.0),
             ("bb_store_chain_seconds_count{step=\"events\"}", 1.0),
             ("bb_store_chain_seconds_sum{step=\"events\"}", 0.25),
             ("bb_store_epoch_rows_total{table=\"events\"}", 21.0),

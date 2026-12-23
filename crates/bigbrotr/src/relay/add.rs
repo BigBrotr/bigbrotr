@@ -33,9 +33,9 @@ use tokio::task::JoinSet;
 
 use super::normalize::rejection;
 use crate::cli::{Failure, Global, Out, RelayAddArgs, Style};
-use crate::collect::{Resolver, engine_addresses, no_address};
 use crate::config::Relays;
 use crate::date::unix_ms;
+use crate::host::{Resolver, engine_addresses, no_address};
 use crate::render::form::{count, first_width, second, word};
 use crate::render::inert::{inert, inert_line};
 
@@ -68,7 +68,7 @@ pub(crate) struct AddItem {
     pub(crate) url: Option<String>,
     pub(crate) result: AddResult,
     /// The relay id of a URL that is a relay of the registry.
-    pub(crate) relay: Option<u32>,
+    pub(crate) relay_id: Option<u32>,
     /// `active` for an added relay; the state of a known one.
     pub(crate) state: Option<RelayState>,
     /// `rejected`: the URL rule and why; `failed`: the reason word of the attempt, as `last_reason`; `waiting`: why
@@ -138,7 +138,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
     };
     let hosts = match engine_hosts(&ch, &pg) {
         Ok(hosts) => hosts,
-        Err(e) => return out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+        Err(e) => return Failure::store(&e).print(out),
     };
     let items = runtime.block_on(async {
         let resolver = Resolver::new().map_err(|e| {
@@ -291,7 +291,7 @@ fn item(input: &str, url: Option<&RelayUrl>, result: AddResult) -> AddItem {
         input: input.to_owned(),
         url: url.map(|u| u.as_str().to_owned()),
         result,
-        relay: None,
+        relay_id: None,
         state: None,
         reason: None,
         next_attempt_ms: None,
@@ -332,7 +332,7 @@ async fn one<R: Resolve + Sync>(
     let attempts = match added {
         Added::Known { relay, state } => {
             let known = AddItem {
-                relay: Some(relay.0),
+                relay_id: Some(relay.0),
                 state: Some(state),
                 ..base(AddResult::Known)
             };
@@ -442,7 +442,7 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
                 "·".to_owned(),
                 format!(
                     "already known: relay {}, {}{}",
-                    i.relay.unwrap_or_default(),
+                    i.relay_id.unwrap_or_default(),
                     i.state.map(|s| word(&s)).unwrap_or_default(),
                     if i.state == Some(RelayState::Blocked) {
                         " (bigbrotr relay unblock to measure it again)"

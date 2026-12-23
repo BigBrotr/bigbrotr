@@ -338,7 +338,7 @@ Release: v0.3
 <a id="filters"></a>
 ### What the request filters ask relays for
 
-- With `default = "skip"` and at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else. `init --kinds` writes this form.
+- With at most 64 kinds kept in total (start value), the REQ and NEG-OPEN filters list the kept kinds, so relays send nothing else: `default = "skip"` and a short list, the form that `init --kinds` writes, or an open default whose rules skip all the other kinds. The filters of history count without the ephemeral kinds, which they never ask for.
 - Otherwise the filter asks for all kinds and admission drops the skipped ones. NIP-01 filters have no negation. `config check` says which case applies.
 - `skip` inside an open default: relays keep those events and list their ids in NIP-77 sets, so every audit would fetch them again to drop them. Dropped ids stay in the dedupe map for 48 h as skipped; `config check` warns and proposes `meta` (about 42 B per event, estimate), which stops the refetch.
 - Kinds 5 and 62 carry the deletion and vanish requests. When a file keeps replaceable or addressable kinds but stores kind 5 or 62 below `lean`, `bb.current_*` shows deleted and vanished events as live; `config check` warns and proposes `"5" = "lean"` and `"62" = "lean"` ([data.md#current-state](data.md#current-state)).
@@ -1367,7 +1367,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
-# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time), "skip"
+# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 

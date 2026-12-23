@@ -16,8 +16,8 @@ use bigbrotr_store::{Error, Store};
 use crate::alerts::Previous;
 use crate::alerts::notify::{self, Courier, Targets};
 use crate::cli::{Failure, Global, Out, Role as Served};
-use crate::collect::{Signals, Stopped};
 use crate::config;
+use crate::host::{Signals, Stopped, starts};
 use jobs::Jobs;
 use tick::Maintain;
 
@@ -35,10 +35,11 @@ pub(crate) fn instance(config: &config::Config, folder: Option<String>) -> Strin
 }
 
 /// The role: the targets of the alerts and the configuration first, so a broken secret file or `bigbrotr.toml`
-/// stops it with exit 2 before any engine is asked (docs/spec/security.md#secrets); then the start, and one tick
-/// every 10 s until a signal. A clean stop writes the status row `stopped`: the operator stopped maintain, so
-/// `RoleDown` does not judge it (docs/spec/flow.md#alerts).
+/// stops it with exit 2 before a statement but the one of `host::starts` (docs/spec/security.md#secrets); then the
+/// start, and one tick every 10 s until a signal. A clean stop writes the status row `stopped`: the operator stopped
+/// maintain, so `RoleDown` does not judge it (docs/spec/flow.md#alerts).
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
+    let since = starts(Role::Maintain);
     let env = |name: &str| std::env::var(name).ok();
     let targets = match Targets::load(env) {
         Ok(targets) => targets,
@@ -78,10 +79,10 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 .print(out);
             }
         };
-        match runtime.block_on(run(global, &config, derived, (&ch, &pg), courier)) {
+        match runtime.block_on(run(global, &config, derived, (&ch, &pg), courier, since)) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
-            Err(Ended::Store(e)) => out.problem(&crate::store_problem(&e), crate::store_exit(&e)),
+            Err(Ended::Store(e)) => Failure::store(&e).print(out),
             Err(Ended::Signals(e)) => {
                 Failure::internal("a signal handler does not start".into(), e.to_string())
                     .print(out)
@@ -102,13 +103,14 @@ impl From<Error> for Ended {
     }
 }
 
-/// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
+/// The run that started at `since`, on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
     global: &Global,
     config: &config::Config,
     derived: config::Derived,
     (ch, pg): (&str, &str),
     courier: Courier,
+    since: SystemTime,
 ) -> Result<Stopped, Ended> {
     let store = Store::connect(ch, pg).await?;
     let listed = match &config.relays {
@@ -138,7 +140,7 @@ async fn run(
         target: facts.backup_url.is_some(),
         disk_free_min: config.disk_free_min.of_store(),
         boot_id,
-        since: SystemTime::now(),
+        since,
         previous: Previous::default(),
         courier,
         loaded: false,

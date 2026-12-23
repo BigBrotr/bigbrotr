@@ -335,11 +335,13 @@ async fn repair_after_unclean_stop() {
 // (PostgreSQL refuses the delete of its journal row after its sightings are written): the start exits 1 before the
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
 // completion (ClickHouse refuses the close of the `open` sessions to the user `collect`): the next start writes the
-// same sightings again, deletes the row and logs the epoch, moves the cursors, and exits 1 with the `open` row still
-// there. The last start completes nothing, moves no cursor a second time, and closes the `open` row.
+// same sightings again, deletes the row and logs the epoch, moves the cursors, and exits 2, as for every missing grant,
+// with the `open` row still there. The last start completes nothing, moves no cursor a second time, and closes the
+// `open` row.
 // Source of truth: docs/spec/collect.md#start-stop-crash (step 3: an `open` row is the sign; each step is idempotent;
-// step 3.0 goes first; a store error at start exits 1, docs/spec/cli.md#exit-codes); the seeded rows and the journal
-// row written here with SQL; the trigger and the grants that the engines enforce.
+// step 3.0 goes first; the exit of an engine that refuses a statement, 1, and of `store-privilege`, 2,
+// docs/spec/api.md#errors); the seeded rows and the journal row written here with SQL; the trigger and the grants that
+// the engines enforce.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn repair_stopped_midway_runs_again() {
     let db = TempDb::new().await;
@@ -369,7 +371,7 @@ async fn repair_stopped_midway_runs_again() {
     refuse_journal_delete(&db, false).await;
     db.revoke_insert("sessions").await;
     let (status, log) = exited(live_only(&db, &urls(&net))).await;
-    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert_eq!(status.code(), Some(2), "log:\n{log}");
     assert_eq!(completed(&log), [(2, 10, 1)], "log:\n{log}");
     assert!(journal(&db).await.is_empty());
     assert_eq!(sightings_final(&db).await, want);
@@ -1078,7 +1080,7 @@ fn day_of(ms: i64) -> i32 {
 // Property: after `kill -9` during an epoch, the restart marks for a rebuild each locator (`id_index`, `tags`,
 // `by_time`, `by_author`) on each insert day of the 24 h up to its start, before it closes the `open` sessions; a
 // clean stop marks none. The restart whose close of the `open` sessions ClickHouse refuses to the user `collect`
-// exits 1 with the marks written and the `open` row still there, so the marks come before the close; the next start
+// exits 2 with the marks written and the `open` row still there, so the marks come before the close; the next start
 // closes it and adds no mark. A start after a clean stop adds none.
 // Source of truth: docs/spec/collect.md#start-stop-crash (steps 3.2 and 3.3: the marks after an unclean stop, the
 // close last) and docs/spec/data.md#postgresql (`marked_day`); the rows read with SQL; the days by hand from the
@@ -1128,7 +1130,7 @@ async fn kill_9_marks_locator_days() {
     let before = now_ms();
     let (status, log) = exited(live_only(&db, &urls(&net))).await;
     let after = now_ms();
-    assert_eq!(status.code(), Some(1), "log:\n{log}");
+    assert_eq!(status.code(), Some(2), "log:\n{log}");
     assert_eq!(
         live(&db, "open").await,
         1,

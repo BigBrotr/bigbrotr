@@ -9,8 +9,8 @@ use tokio_postgres::GenericClient;
 use super::{ChainIds, Form, ImportIds};
 use crate::pg::Again;
 use crate::pg::lock::{self, Key};
-use crate::pg::rows::collect_fence;
 use crate::pg::rows::open_epoch::{self, BodyWriter};
+use crate::pg::rows::{collect_fence, job};
 use crate::{Error, Store, pg_error};
 
 /// The age of the heartbeat of collect from which `free_stopped_writers` may take its lock: a live collect has no lock
@@ -20,21 +20,85 @@ const COLLECT_SILENT: Duration = Duration::from_secs(600);
 /// of that writer waits behind it or fails.
 const RUNNING_WAIT: Duration = Duration::from_secs(2);
 
+/// What still runs of a writer of bodies.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Runs {
+    /// It has stopped.
+    Nothing,
+    /// A session holds its lock.
+    Lock,
+    /// Its lock is free, and so many inserts with its ids still run in ClickHouse.
+    Inserts(u64),
+}
+
 impl Store {
     /// Whether the writer of the import run `run` has stopped: no session holds its job lock and no insert with an import
-    /// id of the run runs. The lock first: a process that takes it after this read waits for the inserts itself.
+    /// id of the run runs.
     pub async fn import_stopped(&self, run: NonZeroU16) -> Result<bool, Error> {
-        let key = &Key::import(run);
+        self.writer_stopped(BodyWriter::Import(run)).await
+    }
+
+    /// Whether `writer` has stopped, by the same rule.
+    pub(crate) async fn writer_stopped(&self, writer: BodyWriter) -> Result<bool, Error> {
+        Ok(self.what_runs(writer).await? == Runs::Nothing)
+    }
+
+    /// What still runs of `writer`. The lock first: a process that takes it after this read reads `prune_pause` before it
+    /// writes, and waits for the inserts that run.
+    pub(crate) async fn what_runs(&self, writer: BodyWriter) -> Result<Runs, Error> {
+        let key = &match writer {
+            BodyWriter::Collect => Key::COLLECT,
+            BodyWriter::Import(run) => Key::import(run),
+        };
         let held = |pg| async move { lock::held(pg, key).await };
         if self.postgres_run(Again::Always, held).await? {
-            return Ok(false);
+            return Ok(Runs::Lock);
         }
-        let ids = self
-            .postgres_run(Again::Always, |pg| {
-                ImportIds::read(self.clickhouse(), pg, run)
-            })
-            .await?;
-        Ok(ids.running(self.clickhouse()).await? == 0)
+        self.inserts_of(writer).await
+    }
+
+    /// What still runs of `writer` when no process of it holds its lock: the inserts of one that went before its end.
+    async fn inserts_of(&self, writer: BodyWriter) -> Result<Runs, Error> {
+        let inserts = match writer {
+            BodyWriter::Collect => self.chain_inserts_running().await?,
+            BodyWriter::Import(run) => {
+                let ids = self
+                    .postgres_run(Again::Always, |pg| {
+                        ImportIds::read(self.clickhouse(), pg, run)
+                    })
+                    .await?;
+                ids.running(self.clickhouse()).await?
+            }
+        };
+        Ok(match inserts {
+            0 => Runs::Nothing,
+            n => Runs::Inserts(n),
+        })
+    }
+
+    /// The import runs with a `running` job row that have not stopped, each with what still runs of it, in the order of
+    /// their ids. It reads `system.processes` only for a run whose process went before its end. The caller holds the job
+    /// lock of the run `held`, so no process of that one does.
+    pub(crate) async fn live_imports(
+        &self,
+        held: Option<NonZeroU16>,
+    ) -> Result<Vec<(NonZeroU16, Runs)>, Error> {
+        let mut live = Vec::new();
+        for run in self
+            .postgres_run(Again::Always, job::running_imports)
+            .await?
+        {
+            let writer = BodyWriter::Import(run);
+            let runs = if held == Some(run) {
+                self.inserts_of(writer).await?
+            } else {
+                self.what_runs(writer).await?
+            };
+            if runs != Runs::Nothing {
+                live.push((run, runs));
+            }
+        }
+        Ok(live)
     }
 
     /// Releases the open epoch numbers of every writer that has stopped, so that a killed import, or a collect that

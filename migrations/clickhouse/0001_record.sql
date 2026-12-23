@@ -259,6 +259,17 @@ CREATE TABLE IF NOT EXISTS prune_keys (
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
 SETTINGS storage_policy = 'derived';
 
+-- One row per event that prune --import kept with no sighting, where the insert day and the month say it has one
+CREATE TABLE IF NOT EXISTS prune_kept (
+  ins        UInt16           CODEC(ZSTD(3)),        -- the insert day of its body
+  created_at UInt64           CODEC(Delta, ZSTD(3)),
+  id         FixedString(32)  CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree
+PARTITION BY multiIf(created_at < 1577836800, 0, created_at >= 2208988800, 1,
+                     toYYYYMM(toDateTime(least(created_at, 4294967295))))
+ORDER BY (ins, created_at, id)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+
 -- One row per import run
 CREATE TABLE IF NOT EXISTS imports (
   id        UInt16 COMMENT 'The src value of its sightings: the PostgreSQL sequence import_id, never reused.' CODEC(LZ4),

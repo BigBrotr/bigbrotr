@@ -17,6 +17,21 @@ pub(crate) enum Class {
     Check,
     /// The object does not exist, and the index that says so is complete.
     NotFound,
+    /// Ctrl-C.
+    Interrupted,
+}
+
+impl Class {
+    /// The class of the exit code that a crate under the binary gives its error.
+    fn of(exit: u8) -> Class {
+        match exit {
+            2 => Class::Usage,
+            3 => Class::Check,
+            4 => Class::NotFound,
+            130 => Class::Interrupted,
+            _ => Class::Runtime,
+        }
+    }
 }
 
 /// A failed command: the problem it prints and its class.
@@ -92,15 +107,14 @@ impl Failure {
 
     /// An error of the store: its problem and the class of its exit code (`main::store_exit`).
     pub(crate) fn store(e: &bigbrotr_store::Error) -> Failure {
-        let class = match crate::store_exit(e) {
-            2 => Class::Usage,
-            3 => Class::Check,
-            4 => Class::NotFound,
-            _ => Class::Runtime,
-        };
+        Failure::exit(crate::store_problem(e), crate::store_exit(e))
+    }
+
+    /// An error whose crate gives its problem and its exit code.
+    pub(crate) fn exit(problem: ProblemDoc, exit: u8) -> Failure {
         Failure {
-            class,
-            problem: Box::new(crate::store_problem(e)),
+            class: Class::of(exit),
+            problem: Box::new(problem),
         }
     }
 

@@ -68,6 +68,20 @@
     "scrub": {
       "$ref": "#/$defs/ScrubDoc"
     },
+    "statistics_queued": {
+      "description": "The statistics tables of the backup, whose rebuild from the restored record waits for maintain.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "statistics_unknown": {
+      "description": "The statistics tables that the backup names and its schema does not have: nothing rebuilds them.",
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
     "stop": {
       "description": "What the plan said of a stop.",
       "$ref": "#/$defs/Stop"
@@ -100,6 +114,8 @@
     "scrub",
     "orphans_removed",
     "days_marked",
+    "statistics_queued",
+    "statistics_unknown",
     "publication_off"
   ],
   "$defs": {

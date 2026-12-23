@@ -1,0 +1,96 @@
+{
+  "format": "bigbrotr.event_relays/1",
+  "at_ms": 1796812937104,
+  "provenance": "all",
+  "presence": {
+    "relays": 1482,
+    "served": 24,
+    "announced": 2,
+    "absent": 1204,
+    "gone": 1,
+    "unknown": 252,
+    "gone_by_cause": {
+      "retention": 0,
+      "superseded": 0,
+      "deleted": 0,
+      "expired": 0,
+      "unexplained": 1
+    },
+    "unknown_by_reason": {
+      "not_asked": 230,
+      "refused": 14,
+      "not_provable": 8,
+      "restricted_kind": 0,
+      "removed": 0
+    }
+  },
+  "items": [
+    {
+      "relay": "wss://relay.snort.social",
+      "presence": "absent",
+      "reason": null,
+      "absent_as_of_ms": 1796224200000,
+      "first_seen_ms": 1795874591902,
+      "sightings": [
+        {
+          "method": "live",
+          "access": "anon",
+          "import_id": null,
+          "first_seen_ms": 1795874591902,
+          "delay_ms": 902,
+          "session": 81204340
+        }
+      ],
+      "transitions": [
+        {
+          "change": "gone",
+          "at_ms": 1796224200000,
+          "session": 81630044,
+          "cause": "unexplained"
+        }
+      ],
+      "proof": {
+        "transition": {
+          "change": "gone",
+          "at_ms": 1796224200000,
+          "session": 81630044,
+          "cause": "unexplained"
+        }
+      }
+    },
+    {
+      "relay": "wss://atlas.nostr.land",
+      "presence": "absent",
+      "reason": null,
+      "absent_as_of_ms": 1796302818004,
+      "first_seen_ms": null,
+      "sightings": [],
+      "transitions": [],
+      "proof": {
+        "session": {
+          "id": 81388120,
+          "method": "neg",
+          "access": "anon",
+          "t_from": 1795824000,
+          "t_to": 1795910400,
+          "status": "ok",
+          "ended_ms": 1796302818004
+        }
+      }
+    },
+    {
+      "relay": "wss://bitcoiner.social",
+      "presence": "unknown",
+      "reason": "not_asked",
+      "absent_as_of_ms": null,
+      "first_seen_ms": null,
+      "sightings": [],
+      "transitions": [],
+      "proof": null
+    }
+  ],
+  "missing": {},
+  "next": "eyJrIjpbbnVsbCwid3NzOi8vYml0Y29pbmVyLnNvY2lhbCJdLCJmIjoiYzhhMWYwZTI3YjkzZDRhNiJ9",
+  "plan": "id_index",
+  "as_of_ms": 1796812937104
+}

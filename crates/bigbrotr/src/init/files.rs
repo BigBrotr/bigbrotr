@@ -279,10 +279,10 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
         "collect.default" => match draft.config.kinds.default.level {
             Level::Skip => of_default("only the kinds below; relays are asked only for them"),
             Level::Lean => of_default("no content; the tags and the signature stay"),
-            Level::Meta => of_default("id, author, kind and time only"),
+            Level::Meta => of_default("id, author, kind, time, tags d and expiration only"),
             Level::Full => of_default(
-                "level of a kind no rule names: \"full\", \"lean\" (no content), \"meta\" (id, author, kind, time), \
-                 \"skip\"",
+                "level of a kind no rule names: \"full\", \"lean\" (no content), \"meta\" (id, author, kind, time, \
+                 tags d and expiration), \"skip\"",
             ),
         },
         "collect.max_event_size" => of_default("a larger event is rejected and counted"),

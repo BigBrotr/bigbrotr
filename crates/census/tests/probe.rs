@@ -75,6 +75,10 @@ mod probe {
         /// One `active` `up` relay for each mode, with its NIP-11 document. A round with no probe key, which ends at
         /// `T0`, has stored the documents.
         async fn new(relays: Vec<(Option<Hostile>, Option<Value>)>) -> World {
+            Box::pin(World::build(relays)).await
+        }
+
+        async fn build(relays: Vec<(Option<Hostile>, Option<Value>)>) -> World {
             let server = Server::spawn(Config {
                 corpus: Vec::new(),
                 relays: relays.len(),

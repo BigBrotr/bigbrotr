@@ -2804,8 +2804,8 @@ fn errors_v03() {
 }
 
 /// Property: a kind list keeps current state honest only with kinds 5 and 62 at `lean` or richer, a `skip` inside an
-/// open default warns and proposes `meta`, the filters list the kept kinds only with `default = "skip"` and at most
-/// 64 of them, and with `encrypted` below `full` the note says that encrypted content is not stored, in `--json` and in
+/// open default warns and proposes `meta`, the filters list the kept kinds with at most 64 of them, whatever the
+/// default is, and with `encrypted` below `full` the note says that encrypted content is not stored, in `--json` and in
 /// the text, with no mark on the `encrypted` row. Source of truth: the bullets and the example warning of
 /// docs/spec/config.md#filters, and the note of #config-check.
 #[test]
@@ -2886,6 +2886,29 @@ fn level_warnings_and_filters() {
     let (code, doc) = check(&wide, &[]);
     assert_eq!(code, 0, "{doc}");
     assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+
+    // An open default whose rules skip all but one stored and one ephemeral kind lists them, as the actor does.
+    let narrow = file(
+        "open-narrow",
+        "",
+        "encrypted = \"skip\"\n\"0-65535\" = \"skip\"\n\"1\" = \"full\"\n\"20001\" = \"full\"\n",
+    );
+    let (code, doc) = check(&narrow, &[]);
+    assert_eq!(code, 0, "{doc}");
+    assert_eq!(doc["filters"]["live_kinds"], serde_json::json!([1, 20001]));
+    assert_eq!(doc["filters"]["history_kinds"], serde_json::json!([1]));
+
+    // 64 stored kinds and an ephemeral one: live asks for all kinds, history lists the 64.
+    let bound = file(
+        "bound",
+        "default = \"skip\"\n",
+        "encrypted = \"skip\"\n\"1000-1063\" = \"meta\"\n\"20001\" = \"full\"\n",
+    );
+    let (code, doc) = check(&bound, &[]);
+    assert_eq!(code, 0, "{doc}");
+    assert!(doc["filters"]["live_kinds"].is_null(), "{doc}");
+    let kinds: Vec<u16> = (1000..=1063).collect();
+    assert_eq!(doc["filters"]["history_kinds"], serde_json::json!(kinds));
 
     // Only ephemeral kinds kept: relays do not keep them, so history sends no request, and the text never shows
     // `kinds []`, which a relay can read as all kinds.
