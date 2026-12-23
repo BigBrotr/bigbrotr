@@ -2203,12 +2203,12 @@ impl PruneDoc {
         }];
         let events = self.events.unwrap_or_default();
         lines.push(format!(
-            "{} sighting{} with src = {run}",
+            "{} sighting{} go: each one with src = {run}",
             thousands(*sightings),
             plural_of(*sightings)
         ));
         lines.push(format!(
-            "{} event{} that no other source saw",
+            "{} event{} go: no other source saw them",
             thousands(events),
             plural_of(events)
         ));

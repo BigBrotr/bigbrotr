@@ -5,7 +5,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Read;
-use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::verify::Reject;
@@ -410,6 +409,16 @@ pub(super) struct Unseen {
     pub(super) kind: u16,
 }
 
+/// The rows of a file of sightings by what its block cannot say.
+#[derive(Default)]
+pub(super) struct Rows {
+    /// Those of no event that the record holds, as of a rejected one or of a skip kind, and those of an address that
+    /// the registry does not hold.
+    pub(super) left_out: u64,
+    /// Those given to the block on the relay `placeholder`.
+    pub(super) on_placeholder: u64,
+}
+
 /// The rows that the threads take at a time: the texts of a file are never all in memory twice.
 const CHUNK: usize = 20_000;
 
@@ -454,14 +463,14 @@ impl Source {
         Ok((block, tally))
     }
 
-    /// The sightings of a file, and how many it leaves out: those of no event that the record holds, as of a rejected
-    /// one or of a skip kind, and those of an address that `relays` does not hold.
+    /// The sightings of a file, each on the relay that `relays` gives for its address.
     pub(super) async fn sightings(
         &self,
         job: Job<'_>,
         file: &FileEntry,
         relays: &HashMap<String, RelayId>,
-    ) -> Result<(Block, u64), Stop> {
+        placeholder: &str,
+    ) -> Result<(Block, Rows), Stop> {
         #[derive(clickhouse::Row, Deserialize)]
         struct Seen {
             key: [u8; 32],
@@ -484,7 +493,7 @@ impl Source {
         );
         let loaded = self.load(job, file, columns, "import.sightings").await?;
         let mut rows = loaded.cursor::<Seen>(&sql)?;
-        let (mut block, mut read, mut left_out) = (Block::default(), 0, 0);
+        let (mut block, mut read, mut counts) = (Block::default(), 0, Rows::default());
         while let Some(s) = rows.next().await.map_err(|e| loaded.failed(e))? {
             read += 1;
             let method = match s.method.as_str() {
@@ -501,6 +510,7 @@ impl Source {
             };
             match (relays.get(&s.url), method, access) {
                 (Some(relay), Some(method), Some(access)) if s.stored => {
+                    counts.on_placeholder += u64::from(s.url == placeholder);
                     block.push_sighting(ImportSighting {
                         id: EventId(s.key),
                         created_at: s.created_at,
@@ -511,28 +521,21 @@ impl Source {
                         first_seen_ms: s.first_seen_ms,
                     });
                 }
-                _ => left_out += 1,
+                _ => counts.left_out += 1,
             }
         }
         whole(file, read)?;
-        Ok((block, left_out))
+        Ok((block, counts))
     }
 
-    /// The events of a file that the record holds with no sighting but one of `mine`: those that an earlier read of the
-    /// source wrote, by the number of the run and its placeholder relay.
-    pub(super) async fn unseen(
-        &self,
-        job: Job<'_>,
-        file: &FileEntry,
-        mine: (NonZeroU16, RelayId),
-    ) -> Result<Vec<Unseen>, Stop> {
-        let (run, RelayId(relay)) = mine;
+    /// The events of a file that the record holds with no sighting.
+    pub(super) async fn unseen(&self, job: Job<'_>, file: &FileEntry) -> Result<Vec<Unseen>, Stop> {
         let columns = "id String, created_at UInt64, kind UInt16";
         let sql = format!(
             "SELECT {KEY} AS key, r.created_at AS created_at, r.kind AS kind FROM rows AS r WHERE {} \
                AND (r.created_at, {KEY}) NOT IN (SELECT created_at, id FROM sightings \
                  WHERE created_at BETWEEN (SELECT min(created_at) FROM rows) AND (SELECT max(created_at) FROM rows) \
-                   AND id IN (SELECT {KEY} FROM rows AS r) AND NOT (src = {run} AND relay = {relay}))",
+                   AND id IN (SELECT {KEY} FROM rows AS r))",
             stored()
         );
         let loaded = self.load(job, file, columns, "import.unseen").await?;

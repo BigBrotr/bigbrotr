@@ -7,6 +7,7 @@
 //! again, after an action that stopped in the middle, stays with its new sighting.
 
 use std::num::NonZeroU16;
+use std::time::UNIX_EPOCH;
 
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -167,15 +168,9 @@ async fn named(store: &Store, run: NonZeroU16) -> Result<Option<(String, i64)>, 
         return Ok(row);
     }
     let job = job::import(store.postgres(), run).await?;
-    Ok(job.map(|job| {
-        let started = job.started.and_then(|at| {
-            let since = at.duration_since(std::time::UNIX_EPOCH).ok()?;
-            i64::try_from(since.as_millis()).ok()
-        });
-        let source = job
-            .source
-            .unwrap_or_else(|| "a source not read yet".to_owned());
-        (source, started.unwrap_or(0))
+    Ok(job.and_then(|job| {
+        let since = job.started?.duration_since(UNIX_EPOCH).ok()?;
+        Some((job.source?, i64::try_from(since.as_millis()).ok()?))
     }))
 }
 

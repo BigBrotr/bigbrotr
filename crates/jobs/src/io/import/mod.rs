@@ -169,7 +169,11 @@ struct Progress {
     /// The steps of a folder that are done (`Work::folder`), or the bytes of the text of a file that are read.
     done: u64,
     events: Events,
+    /// `written` and `placeholder` are counted at the end, from the record.
     sightings: Sightings,
+    /// The sightings of a folder on the relay `import:<name>` of the folder itself: its installation read such a folder
+    /// too.
+    stated_on_placeholder: u64,
     /// The bytes of the file of rejects.
     rejects: u64,
     /// The report of a run that is done.
@@ -192,6 +196,7 @@ impl Progress {
             done: 0,
             events: Events::default(),
             sightings: Sightings::default(),
+            stated_on_placeholder: 0,
             rejects: 0,
             report: None,
         }
@@ -311,15 +316,15 @@ impl ImportCmd {
                 fix: format!("{}\nit goes on after its last whole block", run.command),
             },
         };
+        let first = Progress::new(key, run.now_ms);
         let writer = job
             .store
-            .import(number)
+            .import(number, &first.checkpoint())
             .await
             .map_err(|e| stopped(e.into()))?;
-        let progress = match serde_json::from_value(Value::Object(writer.checkpoint().clone())) {
-            Ok(progress) if goes_on.is_some() => progress,
-            _ => Progress::new(key, run.now_ms),
-        };
+        // `earlier` has read the checkpoint of a run that goes on.
+        let progress = serde_json::from_value(Value::Object(writer.checkpoint().clone()));
+        let progress: Progress = progress.unwrap_or(first);
         let mut work = Work {
             run,
             number,
@@ -558,19 +563,17 @@ impl Work<'_> {
         found: &registry::Found,
         said: &mut dyn FnMut(Said<'_>),
     ) -> Result<Report, Stop> {
-        self.writer.note(&self.progress.checkpoint()).await?;
         match source {
             Source::Folder(export) => {
                 self.row(source, None).await?;
                 self.folder(export, pg, found, said).await?;
             }
             Source::File(dump, name) => {
-                let relay = self
-                    .placeholder(pg, &registry::placeholder_of(name))
-                    .await?;
+                let url = registry::placeholder_of(name);
+                let relay = self.placeholder(pg, &url).await?;
                 self.row(source, None).await?;
                 self.file(dump, relay, said).await?;
-                self.progress.sightings.written = self.in_record().await?;
+                self.progress.sightings.written = self.in_record(&url).await?.0;
             }
         }
         self.aliases =
@@ -634,6 +637,7 @@ impl Work<'_> {
         let job = self.run.job;
         let open: HashSet<String> = export.open_urls(job).await?.into_iter().collect();
         let relays = registry::enter(pg, self.number, found, &open, self.run.now_ms).await?;
+        let placeholder = registry::placeholder_of(Export::name());
         let addresses = export.rows("relays");
         said(Said::Progress {
             phase: "relays",
@@ -654,21 +658,25 @@ impl Work<'_> {
                 Step::Sightings(file) => {
                     seen += file.rows.unwrap_or(0);
                     if todo {
-                        self.sightings(export, file, &relays, n).await?;
+                        self.sightings(export, file, &relays, &placeholder, n)
+                            .await?;
                     }
                     self.tell("sightings", seen, export.rows("sightings"), said);
                 }
                 Step::Unseen(file) => {
                     if todo {
-                        self.unseen(export, file, pg, found, n).await?;
+                        self.unseen(export, file, pg, &placeholder, n).await?;
                     }
                 }
             }
         }
-        if self.progress.sightings.placeholder > 0 {
+        let (all, on_placeholder) = self.in_record(&placeholder).await?;
+        let sightings = &mut self.progress.sightings;
+        sightings.placeholder = on_placeholder.saturating_sub(self.progress.stated_on_placeholder);
+        sightings.written = all - sightings.placeholder;
+        if sightings.placeholder > 0 {
             // For the `imports` row of a run whose earlier process wrote them.
-            self.placeholder(pg, &registry::placeholder_of(Export::name()))
-                .await?;
+            self.placeholder(pg, &placeholder).await?;
         }
         Ok(())
     }
@@ -687,13 +695,16 @@ impl Work<'_> {
         export: &Export,
         file: &FileEntry,
         relays: &HashMap<String, RelayId>,
+        placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
         run::may_start(self.run.job).await;
-        let (block, left_out) = export.sightings(self.run.job, file, relays).await?;
-        self.block(block, n, |next, ack| {
-            next.sightings.written += ack.sightings;
-            next.sightings.left_out += left_out;
+        let (block, rows) = export
+            .sightings(self.run.job, file, relays, placeholder)
+            .await?;
+        self.block(block, n, |next, _| {
+            next.sightings.left_out += rows.left_out;
+            next.stated_on_placeholder += rows.on_placeholder;
         })
         .await
     }
@@ -705,30 +716,20 @@ impl Work<'_> {
         export: &Export,
         file: &FileEntry,
         pg: &Client,
-        found: &registry::Found,
+        placeholder: &str,
         n: u64,
     ) -> Result<(), Stop> {
         run::may_start(self.run.job).await;
-        let url = registry::placeholder_of(Export::name());
-        let mine = if found.names(&url) {
-            None
-        } else {
-            registry::placeholder_id(pg, &url).await?
-        };
-        let mine = (self.number, mine.unwrap_or(RelayId(0)));
-        let events = export.unseen(self.run.job, file, mine).await?;
+        let events = export.unseen(self.run.job, file).await?;
         let mut block = Block::default();
         if !events.is_empty() {
-            let relay = self.placeholder(pg, &url).await?;
+            let relay = self.placeholder(pg, placeholder).await?;
             for e in events {
                 let at = self.progress.started_ms;
                 block.push_sighting(placeholder_sighting(e.key, e.created_at, e.kind, relay, at));
             }
         }
-        self.block(block, n, |next, ack| {
-            next.sightings.placeholder += ack.sightings;
-        })
-        .await
+        self.block(block, n, |_, _| {}).await
     }
 
     async fn file(
@@ -774,14 +775,13 @@ impl Work<'_> {
         Ok(())
     }
 
-    /// The sightings of the run that the record holds. The blocks of a dump cannot give the sum: an event that comes
-    /// again in a later block has its sighting already.
-    async fn in_record(&self) -> Result<u64, Stop> {
-        const SQL: &str = "SELECT count() FROM (SELECT 1 FROM sightings WHERE src = {src:UInt16} \
-             GROUP BY created_at, id, relay, method) SETTINGS optimize_aggregation_in_order = 1";
-        let src = [("src", self.number.get().into())];
-        let rows: Vec<u64> = run::rows(self.run.job, SQL, &src, "import.sightings").await?;
-        Ok(rows.first().copied().unwrap_or(0))
+    /// The sightings of the run that the record holds, and those of them on the placeholder relay `url`. The blocks cannot
+    /// give the sums: a sighting that comes again in a later block, or in a run before, is there already.
+    async fn in_record(&self, url: &str) -> Result<(u64, u64), Stop> {
+        let params = [("src", self.number.get().into()), ("url", url.into())];
+        let sql = include_str!("sql/in_record.sql");
+        let rows = run::rows(self.run.job, sql, &params, "import.sightings").await?;
+        Ok(rows.first().copied().unwrap_or_default())
     }
 
     /// Writes `block` with the checkpoint after it: `done`, and the counts that `add` takes from what was written.

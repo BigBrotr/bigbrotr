@@ -52,7 +52,7 @@ fn all() -> Vec<&'static str> {
 }
 
 /// A rig whose tables of the month end have a checkpoint too, and every one names the loaded relay map.
-async fn rig() -> Rig {
+pub(crate) async fn rig() -> Rig {
     let rig = Rig::new().await;
     monthly_rows(&rig).await;
     whole_rows(&rig).await;
@@ -62,7 +62,7 @@ async fn rig() -> Rig {
 }
 
 /// Runs every month, and every whole table of the month end, that is due. Returns the name of the table of each run.
-async fn months(rig: &Rig) -> Vec<&'static str> {
+pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     let session = Session::open(rig.job()).await.unwrap();
     let mut ran = Vec::new();
     for table in monthly::tables().unwrap() {
@@ -127,7 +127,7 @@ async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     .await
 }
 
-async fn every_row(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
+pub(crate) async fn every_row(rig: &Rig) -> BTreeMap<&'static str, Vec<String>> {
     let mut all_rows = BTreeMap::new();
     for table in all() {
         all_rows.insert(table, rows(rig, table).await);
@@ -153,7 +153,7 @@ async fn rebuilt(rig: &Rig) -> Vec<String> {
 /// Three insert days with a row for every table: the events of `three_days`, two sessions, the lists and the requests of
 /// two authors, a sighting of an event of October on a new relay two days later, and a pair whose local row came a day
 /// after its imported one.
-async fn every_table(rig: &Rig) {
+pub(crate) async fn every_table(rig: &Rig) {
     let october = T - 60 * DAY;
     let [one, two] = [hex32(0xa1, 1), hex32(0xa2, 2)];
     let mut events = three_days();
@@ -994,7 +994,7 @@ async fn removed_provenance() {
     }
 }
 
-async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
+pub(crate) async fn trigger(rig: &Rig, day: i32) -> Option<Report> {
     rebuild::trigger(rig.job(), after(day), ONE).await.unwrap()
 }
 

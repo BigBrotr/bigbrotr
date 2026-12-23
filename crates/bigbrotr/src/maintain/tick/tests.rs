@@ -1456,7 +1456,9 @@ async fn open_and_token(db: &TempDb) -> (Vec<(i64, String)>, String) {
 #[tokio::test]
 async fn tick_frees_stopped_imports() {
     let db = TempDb::new().await;
-    let running = db.store().import(3.try_into().unwrap()).await.unwrap();
+    let first = Default::default();
+    let running = db.store().import(3.try_into().unwrap(), &first);
+    let running = running.await.unwrap();
     db.postgres()
         .batch_execute(
             "INSERT INTO open_epoch VALUES (11, 'import:1'), (12, 'import:3'), (13, 'import:2'), (14, 'import:1'); \

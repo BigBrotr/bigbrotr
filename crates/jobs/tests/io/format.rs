@@ -101,27 +101,122 @@ fn golden_manifest_validates() {
     }
 }
 
-/// The columns of a view in the table of docs/spec/data.md#views.
-fn documented(view: &str) -> Vec<String> {
+/// The views of `bb` with the names and the types of their columns, as DuckDB names a type, from the reference
+/// `migrations/clickhouse/SCHEMA.md`.
+fn reference() -> BTreeMap<String, Vec<String>> {
+    let duck = |ty: &str| {
+        let ty = ty.replace('\\', "");
+        let inner = ty
+            .strip_prefix("Nullable(")
+            .map_or(ty.as_str(), |t| &t[..t.len() - 1]);
+        let name = match inner {
+            "UInt64" => "UBIGINT",
+            "UInt32" => "UINTEGER",
+            "UInt16" => "USMALLINT",
+            "Int64" => "BIGINT",
+            "Float64" => "DOUBLE",
+            "Bool" => "BOOLEAN",
+            "Date" => "DATE",
+            "DateTime64(3)" => "TIMESTAMP WITH TIME ZONE",
+            "Array(String)" => "VARCHAR[]",
+            "Array(Array(String))" => "VARCHAR[][]",
+            "Map(String, UInt32)" => "MAP(VARCHAR, UINTEGER)",
+            text if text == "String" || text.starts_with("Enum8(") => "VARCHAR",
+            other => other,
+        };
+        name.to_owned()
+    };
+    let text = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations/clickhouse/SCHEMA.md"),
+    )
+    .unwrap();
+    text.split("\n## bb.")
+        .skip(1)
+        .map(|section| {
+            let columns = section
+                .lines()
+                .filter(|l| l.starts_with("| ") && !l.starts_with("| Column |"))
+                .map(|l| {
+                    let mut cells = l[2..].split(" | ");
+                    let name = cells.next().unwrap().replace('\\', "");
+                    format!("{name} {}", duck(cells.next().unwrap()))
+                });
+            (
+                section.lines().next().unwrap().to_owned(),
+                columns.collect(),
+            )
+        })
+        .collect()
+}
+
+/// The views that docs/spec/data.md#views says are in no folder.
+fn not_in_a_folder() -> BTreeSet<String> {
     let spec = std::fs::read_to_string(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/data.md"),
     )
     .unwrap();
-    let row = spec
+    let rule = spec
         .lines()
-        .find(|l| l.starts_with(&format!("| `{view}` | scan | `")))
+        .find(|l| l.starts_with("- **Not in a folder.**"))
         .unwrap();
-    row.split('`')
-        .nth(3)
-        .unwrap()
-        .split(", ")
-        .map(str::to_owned)
+    rule.split('`')
+        .filter_map(|w| Some(w.strip_prefix("bb.")?.to_owned()))
         .collect()
 }
 
+// Property: `views.sql` of a Parquet folder and the ClickHouse schema name the same views, but for those that the
+// specification says a folder cannot give; each has the names, the order and the types of the columns of the reference,
+// a lookup view as a macro. Those of a JSONL folder, which has no statistics, are among them. Source of truth:
+// migrations/clickhouse/SCHEMA.md, which its own test compares with the views of a migrated database, and the rule "Not
+// in a folder" of docs/spec/data.md#views.
+#[test]
+fn folder_has_the_views_of_the_schema() {
+    if !has_duckdb() {
+        return;
+    }
+    let reference = reference();
+    for form in FORMS {
+        let folder = golden(form);
+        let views: BTreeSet<String> = duckdb(
+            &folder,
+            "SELECT view_name FROM duckdb_views() WHERE schema_name = 'bb' \
+             UNION SELECT function_name FROM duckdb_functions() WHERE schema_name = 'bb'",
+        )
+        .into_iter()
+        .collect();
+        if form == "parquet" {
+            let mut named = views.clone();
+            named.extend(not_in_a_folder());
+            assert_eq!(named.len(), views.len() + not_in_a_folder().len());
+            assert_eq!(named, reference.keys().cloned().collect());
+        }
+        for view in &views {
+            let args = match view.as_str() {
+                "event_by_id" | "sightings_of" => "('x')",
+                "events_of" => "('x', [])",
+                "feed" => "(1)",
+                "tagged" => "('t', 'x')",
+                _ => "",
+            };
+            let columns = duckdb(
+                &folder,
+                &format!(
+                    "SELECT concat(column_name, ' ', column_type) FROM (DESCRIBE SELECT * FROM bb.{view}{args})"
+                ),
+            );
+            let columns: Vec<String> = columns.iter().map(|c| c.replace('"', "")).collect();
+            let mut want = reference[view].clone();
+            if view == "session" {
+                // the column of the audits of v0.5, which no file has yet
+                want.retain(|c| c != "compared UBIGINT");
+            }
+            assert_eq!(columns, want, "{form} {view}");
+        }
+    }
+}
+
 // Property: DuckDB with `views.sql` reads every file of a golden folder; each table has the rows that the manifest
-// says; the views have the columns of docs/spec/data.md#views; `sig` is 128 hex characters in the files, zeros at
-// `meta`, where the view gives NULL. Source of truth: DuckDB, and the table of the specification.
+// says; `sig` is 128 hex characters in the files, zeros at `meta`, where the view gives NULL. Source of truth: DuckDB.
 #[test]
 fn duckdb_reads_golden() {
     if !has_duckdb() {
@@ -156,19 +251,6 @@ fn duckdb_reads_golden() {
                 (&json!(rows), &json!(n)),
                 "{table}"
             );
-        }
-        for view in [
-            "bb.event",
-            "bb.sighting",
-            "bb.relay",
-            "bb.relay_check_latest",
-            "bb.spot_check",
-        ] {
-            let columns = duckdb(
-                &folder,
-                &format!("SELECT column_name FROM (DESCRIBE {view})"),
-            );
-            assert_eq!(columns, documented(view), "{form} {view}");
         }
         // every view reads; one row per event id, per relay URL, per session and per spot check
         for (view, table) in [

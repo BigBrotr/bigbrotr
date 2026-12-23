@@ -620,12 +620,14 @@ pub const TABLES: [Table; 6] = [
     },
 ];
 
-/// The `bb.*` views over the files of a folder, in DuckDB form.
+/// The `bb.*` views over the files of a folder, in DuckDB form. The lines of a JSONL folder hold no insert day and only
+/// the events at `full`, so it has no statistics.
 fn views(form: Form) -> &'static str {
     match form {
         Form::Parquet => concat!(
             include_str!("views/parquet.sql"),
-            include_str!("views/tables.sql")
+            include_str!("views/tables.sql"),
+            include_str!("views/statistics.sql")
         ),
         Form::Jsonl => concat!(
             include_str!("views/jsonl.sql"),

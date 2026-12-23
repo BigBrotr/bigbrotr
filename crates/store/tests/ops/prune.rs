@@ -350,6 +350,7 @@ async fn refuses_while_since_asks() {
 
     let cmd = OpsCmd::Prune(Args {
         before: Some(month(M)),
+        import: None,
         provenance: false,
         kinds: None,
         to: None,
@@ -1891,14 +1892,17 @@ async fn give_up_writes_no_row() {
     assert_eq!(log(&db).await[0].3, "done");
 }
 
-/// The run of the imports of these tests.
+/// The run of the imports beside a prune.
 const RUN: NonZeroU16 = NonZeroU16::new(7).unwrap();
 
-/// The writer of `RUN` through `store`, with the id taken from the sequence `import_id`.
-async fn import(db: &TempDb, store: &Store) -> ImportWriter {
-    let given = format!("SELECT setval('import_id', {RUN})");
+/// The writer of `run` through `store`, as `bigbrotr import` starts it: the id is taken from the sequence `import_id`,
+/// and the job row names the source `jsonl:<run>`.
+async fn import(db: &TempDb, store: &Store, run: NonZeroU16) -> ImportWriter {
+    let given = format!("SELECT setval('import_id', {run})");
     db.postgres().batch_execute(&given).await.unwrap();
-    store.import(RUN).await.unwrap()
+    let source = serde_json::json!({ "name": format!("jsonl:{run}"), "sha256": "ab" });
+    let first = Checkpoint::from_iter([("source".to_owned(), source)]);
+    store.import(run, &first).await.unwrap()
 }
 
 /// A block of an import: the full body of each event and its sighting on `relay`.
@@ -1906,17 +1910,22 @@ fn import_block(events: &[Event], relay: RelayId) -> Block {
     let mut block = Block::default();
     for e in events {
         block.push_body(&copy(e, relay, W_MS));
-        block.push_sighting(ImportSighting {
-            id: e.id,
-            created_at: e.created_at,
-            kind: e.kind,
-            relay,
-            method: Method::Req,
-            access: Access::Anon,
-            first_seen_ms: W_MS,
-        });
+        block.push_sighting(seen(e, relay));
     }
     block
+}
+
+/// The sighting of `e` on `relay` as an import states it.
+fn seen(e: &Event, relay: RelayId) -> ImportSighting {
+    ImportSighting {
+        id: e.id,
+        created_at: e.created_at,
+        kind: e.kind,
+        relay,
+        method: Method::Req,
+        access: Access::Anon,
+        first_seen_ms: W_MS,
+    }
 }
 
 /// The ids of `events`, lower-case hex.
@@ -1931,12 +1940,13 @@ async fn ids_in(db: &TempDb, table: &str, cond: &str) -> BTreeSet<String> {
     ids.into_iter().collect()
 }
 
-/// The sessions that hold the job lock of `RUN`.
-async fn job_locks(db: &TempDb) -> i64 {
+/// The sessions that hold the job lock of the import `run`.
+async fn job_locks(db: &TempDb, run: NonZeroU16) -> i64 {
     let held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND objsubid = 1 \
                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
-                AND ((classid::bigint << 32) | objid::bigint) = hashtext('import:7')::bigint";
-    let row = db.postgres().query_one(held, &[]).await.unwrap();
+                AND ((classid::bigint << 32) | objid::bigint) = hashtext($1)::bigint";
+    let name = format!("import:{run}");
+    let row = db.postgres().query_one(held, &[&name]).await.unwrap();
     row.get(0)
 }
 
@@ -1950,7 +1960,7 @@ async fn waits_for_an_import() {
     let (db, _, relays) = setup().await;
     let all = partitions(&db).await;
     let importing = another_store(&db).await;
-    let run = import(&db, &importing).await;
+    let run = import(&db, &importing, RUN).await;
     let old = synthetic_at(3, month("2024-11").start_s() + 200_000);
     let new = synthetic_at(3, month(M).start_s() + 200_000);
     let ack = run.block(import_block(&old, relays[0]), |_| Checkpoint::new());
@@ -2003,7 +2013,7 @@ async fn gives_up_on_a_stuck_import() {
         assert_eq!(partitions(&db).await, all);
     };
     let importing = another_store(&db).await;
-    let run = import(&db, &importing).await;
+    let run = import(&db, &importing, RUN).await;
     gives_up(LOCK_HELD).await;
 
     let id = import_id(&db, RUN.get(), &token(&db).await);
@@ -2011,7 +2021,7 @@ async fn gives_up_on_a_stuck_import() {
     insert_of_a_dead_client(&db, db.clickhouse().clone(), &id, nov).await;
     drop((run, importing));
     within("the lock of the import is free", async {
-        while job_locks(&db).await > 0 {}
+        while job_locks(&db, RUN).await > 0 {}
     })
     .await;
     gives_up("its lock is free and 1 of its inserts still run in ClickHouse").await;
@@ -2021,6 +2031,409 @@ async fn gives_up_on_a_stuck_import() {
     let doc = prune::before_with(db.store(), month(M), History::LiveOnly, bound).await;
     assert_eq!(doc.unwrap().id, Some(1));
     assert_eq!(before_m(&db).await, (0, 0, 0));
+}
+
+/// The import that the tests of `--import` remove, and the one that stays.
+const TWO: NonZeroU16 = NonZeroU16::new(2).unwrap();
+const ONE: NonZeroU16 = NonZeroU16::MIN;
+
+/// `block` as one block of the import `run`, which ends then, with the `imports` row that `bigbrotr import` writes.
+async fn imported(db: &TempDb, run: NonZeroU16, block: Block) {
+    let writer = import(db, db.store(), run).await;
+    writer.block(block, |_| Checkpoint::new()).await.unwrap();
+    imports_row(db, run).await;
+    writer.finish().await.unwrap();
+}
+
+/// The `imports` row of `run`, of the source `jsonl:<run>`, started on 2026-12-12.
+async fn imports_row(db: &TempDb, run: NonZeroU16) {
+    let row = format!(
+        "INSERT INTO imports SELECT {run}, 1, 'jsonl:{run}', 'jsonl', 0, '', toDateTime64('2026-12-12 10:00:00', 3, 'UTC'), \
+         toDateTime64('2026-12-12 11:00:00', 3, 'UTC'), 0, 0, 0, 0"
+    );
+    db.clickhouse().query(&row).execute().await.unwrap();
+}
+
+/// A record that collect and two imports wrote: the events of `events()` with their transitions, the four that import 1
+/// alone brought and the seven that import 2 alone brought, three of them in a month that nobody else has. Import 1 saw
+/// three events of collect too, and import 2 the same three and two of import 1. An audit found one event of each import
+/// gone. Returns the events of import 1 and of import 2.
+async fn two_imports() -> (TempDb, Vec<Event>, Vec<Event>) {
+    let (db, local, relays) = setup().await;
+    let november = month("2024-11").start_s();
+    let one = synthetic_at(4, november + 50_000);
+    let mut two = synthetic_at(4, november + 70_000);
+    two.extend(synthetic_at(3, month("2025-03").start_s() + 1_000));
+    let shared = [&local[..2], &local[local.len() - 1..]].concat();
+    imported(
+        &db,
+        ONE,
+        import_block(&[&one[..], &shared].concat(), relays[0]),
+    )
+    .await;
+    let of_two = [&two[..], &shared, &one[..2]].concat();
+    imported(&db, TWO, import_block(&of_two, relays[1])).await;
+    audited(&db, relays[0], &[(&one[0], 1), (&two[0], 1)]).await;
+    (db, one, two)
+}
+
+/// Every row of the record with a checksum of all its columns: `<table> <id> <src> <checksum>`, sorted.
+async fn checksums(db: &TempDb) -> Vec<String> {
+    let of = |table: &str, src: &str| {
+        format!(
+            "SELECT concat('{table} ', lower(hex(id)), ' {src} ', toString(cityHash64(toString(tuple(*))))) AS r \
+             FROM {table} FINAL"
+        )
+    };
+    let sql = [
+        of("events", ""),
+        of("sightings", "', toString(src), '"),
+        of("transitions", ""),
+    ]
+    .join(" UNION ALL ");
+    let sql = format!("SELECT r FROM ({sql}) ORDER BY r");
+    db.clickhouse().query(&sql).fetch_all().await.unwrap()
+}
+
+/// The rows of `checksums` that stay without import 2, which alone brought the events `own`.
+fn without_two(rows: &[String], own: &[Event]) -> Vec<String> {
+    let own = ids(own);
+    let stays = |row: &&String| {
+        let [table, id, src, ..] = row.split(' ').collect::<Vec<_>>()[..] else {
+            panic!("{row}")
+        };
+        !own.contains(id) && !(table == "sightings" && src == "2")
+    };
+    rows.iter().filter(stays).cloned().collect()
+}
+
+/// The job rows of the imports: `<name> <state>`.
+async fn import_jobs(db: &TempDb) -> Vec<String> {
+    let sql = "SELECT name || ' ' || state FROM job WHERE name LIKE 'import:%' ORDER BY name";
+    let rows = db.postgres().query(sql, &[]).await.unwrap();
+    rows.iter().map(|r| r.get(0)).collect()
+}
+
+/// The ids of the `imports` rows, in their order.
+async fn imports(db: &TempDb) -> Vec<u16> {
+    let sql = "SELECT id FROM imports FINAL ORDER BY id";
+    db.clickhouse().query(sql).fetch_all().await.unwrap()
+}
+
+// Property: after `prune --import 2` the sightings of import 2 and the events that it alone brought are gone, one with
+// a transition too, and `bb.event_by_id` finds none of them; every row of collect and of import 1 has the checksum that
+// it had, also the events that import 2 saw as well. One `prune_log` row is `done` with the rows removed, no key is left,
+// the touched partitions are marked for compaction, the four locators are queued, and `doctor` exits 0. The `imports` row
+// and the job row of the run are gone, and its number is never given again, also when a restore lost the sequence. The
+// same prune again finds nothing. The next import of the same rows is a new run that stores every body again. Source of
+// truth: docs/spec/data.md#prune ("One import run"), docs/spec/cli.md#import, the events written here and the checksums
+// before the prune.
+#[tokio::test]
+async fn import_removes_one_run() {
+    let (db, one, two) = two_imports().await;
+    let before = checksums(&db).await;
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!(checksums(&db).await, without_two(&before, &two));
+    assert_eq!(ids_in(&db, "sightings", "src = 2").await, BTreeSet::new());
+    let by_id = async |e: &Event| -> u64 {
+        let view = format!("bb_event_by_id(id = '{}')", hex::encode(e.id.0));
+        let sql = format!("SELECT count() FROM {view}");
+        db.clickhouse().query(&sql).fetch_one().await.unwrap()
+    };
+    for (events, found) in [(&two, 0), (&one, 1)] {
+        for e in events {
+            assert_eq!(by_id(e).await, found);
+        }
+    }
+
+    // 7 events, their 7 sightings and the 5 of the shared events, and one transition.
+    assert_eq!((doc.events, doc.rows, doc.id), (Some(7), 20, Some(1)));
+    assert_eq!(doc.months, [202_411, 202_501, 202_503]);
+    let run = doc.import.unwrap();
+    assert_eq!(
+        (run.source.as_deref(), run.day.as_deref()),
+        (Some("jsonl:2"), Some("2026-12-12"))
+    );
+    assert_eq!((run.sightings, run.events_kept), (12, 0));
+    let logged = "sightings,transitions,events".to_owned();
+    assert_eq!(
+        forms_logged(&db).await,
+        [("import".into(), "2".into(), logged, "done".into(), 3)]
+    );
+    assert_eq!(log(&db).await[0].5, 20);
+    assert_eq!(keys_left(&db).await, 0);
+    let mut want = marks(&["sightings"], &[202_411, 202_501, 202_503]);
+    want.extend(marks(&["events"], &[202_411, 202_503]));
+    want.extend(marks(&["transitions"], &[202_411]));
+    assert_eq!(marked(&db).await, want);
+    assert_eq!(doc.rebuilds.len(), 4, "{:?}", doc.rebuilds);
+    doctor_clean(&db).await;
+
+    assert_eq!(
+        (imports(&db).await, import_jobs(&db).await),
+        (vec![1], vec!["import:1 done".to_owned()])
+    );
+    db.postgres()
+        .batch_execute("SELECT setval('import_id', 1, false)")
+        .await
+        .unwrap();
+    let moved = bigbrotr_store::ops::reconcile::sequences(db.store())
+        .await
+        .unwrap();
+    let moved = moved.iter().find(|m| m.name == "import").unwrap();
+    assert_eq!(moved.to, 3);
+    let again = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!((again.id, again.rows), (None, 0));
+    assert_eq!(
+        again.render(Marks::PIPE),
+        "ok nothing to remove: no import 2\n"
+    );
+
+    let writer = import(&db, db.store(), NonZeroU16::new(3).unwrap()).await;
+    let ack = writer.block(import_block(&two, RelayId(1)), |_| Checkpoint::new());
+    assert_eq!(ack.await.unwrap().new, 7);
+    writer.finish().await.unwrap();
+    assert_eq!(
+        ids_in(&db, "events", "1")
+            .await
+            .intersection(&ids(&two))
+            .count(),
+        7
+    );
+    doctor_clean(&db).await;
+}
+
+// Property: outside a terminal `prune --import 2` without `--confirm=2`, or with another number, exits 2 and changes
+// nothing; `--dry-run` gives the counts of the prune and changes nothing. A number that no import has removes nothing.
+// `--import` goes with no other form, and 0, a word and 65536 are no numbers of an import. Source of truth:
+// docs/spec/cli.md#prune (`name`: the import number), docs/spec/data.md#import (the numbers are 1 to 65535), the rows
+// written by the test, and the prune itself.
+#[tokio::test]
+async fn import_confirm() {
+    let (db, _, _) = two_imports().await;
+    let before = checksums(&db).await;
+    for flags in [&["--import", "2"][..], &["--import", "2", "--confirm=1"]] {
+        let e = command(db.store(), flags).await.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{e}");
+        let Error::PruneRefused { fix, .. } = &e else {
+            panic!("{e}")
+        };
+        assert_eq!(fix, "bigbrotr prune --import 2 --confirm=2");
+    }
+    let plan = command(db.store(), &["--import", "2", "--dry-run"])
+        .await
+        .unwrap();
+    let unknown = command(db.store(), &["--import", "9", "--confirm=9"])
+        .await
+        .unwrap();
+    assert_eq!((unknown.id, unknown.events), (None, Some(0)));
+    assert_eq!(checksums(&db).await, before);
+    assert_eq!(imports(&db).await, [1, 2]);
+    assert_eq!(import_jobs(&db).await, ["import:1 done", "import:2 done"]);
+    assert!(log(&db).await.is_empty());
+
+    let text = plan.render(Marks::PIPE);
+    for line in [
+        "plan     import 2 · jsonl:2 · 2026-12-12",
+        "         12 sightings go: each one with src = 2",
+        "         7 events go: no other source saw them",
+        "dry run: nothing was changed",
+    ] {
+        assert!(text.lines().any(|l| l == line), "{line}\n{text}");
+    }
+    let done = command(db.store(), &["--import", "2", "--confirm=2"])
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            plan.events,
+            plan.rows,
+            &plan.months,
+            plan.bytes,
+            &plan.import
+        ),
+        (
+            done.events,
+            done.rows,
+            &done.months,
+            done.bytes,
+            &done.import
+        )
+    );
+
+    #[derive(clap::Parser, Debug)]
+    struct Cli {
+        #[command(flatten)]
+        _args: Args,
+    }
+    for flags in [
+        "--import 0",
+        "--import two",
+        "--import 65536",
+        "--import 2 --before 2025-01",
+        "--import 2 --kinds 4",
+        "--import 2 --id ab",
+        "--import 2 --author ab",
+    ] {
+        let words = std::iter::once("prune").chain(flags.split(' '));
+        <Cli as clap::Parser>::try_parse_from(words).expect_err(flags);
+    }
+}
+
+// Property: an import that did not end is removed whole. While a process writes it, the prune and its dry run exit 1,
+// name it and change nothing. Once the process went, after the events of an export folder and two of their sightings,
+// the events with no sighting go too, and `doctor` exits 0. `by_arrival` alone says that they are of that import: while
+// it is rebuilt the prune exits 1 and changes nothing. Source of truth: docs/spec/data.md#prune ("One import run"),
+// docs/spec/data.md#import ("The run": every event of a folder, then every sighting), the rows before the import.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_that_did_not_end() {
+    let (db, _, relays) = setup().await;
+    let before = checksums(&db).await;
+    let own = synthetic_at(6, month("2024-12").start_s() + 70_000);
+    let importing = another_store(&db).await;
+    let writer = import(&db, &importing, TWO).await;
+    let mut bodies = Block::default();
+    for e in &own {
+        bodies.push_body(&copy(e, relays[0], W_MS));
+    }
+    let mut sightings = Block::default();
+    for e in &own[..2] {
+        sightings.push_sighting(seen(e, relays[0]));
+    }
+    for block in [bodies, sightings] {
+        writer.block(block, |_| Checkpoint::new()).await.unwrap();
+    }
+    let stored = checksums(&db).await;
+    assert_eq!(stored.len(), before.len() + 8);
+    for dry_run in [true, false] {
+        let e = prune::apply(db.store(), Action::Import(TWO), Some("2"), dry_run)
+            .await
+            .unwrap_err();
+        assert_eq!(e.exit_code(), 1, "{e}");
+        assert!(e.to_string().contains("import 2 runs now"), "{e}");
+    }
+    drop((writer, importing));
+    within("the lock of the import is free", async {
+        while job_locks(&db, TWO).await > 0 {}
+    })
+    .await;
+
+    let state = async |state: &str| {
+        let sql = format!(
+            "INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) \
+             VALUES ('by_arrival', 0, 1, 0, 0, '{state}', now()) ON CONFLICT (tbl) DO UPDATE SET state = '{state}'"
+        );
+        db.postgres().batch_execute(&sql).await.unwrap();
+    };
+    state("rebuilding").await;
+    let e = prune::apply(db.store(), Action::Import(TWO), Some("2"), false)
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    assert!(e.to_string().contains("by_arrival is incomplete"), "{e}");
+    assert_eq!(checksums(&db).await, stored);
+    assert!(log(&db).await.is_empty());
+
+    state("ok").await;
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!((doc.events, doc.rows), (Some(6), 8));
+    assert_eq!(doc.import.unwrap().source.as_deref(), Some("jsonl:2"));
+    assert_eq!(checksums(&db).await, before);
+    assert_eq!(import_jobs(&db).await, Vec::<String>::new());
+    doctor_clean(&db).await;
+}
+
+// Property (restricted): an event of collect that has no sighting of its own stays when import 2 is the only one that
+// saw it: one of an insert day with provenance `off`, and one of a month whose sightings `prune --provenance` removed.
+// An event that import 2 brought into that month after the prune goes. Source of truth: docs/spec/data.md#prune ("One
+// import run"), docs/spec/config.md#prune (`--provenance`: the events stay), the bodies before the import.
+#[tokio::test]
+async fn import_keeps_local_bodies() {
+    let db = TempDb::new().await;
+    let [november, december] = ["2024-11", "2024-12"].map(|m| month(m).start_s() + 1_000);
+    let local = [synthetic_at(3, november), synthetic_at(3, december)].concat();
+    let (relays, _) = record(&db, &local).await;
+    let provenance = Action::Provenance {
+        month: month("2024-12"),
+        since: History::LiveOnly,
+        sightings: Some(false),
+    };
+    confirmed(db.store(), provenance).await;
+    // Provenance was off on the insert day of the record, and collect wrote no sighting of December.
+    let day = SEAL_MS / 86_400_000 * 86_400_000;
+    for (at, provenance) in [(day, "off"), (day + 86_400_000, "all")] {
+        super::doctor::config_start(&db, at, provenance).await;
+    }
+    let december = "DELETE FROM sightings WHERE created_at >= 1733011200";
+    db.clickhouse().query(december).execute().await.unwrap();
+    let before = checksums(&db).await;
+    assert_eq!(before.len(), 6);
+
+    let own = synthetic_at(2, november + 70_000);
+    let later = std::sync::Arc::new(testkit::Manual::new(1_900_000_000_000));
+    let writer = import(&db, db.store(), TWO).await.with_clock(later);
+    let block = import_block(&[&own[..], &local].concat(), relays[0]);
+    let ack = writer.block(block, |_| Checkpoint::new()).await.unwrap();
+    assert_eq!((ack.new, ack.known), (2, 6));
+    writer.finish().await.unwrap();
+    let doc = confirmed(db.store(), Action::Import(TWO)).await;
+    assert_eq!(checksums(&db).await, before);
+    assert_eq!((doc.events, doc.rows), (Some(2), 10));
+    let line = "6 events without provenance stay: collect can have brought them";
+    assert!(doc.render(Marks::PIPE).contains(line));
+    assert_eq!(doc.import.unwrap().events_kept, 6);
+}
+
+// Property (race): a `prune --import 2` that stopped after step 1 or 2 is finished by the next start, and an event of
+// import 2 that collect saw in between stays, with that sighting alone. After step 1 the same import can start again: the
+// start then leaves the row, and finishes it once the import has gone. After step 2 no job row names the source. Source
+// of truth: docs/spec/data.md#prune-restart ("collect writes into every month until the next run pauses it again"), the
+// checksums of the same prune with no stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_goes_on_after_a_stop() {
+    for stop in [1u8, 2] {
+        let (db, _, two) = two_imports().await;
+        let hooks = Hooks::killed(stop);
+        prune::apply_with(db.store(), Action::Import(TWO), hooks)
+            .await
+            .unwrap();
+        let jobs = ["import:1 done", "import:2 done"];
+        assert_eq!(
+            import_jobs(&db).await,
+            jobs[..if stop == 1 { 2 } else { 1 }]
+        );
+        let (code, doc) = doctor(&db).await;
+        assert_eq!(code, 0, "{doc:?}");
+        let warning = format!("prune in progress: import 2, step {stop} of 3");
+        assert_eq!(doc.findings[0].detail, warning);
+
+        let e = &two[0];
+        let sighting = format!(
+            "INSERT INTO sightings (created_at, id, relay, method, src, first_seen, ins, kind) \
+             SELECT {}, unhex('{}'), 1, 'live', 0, now64(3), 20799, {}",
+            e.created_at,
+            hex::encode(e.id.0),
+            e.kind.0
+        );
+        db.clickhouse().query(&sighting).execute().await.unwrap();
+        let mut want = without_two(&checksums(&db).await, &two[1..]);
+        if stop == 1 {
+            let importing = another_store(&db).await;
+            let writer = importing.import(TWO, &Checkpoint::new()).await.unwrap();
+            assert!(prune::finish_running(db.store()).await.unwrap().is_empty());
+            drop((writer, importing));
+            within("the lock of the import is free", async {
+                while job_locks(&db, TWO).await > 0 {}
+            })
+            .await;
+        }
+        assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+        want.sort();
+        assert_eq!(checksums(&db).await, want, "step {stop}");
+        assert_eq!((imports(&db).await, keys_left(&db).await), (vec![1], 0));
+        assert_eq!(import_jobs(&db).await, jobs[..1]);
+        doctor_clean(&db).await;
+    }
 }
 
 // Property (restricted): `pause_held` reads only the key of `prune_pause`. A session of the test that holds the lock

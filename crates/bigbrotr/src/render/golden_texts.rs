@@ -690,6 +690,58 @@ fn prune_kinds_of_cli_md() {
     assert_eq!(shown, output("cli.md", "prune", command));
 }
 
+/// Property: `prune --import 2` prints its example of docs/spec/cli.md#prune: the run with its source and its day, what
+/// goes, when the space returns, the rebuild of the statistics, the question and the result, each line in at most 80
+/// columns. Source of truth: the example of the page.
+#[test]
+fn prune_import_of_cli_md() {
+    use bigbrotr_store::ops::prune::{ImportDoc, PruneDoc, PruneFormat};
+
+    let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
+    let statistics = (1..=27).map(|n| format!("statistics_{n}"));
+    let tables = locators.into_iter().chain(statistics);
+    let doc = OpsReport::Prune(PruneDoc {
+        format: PruneFormat::V1,
+        ok: true,
+        what: "import".to_owned(),
+        before: None,
+        kinds: Vec::new(),
+        to: None,
+        import: Some(ImportDoc {
+            import_id: 2,
+            source: Some("jsonl:archive-2024".to_owned()),
+            day: Some("2027-05-20".to_owned()),
+            sightings: 9_879_959,
+            events_kept: 0,
+        }),
+        author: None,
+        event: None,
+        dry_run: false,
+        months: [202_311, 202_312]
+            .into_iter()
+            .chain(202_401..=202_412)
+            .collect(),
+        samples_months: Vec::new(),
+        events: Some(3_103_208),
+        rows: 12_983_167,
+        bytes: 2_100_000_000,
+        id: Some(9),
+        finished: Vec::new(),
+        rebuilds: tables.map(|table| format!("rebuild:{table}")).collect(),
+        free_bytes: Some(2_300_000_000_000),
+    });
+    let shown = format!(
+        "{}Type the import number to confirm: 2\n{}",
+        prune_plan(&doc, &TTY),
+        prune_result(&doc, &TTY)
+    );
+    for line in shown.lines() {
+        assert!(line.chars().count() <= 80, "{line}");
+    }
+    let command = "$ ./bigbrotr prune --import 2";
+    assert_eq!(shown, output("cli.md", "prune", command));
+}
+
 /// Property: the plan of each command that runs long ends with its `stop` line, with the sentence that its document has
 /// in `stop.detail`: `restore --dry-run` as its example of docs/spec/cli.md#backup, `backup verify --all`, `scrub`,
 /// `rebuild id_index` and `doctor --full`. No line is longer than 80 columns; a pipe has the state of the document and
