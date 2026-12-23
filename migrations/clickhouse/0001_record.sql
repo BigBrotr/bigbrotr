@@ -2,7 +2,7 @@
 -- The whole ClickHouse schema (docs/spec/data.md#fold): the record tables and the locators, the relay map, the
 -- census record, the statistics tables, the SQL users with their grants, the limits of the two readers, and the
 -- views of bb.
--- Until the tag 0.10.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
+-- Until the tag 0.1.0 a schema change edits this file in place, with the DDL of docs/spec/ and SCHEMA.md: no second
 -- file, and no ALTER TABLE, DROP or RENAME. migrate refuses a database that an earlier content of this file made, and
 -- it is built again.
 -- A table name has no database: migrate runs each statement in the database of its engine URL (bigbrotr in an
