@@ -31,11 +31,15 @@ const VIEWS: [(&str, &str); 17] = [
     ("zap_signer_month", "month, signer"),
 ];
 
-/// The views that sum up a table and have none of their own, each with such an order.
-const SUMMARIES: [(&str, &str); 4] = [
+/// The views that sum up a table and have none of their own, and the one with a parameter, each with such an order.
+const SUMMARIES: [(&str, &str); 8] = [
     ("delay_summary", "month, kind"),
     ("relay", "relay_id"),
     ("relay_lag_summary", "relay, month"),
+    ("relay_reach(days = 0)", "relay"),
+    ("relay_reach(days = 1)", "relay"),
+    ("relay_reach(days = 30)", "relay"),
+    ("relay_reach(days = 65535)", "relay"),
     ("retention_horizon", "relay, access"),
 ];
 
@@ -461,6 +465,80 @@ async fn relay_reads_its_latest_document() {
         columns(&db, "relay", facts).await[0],
         "1 \\N \\N",
         "the latest check got no document"
+    );
+}
+
+// Property: bb.relay_reach gives per canonical relay the four second counts, the checks, both medians and the number of
+// their values, summed over the last `days` days up to the last day that the table holds, each second of a day once: on
+// a day with a row of the relay and one of its alias, the row of the relay stands; on a day with the alias alone, that of
+// the alias. The share is NULL under 5 checks and with no judged second, a median with no value; a row written twice
+// counts once; a day before the window, a day after the checkpoint and a pseudo relay change nothing; a table with no
+// checkpoint gives no row. Source of truth: the rows written here, mapped and summed by hand;
+// docs/spec/statistics.md#relay-reach.
+#[tokio::test]
+async fn relay_reach_view() {
+    let db = database().await;
+    run(&db, "SYSTEM STOP MERGES relay_reach").await;
+    run(
+        &db,
+        "INSERT INTO relays (id, url, network, host) VALUES (4, 'ws://t.onion', 'tor', 3), \
+         (5, 'wss://refuses.example', 'clearnet', 4)",
+    )
+    .await;
+    run(
+        &db,
+        "INSERT INTO relay_canon VALUES (2, 1, 1, now64(3), 'alias-test')",
+    )
+    .await;
+    run(
+        &db,
+        &format!("SYSTEM RELOAD DICTIONARY {}.canon", db.name()),
+    )
+    .await;
+    // relay 2 is an alias of relay 1: alone on the day before the last, beside it on the last
+    let twice = format!(
+        "INSERT INTO relay_reach VALUES (1, {D2}, 80000, 400, 5000, 1000, 5, [30, 10, 20, 40], [])"
+    );
+    for sql in [
+        &format!(
+            "INSERT INTO relay_reach VALUES (2, {D2}, 86400, 0, 0, 0, 9, [1, 1, 1], [1]), \
+             (2, {D1}, 1200, 80400, 4800, 0, 3, [50], [70, 60]), \
+             (1, {D3}, 86400, 0, 0, 0, 48, [9], [9]), (1, {D2} - 30, 0, 86400, 0, 0, 48, [], []), \
+             (3, {D2}, 86400, 0, 0, 0, 4, [7], [8]), \
+             (4, {D1}, 43200, 0, 43200, 0, 5, [4000000000], [900]), (4, {D2}, 0, 43200, 43200, 0, 6, [], []), \
+             (5, {D2}, 0, 0, 0, 86400, 0, [], [])"
+        ),
+        &twice,
+        &twice,
+    ] {
+        run(&db, sql).await;
+    }
+    for days in [0, 30, 65_535] {
+        assert_eq!(
+            read(&db, &format!("relay_reach(days = {days})")).await,
+            [""; 0]
+        );
+    }
+    done(&db, "relay_reach", D2).await;
+    let month = [
+        "ws://t.onion tor 43200 43200 86400 0 0.5 11 4000000000 1 900 1 2026-11-04",
+        "wss://a.example clearnet 81200 80800 9800 1000 0.5012345679012346 8 30 5 60 2 2026-11-04",
+        "wss://b.example clearnet 86400 0 0 0 \\N 4 7 1 8 1 2026-11-04",
+        "wss://refuses.example clearnet 0 0 0 86400 \\N 0 \\N 0 \\N 0 2026-11-04",
+    ];
+    assert_eq!(read(&db, "relay_reach(days = 30)").await, month);
+    assert_eq!(read(&db, "relay_reach(days = 0)").await, [""; 0]);
+    assert_eq!(
+        read(&db, "relay_reach(days = 1)").await[..2],
+        [
+            "ws://t.onion tor 0 43200 43200 0 0 6 \\N 0 \\N 0 2026-11-04",
+            "wss://a.example clearnet 80000 400 5000 1000 0.9950248756218906 5 20 4 \\N 0 2026-11-04",
+        ]
+    );
+    assert_eq!(
+        read(&db, "relay_reach(days = 65535)").await[1],
+        "wss://a.example clearnet 81200 167200 9800 1000 0.32689210950080516 56 30 5 60 2 2026-11-04",
+        "every day of the table"
     );
 }
 

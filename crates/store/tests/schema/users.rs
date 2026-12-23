@@ -20,7 +20,7 @@ use bigbrotr_store::testkit::TempDb;
 use bigbrotr_store::transfer::Received;
 use tokio::sync::{mpsc, watch};
 
-use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, STATISTICS, V08, V010, WORKING};
+use crate::statistics::{BESIDE_QUESTIONS, QUESTIONS, REACH, STATISTICS, V08, V010, WORKING};
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them in `BB_TEST_CLICKHOUSE` and `BB_TEST_POSTGRES`.
 const CLICKHOUSE: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -205,7 +205,8 @@ async fn v04_grants() {
     assert_eq!(rows("retention").await.unwrap(), 1);
 }
 
-// Property: collect, census and the reader are refused an insert into each table of the questions, and no row lands;
+// Property: collect, census and the reader are refused an insert into each table of the questions and into
+// relay_reach, and no row lands;
 // the reader reads every one, a row that the user of the engine URL wrote included. Source of truth:
 // docs/spec/security.md (least privilege: maintain, the user of the engine URL, is the one writer of the derived tables
 // and of headline_log) and docs/spec/code.md#roles, and the counts that the test makes itself.
@@ -215,7 +216,7 @@ async fn v04_question_grants() {
     const SEEN: &str = "INSERT INTO seen_day VALUES (20808, '2026-12-01', 3, 90, 5)";
     let db = TempDb::new().await;
     let reader = db.reader().await;
-    let tables = || QUESTIONS.into_iter().chain(BESIDE_QUESTIONS);
+    let tables = || QUESTIONS.into_iter().chain(BESIDE_QUESTIONS).chain([REACH]);
     let count = async |ch: &clickhouse::Client, table: &str| -> u64 {
         ch.query(&format!("SELECT count() FROM {table}"))
             .fetch_one()

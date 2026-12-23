@@ -1096,6 +1096,36 @@ SELECT relay, count(DISTINCT pubkey) AS authors FROM bb.relay_list GROUP BY rela
 | marker | Nullable(String) | read or write; NULL for a relay with no marker, which is for both. |
 | as_of | Nullable(Date) | The last insert day in the table, UTC. |
 
+## bb.relay_reach
+
+Lookup view. Parameters: days UInt16.
+
+How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.
+
+Answers: Which share of the last days was each relay reachable from here, and how fast did it answer?
+
+Cost: ms: one row per address and day.
+
+```sql
+SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = 'clearnet' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20
+```
+
+| Column | Type | Comment |
+|---|---|---|
+| relay | String | The canonical relay (relay map). |
+| network | Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) | Its network: compare times only inside one, a Tor circuit adds seconds. |
+| reachable_s | UInt64 | Seconds of the window in which the relay was reachable from this installation. |
+| unreachable_s | UInt64 | Seconds in which it was not. |
+| unknown_s | UInt64 | Seconds that nothing judged: no census round, or one that says nothing of the relay. In no share. |
+| refused_s | UInt64 | Seconds in which the relay refused this installation. In no share. |
+| reachable_share | Nullable(Float64) | reachable_s / (reachable_s + unreachable_s); NULL under 5 checks, or with no judged second: not measured. |
+| checks | UInt64 | Census open checks of the window that said ok or fail. |
+| open_p50_ms | Nullable(UInt32) | Median time of the open checks that passed (nearest rank), milliseconds; NULL with none. |
+| open_values | UInt64 | The times that this median is of. |
+| read_p50_ms | Nullable(UInt32) | Median time of the read checks that passed (nearest rank), milliseconds; NULL with none. |
+| read_values | UInt64 | The times that this median is of. |
+| as_of | Nullable(Date) | The last day of the window, UTC: the last day that the table holds. |
+
 ## bb.relay_span
 
 Statistics view.

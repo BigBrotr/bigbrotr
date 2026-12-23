@@ -1100,7 +1100,7 @@ async fn presence_reads_prune_forms() {
 }
 
 /// The arguments that let a reader name the columns of each parametric view.
-const ARGS: [(&str, &str); 8] = [
+const ARGS: [(&str, &str); 9] = [
     ("event_by_id", "(id = '00')"),
     ("sightings_of", "(id = '00')"),
     ("events_of", "(author = '00', kinds = [])"),
@@ -1112,6 +1112,7 @@ const ARGS: [(&str, &str); 8] = [
         "(relay = '', id = '00', at = '2026-12-01 00:00:00.000')",
     ),
     ("presence_of", "(id = '00', at = '2026-12-01 00:00:00.000')"),
+    ("relay_reach", "(days = 30)"),
 ];
 
 // Property: a row of relay_health_day reads under the relay that the loaded map gives its address: its own URL before
@@ -1320,6 +1321,7 @@ async fn views_declare_their_columns() {
             "relay_kind_month",
             "relay_lag_summary",
             "relay_list",
+            "relay_reach",
             "relay_span",
             "replication",
             "replication_month",

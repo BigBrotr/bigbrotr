@@ -60,6 +60,9 @@ pub(crate) const V010: [&str; 8] = [
 /// (docs/spec/data.md#tables).
 const RANKING: [&str; 2] = ["rank", "rank_runs"];
 
+/// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
+pub(crate) const REACH: &str = "relay_reach";
+
 /// The working tables of the day pass (docs/spec/statistics.md#day-job) and of the month step of `selective_absence`,
 /// which each run makes new.
 pub(crate) const WORKING: [&str; 4] = ["absence_pairs", "day_events", "day_new", "day_pairs"];
@@ -145,7 +148,9 @@ async fn stats_tables_sync() {
     {
         assert_eq!(of(table), ["derived", "", "", "", ""], "{table}");
     }
-    assert_eq!(of("by_arrival"), ["derived", "1", "1", "", ""]);
+    for table in ["by_arrival", REACH] {
+        assert_eq!(of(table), ["derived", "1", "1", "", ""], "{table}");
+    }
     assert_eq!(of("imports"), ["record", "1", "1", "", ""]);
     assert_eq!(of("headline_log"), ["record", "1", "1", "", ""]);
     assert_eq!(of("retention"), ["record", "1", "1", "10000", ""]);

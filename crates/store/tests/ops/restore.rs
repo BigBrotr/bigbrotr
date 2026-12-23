@@ -2115,11 +2115,7 @@ async fn rank_run_goes_on() {
         let doc = doctor::run_with(b.store(), doctor::Args::waiting(Duration::ZERO))
             .await
             .unwrap();
-        let n = doc
-            .invariants
-            .clone()
-            .unwrap()
-            .identity_sequences_behind_data;
+        let n = doc.invariants.unwrap().identity_sequences_behind_data;
         (n, OpsReport::Doctor(Box::new(doc)).exit_code())
     };
     assert_eq!(behind().await, (0, 0));

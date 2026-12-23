@@ -983,6 +983,21 @@ CREATE TABLE IF NOT EXISTS relay_census_day (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
+-- The seconds of each address per ended UTC day by what the census and collect knew of it, and its latency values. The
+-- address keeps its rows, as in relay_state_log: the read maps it (docs/spec/statistics.md#relay-reach)
+CREATE TABLE IF NOT EXISTS relay_reach (
+  relay         UInt32  COMMENT 'The address, as relay_state_log.relay.' CODEC(Delta, ZSTD(1)),
+  day           Date    COMMENT 'The ended UTC day.' CODEC(Delta, ZSTD(1)),
+  reachable_s   UInt32  COMMENT 'Seconds with health up or flaky, inside a census round.' CODEC(ZSTD(1)),
+  unreachable_s UInt32  COMMENT 'Seconds with health down, inside a census round.' CODEC(ZSTD(1)),
+  unknown_s     UInt32  COMMENT 'The rest: no health yet or an unknown one, a round that says nothing, or no census round.' CODEC(ZSTD(1)),
+  refused_s     UInt32  COMMENT 'Seconds after a refused round, whatever the health.' CODEC(ZSTD(1)),
+  checks        UInt32  COMMENT 'Census open checks of the day with status ok or fail.' CODEC(ZSTD(1)),
+  open_ms Array(UInt32) COMMENT 'Times of the answered census open checks of the day, milliseconds.' CODEC(ZSTD(3)),
+  read_ms Array(UInt32) COMMENT 'Times from REQ to the first EVENT or EOSE of the answered census read checks.' CODEC(ZSTD(3))
+) ENGINE = ReplacingMergeTree ORDER BY (relay, day)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
+
 -- The tables of v0.8 (docs/spec/statistics.md#v08): what relays give and keep. The first two have ins in the key, so a
 -- step again writes the same row; the four month tables have the partition of their month, which a run replaces whole.
 
@@ -1231,6 +1246,7 @@ REVOKE INSERT ON relay_first FROM collect;
 REVOKE INSERT ON restricted_served FROM collect;
 REVOKE INSERT ON gone_month FROM collect;
 REVOKE INSERT ON relay_census_day FROM collect;
+REVOKE INSERT ON relay_reach FROM collect;
 
 -- The disk volume, which doctor and the governor read (crates/store/src/disk.rs, docs/spec/flow.md#disk). The two
 -- tables hold no row of any database, only the disks and their policies.
@@ -2908,6 +2924,41 @@ COMMENT 'The created_at windows that the closed {method} sessions with access {a
 -- The presence rule (docs/spec/data.md#presence), for one canonical relay or, with relay = '', for every
 -- relay that collect read up to {at}: a session started, or a connection row of collect in checks. A neg session
 -- proves no absence of its unserved ids: the relay said that it holds them.
+CREATE OR REPLACE VIEW bb.relay_reach (
+  relay           String           COMMENT 'The canonical relay (relay map).',
+  network         Enum8('clearnet' = 1, 'tor' = 2, 'i2p' = 3, 'loki' = 4, 'import' = 5) COMMENT 'Its network: compare times only inside one, a Tor circuit adds seconds.',
+  reachable_s     UInt64           COMMENT 'Seconds of the window in which the relay was reachable from this installation.',
+  unreachable_s   UInt64           COMMENT 'Seconds in which it was not.',
+  unknown_s       UInt64           COMMENT 'Seconds that nothing judged: no census round, or one that says nothing of the relay. In no share.',
+  refused_s       UInt64           COMMENT 'Seconds in which the relay refused this installation. In no share.',
+  reachable_share Nullable(Float64) COMMENT 'reachable_s / (reachable_s + unreachable_s); NULL under 5 checks, or with no judged second: not measured.',
+  checks          UInt64           COMMENT 'Census open checks of the window that said ok or fail.',
+  open_p50_ms     Nullable(UInt32) COMMENT 'Median time of the open checks that passed (nearest rank), milliseconds; NULL with none.',
+  open_values     UInt64           COMMENT 'The times that this median is of.',
+  read_p50_ms     Nullable(UInt32) COMMENT 'Median time of the read checks that passed (nearest rank), milliseconds; NULL with none.',
+  read_values     UInt64           COMMENT 'The times that this median is of.',
+  as_of           Nullable(Date)   COMMENT 'The last day of the window, UTC: the last day that the table holds.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_reach') AS done
+SELECT r.url AS relay, r.network AS network, sum(t.reachable_s) AS reachable_s, sum(t.unreachable_s) AS unreachable_s,
+       sum(t.unknown_s) AS unknown_s, sum(t.refused_s) AS refused_s,
+       if(checks < 5 OR reachable_s + unreachable_s = 0, NULL, reachable_s / (reachable_s + unreachable_s)) AS reachable_share,
+       sum(t.checks) AS checks,
+       if(open_values = 0, NULL, quantileExactLowArray(0.5)(t.open_ms)) AS open_p50_ms, sum(length(t.open_ms)) AS open_values,
+       if(read_values = 0, NULL, quantileExactLowArray(0.5)(t.read_ms)) AS read_p50_ms, sum(length(t.read_ms)) AS read_values,
+       toDate(nullIf(done, 0)) AS as_of
+-- a relay and its aliases can each have a row of one day, of the same seconds: the row of the canonical address stands
+-- for the day, else the one of the alias with the most checks
+FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
+      FROM bigbrotr.relay_reach FINAL
+      WHERE toUInt16(day) <= done AND toUInt16(day) + {days:UInt16} > done
+      ORDER BY relay != canonical, checks DESC, relay
+      LIMIT 1 BY canonical, day) AS t
+INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discovered_at) AS network
+            FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.canonical
+GROUP BY r.url, r.network
+COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
+
 CREATE OR REPLACE VIEW bb.presence (
   id           String                  COMMENT 'Event id, lower-case hex.',
   relay        String                  COMMENT 'The canonical relay (relay map).',
@@ -3114,6 +3165,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which created_at windows of this relay did the sessions cover?',
    'ms: the covered windows and the sessions of one relay',
    'SELECT t_from, t_to, sessions FROM bb.coverage(relay = ''wss://relay.damus.io'', method = ''req'', access = ''anon'') ORDER BY t_from'),
+  ('bb.relay_reach', 'lookup', 'days UInt16',
+   'Which share of the last days was each relay reachable from here, and how fast did it answer?',
+   'ms: one row per address and day',
+   'SELECT relay, reachable_share, open_p50_ms FROM bb.relay_reach(days = 30) WHERE network = ''clearnet'' ORDER BY reachable_share DESC NULLS LAST, relay LIMIT 20'),
   ('bb.kind_day', 'statistics', NULL,
    'How many events have a created_at on this day, per kind?',
    'ms: one row per day and kind',
