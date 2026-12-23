@@ -138,7 +138,7 @@ async fn reader_reads_what_admin_reads() {
     let reader = db.store_as(&db.reader().await).await;
     let read = views(&reader).await.unwrap();
     assert_eq!(read, views(db.store()).await.unwrap());
-    assert_eq!(read.len(), 17);
+    assert_eq!(read.len(), 39);
     let event = read.iter().find(|v| v.name == "event").unwrap();
     assert!(
         event.comment.contains("one id is bb.event_by_id."),
@@ -181,7 +181,7 @@ async fn reader_reads_what_admin_reads() {
         .unwrap();
     let e = refused.unwrap_err();
     assert!(e.to_string().contains("ACCESS_DENIED"), "{e}");
-    assert!(e.to_string().contains("bb.coverage"), "{e}");
+    assert!(e.to_string().contains("bb.active_authors"), "{e}");
 }
 
 // Property: the columns read from the CREATE text of each view equal the columns of system.columns, in order, for
@@ -193,12 +193,12 @@ async fn declared_columns_equal_system_columns() {
         .clickhouse()
         .query(
             "SELECT name, create_table_query FROM system.tables WHERE database = currentDatabase() \
-             AND engine = 'View' AND empty(parameterized_view_parameters)",
+             AND engine = 'View' AND startsWith(name, 'bb_') AND empty(parameterized_view_parameters)",
         )
         .fetch_all()
         .await
         .unwrap();
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 31);
     for (name, create) in rows {
         let listed: Vec<(String, String, String)> = db
             .clickhouse()
@@ -291,9 +291,9 @@ async fn hostile_comments_stay_in_their_cell() {
         section("lookup_bare")
             .starts_with("## bb.lookup_bare\n\nNot in bb.help.\n\nNo comment.\n\nNo column list")
     );
-    // 17 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
+    // 39 views of the migrations and the 3 of this test, each one heading; no line of the text starts a block that
     // the generator did not write.
-    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 20);
+    assert_eq!(text.lines().filter(|l| l.starts_with("## ")).count(), 42);
     let mut example = false;
     for line in text.lines() {
         if line.starts_with("```") {
