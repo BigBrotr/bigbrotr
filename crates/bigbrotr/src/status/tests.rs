@@ -30,7 +30,8 @@ pub(crate) fn derived() -> Derived {
 pub(crate) fn monitor_only() -> Derived {
     let text = "[collect]\nrelays = \"discovered\"\ndefault = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n\
                 [resources]\nmemory = \"6GB\"\n";
-    let name = format!("bigbrotr-monitor-only-{}.toml", std::process::id());
+    let (process, thread) = (std::process::id(), std::thread::current().id());
+    let name = format!("bigbrotr-monitor-only-{process}-{thread:?}.toml");
     let path = std::env::temp_dir().join(name);
     std::fs::write(&path, text).unwrap();
     let today = Date::parse_day("2027-01-21").unwrap();

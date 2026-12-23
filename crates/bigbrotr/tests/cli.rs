@@ -2528,9 +2528,10 @@ async fn maintain_stops(db: &TempDb, role: common::role::Collect) {
     assert_eq!(maintain_state(db).await.as_deref(), Some("stopped"));
 }
 
-/// Property: maintain on the file of `init --store nothing`, with no collect on the database, writes the `governor` row,
-/// so `bigbrotr status` answers with exit 0, the verdict `ok` and no collect; 40 s after its first tick, past the 30 s in
-/// which it judges no role after its start, `RoleDown` has not fired. Source of truth: docs/spec/config.md#questions (when
+/// Property: maintain on the file of `init --store nothing`, with no collect on the database, leaves a `governor` row that
+/// `bigbrotr status` answers from, with exit 0, the verdict `ok` and no collect; 40 s after its start, past the 30 s in
+/// which it judges no role, `RoleDown` has not fired. A job writes that row too: that each tick does is
+/// `maintain::tick::tests::governor_row_with_no_collect`. Source of truth: docs/spec/config.md#questions (when
 /// every kind is `skip`, collect does not run), docs/spec/flow.md#alerts (`RoleDown`) and #governor.
 #[tokio::test]
 async fn maintain_with_no_collect() {
