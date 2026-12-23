@@ -18,7 +18,8 @@
 #   those of `events` less `orphans_removed`; each PostgreSQL table of `postgres[]` other than `cursor`, `relay`,
 #   `host`, `marked_day`, `derived` and `job` equals its `rows`, these five hold at least their `rows`, and `cursor`
 #   is not compared (restore's reconcile rebuilds `cursor` from the sessions and copies missing relays and hosts,
-#   and restore marks the insert days at and after the cut; v0.3 row 5);
+#   and restore marks the insert days at and after the cut and writes rows of its own in `derived` and `job`; v0.3
+#   row 5); each `derived.tbl` and `job.id` that staging had before the backup is on the new install;
 # - no merge changes the counts: before the restore the script stops the merges on every volume of the new install
 #   (`SYSTEM STOP MERGES ON VOLUME <policy>.<volume>` for each row of system.storage_policies). Measured on
 #   26.8.59.11: this stop holds also for the tables that restore creates after it, and a lightweight DELETE still runs
@@ -127,6 +128,12 @@ ch "$STAGING" "SELECT DISTINCT table, partition_id FROM system.parts WHERE datab
   || fail "the active partitions of staging cannot be listed"
 grep -q . "$need_parts" || fail "staging has no active partition"
 pg "$STAGING" "SELECT relname FROM pg_stat_user_tables ORDER BY 1" > "$need_pg" || fail "the PostgreSQL tables of staging cannot be listed"
+# Restore adds rows of its own to `derived` and `job`, so their counts alone cannot show a lost row: the keys do.
+KEYS="SELECT 'derived ' || tbl FROM derived UNION ALL SELECT 'job ' || id FROM job"
+need_keys="$ACC_WORK/restore-v1.0.need-keys"
+pg "$STAGING" "$KEYS" > "$need_keys.out" || fail "the rows of derived and job of staging cannot be listed"
+LC_ALL=C sort "$need_keys.out" > "$need_keys"
+for t in derived job; do grep -q "^$t " "$need_keys" || fail "staging has no row in $t"; done
 tag="drill-$(date -u +%Y%m%dT%H%M)"
 run_out=$(sbb backup run --tag "$tag" --json) || fail "backup run on staging failed"
 masked "after the backup"
@@ -241,11 +248,15 @@ jq -r '.postgres[] | "\(.table) \(.rows)"' "$manifest" > manifest-pg.txt
 while read -r t want; do
   [ "$t" != cursor ] || continue   # rebuilt by reconcile from the sessions (deploy.md#restore)
   got=$(pg "$dir" "SELECT count(*) FROM \"$t\"") || fail "count of PostgreSQL $t failed"
-  case $t in  # reconcile copies missing relays and hosts; restore marks days, writes its own job row and the locators' rows
+  case $t in  # reconcile copies missing relays and hosts; restore marks days and writes rows of its own
     relay|host|marked_day|derived|job) check "$got" ">=" "$want" "restored PostgreSQL $t rows, against BACKUP.json" ;;
     *) [ "$got" = "$want" ] || fail "restored PostgreSQL $t has $got rows, BACKUP.json $want" ;;
   esac
 done < manifest-pg.txt
+pg "$dir" "$KEYS" > keys.out || fail "the restored rows of derived and job cannot be listed"
+LC_ALL=C sort keys.out > keys.have
+miss=$(LC_ALL=C comm -23 "$need_keys" keys.have | head -n 5 | tr '\n' ',')
+[ -z "$miss" ] || fail "restore lost rows that staging had before the backup (table key): $miss"
 echo "$name: every table and partition of BACKUP.json restored ($(grep -c . manifest-rows.txt) partitions), events $ev_want less $removed"
 ch "$dir" "SYSTEM START MERGES" > /dev/null || fail "SYSTEM START MERGES on the new install failed"
 for v in $vols; do

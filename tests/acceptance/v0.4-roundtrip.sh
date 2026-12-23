@@ -1,7 +1,7 @@
 #!/bin/sh
 # v0.4 exit, row 3 of docs/EXIT.md#v0.4: round trip between two installations (docs/spec/data.md#import, the reference
 # analyses of docs/spec/api.md#reference-analyses).
-# Starts between 22:20 and 23:15 UTC, else exit 1 at once; ends in at most about 2 h.
+# Starts between 22:20 and 23:15 UTC, else exit 1 at once; ends in at most about 5 h (each wait has its own limit).
 # 1. oracle/events.py makes keys and signs events with them: kind 1 notes with the string nsec1 in the content or in a
 #    tag, the kind 0 profile of each such key, and kind 3 lists of other made keys that tag them (kinds that a default
 #    installation keeps `full`).

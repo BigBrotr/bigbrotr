@@ -22,7 +22,8 @@
 #   restored rows (count() of that partition on B, before any role starts), and the ClickHouse identity copies
 #   `relays` and `hosts` hold at least their rows; each PostgreSQL table of `postgres[]` other than `cursor`,
 #   `relay`, `host`, `marked_day`, `derived` and `job` equals its `rows`, and these five hold at least their `rows` (restore marks
-#   the insert days at and after the cut for the locators, docs/spec/data.md "After a restore")
+#   the insert days at and after the cut for the locators, docs/spec/data.md "After a restore", and writes rows of its
+#   own in `derived` and `job`); each `derived.tbl` and `job.id` that A had before the backup is on B
 #   (docs/spec/deploy.md#backup; restore's reconcile rebuilds the cursors from the sessions and copies missing rows
 #   between the engines both ways, docs/spec/deploy.md#restore step 6 and docs/spec/data.md#relays, so those may
 #   differ);
@@ -78,6 +79,10 @@ parts() {
   [ "$n" = 0 ] || acc_fail "the old host has $n active parts of events with masked rows: count() of BACKUP.json leaves them out, so the restored rows cannot be compared"
 }
 parts "$a/parts.before"
+# Restore adds rows of its own to `derived` and `job`, so their counts alone cannot show a lost row: the keys do.
+keys() { pg "$1" "SELECT 'derived ' || tbl FROM derived UNION ALL SELECT 'job ' || id FROM job" > "$1/keys.out" && LC_ALL=C sort "$1/keys.out"; }
+keys "$a" > "$a/keys.want" || acc_fail "the rows of derived and job of the old host cannot be read"
+echo "$ACC_NAME: the old host has $(grep -c '^derived ' "$a/keys.want") rows in derived and $(grep -c '^job ' "$a/keys.want") in job before the backup"
 bb "$a" backup run --json > "$a/backup.json" || acc_fail "backup run --json exited $?"
 backup_end=$(date +%s)
 parts "$a/parts.after"
@@ -206,6 +211,9 @@ while read -r t want; do
     *) [ "$got" = "$want" ] || acc_fail "restored PostgreSQL $t has $got rows, BACKUP.json $want" ;;
   esac
 done < "$b/manifest-pg.txt"
+keys "$b" > "$b/keys.have" || acc_fail "the rows of derived and job on B cannot be read"
+miss=$(LC_ALL=C comm -23 "$a/keys.want" "$b/keys.have" | head -n 5 | tr '\n' ',')
+[ -z "$miss" ] || acc_fail "restore lost rows that the old host had before the backup (table key): $miss"
 echo "$ACC_NAME: every table and partition of BACKUP.json restored ($(wc -l < "$b/manifest-rows.txt") partitions), orphans_removed $removed"
 mv "$b/bigbrotr.toml.restored" "$b/bigbrotr.toml"
 { bb "$b" config check > /dev/null && bb "$b" config env > /dev/null; } || acc_fail "config check or config env with the restored bigbrotr.toml failed"
