@@ -360,7 +360,17 @@ async fn text_renders_from_document() {
     let covered = (e.created_at - 3_600, e.created_at + 3_600);
     record::session(&db, 81, 2, covered, now - DAY).await;
     record::session(&db, 82, 1, covered, now - DAY + MIN).await;
-    let store = db.store_as(&db.reader().await).await;
+    let config = crate::config::Config {
+        relays: crate::config::Relays::Listed(vec![
+            bigbrotr_core::url::canonical("wss://a.example").unwrap(),
+            bigbrotr_core::url::canonical("wss://b.example").unwrap(),
+        ]),
+        ..crate::config::Config::default()
+    };
+    let core = db.store_as(&db.reader().await).await;
+    let core = crate::read::on(core, &db.postgres_url(), &config)
+        .await
+        .unwrap();
 
     let input = crate::event_reference(&e.id).unwrap();
     let mut args = EventArgs {
@@ -375,15 +385,15 @@ async fn text_renders_from_document() {
         since: None,
         page: Page::default(),
     };
-    let Read::Event(doc, page) = event::read(&store, &input, &args, now).await.unwrap() else {
+    let Read::Event(doc, page) = event::read(&core, &input, &args, now).await.unwrap() else {
         panic!("not the event")
     };
     args.relays = true;
-    let Read::Relays(id) = event::read(&store, &input, &args, now).await.unwrap() else {
+    let Read::Relays(id) = event::read(&core, &input, &args, now).await.unwrap() else {
         panic!("not the pages of the relays")
     };
     let filter = event::words(&args);
-    let relays = event::relays(&store, &id, &filter, &args, now, None)
+    let relays = event::relays(&core, &id, &filter, &args, None)
         .await
         .unwrap();
     assert_eq!(page.items.len(), 1, "{page:?}");
@@ -399,17 +409,6 @@ async fn text_renders_from_document() {
         );
     }
 
-    let config = crate::config::Config {
-        relays: crate::config::Relays::Listed(vec![
-            bigbrotr_core::url::canonical("wss://a.example").unwrap(),
-            bigbrotr_core::url::canonical("wss://b.example").unwrap(),
-        ]),
-        ..crate::config::Config::default()
-    };
-    let core = db.store_as(&db.reader().await).await;
-    let core = crate::read::on(core, &db.postgres_url(), &config)
-        .await
-        .unwrap();
     let list_args = RelayListArgs {
         scope: None,
         state: Vec::new(),

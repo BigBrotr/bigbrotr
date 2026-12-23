@@ -238,7 +238,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
         // run them yet; the work of each is the issue named on its line.
         Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, out),
-        Command::Event(args) => event::command(&args, out),
+        Command::Event(args) => event::command(&args, global, out),
         Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
         Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),

@@ -14,6 +14,8 @@ use common::role::{Collect as Role, clickhouse_url, get, listening, postgres_url
 use serde_json::Value;
 
 mod common;
+#[path = "serve/conformance.rs"]
+mod conformance;
 #[path = "common/record.rs"]
 mod record;
 #[path = "serve/token.rs"]
@@ -413,93 +415,6 @@ async fn serve_starts_and_stops() {
         clean(&log);
         assert!(!log.contains("\"level\":\"warn\""), "{log}");
     }
-}
-
-/// Property: `meta`, `relay list --count-by` and `relay show --nip11` with `--json` print the document that their route
-/// gives to a token, of a relay with two versions of its NIP-11 document and of one with none; a relay outside the
-/// registry, and a version that the relay never gave, exit 4 and are `404`. Source of truth: the two surfaces, each
-/// against the other, and the rows written here (docs/spec/cli.md#short-commands, docs/spec/cli.md#relay).
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn commands_equal_routes() {
-    let db = record::database().await;
-    let now = record::now_ms();
-    let relays = [
-        record::R::active(1, "wss://relay.example.com", 1, "up"),
-        record::R::active(2, "wss://quiet.example.com", 2, "down"),
-    ];
-    record::registry(&db, &relays, now).await;
-    let versions = [("aa", 9, r#"{"name":"a"}"#), ("bb", 3, "<html>")];
-    for (byte, hours, body) in versions {
-        let at = (now - hours * record::HOUR) / 1000;
-        let doc = format!(
-            "INSERT INTO docs (sha256, body, first_at) VALUES (unhex(repeat('{byte}', 32)), {}, {at})",
-            record::quote(body)
-        );
-        record::ch(&db, &doc).await;
-        let check = format!(
-            "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, doc) \
-             VALUES ('nip11', 1, 1, {at}, 1, 1, 1, 'ok', unhex(repeat('{byte}', 32)))"
-        );
-        record::ch(&db, &check).await;
-    }
-    let (folder, env) = installed(&db, "").await;
-    let (role, addr, _) = serving(&env).await;
-    let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let bearer = format!("Authorization: Bearer {}", ops());
-    let read = |args: &[&str], path: &str| {
-        let (exit, shown, _) = folder.run(&[args, &["--json"]].concat(), &env);
-        let (status, _, body) = page(addr, path, &[&bearer]);
-        let of = |text: &str| {
-            let mut doc: Value = serde_json::from_str(text).unwrap_or_default();
-            if let Some(doc) = doc.as_object_mut() {
-                doc.remove("as_of_ms");
-            }
-            doc
-        };
-        ((exit, of(&shown)), (status, of(&body)))
-    };
-    let nip11 = "/v1/relays/wss/relay.example.com/-/nip11";
-    let [a, b] = versions.map(|(byte, ..)| byte.repeat(32));
-    for (args, path, key, want) in [
-        (
-            &["meta"][..],
-            "/v1/meta".to_owned(),
-            "/access_mode",
-            "private".into(),
-        ),
-        (
-            &["relay", "list", "--scope", "known", "--count-by", "health"],
-            "/v1/relays/counts?by=health&scope=known".to_owned(),
-            "/total",
-            2.into(),
-        ),
-        (
-            &["relay", "show", "relay.example.com", "--nip11"],
-            nip11.to_owned(),
-            "/items/0/sha256",
-            b.as_str().into(),
-        ),
-        (
-            &["relay", "show", "quiet.example.com", "--nip11"],
-            "/v1/relays/wss/quiet.example.com/-/nip11".to_owned(),
-            "/items",
-            Value::Array(Vec::new()),
-        ),
-    ] {
-        let ((exit, shown), (status, body)) = read(args, &path);
-        assert_eq!((exit, status), (Some(0), 200), "{args:?} {shown} {body}");
-        assert_eq!(shown, body, "{args:?}");
-        assert_eq!(shown.pointer(key), Some(&want), "{args:?} {shown}");
-    }
-    let (status, _, body) = page(addr, &format!("{nip11}/{a}"), &[&bearer]);
-    let body: Value = serde_json::from_str(&body).unwrap();
-    assert_eq!((status, &body["document"]["name"]), (200, &"a".into()));
-    let unknown = &["relay", "show", "nowhere.example.com", "--nip11"];
-    let ((exit, _), (status, _)) = read(unknown, "/v1/relays/wss/nowhere.example.com/-/nip11");
-    assert_eq!((exit, status), (Some(4), 404));
-    let never = format!("/v1/relays/wss/quiet.example.com/-/nip11/{a}");
-    assert_eq!(status_of(addr, &never, &ops()), 404);
-    drop(role);
 }
 
 /// Property: serve refuses, before it listens: with exit 2 a missing or empty tokens file, one with a line that does

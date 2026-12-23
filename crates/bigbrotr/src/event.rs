@@ -1,5 +1,5 @@
 //! `bigbrotr event <ref> [--at T] [--raw] [--relays …] [--scan --since D]` (docs/spec/cli.md#event): one event with its
-//! provenance and presence, read through `store::lookup` (docs/spec/api.md#res-event, #res-event-relays). The text is
+//! provenance and presence, read through the query core (docs/spec/api.md#res-event, #res-event-relays). The text is
 //! `render::event` of `bigbrotr.event/1` and the first page of its `bigbrotr.event_relays/1`; `--json` prints the event
 //! document, `--relays` the pages of its relays, `--raw` the signed event as one line.
 
@@ -7,16 +7,15 @@ use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{self, EventDoc, EventRelaysDoc, Sought, Stored};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::time::{Axis, Time};
-use bigbrotr_store::Store;
-use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
+use bigbrotr_query::filter::DEFAULT_LIMIT;
+use bigbrotr_query::{Budget, Query, ReadError};
+use bigbrotr_store::lookup::EventRelayFilter;
 use serde::Serialize;
 
-use crate::cli::{EventArgs, Failure, Out, PresenceWord, json_line, relay_reference};
-use crate::login::User;
+use crate::cli::{EventArgs, Failure, Global, Out, PresenceWord, json_line, relay_reference};
+use crate::config::Config;
+use crate::read::with_core;
 use crate::render;
-
-/// The relays of the text: the default page of the API (docs/spec/api.md#conventions).
-const PAGE: usize = 100;
 
 /// What one run of `event` read.
 #[derive(Debug)]
@@ -32,7 +31,7 @@ pub(crate) enum Read {
 /// The command: exit 0 with the event; 4 when the record holds no such event and the id index is complete; 1 while
 /// an insert day of the id index waits for its rebuild, never 4 then; 2 for a reference that names no event and for
 /// `--raw` on a `lean` or `meta` row (docs/spec/cli.md#exit-codes).
-pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
+pub(crate) fn command(args: &EventArgs, global: &Global, out: &Out) -> u8 {
     // The reference first: a reference that names no event fails the same with or without the engines.
     let input = match crate::event_reference(&args.reference) {
         Ok(input) => input,
@@ -44,13 +43,21 @@ pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
         Some(Err(exit)) => return exit,
         None => words(args),
     };
-    crate::with_store(User::Reader, out, async |store| {
-        let now_ms = crate::date::now_ms();
-        match read(&store, &input, args, now_ms).await? {
+    // The file says what the marks and the references can know; the signed event and its relays do not need it.
+    let config = if args.raw || args.relays {
+        Config::default()
+    } else {
+        match crate::checked_file(global, out, "event does not run") {
+            Ok((config, _)) => config,
+            Err(code) => return code,
+        }
+    };
+    with_core(&config, out, async |core| {
+        match read(&core, &input, args, crate::date::now_ms()).await? {
             Read::Relays(id) => {
                 out.pages(
                     &args.page,
-                    async |cursor| relays(&store, &id, &filter, args, now_ms, cursor).await,
+                    async |cursor| relays(&core, &id, &filter, args, cursor).await,
                     |page| page.next.as_ref(),
                     render::event::relays,
                 )
@@ -67,7 +74,6 @@ pub(crate) fn command(args: &EventArgs, out: &Out) -> u8 {
                 }),
         }
     })
-    .unwrap_or_else(|code| code)
 }
 
 /// The words that `--presence` lists, or the default ones.
@@ -87,22 +93,21 @@ pub(crate) fn words(args: &EventArgs) -> EventRelayFilter {
 /// The page of the relays of `id` that `filter` names, after the `cursor` of an earlier page, at the instant of that
 /// page: `--at` as page 1 read it. With no `--at` each page is at the newest `as_of`.
 pub(crate) async fn relays(
-    store: &Store,
+    core: &Query,
     id: &EventId,
     filter: &EventRelayFilter,
     args: &EventArgs,
-    now_ms: i64,
     cursor: Option<&str>,
 ) -> Result<EventRelaysDoc, Failure> {
-    let limit = args.page.rows();
-    lookup::event_relays(store, id, args.at, now_ms, filter, limit, cursor)
+    let limit = args.page.limit.unwrap_or(DEFAULT_LIMIT);
+    core.event_relays(id, args.at, filter, limit, cursor, Budget::OPERATOR)
         .await
         .map_err(|e| refused(&e, &Input::Event(*id)))
 }
 
 /// The documents of `args` for the reference `input`, as of `now_ms` (the instant of a `--since` duration).
 pub(crate) async fn read(
-    store: &Store,
+    core: &Query,
     input: &Input,
     args: &EventArgs,
     now_ms: i64,
@@ -111,10 +116,10 @@ pub(crate) async fn read(
     if let (true, Input::Event(id) | Input::Hex(id)) = (args.relays, input) {
         return Ok(Read::Relays(*id));
     }
-    let found = match (args.scan, input) {
+    let doc = match (args.scan, input) {
         (true, Input::Event(id) | Input::Hex(id)) => {
             let since = args.since.map_or(0, |t| t.resolve(Axis::CreatedAt, now_ms));
-            lookup::event_scan(store, id, since, at_ms, now_ms).await
+            core.event_scan(id, since).await
         }
         (true, _) => {
             return Err(Failure::usage(
@@ -123,10 +128,9 @@ pub(crate) async fn read(
                 vec!["write the event as hex, note1… or nevent1…".into()],
             ));
         }
-        (false, input) => lookup::event(store, input, at_ms, now_ms).await,
+        (false, input) => core.event(input, at_ms, Budget::OPERATOR).await,
     }
     .map_err(|e| refused(&e, input))?;
-    let doc = found.doc;
     if args.raw {
         if doc.level != Stored::Full {
             return Err(Failure::usage(
@@ -137,19 +141,19 @@ pub(crate) async fn read(
         }
         return Ok(Read::Raw(Box::new(doc)));
     }
-    let id = EventId(decode_id(&doc.event.id).map_err(|e| refused(&e, input))?);
+    let id = EventId(decode_id(&doc.event.id)?);
     if args.relays {
         return Ok(Read::Relays(id));
     }
     // The page reads the instant of the document, so both documents say one instant.
     let at_ms = doc.presence.as_ref().map(|p| p.at_ms).or(at_ms);
     let page = if args.scan {
-        // The scan reads no locator, and the relays read through the id index (`lookup::event_scan`).
+        // The scan reads no locator, and the relays read through the id index (`Query::event_scan`).
         empty_page(&doc)
     } else {
         let at = at_ms.map(|ms| Time::At(u64::try_from(ms).unwrap_or(0)));
         let filter = EventRelayFilter::default();
-        lookup::event_relays(store, &id, at, now_ms, &filter, PAGE, None)
+        core.event_relays(&id, at, &filter, DEFAULT_LIMIT, None, Budget::OPERATOR)
             .await
             .map_err(|e| refused(&e, input))?
     };
@@ -206,10 +210,12 @@ fn instant(t: Time, now_ms: i64) -> i64 {
 }
 
 /// The 32 bytes of a lower-case hex id of a document.
-fn decode_id(hex: &str) -> Result<[u8; 32], LookupError> {
-    let row = || LookupError::Row {
-        view: "bb.event_by_id",
-        detail: "an id that is not 64 hex characters".into(),
+fn decode_id(hex: &str) -> Result<[u8; 32], Failure> {
+    let row = || {
+        Failure::read(&ReadError::Row {
+            view: "bb.event_by_id",
+            detail: "an id that is not 64 hex characters".into(),
+        })
     };
     let bytes = hex.as_bytes();
     if bytes.len() != 64 {
@@ -228,23 +234,32 @@ fn hex(id: &EventId) -> String {
     id.0.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The failure of a lookup of `input`. The texts never repeat the reference as typed: it can be a secret key
+/// The failure of a read of `input`. The texts never repeat the reference as typed: it can be a secret key
 /// (docs/spec/security.md#output); an id is printed from its decoded bytes.
-fn refused(e: &LookupError, input: &Input) -> Failure {
+fn refused(e: &ReadError, input: &Input) -> Failure {
     match e {
-        LookupError::NotFound => {
-            let (what, by) = match input {
-                Input::Address(_) => (Sought::Coordinate, "coordinate"),
-                _ => (Sought::Event, "id"),
+        ReadError::NotFound {
+            what: Sought::Relay,
+        } => Failure::not_found(
+            Sought::Relay,
+            "not found: collect reads no relay with this URL".into(),
+            "the presence of an event is known for the relays that collect read up to that instant"
+                .into(),
+            vec!["bigbrotr relay list prints the collected relays".into()],
+        ),
+        ReadError::NotFound { what } => {
+            let by = match what {
+                Sought::Coordinate => "coordinate",
+                _ => "id",
             };
             Failure::not_found(
-                what,
+                *what,
                 format!("not found: no event with this {by} in the record"),
                 "an event of a skipped kind, or of a removed period, is never found".into(),
                 Vec::new(),
             )
         }
-        LookupError::IndexIncomplete(_) => {
+        ReadError::IndexIncomplete { .. } => {
             let scan = match input {
                 Input::Event(id) | Input::Hex(id) => {
                     format!("bigbrotr event {} --scan --since 30d", hex(id))
@@ -257,23 +272,6 @@ fn refused(e: &LookupError, input: &Input) -> Failure {
                 vec![scan],
             )
         }
-        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
-        LookupError::NoRelay => Failure::not_found(
-            Sought::Relay,
-            "not found: collect reads no relay with this URL".into(),
-            "the presence of an event is known for the relays that collect read up to that instant"
-                .into(),
-            vec!["bigbrotr relay list prints the collected relays".into()],
-        ),
-        LookupError::NotAnEvent => Failure::usage(
-            "the event reference is not valid".into(),
-            e.to_string(),
-            vec!["write the event as hex, note1…, nevent1…, naddr1… or kind:pubkey:d".into()],
-        ),
-        LookupError::Row { .. } => Failure::internal(
-            "a lookup view gave a row outside its words".into(),
-            e.to_string(),
-        ),
-        LookupError::Store(e) => Failure::store(e),
+        e => Failure::read(e),
     }
 }

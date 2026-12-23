@@ -1023,7 +1023,7 @@ next: --cursor eyJrIjpbbnVsbCwid3NzOi8vYXRsYXMubm9zdHIubGFuZCJdLCJmIjoiM2YxYzhhN
 
 The third proof (v0.5) is a retention horizon ([api.md#res-event-relays](api.md#res-event-relays)): the audit session found that the relay holds nothing with `created_at` in `[t_from, t_min)`, and the event's `created_at` is in that range. Its proof prints `t_min` to the second, as the `created` line prints `created_at`, because the event and the horizon can fall on the same day: "served req 2026-11-28 17:05:02.118, below the horizon 2026-11-29 00:00:00 of session 81711502 (retention)". The part up to the comma is the first of the relay's `sightings` that served the event before the removal; a relay that never served it (`absent`, not `gone`) has none, and the part is left out: "below the horizon 2026-11-29 00:00:00 of session 81711503 (retention)".
 
-`--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row.
+`--raw` prints the signed event as one JSON line that any Nostr tool can verify. For a `lean` or `meta` event `--raw` refuses (exit 2), because the stored row no longer matches its id; `--json` gives the row. `event` reads the configuration file, which says what the marks and the citations can know here (exit 2 without a valid one); `--raw` and `--relays` hold nothing of it and do not read it.
 
 ```
 $ ./bigbrotr event 30023:52f22665a60c12d289185d950ee8813609166f6b113d178d6c0fd3901ff239a1:attic-log
