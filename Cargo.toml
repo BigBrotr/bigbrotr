@@ -31,6 +31,8 @@ axum = { version = "=0.8.9", default-features = false, features = ["http1", "mat
 blake3 = "=1.8.9"
 bytes = "=1.12.2"
 clap = { version = "=4.6.10", features = ["derive", "env"] }  # env: BIGBROTR_CONFIG (docs/spec/cli.md)
+# The completion scripts from the command tree (DECISIONS.md, "Shell completions").
+clap_complete = "=4.6.12"
 # Plain HTTP on the internal network of the host: no TLS, no compression.
 clickhouse = { version = "=0.15.3", default-features = false }
 # sink, std: StreamExt::next and SinkExt::send, the only read and write of a WebSocketStream; tokio-tungstenite
@@ -56,6 +58,9 @@ regex = "=1.13.2"
 # Signs the requests to an s3:// backup target; the bytes go through hyper (DECISIONS.md). The default features: SHA-2
 # and HMAC of RustCrypto, and the XML of a list.
 rusty-s3 = "=0.12.0"
+# fs: the free space of a file system (statvfs) and the mount that a path is on (statx); process: the uid that runs
+# bigbrotr. std has none of them, and the workspace forbids the unsafe of a libc call (DECISIONS.md).
+rustix = { version = "=1.1.7", default-features = false, features = ["fs", "process", "std"] }
 # ring, never aws-lc-rs: a C library built from vendored source with no cmake (docs/spec/code.md#admission).
 # tls12: a relay that offers only TLS 1.2 still gets a session.
 rustls = { version = "=0.23.48", default-features = false, features = ["ring", "std", "tls12"] }

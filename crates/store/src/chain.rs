@@ -19,7 +19,8 @@ use tokio::sync::{mpsc, watch};
 use crate::Error;
 use crate::dedupe::{KnownId, Seen};
 use crate::writer::{
-    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, SampleRow, SessionRow, Writer,
+    Ack, Change, CheckRow, Cold, CursorMove, Epoch, Hot, Retention, SampleRow, SessionRow,
+    Transition, Writer,
 };
 
 /// The shortest epoch; only the governor makes it longer (docs/spec/flow.md#epoch, "The epoch length").
@@ -56,6 +57,11 @@ pub enum Item {
     /// A sample of a session, sent before the final row of that session: it goes out with that row, never before it
     /// (docs/spec/data.md#samples). The samples of a session with no final row are never written.
     Sample(SampleRow),
+    /// A `gone` or a `back` of a session, sent before the final row of that session: it goes out with that row when the
+    /// row is `ok`, and never when it is not or does not come (docs/spec/data.md#transitions).
+    Transition(Transition),
+    /// The horizon that an audit session found, under the rule of `Transition`.
+    Retention(Retention),
     /// W: the receive time in milliseconds up to which the producer has sent every live row of every relay. The
     /// rows it covers came before it on the channel, so they are in the open epoch, an earlier one or a cold buffer,
     /// whose relay has `pinned` (docs/spec/collect.md#start-stop-crash). The epoch sealed next takes the highest W
@@ -120,9 +126,11 @@ type InFlight = Pin<Box<dyn Future<Output = (Writer, Result<Ack, Error>)> + Send
 /// moment. The writer publishes the seal time of the epoch in flight from its take to its acknowledgement
 /// (`Writer::chain_running`). `Err(CollectLocked)` at once when another process holds the collect lock, and
 /// `Err(CollectFenced)` when a take of the lock again finds another fence token: collect exits 1
-/// (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced` or an
-/// `Item::Sample` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would: the
-/// rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart.
+/// (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`,
+/// `Item::Transition` or `Item::Retention` to a writer with provenance `off`, a bug of the producer, ends the run at
+/// once, as a kill would: the rows of the open epoch are not written, and an epoch in flight is cut off and recovered
+/// after the restart. A transition or a horizon of another relay than its session's ends the run at the commit of its
+/// epoch, with `Err(NoOkFinalRow)`.
 ///
 /// At its normal end the chain of collect sets the clean-stop mark, after its last acknowledged epoch; an error of
 /// that write is the error of the run (docs/spec/statistics.md#clean-stop). The writer ends with the run: a resume
@@ -196,13 +204,20 @@ pub async fn run(
                 let now = clock.now_ms();
                 match item {
                     Some(Item::Copy(a, seen, permit)) => cold.copy(&mut open, a, seen, permit, now),
-                    // No `neg` sighting and no sample with provenance `off` (docs/spec/collect.md#nip77): a producer that
-                    // sends one has a bug, and the chain ends before the row reaches an epoch, as a kill would.
+                    // No `neg` sighting, no sample and no gone record with provenance `off`
+                    // (docs/spec/collect.md#nip77): a producer that sends one has a bug, and the chain ends before the
+                    // row reaches an epoch, as a kill would.
                     Some(Item::Announced { .. }) if provenance == Provenance::Off => {
                         return Err(Error::ProvenanceOffRow { table: "sightings", rows: 1 });
                     }
                     Some(Item::Sample(_)) if provenance == Provenance::Off => {
                         return Err(Error::ProvenanceOffRow { table: "samples", rows: 1 });
+                    }
+                    Some(Item::Transition(_)) if provenance == Provenance::Off => {
+                        return Err(Error::ProvenanceOffRow { table: "transitions", rows: 1 });
+                    }
+                    Some(Item::Retention(_)) if provenance == Provenance::Off => {
+                        return Err(Error::ProvenanceOffRow { table: "retention", rows: 1 });
                     }
                     Some(Item::Announced { id, relay, access, recv_ms }) => {
                         cold.announced(&mut open, id, relay, access, recv_ms, now);
@@ -214,6 +229,8 @@ pub async fn run(
                         tracing::error!(error = %e, "a checks row of collect refused");
                     },
                     Some(Item::Sample(s)) => cold.sample(s),
+                    Some(Item::Transition(t)) => cold.transition(t),
+                    Some(Item::Retention(r)) => cold.retention(r),
                     Some(Item::Watermark(ms)) => w_ms = w_ms.max(ms),
                     None => closed = true,
                 }
@@ -243,7 +260,8 @@ fn epoch_ms(length: Duration) -> i64 {
     i64::try_from(length.max(EPOCH_MIN).as_millis()).unwrap_or(i64::MAX)
 }
 
-/// The ack of `epoch`, or `CollectLocked`, `CollectFenced` or `ProvenanceOffRow`: the errors that a retry cannot clear.
+/// The ack of `epoch`, or `CollectLocked`, `CollectFenced`, `ProvenanceOffRow` or `NoOkFinalRow`: the errors that a
+/// retry cannot clear.
 /// Its number is taken once, from its seal time: each retry of the commit sends the epoch under the same number.
 async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Error> {
     let mut wait = RETRY_FIRST;
@@ -251,7 +269,10 @@ async fn commit_until_acked(w: &mut Writer, epoch: &mut Epoch) -> Result<Ack, Er
         match numbered_commit(w, epoch).await {
             Ok(ack) => return Ok(ack),
             Err(
-                e @ (Error::CollectLocked | Error::CollectFenced | Error::ProvenanceOffRow { .. }),
+                e @ (Error::CollectLocked
+                | Error::CollectFenced
+                | Error::ProvenanceOffRow { .. }
+                | Error::NoOkFinalRow { .. }),
             ) => {
                 return Err(e);
             }

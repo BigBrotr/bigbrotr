@@ -40,7 +40,7 @@ fn m_start() -> u64 {
 /// second of 2024-12 and the first of 2025-01.
 pub(crate) fn events() -> Vec<Event> {
     let mut out = Vec::new();
-    for m in ["2024-11", "2024-12", "2025-01", "2025-02"] {
+    for m in MONTHS {
         out.extend(synthetic_at(5, month(m).start_s() + 1_000));
     }
     out.extend(synthetic_at(1, m_start() - 1));
@@ -48,7 +48,53 @@ pub(crate) fn events() -> Vec<Event> {
     out
 }
 
-/// A record of `events()` as collect writes it, and two `samples` rows asked in each month of 2024-11 to 2025-02.
+/// The months of the records of this module.
+const MONTHS: [&str; 4] = ["2024-11", "2024-12", "2025-01", "2025-02"];
+
+/// `n` transitions of each event on `relay`, as the audits of collect write them: `gone` first, then `back` and `gone`
+/// by turns, one per day from the day after `created_at`.
+pub(crate) async fn audited(db: &TempDb, relay: RelayId, transitions: &[(&Event, u64)]) {
+    let mut rows = Vec::new();
+    for (e, n) in transitions {
+        for i in 0..*n {
+            rows.push(format!(
+                "({}, unhex('{}'), {}, fromUnixTimestamp64Milli({}), '{}', {})",
+                e.created_at,
+                hex::encode(e.id.0),
+                relay.0,
+                (e.created_at + 86_400 * (i + 1)) * 1_000,
+                if i % 2 == 0 { "gone" } else { "back" },
+                i + 1
+            ));
+        }
+    }
+    db.clickhouse()
+        .query(&format!(
+            "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES {}",
+            rows.join(", ")
+        ))
+        .execute()
+        .await
+        .unwrap();
+}
+
+/// Transitions on the first relay in each month of `MONTHS`: one of its first event in `events`, three of its last one,
+/// none of the others.
+async fn audit_months(db: &TempDb, events: &[Event], relays: &[RelayId]) {
+    let starts = MONTHS.map(|m| month(m).start_s());
+    let mut transitions = Vec::new();
+    for start in starts {
+        let of_month = of(events, |e| {
+            starts.iter().filter(|s| **s <= e.created_at).max() == Some(&start)
+        });
+        transitions.push((of_month[0], 1));
+        transitions.push((of_month[of_month.len() - 1], 3));
+    }
+    audited(db, relays[0], &transitions).await;
+}
+
+/// A record of `events()` as collect writes it, the transitions of `audit_months`, and two `samples` rows asked in each
+/// month of `MONTHS`.
 pub(crate) async fn setup() -> (TempDb, Vec<Event>, Vec<RelayId>) {
     setup_in(TempDb::new().await).await
 }
@@ -57,10 +103,8 @@ pub(crate) async fn setup() -> (TempDb, Vec<Event>, Vec<RelayId>) {
 pub(crate) async fn setup_in(db: TempDb) -> (TempDb, Vec<Event>, Vec<RelayId>) {
     let events = events();
     let (relays, _) = record(&db, &events).await;
-    for (i, m) in ["2024-11", "2024-12", "2025-01", "2025-02"]
-        .iter()
-        .enumerate()
-    {
+    audit_months(&db, &events, &relays).await;
+    for (i, m) in MONTHS.iter().enumerate() {
         let asked_ms = (month(m).start_s() + 3_600) * 1_000;
         for j in 0..2u64 {
             let e = &events[i * 5];
@@ -82,12 +126,12 @@ pub(crate) async fn setup_in(db: TempDb) -> (TempDb, Vec<Event>, Vec<RelayId>) {
     (db, events, relays)
 }
 
-/// The active partitions `(table, partition id)` of the three tables that `--before` drops from.
+/// The active partitions `(table, partition id)` of the four tables that `--before` drops from.
 pub(crate) async fn partitions(db: &TempDb) -> BTreeSet<(String, String)> {
     db.clickhouse()
         .query(
             "SELECT DISTINCT table, partition_id FROM system.parts WHERE active AND database = currentDatabase() \
-             AND table IN ('events', 'sightings', 'samples')",
+             AND table IN ('events', 'sightings', 'transitions', 'samples')",
         )
         .fetch_all::<(String, String)>()
         .await
@@ -98,19 +142,21 @@ pub(crate) async fn partitions(db: &TempDb) -> BTreeSet<(String, String)> {
 
 /// Each table with each partition of `ids`.
 fn expect(ids: &[&str]) -> BTreeSet<(String, String)> {
-    ["events", "sightings", "samples"]
+    ["events", "sightings", "transitions", "samples"]
         .iter()
         .flat_map(|t| ids.iter().map(|p| ((*t).to_owned(), (*p).to_owned())))
         .collect()
 }
 
-/// The rows of the three tables before the start of `M`, before any merge: what the drop removes.
+/// The rows of the four tables before the start of `M`, before any merge: what the drop removes.
 async fn rows_before_m(db: &TempDb) -> u64 {
     db.clickhouse()
         .query(
             "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?) + (SELECT count() FROM sightings \
-             WHERE created_at < ?) + (SELECT count() FROM samples WHERE asked_at < toDateTime64(?, 3)))",
+             WHERE created_at < ?) + (SELECT count() FROM transitions WHERE created_at < ?) \
+             + (SELECT count() FROM samples WHERE asked_at < toDateTime64(?, 3)))",
         )
+        .bind(m_start())
         .bind(m_start())
         .bind(m_start())
         .bind(m_start())
@@ -140,13 +186,15 @@ async fn jobs(db: &TempDb) -> Vec<(String, String, String)> {
         .collect()
 }
 
-/// Every row of the three tables, as text, sorted: equal records give equal lists.
+/// Every row of the four tables, as text, sorted: equal records give equal lists.
 async fn record_rows(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
             "SELECT r FROM (SELECT concat('events ', toString(created_at), ' ', hex(id), ' ', toString(ins)) AS r FROM events \
              UNION ALL SELECT concat('sightings ', toString(created_at), ' ', hex(id), ' ', toString(relay), ' ', \
              toString(method)) FROM sightings \
+             UNION ALL SELECT concat('transitions ', toString(created_at), ' ', hex(id), ' ', toString(relay), ' ', \
+             toString(toUnixTimestamp64Milli(at)), ' ', toString(state)) FROM transitions \
              UNION ALL SELECT concat('samples ', toString(session), ' ', hex(id), ' ', toString(asked_at)) FROM samples) \
              ORDER BY r",
         )
@@ -167,12 +215,12 @@ async fn doctor(db: &TempDb) -> (u8, DoctorDoc) {
     (OpsReport::Doctor(Box::new(doc.clone())).exit_code(), doc)
 }
 
-// Property: `prune --before 2025-01 --confirm=2025-01` leaves exactly the partitions of 2025 in `events`, `sightings`
-// and `samples`, one `prune_log` row `done` at step 3 with the months 2024-11 and 2024-12 and the rows of the
-// dropped partitions, and one queued `rebuild:<locator>` job per locator; the event of the last second of 2024-12
-// goes and the one of the first second of 2025-01 stays; `--dry-run` gives the same plan and changes nothing.
-// Source of truth: docs/spec/config.md#prune (whole `created_at` months, `samples` by `asked_at`), docs/spec/data.md#prune
-// (the marker, the locator rebuild), the rows counted here with SQL before the prune, and the planted events.
+// Property: `prune --before 2025-01 --confirm=2025-01` leaves exactly the partitions of 2025 in `events`, `sightings`,
+// `transitions` and `samples`, one `prune_log` row `done` at step 3 with the months 2024-11 and 2024-12 and the rows of
+// the dropped partitions, and one queued `rebuild:<locator>` job per locator; the event of the last second of 2024-12
+// goes and the one of the first second of 2025-01 stays; `--dry-run` gives the same plan and changes nothing. Source of
+// truth: docs/spec/config.md#prune (whole `created_at` months, `samples` by `asked_at`), docs/spec/data.md#prune (the
+// marker, the locator rebuild), the rows counted here with SQL before the prune, and the planted events.
 #[tokio::test]
 async fn before_drops_months() {
     let (db, events, _) = setup().await;
@@ -210,7 +258,7 @@ async fn before_drops_months() {
         vec![(
             1,
             "[202411,202412]".to_owned(),
-            "sightings,samples,events".to_owned(),
+            "sightings,transitions,samples,events".to_owned(),
             "done".to_owned(),
             3,
             want_rows
@@ -242,6 +290,10 @@ async fn before_drops_months() {
     assert_eq!(kept.len(), 11);
     let text = doc.render(bigbrotr_store::ops::Marks::PIPE);
     assert!(text.contains("drop 2 months 2024-11 → 2024-12"), "{text}");
+    assert!(
+        text.contains("of events, sightings, transitions, samples, locators"),
+        "{text}"
+    );
     assert!(text.contains("statistics keep these rows"), "{text}");
 
     // A second run finds nothing before the month: no new row, no new job.
@@ -385,7 +437,7 @@ async fn restart_after_crash() {
 
 /// The user `canon_loader` that the dictionary `canon` of `bb.presence` logs in as, with its one grant on the map of
 /// this database: an installation defines it in `deploy/clickhouse/users.d`, the shared test engine by SQL here.
-async fn canon_loader(db: &TempDb) {
+pub(crate) async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
         format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
@@ -419,9 +471,10 @@ fn answers(rows: &[(&str, &str, &str)]) -> Vec<(String, String, String)> {
 
 /// The tables that a prune or `keep` changes: the record of the events, the row of the action and its keys, and the
 /// locators, which maintain rebuilds after it (docs/spec/data.md#prune).
-const PRUNED: [&str; 9] = [
+const PRUNED: [&str; 10] = [
     "events",
     "sightings",
+    "transitions",
     "samples",
     "prune_log",
     "prune_keys",
@@ -557,12 +610,13 @@ async fn prune_keeps_statistics() {
 }
 
 // Property: `keep` of 2024-11, the oldest of the four months of the record, removes that month from `events`,
-// `sightings` and `samples` and nothing else: every row left is one of before, none is of 2024-11, and each other month
-// has its rows of before. It writes one `prune_log` row `keep` with that month, `done` at step 3, with the rows counted
-// here; each locator is queued for rebuild; `doctor` exits 0. The same call again finds nothing and writes no row. One
-// that stopped after step 2 is finished by `finish_running` (maintain's start) to the same record. Two at once give one
-// row. The SQL user `collect` is refused and changes nothing. Source of truth: docs/spec/config.md#keep (what a month
-// removal takes), docs/spec/data.md#small-record (`what`, `arg`), and the rows read here with SQL.
+// `sightings`, `transitions` and `samples` and nothing else: every row left is one of before, none is of 2024-11, and
+// each other month has its rows of before. It writes one `prune_log` row `keep` with that month, `done` at step 3, with
+// the rows counted here; each locator is queued for rebuild; `doctor` exits 0. The same call again finds nothing and
+// writes no row. One that stopped after step 2 is finished by `finish_running` (maintain's start) to the same record.
+// Two at once give one row. The SQL user `collect` is refused and changes nothing. Source of truth:
+// docs/spec/config.md#keep (what a month removal takes), docs/spec/data.md#small-record (`what`, `arg`), and the rows
+// read here with SQL.
 #[tokio::test]
 async fn keep_form() {
     let old = month("2024-11");
@@ -581,6 +635,7 @@ async fn keep_form() {
         for (table, time) in [
             ("events", "toDateTime(created_at)"),
             ("sightings", "toDateTime(created_at)"),
+            ("transitions", "toDateTime(created_at)"),
             ("samples", "asked_at"),
         ] {
             let window = in_old.replacen("{}", table, 1).replace("{}", time);
@@ -610,7 +665,7 @@ async fn keep_form() {
         vec![(
             "keep".to_owned(),
             "[202411]".to_owned(),
-            "sightings,samples,events".to_owned(),
+            "sightings,transitions,samples,events".to_owned(),
             "done".to_owned(),
             3
         )]
@@ -810,7 +865,7 @@ async fn lock_session_lost() {
     assert_lock_lost(&e);
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("running", 2));
-    assert_eq!(before_m(&db).await, (11, 0));
+    assert_eq!(before_m(&db).await, (11, 0, 0));
     let (code, doc) = doctor(&db).await;
     assert_eq!(code, 0, "{doc:?}");
     assert_eq!(doc.prune.as_ref().map(|p| p.step), Some(2));
@@ -845,7 +900,7 @@ async fn lock_session_lost() {
     let done_at = last_version(&db, 1).await;
     let mut writer = db.writer().await;
     commit(&mut writer, 2, &[(new, relays[0], Seen::New)]).await;
-    assert_eq!(before_m(&db).await, (1, 1));
+    assert_eq!(before_m(&db).await, (1, 1, 0));
     assert_eq!(last_version(&db, 1).await, done_at);
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("done", 3));
@@ -976,14 +1031,14 @@ async fn lock_lost_at_the_end() {
         .await
         .unwrap_err();
         assert_lock_lost(&e);
-        assert_eq!(before_m(&db).await, (0, u64::from(torn)), "torn {torn}");
+        assert_eq!(before_m(&db).await, (0, u64::from(torn), 0), "torn {torn}");
         assert!(jobs(&db).await.is_empty(), "torn {torn}");
         let row = &log(&db).await[0];
         assert_eq!((row.3.as_str(), row.4), ("running", 3), "torn {torn}");
         assert_eq!(last_version(&db, 1).await, at_step_3, "torn {torn}");
 
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
-        assert_eq!(before_m(&db).await, (0, 0), "torn {torn}");
+        assert_eq!(before_m(&db).await, (0, 0, 0), "torn {torn}");
         assert_eq!(log(&db).await[0].3, "done", "torn {torn}");
         assert_eq!(jobs(&db).await.len(), 4, "torn {torn}");
     }
@@ -1033,13 +1088,15 @@ async fn commit(writer: &mut Writer, number: u64, copies: &[(&Event, RelayId, Se
     writer.commit(&epoch(number, copies)).await.unwrap();
 }
 
-/// The rows of `events` and `sightings` with a `created_at` before `M`.
-async fn before_m(db: &TempDb) -> (u64, u64) {
+/// The rows of `events`, `sightings` and `transitions` with a `created_at` before `M`.
+async fn before_m(db: &TempDb) -> (u64, u64, u64) {
     db.clickhouse()
         .query(
             "SELECT assumeNotNull((SELECT count() FROM events WHERE created_at < ?)), \
-             assumeNotNull((SELECT count() FROM sightings WHERE created_at < ?))",
+             assumeNotNull((SELECT count() FROM sightings WHERE created_at < ?)), \
+             assumeNotNull((SELECT count() FROM transitions WHERE created_at < ?))",
         )
+        .bind(m_start())
         .bind(m_start())
         .bind(m_start())
         .fetch_one()
@@ -1048,9 +1105,10 @@ async fn before_m(db: &TempDb) -> (u64, u64) {
 }
 
 // Property: collect writes into the months being dropped. Between steps 2 and 3 it writes a new body of 2024-12 with
-// its sighting, and a sighting of a stored body of 2024-11 (a known id): step 3 drops both bodies, and the run ends
-// with no sighting without its event and both invariants 0. Source of truth: "no sighting before its body" of
-// docs/spec/data.md#prune-restart and docs/spec/collect.md#nip77, the epoch committed here between the steps.
+// its sighting, a sighting of a stored body of 2024-11 (a known id), and a transition of each: step 3 drops both
+// bodies, and the run ends with no sighting and no transition without its event and both invariants 0. Source of truth:
+// "no sighting before its body" of docs/spec/data.md#prune-restart and docs/spec/collect.md#nip77, the epoch committed
+// here between the steps.
 #[tokio::test]
 async fn collect_writes_between_steps() {
     let (db, events, relays) = setup().await;
@@ -1069,24 +1127,17 @@ async fn collect_writes_between_steps() {
         ],
     )
     .await;
+    audited(&db, relays[0], &[(new, 1), (old, 1)]).await;
     // The 11 bodies of 2024-11 and 2024-12 that step 3 has not dropped yet, and the new one.
-    assert_eq!(before_m(&db).await, (12, 2));
+    assert_eq!(before_m(&db).await, (12, 2, 2));
 
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
-    assert_eq!(before_m(&db).await, (0, 0));
+    assert_eq!(before_m(&db).await, (0, 0, 0));
     // The lightweight delete marks its partitions for maintain's compaction (docs/spec/data.md#prune).
-    let marked: Vec<i32> = db
-        .postgres()
-        .query(
-            "SELECT part FROM repeats WHERE tbl = 'sightings' AND pruned_at IS NOT NULL ORDER BY part",
-            &[],
-        )
-        .await
-        .unwrap()
-        .iter()
-        .map(|r| r.get(0))
-        .collect();
-    assert_eq!(marked, vec![202_411, 202_412]);
+    assert_eq!(
+        marked(&db).await,
+        marks(&["sightings", "transitions"], &[202_411, 202_412])
+    );
     let (code, doc) = doctor(&db).await;
     assert_eq!(code, 0);
     let inv = doc.invariants.unwrap();
@@ -1096,15 +1147,15 @@ async fn collect_writes_between_steps() {
     );
 }
 
-// Property: a restart drops again only the partitions of a step whose log the kill came before. Killed between the
-// drop of the events and the log of step 3, the restart drops them again: the new body of 2024-12 that collect wrote
-// in between goes with them. Killed after that log, the restart keeps that body and its sighting. Either way the
-// sighting of a dropped body goes, the row ends `done` and both invariants are 0. Source of truth: "each step is
-// idempotent" of docs/spec/data.md#prune-restart, the partitions dropped here by hand as step 3 drops them, the epoch
-// committed here after the kill.
+// Property: a restart drops again only the partitions of a step whose log the kill came before. Killed between the drop
+// of the events and the log of step 3, the restart drops them again: the new body of 2024-12 that collect wrote in
+// between goes with them. Killed after that log, the restart keeps that body, its sighting and its transition. Either
+// way the sighting and the transition of a dropped body go, the row ends `done` and both invariants are 0. Source of
+// truth: "each step is idempotent" of docs/spec/data.md#prune-restart, the partitions dropped here by hand as step 3
+// drops them, the epoch committed here after the kill.
 #[tokio::test]
 async fn killed_between_drop_and_log() {
-    for (stop, by_hand, left) in [(2u8, true, (0, 0)), (3, false, (1, 1))] {
+    for (stop, by_hand, left) in [(2u8, true, (0, 0, 0)), (3, false, (1, 1, 1))] {
         let (db, events, relays) = setup().await;
         prune::before_with(db.store(), month(M), History::LiveOnly, Hooks::killed(stop))
             .await
@@ -1116,7 +1167,7 @@ async fn killed_between_drop_and_log() {
                 .await
                 .unwrap();
         }
-        assert_eq!(before_m(&db).await, (0, 0), "step {stop}");
+        assert_eq!(before_m(&db).await, (0, 0, 0), "step {stop}");
         let new = &synthetic_at(1, month("2024-12").start_s() + 50_000)[0];
         let mut writer = db.writer().await;
         commit(
@@ -1128,7 +1179,8 @@ async fn killed_between_drop_and_log() {
             ],
         )
         .await;
-        assert_eq!(before_m(&db).await, (1, 2), "step {stop}");
+        audited(&db, relays[0], &[(new, 1), (&events[0], 1)]).await;
+        assert_eq!(before_m(&db).await, (1, 2, 2), "step {stop}");
 
         assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
         assert_eq!(before_m(&db).await, left, "step {stop}");
@@ -1179,8 +1231,8 @@ async fn end_counts_each_sighting_once() {
             .unwrap();
         let dropped = log(&db).await[0].5;
         assert_eq!(
-            dropped, 37,
-            "the 22 sightings, 4 samples and 11 events of the two months"
+            dropped, 45,
+            "the 22 sightings, 8 transitions, 4 samples and 11 events of the two months"
         );
         db.clickhouse()
             .query("SYSTEM STOP MERGES sightings")
@@ -1781,7 +1833,7 @@ async fn fences_a_writer_without_its_session() {
             (0, 0),
             "killed {killed}"
         );
-        assert_eq!(before_m(&db).await, (0, 0), "killed {killed}");
+        assert_eq!(before_m(&db).await, (0, 0, 0), "killed {killed}");
     }
 }
 
@@ -2062,7 +2114,7 @@ async fn pause_lost_in_the_wait() {
         .unwrap()
         .unwrap_err();
     assert_pause_lost(&e);
-    assert_eq!(before_m(&db).await, (0, 0));
+    assert_eq!(before_m(&db).await, (0, 0, 0));
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("running", 3));
     assert!(!prune::pause_held(db.store()).await.unwrap());
@@ -2088,7 +2140,7 @@ async fn finish_loses_its_pause() {
     assert_eq!(prune::finish_running(db.store()).await.unwrap(), vec![1]);
     let row = &log(&db).await[0];
     assert_eq!((row.3.as_str(), row.4), ("done", 3));
-    assert_eq!(before_m(&db).await, (0, 0));
+    assert_eq!(before_m(&db).await, (0, 0, 0));
 }
 
 // Property (restricted): only the session of the pause frees it. Once step 2 is logged, a session of the test calls
@@ -2123,15 +2175,12 @@ async fn pause_freed_only_by_its_session() {
 
 // The forms of v0.5: `--provenance --before`, `--kinds [--to] [--before]`, `--author`, `--id`.
 
-/// The months of the record of the v0.5 forms.
-const FORM_MONTHS: [&str; 4] = ["2024-11", "2024-12", "2025-01", "2025-02"];
-
-/// Per month of `FORM_MONTHS`, per author of the first three test keys and per kind of `kinds`, one event with content
+/// Per month of `MONTHS`, per author of the first three test keys and per kind of `kinds`, one event with content
 /// and two tags, at distinct seconds: 12 events of each kind.
 fn form_events(kinds: &[u16]) -> Vec<Event> {
     let keys = bigbrotr_replay::fixtures::keys();
     let mut out = Vec::new();
-    for m in FORM_MONTHS {
+    for m in MONTHS {
         for (k, key) in (0u64..).zip(keys.iter().take(3)) {
             for &kind in kinds {
                 out.push(bigbrotr_replay::fixtures::signed(
@@ -2150,7 +2199,8 @@ fn form_events(kinds: &[u16]) -> Vec<Event> {
     out
 }
 
-/// The record of the kinds 1 and 4 of `form_events` as collect writes it: two relays serve every event, at level full.
+/// The record of the kinds 1 and 4 of `form_events` as collect writes it: two relays serve every event, at level full,
+/// and `audit_months` gives the transitions: in each month one of author 0 and kind 1, three of author 2 and kind 4.
 pub(crate) async fn form_setup() -> (TempDb, Vec<Event>) {
     form_setup_of(&[1, 4]).await
 }
@@ -2159,7 +2209,8 @@ pub(crate) async fn form_setup() -> (TempDb, Vec<Event>) {
 async fn form_setup_of(kinds: &[u16]) -> (TempDb, Vec<Event>) {
     let db = TempDb::new().await;
     let events = form_events(kinds);
-    record(&db, &events).await;
+    let (relays, _) = record(&db, &events).await;
+    audit_months(&db, &events, &relays).await;
     (db, events)
 }
 
@@ -2289,13 +2340,14 @@ async fn doctor_clean(db: &TempDb) {
 }
 
 // Property: `--author` (hex, then npub) and `--id` (hex, then nevent with a relay hint and the author) remove exactly
-// their events with their sightings: the record is the record before without the rows of those ids, and nothing else;
-// a dry run gives the counts and changes nothing; each action is one `prune_log` row `done` at step 3 with the rows it
-// removed, no `prune_keys` row is left, every locator is queued for rebuild, the touched partitions of `events` and
-// `sightings` are marked for compaction, and `doctor` exits 0. An id removed already, or never stored, removes
-// nothing and writes no row. Source of truth: docs/spec/config.md#prune (what each form deletes), docs/spec/data.md#prune
-// (the steps, the marks, the rebuild of the locators), the fixture's events and `record_rows` before the prunes, and
-// the NIP-19 encodings of the `nostr` crate.
+// their events with their sightings and their transitions (author 0 has one event with a transition in each month,
+// author 1 none, the event of the hex none, the event of the nevent three): the record is the record before without the
+// rows of those ids, and nothing else; a dry run gives the counts and changes nothing; each action is one `prune_log`
+// row `done` at step 3 with the rows it removed, no `prune_keys` row is left, every locator is queued for rebuild, the
+// touched partitions of `events`, `sightings` and `transitions` are marked for compaction, and `doctor` exits 0. An id
+// removed already, or never stored, removes nothing and writes no row. Source of truth: docs/spec/config.md#prune (what
+// each form deletes), docs/spec/data.md#prune (the steps, the marks, the rebuild of the locators), the fixture's events
+// and `record_rows` before the prunes, and the NIP-19 encodings of the `nostr` crate.
 #[tokio::test]
 async fn author_and_id_exact() {
     use nostr::nips::nip19::{Nip19Event, ToBech32};
@@ -2313,7 +2365,7 @@ async fn author_and_id_exact() {
         .unwrap();
     assert_eq!(
         (plan.what.as_str(), plan.events, plan.rows),
-        ("author", Some(8), 24)
+        ("author", Some(8), 28)
     );
     assert_eq!(plan.months, vec![202_411, 202_412, 202_501, 202_502]);
     assert_eq!((plan.id, plan.dry_run), (None, true));
@@ -2342,7 +2394,7 @@ async fn author_and_id_exact() {
     .unwrap();
     assert_eq!(
         (doc.id, doc.rows, doc.author.as_deref()),
-        (Some(1), 24, Some(npub0.as_str()))
+        (Some(1), 28, Some(npub0.as_str()))
     );
     let gone0 = of(&events, |e| e.pubkey == a0);
     assert_eq!(record_rows(&db).await, without(&before, &gone0));
@@ -2383,7 +2435,7 @@ async fn author_and_id_exact() {
     .unwrap();
     assert_eq!(
         (doc.events, doc.rows, doc.months.clone()),
-        (Some(1), 3, vec![202_502])
+        (Some(1), 6, vec![202_502])
     );
     gone.extend([by_hex, by_nevent]);
     assert_eq!(record_rows(&db).await, without(&before, &gone));
@@ -2412,7 +2464,7 @@ async fn author_and_id_exact() {
         (
             w.to_owned(),
             arg.to_owned(),
-            "sightings,events".to_owned(),
+            "sightings,transitions,events".to_owned(),
             "done".to_owned(),
             3u8,
         )
@@ -2428,7 +2480,7 @@ async fn author_and_id_exact() {
     );
     assert_eq!(
         log(&db).await.iter().map(|r| r.5).collect::<Vec<_>>(),
-        vec![24, 24, 3, 3]
+        vec![28, 24, 3, 6]
     );
     assert_eq!(keys_left(&db).await, 0);
     assert_eq!(
@@ -2447,7 +2499,7 @@ async fn author_and_id_exact() {
     assert_eq!(
         marked(&db).await,
         marks(
-            &["events", "sightings"],
+            &["events", "sightings", "transitions"],
             &[202_411, 202_412, 202_501, 202_502]
         )
     );
@@ -2851,12 +2903,13 @@ async fn kinds_list() {
     doctor_clean(&db).await;
 }
 
-// Property: `--kinds 4,1059` with no `--to` removes both kinds in one command, events and sightings, and leaves every
-// row of kind 1 as it was: one `prune_log` row per kind, each `done`, no key left in `prune_keys`, `prune_pause` free
-// and `doctor` clean. Each kind has a pause of its own: the token of the collect fence after step 3 of kind 4 is not
-// the one before the command, and kind 1059 writes a third one. Source of truth: docs/spec/cli.md#prune (one action per
-// kind), docs/spec/collect.md#prune-pause (every form that removes events takes the lock and replaces the token, and
-// frees the lock before its row says `done`), the fixture's events, and `record_rows` before the prune.
+// Property: `--kinds 4,1059` with no `--to` removes both kinds in one command, events, sightings and transitions (kind
+// 1059 has three in each month, kind 4 none), and leaves every row of kind 1 as it was: one `prune_log` row per kind,
+// each `done`, no key left in `prune_keys`, `prune_pause` free and `doctor` clean. Each kind has a pause of its own:
+// the token of the collect fence after step 3 of kind 4 is not the one before the command, and kind 1059 writes a third
+// one. Source of truth: docs/spec/cli.md#prune (one action per kind), docs/spec/collect.md#prune-pause (every form that
+// removes events takes the lock and replaces the token, and frees the lock before its row says `done`), the fixture's
+// events, and `record_rows` before the prune.
 #[tokio::test]
 async fn kinds_list_removes_two_stored_kinds() {
     let (db, events) = form_setup_of(&[1, 4, 1059]).await;
@@ -2887,7 +2940,7 @@ async fn kinds_list_removes_two_stored_kinds() {
         (
             "kind".to_owned(),
             format!(r#"{{"kinds":[{kind}]}}"#),
-            "sightings,events".to_owned(),
+            "sightings,transitions,events".to_owned(),
             "done".to_owned(),
             3,
         )
@@ -2903,6 +2956,56 @@ async fn kinds_list_removes_two_stored_kinds() {
     assert_ne!(first, before);
     assert_ne!(fence_token(&db).await, first);
     assert!(!prune::pause_held(db.store()).await.unwrap());
+    doctor_clean(&db).await;
+}
+
+// Property (race): `--kinds 4` beside a running collect removes what that collect writes while the prune waits for it:
+// the sighting of an event of kind 4 from a third relay in its last epoch, and three transitions of that event by its
+// audits. The rows that it writes then of an event of kind 1 stay, and so does every other row of kind 1; the row of
+// the action counts exactly the rows that went. Source of truth: docs/spec/collect.md#prune-pause (step 1),
+// docs/spec/data.md#prune-restart, and `record_rows` read while the prune waits.
+#[tokio::test]
+async fn kind_beside_a_running_collect() {
+    let (db, events) = form_setup().await;
+    let third = super::relays(&db, 3).await[2];
+    let collect = another_store(&db).await;
+    let lock = collect.collect_lock().await.unwrap();
+    let mut writer = collect.collect_writer(lock).await.unwrap();
+    let token = fence_token(&db).await;
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move {
+        prune::apply(
+            &store,
+            kinds("4", None, None, Level::Skip),
+            Some("4"),
+            false,
+        )
+        .await
+    });
+    tokio::select! {
+        () = until_paused(&db, &token) => {}
+        r = &mut run => panic!("the prune ended beside a writer that holds its lock: {r:?}"),
+    }
+    let (one, four) = (&events[0], &events[1]);
+    assert_eq!((one.kind.0, four.kind.0), (1, 4));
+    let known = Seen::Known { sig8: None };
+    commit(&mut writer, 2, &[(one, third, known), (four, third, known)]).await;
+    audited(&db, third, &[(one, 3), (four, 3)]).await;
+    let during = record_rows(&db).await;
+    assert!(log(&db).await.is_empty());
+
+    drop(writer);
+    within("the prune ends once the writer freed its lock", run)
+        .await
+        .unwrap()
+        .unwrap();
+    let want = without(&during, &of(&events, |e| e.kind.0 == 4));
+    assert_eq!(record_rows(&db).await, want);
+    let gone = u64::try_from(during.len() - want.len()).unwrap();
+    assert_eq!(gone, 12 + 24 + 12 + 4);
+    let row = &log(&db).await[0];
+    assert_eq!((row.3.as_str(), row.4, row.5), ("done", 3, gone));
+    super::clean_stop(&db).await;
     doctor_clean(&db).await;
 }
 
@@ -3053,13 +3156,14 @@ fn provenance(before: &str) -> Action {
     }
 }
 
-// Property: `--provenance --before 2025-01` drops the sightings of 2024-11 and 2024-12 and keeps every event: its dry
-// run gives those months and their rows and changes nothing; it writes one `provenance` row with the two months, queues
-// no rebuild (no locator reads sightings) and marks no partition (a drop frees its space at once); `doctor` exits 0
-// and counts no event of the two months as one without a sighting (outside removed months), while an event of a kept
-// month with no sighting still counts. Source of truth: docs/spec/config.md#prune ("sightings of whole months before
-// that month; events stay"), docs/spec/data.md#write-chain (`events_without_sighting` outside removed months), the
-// fixture.
+// Property: `--provenance --before 2025-01` drops the sightings and the transitions of 2024-11 and 2024-12 and keeps
+// every event: its dry run gives those months and their rows and changes nothing; it writes one `provenance` row with
+// the two months, queues no rebuild (no locator reads sightings) and marks no partition (a drop frees its space at
+// once); `doctor` exits 0 and counts no event of the two months as one without a sighting (outside removed months),
+// while an event of a kept month with no sighting still counts. An audit of an event that stays writes a transition
+// into 2024-11 after it: the same command removes it. Source of truth: docs/spec/config.md#prune ("sightings and
+// transitions of whole months before that month; events stay"), docs/spec/data.md#write-chain
+// (`events_without_sighting` outside removed months), the fixture.
 #[tokio::test]
 async fn provenance_drops_sightings_only() {
     let (db, events) = form_setup().await;
@@ -3069,27 +3173,27 @@ async fn provenance_drops_sightings_only() {
         .unwrap();
     assert_eq!(
         (plan.what.as_str(), plan.months.clone(), plan.rows),
-        ("provenance", vec![202_411, 202_412], 24)
+        ("provenance", vec![202_411, 202_412], 32)
     );
     assert!(plan.render(Marks::PIPE).contains("the events stay"));
     assert_eq!(record_rows(&db).await, before);
 
     let doc = confirmed(db.store(), provenance(M)).await;
-    assert_eq!((doc.id, doc.rows, doc.rebuilds.len()), (Some(1), 24, 0));
+    assert_eq!((doc.id, doc.rows, doc.rebuilds.len()), (Some(1), 32, 0));
     let text = doc.render(Marks::PIPE);
     assert!(
-        text.contains("ok dropped the sightings of 2 months · 24 rows"),
+        text.contains("ok dropped the sightings and transitions of 2 months · 32 rows"),
         "{text}"
     );
     let removed: Vec<String> = before
         .iter()
         .filter(|r| {
-            r.starts_with("sightings")
+            (r.starts_with("sightings") || r.starts_with("transitions"))
                 && r.split(' ').nth(1).unwrap().parse::<u64>().unwrap() < m_start()
         })
         .cloned()
         .collect();
-    assert_eq!(removed.len(), 24);
+    assert_eq!(removed.len(), 32);
     let kept: Vec<String> = before
         .iter()
         .filter(|r| !removed.contains(r))
@@ -3101,7 +3205,7 @@ async fn provenance_drops_sightings_only() {
         vec![(
             "provenance".to_owned(),
             "[202411,202412]".to_owned(),
-            "sightings".to_owned(),
+            "sightings,transitions".to_owned(),
             "done".to_owned(),
             3
         )]
@@ -3109,6 +3213,11 @@ async fn provenance_drops_sightings_only() {
     assert!(jobs(&db).await.is_empty());
     assert!(marked(&db).await.is_empty());
     doctor_clean(&db).await;
+
+    audited(&db, RelayId(1), &[(&events[0], 1)]).await;
+    let doc = confirmed(db.store(), provenance(M)).await;
+    assert_eq!((doc.id, doc.months, doc.rows), (Some(2), vec![202_411], 1));
+    assert_eq!(record_rows(&db).await, kept);
 
     // An event of 2025-01 that loses its sightings by hand is still a fault.
     let e = of(&events, |e| e.created_at >= m_start())[0];
@@ -3238,11 +3347,12 @@ async fn refusals_exit_2() {
 }
 
 // Property: each form writes its `prune_log` row with its `what` and `arg`, and each form with a lightweight delete
-// marks exactly the partitions of the tables where it removed rows: `--provenance --before 2024-12` drops the
-// sightings of 2024-11 and marks nothing; `--kinds 1 --before 2025-01` marks the events of 2024-11 and 2024-12 and the
-// sightings of 2024-12 only; `--kinds 4 --to lean --before 2024-12` rewrites the 3 rows of 2024-11; `--author` of
-// author 2 adds the events and sightings of 2025-01 and 2025-02; `--id` of an event of 2025-02 adds nothing new. Source of truth: the arg shapes of docs/spec/data.md#small-record, "Every form with a lightweight delete
-// sets repeats.pruned_at for each partition it touched" (docs/spec/data.md#prune), and the fixture.
+// marks exactly the partitions of the tables where it removed rows: `--provenance --before 2024-12` drops the sightings
+// and transitions of 2024-11 and marks nothing; `--kinds 1 --before 2025-01` marks the events of 2024-11 and 2024-12
+// and the sightings and transitions of 2024-12 only; `--kinds 4 --to lean --before 2024-12` rewrites the 3 rows of
+// 2024-11; `--author` of author 2 adds the events, sightings and transitions of 2025-01 and 2025-02; `--id` of an event
+// of 2025-02 adds nothing new. Source of truth: the arg shapes of docs/spec/data.md#small-record, "Every form with a
+// lightweight delete sets repeats.pruned_at for each partition it touched" (docs/spec/data.md#prune), and the fixture.
 #[tokio::test]
 async fn removed_marker() {
     let (db, events) = form_setup().await;
@@ -3251,7 +3361,7 @@ async fn removed_marker() {
     assert!(marked(&db).await.is_empty());
     confirmed(db.store(), kinds("1", None, Some(month(M)), Level::Skip)).await;
     let mut want = marks(&["events"], &[202_411, 202_412]);
-    want.extend(marks(&["sightings"], &[202_412]));
+    want.extend(marks(&["sightings", "transitions"], &[202_412]));
     assert_eq!(marked(&db).await, want);
     let lean = confirmed(
         db.store(),
@@ -3264,7 +3374,7 @@ async fn removed_marker() {
     // Author 2 keeps kind 1 of 2025-01 and 2025-02 and kind 4 of every month; the sightings of 2024-11 are gone.
     assert_eq!(doc.events, Some(6));
     want.extend(marks(&["events"], &[202_501, 202_502]));
-    want.extend(marks(&["sightings"], &[202_501, 202_502]));
+    want.extend(marks(&["sightings", "transitions"], &[202_501, 202_502]));
     assert_eq!(marked(&db).await, want);
     let id = of(&events, |e| {
         e.pubkey == events[0].pubkey && e.created_at > month("2025-02").start_s()

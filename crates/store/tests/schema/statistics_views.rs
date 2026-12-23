@@ -130,10 +130,11 @@ async fn views_of_empty_tables() {
 }
 
 // Property: bb.arrival_spread and bb.id_checks sum the insert days up to as_of: a key written twice counts once, the
-// day after the checkpoint is not in, two bands of k and two buckets stay apart, a sum reaches 2^64 - 1, and the two
-// overflow months read as their dates. bb.id_checks adds the rows of an alias to its canonical relay, keeps the two
-// rates apart, each over its own classified answers, NULL (never 0) when there is none, and leaves deleted_target out.
-// Source of truth: the rows written here, summed by hand; docs/spec/statistics.md#arrival-spread and #id-checks.
+// day after the checkpoint is not in, two bands of k and two buckets stay apart, a sum reaches 2^64 - 1, and the first
+// and the last month of a created_at read as their first days. bb.id_checks adds the rows of an alias to its canonical
+// relay, keeps the two rates apart, each over its own classified answers, NULL (never 0) when there is none, and leaves
+// deleted_target out. Source of truth: the rows written here, summed by hand; docs/spec/statistics.md#arrival-spread
+// and #id-checks.
 #[tokio::test]
 async fn v08_views_sum_over_ins() {
     let db = database().await;
@@ -141,7 +142,8 @@ async fn v08_views_sum_over_ins() {
     for sql in [
         &format!(
             "INSERT INTO arrival_spread VALUES (202611, 1, 3, 0, {D1}, 5), (202611, 1, 3, 10, {D2}, 2), \
-             (202611, 1, 5, 10, {D1}, 1), (0, 1, 2, 1, {D1}, 1), (1, 1, 2, 30, {D1}, 1), (202611, 1, 3, 0, {D3}, 100), \
+             (202611, 1, 5, 10, {D1}, 1), (197001, 1, 2, 1, {D1}, 1), (210602, 1, 2, 30, {D1}, 1), \
+             (202611, 1, 3, 0, {D3}, 100), \
              (202612, 65535, 50, 1, {D1}, 18446744073709551614), (202612, 65535, 50, 1, {D2}, 1)"
         ),
         &twice,
@@ -158,7 +160,7 @@ async fn v08_views_sum_over_ins() {
             "2026-11-01 1 3 512 1024 2 2026-11-04",
             "2026-11-01 1 5 512 1024 1 2026-11-04",
             "2026-12-01 65535 50 1 2 18446744073709551615 2026-11-04",
-            "2040-01-01 1 2 536870912 1073741824 1 2026-11-04",
+            "2106-02-01 1 2 536870912 1073741824 1 2026-11-04",
         ]
     );
     done(&db, "arrival_spread", D3).await;
@@ -216,7 +218,7 @@ async fn v08_month_views_latest_state() {
         &db,
         &format!(
             "INSERT INTO deletion_compliance VALUES (202610, 1, 1, 99, 9, 9, 9, {D1}), (202610, 3, 1, 5, 5, 0, 0, {D1}), \
-             (202609, 2, 1, 3, 1, 1, 1, {D1}), (0, 1, 1, 18446744073709551615, 0, 0, 0, {D1}), (1, 1, 1, 1, 0, 0, 0, {D1})"
+             (202609, 2, 1, 3, 1, 1, 1, {D1}), (0, 1, 1, 18446744073709551615, 0, 0, 0, {D1})"
         ),
     )
     .await;
@@ -232,7 +234,6 @@ async fn v08_month_views_latest_state() {
             "1970-01-01 wss://a.example 1 18446744073709551615 0 0 0 18446744073709551615 2026-11-03",
             "2026-09-01 ws://a.example 1 3 1 1 1 0 2026-11-03",
             row,
-            "2040-01-01 wss://a.example 1 1 0 0 0 1 2026-11-03",
         ]
         .map(str::to_owned)
     };

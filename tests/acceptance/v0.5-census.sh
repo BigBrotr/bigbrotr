@@ -16,7 +16,7 @@
 # SQL is the script's own, through lib.sh ch and pg on the staging folder (ClickHouse user admin, secrets/ch_admin).
 # The check first judges the run (docs/EXIT.md#runs): RUN_COMMIT is an ancestor of the commit under test with the same
 # record path (lib.sh run_commit); collect, census, maintain and the image of the `cli` service (the wrapper
-# ./bigbrotr runs it for `maintain rebuild`) are the build of RUN_COMMIT (the label org.opencontainers.image.revision
+# ./bigbrotr runs it for `rebuild`) are the build of RUN_COMMIT (the label org.opencontainers.image.revision
 # of their images). Printed, not judged (row 5 lists neither): the same containers as at RUN_START with oom_kill 0
 # (lib.sh no_oom) and no InsertRejected (lib.sh no_insert_rejected).
 # Pass values, one check each (docs/EXIT.md#v0.5 row 5):
@@ -58,7 +58,7 @@
 #   tests/acceptance/data/families.tsv, hypertuna.com, lang.relays.land) are printed; a class with no test since RUN_START adds no check (step 1 is kept 30 days).
 #   As the row says, a change into or out of `alias` with any reason counts: `relay alias` (operator), `relay block`
 #   and an import write no alias_tests row, so staging must have no such action during the run;
-# - a changed alias decision changes relay_day after `maintain rebuild relay_day` and no sightings row. Judged for
+# - a changed alias decision changes relay_day after `rebuild relay_day` and no sightings row. Judged for
 #   every relay A whose alias decision the live test changed since RUN_START and that has sightings rows with ins up
 #   to done_ins of relay_day and before the day of RUN_START (at least one such relay, else "run again"), in either
 #   direction: from `active` into an alias of B (B not an alias itself), or from `alias` back to `active` by a
@@ -85,7 +85,7 @@
 #   run with an older first_seen, such as a copy of A's rows under B, shows; the months that prune_log shows removed
 #   as a whole since RUN_START are left out; A is a relay with rows before the day of RUN_START), the same holds for ins up to the old done_ins before and after
 #   the rebuild, and no mutation of bigbrotr.sightings (ALTER UPDATE or DELETE, lightweight DELETE) was created since
-#   RUN_START (a prune with --kind, --author, --id or --import during the run also fails here: run again);
+#   RUN_START (a prune with --kinds, --author, --id or --import during the run also fails here: run again);
 # - at least 5 Tor relays with an `open` check `ok` or `fail` since RUN_START, by census or collect; a Tor relay is a
 #   relay whose URL host ends in .onion (the script's own test, not the product's `network`).
 # Tools: docker compose, docker, git, python3 with the module websockets (13 or later; Debian: python3-websockets),
@@ -417,13 +417,13 @@ before=$(ch "$d" "$sum") || acc_fail "cannot read bigbrotr.sightings"
 echo "$ACC_NAME: relays with a changed alias decision and old sightings: $(awk '$1 != $2 { n++ } END { print n + 0 }' "$RUN/judged.txt") into alias, $(awk '$1 == $2 { n++ } END { print n + 0 }' "$RUN/judged.txt") out of alias; removed months: ${removed:-none}"
 UUID="SELECT uuid FROM system.tables WHERE database = 'bigbrotr' AND name = 'relay_day'"
 uuid0=$(ch "$d" "$UUID") || acc_fail "cannot read system.tables"
-bb "$d" maintain rebuild relay_day > "$RUN/rebuild.log" 2>&1 < /dev/null || { tail -n 20 "$RUN/rebuild.log" >&2; acc_fail "maintain rebuild relay_day failed"; }
+bb "$d" rebuild relay_day > "$RUN/rebuild.log" 2>&1 < /dev/null || { tail -n 20 "$RUN/rebuild.log" >&2; acc_fail "rebuild relay_day failed"; }
 # The reload rebuilds every relay table (cli.md#rebuild): wait until no rebuild of relay_day is queued or running.
 waited=0
 while :; do
   n=$(pg "$d" "SELECT count(*) FROM job WHERE name = 'rebuild:relay_day' AND state IN ('queued', 'running')") || acc_fail "cannot read the job table"
   [ "$n" != 0 ] || break
-  [ "$waited" -lt 3600 ] || acc_fail "a rebuild:relay_day job is still queued or running 60 min after maintain rebuild relay_day"
+  [ "$waited" -lt 3600 ] || acc_fail "a rebuild:relay_day job is still queued or running 60 min after rebuild relay_day"
   sleep 10
   waited=$((waited + 10))
 done

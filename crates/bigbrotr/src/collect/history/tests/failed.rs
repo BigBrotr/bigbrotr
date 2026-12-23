@@ -175,6 +175,7 @@ fn closed(
         unserved: Vec::new(),
         tls: false,
         status,
+        compared: 0,
     }
 }
 

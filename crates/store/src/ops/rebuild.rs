@@ -5,10 +5,10 @@
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tokio_postgres::Client;
+use tokio_postgres::{Client, GenericClient};
 
 use super::bulk::Ids;
-use super::{Hooks, LOCATORS, open_postgres};
+use super::{Hooks, open_postgres};
 use crate::disk::DiskFreeMin;
 use crate::governor::{self, Bulk};
 use crate::pg::rows::derived::{self, Derived, State};
@@ -58,21 +58,6 @@ pub(super) fn insert(tbl: Locator, filter: &str) -> String {
         "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){tags_only}",
         tbl.as_str()
     )
-}
-
-/// The locator that `rebuild <name>` rebuilds, or the reason it refuses the name: no other table is a locator,
-/// a record table is never rebuilt (its rows come from relays), and the statistics tables come at v0.4. The binary
-/// prints the reason as a usage error (docs/spec/cli.md#rebuild: a record table exits 2).
-pub fn locator(name: &str) -> Result<Locator, String> {
-    LOCATORS
-        .into_iter()
-        .find(|l| l.as_str() == name)
-        .ok_or_else(|| {
-            format!(
-                "{name} is no locator: this build rebuilds id_index, tags, by_time and by_author, and never \
-                 a record table such as events, whose rows only relays give"
-            )
-        })
 }
 
 /// A point of a rebuild where a test acts (`Hooks`).
@@ -135,7 +120,7 @@ pub async fn run_with(
 ) -> Result<Rebuild, Error> {
     open_postgres(store).await?;
     let name = format!("rebuild:{}", tbl.as_str());
-    let Some(lock) = Lock::take(store, &name).await? else {
+    let Some(mut lock) = Lock::take(store, &name).await? else {
         return Ok(Rebuild::Busy);
     };
     // Each queued row (maintain's, prune's, the repair's) and each running one, whose process is dead as this session
@@ -202,6 +187,86 @@ pub async fn run_with(
     Ok(Rebuild::Done(doc))
 }
 
+/// The command that rebuilds `tbl` whole.
+pub(super) fn command(tbl: Locator) -> String {
+    format!("bigbrotr rebuild {}", tbl.as_str())
+}
+
+/// The locators whose last whole rebuild has not ended, or that a restore left empty: `state` is not `ok`, and a miss
+/// answers "index incomplete" until `run` of each has ended (docs/spec/data.md#locators).
+pub(super) async fn due(pg: &impl GenericClient) -> Result<Vec<Locator>, Error> {
+    let mut due = Vec::new();
+    for tbl in super::LOCATORS {
+        let row = derived::get(pg, tbl.as_str()).await?;
+        if row.is_some_and(|d| d.state != State::Ok) {
+            due.push(tbl);
+        }
+    }
+    Ok(due)
+}
+
+/// Marks each locator `rebuilding` in the transaction `pg` that loads the PostgreSQL files of a backup, which holds no
+/// locator: from the first row of the record on, only a whole rebuild gives its table the rows of every stored event.
+/// The rows go to `derived_state` with `copy_state` once the transaction is committed: one that rolls back leaves
+/// both engines empty, for the next restore.
+pub(super) async fn restored(pg: &impl GenericClient) -> Result<Vec<Derived>, Error> {
+    let mut rows = Vec::new();
+    for tbl in super::LOCATORS {
+        let row = with_state(pg, tbl, State::Rebuilding).await?;
+        derived::put(pg, &row).await?;
+        rows.push(row);
+    }
+    Ok(rows)
+}
+
+/// The `derived` row of `tbl` with `state`, now. For a locator the row holds only `state`: with no row, a first one.
+async fn with_state(pg: &impl GenericClient, tbl: Locator, state: State) -> Result<Derived, Error> {
+    let updated = SystemTime::now();
+    Ok(match derived::get(pg, tbl.as_str()).await? {
+        Some(d) => Derived {
+            state,
+            updated,
+            ..d
+        },
+        None => Derived {
+            tbl: tbl.as_str().to_owned(),
+            done_ins: 0,
+            epoch: 1,
+            canon: 0,
+            canon_removed: None,
+            kept_months: Vec::new(),
+            rolled: 0,
+            state,
+            updated,
+        },
+    })
+}
+
+/// The copy of `row` in `derived_state`.
+pub(super) async fn copy_state(store: &Store, row: &Derived) -> Result<(), Error> {
+    let ms = row
+        .updated
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    store
+        .clickhouse()
+        .query(
+            "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
+             SELECT ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
+        )
+        .bind(&row.tbl)
+        .bind(row.done_ins)
+        .bind(row.epoch)
+        .bind(row.canon)
+        .bind(row.canon_removed)
+        .bind(&row.kept_months)
+        .bind(row.state.as_str())
+        .bind(ms)
+        .execute()
+        .await
+        .map_err(ch_error(format!("write the state of {}", row.tbl)))
+}
+
 /// A partition id of `events` as a month: `YYYY-MM`, or the name of an overflow partition.
 fn shown(partition: &str) -> String {
     match partition {
@@ -251,50 +316,25 @@ impl Lock {
     }
 
     /// `state` of the `derived` row of `tbl`: first to `derived_state` in ClickHouse, then to PostgreSQL, the
-    /// authority (docs/spec/statistics.md#checkpoint). For a locator the row holds only `state`; a first rebuild
-    /// writes the row.
-    async fn state(&self, store: &Store, tbl: Locator, state: State) -> Result<(), Error> {
-        let updated = SystemTime::now();
-        let row = match derived::get(&self.0, tbl.as_str()).await? {
-            Some(d) => Derived {
-                state,
-                updated,
-                ..d
-            },
-            None => Derived {
-                tbl: tbl.as_str().to_owned(),
-                done_ins: 0,
-                epoch: 1,
-                canon: 0,
-                canon_removed: None,
-                kept_months: Vec::new(),
-                rolled: 0,
-                state,
-                updated,
-            },
-        };
-        let ms = updated
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    /// authority (docs/spec/statistics.md#checkpoint).
+    ///
+    /// The state `rebuilding` takes the place of the marked days of `tbl`: the run reads every row of `events` after
+    /// it. The marks go in its transaction, not at the end of the run: while a day is marked, a later skip of that day
+    /// writes no mark (`marked_day::mark`), and its bodies can land in a month that the run has read. A skip after this
+    /// writes a mark, which outlives the run.
+    async fn state(&mut self, store: &Store, tbl: Locator, state: State) -> Result<(), Error> {
+        let row = with_state(&self.0, tbl, state).await?;
         self.prove().await?;
-        store
-            .clickhouse()
-            .query(
-                "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-                 SELECT ?, ?, ?, ?, ?, ?, ?, fromUnixTimestamp64Milli(?)",
-            )
-            .bind(&row.tbl)
-            .bind(row.done_ins)
-            .bind(row.epoch)
-            .bind(row.canon)
-            .bind(row.canon_removed)
-            .bind(&row.kept_months)
-            .bind(row.state.as_str())
-            .bind(ms)
-            .execute()
-            .await
-            .map_err(ch_error(format!("write the state of {}", tbl.as_str())))?;
-        derived::put(&self.0, &row).await
+        copy_state(store, &row).await?;
+        let at = || pg_error(format!("write the state of {}", tbl.as_str()));
+        let tx = self.0.transaction().await.map_err(at())?;
+        if state == State::Rebuilding {
+            tx.execute("DELETE FROM marked_day WHERE tbl = $1", &[&tbl.as_str()])
+                .await
+                .map_err(at())?;
+        }
+        derived::put(&tx, &row).await?;
+        tx.commit().await.map_err(at())
     }
 
     /// Frees the lock before the session ends, so the next run of this process takes it at once.
@@ -309,33 +349,7 @@ impl Lock {
 
 #[cfg(test)]
 mod tests {
-    use super::{LOCATORS, locator, shown};
-
-    // Property: the names of the four locators are rebuilt and every other name is refused with a reason that names the
-    // locators and the record. Source of truth: the locator list of docs/spec/data.md#locators and the refusal of a
-    // record table in docs/spec/cli.md#rebuild.
-    #[test]
-    fn only_locators_are_rebuilt() {
-        for l in LOCATORS {
-            assert_eq!(locator(l.as_str()), Ok(l));
-        }
-        for name in [
-            "events",
-            "sightings",
-            "sessions",
-            "relay_day",
-            "by_arrival",
-            "",
-            "ID_INDEX",
-        ] {
-            let reason = locator(name).unwrap_err();
-            assert!(
-                reason.contains("id_index, tags, by_time and by_author"),
-                "{reason}"
-            );
-            assert!(reason.contains("record table"), "{reason}");
-        }
-    }
+    use super::shown;
 
     // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
     // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).

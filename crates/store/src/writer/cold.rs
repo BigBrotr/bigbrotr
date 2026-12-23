@@ -12,11 +12,14 @@ use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::permit::Permit;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Admitted;
-use bigbrotr_core::{Access, RelayId};
+use bigbrotr_core::{Access, RelayId, SessionId};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::watch;
 
-use super::{Change, CursorMove, Epoch, SIGHTING_BYTES, SessionRow, Stream, Writer};
+use super::{
+    Change, CursorMove, Epoch, Retention, SIGHTING_BYTES, SampleRow, SessionRow, Stream,
+    Transition, Writer,
+};
 use crate::calendar::{Month, partition};
 use crate::dedupe::{KnownId, Seen};
 
@@ -100,9 +103,9 @@ pub struct Cold {
     /// Per relay, the final rows and the `wanted` deletes that wait for its cold rows and the rows sent after one of
     /// them that move the same cursor, in the order they came.
     held: HashMap<RelayId, VecDeque<Held>>,
-    /// The samples of each session whose final row has not come yet: they go out with that row
+    /// What came for each session whose final row has not come yet: it goes out with that row
     /// (docs/spec/flow.md#cold-wait).
-    samples: HashMap<bigbrotr_core::SessionId, Vec<super::SampleRow>>,
+    beside: HashMap<SessionId, Beside>,
     /// The cold rows sent so far: the number of the next one.
     sent: u64,
     /// The `pinned` time of each relay as the epochs sealed so far leave it: the value of the cursor rows once the
@@ -136,9 +139,18 @@ struct Share {
     first: u64,
 }
 
+/// The rows of a session that are written only with its final row.
+#[derive(Default)]
+struct Beside {
+    samples: Vec<SampleRow>,
+    /// Written only when the final row is `ok`, as `retention`.
+    transitions: Vec<Transition>,
+    retention: Option<Retention>,
+}
+
 enum Held {
-    /// A final row, the change of its relay's live `pos` that rides with it, and its samples.
-    Final(SessionRow, Change, Vec<super::SampleRow>),
+    /// A final row, the change of its relay's live `pos` that rides with it, and the rows beside it.
+    Final(SessionRow, Change, Box<Beside>),
     /// A cursor move, and the number of cold rows sent before it that it waits for: 0 for a move without `wanted`
     /// deletes, which waits only for the held rows before it.
     Move(CursorMove, u64),
@@ -155,18 +167,28 @@ impl Held {
     }
 }
 
-/// A final row, the change of its relay's live `pos` and its samples into one epoch: the change commits in the
+/// A final row, the change of its relay's live `pos` and the rows beside it into one epoch: the change commits in the
 /// transaction that acknowledges the row (docs/spec/collect.md#live), and the samples are written with it
 /// (docs/spec/data.md#samples). A sample of another relay than its session's is a fault of collect: it is logged and
-/// not written.
-fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, samples: Vec<super::SampleRow>) {
+/// not written. The transitions and the retention row of a session that did not end `ok` are dropped: what the session
+/// found missing is no proof (docs/spec/data.md#transitions).
+fn push_final(open: &mut Epoch, s: SessionRow, pos: Change, beside: Beside) {
     if pos != Change::Keep {
         open.push_cursor(live(s.relay, pos, Change::Keep));
     }
+    let ok = s.status == Status::Ok;
     open.push_session(s);
-    for sample in samples {
+    for sample in beside.samples {
         if let Err(e) = open.push_sample(sample) {
             tracing::error!(error = %e, "a sample of collect refused");
+        }
+    }
+    if ok {
+        for t in beside.transitions {
+            open.push_transition(t);
+        }
+        if let Some(r) = beside.retention {
+            open.push_retention(r);
         }
     }
 }
@@ -194,7 +216,7 @@ impl Cold {
             quota: w.inputs.cold_quota,
             hold: false,
             held: HashMap::new(),
-            samples: HashMap::new(),
+            beside: HashMap::new(),
             sent: 0,
             pinned: w.pinned.iter().copied().collect(),
             published: w.cold.clone(),
@@ -250,9 +272,9 @@ impl Cold {
     /// one of its cursors: a clear of the live `pos` that passed a later set would lose the start of a gap
     /// (docs/spec/flow.md#move-order). A held row of the relay's other cursor does not hold it.
     pub fn session(&mut self, open: &mut Epoch, s: SessionRow, pos: Change) {
-        let samples = match s.status {
-            Status::Open => Vec::new(),
-            _ => self.samples.remove(&s.id).unwrap_or_default(),
+        let beside = match s.status {
+            Status::Open => Beside::default(),
+            _ => self.beside.remove(&s.id).unwrap_or_default(),
         };
         let wait = s.status != Status::Open
             && (s.streams(pos).any(|m| self.holds(s.relay, m))
@@ -261,16 +283,31 @@ impl Cold {
             self.held
                 .entry(s.relay)
                 .or_default()
-                .push_back(Held::Final(s, pos, samples));
+                .push_back(Held::Final(s, pos, Box::new(beside)));
         } else {
-            push_final(open, s, pos, samples);
+            push_final(open, s, pos, beside);
         }
     }
 
     /// A sample of a session, before its final row: it waits for that row and goes out with it. The samples of a
     /// session that never gets a final row (a crash, a stop) are never written (docs/spec/data.md#samples).
-    pub fn sample(&mut self, s: super::SampleRow) {
-        self.samples.entry(s.session).or_default().push(s);
+    pub fn sample(&mut self, s: SampleRow) {
+        self.beside.entry(s.session).or_default().samples.push(s);
+    }
+
+    /// A `gone` or a `back` of a session, before its final row: it goes out with that row, and only when the row is
+    /// `ok` (docs/spec/data.md#transitions).
+    pub fn transition(&mut self, t: Transition) {
+        self.beside
+            .entry(t.session)
+            .or_default()
+            .transitions
+            .push(t);
+    }
+
+    /// The horizon of a session, under the rule of `transition`.
+    pub fn retention(&mut self, r: Retention) {
+        self.beside.entry(r.session).or_default().retention = Some(r);
     }
 
     /// A cursor move: it waits behind the held rows of its relay that move its cursor, so it never lands before the
@@ -344,7 +381,7 @@ impl Cold {
                     continue;
                 }
                 match next {
-                    Held::Final(s, pos, samples) => push_final(open, s, pos, samples),
+                    Held::Final(s, pos, beside) => push_final(open, s, pos, *beside),
                     Held::Move(c, _) => open.push_cursor(c),
                 }
             }

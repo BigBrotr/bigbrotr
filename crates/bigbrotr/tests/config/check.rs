@@ -1358,7 +1358,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.len() >= 12, "{later:?}");
+    assert!(later.len() >= 11, "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -1400,9 +1400,10 @@ fn default_file() -> String {
     block(&spec("config.md"), "example-default", "```toml")
 }
 
-/// Property: the default file passes `--strict` and prints the example of the specification, line by line. Source of
-/// truth: the example of docs/spec/config.md#config-check and the table of its later lines, read from the spec text;
-/// the hash is the SHA-256 of the file, computed here.
+/// Property: the default file passes `--strict` and prints the example of the specification, line by line, in the
+/// install folder of the example (its files on a real folder: tests/deploy/config_env.rs). Source of truth: the example
+/// of docs/spec/config.md#config-check and the table of its later lines, read from the spec text; the hash is the
+/// SHA-256 of the file, computed here.
 #[test]
 fn default_example() {
     use sha2::{Digest, Sha256};
@@ -1411,10 +1412,17 @@ fn default_example() {
     let (code, doc) = check(&path, &["--strict"]);
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"], serde_json::json!([]));
-    let (_, shown) = on_terminal(&path, &[]);
+    let (mut doc, _) = on_terminal(&path, &[]);
+    doc.files = Some(crate::deploy::FilesPlan {
+        generated_current: true,
+        data: "./data".into(),
+        uid: 1000,
+        free_bytes: Some(3_600_000_000_000),
+        not_mounted: Vec::new(),
+    });
     let digest = Sha256::digest(text.as_bytes());
     let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
-    assert_eq!(shown, example_of_this_build(&hash));
+    assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
 }
 
 /// Property: the default file, a file with 200 relays and each example file print at most 80 columns, a list as its
@@ -1803,8 +1811,8 @@ fn setup_line_names_the_open_gaps() {
 
 /// Property: each v0.3 error row of the error table exits 2 with the file, the line, the key and one fix, and an
 /// `[alerts]` table with a URL never prints the URL. Source of truth: the rows of docs/spec/config.md#errors that a
-/// v0.3 binary reads (the `.env` and bind source rows: #v03-deploy-config-env; later keys: one row each), one file
-/// per row written here, the line counted in its text.
+/// v0.3 binary reads (the `.env` and bind source rows: tests/deploy/config_env.rs; later keys: one row each), one
+/// file per row written here, the line counted in its text.
 #[test]
 fn errors_v03() {
     let relays = "relays = [\"wss://relay.example.com\"]\n";

@@ -94,7 +94,7 @@ The schema follows the same rule: each engine has one schema file, which a schem
 
 Words: `deprecat-`, `legacy-`, `compat-`, `obsolete-`, `old_`, `_v2`.
 
-Dead code: `crates/bigbrotr/src/alerts/rules_file.rs` (#559), `crates/bigbrotr/src/config/role.rs` (#2414), `crates/net/src/addr/cdn.rs` (the build script).
+Dead code: `crates/bigbrotr/src/config/role.rs` (#2414), `crates/net/src/addr/cdn.rs` (the build script).
 
 A failure names the file, the line and the rule. The v1.0 exit runs the test again on the release commit ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 16).
 
@@ -266,7 +266,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
 | presence | the answer to "did relay R have event E at instant T": one of four words | `presence`; `bigbrotr.event_relays/1`; `bb.presence(relay, id, at)`, `bb.presence_of(id, at)` | the four words | head `presence`; `--presence` | all | `state`; "seen" as a field |
-| served | the relay sent the event (`live`, `req` or `import`) and no later `gone` | `served` | "served by" | "served on 4" | all | "has it", "holding it now" (a sighting does not say that the relay still has it) |
+| served | the relay sent the event (`live`, `req` or `import`), and no removal of it there is in force ([data.md#presence](data.md#presence)) | `served` | "served by" | "served on 4" | all | "has it", "holding it now" (a sighting does not say that the relay still has it) |
 | announced | the relay listed the id in a NIP-77 set and never sent it | `announced` | "announced by" | "announced on 1" | all | "advertised", "claimed" |
 | absent | a closed session covered the event's time without it, or it is gone; always with its proof | `absent`, `absent_as_of_ms`, `proof` | "absent at the last check on" | head `PRESENCE` `absent` | all | "missing", "not found on", "does not have it" |
 | unknown | no proof either way; always with one reason: `not_asked`, `refused`, `not_provable`, `restricted_kind`, `removed` | `unknown`, `reason`, `unknown_by_reason` | "not asked", "unknown: refused", "cannot be proved", "restricted kind", "removed here" | "unknown on 34: not asked 29 · …" | all | zero, "no data", "failed" |

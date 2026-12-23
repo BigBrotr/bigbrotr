@@ -11,6 +11,7 @@ use super::plural;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
 use crate::config::{Finding, GIB, NO_FILE, Setting, kinds};
+use crate::deploy::{self, FilesPlan};
 use crate::doc::{ConfigCheckDoc, FilterPlan, Threshold};
 
 /// The columns of the values on a terminal: a key starts at 2, its value and its origin here.
@@ -48,10 +49,12 @@ pub(crate) fn config_check(doc: &ConfigCheckDoc, style: &Style) -> String {
         );
         if refused {
             let _ = write!(count, " in {}.", file(doc, style));
-            // The checks across keys give `collect-share`, and `secret-file` is no error of the file: with these alone
-            // they ran.
-            let ran = ["collect-share", "secret-file"];
-            if doc.errors.iter().any(|f| !ran.contains(&f.rule.as_str())) {
+            // The checks across keys give `collect-share`; `secret-file` and the rules of the install folder are no
+            // errors of the file: with these alone they ran.
+            let ran = |rule| {
+                ["collect-share", "secret-file"].contains(&rule) || deploy::RULES.contains(&rule)
+            };
+            if doc.errors.iter().any(|f| !ran(f.rule.as_str())) {
                 count.push_str(" Checks across keys did not run.");
             }
             count.push_str(" Nothing was started.");
@@ -263,6 +266,37 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
             summary(s, style, "setup", &[format!("{gaps}{DOT}{how}")]);
         }
     }
+    if let Some(files) = &doc.files {
+        let lines = file_lines(files);
+        if style.tty {
+            summary(s, style, "files", &lines);
+        } else {
+            summary(s, style, "files", &[lines.join(DOT)]);
+        }
+    }
+}
+
+/// Whether the generated files are those of this file, and who owns the folders that the services write in.
+fn file_lines(files: &FilesPlan) -> Vec<String> {
+    let block = if files.generated_current {
+        ".env generated block matches"
+    } else {
+        "generated files stale"
+    };
+    let mut lines = vec![block.to_owned()];
+    if files.not_mounted.is_empty() {
+        lines.push(format!(
+            "bind sources under {} owned by uid {}",
+            files.data, files.uid
+        ));
+    }
+    lines.extend(
+        files
+            .not_mounted
+            .iter()
+            .map(|folder| format!("{folder} is not mounted here: its owner is not checked")),
+    );
+    lines
 }
 
 fn lines(text: &str) -> Vec<String> {
@@ -387,7 +421,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     ];
     summary(s, style, "collect", &collect);
 
-    let disk = [
+    let mut disk = vec![
         format!(
             "inserts refused at {} free{DOT}live stops at {}",
             free(&d.refuse),
@@ -395,6 +429,19 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         ),
         format!("history stops at {}", free(&d.history_stop)),
     ];
+    if let Some(FilesPlan {
+        data,
+        free_bytes: Some(free),
+        ..
+    }) = &doc.files
+    {
+        // TB from 10^12 B, with the decimal of the thresholds.
+        let (free, unit) = match free / 1000 {
+            thousandth if thousandth >= crate::config::GB => (thousandth, "TB"),
+            _ => (*free, "GB"),
+        };
+        disk.push(format!("{data} has {} {unit} free", gb1(free)));
+    }
     summary(s, style, "disk", &disk);
 
     let mut history = match t.bandwidth_bytes_per_s {
@@ -445,6 +492,9 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
     ] {
         let _ = writeln!(s, "{k}\t{}\tcomputed", free(v));
     }
+    if let Some(free) = doc.files.as_ref().and_then(|f| f.free_bytes) {
+        let _ = writeln!(s, "files.free_bytes\t{free}\tcomputed");
+    }
 }
 
 /// `--kinds`: the level of each kind asked, its rule, origin and class, then what the filters ask for.
@@ -486,7 +536,7 @@ fn finding(
     let no_file = f.rule == NO_FILE;
     let file = file(doc, style);
     let place = match (f.line, f.column) {
-        _ if no_file => String::new(),
+        _ if no_file || deploy::RULES.contains(&f.rule.as_str()) => String::new(),
         (Some(l), Some(c)) => format!("{file}:{l}:{c}: "),
         _ => format!("{file}: "),
     };

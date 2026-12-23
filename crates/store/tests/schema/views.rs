@@ -8,7 +8,7 @@ use bigbrotr_store::testkit::TempDb;
 
 use crate::fixture::{
     self, C_MAX, C1, E1, E2, E3, E4, E5, E6, E7, E8, F1, HOUR, INS, INS_NEW, INS_OLD, NOV, P1, P2,
-    S0,
+    PRUNE_DAY, S0,
 };
 use crate::presence::{Answer, presence, presence_of, removal};
 
@@ -74,8 +74,10 @@ async fn views_exact_after_replay() {
         ]
     );
 
-    // bb.event row for row against events grouped by its key, the version rule written out: the highest ver
-    let event = "SELECT formatRowNoNewline('TSV', *) AS r FROM bb.event ORDER BY r";
+    // bb.event row for row against events grouped by its key, the version rule written out: the highest ver. The marks
+    // have a test beside the job that fills their table.
+    let event = "SELECT formatRowNoNewline('TSV', * EXCEPT (deletion_requested, expired, vanish_requested)) AS r \
+                 FROM bb.event ORDER BY r";
     let grouped = "SELECT formatRowNoNewline('TSV', lower(hex(id)), lower(hex(pubkey)), kind, created_at, \
                      argMax(tags, ver), if(argMax(level, ver) = 'full', argMax(content, ver), NULL), \
                      if(argMax(level, ver) = 'meta', NULL, lower(hex(argMax(sig, ver)))), argMax(level, ver), \
@@ -748,13 +750,27 @@ async fn feed_exact_at_any_copy_count() {
 // Property: bb.coverage is the union of the written windows of the closed sessions of one method and access on every
 // address of the canonical relay, less their saturated seconds and the months that a prune_log row removed, with their
 // events or their sightings only; an open session and another access add nothing; two windows that touch join; a prune
-// of some events of a window, by kind, author or id, leaves it covered. Source of truth: the sessions of the fixture
-// and the rules of docs/spec/data.md#sessions and #presence, worked out by hand.
+// of some events of a window, by kind, author or id, leaves it covered. The rows of coverage_span are of the day before
+// the removal, and that of relay b still stands under its alias, as before the next rebuild. Source of truth: the
+// sessions of the fixture and the rules of docs/spec/data.md#sessions and #presence, worked out by hand; the job has
+// its own test.
 #[tokio::test]
 async fn coverage_unions_closed_windows() {
     let db = TempDb::new().await;
     fixture::write(&db).await;
     fixture::again(&db).await;
+    db.clickhouse()
+        .query_raw(&format!(
+            "INSERT INTO coverage_span (relay, access, method, spans, holes, as_of) VALUES \
+             (4, 'anon', 'req', [({NOV} - 100, {NOV} + 100, []), ({C1} - 1000, {C1} + 1000, []), \
+                                 ({C1} + 5000, {C1} + 6000, [])], [{C1} + 5500], {PRUNE_DAY}), \
+             (4, 'anon', 'neg', [({C1} + 1000, {C1} + 2000, [])], [], {PRUNE_DAY}), \
+             (4, 'auth', 'req', [({C1} + 9000, {C1} + 9500, [])], [], {PRUNE_DAY}), \
+             (3, 'anon', 'req', [({C1} - 5000, {C1} + 5000, [])], [], {PRUNE_DAY})"
+        ))
+        .execute()
+        .await
+        .unwrap();
     let coverage = |relay: &'static str, method: &'static str, access: &'static str| {
         let db = &db;
         async move {
@@ -763,7 +779,7 @@ async fn coverage_unions_closed_windows() {
                     db,
                     &format!(
                         "SELECT t_from, t_to, sessions FROM bb.coverage(relay = '{relay}', method = '{method}', \
-                         access = '{access}')"
+                         access = '{access}') WHERE as_of = '2026-12-01'"
                     ),
                 ))
                 .fetch_all::<(u64, u64, u64)>()
@@ -1239,10 +1255,11 @@ fn declared(create: &str) -> Vec<(String, String, String)> {
         .collect()
 }
 
-// Property: the views are exactly the base and lookup views of v0.3, bb.relay_health_day of v0.5 and the statistics views
-// of v0.8 and v0.10, each with a comment and a comment on every column, and each column a reader gets has the name and type that the view declares.
-// Source of truth: the list of views of docs/spec/data.md#views, and the result columns that the engine gives the reader
-// (DESCRIBE of a SELECT * through the view), against the column list of its CREATE text.
+// Property: the views are exactly the base and lookup views of v0.3, the statistics and current-state views of v0.4,
+// bb.relay_health_day of v0.5 and the statistics views of v0.8 and v0.10, each with a comment and a comment on every
+// column, and each column a reader gets has the name and type that the view declares. Source of truth: the list of views
+// of docs/spec/data.md#views, and the result columns that the engine gives the reader (DESCRIBE of a SELECT * through
+// the view), against the column list of its CREATE text.
 #[tokio::test]
 async fn views_declare_their_columns() {
     let db = TempDb::new().await;
@@ -1260,9 +1277,19 @@ async fn views_declare_their_columns() {
     assert_eq!(
         names,
         [
+            "active_authors",
             "arrival_spread",
             "author_counts",
+            "author_day",
+            "author_kind",
+            "author_relay",
             "coverage",
+            "coverage_month",
+            "current",
+            "current_follows",
+            "current_profile",
+            "current_relay_list",
+            "deletion",
             "deletion_compliance",
             "derived_state",
             "event",
@@ -1270,17 +1297,28 @@ async fn views_declare_their_columns() {
             "events_of",
             "feed",
             "follow_span",
+            "follows",
             "help",
             "id_checks",
+            "kind_day",
             "mutes",
             "no_holder_left",
+            "overlap",
             "presence",
             "presence_of",
             "rank",
             "rank_runs",
             "relay",
             "relay_check_latest",
+            "relay_day",
+            "relay_declared",
             "relay_health_day",
+            "relay_kind_month",
+            "relay_list",
+            "relay_span",
+            "replication",
+            "replication_month",
+            "seen_on_no_other",
             "selective_absence",
             "selective_absence_author",
             "session",
@@ -1288,6 +1326,7 @@ async fn views_declare_their_columns() {
             "sightings_of",
             "spot_check",
             "tagged",
+            "write_relay_span",
             "zap_month",
             "zap_signer_month",
         ]

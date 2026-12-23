@@ -103,6 +103,11 @@ pub(crate) enum Command {
     #[command(subcommand)]
     Key(KeyCmd),
     /// Print shell completions
+    #[command(after_help = "Install:
+  bash  bigbrotr completions bash > ~/.local/share/bash-completion/completions/bigbrotr
+  zsh   bigbrotr completions zsh > ~/.zfunc/_bigbrotr
+        in ~/.zshrc, before compinit: fpath+=~/.zfunc
+  fish  bigbrotr completions fish > ~/.config/fish/completions/bigbrotr.fish")]
     Completions {
         /// The shell
         #[arg(value_enum)]
