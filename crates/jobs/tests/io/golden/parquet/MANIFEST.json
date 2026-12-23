@@ -202,10 +202,10 @@
     },
     {
       "path": "views.sql",
-      "bytes": 2746,
+      "bytes": 11603,
       "rows": null,
       "created_at": null,
-      "sha256": "c4af42f642525e9da860968a139b5858d5a53dee69fc300635a35de6937f397f"
+      "sha256": "2d7942a55cf69074d6c7e0228953897266220960e0e6bf83e4c58446ea9937b2"
     }
   ]
 }

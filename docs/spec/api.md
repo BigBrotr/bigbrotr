@@ -367,9 +367,7 @@ Release: v0.2 (`status`); v0.3 (`event`, `sightings`, `relays`, `relay`, `sessio
 |---|---|---|---|
 | `src` (`0`: this installation); `"session": 0` of an imported sighting; `address`; `transitions[].state` | `import_id` (`null`: this installation); `"session": null`; `alias` (absent when the relay's own URL produced the sighting); `change` | an item of `bigbrotr.sightings/1`, which becomes `bigbrotr.event_relays/1` | #2395 |
 | `bigbrotr.sightings/1`; `GET /v1/events/{id}/sightings`; `links.sightings`; `event --absence` | `bigbrotr.event_relays/1`; `GET /v1/events/{id}/relays`; `links.relays`; `event --relays` | [Relays of an event](#res-event-relays) | #2395 |
-| `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | #692 (the views of v0.4); a view of v0.8 or v0.10 takes the names with the issue that builds it |
-| the columns `deleted`, `vanished` | `deletion_requested`, `vanish_requested` | `bb.event`, `bb.current_*` | #692 |
-| `seen_only_here` | `seen_on_no_other` | `bb.seen_on_no_other` | #692 |
+| `k`, `n`, `b`, `bytes`, `relay_url` and `r2_url`, `first_ca`, `last_ca`, `posts`, `ins`, a month as `YYYYMM`, in the column lists of the views in `statistics.md` | `relays`, `events`, a bucket as its two bounds (`*_min` and `*_max` for a closed range of a count, `from_*` and `to_*` for a range of a measure), `content_bytes`, `relay_a` and `relay_b`, `first_created_at`, `last_created_at`, `notes`, `insert_day`, a month as the `Date` of its first day | the statistics views ([data.md#views](data.md#views), the row `bb.<statistics table>`) | a view of v0.5, v0.8 or v0.10 takes the names with the issue that builds it |
 | an item of `replication` and of `delay` per bucket | one item per month and kind, with its headline numbers and the histogram in `buckets` ([Statistics](#res-stats), "One item, one month and kind") | `bigbrotr.stats.replication/1`, `bigbrotr.stats.delay/1` | #700; #746 |
 | the filter keys `addresses` and `order` (`created`, `arrival`) | `coordinates` and `sort` (`created_at`, `arrived_ms`) | the filter of the query core; `bigbrotr query` | #2402 |
 | `GET /v1/count`; `…/-/docs`, `links.docs` | `GET /v1/events/count`; `…/-/nip11`, `links.nip11` | the example of [Counts](#counts); `bigbrotr.relay/1` and the example of [census.md#reading](census.md#reading) | #787; #2324 |
@@ -1884,7 +1882,7 @@ Rules:
 - **A view has the names and the types of the documents.** A column is named as the field of the JSON item that holds the same value (`relay`, `insert_day`, `events`, `relays`, `content_bytes`, `first_seen`), never as the storage key of the table behind it (`ins`, `src`, `n`, `k`, `b`). A day is a `Date`; a month is the `Date` of its first day, so it compares with a date and stands on a chart axis; a share is 0 to 1. Where a document has `null`, the view has `NULL`, never an empty string, a zero or the year 1970. So a reader who learned a name from a document writes it in SQL, and a query written on the instance runs on an export ([data.md#views](data.md#views), [#names](#names)).
 - **The views describe themselves.** `bb.help` has one row per view: `view`, `family` (`lookup`, `statistics`, `scan`), `parameters`, `answers` (the question in one sentence), `cost` and `example` (a query that runs). `schema docs` prints the same row in the section of the view. A lookup view takes parameters and so shows no column in `system.columns`: `SELECT * FROM bb.help` is the first query of a notebook and of an agent.
 - The views are a public interface from v0.3, settled at the tag `0.1.0` and frozen at v1.0 ([Versioning](#versioning)). The raw tables are not: they change with migrations.
-- Every view has a test on real engines, and the same test runs on the DuckDB form of the views over an export ([Export files](#export)).
+- Every view has a test on real engines, and for each view that a folder has ([data.md#views](data.md#views), "Not in a folder") the same test runs on its DuckDB form over an export ([Export files](#export)).
 - A view must stay within 1.2 times the time of the raw-table query on the recipe queries; a test measures it.
 
 The setting inside a view definition works on ClickHouse 26.8: the scan through a view that sets it took 1.1 s and 634 MiB, as without the view (measured, [data.md#exact-counts](data.md#exact-counts)), and the view runs for a `readonly = 1` user ([The reader users](#sql-limits)). What the v0.3 test above still checks is the full-density month under the reader limits.
@@ -1894,23 +1892,22 @@ Release: v0.3 (base and lookup views); v0.4 (statistics, coverage and current-st
 <a id="sql-questions"></a>
 ### Question → view
 
-**Earlier names.** The text and the example of this section print some names as the binary has them today; [The names that change with their issue](#names) gives each its name and the issue that changes it.
-
 The first page of the SQL reference. A researcher finds the question, then the view. Statistics views come first; scan views are last and marked slow.
 
 | Question | View | Speed | From |
 |---|---|---|---|
 | Events per day and kind | `bb.kind_day` | ms | v0.4 |
-| On how many relays the events of a month were seen at any time, held at the last audit, or over distinct content groups, with the relays that covered it | `bb.replication`, `bb.replication_month`, `bb.coverage_month` | ms | v0.4 |
+| On how many relays the events of a month were seen at any time, held at the last audit, or over distinct content groups, with the relays that covered it | `bb.replication`, `bb.replication_month`; each relay: `bb.coverage_month` | under 1 s | v0.4 |
 | Daily, weekly and monthly active authors (no gift-wrap key) | `bb.active_authors` | ms | v0.4 |
 | New events per relay and day | `bb.relay_day` | ms | v0.4 |
-| Events seen on only one collected relay, by whether the author declares it | `bb.seen_only_here`, with `bb.coverage_month` for the denominator | ms | v0.4 |
-| Kinds per relay and month | `bb.relay_kind_month` | ms | v0.4 |
+| Events seen on only one collected relay, by whether the author declares it | `bb.seen_on_no_other`, which carries its denominator | under 1 s | v0.4 |
+| Kinds per relay and month; the oldest and the newest event of each relay | `bb.relay_kind_month`; `bb.relay_span` | ms | v0.4 |
 | How long after `created_at` events arrive live, by kind; late first live arrivals by class | `bb.delay_first` | ms | v0.5 |
-| Which relays hold the same events | `bb.overlap` | ms | v0.4 |
+| Which relays hold the same events | `bb.overlap` | under 1 s, with a month | v0.4 |
 | How much history each relay gave, per month | `bb.coverage_month` | ms | v0.4 |
-| Deletion and vanish requests per month, and the current events they mark | `bb.kind_day` (kinds 5 and 62), `bb.deletion`, `bb.current_*` | ms | v0.4 |
-| Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | ms | v0.4 |
+| Deletion and vanish requests per month, and the current events they mark | `bb.kind_day` (kinds 5 and 62), `bb.deletion`, `bb.current_*` | ms; seconds for `bb.deletion` and `bb.current_*` | v0.4 |
+| Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | seconds: they read every row. One key in ms: `bigbrotr.author_relay` by `pk8`, `bigbrotr.follows` by `dst`, `bigbrotr.relay_list` and `bigbrotr.write_relay_span` by `pubkey`, each `= unhex('…')` | v0.4 |
+| Authors active in any range of days; the kinds of every author; how many of the events on a relay come from authors who list it | `bb.author_day`, `bb.author_kind`; `bb.relay_declared` | seconds; ms for `bb.relay_declared` | v0.4 |
 | Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; one row per transition: `bb.transition` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |
 | Arrival spread across relays; answers to id checks; deletion compliance; events no audited holder still has; author-selective absence | `bb.arrival_spread`, `bb.id_checks`, `bb.deletion_compliance`, `bb.no_holder_left`, `bb.selective_absence`, `bb.selective_absence_author`; one row per asked id: `bb.spot_check` | ms | v0.8 |
@@ -1921,7 +1918,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Which relays had an event, first seen when | `bb.sightings_of(id)` | ms | v0.3 |
 | Did relay R have event E at instant T | `bb.presence(relay, id, at)` | ms | v0.3 |
 | Everything of one author; events with a tag | `bb.events_of(author, kinds)`, `bb.tagged(name, value)` | ms | v0.3 |
-| The current profile, follow list, relay list | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list` | ms | v0.4 |
+| The current profile, follow list, relay list of every author; the current version of each coordinate | `bb.current_profile`, `bb.current_follows`, `bb.current_relay_list`; `bb.current` | seconds: they read the whole kind. One author: `bb.events_of(author, kinds)`, newest first, in ms (recipe 3) | v0.4 |
 | Events in the record that requests mark; active authors or the overlap of two relays at an earlier cut | `bb.event`, `bb.sighting` (recipes 11 to 13) | slow: always with a kind and a `created_at` range | v0.4 |
 | Anything else over events and sightings | `bb.event`, `bb.sighting` | slow: always with a kind and a `created_at` range | v0.3 |
 | Anything else over sessions | `bb.session` | slow: always with a relay (`relay_id`, its registry number) | v0.3 |
@@ -1945,7 +1942,9 @@ ORDER BY first_seen LIMIT 6;
 
 -- 3. The latest profile of an author (q-23)
 SELECT created_at, JSONExtractString(content, 'name') AS name, JSONExtractString(content, 'nip05') AS nip05
-FROM bb.current_profile WHERE pubkey = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742';
+FROM bb.events_of(author = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742', kinds = [0])
+WHERE created_at <= toUnixTimestamp(now()) + 86400
+ORDER BY created_at DESC, id LIMIT 1;
 
 -- 4. Summary of an author (q-7)
 SELECT count() AS events, toDate(toDateTime(min(created_at))) AS first, toDate(toDateTime(max(created_at))) AS last,
@@ -1964,8 +1963,8 @@ FROM bb.tagged(name = 't', value = 'bitcoin')
 WHERE created_at >= 1796083200 AND created_at < 1796774400
 GROUP BY day ORDER BY day;
 
--- 7. On how many relays an event was seen at any time, by kind, in one month (q-64); its denominator is recipe 9 for that month
-SELECT kind, relays, events
+-- 7. On how many relays an event was seen at any time, by kind, in one month, with the relays that covered it (q-64)
+SELECT kind, relays, events, relays_covered, relays_collected
 FROM bb.replication
 WHERE month = '2026-11-01' AND kind IN (0, 1, 3, 7, 10002)
 ORDER BY kind, relays;
@@ -2013,7 +2012,7 @@ GROUP BY relay, kind
 ORDER BY relay, kind;
 ```
 
-Live `first_seen` is the local receive time: the clock offset alert `ClockOffset` (above 100 ms, [flow.md](flow.md)) bounds the error of recipe 8. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured); the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
+Live `first_seen` is the local receive time: the clock offset alert `ClockOffset` (above 100 ms, [flow.md](flow.md)) bounds the error of recipe 8. Recipe 3 takes the newest stored version that is not dated more than a day ahead of now. `bb.current_profile` gives the current one of every author by the rule of [data.md#current-state](data.md#current-state), which compares the date with the arrival, and reads the whole kind for it. Recipe 7 reads the statistics table in milliseconds (all months 19 ms, measured) and its denominators from `relay_kind_month` in under 1 s; the raw form over `bb.sighting` reads one month in about 6 min (estimate) and is kept only as the test that the table is right. A recipe over a whole archive with no kind and no range hits the profile time limit by design. The view names of recipes 7 and 9 are those of [data.md#views](data.md#views). Recipe 14 shows which relays serve the restricted kinds to a reader without AUTH; that is itself an observation, and collection never leaves these kinds out ([collect.md#restricted](collect.md#restricted)). It scans one month of `bb.sighting`, like recipe 13.
 
 <a id="reference-analyses"></a>
 **The reference analyses A01 to A08.** They are the eight query shapes of the project's first analysis, exposed private keys (the string `nsec1` in events). They read only `bb.event`, `bb.sighting`, `bb.current_profile` and `bb.current_follows`, which an export folder holds in its DuckDB form, so each runs in ClickHouse and in DuckDB. They count no `bb.relay` row and never split sightings by `method` or `import_id`, because an import changes both by design ([data.md#import](data.md#import)). The set `S` is the authors of the events that A02 or A03 find. `T` is the end of the cut of the export (the first second after the day `cut.as_of` of its manifest), so a run gives the same numbers on both sides; a script puts `T` in place of the number 1796813892 in A08. Each analysis has one result: its rows in the order of its `ORDER BY`. Two runs agree when each of A01 to A08 returns the same rows.
@@ -2122,7 +2121,7 @@ $ cd ./exports/2026-11 && duckdb -init views.sql
 D SELECT kind, level, count(*) AS events, count(content) AS with_content FROM bb.event GROUP BY ALL ORDER BY kind;
 ```
 
-DuckDB starts in the folder: `views.sql` names the files from there. A query written against the instance's `bb.*` views runs on the export with no change. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
+DuckDB starts in the folder: `views.sql` names the files from there. A query written against the instance's `bb.*` views runs on the export with no change, for the views that a folder can give ([data.md#views](data.md#views), "Not in a folder"); a lookup view takes its parameters with `:=`, `FROM bb.event_by_id(id := '…')`. Measured reference: the test corpus, 167.4 M events and 3.86 G sightings, takes 111 GB in Parquet (measured).
 
 Exit tests: an export read with DuckDB has the schema and counts of its manifest; export then import gives the same rows ([data.md](data.md)); two exports of the same cut have equal file lists and checksums ([../EXIT.md#v0.4](../EXIT.md#v0.4) row 4). At size, the full-density month goes through export and import in several orders with equal rows ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 6).
 
