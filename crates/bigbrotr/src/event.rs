@@ -232,7 +232,7 @@ fn refused(e: &LookupError, input: &Input) -> Failure {
                 Vec::new(),
             )
         }
-        LookupError::IndexIncomplete => {
+        LookupError::IndexIncomplete(_) => {
             let scan = match input {
                 Input::Event(id) | Input::Hex(id) => {
                     format!("bigbrotr event {} --scan --since 30d", hex(id))
