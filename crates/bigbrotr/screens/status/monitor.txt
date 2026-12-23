@@ -1,6 +1,8 @@
 $ bigbrotr status
 verdict   ok · nothing to do
-bigbrotr 0.1.0 · 2027-05-12 08:54 UTC
+bigbrotr 0.1.0 · up 1 min · 2027-05-12 08:54 UTC
+census    ● running   no round has ended yet
+maintain  ● running   no job is planned
 stored    about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M · yesterday 3.0 M
 disk      412 GB used · 3.19 TB free

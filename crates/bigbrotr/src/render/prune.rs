@@ -157,6 +157,17 @@ fn drop_plan(s: &mut Screen<'_>, doc: &PruneDoc, style: &Style) {
             ],
         );
     }
+    // History asks for none of these months again.
+    if let Some(since) = &doc.since {
+        let since = inert(since);
+        s.row(
+            "check",
+            &[vec![format!(
+                "bigbrotr.toml: since = \"{since}\" {}",
+                style.ok()
+            )]],
+        );
+    }
 }
 
 /// `49 months, 2020-11 → 2024-12`.

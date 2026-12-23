@@ -4,9 +4,9 @@
 use super::super::form::{age_between, count, counted, minute};
 use super::super::inert::{inert, inert_field};
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, last_tick, relays as relay_count, runs, start};
+use super::{LABEL, LOG, NO_COLLECT, last_tick, late, relays as relay_count, runs, start};
 use crate::cli::Style;
-use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit, RevisitReason};
+use crate::status::relays::{Backoff, PauseState, PausedHost, RelaysDoc, Revisit};
 
 /// The items of a group on a terminal.
 const SHOWN: usize = 10;
@@ -80,6 +80,10 @@ fn answer(s: &mut Screen<'_>, doc: &RelaysDoc, style: &Style) {
         );
         return;
     }
+    if let Some(late) = late(state, doc.heartbeat_age_s.unwrap_or(0), None) {
+        s.answer(&format!("{late} The lists are of its last tick."), &[LOG]);
+        return;
+    }
     let hosts = |state: PauseState| {
         let of = doc.paused.iter().filter(|p| p.state == state);
         of.map(|p| n(p.relays.len())).sum::<u64>()
@@ -146,13 +150,18 @@ fn group(
     }
 }
 
+/// Why a relay has no live socket, from the word of its row.
+pub(crate) fn beyond(reason: Option<&str>) -> &'static str {
+    match reason {
+        Some("live_budget") => "over the limit of live relays",
+        Some("address_cap") => "over the limit of live relays at one address",
+        _ => "over the limit of live relays, or of live relays at one address",
+    }
+}
+
 fn revisit(r: &Revisit) -> Item {
-    let reason = match r.reason {
-        RevisitReason::LiveBudgetOrAddressCap => {
-            "over the limit of live relays, or of live relays at one address"
-        }
-    };
-    (inert(&r.url), vec![reason.to_owned()])
+    let reason = beyond(r.reason.as_deref()).to_owned();
+    (inert(&r.url), vec![reason])
 }
 
 fn paused(style: &Style, p: &PausedHost, now_ms: i64) -> Item {

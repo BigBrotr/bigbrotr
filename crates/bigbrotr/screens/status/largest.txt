@@ -13,7 +13,8 @@ collect   ○ stale     last tick 115740740 d 17 h ago, its last numbers:
                       4,294,967,295 wait · 4,294,967,295 refuse
                       4,294,967,295 are read once a day
                       10000000000000.0 events/s stored
-                      live 1000000000.0 s behind !
+                      live 1000000000.0 s behind for 2 min, an alert after 5 min
+                      !
           fix: docker compose up -d collect
 census    ● running   last check 4 min ago
 maintain  ● idle      next: backup in 12 min · verify in 42 min
@@ -37,28 +38,28 @@ alerts    CollectionPaused · critical · since 1970-01-01 00:00 UTC
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC
+          BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC
+          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          TextIndexStopped · critical · since 1970-01-01 00:00 UTC
+          TextIndexStopped · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          RecordPartBroken · critical · since 1970-01-01 00:00 UTC
+          RecordPartBroken · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
@@ -75,28 +76,28 @@ warnings  CollectionPaused · critical · since 1970-01-01 00:00 UTC
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC
+          BackupVerifyFailed · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC
+          HistoryCreditZero · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          TextIndexStopped · critical · since 1970-01-01 00:00 UTC
+          TextIndexStopped · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
                  aaaaaaaaaaa
-          RecordPartBroken · critical · since 1970-01-01 00:00 UTC
+          RecordPartBroken · critical · since 1970-01-01 00:00 UTC · x
             fix: bigbrotr config env && docker compose up -d
                  bigbrotr relay show
                  wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

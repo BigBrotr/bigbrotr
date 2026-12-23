@@ -490,7 +490,7 @@ mod schema {
         let (code, stdout, stderr) = run(&["schema", "openapi"]);
         assert_eq!((code, stdout.as_str()), (Some(2), ""));
         assert!(
-            stderr.contains("schema openapi is not in this build"),
+            stderr.contains("schema openapi does not run yet"),
             "{stderr}"
         );
     }

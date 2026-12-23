@@ -16,7 +16,6 @@ use bigbrotr_census::installation::Installation;
 use bigbrotr_census::places::Places;
 use bigbrotr_census::{cycle, status};
 use bigbrotr_core::Level;
-use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -117,7 +116,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                 tokio::spawn(heartbeat.run(bigbrotr_store::governor::Every::new(), stopped));
             match held.seed(&list, env!("CARGO_PKG_VERSION"), now_ms()).await {
                 Ok(entered) => tracing::info!(entered, "the seed list is read"),
-                Err(e) => return ended_with(&e, out),
+                Err(e) => return Failure::exit(e.problem(), e.exit_code()).print(out),
             }
             tracing::info!(
                 round = held.first(),
@@ -155,7 +154,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
                     tracing::info!("census stopped: the last closed round is committed");
                     0
                 }
-                (Err(e), _) => ended_with(&e, out),
+                (Err(e), _) => Failure::exit(e.problem(), e.exit_code()).print(out),
             }
         })
     })
@@ -198,31 +197,6 @@ pub(crate) fn net<R: Resolve>(
     Net::new(guard, resolver, table, clock, coordination, gap)
 }
 
-/// The exit of a census run that ended by itself.
-fn ended_with(e: &bigbrotr_census::Error, out: &Out) -> u8 {
-    use bigbrotr_census::Error as E;
-    match e {
-        E::Store(e) => Failure::store(e).print(out),
-        E::LockLost => Failure::unavailable(
-            ProblemType::CensusLockLost,
-            "the census lost its lock".into(),
-            e.to_string(),
-            vec!["docker compose ps census".into()],
-        )
-        .print(out),
-        E::SchemaLost => Failure::unavailable(
-            ProblemType::SchemaLost,
-            "the census lost its schema lock and ended with no clean stop".into(),
-            e.to_string(),
-            vec!["docker compose ps census migrate".into()],
-        )
-        .print(out),
-        E::ChainEnded => {
-            Failure::internal("the census chain ended".into(), e.to_string()).print(out)
-        }
-    }
-}
-
 /// What gives the canary pool of the census: the `[census] canary` of the file, or else the seed list.
 pub(crate) fn pools(config: &config::Config) -> Pools {
     Pools::new(&config.census.canary, &urls(Seeds::load().as_ref()))
@@ -253,10 +227,10 @@ pub(crate) async fn document(
 /// The check of `health census` and of `/readyz` of the role: `Err` is the line that says why the census is not
 /// ready. Each check connects anew.
 pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
-    let store = Store::connect(ch, pg).await.map_err(|e| {
+    let store = Store::connect_once(ch, pg).await.map_err(|e| {
         format!(
             "census is not reachable: {}: {}",
-            crate::store_problem(&e).title,
+            e.problem().title,
             cause(&e)
         )
     })?;

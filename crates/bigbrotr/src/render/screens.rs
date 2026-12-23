@@ -491,8 +491,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.doctor/1",
-        "the finding `prune` says it, and the line `setup` has the page that says how",
-        "/prune /setup/*/fix",
+        "the finding of each says it, and the line `setup` has the page that says how",
+        "/prune /wrong_folders /setup/*/fix",
     ),
     (
         "bigbrotr.key.new/1",
@@ -701,7 +701,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.history/1",
         "a late tick is in the state of collect",
-        "/governor_tick_ms /collect/heartbeat_age_s",
+        "/governor_tick_ms",
     ),
     (
         "bigbrotr.status.history/1",
@@ -712,11 +712,6 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status.history/1",
         "`status` prints the month",
         "/transfer/month_bytes",
-    ),
-    (
-        "bigbrotr.status.relays/1",
-        "it has one value, the sentence of the line",
-        "/revisit/*/reason",
     ),
     (
         "bigbrotr.status.disk/1",
@@ -743,7 +738,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.relays/1",
         "a name is enough for `relay show`, which prints the rest",
-        "/backoff/*/relay /paused/*/relays /revisit/*/relay",
+        "/backoff/*/relay_id /paused/*/relays /revisit/*/relay_id",
     ),
 ];
 

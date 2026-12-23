@@ -136,6 +136,7 @@ impl From<Error> for Ended {
 /// valid for it; 1 when the database has another collect or an engine stays unreachable (docs/spec/cli.md#short-commands).
 /// Every part counts on `handles`, the handles of the registry that `/metrics` serves.
 pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
+    crate::host::collect_starts();
     let seeds = Seeds::load();
     let Start {
         mut config,
@@ -213,6 +214,9 @@ pub(crate) fn role(path: &Path, out: &Out, handles: Handles) -> u8 {
     // The last line of a role that ends with an error, for the reader of the log: the problem below is for a terminal.
     if let Err(why) = &ended {
         tracing::error!(reason = %why, "collect ends with no clean stop");
+    }
+    if ended.is_ok() {
+        crate::host::collect_stopped();
     }
     match ended {
         Ok(Stopped::Term) => 0,
@@ -1074,14 +1078,14 @@ async fn engines(ch: &str, pg: &str, resolver: &Resolver) -> Result<Vec<IpAddr>,
         .map_err(Ended::Engine)
 }
 
-/// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read fails at once.
+/// The engines, tried again for `ENGINES_WAIT` while they do not answer; a URL that cannot be read, a refused login and
+/// a missing grant fail at once, as each later try would.
 async fn connect(ch: &str, pg: &str) -> Result<Store, Error> {
     let first = Instant::now();
     loop {
-        match Store::connect(ch, pg).await {
+        match Store::connect_once(ch, pg).await {
             Ok(store) => return Ok(store),
-            Err(e @ Error::Url { .. }) => return Err(e),
-            Err(e) if first.elapsed() >= ENGINES_WAIT => return Err(e),
+            Err(e) if e.exit_code() == 2 || first.elapsed() >= ENGINES_WAIT => return Err(e),
             Err(e) => {
                 tracing::warn!(error = %e, "an engine does not answer; collect tries again");
                 tokio::time::sleep(ENGINES_RETRY).await;

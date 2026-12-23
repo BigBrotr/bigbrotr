@@ -5,7 +5,7 @@ use super::super::form::{age_between, bytes, count, disk_size, minute, percent_w
 use super::super::inert::inert;
 use super::super::mark::Mark;
 use super::super::screen::Screen;
-use super::{LABEL, NO_COLLECT, history_done, runs, start};
+use super::{LABEL, LOG, NO_COLLECT, history_done, late, runs, start};
 use crate::cli::Style;
 use crate::status::parts::{DayTransfer, HistoryDoc, Input};
 use crate::status::stages::{
@@ -152,6 +152,15 @@ fn inputs(doc: &HistoryDoc, style: &Style) -> Vec<(Input, &'static str, Option<S
                 .map(|b| format!("{} not yet written", bytes(b))),
             format!("history waits at {}", bytes(doc.cold_quota_bytes)),
         ),
+        (
+            Input::Memory,
+            "memory",
+            doc.memory_bytes.map(bytes),
+            doc.memory_limit_bytes.map_or_else(
+                || "history waits when its part is full".to_owned(),
+                |limit| format!("history waits at {}", bytes(limit / 8 * 7)),
+            ),
+        ),
     ];
     all.extend(doc.transfer.map(|t| {
         (
@@ -215,6 +224,16 @@ fn held(doc: &HistoryDoc) -> Vec<(String, Option<&'static str>)> {
             Some("bigbrotr config check"),
         ));
     }
+    if held(Input::Memory) {
+        let below = doc.memory_limit_bytes.map_or_else(
+            || "3/4 of its limit".to_owned(),
+            |limit| bytes(limit / 4 * 3),
+        );
+        why.push((
+            format!("its part of the memory is full until collect uses less than {below}"),
+            Some("bigbrotr config check"),
+        ));
+    }
     if let Some(t) = doc.transfer.filter(|_| held(Input::Transfer)) {
         // The way on is a decision of the person, not a command.
         why.push((traffic(&t, doc.as_of_ms), None));
@@ -231,6 +250,13 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
         );
         return;
     };
+    if let Some(late) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        s.answer(
+            &format!("{late} The numbers below are of its last tick."),
+            &[LOG],
+        );
+        return;
+    }
     let nothing = |s: &mut Screen<'_>, text: &str| {
         s.answer::<&str>(&format!("{text} Nothing to do."), &[]);
     };
@@ -240,7 +266,7 @@ fn answer(s: &mut Screen<'_>, doc: &HistoryDoc, style: &Style) {
     }
     let why = held(doc);
     if !why.is_empty() {
-        let stopped = [Input::Disk, Input::Cold, Input::Transfer]
+        let stopped = [Input::Disk, Input::Cold, Input::Memory, Input::Transfer]
             .iter()
             .any(|input| doc.held_by.contains(input));
         let how = if stopped || doc.credit_bytes == 0 {

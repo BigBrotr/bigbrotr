@@ -688,6 +688,9 @@ pub(crate) fn no_color() -> bool {
 }
 
 #[cfg(test)]
+mod fixes;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

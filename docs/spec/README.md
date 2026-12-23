@@ -141,7 +141,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | install folder | the folder that `init` writes: the file, `.env`, `secrets/`, `deploy/`, the wrapper | — | — | `init` | C D | "home", "root" |
 | data folder | the one folder that holds the data of the engines | `./data` | "on ./data" | `status disk` | C D | "volume" (no named volume exists) |
 | role | One of the four long-running modes of the binary: `collect`, `census`, `serve`, `maintain`. | `roles.<role>` | the role name | `collect`, `census`, `serve`, `maintain` | A C L | "service" (a Compose word: a role runs as one service), "daemon", "worker" |
-| role state | where a role stands: `running`, `idle`, `paused`, `stopped`, `stale` | `roles.<role>.state` | the word, after its mark | the state column of `status` | A C W | "status" (how a finished thing ended); "down" (a health word) |
+| role state | where a role stands: `running`, `idle`, `paused`, `stopped`, `late`, `stale` | `roles.<role>.state` | the word, after its mark | the state column of `status` | A C W | "status" (how a finished thing ended); "down" (a health word) |
 | record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `samples` (from v0.3), `relays`, the census tables, `retention` (created at v0.4, rows from v0.5), `transitions` (from v0.5) and `headline_log` (from v0.4: what the installation showed on each closed day). Backed up; never rebuilt. | the database `bigbrotr` | "the record" | `doctor`, `prune` | S D C | "archive" (the relay interface), "database" (two engines exist) |
 | derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables). Rebuildable. | `bb.derived_state.table_name` | — | `rebuild <table>` | S C | "index", "cache" |
 | statistics table | A derived table of counts, built by the job per insert day. It counts what was observed: `prune` and `keep` do not remove rows from it. | `bb.<table>` | — | `stats` | S A | "aggregate", "rollup" |
@@ -367,13 +367,13 @@ A name of this section is the name that a surface takes. Where a built document,
 
 | Term | Means exactly | Field or document | Label | CLI | Where | Rejected |
 |---|---|---|---|---|---|---|
-| verdict | the ten-second answer on the installation: `ok`, `warn`, `fail`, with its first reason and that reason's fix | `verdict {state, reason, fix}` | "verdict ok" | the first line of `status`; `health` | A C W L | "health" (a relay has it), "status" (the command) |
+| verdict | the ten-second answer on the installation: `ok`, `warn`, `fail`, with its first reason and that reason's fix, or `unknown` while nothing evaluates the rules | `verdict {state, reason, value, fix}` | "verdict ok" | the first line of `status`; `health` | A C W L | "health" (a relay has it), "status" (the command) |
 | setup gap | a part of the installation that is not set up: `backup`, `notify`, `heartbeat`; it never sets the verdict | `setup[] {id, state, fix}` | "setup     heartbeat off" | the line `setup` | A C W | "warning", "todo" |
 | alert | a rule that the binary evaluates; it fires and it ends | `alerts[] {name, severity, since_ms, value, fix, doc}`; `bigbrotr.notify/1` | the name, its severity, since when; the fix on the next line | the line `alerts`; `schema alerts`; `notify test` | A C W L | "alarm", "incident", "event" |
 | severity | `critical` (the record or a role is at risk now) or `warn` (a person must act soon) | `severity` | the word | the same | A C W L | "level" (a kind has a level), "priority" |
 | alert state | `firing` or `resolved` | `state` in `alert_state` and in the post | "firing", "ended 02:10 → 03:40 UTC" | the same | A C L | "active", "open", "closed" |
 | warning | a rule that sets the verdict to `warn` and wakes nobody: `PartsHigh`, `ChainSlow` | `warnings[]` | the name | the line `alerts` | A C W | "notice", "info" |
-| alert name | one PascalCase word; its anchor is the name with hyphens | `name`: `RoleDown`, `InsertRejected`, `RecordPartBroken`, `ScrubFailed`, `CollectionPaused`, `LiveLagHigh`, `HistoryCreditZero`, `RepeatedBodies`, `DerivedLag`, `DiskLow`, `ClockOffset`, `SeenOnNoOtherHigh`, `RefusedHigh`, `BackupLate`, `BackupVerifyFailed`, `ListedRelayDown`, `TextIndexStopped`, `CommitSlow`, `RelayMapCycle` | the name | the same | A C W L | a sentence as a name |
+| alert name | one PascalCase word; its anchor is the name with hyphens | `name`: `EngineDown`, `NothingLive`, `RoleDown`, `RoleLate`, `InsertRejected`, `RecordPartBroken`, `ScrubFailed`, `CollectionPaused`, `LiveLagHigh`, `HistoryCreditZero`, `RepeatedBodies`, `DerivedLag`, `DiskLow`, `ClockOffset`, `SeenOnNoOtherHigh`, `RefusedHigh`, `BackupLate`, `BackupVerifyFailed`, `ListedRelayDown`, `TextIndexStopped`, `CommitSlow`, `RelayMapCycle` | the name | the same | A C W L | a sentence as a name |
 | notify · heartbeat | Two optional secret files, never in `bigbrotr.toml`: `notify_url` receives each alert when it starts and when it ends; `heartbeat_url` receives one request every 5 minutes (start value) while the status verdict is not `fail`, for a dead-man service outside the host. `config check` and `status` print `notify` and `heartbeat` each as `on` or `off`, never a URL ([security.md#secrets](security.md#secrets), [flow.md#alerts](flow.md#alerts)). | `notify {on, last_sent_ms, last_error}`, `heartbeat {…}` | "notify on · heartbeat off" | the line `notify`; `notify test` | A C F | "webhook" (one of several targets), "ping" |
 | status part | a part of `status` with its own detail: `collect`, `history`, `relays`, `relay <relay>`, `census`, `disk`, `backup` | `bigbrotr.status.<part>/1` | the part name | `status <part>` | A C | a flag for a part |
 | stage | one step of the flow in collect: sockets, hosts, permits, admission, dedupe, writer, chain, engine, wanted, derived | `bigbrotr.status.collect/1` | the stage name | `status collect -v` | A C | "phase" (a long command has phases), "pipeline step" |
@@ -462,8 +462,8 @@ client accepts a value that it does not know.
 | count basis | `basis` | `distinct_ids`, `statistics` | yes |
 | provenance | `provenance` | `all`, `off` | no |
 | role | the keys of `roles` | `collect`, `census`, `serve`, `maintain` | no |
-| role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `stale` | yes |
-| verdict | `verdict.state` | `ok`, `warn`, `fail` | no |
+| role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `late`, `stale` | yes |
+| verdict | `verdict.state` | `ok`, `warn`, `fail`, `unknown` | no |
 | severity | `severity` | `critical`, `warn` | no |
 | alert state | `state` | `firing`, `resolved` | no |
 | setup id · state | `setup[].id`, `.state` | `backup`, `notify`, `heartbeat` · `none`, `off` | yes |

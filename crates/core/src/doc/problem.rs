@@ -53,6 +53,7 @@ problem_types! {
     StatisticsUnavailable = "statistics-unavailable", 503;
     Busy = "busy", 503;
     StoreUnavailable = "store-unavailable", 503;
+    StoreRefused = "store-refused", 503;
     Usage = "usage", 400;
     Config = "config", 400;
     Unbuilt = "unbuilt", 501;
@@ -80,6 +81,7 @@ problem_types! {
     Interrupted = "interrupted", 499;
     NoBackupTarget = "no-backup-target", 400;
     BackupRefused = "backup-refused", 400;
+    RestoreRefused = "restore-refused", 400;
     ExportRefused = "export-refused", 400;
     ImportRefused = "import-refused", 400;
     PruneRefused = "prune-refused", 400;
@@ -163,6 +165,16 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "String")]
     pub methods: Option<String>,
+    /// `store-unavailable`: the engine that does not answer, `clickhouse` or `postgres`; absent when the engine
+    /// refused the login.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub engine: Option<String>,
+    /// `store-unavailable`: where the engine was looked for, as its URL gives it, with no user and no password; absent
+    /// when it was lost after the first connection, and in an answer of the API.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "String")]
+    pub address: Option<String>,
     /// Commands to go on, the most likely first.
     pub fix: Vec<String>,
     /// The `x-request-id` of the HTTP request; absent on the CLI.
@@ -188,6 +200,8 @@ impl ProblemDoc {
             available: None,
             recipe: None,
             methods: None,
+            engine: None,
+            address: None,
             fix,
             request_id: None,
         }
@@ -199,6 +213,22 @@ impl ProblemDoc {
             what: Some(what),
             ..ProblemDoc::new(ProblemType::NotFound, title, detail, fix)
         }
+    }
+
+    /// `cursor-filter-mismatch` of a list of the CLI: a `--cursor` that no page of this list printed.
+    pub fn cursor_of_another_list() -> ProblemDoc {
+        ProblemDoc::new(
+            ProblemType::CursorFilterMismatch,
+            "the cursor is not one of this list".into(),
+            "a cursor holds the filter of its list: give the filters of the page that printed it"
+                .into(),
+            vec!["run the command again without --cursor".into()],
+        )
+    }
+
+    /// Whether the problem has the type `kind`.
+    pub fn is(&self, kind: ProblemType) -> bool {
+        self.kind.strip_prefix("/docs/problems#") == Some(kind.name())
     }
 
     /// `cut-not-kept`: a well-formed request for the insert day `as_of`, at which this installation cannot answer.

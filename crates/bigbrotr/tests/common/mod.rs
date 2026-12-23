@@ -12,6 +12,12 @@ pub(crate) mod schema;
 pub(crate) mod seed_list;
 pub(crate) mod terminal;
 
+/// A port of 127.0.0.1 where nothing listens: bound, then closed.
+pub(crate) fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
 /// The rates whose fixture this process wrote.
 static WRITTEN: Mutex<BTreeSet<u64>> = Mutex::new(BTreeSet::new());
 

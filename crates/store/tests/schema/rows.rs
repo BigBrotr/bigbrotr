@@ -9,7 +9,7 @@ use bigbrotr_store::pg::rows::marked_day::{self, Locator, Mark};
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Send, Try};
 use bigbrotr_store::pg::rows::rank_run;
 use bigbrotr_store::pg::rows::relay_status::{
-    self, Class, LiveFilter, Outcome, Refusal, Socket, Tick,
+    self, Class, LiveFilter, Outcome, Refusal, RevisitReason, Socket, Tick,
 };
 use bigbrotr_store::pg::rows::wanted::{self, Key, Wanted};
 use bigbrotr_store::testkit::TempDb;
@@ -285,6 +285,45 @@ async fn governor_upsert_keeps_one_row() {
     );
 }
 
+// Property: a clean stop of collect puts one word into its part of the governor row, and the start after it one time in
+// the place of that word; every other value stays as the last tick wrote it. A start changes no part without the word: a
+// collect that runs, or that a crash ended, keeps its age, and so does the second of two starts that fail. A row with no
+// part of collect stays as it is. Source of truth: the JSON written here, read back with SQL.
+#[tokio::test]
+async fn collect_part_says_its_stop_and_start() {
+    let db = TempDb::postgres_only().await;
+    let pg = db.postgres();
+    let stages = async || -> serde_json::Value {
+        let row = pg.query_one("SELECT stages::text FROM governor", &[]).await;
+        serde_json::from_str(row.unwrap().get(0)).unwrap()
+    };
+    let of = |collect: serde_json::Value| json!({"store": {"x": 1}, "collect": collect});
+    let no_part = json!({"store": {"x": 1}});
+    governor::stop_collect(pg).await.unwrap();
+    for (written, stopped, started) in [
+        (no_part.clone(), no_part.clone(), no_part),
+        (
+            of(json!({"at_ms": 5, "lag": {"admit_s": 1}})),
+            of(json!({"at_ms": 5, "lag": {"admit_s": 1}, "stopped": true})),
+            of(json!({"at_ms": 5, "lag": {"admit_s": 1}, "started_ms": 9})),
+        ),
+    ] {
+        let g = Governor {
+            stages: written.clone(),
+            ..gov(DAY_START)
+        };
+        governor::upsert(pg, &g).await.unwrap();
+        governor::start_collect(pg, 7).await.unwrap();
+        assert_eq!(stages().await, written);
+        governor::stop_collect(pg).await.unwrap();
+        assert_eq!(stages().await, stopped);
+        governor::start_collect(pg, 9).await.unwrap();
+        assert_eq!(stages().await, started);
+        governor::start_collect(pg, 11).await.unwrap();
+        assert_eq!(stages().await, started);
+    }
+}
+
 // Property: a mark of a marked day changes nothing, its first time stays; marks of other tables or days are kept
 // apart; a mark of `by_arrival`, which no one writes, is refused on read. Source of truth: the key (tbl, ins) of
 // docs/spec/data.md#postgresql and the marks written here.
@@ -500,6 +539,7 @@ pub(crate) fn full_tick(relay: i32) -> Tick {
         invalid: Some(json!({"bad_sig": 1})),
         silence_closes: Some(1),
         seen_on_no_other: Some(0.125),
+        revisit_reason: Some(RevisitReason::AddressCap),
     }
 }
 

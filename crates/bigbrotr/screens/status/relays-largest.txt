@@ -2,9 +2,10 @@ $ bigbrotr status relays
 Collect does not run: it reads no relay. The lists are of its last tick
 115740740 d 17 h ago.
 fix: docker compose up -d collect
-daily     1 relay read once a day
+daily     2 relays read once a day
   wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
-          over the limit of live relays, or of live relays at one address
+          over the limit of live relays
+  wss://shared.example.net · over the limit of live relays at one address
 waiting   2 hosts that refused
   hhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhhh…
           waits (rate limit) · rate-limited · rate-limited · rate-limited

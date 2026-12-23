@@ -5,6 +5,7 @@
   "verdict": {
     "state": "fail",
     "reason": "CollectionPaused",
+    "value": "41 GB free, live stops below 41 GB",
     "fix": [
       "bigbrotr status disk"
     ]
@@ -33,6 +34,7 @@
       "state": "paused",
       "since_ms": 1810107600000,
       "heartbeat_age_s": 4,
+      "held_by": null,
       "relays": {
         "live": 0,
         "beyond_live_budget": 0,
@@ -192,7 +194,7 @@
       "name": "HistoryCreditZero",
       "severity": "warn",
       "since_ms": 1815033480000,
-      "value": "credit 0 for 26 h",
+      "value": "history speed 0 %",
       "fix": [
         "bigbrotr status history"
       ],
@@ -217,5 +219,13 @@
       "ended_ms": 1815084600000
     }
   ],
-  "warnings": []
+  "warnings": [],
+  "pending": [
+    {
+      "name": "LiveLagHigh",
+      "since_ms": 1815125880000,
+      "fires_ms": 1815126180000
+    }
+  ],
+  "wrong_values": []
 }

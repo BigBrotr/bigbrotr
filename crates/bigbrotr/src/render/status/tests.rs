@@ -4,7 +4,7 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, RoleState, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, Pending, RoleState, StatusDoc,
 };
 use bigbrotr_store::pg::rows::governor::Guard;
 use serde_json::{Value, json};
@@ -97,8 +97,53 @@ fn stale() -> StatusDoc {
     let warning = doc.alerts.as_mut().unwrap().remove(1);
     doc.verdict.state = VerdictState::Warn;
     doc.verdict.reason = Some(warning.name.clone());
+    doc.verdict.value = Some(warning.value.clone());
     doc.verdict.fix.clone_from(&warning.fix);
     (doc.alerts, doc.warnings) = (Some(Vec::new()), Some(vec![warning]));
+    doc
+}
+
+/// Collect lives and gives no tick, because PostgreSQL holds a write; what it wrote before holds a value that it never
+/// writes.
+fn late_collect() -> StatusDoc {
+    let mut doc = first_screen();
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Late, 47);
+    c.held_by = Some("chain".to_owned());
+    doc.verdict.state = VerdictState::Warn;
+    doc.verdict.reason = Some(alerts::ROLE_LATE.to_owned());
+    let value = "collect late 47 s: a write takes long";
+    doc.verdict.fix = alerts::role_fix(alerts::ROLE_LATE, value);
+    doc.verdict.value = Some(value.to_owned());
+    let since = doc.as_of_ms - 120_000;
+    let fires_ms = since + 300_000;
+    doc.lag.live_p95_s = Some(16.8);
+    doc.pending = Some(vec![Pending {
+        name: "LiveLagHigh".to_owned(),
+        since_ms: since,
+        fires_ms,
+    }]);
+    doc.wrong_values = Some(vec!["history_done 20 of 12 relays with history".to_owned()]);
+    doc
+}
+
+/// No relay answers, and maintain was stopped: nobody looks.
+fn nobody_looks() -> StatusDoc {
+    let mut doc = first_start();
+    let (state, now) = (VerdictState::Unknown, doc.as_of_ms);
+    doc.verdict.state = state;
+    doc.verdict.value = Some("maintain does not run".to_owned());
+    doc.verdict.fix = start("maintain").to_vec();
+    doc.roles.maintain = None;
+    let c = doc.roles.collect.as_mut().unwrap();
+    (c.relays.connecting, c.relays.backoff) = (1812, 0);
+    (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
+    (doc.seen, doc.lag.live_p95_s) = (None, None);
+    doc.pending = Some(vec![Pending {
+        name: NOTHING_LIVE.to_owned(),
+        since_ms: now - 40_000,
+        fires_ms: now + 560_000,
+    }]);
     doc
 }
 
@@ -145,6 +190,24 @@ fn behind() -> CollectDoc {
     let mut doc = stages();
     doc.lag.live_p95_s = Some(31.2);
     doc.collect.as_mut().unwrap().bottleneck = "engine".to_owned();
+    doc
+}
+
+/// `collect` as `late_collect` has it.
+fn late(collect: &mut Option<CollectStatus>) {
+    let c = collect.as_mut().unwrap();
+    (c.state, c.heartbeat_age_s) = (RoleState::Late, 47);
+    c.held_by = Some("chain".to_owned());
+}
+
+/// The memory of history is full, and a history whose collect is late.
+fn full_memory(is_late: bool) -> HistoryDoc {
+    let mut doc = history_with_credit();
+    doc.memory_bytes = doc.memory_limit_bytes.map(|limit| limit / 100 * 93);
+    doc.held_by = vec![Input::Memory];
+    if is_late {
+        late(&mut doc.collect);
+    }
     doc
 }
 
@@ -247,12 +310,13 @@ pub(in crate::render) fn relay_now() -> RelayNow {
 
 pub(in crate::render) fn out_of_live() -> RelaysDoc {
     let min = 60_000;
-    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
+    let backoff = |url: &str, relay: i32, attempts: i32, next: i64, reason: &str| json!({ "url": url, "relay_id": relay, "attempts": attempts, "next_attempt_ms": NOW + next, "reason": reason });
     serde_json::from_value(json!({
         "format": "bigbrotr.status.relays/1", "ok": true, "as_of_ms": NOW,
         "collects": true, "collect": "running", "heartbeat_age_s": 4,
         "revisit": [
-            { "url": "wss://small.example.net", "relay": 1741, "reason": "live_budget_or_address_cap" }
+            { "url": "wss://small.example.net", "relay_id": 1741, "reason": "live_budget" },
+            { "url": "wss://shared.example.net", "relay_id": 1802, "reason": "address_cap" }
         ],
         "paused": [
             {
@@ -342,6 +406,8 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         first("status/first-start", &first_start()),
         first("status/paused", &paused()),
         first("status/stale", &stale()),
+        first("status/late", &late_collect()),
+        first("status/unknown", &nobody_looks()),
         first("status/largest", &largest_first_screen()),
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
@@ -366,7 +432,10 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         relays_part,
     ));
     let detail = "bigbrotr status collect -v";
+    let mut late_stages = stages();
+    late(&mut late_stages.collect);
     for (name, typed, doc) in [
+        ("status/collect-late", part, late_stages),
         ("status/collect", part, stages()),
         ("status/collect-first", part, no_stages()),
         ("status/collect-behind", part, behind()),
@@ -380,14 +449,19 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         ("status/history", "", slow_history()),
         ("status/history-first", "", first_history()),
         ("status/history-with-credit", "", history_with_credit()),
+        ("status/history-memory", "", full_memory(false)),
+        ("status/history-late", "", full_memory(true)),
         ("status/history-largest", "", largest_history()),
         ("status/history-detail", " -v", slow_history()),
     ] {
         let typed = format!("bigbrotr status history{typed}");
         all.push(Reference::new(name, typed, &doc, history));
     }
+    let mut late_disk = room(false);
+    late(&mut late_disk.collect);
     for (name, doc) in [
         ("status/disk", full_disk()),
+        ("status/disk-late", late_disk),
         ("status/disk-room", room(false)),
         ("status/disk-first", room(true)),
         ("status/disk-largest", largest_disk()),
@@ -395,8 +469,11 @@ pub(in crate::render) fn references() -> Vec<Reference> {
         all.push(Reference::new(name, "bigbrotr status disk", &doc, disk));
     }
     let part = "bigbrotr status relays";
+    let mut late_relays = out_of_live();
+    (late_relays.collect, late_relays.heartbeat_age_s) = (Some(RoleState::Late), Some(47));
     for (name, doc) in [
         ("status/relays", out_of_live()),
+        ("status/relays-late", late_relays),
         ("status/relays-live", all_live(false)),
         ("status/relays-first", all_live(true)),
         ("status/relays-largest", largest_relays()),
@@ -427,7 +504,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     all
 }
 
-// render::status_first_start. Property: for the first 24 hours of the record, and while nothing is in it, the screen
+// render::status_first_start. Property: for the first hour of the record, and while nothing is in it, the screen
 // has its own form: the verdict says it, `stored` its start, and `try` three commands; after them neither. Source of
 // truth: the rule in words of docs/spec/cli.md#status.
 #[test]
@@ -436,11 +513,7 @@ fn status_first_start() {
 
     let mut later = doc.clone();
     let hour = 3_600_000;
-    for (age, first) in [
-        (24 * hour - 1, true),
-        (24 * hour, false),
-        (25 * hour, false),
-    ] {
+    for (age, first) in [(hour - 1, true), (hour, false), (25 * hour, false)] {
         later.seen.as_mut().unwrap().since_ms = later.as_of_ms - age;
         let text = status(&later, &TTY);
         assert_eq!(text.contains("\ntry "), first, "{age}: {text}");
@@ -514,6 +587,7 @@ fn largest_first_screen() -> StatusDoc {
         alert("TextIndexStopped", "x"),
         alert("RecordPartBroken", "x"),
     ]);
+    doc.verdict.value = Some("a value of many words ".repeat(12));
     doc.warnings.clone_from(&doc.alerts);
     let ended = doc.alerts_ended.as_mut().unwrap();
     *ended = vec![ended[0].clone(); 5];
@@ -1034,6 +1108,7 @@ fn each_hold_has_its_fix() {
         (Input::Wanted, None),
         (Input::Disk, Some("bigbrotr status disk")),
         (Input::Cold, Some("bigbrotr config check")),
+        (Input::Memory, Some("bigbrotr config check")),
         (Input::Transfer, None),
     ] {
         doc.held_by = vec![input];

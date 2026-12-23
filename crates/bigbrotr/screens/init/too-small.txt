@@ -7,5 +7,5 @@ error: BigBrotr does not run on this machine
 3.4 GB of memory available, and the smallest supported memory is 6GB.
 The smallest supported machine: 4 cores, 8 GB of RAM, 250 GB of SSD
 (https://bigbrotr.com/docs/0.3/requirements). Nothing was written.
-To prepare the files here for another host:
-  bigbrotr init --force
+ways forward:
+    to make the files here for another host, run it again with --force

@@ -495,7 +495,7 @@ mod tests {
             let fix = if line.starts_with("Syntax") {
                 ""
             } else {
-                "  change the statement\n"
+                "ways forward:\n    change the statement\n"
             };
             assert_eq!(problem(&p, &TERMINAL), format!("error: {line}\n{fix}"));
             let whole = Style {
@@ -507,7 +507,7 @@ mod tests {
         let other = problem(&of("the answer is no row"), &TERMINAL);
         assert_eq!(
             other,
-            "error: the statement failed\nthe answer is no row\n  change the statement\n"
+            "error: the statement failed\nthe answer is no row\nways forward:\n    change the statement\n"
         );
     }
 
@@ -529,7 +529,7 @@ mod tests {
         assert_eq!(
             short,
             "error: Cannot parse string 'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' \
-             as UInt64 second line\n  fix \\u{001b}[31m\n"
+             as UInt64 second line\nways forward:\n    fix \\u{001b}[31m\n"
         );
         let detail = Style {
             detail: true,
@@ -540,8 +540,8 @@ mod tests {
         assert_eq!(
             text,
             "error: the statement failed\nCode: 6. DB::Exception: Cannot parse string \
-             'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' as UInt64\nsecond line\n  \
-             fix \\u{001b}[31m\n"
+             'ab\\u{001b}]0;PWNED\\u{0007}\\u{001b}[2J\\u{001b}]52;c;eA==\\u{0007}\\u{202e}' as UInt64\nsecond line\n\
+             ways forward:\n    fix \\u{001b}[31m\n"
         );
     }
 }

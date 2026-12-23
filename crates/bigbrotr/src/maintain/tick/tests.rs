@@ -42,15 +42,18 @@ async fn admin(db: &TempDb) -> Store {
     Store::connect(&ch, &db.postgres_url()).await.unwrap()
 }
 
-/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job.
+/// maintain on `db`, started a minute before `NOW`, with its PostgreSQL connection at `url` and with no job, beside a
+/// census that its operator stopped, so no rule speaks of it.
 pub(in crate::maintain) async fn maintain<'a>(
     db: &'a TempDb,
     url: &str,
     courier: Courier,
 ) -> Maintain<'a> {
+    let coordination = Coordination::connect(url).await.unwrap();
+    crate::status::tests::stopped(db, Role::Census).await;
     Maintain {
         store: db.store(),
-        coordination: Coordination::connect(url).await.unwrap(),
+        coordination,
         derived: derived(),
         listed: None,
         target: None,
@@ -67,6 +70,9 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answered_ms: None,
+        waits: false,
+        silent_ms: None,
+        evaluated_ms: None,
         lag: Lag::default(),
         jobs: Jobs::new(
             &[],
@@ -235,6 +241,49 @@ async fn alert_metrics() {
     assert_eq!(counted(), (2, sent.1 + u64::try_from(beat).unwrap()));
 }
 
+// maintain::tick_names_the_lock_it_waits_for. Property: while a session holds the schema lock alone and no `migrate` is
+// announced, the tick ends after its wait, writes its heartbeat and evaluates no rule, and `status` is not `ok`: it
+// names the wait and the log of PostgreSQL. Once the session lets go, the next tick takes the lock and evaluates, and
+// `status` is `ok`. Source of truth: docs/spec/flow.md#who-watches; the lock ("bbschema") that this test holds.
+#[tokio::test]
+async fn tick_names_the_lock_it_waits_for() {
+    let db = TempDb::new().await;
+    let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
+    let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let held = |f: &str| format!("SELECT pg_advisory_{f}(x'6262736368656d61'::bigint)");
+    db.postgres().batch_execute(&held("lock")).await.unwrap();
+    for (now, wait, value) in [
+        (
+            NOW,
+            Duration::from_millis(100),
+            Some("maintain waits for the schema lock, which PostgreSQL has not given"),
+        ),
+        (NOW + 10_000, m.lock_wait, None),
+    ] {
+        row::upsert(db.postgres(), &collect(now, now))
+            .await
+            .unwrap();
+        m.lock_wait = wait;
+        m.tick(at(now)).await;
+        assert_eq!(
+            (m.lock.is_none(), m.waits),
+            (value.is_some(), value.is_some())
+        );
+        let rows = crate::status::read(&mut reader, at(now)).await.unwrap();
+        let verdict = crate::status::build(&rows, &derived(), now)
+            .unwrap()
+            .doc
+            .verdict;
+        assert_eq!(verdict.value.as_deref(), value);
+        assert_eq!(
+            verdict.state == VerdictState::Ok,
+            value.is_none(),
+            "{verdict:?}"
+        );
+        db.postgres().batch_execute(&held("unlock")).await.unwrap();
+    }
+}
+
 // Property: where the file runs no collect, each tick of maintain writes the `governor` row that `status` and the rules of
 // the disk read, with the free space that the engine reports and no part of collect; `RoleDown` does not fire, also 30 s
 // after the start, and the heartbeat goes. A session that holds the collect lock keeps its own row. Where the file runs
@@ -317,7 +366,8 @@ async fn tick_writes_its_row() {
             .unwrap();
         m.tick(at(now)).await;
         assert!(m.lock.is_some(), "no schema lock at {now}");
-        let roles = reader.snapshot(0).await.unwrap().roles;
+        let mut roles = reader.snapshot(0).await.unwrap().roles;
+        roles.retain(|r| r.role == Role::Maintain);
         assert_eq!(roles.len(), 1);
         assert_eq!(
             (roles[0].role, roles[0].state, roles[0].at, roles[0].since),
@@ -1154,7 +1204,8 @@ async fn migrate_under(replaced: bool) {
         assert!(idle(&m.courier), "a post at {now}");
         assert_eq!(m.courier.heartbeat_row(), beaten, "a heartbeat at {now}");
         let mut reader = Coordination::connect(&url).await.unwrap();
-        let own = reader.snapshot(0).await.unwrap().roles.remove(0);
+        let roles = reader.snapshot(0).await.unwrap().roles;
+        let own = roles.iter().find(|r| r.role == Role::Maintain).unwrap();
         assert_eq!((own.at, own.state), (at(now), State::Idle));
     }
     if replaced {
@@ -1762,10 +1813,7 @@ async fn tick_frees_a_dead_collect() {
         answer => answer,
     };
     let ended = ended.unwrap_err();
-    assert_eq!(
-        crate::store_problem(&ended).kind,
-        "/docs/problems#collect-fenced"
-    );
+    assert_eq!(ended.problem().kind, "/docs/problems#collect-fenced");
 
     db.postgres()
         .batch_execute(&format!("DELETE FROM governor; {open}"))

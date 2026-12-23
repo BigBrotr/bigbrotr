@@ -266,9 +266,11 @@ fn alias() -> RelayShown {
     shown(doc)
 }
 
-/// A relay on a host with many, some of whose rounds the host answered with a limit.
+/// A relay on a host with many, some of whose rounds the host answered with a limit, and that is read once a day.
 fn limited_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
+    relay["live"]["socket"] = json!("revisit");
+    relay["live"]["revisit_reason"] = json!("address_cap");
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
     });
@@ -1164,14 +1166,15 @@ fn dropped(months: &[&str], rows: u64) -> Dropped {
         tables: Vec::new(),
         not_counted: Vec::new(),
         made_from: Vec::new(),
+        depends_on: None,
     }
 }
 
 const GONE: [&str; 2] = ["2024-11", "2024-12"];
 
 /// The plans of `rebuild --drop-removed`: of a table that loses its months for good, of one that takes other tables with
-/// it, and of one with no removed month.
-fn drop_plans() -> [(&'static str, &'static str, Dropped); 3] {
+/// it, of one whose rows need a row of another month, and of one with no removed month.
+fn drop_plans() -> [(&'static str, &'static str, Dropped); 4] {
     let source = Dropped {
         tables: names(&["active_authors", "relay_list_stats", "author_cohort"]),
         ..dropped(&GONE, 1_204_118)
@@ -1180,7 +1183,12 @@ fn drop_plans() -> [(&'static str, &'static str, Dropped); 3] {
         not_counted: names(&GONE),
         ..dropped(&[], 0)
     };
+    let others = Dropped {
+        depends_on: Some("the relay list of its author".to_owned()),
+        ..dropped(&GONE, 12_004)
+    };
     [
+        ("rebuild/drop-removed-others", "relay_lag", others),
         ("rebuild/drop-removed", "relay_day", dropped(&GONE, 184_201)),
         ("rebuild/drop-removed-source", "author_day", source),
         ("rebuild/drop-removed-none", "author_kind", no_month),
@@ -1299,6 +1307,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
         ok: true,
         what: "level".to_owned(),
         before: None,
+        since: None,
         kinds: vec![
             of(4, 12_804_117, 9_800_000_000, &months, 7),
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
@@ -1330,6 +1339,7 @@ fn pruned_import() -> PruneDoc {
         ok: true,
         what: "import".to_owned(),
         before: None,
+        since: None,
         kinds: Vec::new(),
         to: None,
         import: Some(ImportDoc {

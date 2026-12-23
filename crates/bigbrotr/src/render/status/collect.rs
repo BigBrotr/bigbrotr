@@ -11,8 +11,8 @@ use super::super::inert::{inert, inert_line};
 use super::super::mark::Mark;
 use super::super::screen::{Screen, WIDTH, pad, words};
 use super::{
-    LABEL, LIVE_LAG_S, NO_COLLECT, NOTHING_LOST, last_tick, memory_high, memory_use, relay_facts,
-    runs, start, state_mark,
+    LABEL, LIVE_LAG_S, LOG, NO_COLLECT, NOTHING_LOST, last_tick, late, memory_high, memory_use,
+    relay_facts, runs, start, state_mark,
 };
 use crate::cli::Style;
 use crate::config::size;
@@ -79,6 +79,10 @@ fn answer(s: &mut Screen<'_>, doc: &CollectDoc) {
             "Collect does not run: no new event is stored.",
             &start("collect"),
         );
+        return;
+    }
+    if let Some(late) = late(c.state, c.heartbeat_age_s, c.held_by.as_deref()) {
+        s.answer(&late, &[LOG]);
         return;
     }
     if c.state == RoleState::Paused {
@@ -162,13 +166,13 @@ fn own_bandwidth(doc: &CollectDoc, c: &CollectStatus) -> Option<u64> {
     })
 }
 
-/// The state of collect; that of one that does not run has the age of its numbers.
+/// The state of collect; that of one that gives no tick has the age of its numbers.
 fn head(s: &mut Screen<'_>, doc: &CollectDoc) {
     let Some(c) = &doc.collect else {
         return;
     };
     let tick = last_tick(c.heartbeat_age_s);
-    let facts = if down(doc) {
+    let facts = if down(doc) || c.state == RoleState::Late {
         vec![tick, "the numbers below are of that tick".to_owned()]
     } else {
         vec![

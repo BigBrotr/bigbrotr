@@ -5213,6 +5213,7 @@ mod problem {
             "cut-not-kept" => &["as_of", "available", "methods"],
             "not-found" => &["what"],
             "query-too-broad" => &["budget", "estimate"],
+            "store-unavailable" => &["engine", "address"],
             _ => &[],
         }
     }

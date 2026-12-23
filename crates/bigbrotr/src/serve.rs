@@ -164,7 +164,7 @@ async fn hold(store: &Store, mut lock: SchemaLock) -> Error {
         lock = loop {
             match schema(store, ROLE).await {
                 Ok(lock) => break lock,
-                Err(e) if crate::store_exit(&e) == 2 => return e,
+                Err(e) if e.exit_code() == 2 => return e,
                 Err(e) => {
                     tracing::warn!(error = %cause(&e), "serve has no schema lock; tried again at the next tick")
                 }
@@ -218,7 +218,7 @@ pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
         Ok(_) => Err("serve is not ready: the schema is older than this binary".into()),
         Err(e) => Err(format!(
             "serve is not ready: {}: {}",
-            crate::store_problem(&e).title,
+            e.problem().title,
             cause(&e)
         )),
     }

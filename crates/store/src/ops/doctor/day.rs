@@ -2,11 +2,13 @@
 //! closed (docs/spec/statistics.md#day-job), the check of a closed day into `invariant_day`, and the reads of a range
 //! of days that `doctor` runs for the days after the stored ones.
 
+use std::fmt;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use clickhouse::query::Query;
 
 use crate::calendar;
+use crate::lookup::Limit;
 use crate::ops::bulk::Ids;
 use crate::ops::prune::{Run, kept};
 use crate::ops::sighted;
@@ -35,9 +37,76 @@ pub(super) fn memory(share: Option<u64>) -> u64 {
     share.map_or(DAY_MEMORY, |s| (s / 2).clamp(1, DAY_MEMORY))
 }
 
-/// `sql`, a read of a check, with the memory limit `memory`; the limit is a setting of the whole query.
-pub(super) fn limited(sql: &str, memory: u64) -> String {
-    format!("{sql} SETTINGS max_memory_usage = {memory}")
+/// The most rows of the record that one read of a run without `--full` takes (start value): a read of 4 M keys is a second
+/// or two of two threads beside a busy writer, and a day of a small installation fits.
+pub(super) const ROWS: u64 = 4_000_000;
+
+/// The settings of the reads of one run, for the end of a statement; they hold for the whole of it.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Limits {
+    pub(super) memory: u64,
+    /// In the CPU share of the reads, which a check of `maintain` is not.
+    read: bool,
+    /// The bound of a read, in rows and in seconds: a read over it fails (`over`), and `doctor` reads something smaller.
+    bound: Option<(u64, u64)>,
+}
+
+impl Limits {
+    /// The check of a closed day by `maintain`.
+    fn job(memory: u64) -> Limits {
+        Limits {
+            memory,
+            read: false,
+            bound: None,
+        }
+    }
+
+    /// `doctor --full`: every row.
+    pub(super) fn full(memory: u64) -> Limits {
+        Limits {
+            memory,
+            read: true,
+            bound: None,
+        }
+    }
+
+    /// `doctor`.
+    pub(super) fn bounded(memory: u64, rows: u64, seconds: u64) -> Limits {
+        Limits {
+            memory,
+            read: true,
+            bound: Some((rows, seconds)),
+        }
+    }
+
+    /// `sql` with these settings.
+    pub(super) fn on(self, sql: &str) -> String {
+        format!("{sql} SETTINGS {self}")
+    }
+}
+
+/// The settings alone, for a statement that has a `SETTINGS` of its own.
+impl fmt::Display for Limits {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "max_memory_usage = {}", self.memory)?;
+        if self.read {
+            write!(f, ", workload = 'reads_operator'")?;
+        }
+        // Two threads: the cores that the writer uses are not free, whatever their number is.
+        if let Some((rows, seconds)) = self.bound {
+            write!(
+                f,
+                ", max_threads = 2, max_rows_to_read = {rows}, max_execution_time = {seconds}"
+            )?;
+        }
+        Ok(())
+    }
+}
+
+/// True when a read ended at its bound of rows or time.
+pub(super) fn over(e: &Error) -> bool {
+    matches!(e, Error::ClickHouse { source, .. }
+        if matches!(Limit::of(source), Some(Limit::Rows | Limit::Time)))
 }
 
 /// An insert day: days since 1970-01-01 UTC, the column `ins`.
@@ -64,8 +133,8 @@ pub(super) struct Days {
     pub(super) after: Option<Day>,
     pub(super) to: Option<Day>,
     pub(super) partition: Option<u32>,
-    /// The ids whose first 8 bytes, read as a little-endian `u64` (`reinterpretAsUInt64(id)`), are in `[lo, hi]`.
-    pub(super) keys: Option<(u64, u64)>,
+    /// The keys `[lo, hi]` of `sightings`, by `place`.
+    pub(super) keys: Option<(u128, u128)>,
 }
 
 impl Days {
@@ -80,10 +149,27 @@ impl Days {
 
     /// The rows of these days: `ins` in the range, the partition and the part of the keys.
     fn rows(self) -> String {
+        format!("1{}{}", self.on("ins"), self.within())
+    }
+
+    /// The partition and the part of the keys. The part is a range of `(created_at, id)`, the key of `sightings`, so
+    /// a read of that table takes the granules of the part only, and one of `events` leaves out the months outside it.
+    fn within(self) -> String {
         let keys = self.keys.map_or(String::new(), |(lo, hi)| {
-            format!(" AND reinterpretAsUInt64(id) BETWEEN {lo} AND {hi}")
+            let ((from, first), (to, last)) = (split(lo), split(hi));
+            let ids = if from == to && (first, last) != (0, u64::MAX) {
+                format!(
+                    " AND id BETWEEN toFixedString(unhex('{first:016x}{:048x}'), 32) \
+                     AND toFixedString(unhex('{last:016x}{}'), 32)",
+                    0,
+                    "f".repeat(48)
+                )
+            } else {
+                String::new()
+            };
+            format!(" AND created_at BETWEEN {from} AND {to}{ids}")
         });
-        format!("1{}{}{keys}", self.on("ins"), self.partition())
+        self.partition() + &keys
     }
 
     /// `column` in the range of days.
@@ -103,34 +189,57 @@ impl Days {
     }
 }
 
-/// A span of the ids, by their first 8 bytes as `u64`: from `lo`, 2^(`shift` + 16) values, read in 2^16 buckets of
-/// 2^`shift` values each.
+/// `created_at` and the first 8 bytes of the id of a place in the order of `sightings`: `created_at` in the high 64 bits,
+/// the bytes in the low ones, big-endian, so the places have the order of the key.
+fn split(place: u128) -> (u64, u64) {
+    let low = u64::try_from(place & u128::from(u64::MAX)).unwrap_or(u64::MAX);
+    (u64::try_from(place >> 64).unwrap_or(u64::MAX), low)
+}
+
+/// A span of the keys of `sightings`, by their places (`split`): from `lo`, 2^(`shift` + 16) places, read in 2^16
+/// buckets of 2^`shift` places each. At a `shift` of 64 or more a bucket is a range of `created_at`; below it, a range of
+/// the ids of one second.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Span {
-    lo: u64,
+    lo: u128,
     shift: u32,
 }
 
 impl Span {
-    /// Every id.
-    const ALL: Span = Span { lo: 0, shift: 48 };
+    /// Every key.
+    const ALL: Span = Span { lo: 0, shift: 112 };
 
-    fn hi(self) -> u64 {
-        self.lo | (u64::MAX >> (48 - self.shift))
+    fn hi(self) -> u128 {
+        self.lo | (u128::MAX >> (112 - self.shift))
+    }
+
+    /// The bucket of a row, as an expression of its columns: the 16 bits of its place above `shift`.
+    fn bucket(self) -> String {
+        if self.shift >= 64 {
+            format!(
+                "bitAnd(bitShiftRight(created_at, {}), 65535)",
+                self.shift - 64
+            )
+        } else {
+            format!(
+                "bitAnd(bitShiftRight(reinterpretAsUInt64(reverse(left(id, 8))), {}), 65535)",
+                self.shift
+            )
+        }
     }
 }
 
-/// The parts of the span `span`, from its buckets (`(id >> shift, rows)`, in order, a bucket with no row absent): the
-/// ranges `[lo, hi]` of the ids that one read takes, each with at most `most` rows, and the buckets over `most` rows to
-/// count again by smaller buckets. Together they cover the span, each id once, so a key that comes after the count is
-/// read too. A bucket of one value over `most` rows (`shift` 0) is a part of its own.
-fn pack(span: Span, buckets: &[(u64, u64)], most: u64) -> (Vec<(u64, u64)>, Vec<Span>) {
+/// The parts of the span `span`, from its buckets (`(number in the span, rows)`, in order, a bucket with no row absent):
+/// the ranges `[lo, hi]` of the places that one read takes, each with at most `most` rows, and the buckets over `most`
+/// rows to count again by smaller buckets. Together they cover the span, each place once, so a key that comes after the
+/// count is read too. A bucket of one place over `most` rows (`shift` 0) is a part of its own.
+fn pack(span: Span, buckets: &[(u16, u64)], most: u64) -> (Vec<(u128, u128)>, Vec<Span>) {
     let (mut parts, mut deeper) = (Vec::new(), Vec::new());
     // The start of the open part (`None` after the last id) and its rows.
     let (mut start, mut rows) = (Some(span.lo), 0);
     for &(bucket, n) in buckets {
         let Some(from) = start else { break };
-        let lo = bucket << span.shift;
+        let lo = span.lo | u128::from(bucket) << span.shift;
         if n > most && span.shift > 0 {
             if lo > from {
                 parts.push((from, lo - 1));
@@ -156,17 +265,16 @@ fn pack(span: Span, buckets: &[(u64, u64)], most: u64) -> (Vec<(u64, u64)>, Vec<
 /// The parts of `days` that `check` reads one at a time, each with at most `memory` / `KEY_BYTES` rows of the table
 /// whose keys it reads, so each read stays under its limit at any number of open days (docs/spec/data.md#write-chain).
 /// A key has one part, and each fault belongs to one key, so the parts give the same keys as one read. The rows are
-/// counted per bucket of the first 8 bytes of the id with the limit `memory`; a bucket over the parts' rows is counted
-/// again by smaller buckets. `[days]` when all its rows fit in one part. `read`: the query of a text; `at`: what the
-/// read is called in an error.
+/// counted per bucket of the key of `sightings`; a bucket over the rows of a part is counted again by smaller buckets.
+/// `[days]` when all its rows fit in one part. `read`: the query of a text; `at`: what the read is called in an error.
 pub(super) async fn parts(
     read: impl Fn(&str) -> Query,
     check: Invariant,
     days: Days,
-    memory: u64,
+    limits: Limits,
     at: &str,
 ) -> Result<Vec<Days>, Error> {
-    let most = (memory / KEY_BYTES).max(1);
+    let most = (limits.memory / KEY_BYTES).max(1);
     let table = match check {
         Invariant::SightingsWithoutEvent => "sightings",
         Invariant::EventsWithoutSighting => "events",
@@ -175,15 +283,11 @@ pub(super) async fn parts(
     let mut todo = vec![Span::ALL];
     while let Some(span) = todo.pop() {
         let keys = (span != Span::ALL).then(|| (span.lo, span.hi()));
-        let buckets: Vec<(u64, u64)> = read(&limited(
-            &format!(
-                "SELECT bitShiftRight(reinterpretAsUInt64(id), {}) AS b, count() FROM {table} WHERE {} \
-                 GROUP BY b ORDER BY b",
-                span.shift,
-                read_rows(check, Days { keys, ..days })
-            ),
-            memory,
-        ))
+        let buckets: Vec<(u16, u64)> = read(&limits.on(&format!(
+            "SELECT toUInt16({}) AS b, count() FROM {table} WHERE {} GROUP BY b ORDER BY b",
+            span.bucket(),
+            read_rows(check, Days { keys, ..days })
+        )))
         .fetch_all()
         .await
         .map_err(ch_error(at))?;
@@ -222,7 +326,7 @@ fn read_rows(check: Invariant, days: Days) -> String {
 ///
 /// The other side is read by the keys of the range: the `(created_at, id)` primary key limits it to their granules.
 pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
-    let (rows, part) = (read_rows(check, days), days.partition());
+    let (rows, part) = (read_rows(check, days), days.within());
     match check {
         Invariant::SightingsWithoutEvent => format!(
             "SELECT created_at, id FROM sightings \
@@ -354,7 +458,7 @@ pub async fn check_day(
     if !Run::running(store).await?.is_empty() {
         return Ok(None);
     }
-    let memory = memory(Some(share));
+    let limits = Limits::job(memory(Some(share)));
     let mut checks = Vec::with_capacity(CHECKS.len());
     let ch = store.clickhouse();
     let ids = Ids::of(ch).await?;
@@ -362,19 +466,17 @@ pub async fn check_day(
     for name in CHECKS {
         let start = Instant::now();
         let at_read = format!(
-            "check {} of {} with a memory limit of {memory} B",
+            "check {} of {} with a memory limit of {} B",
             name.as_str(),
-            date(d)
+            date(d),
+            limits.memory
         );
         let mut value = 0;
-        for part in parts(read, name, Days::one(d), memory, &at_read).await? {
-            value += read(&limited(
-                &format!("SELECT count() FROM ({})", keys_sql(name, part)),
-                memory,
-            ))
-            .fetch_one::<u64>()
-            .await
-            .map_err(ch_error(&at_read))?;
+        for part in parts(read, name, Days::one(d), limits, &at_read).await? {
+            value += read(&limits.on(&format!("SELECT count() FROM ({})", keys_sql(name, part))))
+                .fetch_one::<u64>()
+                .await
+                .map_err(ch_error(&at_read))?;
         }
         checks.push(Check {
             ins: d,
@@ -421,7 +523,7 @@ mod tests {
     use super::{Span, date, memory, pack};
 
     /// Ranges `[lo, hi]` cover `[from, to]`, each value once.
-    fn covers(mut ranges: Vec<(u64, u64)>, from: u64, to: u64) {
+    fn covers(mut ranges: Vec<(u128, u128)>, from: u128, to: u128) {
         ranges.sort_unstable();
         let mut next = Some(from);
         for (lo, hi) in ranges {
@@ -432,41 +534,43 @@ mod tests {
         assert_eq!(next, to.checked_add(1), "the end is not covered");
     }
 
-    /// The first 8 bytes of an id of the group `group`, as `u64`: spread over all values, under one prefix of 16 bits,
-    /// under one of 48 bits, or one value, so that the split goes to each depth.
-    fn value(group: u8, bits: u64) -> u64 {
+    /// The place of a key of the group `group`: any place, the seconds of one day, the ids of one second, ids of it that
+    /// share 6 bytes, or one place, so that the split goes to each depth.
+    fn place(group: u8, bits: u128) -> u128 {
+        const SECOND: u128 = 1_800_000_000;
         match group {
             0 => bits,
-            1 => 0xabcd << 48 | bits >> 16,
-            2 => 0x0123_4567_89ab << 16 | bits >> 48,
-            _ => 0x1234_5678_9abc_def0,
+            1 => (SECOND + (bits >> 64) % 86_400) << 64 | bits & u128::from(u64::MAX),
+            2 => SECOND << 64 | bits >> 64,
+            3 => SECOND << 64 | 0x0123_4567_89ab << 16 | bits >> 112,
+            _ => SECOND << 64 | 0x1234_5678_9abc_def0,
         }
     }
 
     proptest! {
         #![proptest_config(ProptestConfig::with_cases(256))]
 
-        // Property (hostile input: ids whose first 8 bytes share their top 16 or 48 bits, or all): the split of the ids into parts,
-        // followed from all ids down to buckets of one value, gives parts that cover every u64 value once, so a key
-        // that comes after the count is read too; at each step the parts and the spans counted again cover the span;
-        // a span counted again holds more than `most` rows; and each part holds at most `most` rows, or rows of one
-        // id value only, which no smaller bucket can split. Source of truth: the rows of each range counted here
-        // from the ids one by one, not from the buckets.
+        // Property (hostile input: any `created_at`, many events in one second, ids that share 6 or 8 bytes): the split
+        // of the keys into parts, followed from all keys down to buckets of one place, gives parts that cover every
+        // place once, so a key that comes after the count is read too; at each step the parts and the spans counted
+        // again cover the span; a span counted again holds more than `most` rows; and each part holds at most `most`
+        // rows, or rows of one place only, which no smaller bucket can split. Source of truth: the rows of each range
+        // counted here from the places one by one, not from the buckets.
         #[test]
         fn parts_cover_every_id_once(
-            ids in prop::collection::vec((0u8..4, any::<u64>(), 1u64..5), 0..400),
+            keys in prop::collection::vec((0u8..5, any::<u128>(), 1u64..5), 0..400),
             most in 1u64..60,
         ) {
-            let ids: Vec<(u64, u64)> = ids.into_iter().map(|(g, b, n)| (value(g, b), n)).collect();
-            let rows = |lo: u64, hi: u64| -> u64 {
-                ids.iter().filter(|(v, _)| (lo..=hi).contains(v)).map(|(_, n)| n).sum()
+            let keys: Vec<(u128, u64)> = keys.into_iter().map(|(g, b, n)| (place(g, b), n)).collect();
+            let rows = |lo: u128, hi: u128| -> u64 {
+                keys.iter().filter(|(v, _)| (lo..=hi).contains(v)).map(|(_, n)| n).sum()
             };
             let mut parts = Vec::new();
             let mut todo = vec![Span::ALL];
             while let Some(span) = todo.pop() {
                 let mut buckets = BTreeMap::new();
-                for (v, n) in ids.iter().filter(|(v, _)| (span.lo..=span.hi()).contains(v)) {
-                    *buckets.entry(v >> span.shift).or_insert(0) += n;
+                for (v, n) in keys.iter().filter(|(v, _)| (span.lo..=span.hi()).contains(v)) {
+                    *buckets.entry(u16::try_from(v >> span.shift & 0xffff).unwrap()).or_insert(0) += n;
                 }
                 let (whole, deeper) = pack(span, &buckets.into_iter().collect::<Vec<_>>(), most);
                 covers(
@@ -480,9 +584,9 @@ mod tests {
                 parts.extend(whole);
                 todo.extend(deeper);
             }
-            covers(parts.clone(), 0, u64::MAX);
+            covers(parts.clone(), 0, u128::MAX);
             for (lo, hi) in parts {
-                let values: Vec<u64> = ids.iter().map(|(v, _)| *v).filter(|v| (lo..=hi).contains(v)).collect();
+                let values: Vec<u128> = keys.iter().map(|(v, _)| *v).filter(|v| (lo..=hi).contains(v)).collect();
                 prop_assert!(
                     rows(lo, hi) <= most || values.iter().all(|v| *v == values[0]),
                     "part [{lo}, {hi}]: {} rows",

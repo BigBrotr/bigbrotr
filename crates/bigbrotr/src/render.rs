@@ -42,21 +42,58 @@ pub(crate) use inert::{ascii, inert};
 pub(crate) use ops::ops;
 pub(crate) use prune::{prune_plan, prune_result};
 
-/// A failed command, for stderr: what, why, the ways forward. The detail and the fixes can quote bytes of the record
-/// (a ClickHouse error copies the values it failed on, docs/spec/cli.md#sql): each line is inert.
+/// A failed command, for stderr: what, why, the ways forward with what each shows (docs/spec/cli.md#errors). The detail
+/// and the fixes can quote bytes of the record (a ClickHouse error copies the values it failed on,
+/// docs/spec/cli.md#sql): each line is inert.
 pub(crate) fn problem(p: &ProblemDoc, style: &Style) -> String {
     let failed = sql::failed(p).filter(|_| !style.detail);
-    let detail: Vec<String> = p.detail.split('\n').map(inert).collect();
-    let mut s = match &failed {
-        Some(line) => format!("{} {line}\n", style.error()),
-        None => format!("{} {}\n{}\n", style.error(), p.title, detail.join("\n")),
+    let what = match (&failed, &p.engine, &p.address) {
+        (Some(line), ..) => line.clone(),
+        (None, Some(engine), Some(address)) => {
+            let engine = match engine.as_str() {
+                "clickhouse" => "ClickHouse",
+                _ => "PostgreSQL",
+            };
+            format!("cannot reach {engine} at {}", inert(address))
+        }
+        _ => p.title.clone(),
     };
-    // The position says where a syntax error is.
-    if failed.is_some_and(|line| line.contains("Syntax error: ")) {
-        return s;
+    let mut s = format!("{} {what}\n", style.error());
+    match failed {
+        // The position says where a syntax error is.
+        Some(line) if line.contains("Syntax error: ") => return s,
+        Some(_) => {}
+        None => {
+            for line in p.detail.split('\n').filter(|line| !line.is_empty()) {
+                let _ = writeln!(s, "{}", inert(line));
+            }
+        }
+    }
+    if !p.fix.is_empty() {
+        s.push_str("ways forward:\n");
     }
     for fix in &p.fix {
-        let _ = writeln!(s, "  {}", inert(fix));
+        let way = format!("    {}", inert(fix));
+        let _ = match shows(fix) {
+            None => writeln!(s, "{way}"),
+            Some(what) if screen::width(&way) < SHOWS => writeln!(s, "{way:SHOWS$}{what}"),
+            Some(what) => writeln!(s, "{way}\n{:SHOWS$}{what}", ""),
+        };
     }
     s
+}
+
+/// The column of what a way forward shows.
+const SHOWS: usize = 22;
+
+/// What a command of a way forward shows; `None` for a sentence and for a command that says it.
+fn shows(command: &str) -> Option<&'static str> {
+    match command {
+        "bigbrotr doctor" => Some("engines and users"),
+        "bigbrotr status collect" => Some("the memory of ClickHouse against its limit"),
+        "bigbrotr status disk" => Some("the free space, and what to do"),
+        _ if command.starts_with("docker compose ps ") => Some("running? restarting?"),
+        _ if command.starts_with("docker compose logs ") => Some("the last error"),
+        _ => None,
+    }
 }

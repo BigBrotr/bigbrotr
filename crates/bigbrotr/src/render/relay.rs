@@ -20,6 +20,7 @@ use super::inert::{inert, inert_field, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words, wrap};
 use super::status::duration;
+use super::status::relays::beyond;
 use crate::cli::Style;
 use crate::relay::RelayShown;
 use crate::site::here;
@@ -525,10 +526,11 @@ fn live(style: &Style, shown: &RelayShown) -> Vec<Vec<String>> {
         (Some(id), None) => format!("session {} open", count(style, id)),
         _ => "no live session".to_owned(),
     };
-    let mut lines = vec![
-        vec![format!("socket {}", inert_line(&l.socket)), sockets],
-        vec![session],
-    ];
+    let mut socket = format!("socket {}", inert_line(&l.socket));
+    if l.socket == "revisit" {
+        socket.push_str(&format!(" ({})", beyond(l.revisit_reason.as_deref())));
+    }
+    let mut lines = vec![vec![socket, sockets], vec![session]];
     let Some(now) = &shown.now else {
         return lines;
     };

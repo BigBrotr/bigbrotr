@@ -35,6 +35,16 @@ text_enum! {
 }
 
 text_enum! {
+    /// Why the socket state is `revisit` (docs/spec/collect.md#relays, rule 3).
+    RevisitReason {
+        /// The collect share holds no more live sockets.
+        LiveBudget = "live_budget",
+        /// Each address of the relay has all its live sockets.
+        AddressCap = "address_cap",
+    }
+}
+
+text_enum! {
     /// The history class from the probe (docs/spec/collect.md#class).
     Class {
         Nip77 = "nip77",
@@ -121,7 +131,7 @@ impl From<bigbrotr_core::refusal::Refusal> for Refusal {
 const NEW_SOCKET: Socket = Socket::Probe;
 
 /// The columns of the tick, in the order of `Tick`. `jsonb` columns bind as text (`super::Json`).
-const TICK: [&str; 28] = [
+const TICK: [&str; 29] = [
     "socket",
     "class",
     "probed_at",
@@ -150,6 +160,7 @@ const TICK: [&str; 28] = [
     "invalid",
     "silence_closes",
     "seen_on_no_other",
+    "revisit_reason",
 ];
 const JSONB: [&str; 2] = ["spot_checks_day", "invalid"];
 
@@ -185,6 +196,7 @@ pub struct Tick {
     pub invalid: Option<serde_json::Value>,
     pub silence_closes: Option<i32>,
     pub seen_on_no_other: Option<f32>,
+    pub revisit_reason: Option<RevisitReason>,
 }
 
 impl Tick {
@@ -220,6 +232,7 @@ impl Tick {
             invalid: None,
             silence_closes: None,
             seen_on_no_other: None,
+            revisit_reason: None,
         }
     }
 
@@ -324,7 +337,8 @@ pub async fn upsert_changed(
             json_text(t.spot_checks_day.as_ref()),
             json_text(t.invalid.as_ref()),
         );
-        let params: [&(dyn ToSql + Sync); 30] = [
+        let revisit = t.revisit_reason.map(RevisitReason::as_str);
+        let params: [&(dyn ToSql + Sync); 31] = [
             &t.relay,
             &at,
             &socket,
@@ -355,6 +369,7 @@ pub async fn upsert_changed(
             &invalid,
             &t.silence_closes,
             &t.seen_on_no_other,
+            &revisit,
         ];
         written += c
             .execute(&statement, &params)
@@ -420,6 +435,7 @@ fn decode(r: &Row, at: &str) -> Result<Listed, Error> {
         invalid: json(r, t(25), at)?,
         silence_closes: get(r, t(26), at)?,
         seen_on_no_other: get(r, t(27), at)?,
+        revisit_reason: get(r, t(28), at)?,
     };
     Ok(Listed {
         url: get(r, 1, at)?,

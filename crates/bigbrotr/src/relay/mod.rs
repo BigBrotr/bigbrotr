@@ -280,9 +280,10 @@ pub(crate) async fn shown(
 ) -> Result<Shown, Failure> {
     let limit = args.page.rows();
     if let Some(file) = file {
-        let relay = lookup::relay(store, url, &file.collect, now_ms)
-            .await
-            .map_err(|e| refused(&e, Some(url)))?;
+        let relay = match lookup::relay(store, url, &file.collect, now_ms).await {
+            Err(LookupError::NoRelay) => return Err(no_relay(&file.postgres_url, url).await),
+            relay => relay.map_err(|e| refused(&e, Some(url)))?,
+        };
         let now = if relay.live.is_some() {
             status::relay_now(&file.postgres_url, url, file.cold_per_relay, now_ms)
                 .await
@@ -317,6 +318,28 @@ pub(crate) async fn shown(
             .map(|p| Shown::Checks(Box::new(p)))
     };
     shown.map_err(|e| refused(&e, Some(url)))
+}
+
+/// The failure for a URL of no relay: one that waits for its validation is a relay only after it, so to add it again
+/// changes nothing.
+async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
+    let waits = async {
+        let c = Coordination::connect(postgres_url).await?;
+        c.waits_for_validation(url).await
+    };
+    match waits.await {
+        Ok(false) => refused(&LookupError::NoRelay, Some(url)),
+        Ok(true) => Failure::not_found(
+            Sought::Relay,
+            "not found: the census has not checked this URL yet".into(),
+            format!(
+                "{} waits for its first check, and collect reads a relay after it",
+                inert_line(url.as_str())
+            ),
+            vec![format!("bigbrotr relay check {}", shell_word(url.as_str()))],
+        ),
+        Err(e) => Failure::store(&e),
+    }
 }
 
 /// The failure of a lookup; `url` is the relay that the command named.
