@@ -155,7 +155,7 @@ pub(crate) fn command(args: &RelayAddArgs, global: &Global, out: &Out) -> u8 {
                 .map_err(|e| Failure::store(&e))
         };
         let net = net(
-            Guard::default().with_engines(engines),
+            config.identity.guard(engines),
             resolver,
             clock,
             connect(pg.clone()).await?,

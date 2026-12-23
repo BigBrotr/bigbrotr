@@ -267,10 +267,19 @@ pub(crate) enum NoClass {
 
 /// The command: exit 0 with a class; 2 for a URL that a retry cannot probe; 1 when the relay gave no class now, or the
 /// shared budget lets no connection go now; 130 after Ctrl-C (docs/spec/cli.md#exit-codes).
-pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
+pub(crate) fn command(input: &str, store: bool, global: &Global, out: &Out) -> u8 {
     let url = match crate::cli::relay_reference(input, out) {
         Ok(url) => url,
         Err(code) => return code,
+    };
+    if store {
+        return Failure::unbuilt("relay check --store").print(out);
+    }
+    let identity = match crate::config::identity(&global.config) {
+        Ok(identity) => identity,
+        Err(errors) => {
+            return crate::file_error(global, &errors, "no relay is tested").print(out);
+        }
     };
     if url.network() != Network::Clearnet {
         return Failure::new(
@@ -296,7 +305,7 @@ pub(crate) fn command(input: &str, global: &Global, out: &Out) -> u8 {
         let engines = engine_addresses(&hosts, &resolver, Duration::ZERO)
             .await
             .map_err(Fail::Engine)?;
-        let guard = Guard::default().with_engines(engines);
+        let guard = identity.guard(engines);
         if let Err(no) = guarded(&url, &guard, &resolver).await {
             return Ok((Err(no), false));
         }
@@ -394,8 +403,8 @@ pub(crate) async fn guarded<R: Resolve>(
 }
 
 /// Whether a collect uses the relay `url` now, so the class of its row is that collect's to write: a process holds the
-/// collect lock, and the file of `-c` says `"discovered"` or lists the relay. A file with an error says nothing, and
-/// the collect that runs read an earlier one: it counts as in use.
+/// collect lock, and the file of `-c` says `"discovered"` or lists the relay. No file there says nothing
+/// of the file that the collect read: the relay counts as in use.
 async fn in_use(store: &Store, global: &Global, url: &RelayUrl) -> Result<bool, Error> {
     if !store.collect_locked().await? {
         return Ok(false);

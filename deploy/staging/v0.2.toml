@@ -214,3 +214,7 @@ relays = [
 # to a whole GB. The memory limits of compose.override.yaml are the shares of this value (docs/spec/config.md#shares;
 # deploy::staging_limits_are_its_shares).
 memory = "9GB"
+# Above the default of 5MB/s, which history filled to the last byte on 2026-12-23 while the 4 cores were at 50 to 70%
+# and collect at 24% of its memory: the soak looks for the next limit. Live had 7 MB/s then, so the two together stay
+# near 220 Mbit/s of the 500 Mbit/s that this host may use.
+bandwidth = "20MB/s"

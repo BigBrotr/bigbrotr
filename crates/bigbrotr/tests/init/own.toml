@@ -1,0 +1,50 @@
+# bigbrotr.toml · written by bigbrotr init 0.3.0 on 2027-05-12
+# this machine: 16 cores · 64.0 GB RAM (58.2 GB available) · 3.6 TB free on ./data (NVMe)
+# answers: relays wss://relay.example.org · store full · since all · memory 6GB
+# same file: bigbrotr init --yes --relay wss://relay.example.org
+# A line that starts with "#" shows the default and why. Every key: docs/config.md
+# Check a change before a restart: bigbrotr config check
+
+[collect]
+relays = ["wss://relay.example.org"] # your relay
+# networks = ["clearnet"]            # add "tor" to reach .onion relays; it starts the Tor service
+# since = "all"                      # oldest created_at that history asks for: "all", a duration, a date, "none"
+# keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
+# provenance = "all"                 # "off": no sightings; saves about 7 B per event, NIP-77 history costs more
+# default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
+# max_event_size = "512KiB"          # a larger event is rejected and counted
+# auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
+
+[collect.kinds]
+# encrypted = "lean"                 # 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375, 30024, 31234: ciphertext not stored
+# A list of kinds only: default = "skip" and encrypted = "skip" above, then one line per kind:
+# "0" = "full"                       # profiles; "30000-30099" = "lean" for a range; replaceable = "full" for a class
+
+[identity]
+# name = ""                          # who runs this installation; nobody is named unless you write it
+# contact = ""                       # https:, mailto: or nostr:npub1…; added to the User-Agent relays see
+# nip05 = ""
+# licence = ""                       # SPDX licence of your observations in an export folder ("CC0-1.0"); empty: none stated
+
+[census]
+# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# write_probe = false                # test writes with the probe key; first: bigbrotr key new probe
+# directories = []                   # external relay lists as a discovery source
+# geo_database = ""                  # your own MaxMind country file; empty: no geo check
+# asn_database = ""                  # your own MaxMind ASN file; empty: no net check
+# geohash_precision = 4              # a cell of about 39 × 20 km
+
+[census.publish]
+# enabled = false                    # publish NIP-66 with the identity key; pushed to relays below
+# relays = []
+# key_file = ""                      # empty: the identity key (bigbrotr key show)
+# extended = false                   # also publish the extended facts as extra tags
+# vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
+
+[resources]
+memory = "6GB"                       # the whole installation; computed need for these answers: 5.1 GB; the smallest supported memory
+# disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
+# bandwidth = "5MB/s"                # history and audit only; live is never limited
+# transfer_per_month = "0"           # "0" = no limit; live alone is unknown until 24 h of collection
+# connections = "auto"               # now 2: live first, one per active relay, then 1 for history
+# new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms

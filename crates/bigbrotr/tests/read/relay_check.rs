@@ -14,6 +14,9 @@ use super::common::terminal;
 use super::record::{self, Ev, HOUR, R};
 use super::{bigbrotr, config, env, text};
 
+/// The relay in the file of a check whose file does not matter: `relays` takes no empty list.
+const OTHER: &str = "wss://listed.example.net";
+
 /// One replay relay of `class` with `corpus`, playing `hostile` when given.
 async fn relay(
     corpus: Vec<bigbrotr_core::Event>,
@@ -123,7 +126,7 @@ async fn steps_printed() {
         let closes = hostile.is_some();
         let created_at = corpus.iter().map(|e| e.created_at).max();
         let net = relay(corpus, class, hostile).await;
-        let (url, env) = command_env(&db, &net, word, &[]).await;
+        let (url, env) = command_env(&db, &net, word, &[OTHER]).await;
         let doc = closing(&net, closes, check(&url, &env, 0)).await;
         assert!(!doc.to_string().contains("stranger"), "{doc}");
         assert_eq!(doc["class"], word, "{doc}");
@@ -191,7 +194,7 @@ async fn broad_filters_flag() {
     };
 
     let db = record::database().await;
-    let (url, env) = command_env(&db, &net, "flag", &[]).await;
+    let (url, env) = command_env(&db, &net, "flag", &[OTHER]).await;
     let registry = [
         R::active(1, "wss://elsewhere.example.net", 1, "up"),
         R::active(7, &url, 2, "up"),
@@ -217,7 +220,7 @@ async fn broad_filters_flag() {
     );
 
     let fresh = record::database().await;
-    let (url, env) = command_env(&fresh, &net, "fresh", &[]).await;
+    let (url, env) = command_env(&fresh, &net, "fresh", &[OTHER]).await;
     record::registry(&fresh, &registry[..1], record::now_ms()).await;
     record::sighting(&fresh, &seen(2, 1), 1, record::now_ms()).await;
     let doc = check(&url, &env, 0).await;
@@ -234,7 +237,7 @@ async fn broad_filters_flag() {
 async fn writes_without_collect() {
     let db = record::database().await;
     let net = relay(old(5), Class::Paged, None).await;
-    let (url, env) = command_env(&db, &net, "writes", &[]).await;
+    let (url, env) = command_env(&db, &net, "writes", &[OTHER]).await;
     let (_, unknown) = (
         check(&url, &env, 0).await,
         db.postgres()
@@ -304,9 +307,9 @@ async fn writes_without_collect() {
 }
 
 // Property: while another session holds the collect lock, a relay that the file lists keeps its row but for the counts,
-// and the text says so, and so does each relay with "discovered", and with a file that has an error; a relay outside
-// the list is written. Source of truth: the lock taken here by its key, the row as PostgreSQL gives it, and
-// docs/spec/collect.md#class.
+// and the text says so, and so does each relay with "discovered", and with no file; a file with an error ends the
+// command before it dials; a relay outside the list is written. Source of truth: the lock taken here by its key, the
+// row as PostgreSQL gives it, the upgrades that the relay counts, and docs/spec/collect.md#class.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_write_while_collect_uses() {
     let db = record::database().await;
@@ -324,10 +327,12 @@ async fn no_write_while_collect_uses() {
     let discovered =
         with_file("[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"32GB\"\n");
     let broken = with_file("[collect]\nrelays = 5\n");
+    let mut missing = broken.clone();
+    missing[0].1 += ".missing";
     let class = async || row(&db, 7).await["class"].clone();
 
     let lock = db.store().collect_lock().await.unwrap();
-    for env in [&listed, &discovered, &broken] {
+    for env in [&listed, &discovered, &missing] {
         let doc = check("7", env, 0).await;
         assert_eq!(
             (&doc["class"], &doc["stored"], &doc["next_probe_ms"]),
@@ -335,6 +340,10 @@ async fn no_write_while_collect_uses() {
         );
         assert_eq!(class().await, Value::Null, "{env:?}");
     }
+    let dials = net.counters(0).upgrades.len();
+    let problem = check("7", &broken, 2).await;
+    assert_eq!(problem["type"], "/docs/problems#config", "{problem}");
+    assert_eq!(net.counters(0).upgrades.len(), dials);
     let set = listed.clone();
     let (code, shown) = tokio::task::spawn_blocking(move || {
         terminal::run(&["relay", "check", "7"], "", |script| {
@@ -353,7 +362,7 @@ async fn no_write_while_collect_uses() {
     );
     assert_eq!(class().await, Value::Null);
 
-    let (_, other) = command_env(&db, &net, "other", &["wss://listed.example.net"]).await;
+    let (_, other) = command_env(&db, &net, "other", &[OTHER]).await;
     let doc = check("7", &other, 0).await;
     assert_eq!(
         (&doc["class"], &doc["stored"]),
@@ -417,7 +426,7 @@ async fn counts() -> [Counts; 4] {
     for (i, net) in [&served, &limited, &closed].into_iter().enumerate() {
         // Each relay on a host of its own: `urls` gives relay 0 of each server the same name.
         let url = urls(net)[0].replace("r0.", &format!("s{i}."));
-        let mut env = env(&db, &config(&db, &format!("count-{i}"), &[], None)).await;
+        let mut env = env(&db, &config(&db, &format!("count-{i}"), &[OTHER], None)).await;
         env.push(("BB_TEST_HOSTS", hosts(std::slice::from_ref(&url))));
         let id = u32::try_from(i).unwrap() + 1;
         relays.push(R::active(id, canonical(&url).unwrap().as_str(), id, "up"));

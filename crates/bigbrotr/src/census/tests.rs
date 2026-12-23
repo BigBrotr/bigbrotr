@@ -5,7 +5,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::net::{Ipv4Addr, TcpListener};
+use std::net::{IpAddr, Ipv4Addr, TcpListener};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, PoisonError};
@@ -153,7 +153,7 @@ async fn checks_dial() {
     let clock: Arc<dyn Clock> = Arc::new(Skip(TokioClock::default(), Mutex::default()));
     let gap = Duration::from_millis(200);
     let net = net(
-        engines,
+        crate::config::Identity::default().guard(engines),
         Fixed(names),
         clock,
         &NetMetrics::default(),

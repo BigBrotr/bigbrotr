@@ -18,12 +18,17 @@ use crate::doc::ConfigCheckDoc;
 #[path = "../common/seed_list.rs"]
 pub(super) mod seed_list;
 
+#[path = "outward.rs"]
+mod outward;
+
 /// The host of a run: the seed list and the setup variables of docs/spec/config.md#setup-gaps that are set.
 struct Host<'a> {
     /// `BIGBROTR_SEEDS`; `None`: the fixture at `rate` events a day.
     list: Option<&'a Path>,
     rate: u64,
     env: &'a [(&'a str, &'a Path)],
+    /// The machine (`machine`); `None`: one with 1 TB of memory.
+    root: Option<&'a Path>,
 }
 
 /// The seed list fixture at 3.0 M events a day and no setup variable.
@@ -31,6 +36,7 @@ const PLAIN: Host<'static> = Host {
     list: None,
     rate: 3_000_000,
     env: &[],
+    root: None,
 };
 
 /// `bigbrotr config check [--json] PATH EXTRA` as `main` runs it: its exit code and what it prints on stdout. A usage
@@ -62,7 +68,8 @@ fn run(path: &Path, extra: &[&str], json: bool, host: &Host<'_>) -> (u8, String)
         let set = host.env.iter().find(|(key, _)| *key == name);
         set.map(|(_, value)| value.display().to_string())
     };
-    let doc = crate::config_check(&file.unwrap(), seeds, env, strict, &kinds);
+    let root = host.root.map_or_else(large_machine, Path::to_path_buf);
+    let doc = crate::config_check(&file.unwrap(), seeds, env, &root, strict, &kinds);
     let shown = if json {
         serde_json::to_string(&doc).unwrap()
     } else {
@@ -84,7 +91,8 @@ fn text(doc: &ConfigCheckDoc, tty: bool) -> String {
 /// The document and the exit code of `config check PATH` with the kinds `kinds` on the host `PLAIN`, and its text on a
 /// terminal, whose lines have at most the 80 columns of docs/spec/cli.md#first-screen.
 fn on_terminal(path: &Path, kinds: &[u16]) -> (ConfigCheckDoc, String) {
-    let doc = crate::config_check(path, Some(Ok(fixture(3_000_000))), |_| None, false, kinds);
+    let seeds = Some(Ok(fixture(3_000_000)));
+    let doc = crate::config_check(path, seeds, |_| None, &large_machine(), false, kinds);
     let text = text(&doc, true);
     for line in text.lines() {
         assert!(line.chars().count() <= 80, "{path:?}: {line}");
@@ -93,7 +101,7 @@ fn on_terminal(path: &Path, kinds: &[u16]) -> (ConfigCheckDoc, String) {
 }
 
 /// The seed list fixture at `rate` events a day, parsed once per rate.
-fn fixture(rate: u64) -> Seeds {
+pub(crate) fn fixture(rate: u64) -> Seeds {
     static PARSED: Mutex<BTreeMap<u64, Seeds>> = Mutex::new(BTreeMap::new());
     let mut parsed = PARSED.lock().unwrap_or_else(PoisonError::into_inner);
     let seeds = parsed
@@ -105,6 +113,32 @@ fn fixture(rate: u64) -> Seeds {
 /// The folder of the files of this test process: `TMPDIR` holds it (no `CARGO_TARGET_TMPDIR` in a unit test).
 fn dir() -> PathBuf {
     std::env::temp_dir().join(format!("bigbrotr-config-{}", std::process::id()))
+}
+
+/// The root folder of a machine with `available` kB of `MemAvailable` and, in the cgroup of the process, `memory.max`.
+fn machine(name: &str, available: u64, limit: Option<&str>) -> PathBuf {
+    let root = dir().join(format!("machine-{name}"));
+    let write = |path: &str, text: String| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    let info = format!("MemTotal: 2000000000 kB\nMemAvailable: {available} kB\n");
+    write("proc/meminfo", info);
+    write("proc/self/cgroup", "0::/\n".into());
+    if let Some(limit) = limit {
+        write("sys/fs/cgroup/memory.max", format!("{limit}\n"));
+    }
+    root
+}
+
+fn today() -> crate::date::Date {
+    crate::date::Date::parse_day("2027-05-12").unwrap()
+}
+
+/// A machine that holds every `memory` of these tests.
+pub(crate) fn large_machine() -> PathBuf {
+    machine("large", 1_000_000_000, None)
 }
 
 fn file(name: &str, text: &str) -> PathBuf {
@@ -127,7 +161,7 @@ fn shown(path: &Path, extra: &[&str]) -> (u8, String) {
     run(path, extra, false, &PLAIN)
 }
 
-fn spec(file: &str) -> String {
+pub(crate) fn spec(file: &str) -> String {
     std::fs::read_to_string(format!(
         "{}/../../docs/spec/{file}",
         env!("CARGO_MANIFEST_DIR")
@@ -463,12 +497,15 @@ fn example_file_passes_with_origins() {
         ("collect.relays", line_of("relays =")),
         ("collect.networks", "default".to_owned()),
         ("collect.since", "default".to_owned()),
+        ("collect.keep", "default".to_owned()),
         ("collect.provenance", "default".to_owned()),
         ("collect.default", "default".to_owned()),
         ("collect.max_event_size", "default".to_owned()),
+        ("collect.auth", "default".to_owned()),
         ("collect.kinds.encrypted", "default".to_owned()),
         ("ephemeral kinds", "default".to_owned()),
         ("census.canary", "default".to_owned()),
+        ("census.publish.enabled", "default".to_owned()),
         ("resources.memory", line_of("memory =")),
         (
             "resources.connections",
@@ -540,7 +577,7 @@ fn refusals_exit_2() {
         ),
         (
             "later-key",
-            format!("{head}keep = \"18 months\"\n[resources]\nmemory = \"6GB\"\n"),
+            format!("{head}marked = \"meta\"\n[resources]\nmemory = \"6GB\"\n"),
             "later-release",
             3,
         ),
@@ -589,6 +626,100 @@ fn refusals_exit_2() {
     let (code, doc) = check(&dup, &["--strict"]);
     assert_eq!(code, 3, "{doc}");
     assert_eq!(doc["ok"], false);
+}
+
+/// Property: no message and no row of `config check` shows the secret path of a relay, in the text and in the document: in
+/// a list that is right, a URL written twice, a list that is no list, an entry that is no text, an entry that the URL
+/// rules refuse, whose path is not shown at all, and a URL in the place of a network or of a table. A token in a query or
+/// a fragment is not shown either. A path that is no secret stays. Source of truth: rules R8 and R11 of
+/// docs/spec/census.md#url-rules and "No message shows a credential" of docs/spec/config.md#errors; the token is
+/// written here.
+#[test]
+fn secret_relay_path_is_not_shown() {
+    const TOKEN: &str = "k7v2q9m4x1z8c3b6n0p5r2t7w9y3ad";
+    let url = format!("wss://nwc.example.com/{TOKEN}");
+    let hidden = "wss://nwc.example.com/…";
+    for (name, relays, code, said) in [
+        (
+            "right",
+            format!("[\"{url}\", \"wss://a.example.com/room\"]"),
+            0,
+            "wss://a.example.com/room",
+        ),
+        (
+            "twice",
+            format!("[\"{url}\", \"{url}/\"]"),
+            0,
+            "the second is ignored",
+        ),
+        ("text", format!("\"{url}\""), 2, "wrong type"),
+        ("nested", format!("[[\"{url}\"]]"), 2, "wrong type"),
+        ("table", format!("[{{ url = \"{url}\" }}]"), 2, "wrong type"),
+        (
+            "port",
+            format!("[\"wss://nwc.example.com:99999/{TOKEN}\"]"),
+            2,
+            "port out of range",
+        ),
+        (
+            "scheme",
+            format!("[\"https://nwc.example.com/?key={TOKEN}\"]"),
+            2,
+            "scheme not allowed",
+        ),
+        (
+            "login",
+            format!("[\"wss://me:pw@nwc.example.com/{TOKEN}\"]"),
+            2,
+            "credentials",
+        ),
+        (
+            "query",
+            format!("[\"wss://a.example.com/room\", \"wss://a.example.com/room/?token={TOKEN}\"]"),
+            0,
+            "relays[1] = \"wss://a.example.com/room/…\" is relays[0]",
+        ),
+        (
+            "fragment",
+            format!("[\"wss://a.example.com\", \"wss://a.example.com#{TOKEN}\"]"),
+            0,
+            "relays[1] = \"wss://a.example.com/…\" is relays[0]",
+        ),
+        (
+            "i2p",
+            format!("[\"ws://{}.b32.i2p/?token={TOKEN}\"]", "a".repeat(52)),
+            2,
+            "network i2p comes with a later release",
+        ),
+        (
+            "network",
+            format!("[\"wss://a.example.com\"]\nnetworks = [\"{url}\"]"),
+            2,
+            "unknown network",
+        ),
+        (
+            "kinds",
+            format!("[\"wss://a.example.com\"]\nkinds = [\"{url}\"]"),
+            2,
+            "must be a table",
+        ),
+    ] {
+        let path = file(
+            &format!("secret-relay-{name}"),
+            &format!("[collect]\nrelays = {relays}\n[resources]\nmemory = \"6GB\"\n"),
+        );
+        let (got, doc) = check(&path, &[]);
+        assert_eq!(got, code, "{name}: {doc}");
+        let all = format!("{doc}{}", shown(&path, &[]).1);
+        assert!(all.contains(said), "{name}: {all}");
+        assert!(
+            !all.contains(TOKEN) && !all.contains("pw@"),
+            "{name}: {all}"
+        );
+        if ["right", "twice", "text"].contains(&name) {
+            assert!(all.contains(hidden), "{name}: {all}");
+        }
+    }
 }
 
 /// Property: phase one reports every error of the file at once. Source of truth: "All errors of a phase come out
@@ -996,7 +1127,7 @@ fn named(case: &str, text: &str) -> PathBuf {
 }
 
 /// The lines of the first fenced block after `anchor` whose fence opens with `fence`.
-fn block(text: &str, anchor: &str, fence: &str) -> String {
+pub(crate) fn block(text: &str, anchor: &str, fence: &str) -> String {
     let part = text
         .split(&format!("<a id=\"{anchor}\"></a>"))
         .nth(1)
@@ -1309,18 +1440,6 @@ fn identity_keys_of_v04() {
             "in quotes",
         ),
         (
-            "contact",
-            "contact = \"https://example.org\"".into(),
-            "later-release",
-            "v0.5",
-        ),
-        (
-            "nip05",
-            "nip05 = \"ops@example.org\"".into(),
-            "later-release",
-            "v0.5",
-        ),
-        (
             "license",
             "license = \"CC0-1.0\"".into(),
             "unknown-key",
@@ -1358,7 +1477,7 @@ fn example_of_this_build(hash: &str) -> String {
         .take_while(|l| l.starts_with('|'))
         .flat_map(|l| l.split('|').nth(1).unwrap().split('`').skip(1).step_by(2))
         .collect();
-    assert!(later.len() >= 11, "{later:?}");
+    assert!(later.contains(&"exposed"), "{later:?}");
     let example = block(&spec, "config-check", "```");
     let mut found = Vec::new();
     let mut kept = Vec::new();
@@ -1413,6 +1532,16 @@ fn default_example() {
     assert_eq!(code, 0, "{doc}");
     assert_eq!(doc["warnings"], serde_json::json!([]));
     let (mut doc, _) = on_terminal(&path, &[]);
+    // As in the installation of the example, whose registry has the relays of the seed list.
+    doc.registry_relays = Some(1812);
+    let (config, derived) = crate::config::check(&path, today(), Some(Ok(fixture(3_000_000))))
+        .valid
+        .unwrap();
+    doc.estimate = Some(crate::doc::EstimateDoc::of(
+        &config,
+        &derived,
+        Some(3_600_000_000_000),
+    ));
     doc.files = Some(crate::deploy::FilesPlan {
         generated_current: true,
         data: "./data".into(),
@@ -1423,6 +1552,680 @@ fn default_example() {
     let digest = Sha256::digest(text.as_bytes());
     let hash: String = digest[..4].iter().map(|b| format!("{b:02x}")).collect();
     assert_eq!(self::text(&doc, true), example_of_this_build(&hash));
+}
+
+/// Property: the `traffic` lines of `config check` give the download of history: the bytes, the days and what sets the
+/// end, on a terminal, in a pipe and in `estimate.history_download` of `--json`; a low `bandwidth` is named as the
+/// cause, no history has no line, and a seed list with no NIP-77 share says that it has none. Source of truth: the
+/// example of docs/spec/config.md#config-check, read from the spec text; the numbers have their own test
+/// (`estimate::history_download`).
+#[test]
+fn history_download_line() {
+    let traffic = |text: &str| -> Vec<String> {
+        let lines = text.lines().skip_while(|l| !l.starts_with("traffic"));
+        let rest = |l: &&str| l.starts_with("traffic") || l.starts_with(' ');
+        lines.take_while(rest).map(str::to_owned).collect()
+    };
+    let default = named("download", &default_file());
+    let example = traffic(&block(&spec("config.md"), "config-check", "```"));
+    assert!(
+        example.len() == 4 && example[2].contains(" TB once, about "),
+        "{example:?}"
+    );
+    assert_eq!(traffic(&on_terminal(&default, &[]).1), example);
+    let (_, doc) = check(&default, &[]);
+    let download = &doc["estimate"]["history_download"];
+    assert_eq!(download["cause"], "largest-hosts");
+    assert_eq!([&download["days_low"], &download["days_high"]], [20, 33]);
+    assert_eq!(download["bytes_unknown"], Value::Null);
+    let (_, pipe) = shown(&default, &[]);
+    for key in ["bytes_low", "bytes_high", "days_low", "days_high"] {
+        let row = format!(
+            "\nestimate.history_download.{key}\t{}\tcomputed\n",
+            download[key]
+        );
+        assert!(pipe.contains(&row), "{row}: {pipe}");
+    }
+
+    let of = |name: &str, collect: &str, bandwidth: &str| {
+        named(
+            name,
+            &format!(
+                "[collect]\nrelays = \"discovered\"\n{collect}\n[resources]\nmemory = \"11GB\"\nbandwidth = \"{bandwidth}\"\n"
+            ),
+        )
+    };
+    let slow = of("download-slow", "", "2MB/s");
+    let lines = traffic(&on_terminal(&slow, &[]).1);
+    assert_eq!(lines[3].trim(), "bandwidth can set the end (estimate)");
+    assert_eq!(
+        check(&slow, &[]).1["estimate"]["history_download"]["cause"],
+        "bandwidth"
+    );
+    let none = of("download-none", "since = \"none\"", "5MB/s");
+    assert_eq!(traffic(&on_terminal(&none, &[]).1).len(), 2);
+    assert_eq!(
+        check(&none, &[]).1["estimate"]["history_download"],
+        Value::Null
+    );
+
+    let list = file("download-no-share", "").with_extension("txt");
+    let text = seed_list::text(3_000_000);
+    let without: String = text
+        .lines()
+        .filter(|l| !l.starts_with("# nip77_share"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(&list, without).unwrap();
+    let host = Host {
+        list: Some(&list),
+        ..PLAIN
+    };
+    let seeds = Seeds::load_from(Some(list.clone().into()));
+    let doc = crate::config_check(&default, seeds, |_| None, &large_machine(), false, &[]);
+    let lines = traffic(&self::text(&doc, true));
+    let says = "size not known (the seed list has no NIP-77 share), about 20 to 33 days, set by the largest hosts (estimate)";
+    assert_eq!(
+        lines[2..]
+            .iter()
+            .map(|l| l.trim())
+            .collect::<Vec<_>>()
+            .join(" "),
+        says
+    );
+    assert!(lines.iter().all(|l| l.chars().count() <= 80), "{lines:?}");
+    let doc: Value = serde_json::from_str(&run(&default, &[], true, &host).1).unwrap();
+    let download = &doc["estimate"]["history_download"];
+    assert_eq!(
+        [&download["bytes_low"], &download["bytes_high"]],
+        [&Value::Null; 2]
+    );
+}
+
+/// A file with the lines `collect` in `[collect]` and room for every relay.
+fn collecting(name: &str, collect: &str) -> PathBuf {
+    file(
+        name,
+        &format!("[collect]\n{collect}\n[resources]\nmemory = \"20GB\"\n"),
+    )
+}
+
+/// Property: the `estimate` line gives the bytes of an event, of history and of a month and the time to the history
+/// guard by the header of the seed list; the data folder counts only where it is known; a header line that does not
+/// parse, a relay that is not on the list and a disk without room each say so. Source of truth: the arithmetic of
+/// docs/spec/config.md#init-files, done here on the numbers of the header.
+#[test]
+fn estimate_line() {
+    let list = seed_list::text(3_000_000);
+    let header = |key: &str| -> u64 {
+        let line = list.lines().find_map(|l| l.strip_prefix(key)).unwrap();
+        line.split_whitespace().last().unwrap().parse().unwrap()
+    };
+    let (rate, total) = (header("# network_rate:"), header("# bytes: total"));
+    let month = rate * 304 / 10 * total;
+    let history = 1_400_000_000 * total;
+    // A month of `events` is 282 B an event; the guard is 5/3 of 1.2 × that month, in whole GB.
+    let guard = (rate * 304 / 10 * 282 * 12 / 10).div_ceil(1_000_000_000) * 1_000_000_000 * 5 / 3;
+    let estimate = |doc: &ConfigCheckDoc| -> String {
+        let text = text(doc, true);
+        assert!(text.lines().all(|l| l.chars().count() <= 80), "{text}");
+        let lines = text.lines().skip_while(|l| !l.starts_with("estimate"));
+        let own = |l: &&str| l.starts_with("estimate") || l.starts_with(' ');
+        let words = lines.take_while(own).flat_map(str::split_whitespace);
+        words.collect::<Vec<_>>().join(" ")
+    };
+    let default = named("estimate", &default_file());
+    let (mut doc, _) = on_terminal(&default, &[]);
+    let gb = |bytes: u64| (bytes + 500_000_000) / 1_000_000_000;
+    let sizes = format!(
+        "estimate about {total} B per event · history about {} GB once then about {} GB a month",
+        gb(history),
+        gb(month)
+    );
+    let date = "(estimate; seeds.txt 2027-01-20)";
+    assert_eq!(estimate(&doc), format!("{sizes} {date}"));
+
+    let folder = |doc: &mut ConfigCheckDoc, free: u64| {
+        let (config, derived) =
+            crate::config::check(&default, today(), Some(Ok(fixture(3_000_000))))
+                .valid
+                .unwrap();
+        doc.estimate = Some(crate::doc::EstimateDoc::of(&config, &derived, Some(free)));
+        doc.files = Some(crate::deploy::FilesPlan {
+            generated_current: true,
+            data: "./data".into(),
+            uid: 1000,
+            free_bytes: Some(free),
+            not_mounted: Vec::new(),
+        });
+    };
+    let free = 3_600_000_000_000;
+    folder(&mut doc, free);
+    let years = (free - history - guard) / month / 12;
+    assert_eq!(
+        estimate(&doc),
+        format!("{sizes} · history guard in about {years} years {date}")
+    );
+    folder(&mut doc, history);
+    assert_eq!(
+        estimate(&doc),
+        format!("{sizes} · less free space than history needs {date}")
+    );
+
+    let of = |collect: &str| on_terminal(&collecting("estimate-of", collect), &[]).0;
+    let none = estimate(&of("relays = \"discovered\"\nsince = \"none\""));
+    assert_eq!(
+        none,
+        format!(
+            "estimate about {total} B per event about {} GB a month {date}",
+            gb(month)
+        )
+    );
+    let unknown = estimate(&of("relays = [\"wss://relay.example.org\"]"));
+    assert!(
+        unknown.contains(" B per event size unknown until 24 h of collection (estimate"),
+        "{unknown}"
+    );
+
+    let wrong = list.replace("# bytes: social 0.764 245", "# bytes: social much 245");
+    assert_ne!(wrong, list);
+    let line = 1 + wrong.lines().position(|l| l.contains("much")).unwrap();
+    let seeds = crate::config::seeds::parse(&wrong);
+    let doc = crate::config_check(&default, Some(seeds), |_| None, &large_machine(), true, &[]);
+    assert_eq!(doc.exit(), 0);
+    let says = estimate(&doc);
+    assert!(
+        says.starts_with("estimate not read: ") && says.contains(&format!("line {line}")),
+        "{says}"
+    );
+    assert!(text(&doc, false).contains("\nestimate\tnot read: "));
+}
+
+/// Property: with the registry readable the count is that of the active relays in the networks of the file, and a list
+/// warns for its blocked, its dormant and its alias relay, never with a secret path; a listed relay that the registry
+/// does not have is no warning; with PostgreSQL stopped the count is that of the seed list, a note says so and no line
+/// holds the password. Source of truth: the rows that this test writes and docs/spec/config.md#which-relays.
+#[test]
+fn registry_relays() {
+    use bigbrotr_core::url::canonical;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let secret = format!("wss://dormant.example.com/{}", "ab12".repeat(8));
+    let db = runtime.block_on(async {
+        let db = bigbrotr_store::testkit::TempDb::postgres_only().await;
+        for url in [
+            "wss://a.example.com",
+            "wss://b.example.com",
+            "wss://blocked.example.com",
+            "wss://alias.example.com",
+            &secret,
+            "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion",
+        ] {
+            db.store().relay_id(&canonical(url).unwrap(), "operator").await.unwrap();
+        }
+        let pg = db.postgres();
+        for (state, host) in [("blocked", "blocked"), ("dormant", "dormant"), ("alias", "alias")] {
+            let sql = format!(
+                "UPDATE relay SET state = '{state}', \
+                   alias_of = CASE WHEN '{state}' = 'alias' THEN (SELECT id FROM relay WHERE url LIKE 'wss://a.%') END \
+                 WHERE url LIKE 'wss://{host}.%'"
+            );
+            assert_eq!(pg.execute(&sql, &[]).await.unwrap(), 1);
+        }
+        db
+    });
+    let check = |collect: &str, url: &str| {
+        let path = collecting("registry", collect);
+        let env = |name: &str| (name == "BIGBROTR_POSTGRES_URL").then(|| url.to_owned());
+        let doc = crate::config_check(
+            &path,
+            Some(Ok(fixture(3_000_000))),
+            env,
+            &large_machine(),
+            true,
+            &[],
+        );
+        let text = text(&doc, true);
+        (doc, text)
+    };
+    let url = db.postgres_url();
+    let (doc, text) = check("relays = \"discovered\"", &url);
+    assert!(text.contains("discovered → 2 active relays "), "{text}");
+    assert_eq!((doc.registry_relays, doc.exit()), (Some(2), 0));
+    let list = format!(
+        "relays = [\"wss://a.example.com\", \"wss://new.example.com\", \"wss://blocked.example.com\", \
+         \"{secret}\", \"wss://alias.example.com\"]"
+    );
+    let (doc, _) = check(&list, &url);
+    let warnings: Vec<&str> = doc.warnings.iter().map(|w| w.message.as_str()).collect();
+    assert_eq!(
+        warnings,
+        [
+            "wss://blocked.example.com is blocked in the registry, so collect does not read it",
+            "wss://dormant.example.com/… is dormant in the registry, so collect does not read it",
+            "wss://alias.example.com is an alias of another relay in the registry, so collect does not read it",
+        ]
+    );
+    assert!(
+        doc.warnings
+            .iter()
+            .all(|w| w.key == "collect.relays" && w.line == Some(2))
+    );
+    assert_eq!((doc.registry_relays, doc.exit()), (Some(2), 3));
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let stopped = format!("postgres://reader:hunter2@127.0.0.1:{port}/bigbrotr");
+    let (doc, text) = check("relays = \"discovered\"", &stopped);
+    assert!(
+        text.contains("discovered → 1,812 relays (seed list) "),
+        "{text}"
+    );
+    assert_eq!((doc.registry_relays, doc.exit()), (None, 0));
+    assert!(
+        doc.notes
+            .iter()
+            .any(|n| n.starts_with("the registry is not read: PostgreSQL ")),
+        "{:?}",
+        doc.notes
+    );
+    assert!(!text.contains("hunter2"), "{text}");
+}
+
+/// The first line of `doc` that starts with the label `keep`, with the lines under it.
+fn keep_block(text: &str) -> Vec<String> {
+    let lines = text.lines().skip_while(|l| !l.starts_with("keep "));
+    let rest = |l: &&str| l.starts_with("keep ") || l.starts_with(' ');
+    lines
+        .take_while(rest)
+        .map(|l| l.trim_end().to_owned())
+        .collect()
+}
+
+/// Property: `keep` takes "off", months, years and a size, and prints as the file writes it; days, a short form, a bare
+/// number, another word and a duration below the 3 newest months exit 2 with one error each at the line of the key, and
+/// the last names the floor. A `since` older than the duration is a warning, and one at the duration or with no history
+/// is none. Source of truth: docs/spec/config.md#keep, #time-window and #errors.
+#[test]
+fn keep_values() {
+    let file = |keep: &str, since: &str| {
+        collecting(
+            "keep-values",
+            &format!("relays = \"discovered\"\nkeep = {keep}\nsince = \"{since}\""),
+        )
+    };
+    for (written, value) in [
+        ("off", "off"),
+        ("18 months", "18 months"),
+        ("3 months", "3 months"),
+        ("1 year", "1 year"),
+        ("1 years", "1 year"),
+        ("390GB", "390GB"),
+        ("0.5TB", "500GB"),
+    ] {
+        let (code, doc) = check(&file(&format!("\"{written}\""), "none"), &["--strict"]);
+        assert_eq!(
+            (code, &doc["errors"]),
+            (0, &serde_json::json!([])),
+            "{written}: {doc}"
+        );
+        let row = row(&doc, "collect.keep");
+        let line = row["origin"].as_str().unwrap().rsplit_once(':').unwrap().1;
+        assert_eq!((&row["value"], line), (&value.into(), "3"), "{written}");
+        assert_eq!(row["not_applied"].is_null(), written == "off", "{row}");
+        assert_eq!(doc["keep"].is_null(), written == "off");
+    }
+    for (written, rule, says) in [
+        (
+            "\"2 months\"",
+            "keep-floor",
+            "keep = \"2 months\": the 3 newest months are never removed; write \"3 months\"",
+        ),
+        (
+            "\"0 years\"",
+            "keep-floor",
+            "the 3 newest months are never removed",
+        ),
+        (
+            "\"2mo\"",
+            "keep-floor",
+            "the 3 newest months are never removed",
+        ),
+        (
+            "\"90 days\"",
+            "time-window",
+            "keep removes whole months; write months or years",
+        ),
+        (
+            "\"90d\"",
+            "time-window",
+            "keep removes whole months; write months or years",
+        ),
+        (
+            "\"18m\"",
+            "short-duration",
+            "write the long form, \"18 months\"",
+        ),
+        (
+            "\"18  months\"",
+            "time-window",
+            "write the long form, \"18 months\"",
+        ),
+        (
+            "18",
+            "unit",
+            "a bare number has no unit; write \"18 months\" or \"18GB\"",
+        ),
+        (
+            "\"400\"",
+            "unit",
+            "a bare number has no unit; write \"400 months\" or \"400GB\"",
+        ),
+        ("\"-3 months\"", "unit", "write \"off\", a duration such as"),
+        ("\"all\"", "unit", "write \"off\", a duration such as"),
+        ("\"\"", "unit", "write \"off\", a duration such as"),
+        ("true", "type", "write \"off\", a duration such as"),
+    ] {
+        let (code, doc) = check(&file(written, "none"), &[]);
+        let errors = doc["errors"].as_array().unwrap();
+        assert_eq!((code, errors.len()), (2, 1), "{written}: {doc}");
+        assert_eq!(
+            (&errors[0]["rule"], &errors[0]["line"]),
+            (&rule.into(), &3.into()),
+            "{written}: {doc}"
+        );
+        assert!(
+            errors[0]["message"].as_str().unwrap().contains(says),
+            "{written}: {doc}"
+        );
+    }
+
+    let old = crate::date::Date::today().months_ago(18).month_start();
+    let before = crate::date::Date::from_days(old.days() - 1);
+    for (since, warns) in [
+        ("all".to_owned(), true),
+        ("19 months".to_owned(), true),
+        (before.to_string(), true),
+        (old.to_string(), false),
+        ("18 months".to_owned(), false),
+        ("none".to_owned(), false),
+    ] {
+        let (_, doc) = check(&file("\"18 months\"", &since), &[]);
+        let warnings = doc["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), usize::from(warns), "{since}: {doc}");
+        if warns {
+            assert_eq!(
+                (&warnings[0]["rule"], &warnings[0]["line"]),
+                (&"since-keep".into(), &4.into())
+            );
+        }
+        let (_, sized) = check(&file("\"390GB\"", &since), &["--strict"]);
+        assert_eq!(sized["warnings"], serde_json::json!([]), "{since}");
+    }
+}
+
+/// Property: on a record of six months with `keep = "4 months"` `config check` prints the first month kept and the next
+/// one that goes with its day, as `keep::plan` gives them, and the limit of the entity tables, on a terminal, in a pipe
+/// and in `--json`; a size below the 3 newest months warns and removes none, one above the data warns only when the free
+/// space it leaves is below the history guard; with `"off"` there is no such line, and a record that cannot be read is
+/// a note with no password in it. `config check` writes nothing: no month is announced. Source of truth: the
+/// calendar (`Date`), `keep::plan` on the same record, and docs/spec/config.md#keep.
+#[test]
+fn keep_lines() {
+    use bigbrotr_core::permit::{Pool, PoolKind};
+    use bigbrotr_core::{KindPolicy, Level, Method, Received, SessionId, url::canonical};
+    use bigbrotr_store::dedupe::Seen;
+    use bigbrotr_store::testkit::{TempDb, epoch, seal};
+
+    use crate::date::{Date, now_ms};
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let month = |back: u32| Date::today().months_ago(back).month_start();
+    let name = |date: Date| date.to_string()[..7].to_owned();
+    let db = runtime.block_on(async {
+        let db = TempDb::new().await;
+        let relay = canonical("wss://relay.example.com").unwrap();
+        let relay = db.store().relay_id(&relay, "operator").await.unwrap();
+        let mut writer = db.writer().await;
+        let mut epoch = epoch(1);
+        let w = now_ms() - 60_000;
+        for back in 0..6 {
+            let start = u64::try_from(month(back).start_ms() / 1_000).unwrap();
+            for event in bigbrotr_replay::fixtures::synthetic_at(20, start) {
+                let raw = event.to_json();
+                let len = u64::try_from(raw.len()).unwrap();
+                let received = Received {
+                    relay,
+                    session: SessionId(1),
+                    method: Method::Req,
+                    raw: raw.into(),
+                    recv_ms: w - 1_000,
+                    permit: Pool::new(len, 0, 0).try_take(PoolKind::Live, len).unwrap(),
+                };
+                let policy = KindPolicy::all(Level::Full);
+                let admitted = bigbrotr_core::verify::admit(&received, &policy, 1 << 20, |_| None);
+                epoch.push(admitted.unwrap(), Seen::New);
+            }
+        }
+        seal(&mut epoch, w + 50_000, w);
+        writer.commit(&epoch).await.unwrap();
+        db
+    });
+    let clickhouse = std::env::var("BB_TEST_CLICKHOUSE")
+        .unwrap_or_else(|_| "http://bigbrotr:bigbrotr@127.0.0.1:18123".to_owned());
+    let clickhouse = format!("{}/{}", clickhouse.trim_end_matches('/'), db.name());
+    let urls = (clickhouse, db.postgres_url());
+    let check = |keep: &str, (clickhouse, postgres): (&str, &str)| {
+        let path = collecting(
+            "keep-lines",
+            &format!("relays = \"discovered\"\nsince = \"none\"\nkeep = \"{keep}\""),
+        );
+        let env = |name: &str| match name {
+            "BIGBROTR_CLICKHOUSE_URL" => Some(clickhouse.to_owned()),
+            "BIGBROTR_POSTGRES_URL" => Some(postgres.to_owned()),
+            _ => None,
+        };
+        let list = Some(Ok(fixture(3_000_000)));
+        crate::config_check(&path, list, env, &large_machine(), true, &[])
+    };
+    let live = (urls.0.as_str(), urls.1.as_str());
+
+    let before = Date::from_days(Date::today().days() + 1);
+    let doc = check("4 months", live);
+    let after = Date::from_days(Date::today().days() + 1);
+    let keep = doc.keep.as_ref().unwrap();
+    let plan = runtime.block_on(async {
+        let job = bigbrotr_jobs::stats::run::Job {
+            store: db.store(),
+            postgres_url: &urls.1,
+            disk_free_min: bigbrotr_store::disk::DiskFreeMin::Auto,
+        };
+        let four = bigbrotr_jobs::io::keep::Keep {
+            written: "4 months".into(),
+            limit: bigbrotr_jobs::io::keep::Limit::Months(4),
+        };
+        bigbrotr_jobs::io::keep::plan(job, &four, std::time::SystemTime::now())
+            .await
+            .unwrap()
+    });
+    let next = keep.next.as_ref().unwrap();
+    assert_eq!(keep.first_kept, Some(name(month(4))));
+    assert_eq!(keep.first_kept, plan.first_kept.map(|m| m.to_string()));
+    assert_eq!(next.month, name(month(5)));
+    assert_eq!(next.month, plan.next.unwrap().month.to_string());
+    assert!(
+        plan.next.unwrap().at_ms - next.at_ms < 60_000,
+        "{keep:?} {plan:?}"
+    );
+    let day = Date::from_days(next.at_ms.div_euclid(86_400_000));
+    assert!(day == before || day == after, "{day}");
+    assert_eq!(
+        keep_block(&text(&doc, true)),
+        [
+            format!(
+                "keep        4 months → {} is the first month kept",
+                name(month(4))
+            ),
+            format!("            {} goes on {day}", name(month(5))),
+            "            after a rebuild relay_span, author_kind and".to_owned(),
+            "            author_relay cover only the months still in the record".to_owned(),
+        ]
+    );
+    let pipe = text(&doc, false);
+    for row in [
+        format!("\nkeep.first_kept\t{}\tcomputed\n", name(month(4))),
+        format!("\nkeep.next_month\t{}\tcomputed\n", name(month(5))),
+        format!("\nkeep.next_at_ms\t{}\tcomputed\n", next.at_ms),
+    ] {
+        assert!(pipe.contains(&row), "{row}: {pipe}");
+    }
+    assert_eq!(doc.exit(), 0);
+    assert!(check("off", live).keep.is_none());
+
+    // Not full yet: the oldest month goes on the day after the duration has passed for all of it.
+    let doc = check("6 months", live);
+    let keep = doc.keep.as_ref().unwrap();
+    let next = keep.next.as_ref().unwrap();
+    assert_eq!(
+        (keep.first_kept.clone(), &next.month),
+        (Some(name(month(6))), &name(month(5)))
+    );
+    assert!(next.at_ms > now_ms(), "{keep:?}");
+
+    let doc = check("1KB", live);
+    let keep = doc.keep.as_ref().unwrap();
+    assert!(
+        keep.newest_bytes.unwrap() > 1_000 && keep.next.is_none(),
+        "{keep:?}"
+    );
+    let warned: Vec<(&str, _)> = doc
+        .warnings
+        .iter()
+        .map(|w| (w.rule.as_str(), w.line))
+        .collect();
+    assert_eq!(warned, [("keep-size", Some(4))], "{:?}", doc.warnings);
+    assert!(
+        doc.warnings[0]
+            .message
+            .contains("keep = \"1KB\" is below the 3 newest months")
+    );
+    assert_eq!(doc.exit(), 3);
+
+    // No disk of this host has 900 PB: history stops long before the data reaches the size.
+    let doc = check("900000TB", live);
+    let keep = doc.keep.as_ref().unwrap();
+    assert_eq!((keep.free_at_size_bytes, keep.above_bytes), (Some(0), None));
+    assert_eq!(doc.warnings.len(), 1, "{:?}", doc.warnings);
+    assert!(
+        doc.warnings[0]
+            .message
+            .contains("0 MB of the disk is free, and history stops at"),
+        "{:?}",
+        doc.warnings
+    );
+
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let stopped = format!("http://reader:hunter2@127.0.0.1:{port}/bigbrotr");
+    let doc = check("4 months", (&stopped, live.1));
+    let shown = text(&doc, true);
+    assert!(
+        shown.contains("the first month kept is not known here"),
+        "{shown}"
+    );
+    assert!(shown.contains("the record is not read: "), "{shown}");
+    assert!(
+        !shown.contains("hunter2") && !doc_json(&doc).contains("hunter2"),
+        "{shown}"
+    );
+    assert_eq!(doc.exit(), 0);
+
+    let announced = runtime.block_on(async {
+        let rows = db
+            .postgres()
+            .query("SELECT 1 FROM job WHERE name = 'keep'", &[]);
+        rows.await.unwrap().len()
+    });
+    assert_eq!(announced, 0);
+}
+
+/// Property: a `memory` above the memory of the machine is a warning with both values, at it and below it there is
+/// none; the limit of the container counts when it is the smaller, and `max` is no limit; without `/proc/meminfo`
+/// there is a note. Source of truth: docs/spec/config.md#detection; the files of the machine are written by hand.
+#[test]
+fn memory_above_ram() {
+    // 20,000,000,000 B = 19,531,250 kB.
+    let cases = [
+        (
+            "available",
+            machine("available", 19_531_250, None),
+            Some("20.0 GB"),
+        ),
+        (
+            "limit",
+            machine("limit", 58_000_000, Some("20000000000")),
+            Some("20.0 GB"),
+        ),
+        (
+            "no-limit",
+            machine("no-limit", 19_531_250, Some("max")),
+            Some("20.0 GB"),
+        ),
+        ("none", dir().join("machine-none"), None),
+    ];
+    for (name, root, says) in &cases {
+        let of = |memory: &str| {
+            let path = file(
+                &format!("memory-{name}"),
+                &format!(
+                    "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"{memory}\"\n"
+                ),
+            );
+            let (code, json) = run(
+                &path,
+                &["--strict"],
+                true,
+                &Host {
+                    root: Some(root),
+                    ..PLAIN
+                },
+            );
+            (code, serde_json::from_str::<Value>(&json).unwrap())
+        };
+        let (code, doc) = of("20GB");
+        assert_eq!(
+            (code, &doc["warnings"]),
+            (0, &serde_json::json!([])),
+            "{name}"
+        );
+        let (code, doc) = of("21GB");
+        let Some(available) = says else {
+            assert_eq!(code, 0);
+            assert!(
+                doc["notes"]
+                    .to_string()
+                    .contains("/proc/meminfo cannot be read"),
+                "{doc}"
+            );
+            continue;
+        };
+        assert_eq!(code, 3, "{name}: {doc}");
+        let warning = &doc["warnings"][0];
+        assert_eq!(
+            (&warning["rule"], &warning["line"]),
+            (&"available-memory".into(), &4.into())
+        );
+        let message = warning["message"].as_str().unwrap();
+        assert!(
+            message.contains("\"21GB\"") && message.contains(available),
+            "{message}"
+        );
+    }
 }
 
 /// Property: the default file, a file with 200 relays and each example file print at most 80 columns, a list as its
@@ -1484,7 +2287,10 @@ fn text_fits_80_columns() {
     );
 
     // A finding is cut nowhere: the pieces of a word that is wider than a line are the word.
-    let refused = format!("wss://10.0.0.1/{}", "a".repeat(180));
+    let refused = format!(
+        "https://{}example.com",
+        format!("{}.", "a".repeat(44)).repeat(4)
+    );
     let wide = named(
         "wide",
         &format!("[collect]\nrelays = [\"{refused}\"]\n[resources]\nmemory = \"6GB\"\n"),
@@ -1919,15 +2725,6 @@ fn errors_v03() {
             "collect.kinds.\"1000-2000\"",
         ),
         (
-            "every kind skip",
-            format!(
-                "[collect]\n{relays}default = \"skip\"\n[collect.kinds]\nencrypted = \"skip\"\n{res}"
-            ),
-            "all-skip",
-            3,
-            "collect.default",
-        ),
-        (
             "below the smallest memory",
             format!("[collect]\n{relays}[resources]\nmemory = \"5GB\"\n"),
             "smallest-memory",
@@ -1958,18 +2755,11 @@ fn errors_v03() {
             "alerts",
         ),
         (
-            "later network",
-            collect("networks = [\"clearnet\", \"tor\"]\n"),
-            "later-release",
-            3,
-            "collect.networks[1]",
-        ),
-        (
             "later key",
-            collect("auth = \"on\"\n"),
+            collect("marked = \"lean\"\n"),
             "later-release",
             3,
-            "auth in [collect]",
+            "marked in [collect]",
         ),
         (
             "later table",
@@ -1977,20 +2767,6 @@ fn errors_v03() {
             "later-release",
             5,
             "[serve]",
-        ),
-        (
-            "later identity key",
-            format!("[collect]\n{relays}{res}[identity]\ncontact = \"mailto:ops@example.org\"\n"),
-            "later-release",
-            6,
-            "contact in [identity]",
-        ),
-        (
-            "later census key",
-            format!("[collect]\n{relays}{res}[census]\nwrite_probe = true\n"),
-            "later-release",
-            6,
-            "write_probe in [census]",
         ),
     ];
     let fixes = ["write", "remove", "split", "did you mean", "keep", "list"];

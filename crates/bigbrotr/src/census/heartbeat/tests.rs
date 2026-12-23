@@ -12,7 +12,7 @@ use bigbrotr_census::cycle::{self, EVIDENCE_WAIT_MS, SLICE_MS};
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_net::addr::TokioClock;
-use bigbrotr_net::dial::{Dns, Resolve};
+use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_store::testkit::{Manual, TempDb};
 use tokio::sync::mpsc;
@@ -145,7 +145,7 @@ async fn a_tick_refused_or_hung_ends_no_round() {
     let held = cycle::start(&store, &clock, STILL).await.unwrap();
     let fields = held.fields();
     let net = crate::census::net(
-        Vec::new(),
+        Guard::default(),
         NoName,
         Arc::new(TokioClock::default()),
         &NetMetrics::default(),

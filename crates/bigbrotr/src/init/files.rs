@@ -1,0 +1,753 @@
+//! The files of an install folder (docs/spec/cli.md#init, "What init writes"): the text of each one from the answers and
+//! the facts of the machine, and the one writer, which never overwrites a file.
+
+use std::fmt::Write as _;
+use std::fs::{self, DirBuilder, OpenOptions};
+use std::io::{self, ErrorKind, Write as _};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::{Path, PathBuf};
+
+use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::{Kind, Level};
+use bigbrotr_store::migrations::users::USERS;
+
+use super::Host;
+use super::answers::{Answers, Draft, Which, kind_list, shown};
+use crate::cli::{Class, Failure};
+use crate::config::kinds::{self, Left, level_name};
+use crate::config::{self, Config, Relays, SMALLEST_MEMORY, Since};
+use crate::deploy::env;
+use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
+
+/// Where a comment of `bigbrotr.toml` starts.
+const COMMENT: usize = 37;
+/// Where a comment of `.env` starts, as in the block of `config env`.
+const ENV_COMMENT: usize = 44;
+const SECRET: u32 = 0o600;
+const PUBLIC: u32 = 0o644;
+const PROGRAM: u32 = 0o755;
+
+/// What a run that could not end leaves.
+const TAKEN: &str = "what this run made is taken away again";
+
+/// The wrapper (docs/spec/deploy.md#static-binary).
+const WRAPPER: &str = "#!/bin/sh\n\
+                       cd \"$(dirname \"$(readlink -f \"$0\")\")\" || exit 1\n\
+                       exec docker compose --progress quiet run --rm cli \"$@\"\n";
+
+/// The keys of each table in the order of the file (docs/spec/config.md#example-default). `[collect.kinds]` has its own
+/// lines.
+pub(super) const TABLES: &[(&str, &[&str])] = &[
+    (
+        "collect",
+        &[
+            "relays",
+            "networks",
+            "since",
+            "keep",
+            "provenance",
+            "default",
+            "max_event_size",
+            "auth",
+        ],
+    ),
+    ("identity", &["name", "contact", "nip05", "licence"]),
+    (
+        "census",
+        &[
+            "canary",
+            "write_probe",
+            "directories",
+            "geo_database",
+            "asn_database",
+            "geohash_precision",
+        ],
+    ),
+    (
+        "census.publish",
+        &["enabled", "relays", "key_file", "extended", "vantage"],
+    ),
+    (
+        "resources",
+        &[
+            "memory",
+            "disk_free_min",
+            "bandwidth",
+            "transfer_per_month",
+            "connections",
+            "new_connections_per_second",
+        ],
+    ),
+];
+
+/// The texts of the files that depend on nothing but their inputs.
+#[derive(Debug, PartialEq, Eq)]
+pub(super) struct Files {
+    pub(super) toml: String,
+    pub(super) env: String,
+    pub(super) readme: String,
+}
+
+/// The files of `answers` on `host`, with the backup target `backup` as the user wrote it.
+pub(super) fn plan(
+    answers: &Answers,
+    draft: &Draft,
+    host: &Host<'_>,
+    backup: Option<&str>,
+) -> Result<Files, Failure> {
+    Ok(Files {
+        toml: toml(answers, draft, host),
+        env: dot_env(host, backup)?,
+        readme: readme(host),
+    })
+}
+
+/// `text` with the comment `why`, when there is one, from the column of the comments on.
+fn commented(text: &str, why: &str) -> String {
+    if why.is_empty() {
+        return format!("{text}\n");
+    }
+    format!(
+        "{text:<width$}# {why}\n",
+        width = COMMENT.max(text.len() + 1)
+    )
+}
+
+fn toml(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
+    let mut s = header(answers, draft, host);
+    for (table, names) in TABLES {
+        let _ = writeln!(s, "\n[{table}]");
+        for name in *names {
+            s.push_str(&key(answers, draft, host, table, name));
+        }
+        if *table == "collect" {
+            s.push_str(&kind_lines(answers, draft));
+        }
+    }
+    s
+}
+
+/// The six comment lines (docs/spec/config.md#init-files).
+fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
+    let relays = match &answers.which {
+        Which::Discovered => "discovered".to_owned(),
+        Which::Seeds(n) => format!("seeds:{n}"),
+        Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+    };
+    let mut said = vec![
+        format!("relays {relays}"),
+        format!("store {}", level_name(answers.store)),
+    ];
+    if !answers.kinds.is_empty() {
+        said.push(format!("kinds {}", kind_list(&answers.kinds)));
+    }
+    if let Some(level) = answers.encrypted {
+        said.push(format!("encrypted {}", level_name(level)));
+    }
+    if !answers.provenance {
+        said.push("provenance off".into());
+    }
+    said.push(format!("since {}", answers.since));
+    said.push(format!(
+        "memory {}",
+        config::size::text(draft.derived.memory)
+    ));
+    let mut same = vec!["bigbrotr init --yes".to_owned()];
+    same.extend(answers.flags(draft));
+    let same = same.join(" ");
+    let mut disk = match &host.disk {
+        Some(disk) => format!("{} free on {}", disk_size(disk.free), host.data),
+        None => format!("{} is not mounted where init ran", host.data),
+    };
+    if let Some(kind) = host.disk.as_ref().and_then(|d| d.kind) {
+        let _ = write!(disk, " ({kind})");
+    }
+    format!(
+        "# bigbrotr.toml · written by bigbrotr init {} on {}\n\
+         # this machine: {}{DOT}{} GB RAM ({} GB available){DOT}{}\n\
+         # answers: {}\n\
+         # same file: {same}\n\
+         # A line that starts with \"#\" shows the default and why. Every key: docs/config.md\n\
+         # Check a change before a restart: bigbrotr config check\n",
+        host.version,
+        host.today,
+        super::cores_text(host.cores),
+        gb1(host.memory.total),
+        gb1(host.memory.available),
+        one_line(&disk),
+        said.join(DOT),
+    )
+}
+
+/// A text of the host or of a flag as a part of one comment line.
+fn one_line(text: &str) -> String {
+    text.replace(|c: char| c.is_control(), " ")
+}
+
+/// One key: a line of its own when an answer sets it, else a comment with its default.
+fn key(answers: &Answers, draft: &Draft, host: &Host<'_>, table: &str, name: &str) -> String {
+    let path = format!("{table}.{name}");
+    let value =
+        |config: &Config| config::written_value(&path, config).unwrap_or_else(|| "\"\"".to_owned());
+    let (now, default) = (value(&draft.config), value(&Config::default()));
+    let why = reason(&path, answers, draft, host);
+    if path == "collect.relays" {
+        return relays(answers, draft, host, &why);
+    }
+    if let ("collect.keep", Some(size)) = (path.as_str(), proposed_keep(draft, host)) {
+        return commented(&format!("# {name} = \"{size}\""), &why);
+    }
+    if path == "resources.memory" || now != default {
+        commented(&format!("{name} = {now}"), &why)
+    } else {
+        commented(&format!("# {name} = {default}"), &why)
+    }
+}
+
+/// The size of the commented `keep` line for a disk that history fills in less than 3 months (docs/spec/config.md#keep).
+pub(super) fn proposed_keep(draft: &Draft, host: &Host<'_>) -> Option<String> {
+    let size = draft.disk().ok()?.keep(host.disk.as_ref()?.free)?;
+    Some(config::size::text(size))
+}
+
+/// `relays`: a list of more than one URL has a line for each.
+fn relays(answers: &Answers, draft: &Draft, host: &Host<'_>, why: &str) -> String {
+    let urls = match &draft.config.relays {
+        Relays::Discovered => return commented("relays = \"discovered\"", why),
+        Relays::Listed(_) => answers.urls(host.seeds),
+    };
+    let quoted = |url: &str| serde_json::Value::from(url).to_string();
+    if let [one] = urls[..] {
+        return commented(&format!("relays = [{}]", quoted(one)), why);
+    }
+    let mut s = commented("relays = [", why);
+    for url in urls {
+        let _ = writeln!(s, "  {},", quoted(url));
+    }
+    s.push_str("]\n");
+    s
+}
+
+/// Why a key has its value, or its default.
+fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
+    let derived = &draft.derived;
+    let of_default = |own: &str| own.to_owned();
+    match path {
+        "collect.relays" => match &answers.which {
+            Which::Discovered => of_default("every active relay; the census adds new ones"),
+            Which::Seeds(n) => {
+                let share = host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
+                format!(
+                    "the best {n} of seeds.txt ({}), in coverage order: {} of events",
+                    host.seeds.date,
+                    super::share_text(share)
+                )
+            }
+            Which::Own(own) if own.len() == 1 => of_default("your relay"),
+            Which::Own(_) => of_default("your relays"),
+        },
+        "collect.networks" => {
+            of_default("add \"tor\" to reach .onion relays; it starts the Tor service")
+        }
+        "collect.since" => match (answers.since, draft.disk()) {
+            (Since::All, _) => of_default(
+                "oldest created_at that history asks for: \"all\", a duration, a date, \"none\"",
+            ),
+            (Since::None, _) => of_default("live only: no history"),
+            (_, Ok(disk)) => format!(
+                "history about {} once, then about {} a month (estimate)",
+                disk_size(disk.history),
+                disk_size(disk.month)
+            ),
+            (_, Err(_)) => of_default("the oldest created_at that history asks for"),
+        },
+        "collect.keep" => of_default(if proposed_keep(draft, host).is_some() {
+            "this disk is full in less than 3 months; with this line the oldest whole months go above the size"
+        } else {
+            "remove the oldest whole months: a duration (\"18 months\") or a size (\"400GB\")"
+        }),
+        "collect.provenance" => {
+            let saves = match &derived.estimate {
+                Ok(e) => format!("saves about {} B per event", e.per_event.sightings()),
+                Err(_) => "saves disk".to_owned(),
+            };
+            let off = if answers.provenance { "\"off\": " } else { "" };
+            format!("{off}no sightings; {saves}, NIP-77 history costs more")
+        }
+        "collect.default" => match draft.config.kinds.default.level {
+            Level::Skip => of_default("only the kinds below; relays are asked only for them"),
+            Level::Lean => of_default("no content; the tags and the signature stay"),
+            Level::Meta => of_default("id, author, kind, time, tags d and expiration only"),
+            Level::Full => of_default(
+                "level of a kind no rule names: \"full\", \"lean\" (no content), \"meta\" (id, author, kind, time, \
+                 tags d and expiration), \"skip\"",
+            ),
+        },
+        "collect.max_event_size" => of_default("a larger event is rejected and counted"),
+        "collect.auth" => {
+            of_default("\"on\": answer NIP-42 with the identity key when a relay refuses a read")
+        }
+        "identity.name" => {
+            of_default("who runs this installation; nobody is named unless you write it")
+        }
+        "identity.contact" => {
+            of_default("https:, mailto: or nostr:npub1…; added to the User-Agent relays see")
+        }
+        "census.write_probe" => {
+            of_default("test writes with the probe key; first: bigbrotr key new probe")
+        }
+        "census.directories" => of_default("external relay lists as a discovery source"),
+        "census.geo_database" => of_default("your own MaxMind country file; empty: no geo check"),
+        "census.asn_database" => of_default("your own MaxMind ASN file; empty: no net check"),
+        "census.geohash_precision" => of_default("a cell of about 39 × 20 km"),
+        "census.publish.enabled" => {
+            of_default("publish NIP-66 with the identity key; pushed to relays below")
+        }
+        "census.publish.key_file" => of_default("empty: the identity key (bigbrotr key show)"),
+        "census.publish.extended" => of_default("also publish the extended facts as extra tags"),
+        "census.publish.vantage" => {
+            of_default("g of the 10166: from your egress address; \"u0\" by hand; \"\" for none")
+        }
+        "identity.licence" => of_default(
+            "SPDX licence of your observations in an export folder (\"CC0-1.0\"); empty: none stated",
+        ),
+        "census.canary" => {
+            of_default("empty: a pool of 9 relays with the most answered checks in 7 days")
+        }
+        "resources.memory" => {
+            let need = format!(
+                "the whole installation; computed need for these answers: {} GB",
+                gb1(derived.need)
+            );
+            if derived.need < SMALLEST_MEMORY && derived.memory == SMALLEST_MEMORY {
+                format!("{need}; the smallest supported memory")
+            } else {
+                need
+            }
+        }
+        "resources.disk_free_min" => {
+            of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
+        }
+        "resources.bandwidth" => of_default("history and audit only; live is never limited"),
+        "resources.transfer_per_month" => {
+            let live = if derived.load.known {
+                format!(
+                    "about {} a month (estimate)",
+                    about_bytes(derived.load.live_month())
+                )
+            } else {
+                "unknown until 24 h of collection".to_owned()
+            };
+            format!("\"0\" = no limit; live alone is {live}")
+        }
+        "resources.connections" => {
+            let collect = &derived.collect;
+            format!(
+                "now {}: live first, one per active relay, then {} for history",
+                thousands(collect.sockets()),
+                thousands(collect.history_pool)
+            )
+        }
+        "resources.new_connections_per_second" => format!(
+            "the whole host: collect opens one every {} ms, the census every {} ms",
+            derived.collect_gap.as_millis(),
+            derived.census_gap.as_millis()
+        ),
+        _ => String::new(),
+    }
+}
+
+/// `[collect.kinds]`: the lines of the answers, or a commented example of a list.
+fn kind_lines(answers: &Answers, draft: &Draft) -> String {
+    let kinds = &draft.config.kinds;
+    let mut s = "\n[collect.kinds]\n".to_owned();
+    let level = kinds.encrypted.level;
+    let line = format!("encrypted = \"{}\"", level_name(level));
+    if kinds.encrypted.line.is_none() {
+        let why = format!("{}: ciphertext not stored", kinds::encrypted());
+        s.push_str(&commented(&format!("# {line}"), &why));
+    } else {
+        s.push_str(&commented(
+            &line,
+            match level {
+                Level::Full => {
+                    "keep the ciphertext of direct messages, gift wraps and drafts: a whole backup"
+                }
+                Level::Lean => "ciphertext not stored",
+                Level::Meta | Level::Skip => {
+                    "without this line the encrypted kinds would stay lean"
+                }
+            },
+        ));
+    }
+    let rules = answers.rules();
+    for (left, level) in &rules {
+        let why = match left {
+            Left::Kind(5) if !answers.kinds.contains(left) => {
+                "deletion requests: keep current state honest".to_owned()
+            }
+            Left::Kind(62) if !answers.kinds.contains(left) => {
+                "vanish requests: keep current state honest".to_owned()
+            }
+            Left::Range(a, b) => format!("kinds {a} to {b}"),
+            Left::Kind(kind) if !Kind(*kind).name().is_empty() => Kind(*kind).name().to_owned(),
+            _ => "a kind with no name in this release".to_owned(),
+        };
+        let line = format!("{} = \"{}\"", left.key(), level_name(*level));
+        s.push_str(&commented(&line, &why));
+    }
+    if answers.kinds.is_empty() {
+        s.push_str(
+            "# A list of kinds only: default = \"skip\" and encrypted = \"skip\" above, then one line per kind:\n",
+        );
+        s.push_str(&commented(
+            "# \"0\" = \"full\"",
+            "profiles; \"30000-30099\" = \"lean\" for a range; replaceable = \"full\" for a class",
+        ));
+    }
+    s
+}
+
+/// The operator's lines of `.env` (docs/spec/deploy.md#compose); `config env` adds its block.
+fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
+    let data = env_value(&host.data).ok_or_else(|| {
+        Failure::usage(
+            "--data is not a folder that Docker Compose can mount".into(),
+            "its name has a quote or a control character".into(),
+            vec!["bigbrotr init --data /mnt/big".into()],
+        )
+    })?;
+    // The name of the folder is only a default, so one that .env cannot hold has the name of the product.
+    let instance = env_value(&host.instance).unwrap_or_else(|| "bigbrotr".into());
+    let backup = env_value(backup.unwrap_or_default()).ok_or_else(|| {
+        Failure::usage(
+            "--backup is not a target".into(),
+            "its text has a quote or a control character".into(),
+            vec!["bigbrotr init --backup file:///mnt/usb/backups".into()],
+        )
+    })?;
+    let line = |line: &str, why: &str| {
+        let width = ENV_COMMENT.max(line.chars().count() + 1);
+        format!("{line:<width$}# {why}\n")
+    };
+    Ok(format!(
+        "# .env · BigBrotr install folder · written by bigbrotr init {} on {}\n\
+         # Lines outside the marked block are yours; no command changes them.\n\
+         BIGBROTR_DATA={data}\n\
+         BIGBROTR_UID={}\n\
+         BIGBROTR_GID={}\n\
+         {}\
+         BIGBROTR_BACKUP_URL={backup}\n\
+         COMPOSE_PROFILES=\n\
+         {}",
+        host.version,
+        host.today,
+        host.uid,
+        host.gid,
+        line(
+            &format!("BIGBROTR_INSTANCE={instance}"),
+            "the name in notifications; [identity] name wins when set"
+        ),
+        line(
+            "# BIGBROTR_DOMAIN=bigbrotr.example.org",
+            "the public name, for the proxy profile (v0.6)"
+        ),
+    ))
+}
+
+/// `text` as a value of `.env` that Docker Compose reads as it is: in single quotes when it is not a plain word.
+/// `None` for a text that no line can hold.
+fn env_value(text: &str) -> Option<String> {
+    let plain = |c: char| c.is_alphanumeric() || "-_./:@%+=,".contains(c);
+    if text.chars().all(plain) {
+        return Some(text.to_owned());
+    }
+    let holds = |c: char| !c.is_control() && c != '\'' && c != '\\';
+    text.chars().all(holds).then(|| format!("'{text}'"))
+}
+
+/// The handover document (docs/spec/deploy.md#handover).
+fn readme(host: &Host<'_>) -> String {
+    format!(
+        "BigBrotr installation \"{instance}\"
+written by bigbrotr init {version} on {today}
+
+This folder is one whole installation of BigBrotr: a Nostr observatory and
+archive that runs on this host with Docker Compose. Nothing of it is
+elsewhere but the data folder, when BIGBROTR_DATA of .env names another
+place, the backup target, and the copies of the keys.
+
+First commands, in this folder:
+  ./bigbrotr status        the verdict, what each role does, the alerts
+  ./bigbrotr doctor        the full check, with the fix of each finding
+  ./bigbrotr key show      the keys, and where their copies must be
+  ./bigbrotr config check  what bigbrotr.toml collects and stores
+  docker compose up -d     start it, or apply a change
+  docker compose down      stop it; the data stays
+
+Files:
+  bigbrotr.toml   what is collected and stored: edit it, then run
+                  ./bigbrotr config env && docker compose up -d
+  .env            facts of this machine: the data folder, the user, the
+                  backup target; the marked block is generated
+  secrets/        the engine passwords and identity_key, mode 0600; keep a
+                  copy of identity_key off this host: no backup holds it
+  compose.yaml    the services of this release; never edit it
+  deploy/         generated by bigbrotr config env; never edit it
+  data/           the databases, or the folder that BIGBROTR_DATA names
+  bigbrotr        runs the command line in the container of the release
+  local/, compose.override.yaml
+                  your own additions, when you make them
+
+Another user of this host takes it over with the stack stopped: chown the
+folder and the data folder, set BIGBROTR_UID and BIGBROTR_GID in .env, then
+run ./bigbrotr config env and docker compose up -d.
+
+Documentation of this version: https://bigbrotr.com/docs/{release}/
+",
+        instance = one_line(&host.instance),
+        version = host.version,
+        today = host.today,
+        release = host.release(),
+    )
+}
+
+/// The name of each secret file that `init` writes, but the identity key.
+pub(super) fn passwords() -> impl Iterator<Item = String> {
+    ["admin"]
+        .into_iter()
+        .chain(USERS)
+        .map(|user| format!("ch_{user}"))
+        .chain(["pg_bigbrotr".to_owned()])
+}
+
+pub(super) const IDENTITY: &str = "identity_key";
+
+/// The files of `init` that are in the working folder, as a person names them.
+pub(super) fn found(data: &str) -> Vec<String> {
+    let there = |path: &str| fs::symlink_metadata(path).is_ok();
+    let mut found: Vec<String> = [
+        "compose.yaml",
+        "bigbrotr.toml",
+        ".env",
+        "secrets/",
+        "deploy/",
+        "bigbrotr",
+        "README",
+    ]
+    .into_iter()
+    .filter(|name| there(name.trim_end_matches('/')))
+    .map(str::to_owned)
+    .collect();
+    // An empty folder is what `init` makes; one with files is the data of another installation, whose passwords the
+    // new ones are not.
+    for engine in ["clickhouse", "postgres"] {
+        let folder = Path::new(data).join(engine);
+        let empty = fs::read_dir(&folder).is_ok_and(|mut files| files.next().is_none());
+        if there(&folder.to_string_lossy()) && !empty {
+            found.push(format!("{}/", folder.display()));
+        }
+    }
+    found
+}
+
+/// The refusal of a folder that holds files of `init`.
+pub(super) fn never_overwrites(found: &[String]) -> Failure {
+    Failure::usage(
+        format!("found {}", found.join(", ")),
+        "init never overwrites. To start again:".into(),
+        vec!["mkdir ../bigbrotr-new && cd ../bigbrotr-new".into()],
+    )
+}
+
+/// The bytes of the `compose.yaml` of the release, which the image holds at `path`.
+pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
+    let version = env!("CARGO_PKG_VERSION");
+    fs::read(path).map_err(|e| {
+        Failure::config(
+            "this program has no compose.yaml to install".into(),
+            format!(
+                "{}: {e}. The image of the release holds it; it is also the attachment compose.yaml of the release \
+                 v{version}. Nothing was written.",
+                path.display()
+            ),
+            vec![format!(
+                "docker run --rm -it --user \"$(id -u):$(id -g)\" -v \"$PWD:/work\" -w /work \
+                 ghcr.io/bigbrotr/bigbrotr:{version} init"
+            )],
+        )
+    })
+}
+
+/// What the writer made, for the summary.
+pub(super) struct Installed {
+    pub(super) hash: String,
+    pub(super) deployed: env::Written,
+}
+
+/// Writes the install folder into the working folder: every file new, in an order in which `.env`, that makes the folder
+/// an installation, comes after what it names. A run that cannot end takes away what it made, so that the next one
+/// finds an empty folder.
+pub(super) fn write(files: &Files, compose: &[u8], draft: &Draft) -> Result<Installed, Failure> {
+    let mut made = Made::default();
+    let result = install(&mut made, files, compose, draft);
+    if result.is_err() {
+        made.undo();
+    }
+    result
+}
+
+fn install(
+    made: &mut Made,
+    files: &Files,
+    compose: &[u8],
+    draft: &Draft,
+) -> Result<Installed, Failure> {
+    made.folder(Path::new("secrets"), 0o700)?;
+    for name in passwords().chain([IDENTITY.to_owned()]) {
+        made.file(&Path::new("secrets").join(&name), &secret(&name)?, SECRET)?;
+    }
+    made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
+    // The list of relays can hold a secret path, for which its owner is the only reader.
+    let mode = match &draft.config.relays {
+        Relays::Listed(urls) if urls.iter().any(|u| u.secret_path()) => SECRET,
+        _ => PUBLIC,
+    };
+    made.file(Path::new("bigbrotr.toml"), files.toml.as_bytes(), mode)?;
+    made.file(Path::new("bigbrotr"), WRAPPER.as_bytes(), PROGRAM)?;
+    made.file(Path::new("README"), files.readme.as_bytes(), PUBLIC)?;
+    made.file(Path::new(".env"), files.env.as_bytes(), PUBLIC)?;
+    // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
+    made.tree(Path::new("deploy"));
+    let hash = config::hash(files.toml.as_bytes());
+    let shares = (draft.derived.memory, draft.derived.split);
+    let deployed =
+        env::write(env::Run::First, || Ok((hash.clone(), shares))).map_err(|mut f| {
+            f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
+            f
+        })?;
+    Ok(Installed { hash, deployed })
+}
+
+/// The content of a new secret file: a password of 32 random bytes in hex, or a new key.
+fn secret(name: &str) -> Result<Vec<u8>, Failure> {
+    let made = if name == IDENTITY {
+        crate::key::new_file()
+    } else {
+        crate::key::random::<32>().map(|bytes| {
+            let mut line: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            line.push('\n');
+            line.into_bytes()
+        })
+    };
+    made.map_err(|e| {
+        Failure::internal(
+            "the random source of the kernel cannot be read".into(),
+            format!("/dev/urandom: {e}"),
+        )
+    })
+}
+
+/// `init --secrets`: writes each secret file of `secrets/` that is missing and gives their names. A run that cannot end
+/// takes away what it made: the next one skips a file that is there, also an empty one.
+pub(super) fn missing_secrets() -> Result<Vec<String>, Failure> {
+    let mut made = Made::default();
+    let result = make_secrets(&mut made);
+    if result.is_err() {
+        made.undo();
+    }
+    result
+}
+
+fn make_secrets(made: &mut Made) -> Result<Vec<String>, Failure> {
+    let folder = Path::new("secrets");
+    if !folder.is_dir() {
+        made.folder(folder, 0o700)?;
+    }
+    let mut written = Vec::new();
+    for name in passwords().chain([IDENTITY.to_owned()]) {
+        let path = folder.join(&name);
+        // Also a link to a file that is not there: the operator put it, and nothing says that it stays so.
+        if fs::symlink_metadata(&path).is_ok() {
+            continue;
+        }
+        match made.create(&path, &secret(&name)?, SECRET) {
+            Ok(()) => written.push(name),
+            // Another run wrote it in between: it has one.
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(not_written(&path, &e)),
+        }
+    }
+    Ok(written)
+}
+
+/// What a run made, in the order in which it made it.
+#[derive(Default)]
+struct Made {
+    paths: Vec<PathBuf>,
+    trees: Vec<PathBuf>,
+}
+
+impl Made {
+    fn folder(&mut self, path: &Path, mode: u32) -> Result<(), Failure> {
+        match DirBuilder::new().mode(mode).create(path) {
+            Ok(()) => self.paths.push(path.to_owned()),
+            Err(e) => return Err(refused(path, "/", &e)),
+        }
+        Ok(())
+    }
+
+    fn file(&mut self, path: &Path, bytes: &[u8], mode: u32) -> Result<(), Failure> {
+        self.create(path, bytes, mode)
+            .map_err(|e| refused(path, "", &e))
+    }
+
+    /// A new file with `bytes`, on disk; never one that is there, also not through a link.
+    fn create(&mut self, path: &Path, bytes: &[u8], mode: u32) -> io::Result<()> {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(mode)
+            .open(path)?;
+        self.paths.push(path.to_owned());
+        file.write_all(bytes).and_then(|()| file.sync_all())
+    }
+
+    /// A folder that a later step makes with all that is in it, when it is not there yet.
+    fn tree(&mut self, path: &Path) {
+        if fs::symlink_metadata(path).is_err() {
+            self.trees.push(path.to_owned());
+        }
+    }
+
+    fn undo(self) {
+        for tree in self.trees {
+            let _ = fs::remove_dir_all(tree);
+        }
+        for path in self.paths.into_iter().rev() {
+            if path.is_dir() {
+                let _ = fs::remove_dir(path);
+            } else {
+                let _ = fs::remove_file(path);
+            }
+        }
+    }
+}
+
+/// A file that could not be made: another `init` made it since the check, or the disk refuses it.
+fn refused(path: &Path, end: &str, e: &io::Error) -> Failure {
+    if e.kind() == ErrorKind::AlreadyExists {
+        return never_overwrites(&[format!("{}{end}", path.display())]);
+    }
+    not_written(path, e)
+}
+
+fn not_written(path: &Path, e: &io::Error) -> Failure {
+    Failure::new(
+        Class::Runtime,
+        ProblemType::Config,
+        format!("{} was not written", path.display()),
+        format!("{e}; {TAKEN}"),
+        vec!["make the folder one that the user of bigbrotr can write, then run it again".into()],
+    )
+}
