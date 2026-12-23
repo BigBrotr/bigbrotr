@@ -30,8 +30,8 @@ use tokio::sync::{mpsc, oneshot, watch};
 use tokio_tungstenite::tungstenite::{self, Message, error::CapacityError};
 
 use super::{
-    Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, LocalSet, Report, Running, delivery, report_ends,
-    request, stop_signal, write,
+    CheckedId, Control, Cost, Ctx, Deliveries, GOODBYE_WAIT, IdOutcome, LocalSet, Report, Running,
+    delivery, report_ends, request, stop_signal, write,
 };
 use crate::addr::{Kind, RequestSlot};
 use crate::auth::{self, Nip42};
@@ -57,6 +57,13 @@ pub(super) enum Work {
     Window {
         w: Window,
         session: SessionId,
+        /// The walk asks no page after so many answers with `EOSE` (`Handle::recent`).
+        pages: u64,
+    },
+    /// The relay's `COUNT` of a window (`Handle::count`).
+    Count {
+        w: Window,
+        reply: oneshot::Sender<Option<u64>>,
     },
     /// A window of a NIP-77 relay.
     Sync {
@@ -161,21 +168,31 @@ enum Answer {
 
 /// What came of the ids of one spot check (`Report::Checked`).
 #[derive(Default)]
-struct Outcomes {
-    served: Vec<EventId>,
-    not_served: Vec<EventId>,
-    not_checkable: Vec<EventId>,
-}
+struct Outcomes(Vec<CheckedId>);
 
 impl Outcomes {
-    /// `ids`, asked once in a request that went out, served the ids `served` and ended with `answer`.
-    fn once(&mut self, ids: &[EventId], served: &HashSet<EventId>, answer: &Answer) {
+    /// `ids`, asked last at `asked_ms`, came to `outcome`.
+    fn add(&mut self, ids: impl IntoIterator<Item = EventId>, outcome: IdOutcome, asked_ms: i64) {
+        self.0.extend(ids.into_iter().map(|id| CheckedId {
+            id,
+            outcome,
+            asked_ms,
+        }));
+    }
+
+    /// `ids`, asked once at `asked_ms` in a request that went out, served the ids `served` and ended with `answer`.
+    fn once(&mut self, ids: &[EventId], served: &HashSet<EventId>, answer: &Answer, asked_ms: i64) {
         let (came, left): (Vec<EventId>, _) = ids.iter().partition(|id| served.contains(id));
-        self.served.extend(came);
-        match answer {
-            Answer::Eose => self.not_served.extend(left),
-            _ => self.not_checkable.extend(left),
-        }
+        self.add(came, IdOutcome::Served, asked_ms);
+        let outcome = match answer {
+            Answer::Eose => IdOutcome::NotServed,
+            _ => IdOutcome::NotCheckable,
+        };
+        self.add(left, outcome, asked_ms);
+    }
+
+    fn served(&self) -> bool {
+        self.0.iter().any(|c| c.outcome == IdOutcome::Served)
     }
 }
 
@@ -275,7 +292,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             };
             drop(idle);
             match work {
-                Some(Work::Window { w, session }) => self.window(w, session).await,
+                Some(Work::Window { w, session, pages }) => self.window(w, session, pages).await,
+                Some(Work::Count { w, reply }) => self.count_of(w, reply).await,
                 Some(Work::Sync { w, session, local }) => self.sync(w, session, local).await,
                 Some(Work::Fetch { ids, session }) => self.fetch(&ids, session).await,
                 Some(Work::Probe { ids, reply }) => self.probe(&ids, reply).await,
@@ -332,12 +350,14 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// one `AUTH`, and after its `OK true` the window is walked once more from its top, as a new session with the next
     /// id and `access = auth`: the refused session covers nothing, so its pages before the refusal count for no
     /// session. No other `AUTH` and no other walk follow, whatever the second walk ends with. A socket that sent an
-    /// `AUTH` closes at the end of the window, so every later request reads anonymously on a new one.
-    async fn window(&mut self, w: Window, session: SessionId) {
-        let status = self.walk(w, session, None).await;
+    /// `AUTH` closes at the end of the window, so every later request reads anonymously on a new one. The walks
+    /// ask no page after `pages` requests together.
+    async fn window(&mut self, w: Window, session: SessionId, pages: u64) {
+        let (status, asked) = self.walk(w, session, None, pages).await;
         if status == Status::RefusedAuth && self.authenticate().await && !self.stopping() {
             let next = self.ctx.shared.ids.next().await;
-            self.walk(w, next, Some(session)).await;
+            self.walk(w, next, Some(session), pages.saturating_sub(asked))
+                .await;
         }
         if self.nip42.sent() {
             self.close().await;
@@ -380,8 +400,15 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// One walk of window `w`: its session opens, the walk reads it page by page with its spot checks, and the session
     /// ends with the status and the written window of the walk (docs/spec/collect.md#sessions); the asked window is in
     /// the filter. `retries`: the anonymous session that the relay refused before the `AUTH` of this socket; `None`
-    /// walks anonymously. The status of the session.
-    async fn walk(&mut self, w: Window, session: SessionId, retries: Option<SessionId>) -> Status {
+    /// walks anonymously. `most`: the requests with an `EOSE` after which no page goes out, as at credit 0. The status
+    /// of the session, and its requests with an `EOSE`.
+    async fn walk(
+        &mut self,
+        w: Window,
+        session: SessionId,
+        retries: Option<SessionId>,
+        most: u64,
+    ) -> (Status, u64) {
         // A short list of the kept kinds of history is asked by name (docs/spec/config.md#filters). A relay that
         // ignores `kinds` sends the others all the same: admission counts those of a kind at `skip` (rule 2), and a
         // kept ephemeral kind, which history does not list, is a copy (`Walk::on_page`).
@@ -404,7 +431,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         walk.on_refused();
                         continue;
                     }
-                    if self.ctx.pool.credit().get() == 0 {
+                    if self.ctx.pool.credit().get() == 0 || s.cost.pages >= most {
                         walk.on_no_credit();
                         continue;
                     }
@@ -489,8 +516,9 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
         s.window = outcome.window;
         s.saturated = outcome.saturated;
+        let asked = s.cost.pages;
         self.ctx.end(s, outcome.status, ended).await;
-        outcome.status
+        (outcome.status, asked)
     }
 
     /// The session of the history window `w` opens (docs/spec/collect.md#sessions), with `access = auth` when it
@@ -544,7 +572,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             let served;
             (answer, served) = self.by_ids(chunk.to_vec(), sub, s, reserve).await;
             if let Some(served) = served {
-                outcomes.once(chunk, &served, &answer);
+                outcomes.once(chunk, &served, &answer, s.sent_ms);
             }
             match &answer {
                 Answer::Eose => {}
@@ -555,7 +583,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 _ => break,
             }
         }
-        let served = !outcomes.served.is_empty();
+        let served = outcomes.served();
         self.checked(s.id, outcomes).await;
         match answer {
             Answer::Eose => walk.on_check(if served {
@@ -614,15 +642,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
 
     /// Gives collect what came of the ids of a spot check of `session`, when a request went out.
     async fn checked(&self, session: SessionId, o: Outcomes) {
-        if !(o.served.is_empty() && o.not_served.is_empty() && o.not_checkable.is_empty()) {
-            self.ctx
-                .report(Report::Checked {
-                    session,
-                    served: o.served,
-                    not_served: o.not_served,
-                    not_checkable: o.not_checkable,
-                })
-                .await;
+        if !o.0.is_empty() {
+            self.ctx.report(Report::Checked { session, ids: o.0 }).await;
         }
     }
 
@@ -905,6 +926,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             socket.ws.get_mut().allow(take);
         }
         s.sent = Some(clock.now());
+        s.sent_ms = clock.unix_ms();
         let mut deadline = self.deadline();
         // A frame of `sub` came: a `NOTICE` after it is no refusal of this request.
         let mut answered = false;

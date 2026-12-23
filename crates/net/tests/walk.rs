@@ -17,7 +17,7 @@ use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::refusal::{Closed, Pause};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, EventId, Kind, Method, SessionId, Window};
-use bigbrotr_net::actor::Report;
+use bigbrotr_net::actor::{IdOutcome, Report};
 use bigbrotr_net::walk::{CHECK_EVERY, CheckResult, Fate, Filter, Gap, Step, Walk};
 use bigbrotr_replay::Hostile;
 use bigbrotr_replay::fixtures::{self, SYNTHETIC_BASE, SYNTHETIC_KINDS};
@@ -1659,6 +1659,135 @@ async fn credit_and_pause_stop_the_next_page() {
     assert_eq!(net.counters(0).reqs.len(), 1, "only the live REQ went out");
 }
 
+/// The daily walk (docs/spec/collect.md#recent-walk) asks no page once the requests that its host has left had their
+/// answer: it ends `no_credit` at the point reached, after the spot check of what it walked, and its written window holds
+/// no event that it did not bring. The relay holds 2,000 events and cuts its pages at 300: with 3 requests left the walk
+/// asks 3 pages and one check, with 100 left the whole window, `ok`; with none left it asks nothing. Source of truth:
+/// the replay corpus, and the `REQ`s that the tap logged.
+#[tokio::test(start_paused = true)]
+async fn recent_walk_stops_at_its_pages() {
+    let corpus = fixtures::synthetic(2_000);
+    let net = replay(config_replay(corpus.clone(), Vec::new())).await;
+    let tap = Tap::spawn(net.addr(0), Some(300)).await;
+    let mut run = spawn_at(Some(tap.addr), None);
+    assert_eq!(run.open().await.method, Method::Live);
+    let w = Window {
+        t_from: SYNTHETIC_BASE,
+        t_to: SYNTHETIC_BASE + 2_000,
+    };
+    let unknown = EventId([0xee; 32]);
+    let mut before = 0;
+    for (session, pages) in [(101, 0), (102, 3), (103, 100)] {
+        run.actor.recent(w, SessionId(session), pages);
+        let (reports, checkpoints, end) =
+            walk_to_end(&mut run, SessionId(session), &[unknown]).await;
+        let history = tap.history();
+        let asked: Vec<&str> = history
+            .iter()
+            .filter(|f| f.out && f.head().0 == "REQ")
+            .skip(before)
+            .map(|f| f.text.as_str())
+            .collect();
+        before += asked.len();
+        let paged = asked.iter().filter(|t| !asks_ids(t, unknown)).count();
+        assert_eq!(asked.len() - paged, checkpoints.len(), "{pages}");
+        let copies: HashSet<EventId> = reports
+            .iter()
+            .filter_map(|r| match r {
+                Report::Copy { copy, .. } => Some(copy.event().id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(end.window.t_to, w.t_to);
+        for e in &corpus {
+            assert!(!end.window.contains(e.created_at) || copies.contains(&e.id));
+        }
+        if pages == 100 {
+            assert_eq!((end.status, end.window), (Status::Ok, w));
+            assert_eq!(copies.len(), corpus.len());
+        } else {
+            assert_eq!(end.status, Status::NoCredit, "{pages}");
+            assert_eq!(paged, usize::try_from(pages).unwrap());
+            assert_eq!(end.window.is_empty(), pages == 0);
+            assert!(end.window.t_from > w.t_from);
+        }
+    }
+}
+
+/// The `COUNT` of a daily walk (docs/spec/collect.md#recent-walk) gives the number of the relay, also one that lies, and
+/// no count for each other answer: a number that is not whole, below 0 or a text, a `CLOSED`, a `NOTICE`, silence, a
+/// closed socket. A relay that refuses it for its rate gives no result, as the pause of its host began, and in that
+/// pause no `COUNT` goes out. After each other one the actor goes on: a walk of the same window brings its events,
+/// and its session counts the messages of the `COUNT`. Source of truth: the replay corpus, and the frames of the tap.
+#[tokio::test(start_paused = true)]
+async fn count_of_a_window() {
+    let corpus = fixtures::synthetic(40);
+    let w = Window {
+        t_from: SYNTHETIC_BASE + 5,
+        t_to: SYNTHETIC_BASE + 25,
+    };
+    let held = corpus.iter().filter(|e| w.contains(e.created_at)).count();
+    let net = replay(config_replay(corpus, Vec::new())).await;
+    let count = |n: &str| Some(vec![format!(r#"["COUNT","SUB",{{"count":{n}}}]"#)]);
+    let refusal = r#"["CLOSED","SUB","rate-limited: slow down"]"#;
+    for (answer, want) in [
+        (None, Ok(Some(u64::try_from(held).unwrap()))),
+        (count("18446744073709551615"), Ok(Some(u64::MAX))),
+        (count("1.5"), Ok(None)),
+        (count("-1"), Ok(None)),
+        (count(r#""20""#), Ok(None)),
+        (Some(vec![r#"["COUNT","SUB",{}]"#.to_owned()]), Ok(None)),
+        (
+            Some(vec![r#"["CLOSED","SUB","unsupported: COUNT"]"#.to_owned()]),
+            Ok(None),
+        ),
+        (
+            Some(vec![r#"["NOTICE","ERROR: unknown cmd"]"#.to_owned()]),
+            Ok(None),
+        ),
+        (Some(vec!["silent".to_owned()]), Ok(None)),
+        (Some(vec!["close".to_owned()]), Ok(None)),
+        (Some(vec![refusal.to_owned()]), Err(())),
+    ] {
+        let case = format!("{answer:?}");
+        let mut play = Play::pass();
+        play.up = Box::new(move |text| {
+            let answer = answer.as_deref().and_then(<[String]>::first);
+            match answer.map(String::as_str) {
+                Some(answer) if text.starts_with(r#"["COUNT""#) => match answer {
+                    "silent" => Up::Later(Vec::new()),
+                    "close" => Up::Close,
+                    answer => Up::Answer(answer.replace("SUB", text.split('"').nth(3).unwrap())),
+                },
+                _ => Up::Pass(text.to_owned()),
+            }
+        });
+        let tap = Tap::play(net.addr(0), play).await;
+        let mut run = spawn_at(Some(tap.addr), None);
+        assert_eq!(run.open().await.method, Method::Live);
+        assert_eq!(run.actor.count(w).await.map_err(|_| ()), want, "{case}");
+        let counts = || {
+            let log = tap.history();
+            log.iter()
+                .filter(|f| f.out && f.head().0 == "COUNT")
+                .count()
+        };
+        assert_eq!(counts(), 1, "{case}");
+        if want.is_err() {
+            assert!(run.actor.count(w).await.is_err());
+            assert_eq!(counts(), 1, "none goes out in the pause of the host");
+            continue;
+        }
+        run.actor.recent(w, SessionId(101), 10);
+        let (reports, _, end) = walk_to_end(&mut run, SessionId(101), &[]).await;
+        assert_eq!((end.status, end.window), (Status::Ok, w), "{case}");
+        let copies = reports.iter().filter(|r| matches!(r, Report::Copy { .. }));
+        assert_eq!(copies.count(), held, "{case}");
+        let got = tap.history().iter().filter(|f| !f.out).count();
+        assert_eq!(end.messages, u64::try_from(got).unwrap(), "{case}");
+    }
+}
+
 /// A spot check whose id the relay serves by id: the body comes as a copy of the session, and the walk ends
 /// `inconsistent`, covering nothing. Source of truth: the replay corpus, which serves every id it holds.
 #[tokio::test(start_paused = true)]
@@ -2053,22 +2182,18 @@ async fn check_says_what_came_of_each_id() {
         let came: Vec<_> = reports
             .iter()
             .filter_map(|r| match r {
-                Report::Checked {
-                    session,
-                    served,
-                    not_served,
-                    not_checkable,
-                } => Some((
-                    *session,
-                    [served, not_served, not_checkable].map(Vec::clone),
-                )),
+                Report::Checked { session, ids } => {
+                    let ids: Vec<_> = ids.iter().map(|c| (c.id, c.outcome)).collect();
+                    Some((*session, ids))
+                }
                 _ => None,
             })
             .collect();
         let want = match closed {
-            None => [vec![held], vec![unknown], Vec::new()],
-            Some(_) => [Vec::new(), Vec::new(), vec![held, unknown]],
+            None => [IdOutcome::Served, IdOutcome::NotServed],
+            Some(_) => [IdOutcome::NotCheckable; 2],
         };
+        let want: Vec<_> = [held, unknown].into_iter().zip(want).collect();
         assert_eq!(came, [(SessionId(101), want)], "{closed:?}");
     }
 

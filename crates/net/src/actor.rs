@@ -26,7 +26,7 @@ use std::future::Future;
 use std::net::SocketAddr;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 
 use bigbrotr_core::permit::{Permit, Pool, PoolKind};
@@ -287,16 +287,11 @@ pub enum Report {
         reply: oneshot::Sender<Samples>,
     },
     /// The spot check of `session` that collect gave the ids of (`Handle::check`, or the reply of `Samples`) is over:
-    /// what came of each id whose request went out (docs/spec/collect.md#spot-checks). It comes before the next
-    /// `Checkpoint` and before the end of the session; a check that sent no request gives none. `served`: a copy of the
-    /// id passed the verification. `not_served`: the relay answered the request to its `EOSE` without it, a need id 3
-    /// times or with a body that failed the 1% rule. `not_checkable`: its request got no `EOSE` (a `CLOSED`, a refusal,
-    /// silence, a closed socket, an answer that credit 0 cut).
+    /// what came of each id whose request went out, each id once (docs/spec/collect.md#spot-checks). It comes before the
+    /// next `Checkpoint` and before the end of the session; a check that sent no request gives none.
     Checked {
         session: SessionId,
-        served: Vec<EventId>,
-        not_served: Vec<EventId>,
-        not_checkable: Vec<EventId>,
+        ids: Vec<CheckedId>,
     },
     /// With `Shared::evidence`: one dial of the live or the history socket (the history socket also carries the
     /// spot checks and the body fetches). A dial that found no live place on any address (`DialError::Revisit`), or
@@ -348,6 +343,26 @@ pub struct Samples {
     /// Ids of the window that the archive holds from other relays and that neither list names, asked once: one
     /// served ends the session `inconsistent`.
     pub elsewhere: Vec<EventId>,
+}
+
+/// An id of a spot check whose request went out (`Report::Checked`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CheckedId {
+    pub id: EventId,
+    pub outcome: IdOutcome,
+    /// When the last request for the id went out, in Unix milliseconds.
+    pub asked_ms: i64,
+}
+
+/// What the relay did with the requests for an id of a spot check (docs/spec/collect.md#spot-checks).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IdOutcome {
+    /// A copy of the id passed the verification.
+    Served,
+    /// The relay answered to its `EOSE` without the id, a need id 3 times or with a body that failed the 1% rule.
+    NotServed,
+    /// Its request got no `EOSE`: a `CLOSED`, a refusal, silence, a closed socket, an answer that credit 0 cut.
+    NotCheckable,
 }
 
 /// One dial of the actor, for the `open` row of collect (docs/spec/census.md#check-result).
@@ -602,6 +617,8 @@ pub struct Handle {
     /// The table and the relay of `Status::host_wait`.
     table: Table,
     url: RelayUrl,
+    /// `Ctx::limit_zero_ignored`.
+    limit_zero_ignored: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
 
@@ -620,10 +637,32 @@ impl Handle {
                 session,
                 local: local.unwrap_or_default(),
             },
-            Class::Paged | Class::Live => Work::Window { w, session },
+            Class::Paged | Class::Live => Work::Window {
+                w,
+                session,
+                pages: u64::MAX,
+            },
         };
         // A send fails only when the actor ended: then nothing is asked, and no row claims anything.
         let _ = self.work.send(work);
+    }
+
+    /// The daily walk of the recent window `w` (docs/spec/collect.md#recent-walk), for `session`: a paged `REQ` walk as
+    /// that of `history`, which asks no page once `pages` requests of it had their `EOSE`: it then ends `no_credit` at
+    /// the point reached, after the spot check of what it walked.
+    pub fn recent(&self, w: Window, session: SessionId, pages: u64) {
+        let _ = self.work.send(Work::Window { w, session, pages });
+    }
+
+    /// The relay's `COUNT` (NIP-45) of the events of the history kinds in `w`, in the same queue, on the history socket:
+    /// one request, under the host ceiling, which writes no session row; its messages count in the next session. `None`:
+    /// the relay gave no count, by a `CLOSED`, a `NOTICE`, silence, a closed socket or a `COUNT` that is not of its
+    /// shape, as one whose number is not whole. The receiver gets no result (`RecvError`) when the request did not go
+    /// out or the relay refused it (the host pause began), as for `probe`.
+    pub fn count(&self, w: Window) -> oneshot::Receiver<Option<u64>> {
+        let (reply, result) = oneshot::channel();
+        let _ = self.work.send(Work::Count { w, reply });
+        result
     }
 
     /// The answer to the `Report::Checkpoint` of `session`: each id is asked once by id; the served ones come as
@@ -696,6 +735,7 @@ impl Handle {
         let mut s = self.status.borrow().clone();
         s.roll(self.clock.unix_ms());
         s.host_wait = !self.control.borrow().hold && self.table.holding(&self.url);
+        s.limit_zero_ignored = self.limit_zero_ignored.load(Ordering::Relaxed);
         s
     }
 }
@@ -776,6 +816,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
     };
     let status = Arc::new(watch::channel(first).0);
     let (clock, table) = (Arc::clone(&shared.clock), shared.table.clone());
+    let limit_zero_ignored = Arc::new(AtomicBool::new(false));
     let ctx = Ctx {
         relay,
         url: url.clone(),
@@ -783,7 +824,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         pool,
         sink,
         broad: Arc::new(watch::channel(broad).0),
-        limit_zero_ignored: Arc::new(AtomicBool::new(false)),
+        limit_zero_ignored: Arc::clone(&limit_zero_ignored),
         page: Arc::new(AtomicU32::new(probe::PAGE_START)),
         kinds,
         history_kinds,
@@ -819,6 +860,7 @@ fn start<R: Resolve + Send + Sync + 'static>(
         clock,
         table,
         url,
+        limit_zero_ignored,
         task,
     }
 }
@@ -913,6 +955,8 @@ struct Running {
     bad: Option<HashMap<EventId, u64>>,
     /// The clock time at which the last request of this session went out: the probe times its steps from it.
     sent: Option<Duration>,
+    /// The same time in Unix milliseconds: the `asked_at` of the ids of a spot check.
+    sent_ms: i64,
     /// A history request that got an event ends as answered this long after its send: step 1 of the probe, whose
     /// answer has no end on a relay that sends live events and no `EOSE` (docs/spec/collect.md#class).
     within: Option<Duration>,
@@ -1080,6 +1124,7 @@ impl<R> Ctx<R> {
             skip: None,
             bad: None,
             sent: None,
+            sent_ms: 0,
             within: None,
             span,
         }

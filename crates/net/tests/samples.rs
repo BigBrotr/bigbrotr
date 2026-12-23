@@ -21,7 +21,7 @@ use bigbrotr_core::permit::PoolKind;
 use bigbrotr_core::refusal::Pause;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::{Class, Event, EventId, Method, SessionId, Window};
-use bigbrotr_net::actor::{LocalSet, Report, Samples, SessionEnd, Stop};
+use bigbrotr_net::actor::{IdOutcome, LocalSet, Report, Samples, SessionEnd, Stop};
 use bigbrotr_net::addr::Clock;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, synthetic};
 use bigbrotr_replay::{Class as ReplayClass, Hostile, Nip77};
@@ -161,15 +161,19 @@ async fn outcomes(run: &mut Run, id: SessionId) -> (Option<[BTreeSet<EventId>; 3
                 assert!(outcomes.is_none(), "a copy after what came of the samples");
                 copies.insert(copy.event().id);
             }
-            Report::Checked {
-                served,
-                not_served,
-                not_checkable,
-                ..
-            } => {
-                let all = [&served, &not_served, &not_checkable].map(|ids| ids.len());
-                let lists = [served, not_served, not_checkable].map(|ids| set(&ids));
-                assert_eq!(lists.each_ref().map(BTreeSet::len), all, "an id twice");
+            Report::Checked { ids, .. } => {
+                let of = |outcome| {
+                    let of = ids.iter().filter(|c| c.outcome == outcome);
+                    of.map(|c| c.id).collect::<BTreeSet<EventId>>()
+                };
+                let lists = [
+                    IdOutcome::Served,
+                    IdOutcome::NotServed,
+                    IdOutcome::NotCheckable,
+                ]
+                .map(of);
+                let all: usize = lists.iter().map(BTreeSet::len).sum();
+                assert_eq!(all, ids.len(), "an id twice");
                 assert!(outcomes.replace(lists).is_none(), "one report a session");
             }
             Report::SessionEnd(end) => break end,

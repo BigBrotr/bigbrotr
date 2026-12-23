@@ -578,6 +578,16 @@ impl Role {
         let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
+        {
+            // The start load, for the plan clock. The stage lets ids go by its own clock, the wall.
+            let mut held = bigbrotr_store::dedupe::Map::new();
+            let (from, until_ms) = (
+                START_S - 48 * 3_600,
+                crate::date::now_ms() + super::super::MAP_HOLD_MS,
+            );
+            held.load_held(&store, from, until_ms, true).await.unwrap();
+            *map.write().unwrap() = held;
+        }
         let (hub, toward, checks) = Hub::new();
         let shares = flow::Shares::default();
         let spot_checks = Family::<SpotLabel, Counter>::default();
@@ -1219,7 +1229,7 @@ async fn sighted(db: &TempDb, relay: RelayId) -> BTreeSet<String> {
 // plan reads their written windows from RAM, and no window is asked twice. Oracles, with SQL of this test: the
 // written windows of `sessions FINAL` of each relay hold [2023-10-01, 2023-12-01) and every replay id, each relay has
 // a sighting of each id (on a NIP-77 relay a `neg` one when a walk stored the body first, after the samples of its
-// session pass), the written windows of a relay never overlap, each history cursor read at an ack is the
+// session pass), the written windows of the history of a relay never overlap, each history cursor read at an ack is the
 // `t_from` of a closed session of its relay; and the request log of each paged relay holds no walk twice.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn history_covers_replay() {
@@ -1330,7 +1340,10 @@ async fn history_covers_replay() {
                 e.created_at
             );
         }
-        for pair in ws.windows(2) {
+        // The revisits of a NIP-77 relay go up to a later clock than its first session, and ask 48 h again.
+        let top = ws.iter().map(|w| w.1).filter(|t| *t > DEC_1).min().unwrap();
+        let history: Vec<_> = ws.iter().filter(|w| w.1 <= top).collect();
+        for pair in history.windows(2) {
             assert!(
                 pair[0].1 <= pair[1].0,
                 "relay {}: windows overlap: {pair:?}",
@@ -2579,12 +2592,15 @@ mod asks;
 mod credit;
 mod endpoints;
 mod failed;
+mod front;
 mod line;
 mod months;
 mod neg;
 mod probe;
 mod relays;
 mod retry;
+mod revisit;
 mod room;
+mod samples;
 mod spot;
 mod stages;

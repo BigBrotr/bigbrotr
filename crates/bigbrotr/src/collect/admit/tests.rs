@@ -8,7 +8,7 @@ use bigbrotr_core::policy::Selector;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Check, admit};
 use bigbrotr_core::{Kind, KindPolicy, Level, Received, Window};
-use bigbrotr_net::actor::{self, Ids, Limits, Shared, Stop};
+use bigbrotr_net::actor::{self, IdOutcome, Ids, Limits, Shared, Stop};
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, HostResolver};
 use bigbrotr_net::metrics::NetMetrics;
@@ -20,9 +20,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 
 use super::super::metrics::Verdict;
+use super::super::scheduler::samples::Known;
 use super::super::{MAP_HOLD_MS, Resolver, load_map};
 use super::*;
 use crate::date::now_ms;
+use crate::metrics::SpotKind;
 
 /// The event size limit of the start values (docs/spec/config.md#event-size).
 const MAX_EVENT_SIZE: u32 = 512 << 10;
@@ -1118,6 +1120,91 @@ fn sent(chain: &mut mpsc::Receiver<Item>, w: &mut i64) -> Vec<(u64, Change)> {
         }
     }
     out
+}
+
+// Property: the rows of the spot checks of a session go to the chain just before its final row, in the order of the
+// checks, so the chain puts them in the epoch of that row; none goes before W covers the end. An id whose request did
+// not go out, which the actor does not report, has none. Race: an end that waits for W. Source of truth:
+// docs/spec/data.md#samples ("Rules") and the items that this test reads off the chain's channel.
+#[tokio::test]
+async fn samples_before_final() {
+    let map: SharedMap = Arc::default();
+    let (mut s, mut chain, hub, _toward) = hub_stage(&map, Vec::new());
+    let (relay, session) = (RelayId(1), SessionId(7));
+    let events = synthetic(4);
+    let of = |i: usize| Known {
+        id: events[i].id,
+        kind: events[i].kind,
+        created_at: events[i].created_at,
+    };
+    hub.run(session, relay, false);
+    s.report(open(7, relay, Method::Req, "{}", 1_000))
+        .await
+        .ok()
+        .unwrap();
+    let checks = [
+        (
+            vec![
+                (SpotKind::Walk, vec![of(0)]),
+                (SpotKind::Elsewhere, vec![of(1)]),
+            ],
+            vec![(0, IdOutcome::NotServed), (1, IdOutcome::NotCheckable)],
+        ),
+        (
+            vec![(SpotKind::Walk, vec![of(2), of(3)])],
+            vec![(2, IdOutcome::Served)],
+        ),
+    ];
+    for (asked, came) in checks {
+        hub.sampled(session, Sampled(asked));
+        let ids = came.into_iter().map(|(i, outcome)| CheckedId {
+            id: events[i].id,
+            outcome,
+            asked_ms: 2_000 + i64::try_from(i).unwrap(),
+        });
+        let ids = ids.collect();
+        s.report(Report::Checked { session, ids })
+            .await
+            .ok()
+            .unwrap();
+    }
+    s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
+    hub.end(session, Vec::new(), Vec::new());
+    s.report(end(7, 1_000, 5_000)).await.ok().unwrap();
+    let mut rows = || {
+        let mut rows = Vec::new();
+        while let Ok(item) = chain.try_recv() {
+            match item {
+                Item::Sample(s) => {
+                    assert_eq!((s.relay, s.session), (relay, session));
+                    let i = events.iter().position(|e| e.id == s.id).unwrap();
+                    assert_eq!(
+                        (s.created_at, s.kind),
+                        (events[i].created_at, events[i].kind)
+                    );
+                    rows.push(format!(
+                        "{i} {:?} {:?} {}",
+                        s.claim, s.outcome, s.asked_at_ms
+                    ));
+                }
+                Item::Session(r, _) if r.status != Status::Open => rows.push("final".to_owned()),
+                _ => {}
+            }
+        }
+        rows
+    };
+    s.advance(4_999).await.ok().unwrap();
+    assert!(rows().is_empty());
+    s.advance(5_000).await.ok().unwrap();
+    assert_eq!(
+        rows(),
+        [
+            "0 Known NotServed 2000",
+            "1 Elsewhere NotCheckable 2001",
+            "2 Known Served 2002",
+            "final"
+        ]
+    );
 }
 
 // Property: the stage sends the final rows that move one cursor in the order in which the actor reported them,

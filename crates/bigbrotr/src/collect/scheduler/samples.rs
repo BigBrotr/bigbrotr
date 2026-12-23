@@ -16,24 +16,25 @@ pub(crate) const IN_A_ROW: u32 = 3;
 /// An `ok` `req` session this recent makes a deeper `inconsistent` one a depth limit.
 pub(crate) const RECENT_OK_S: u64 = 7 * 86_400;
 
-/// An id of a claim and its kind, from this installation's record or its map, never from the relay.
+/// An id of a claim with its kind and `created_at`, from this installation's record or its map, never from the relay.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Known {
     pub(crate) id: EventId,
     pub(crate) kind: Kind,
+    pub(crate) created_at: u64,
 }
 
 /// The sample of a claim checked at random: the need ids whose body is known, the have ids, the missing known ids
 /// of a walk. The three claims sample the same way; only the list differs. `seed` must be one that the relay cannot
 /// guess: a relay that knows the sample hides the rest.
-pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<EventId> {
+pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<Known> {
     let mut seen = HashSet::new();
     let mut sample = Reservoir::new(seed);
     for k in ids
         .iter()
         .filter(|k| !k.kind.is_restricted() && seen.insert(k.id))
     {
-        sample.offer(k.id);
+        sample.offer(*k);
     }
     sample.ids()
 }
@@ -43,7 +44,7 @@ pub(crate) fn random(ids: &[Known], seed: u64) -> Vec<EventId> {
 /// arrives. The caller offers each id once and no id of a kind of the restricted set; `random` does both.
 #[derive(Debug)]
 pub(crate) struct Reservoir {
-    ids: Vec<EventId>,
+    ids: Vec<Known>,
     offered: u64,
     state: u64,
 }
@@ -58,7 +59,7 @@ impl Reservoir {
         }
     }
 
-    pub(crate) fn offer(&mut self, id: EventId) {
+    pub(crate) fn offer(&mut self, id: Known) {
         self.offered += 1;
         if self.ids.len() < SAMPLE {
             self.ids.push(id);
@@ -71,7 +72,7 @@ impl Reservoir {
         }
     }
 
-    pub(crate) fn ids(self) -> Vec<EventId> {
+    pub(crate) fn ids(self) -> Vec<Known> {
         self.ids
     }
 }
@@ -79,7 +80,7 @@ impl Reservoir {
 /// The sample "absence of ids held elsewhere": ids of `window` that other relays gave, the most replicated first,
 /// ties in a random order. The caller leaves out the ids of the relay's local set, its need list and the walk's
 /// pages, and the kinds not asked.
-pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<EventId> {
+pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<Known> {
     let mut seen = HashSet::new();
     let mut pool: Vec<Held> = held
         .iter()
@@ -91,7 +92,14 @@ pub(crate) fn elsewhere(held: &[Held], window: Window, seed: u64) -> Vec<EventId
     pool.retain(|h| seen.insert(h.id));
     shuffle(&mut pool, seed);
     pool.sort_by_key(|h| Reverse(h.copies));
-    pool.into_iter().take(SAMPLE).map(|h| h.id).collect()
+    pool.into_iter()
+        .take(SAMPLE)
+        .map(|h| Known {
+            id: h.id,
+            kind: h.kind,
+            created_at: h.created_at,
+        })
+        .collect()
 }
 
 /// The window of the ids that step 4 of the probe asks of a relay with no known id (docs/spec/collect.md#class): ids
@@ -211,6 +219,19 @@ mod tests {
         EventId(b)
     }
 
+    /// Id `n`, of kind 1.
+    fn note(n: u64) -> Known {
+        Known {
+            id: id(n),
+            kind: Kind(1),
+            created_at: NOW - n,
+        }
+    }
+
+    fn ids(of: Vec<Known>) -> Vec<EventId> {
+        of.into_iter().map(|k| k.id).collect()
+    }
+
     /// Kinds around the restricted set: each restricted kind, its neighbours, and common kinds.
     fn kind() -> impl Strategy<Value = Kind> {
         prop_oneof![
@@ -226,7 +247,11 @@ mod tests {
     /// Ids drawn from a small range, so a list repeats some ids, with the same or another kind.
     fn known() -> impl Strategy<Value = Vec<Known>> {
         prop::collection::vec(
-            (0..60_u64, kind()).prop_map(|(n, kind)| Known { id: id(n), kind }),
+            (0..60_u64, kind()).prop_map(|(n, kind)| Known {
+                id: id(n),
+                kind,
+                created_at: NOW - n,
+            }),
             0..80,
         )
     }
@@ -287,11 +312,15 @@ mod tests {
                 .filter(|k| k.0 != 78 && k.0 != 30078 && k.0 != 1)
                 .all(stored_full)
         );
-        let ids: Vec<Known> = (0_u64..)
+        let of_kinds: Vec<Known> = (0_u64..)
             .zip(&kinds)
-            .map(|(n, &kind)| Known { id: id(n), kind })
+            .map(|(n, &kind)| Known {
+                id: id(n),
+                kind,
+                created_at: NOW - n,
+            })
             .collect();
-        let held: Vec<Held> = ids
+        let held: Vec<Held> = of_kinds
             .iter()
             .map(|k| Held {
                 id: k.id,
@@ -300,7 +329,7 @@ mod tests {
                 copies: 1,
             })
             .collect();
-        let want: HashSet<EventId> = ids
+        let want: HashSet<EventId> = of_kinds
             .iter()
             .filter(|k| !RESTRICTED.contains(&k.kind))
             .map(|k| k.id)
@@ -311,8 +340,8 @@ mod tests {
             t_to: NOW,
         };
         for seed in 0..64 {
-            let set = |v: Vec<EventId>| v.into_iter().collect::<HashSet<_>>();
-            assert_eq!(set(random(&ids, seed)), want);
+            let set = |v: Vec<Known>| HashSet::<EventId>::from_iter(ids(v));
+            assert_eq!(set(random(&of_kinds, seed)), want);
             assert_eq!(set(elsewhere(&held, window, seed)), want);
             assert_eq!(set(elsewhere(&held, probe_window(NOW - 3_600), seed)), want);
         }
@@ -326,23 +355,20 @@ mod tests {
         // access) and #spot-checks ("at most 20, random; all if fewer"). An id listed with a restricted kind once is
         // eligible only through another entry with a kept kind: the input lists may repeat an id.
         #[test]
-        fn never_restricted(ids in known(), others in held(), seed in any::<u64>(), at in 0..4 * DAY) {
+        fn never_restricted(of in known(), others in held(), seed in any::<u64>(), at in 0..4 * DAY) {
             let restricted = |k: Kind| RESTRICTED.contains(&k);
-            for got in [random(&ids, seed)] {
-                let eligible = ids.iter().filter(|k| !restricted(k.kind)).map(|k| k.id).collect();
-                check("random", &got, &eligible)?;
-                for g in &got {
-                    prop_assert!(ids.iter().any(|k| k.id == *g && !restricted(k.kind)));
-                }
-            }
+            let got = random(&of, seed);
+            prop_assert!(got.iter().all(|k| of.contains(k) && !restricted(k.kind)));
+            let eligible = of.iter().filter(|k| !restricted(k.kind)).map(|k| k.id).collect();
+            check("random", &ids(got), &eligible)?;
             let window = Window { t_from: NOW - DAY, t_to: NOW };
-            let got = elsewhere(&others, window, seed);
+            let got = ids(elsewhere(&others, window, seed));
             let eligible = others.iter()
                 .filter(|h| !restricted(h.kind) && window.contains(h.created_at))
                 .map(|h| h.id).collect();
             check("elsewhere", &got, &eligible)?;
             let now = NOW - DAY + at;
-            let got = elsewhere(&others, probe_window(now - 3_600), seed);
+            let got = ids(elsewhere(&others, probe_window(now - 3_600), seed));
             let eligible = others.iter()
                 .filter(|h| !restricted(h.kind) && h.created_at + DAY >= now && h.created_at + 3_600 <= now)
                 .map(|h| h.id).collect();
@@ -359,14 +385,14 @@ mod tests {
     fn reservoir_keeps_each_id_alike() {
         for n in [0_u64, 1, 19, 20] {
             let mut r = Reservoir::new(n);
-            (0..n).for_each(|i| r.offer(id(i)));
-            assert_eq!(r.ids(), (0..n).map(id).collect::<Vec<_>>(), "{n} ids");
+            (0..n).for_each(|i| r.offer(note(i)));
+            assert_eq!(r.ids(), (0..n).map(note).collect::<Vec<_>>(), "{n} ids");
         }
         let mut kept = [0_u32; 50];
         for seed in 0..4_000 {
             let mut r = Reservoir::new(seed);
-            (0..50).for_each(|i| r.offer(id(i)));
-            let ids = r.ids();
+            (0..50).for_each(|i| r.offer(note(i)));
+            let ids = ids(r.ids());
             assert_eq!(ids.iter().collect::<HashSet<_>>().len(), 20);
             for k in ids {
                 kept[usize::try_from(u64::from_be_bytes(k.0[..8].try_into().unwrap())).unwrap()] +=
@@ -393,14 +419,11 @@ mod tests {
             .map(|n| h(n, u32::try_from(n).unwrap(), NOW - 7_200))
             .collect();
         held.push(h(2, 100, NOW - 7_200));
-        let got = elsewhere(
-            &held,
-            Window {
-                t_from: 0,
-                t_to: NOW,
-            },
-            7,
-        );
+        let window = Window {
+            t_from: 0,
+            t_to: NOW,
+        };
+        let got = ids(elsewhere(&held, window, 7));
         let mut want: Vec<EventId> = vec![id(2)];
         want.extend((11..30).rev().map(id));
         assert_eq!(got, want);
@@ -415,7 +438,7 @@ mod tests {
                 ..h(5, 9, NOW - 7_200)
             },
         ];
-        let mut got = elsewhere(&edges, probe_window(NOW - 3_600), 1);
+        let mut got = ids(elsewhere(&edges, probe_window(NOW - 3_600), 1));
         got.sort();
         assert_eq!(got, vec![id(2), id(3)]);
     }

@@ -956,6 +956,7 @@ pub(super) mod tests {
             bucket: 0.0,
             credit_bytes: 0,
             broad_filters_refused: None,
+            limit_zero_ignored: false,
             day: 0,
             served_today: 0,
             silence_closes: 0,

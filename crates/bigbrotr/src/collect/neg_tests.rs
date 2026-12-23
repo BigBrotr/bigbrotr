@@ -414,7 +414,8 @@ impl<'a> Harness<'a> {
                         .filter(|h| !paged.contains(&h.id))
                         .copied()
                         .collect();
-                    handle.check(session, samples::elsewhere(&missing, stretch, 1480));
+                    let ids = samples::elsewhere(&missing, stretch, 1480);
+                    handle.check(session, ids.iter().map(|k| k.id).collect());
                 }
                 Report::SessionEnd(e) if e.session == session => break e,
                 other => self.flow.pass(other).await,

@@ -232,9 +232,18 @@ async fn refused_size_window_goes_to_req() {
     .await;
     steps_on(&mut role, 5).await;
     role.stop().await;
-    let rows = rows(&db, relay).await;
+    let mut rows = rows(&db, relay).await;
     let top = rows[0].3;
     assert!(top >= START_S, "{rows:?}");
+    // Each later hour asks its last 48 h by NIP-77 again, and is refused.
+    rows.retain(|(m, s, f, t)| {
+        let revisit = *t > top;
+        assert!(
+            !revisit || (m == "neg" && s == "refused_size" && f == t),
+            "{m} {s} {f} {t}"
+        );
+        !revisit
+    });
     let want = |m: &str, s: &str, f: u64, t: u64| (m.to_owned(), s.to_owned(), f, t);
     assert_eq!(
         rows,
@@ -368,7 +377,7 @@ pub(super) async fn live_ends(db: &TempDb, relay: RelayId) -> Vec<i64> {
 /// `t_to`, `found`), oldest first. No other row has that shape, a live recovery has it
 /// (docs/spec/collect.md#live, "The session of a recovery"); the tests count the recovery requests in the request
 /// log of the relay (`gap_reqs`) to show it.
-async fn recoveries(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64)> {
+pub(super) async fn recoveries(db: &TempDb, relay: RelayId) -> Vec<(u64, u64, u64)> {
     db.clickhouse()
         .query(
             "SELECT JSONExtractUInt(filter, 'since'), t_to, found FROM sessions FINAL WHERE relay = ? \
@@ -395,7 +404,7 @@ fn gap_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
 
 /// The history `REQ`s with an `until` and no `ids` that replay relay `i` received, as `[since, until]`, in order:
 /// the pages of the walks; a spot check asks by `ids`.
-fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
+pub(super) fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
     net.counters(i)
         .reqs
         .into_iter()
@@ -409,7 +418,7 @@ fn walk_reqs(net: &bigbrotr_replay::Handle, i: usize) -> Vec<(u64, u64)> {
 /// A live gap of replay relay `i`, whose actor is `relay`: the relay stops until its live session is closed, the
 /// events that `gap` makes from the end of that session (Unix seconds, the plan clock) are stored on it, and it starts
 /// again, so its actor asks the gap with a live recovery. Returns the events.
-async fn live_gap(
+pub(super) async fn live_gap(
     role: &mut Role,
     db: &TempDb,
     net: &bigbrotr_replay::Handle,

@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 use tokio_tungstenite::tungstenite::Message;
 
 use super::{Answer, EVENT_BYTES_START, History, Outcomes, Read};
-use crate::actor::{LocalSet, Report, Running, SAMPLE_MAX, request, stop_signal, write};
+use crate::actor::{IdOutcome, LocalSet, Report, Running, SAMPLE_MAX, request, stop_signal, write};
 use crate::dial::{Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg};
 use crate::neg::{self, Client, NegError, Step};
@@ -92,6 +92,8 @@ enum Counted {
     /// No count from this relay: a `CLOSED`, a `NOTICE`, silence, or a `COUNT` that breaks NIP-45. The session goes
     /// on without `COUNT`, with whole pieces and halving.
     Unsupported,
+    /// The socket ended before an answer.
+    Lost,
     End(Status),
 }
 
@@ -217,7 +219,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut served = 0;
         while let Some(mut p) = todo.pop() {
             if counts && p.count.is_none() {
-                match self.count(&p, s).await {
+                match self.count(&p, Some(s)).await {
                     Counted::Of(c) => {
                         p.count = Some(c);
                         if !c.approximate {
@@ -230,6 +232,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                         }
                     }
                     Counted::Unsupported => counts = false,
+                    Counted::Lost => return Status::Interrupted,
                     Counted::End(status) => return status,
                 }
             }
@@ -267,7 +270,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                     if age(&p, top) {
                         // The set can grow past the proof between its `COUNT` and its `NEG-OPEN`: its count of now
                         // must prove it again. One request, at the end of the session.
-                        match self.count(&p, s).await {
+                        match self.count(&p, Some(s)).await {
                             Counted::Of(c) => {
                                 p.count = Some(c);
                                 if !c.approximate {
@@ -279,6 +282,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                             }
                             // No count now: no proof, and the piece is cut as one refused for its size.
                             Counted::Unsupported => counts = false,
+                            Counted::Lost => return Status::Interrupted,
                             Counted::End(status) => return status,
                         }
                     }
@@ -300,8 +304,20 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         Status::Ok
     }
 
-    /// The relay's `COUNT` of the piece, inside the host ceiling.
-    async fn count(&mut self, p: &Piece, s: &mut Running) -> Counted {
+    /// The relay's `COUNT` of `w` for `Handle::count`: `reply` drops when the request did not go out or was refused.
+    pub(super) async fn count_of(&mut self, w: Window, reply: oneshot::Sender<Option<u64>>) {
+        let counted = self.count(&Piece { w, count: None }, None).await;
+        self.set_max(self.ctx.shared.limits.message_max);
+        let _ = match counted {
+            Counted::Of(c) => reply.send(Some(c.n)),
+            Counted::Unsupported | Counted::Lost => reply.send(None),
+            Counted::End(_) => return,
+        };
+    }
+
+    /// The relay's `COUNT` of the piece, inside the host ceiling, for the NIP-77 session `s`; with none, its messages
+    /// count in the next session.
+    async fn count(&mut self, p: &Piece, mut s: Option<&mut Running>) -> Counted {
         if let Err(status) = self.may_ask() {
             return Counted::End(status);
         }
@@ -315,7 +331,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 limit: None,
             },
         };
-        let mut socket = match self.request(msg.encode(), &mut None).await {
+        let method = s.as_ref().map_or(Method::Req, |s| s.method);
+        let mut socket = match self.request(msg.encode(), method, &mut None).await {
             Ok(socket) => socket,
             Err(status) => return Counted::End(status),
         };
@@ -323,7 +340,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut none = None;
         loop {
             let read = self
-                .read(&mut socket, Some(s), &mut none, &mut deadline)
+                .read(&mut socket, s.as_deref_mut(), &mut none, &mut deadline)
                 .await;
             let (text, _permit) = match read {
                 Read::Text(text, permit, _) => (text, permit),
@@ -334,9 +351,8 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
                 }
                 // At credit 0 the answer does not wait for credit, and the socket drops with it.
                 Read::NoCredit => return Counted::End(Status::NoCredit),
-                Read::Closed | Read::Limit | Read::Stopped => {
-                    return Counted::End(Status::Interrupted);
-                }
+                Read::Closed | Read::Limit => return Counted::Lost,
+                Read::Stopped => return Counted::End(Status::Interrupted),
             };
             let answer = match RelayMsg::parse_neg(&text) {
                 Ok(RelayMsg::Count {
@@ -415,7 +431,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             Err(answer) => return Reconciled::End(unsent(&answer)),
         };
         let open = client.open(self.ctx.history_kinds.asked()).encode();
-        let mut socket = match self.request(open, &mut reserve).await {
+        let mut socket = match self.request(open, Method::Neg, &mut reserve).await {
             Ok(socket) => socket,
             Err(status) => return Reconciled::End(status),
         };
@@ -618,11 +634,11 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
             if let Some(served) = &served {
                 asked = true;
                 inconsistent |= once.iter().any(|id| served.contains(id));
-                outcomes.once(&once, served, &answer);
+                outcomes.once(&once, served, &answer, r.sent_ms);
                 once.clear();
                 let left = need.len();
                 let came = need.extract_if(.., |id| served.contains(id));
-                outcomes.served.extend(came);
+                outcomes.add(came, IdOutcome::Served, r.sent_ms);
                 // Some of the need ids: the relay can have cut the answer, so the ids left count no attempt.
                 if need.len() == left {
                     attempts += 1;
@@ -655,11 +671,12 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         };
         if asked {
             // The 1% rule ends an answer whose bodies failed the verification: those ids were not served.
-            if status == Status::Violation {
-                outcomes.not_served.append(&mut need);
+            let outcome = if status == Status::Violation {
+                IdOutcome::NotServed
             } else {
-                outcomes.not_checkable.append(&mut need);
-            }
+                IdOutcome::NotCheckable
+            };
+            outcomes.add(need, outcome, r.sent_ms);
         }
         self.checked(session, outcomes).await;
         status
@@ -684,16 +701,17 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         }
     }
 
-    /// A `COUNT` or a `NEG-OPEN` that reads its answer from `reserve`: on the history socket, dialled when there is
-    /// none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of `reserve` from the
-    /// bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the host pause
-    /// began), for a pause that the dial met, or for one that began while the request waited for its slot (the socket
-    /// stays); `no_credit` when the permits that the dial gave back do not come back at credit 0, or when the credit fell
-    /// to 0 while the request waited for its slot, as a new request does not go out at credit 0 (`may_ask`; the socket
-    /// stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
+    /// A `COUNT` or a `NEG-OPEN` for a session of `method`, that reads its answer from `reserve`: on the history socket,
+    /// dialled when there is none (`History::open`), with the NIP-77 message limit, after its first take of the bytes of
+    /// `reserve` from the bandwidth budget and the slot of the host ceiling. `Err`: `refused` for a refused upgrade (the
+    /// host pause began), for a pause that the dial met, or for one that began while the request waited for its slot (the
+    /// socket stays); `no_credit` when the permits that the dial gave back do not come back at credit 0, or when the
+    /// credit fell to 0 while the request waited for its slot, as a new request does not go out at credit 0 (`may_ask`;
+    /// the socket stays); else `interrupted`: the dial or the send failed, or `stop`, and the socket is gone.
     async fn request(
         &mut self,
         text: String,
+        method: Method,
         reserve: &mut Option<Permit>,
     ) -> Result<Socket, Status> {
         // The permits of the request and of the local set are held from here on, also while it waits for the budget
@@ -702,7 +720,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
         let mut socket = self.open(reserve).await.map_err(|answer| unsent(&answer))?;
         let reserved = reserve.as_ref().map_or(0, Permit::bytes);
         let most = self.ctx.shared.limits.neg_message_max;
-        let received = self.ctx.shared.table.metrics().received(Method::Neg);
+        let received = self.ctx.shared.table.metrics().received(method);
         let limit = socket.ws.get_mut();
         limit.set_max(most);
         limit.count(received);
