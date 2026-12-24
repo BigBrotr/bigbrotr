@@ -223,7 +223,7 @@ impl Query {
         doc.missing = self.unknown_of(&page.items);
         doc.items = Some(page.items);
         doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
-        Ok(doc)
+        Ok(self.give(doc))
     }
 
     /// The exact count of the distinct events of `f`, and of each group of `by` (docs/spec/api.md#counts); refused with

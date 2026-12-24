@@ -4,20 +4,25 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 mod common;
+#[path = "stats/index.rs"]
+mod stats_index;
+#[path = "stats/summary.rs"]
+mod stats_summary;
 
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{By, CountBy, Period};
+use bigbrotr_core::doc::{By, CountBy, Headline, Period};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, Range, RelayAsk, ReplicationAsk, Sort, When,
+    Paging, Range, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
+use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::prune::{self, Action};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
@@ -2007,6 +2012,61 @@ async fn canon_removed_counts_relays() {
     assert_eq!(cut("events --period day").await, (Value::Null, false));
 }
 
+// Property: an answer over more months than the budget has weights for keeps each number and the relays that covered each
+// month of those collected, with the same `cite`; `weighted_share` alone is null, and `missing` says why, never a 0. A
+// page with fewer months has it, however far the last month of the answer is, which the `cite` names. Source of truth:
+// the same answer with no limit; the rule of docs/spec/api.md#denominators for `low_coverage`.
+#[tokio::test]
+async fn whole_past_inside_the_budget() {
+    let db = world().await;
+    // 300,000 rows of 2026-11 with no event: the weights of 2026-12 read that month
+    let many = "INSERT INTO relay_day (relay, day, ins, n) \
+                SELECT 1 + number % 2, toDate(20758 + intDiv(number, 2) % 30), 1 + intDiv(number, 60), 0 FROM numbers(300000)";
+    run(&db, many).await;
+    let q = query(&db).await;
+    let small = common::budget(100_000);
+    let months = EventsAsk {
+        groups: GroupsAsk {
+            by: By::All,
+            ..GroupsAsk::default()
+        },
+        period: Some(Period::Month),
+        ..EventsAsk::default()
+    };
+    let events =
+        async |page: Paging<'_>, budget| doc_of(stats::events(&q, &months, page, budget).await);
+    let seen = ReplicationAsk::default();
+    let kinds = async |budget| doc_of(stats::replication(&q, &seen, WHOLE, budget).await);
+    for (whole, inside) in [
+        (events(WHOLE, ANSWER).await, events(WHOLE, small).await),
+        (kinds(ANSWER).await, kinds(small).await),
+    ] {
+        let mut want = whole.clone();
+        let coverage = want["coverage"].as_array_mut().unwrap();
+        assert!(coverage.len() >= 3, "{whole}");
+        let weighed = |c: &Value| c["weighted_share"].is_number();
+        assert!(coverage.iter().any(weighed), "{whole}");
+        for month in coverage {
+            let of = |field: &str| month[field].as_f64().unwrap();
+            let low = of("relays_covered") / of("relays_collected") < 0.8;
+            month["weighted_share"] = Value::Null;
+            month["low_coverage"] = json!(low);
+        }
+        assert_eq!(whole["missing"], json!({}));
+        want["missing"] = json!({"coverage.weighted_share": "over_budget"});
+        assert_eq!(inside, want);
+    }
+
+    let whole = events(WHOLE, ANSWER).await;
+    let first = events(page(1, None), small).await;
+    assert_eq!(first["items"].as_array().unwrap().len(), 1);
+    assert_eq!(first["coverage"], json!([whole["coverage"][0]]));
+    assert_eq!(
+        (&first["missing"], &first["cite"]),
+        (&json!({}), &whole["cite"])
+    );
+}
+
 // Property: a question whose table keeps only its last state refuses every `as_of`, also the newest day, with the
 // recipe that computes it from the record; one kept per insert day refuses a day before the first one, before what
 // `keep` left and after the newest one, and says which days it has. Each is `cut-not-kept`, exit 2. Source of truth:
@@ -2021,7 +2081,7 @@ async fn as_of_not_kept() {
         ("overlap --as-of 2026-12-08", "13"),
         (
             "author-volume --as-of 2026-12-08",
-            "statistics.md#author-volume-month",
+            "/docs/methods#author-volume-month",
         ),
         (
             "replication --count-by content_groups --as-of 2026-12-08",

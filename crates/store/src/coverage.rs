@@ -26,7 +26,7 @@ use serde::Deserialize;
 use crate::{Error, Store, ch_error};
 
 pub use deletion::Target;
-pub use denominators::{Count, Denominators, denominators};
+pub use denominators::{Count, Denominators, denominators, weighed};
 
 /// A `req` or `neg` session that is history, not a live recovery: a recovery asks up to its start, so its `t_to`
 /// (`until` + 1) is above its started second (`net::actor`, `subscribe`), and a history window ends at or below the

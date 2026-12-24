@@ -9,7 +9,7 @@ use bigbrotr_core::nip19::{Bad, Input, decode, encode};
 use bigbrotr_core::time::{Date, DayOrMonth};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
-    Paging, RelayAsk, ReplicationAsk, Sort, When,
+    Paging, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, ReadError};
 use bigbrotr_store::Store;
@@ -19,7 +19,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use schemars::JsonSchema;
 
 use crate::cli::read::{
-    self as args, Asked, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsCmd,
+    self as args, Asked, AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, Range, StatsArgs, StatsCmd,
 };
 use crate::cli::{self, Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
@@ -229,8 +229,12 @@ pub(crate) fn kinds(args: &KindsArgs, global: &Global, out: &Out) -> u8 {
     }
 }
 
-/// `stats <question>`: the pages of the document of the question, or its one document.
-pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
+/// `stats`: `bigbrotr.stats/1`, every question with its answer now; `stats <question>`: the pages of the document of the
+/// question, or its one document.
+pub(crate) fn stats(args: &StatsArgs, global: &Global, out: &Out) -> u8 {
+    let Some(cmd) = &args.question else {
+        return stats_index(global, out);
+    };
     let ask = match question(cmd) {
         Ok(ask) => ask,
         Err(failure) => return failure.print(out),
@@ -284,6 +288,12 @@ pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
             })
             .await
         }
+        Ask::Summary(ask, page) => {
+            answer(out, page, is_csv, async |after| {
+                stats::summary(&core, ask, after, budget).await
+            })
+            .await
+        }
         Ask::Relay(ask) => {
             let doc = stats::relay(&core, ask, budget).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
@@ -292,6 +302,20 @@ pub(crate) fn stats(cmd: &StatsCmd, global: &Global, out: &Out) -> u8 {
             }
             Ok(out.document(&doc, |style| render::stats::relay(&doc, style)))
         }
+    })
+}
+
+/// `stats` with no question.
+fn stats_index(global: &Global, out: &Out) -> u8 {
+    on_core("stats", global, out, async |core| {
+        let doc = stats::index(&core, Budget::OPERATOR).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        if !out.style().tty && !out.style().quiet && !out.json() {
+            for line in render::stats::no_answer(&doc) {
+                out.line(&line);
+            }
+        }
+        Ok(out.document(&doc, |style| render::stats::index(&doc, style)))
     })
 }
 
@@ -304,6 +328,7 @@ enum Ask<'a> {
     Delay(DelayAsk, &'a Page),
     Deletions(DeletionsAsk, &'a Page),
     Overlap(OverlapAsk, &'a Page),
+    Summary(SummaryAsk, &'a Page),
     Relay(RelayAsk),
 }
 
@@ -460,6 +485,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
                 as_of,
             };
             Ask::Overlap(ask, page)
+        }
+        StatsCmd::Summary { name, page, .. } => {
+            let names = name.clone();
+            Ask::Summary(
+                SummaryAsk {
+                    names,
+                    range,
+                    as_of,
+                },
+                page,
+            )
         }
         StatsCmd::Relay { url, .. } => {
             let url = relay_url(url)?;

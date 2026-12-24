@@ -10,6 +10,8 @@ use std::time::Duration;
 use bigbrotr_core::doc::{MonthCoverage, MonthKindCoverage};
 use bigbrotr_query::denominator::{Denominator, Denominators, month, month_kindless};
 use bigbrotr_query::{Budget, Query, Rest};
+use bigbrotr_store::coverage;
+use bigbrotr_store::lookup::{Door, Limit, Limits};
 use bigbrotr_store::testkit::TempDb;
 
 use common::{ANSWER, budget, database, done, query, run, too_broad};
@@ -105,6 +107,7 @@ fn at<T>(as_of: u16, of: impl Into<Vec<Denominator<T>>>) -> Denominators<T> {
     Denominators {
         as_of,
         of: of.into(),
+        over_budget: false,
     }
 }
 
@@ -438,7 +441,8 @@ async fn relays_past_a_parameter() {
 // one whose first event is after the month could not, and one whose first event is in the last second of the month
 // could. At the current cut the answer reads of `relay_day` the days that weigh the months, and not the years before
 // them: a table over the budget of the request is no error. A relay whose old events `relay_span` does not have, as it
-// is a day behind or was built again without the removed months, counts all the same. At an earlier cut a relay does
+// is a day behind or was built again without the removed months, counts all the same. Only while that can be is a relay
+// with no old event looked up in all its days, and only the months whose weights are asked for read days. At an earlier cut a relay does
 // not count for the events that came later, which `relay_span` has. Source of truth: the rows written here, counted by
 // hand.
 #[tokio::test]
@@ -482,6 +486,31 @@ async fn events_before_the_months() {
     assert_eq!(kindless(&q, &[202_509], D).await, want);
     let whole = month_kindless(&q, &[202_509], D, small).await;
     too_broad(&whole.unwrap_err());
+
+    // `relay_span` has the cut and lacks no month: a young relay is not looked up, so a far month asked beside costs
+    // nothing of its days. After a removal of months a build can lack them, so each young relay is looked up again.
+    run(&db, spans).await;
+    let days = "INSERT INTO relay_day (relay, day, ins, n) \
+                SELECT 14, toDate(20400 + number % 390), 1 + intDiv(number, 390), 1 FROM numbers(390000)";
+    run(&db, days).await;
+    done(&db, "relay_span", D, "ok").await;
+    let reader = db.store_as(&db.reader().await).await;
+    let limits = Limits {
+        max_rows_to_read: Some(100_000),
+        max_time: ANSWER.max_time,
+    };
+    let two = [(202_509, None), (202_612, None)];
+    let far = async || coverage::weighed(Door::limited(&reader, limits), &two, &[202_509], D).await;
+    let found = far().await.unwrap();
+    let of = found[&two[0]];
+    assert_eq!((of.relays_covered, of.relays_collected), (11, 13));
+    assert_eq!(of.weighted_share, Some(0.7));
+    assert_eq!(found[&two[1]].weighted_share, None);
+    let gone = "INSERT INTO prune_log (id, at, what, arg, state, updated) \
+                VALUES (1, now64(3), 'months', '[202001]', 'done', now64(3))";
+    run(&db, gone).await;
+    assert_eq!(far().await.unwrap_err().limit(), Some(Limit::Rows));
+    run(&db, "TRUNCATE TABLE prune_log").await;
 
     // the first event of the relay 15 is older than the month and comes on the next day
     session(&db, 15, D, SEPTEMBER, "ok").await;

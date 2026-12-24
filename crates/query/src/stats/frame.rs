@@ -18,7 +18,9 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, first_day, next_month};
 use super::cursor::Cursor;
-use crate::denominator::{self, month, month_kindless, month_name, month_of};
+use crate::denominator::{
+    self, Weights, month_kindless_weighed, month_name, month_of, month_weighed,
+};
 use crate::doors::{USE_SQL, of_relay, refused, rows};
 use crate::error::date;
 use crate::filter::invalid;
@@ -102,6 +104,23 @@ pub(super) struct Tables {
     pub(super) sightings: bool,
 }
 
+impl Tables {
+    /// The last insert day of an answer to `question`, each table at its day `done` (0: none yet). `written` are those
+    /// that a question over sightings needs too. 0 before the first day.
+    pub(super) fn newest(
+        &self,
+        question: Question,
+        written: &[&str],
+        done: impl Fn(&str) -> u16,
+    ) -> u16 {
+        // A question that keeps only its last state has the day of its own table, whatever the days of the others.
+        let others = self.daily.iter().chain(written);
+        let others = others.filter(|_| question.per_insert_day());
+        let days = self.needed.iter().chain(others).map(|table| done(table));
+        days.filter(|day| *day > 0).min().unwrap_or_default()
+    }
+}
+
 /// A row of `derived_state`.
 #[derive(Row, Deserialize)]
 pub(super) struct State {
@@ -178,16 +197,12 @@ impl<const N: usize> Frame<N> {
         };
         let written = written(&off);
         let states = states(r, &[tables.needed, tables.daily, tables.monthly, written]).await?;
-        let done = |table: &&str| states.get(*table).map_or(0, |s| s.done_ins);
+        let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
         if let Some(table) = needed.find(|t| done(t) == 0) {
             return Err(ReadError::NoStatistics { table });
         }
-        // A question that keeps only its last state has the day of its own table, whatever the days of the others.
-        let others = tables.daily.iter().chain(written);
-        let others = others.filter(|_| question.per_insert_day());
-        let days = tables.needed.iter().chain(others).map(done);
-        let newest = days.filter(|day| *day > 0).min().unwrap_or_default();
+        let newest = tables.newest(question, written, done);
 
         let mut runs = BTreeMap::new();
         let mut not_recorded = BTreeSet::new();
@@ -446,7 +461,7 @@ pub(super) async fn runs(
 }
 
 /// The tables that a question over sightings needs too when collect ran without provenance on the days `off`.
-fn written(off: &[Days]) -> &'static [&'static str] {
+pub(super) fn written(off: &[Days]) -> &'static [&'static str] {
     if off.is_empty() { &[] } else { &WRITTEN }
 }
 
@@ -527,20 +542,48 @@ pub(super) async fn cut(
     })
 }
 
+/// The coverage of the months of a page.
+pub(super) struct PageCoverage<T> {
+    pub(super) months: Vec<T>,
+    /// What the `cite` line says of the last month of the answer.
+    pub(super) slot: Denominator<'static>,
+    /// No month has its `weighted_share`: the weights of so many months do not fit the budget of the request. The count
+    /// of the relays always does, so an answer over the whole past never goes without its denominators.
+    pub(super) unweighed: bool,
+}
+
+impl<T> PageCoverage<T> {
+    fn none() -> PageCoverage<T> {
+        PageCoverage {
+            months: Vec::new(),
+            slot: Denominator::None,
+            unweighed: false,
+        }
+    }
+
+    /// The path `field` in `missing`, when there is no `weighted_share`.
+    pub(super) fn missing(&self, field: &str) -> Option<(String, MissingWord)> {
+        self.unweighed
+            .then(|| (format!("{field}.weighted_share"), MissingWord::OverBudget))
+    }
+}
+
 /// The coverage of the months `page` of a page, and what the `cite` line says of the month `last` of the answer.
 pub(super) async fn of_months(
     r: Reads<'_>,
     page: BTreeSet<u32>,
     last: Option<u32>,
     day: u16,
-) -> Result<(Vec<MonthCoverage>, Denominator<'static>), ReadError> {
+) -> Result<PageCoverage<MonthCoverage>, ReadError> {
     let asked = asked(&page, last);
     if asked.is_empty() {
-        return Ok((Vec::new(), Denominator::None));
+        return Ok(PageCoverage::none());
     }
-    let found = month_kindless(r.q, &asked, day, r.rest).await?;
+    let weights: Vec<u32> = page.iter().copied().collect();
+    let weights = Weights::IfTheyFit(&weights);
+    let found = month_kindless_weighed(r.q, &asked, weights, day, r.rest).await?;
     let covered = |c: &MonthCoverage| (c.relays_covered, c.relays_collected);
-    Ok(split(asked, found.of, &page, last, covered))
+    Ok(split(asked, found, &page, last, covered))
 }
 
 /// `of_months` for months with a kind.
@@ -549,14 +592,17 @@ pub(super) async fn of_months_and_kinds(
     page: BTreeSet<(u32, u16)>,
     last: Option<(u32, u16)>,
     day: u16,
-) -> Result<(Vec<MonthKindCoverage>, Denominator<'static>), ReadError> {
+) -> Result<PageCoverage<MonthKindCoverage>, ReadError> {
     let asked = asked(&page, last);
     if asked.is_empty() {
-        return Ok((Vec::new(), Denominator::None));
+        return Ok(PageCoverage::none());
     }
-    let found = month(r.q, &asked, day, r.rest).await?;
+    let mut weights: Vec<u32> = page.iter().map(|(month, _)| *month).collect();
+    weights.dedup();
+    let weights = Weights::IfTheyFit(&weights);
+    let found = month_weighed(r.q, &asked, weights, day, r.rest).await?;
     let covered = |c: &MonthKindCoverage| (c.relays_covered, c.relays_collected);
-    Ok(split(asked, found.of, &page, last, covered))
+    Ok(split(asked, found, &page, last, covered))
 }
 
 fn asked<K: Copy + Ord>(page: &BTreeSet<K>, last: Option<K>) -> Vec<K> {
@@ -567,25 +613,29 @@ fn asked<K: Copy + Ord>(page: &BTreeSet<K>, last: Option<K>) -> Vec<K> {
 
 fn split<K: Copy + Ord, T>(
     asked: Vec<K>,
-    found: Vec<denominator::Denominator<T>>,
+    found: denominator::Denominators<T>,
     page: &BTreeSet<K>,
     last: Option<K>,
     covered: impl Fn(&T) -> (u64, u64),
-) -> (Vec<T>, Denominator<'static>) {
+) -> PageCoverage<T> {
     let mut slot = Denominator::None;
-    let mut coverage = Vec::new();
-    for (key, found) in asked.into_iter().zip(found) {
+    let mut months = Vec::new();
+    for (key, found) in asked.into_iter().zip(found.of) {
         if let denominator::Denominator::Of(found) = found {
             if last == Some(key) {
                 let (covered, collected) = covered(&found);
                 slot = Denominator::Covered { covered, collected };
             }
             if page.contains(&key) {
-                coverage.push(found);
+                months.push(found);
             }
         }
     }
-    (coverage, slot)
+    PageCoverage {
+        unweighed: found.over_budget && !months.is_empty(),
+        months,
+        slot,
+    }
 }
 
 /// `Query::canonical`, inside the budget of the request.

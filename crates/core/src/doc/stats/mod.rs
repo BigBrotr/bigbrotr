@@ -56,7 +56,7 @@ pub use deletion_compliance::{
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsParams, EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
 pub use headline::{
-    Change, Compared, Grain, Headline, Moved, Shown, ShownCoverage, StatsSummaryDoc,
+    Change, Compared, Grain, Headline, Moved, Number, Shown, ShownCoverage, StatsSummaryDoc,
     StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Unit,
 };
 pub use index::{

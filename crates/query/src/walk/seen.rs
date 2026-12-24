@@ -4,12 +4,13 @@ use std::collections::HashMap;
 
 use bigbrotr_core::Method;
 use bigbrotr_core::doc::SeenOn;
+use bigbrotr_store::lookup::RelayPlace;
 use clickhouse::Row;
 use serde::Deserialize;
 use serde::de::IntoDeserializer;
 use serde::de::value::Error as Unknown;
 
-use super::{Body, FINAL, Reads, join};
+use super::{Body, Reads, join};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::provenance::{self, Days};
@@ -19,24 +20,25 @@ use crate::provenance::{self, Days};
 struct Seen {
     id: String,
     relay: String,
+    /// Its registry number.
+    number: u32,
     method: String,
     first_seen_ms: i64,
     /// The insert days of those of this installation.
     days: Vec<u16>,
 }
 
-/// The read of the sightings of `rows`.
-pub(super) fn read(rows: &[&Body]) -> String {
+/// The read of the sightings of `rows`, with the settings of the walk (`Query::settings`).
+pub(super) fn read(rows: &[&Body], settings: &str) -> String {
     let keys = rows
         .iter()
         .map(|b| format!("({}, unhex('{}'))", b.created_at, b.id));
     format!(
-        "SELECT lower(hex(s.id)) AS id, r.url AS relay, replaceOne(toString(s.method), '_auth', '') AS method, \
+        "SELECT lower(hex(s.id)) AS id, r.url AS relay, r.id AS number, replaceOne(toString(s.method), '_auth', '') AS method, \
          toUnixTimestamp64Milli(min(s.first_seen)) AS first_seen_ms, groupUniqArrayIf(s.ins, s.src = 0) AS days \
          FROM bigbrotr.sightings AS s FINAL INNER JOIN bigbrotr.relays AS r \
          ON r.id = dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(s.relay), s.relay) \
-         WHERE (s.created_at, s.id) IN ({}) GROUP BY s.id, r.url, method \
-         ORDER BY first_seen_ms, relay, method {FINAL}",
+         WHERE (s.created_at, s.id) IN ({}) GROUP BY s.id, r.url, r.id, method {settings}",
         join(keys)
     )
 }
@@ -49,7 +51,7 @@ fn is_not_recorded(body: &Body, seen: &[Seen], off: &[Days]) -> bool {
 }
 
 impl Reads<'_> {
-    /// The relays of each of `rows`, by the first sighting; `None` where provenance was off. `sql` is the `read` of
+    /// The relays of each of `rows`, by the first sighting, then by place (`RelayPlace`); `None` where provenance was off. `sql` is the `read` of
     /// `rows`, whose estimate is counted.
     pub(super) async fn relays_of(
         &self,
@@ -61,6 +63,10 @@ impl Reads<'_> {
         let mut of: HashMap<String, Vec<Seen>> = HashMap::new();
         for seen in self.fetch::<Seen>(sql, f).await? {
             of.entry(seen.id.clone()).or_default().push(seen);
+        }
+        for seen in of.values_mut() {
+            let place = |s: &Seen| RelayPlace::of(&s.relay, s.number);
+            seen.sort_by_cached_key(|s| (s.first_seen_ms, place(s), s.method.clone()));
         }
         let relays = |body: &&Body| {
             // An id can be on a page by arrival twice.

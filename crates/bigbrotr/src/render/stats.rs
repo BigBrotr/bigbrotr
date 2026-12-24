@@ -4,16 +4,17 @@
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{
-    AuthorVolumeDoc, AuthorsDoc, By, Complete, CountBy, Delay, DelayBounds, DeletionsDoc,
-    KeptMonth, KindGroup, Late, Missing, MissingWord, MonthCoverage, NotStored, OverlapDoc,
-    OverlapPair, Period, Removals, Replication, ReplicationDoc, SeenOnNoOther, StatsDelayDoc,
-    StatsEventsDoc, StatsRelayDoc,
+    AuthorVolumeDoc, AuthorsDoc, By, Change, Complete, CountBy, Delay, DelayBounds, DeletionsDoc,
+    IndexItem, KeptMonth, KindGroup, Late, Missing, MissingWord, MonthCoverage, Moved, NotStored,
+    OverlapDoc, OverlapPair, Period, Removals, Replication, ReplicationDoc, SeenOnNoOther,
+    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc, SummaryItem,
+    Unit,
 };
 use serde::Serialize;
 
 use super::form::{
     Columns, DASH, DOT, Listing, bytes, count, or_dash, percent, percent_whole, second, span,
-    thousands, word,
+    thousands, whole, word,
 };
 use super::inert::{inert, inert_line};
 use super::screen::{Screen, WIDTH, width, words};
@@ -740,6 +741,164 @@ fn contained(i: &OverlapPair, params: &bigbrotr_core::doc::OverlapParams) -> Opt
         (true, false) => Some("the events of A are also on B".into()),
         (false, true) => Some("the events of B are also on A".into()),
         _ => None,
+    }
+}
+
+/// `stats` with no question: a row for each, with the number that stands for it now, and under it what it counts.
+pub(crate) fn index(doc: &StatsIndexDoc, style: &Style) -> String {
+    let row = |i: &IndexItem| {
+        let now = i.now.as_ref();
+        let mut row = vec![
+            inert_line(&i.question),
+            or_dash(now, |now| inert_line(&now.start)),
+            or_dash(now, |now| of_unit(style, now.unit, now.value.0, &now.field)),
+            or_dash(now.and_then(|now| now.change), |part| change(style, part)),
+            or_dash(i.complete_to.as_deref(), inert_line),
+        ];
+        if !style.tty {
+            let field = or_dash(now, |now| inert_line(&now.field));
+            row.extend([field, word(&i.theme), inert(&i.meaning)]);
+        } else if !style.quiet {
+            row.push(inert(&i.meaning));
+            let is_low = now.is_some_and(|now| now.low_coverage == Some(true));
+            row.extend(is_low.then(|| "low coverage".to_owned()));
+            let is_other = now.is_some_and(|now| now.coverage_changed == Some(true));
+            row.extend(is_other.then(|| OTHER_COVERAGE.to_owned()));
+        }
+        row
+    };
+    let rows: Vec<Vec<String>> = doc.items.iter().map(row).collect();
+    let columns = Columns {
+        header: &["QUESTION", "PERIOD FROM", "NOW", "CHANGE", "COMPLETE TO"],
+        right: &[2, 3],
+        ..PLAIN
+    };
+    let mut s = String::new();
+    table(&mut s, style, &columns, &rows, &mut Listing::default());
+    let facts = missing(&doc.missing);
+    if style.tty && !style.quiet && !facts.is_empty() {
+        let mut screen = Screen::new(style, LABEL);
+        screen.gap();
+        rest(&mut screen, &facts);
+        s.push_str(&screen.end());
+    }
+    s
+}
+
+/// The lines of a pipe for stderr: the questions with no answer and the numbers that are not there, each with its reason.
+pub(crate) fn no_answer(doc: &StatsIndexDoc) -> Vec<String> {
+    let facts = missing(&doc.missing).into_iter();
+    let line = |(label, facts): Fact| format!("{label}\t{}", facts.join("\t"));
+    facts.map(line).collect()
+}
+
+/// Under a change that can be that of the collector and not of the network.
+const OTHER_COVERAGE: &str =
+    "the coverage of the two periods is not the same, so the change can be that of the collector";
+
+/// A value with its unit; the unit of a share is its `field`.
+fn of_unit(style: &Style, unit: Unit, value: f64, field: &str) -> String {
+    let number = amount(style, unit, value);
+    match unit {
+        _ if !style.tty => number,
+        Unit::Share => format!("{number} {}", inert_line(&field.replace('_', " "))),
+        Unit::Bytes => number,
+        _ => format!("{number} {}", word(&unit).replace('_', " ")),
+    }
+}
+
+fn amount(style: &Style, unit: Unit, value: f64) -> String {
+    match unit {
+        _ if !style.tty => value.to_string(),
+        Unit::Share => percent(value),
+        Unit::Bytes => bytes(whole(value)),
+        _ => thousands(whole(value)),
+    }
+}
+
+/// A relative change with its sign: `+7.7 %`.
+fn change(style: &Style, part: f64) -> String {
+    if style.tty {
+        format!("{:+.1} %", part * 100.0)
+    } else {
+        part.to_string()
+    }
+}
+
+impl Answer for StatsSummaryDoc {
+    fn frame(&self) -> Frame<'_> {
+        frame!(self, &[])
+    }
+
+    fn facts(&self, style: &Style) -> Vec<Fact> {
+        let fact = |c: &Change| {
+            let start = inert_line(&c.start);
+            let [before, last] = [&c.before, &c.last].map(|v| {
+                let value = match c.name {
+                    Some(name) => amount(style, name.unit(), v.value.0),
+                    None => percent_whole(v.value.0),
+                };
+                (value, inert_line(&v.as_of))
+            });
+            let (label, text) = match (c.what, c.name) {
+                (Moved::Revised, Some(name)) => {
+                    let of = format!("{} from {start}", name.as_str());
+                    let ((before, on), (last, now)) = (before, last);
+                    let text = format!("{of}: {before} on {on}, {last} on {now}");
+                    ("revised", text)
+                }
+                _ => {
+                    let of = format!("month from {start}: {} of the relays covered", last.0);
+                    ("coverage", format!("{of}, {} the month before", before.0))
+                }
+            };
+            (label.to_owned(), vec![text])
+        };
+        self.changes.iter().map(fact).collect()
+    }
+}
+
+impl Paged for StatsSummaryDoc {
+    fn next(&self) -> Option<&String> {
+        self.page.next.as_ref()
+    }
+
+    fn rows(&self, s: &mut String, style: &Style, listing: &mut Listing) {
+        let row = |i: &SummaryItem| {
+            let mut row = vec![
+                i.name.as_str().to_owned(),
+                or_dash(i.start.as_deref(), inert_line),
+                amount(style, i.unit, i.last.value.0),
+                inert_line(&i.last.as_of),
+                or_dash(i.change, |part| change(style, part)),
+            ];
+            if !style.tty {
+                let coverage = i.coverage.as_ref();
+                row.extend([
+                    word(&i.unit),
+                    amount(style, i.unit, i.first.value.0),
+                    inert_line(&i.first.as_of),
+                    or_dash(i.coverage_changed, |is| is.to_string()),
+                    or_dash(coverage, |c| c.relays_covered.to_string()),
+                    or_dash(coverage, |c| c.relays_collected.to_string()),
+                    or_dash(coverage, |c| c.low_coverage.to_string()),
+                ]);
+                return row;
+            }
+            row.extend((i.first != i.last).then(|| {
+                let first = amount(style, i.unit, i.first.value.0);
+                format!("first shown as {first} on {}", inert_line(&i.first.as_of))
+            }));
+            row.extend((i.coverage_changed == Some(true)).then(|| OTHER_COVERAGE.to_owned()));
+            row
+        };
+        let rows: Vec<Vec<String>> = self.items.iter().map(row).collect();
+        let columns = Columns {
+            header: &["HEADLINE", "PERIOD FROM", "LAST SHOWN", "ON", "CHANGE"],
+            right: &[2, 4],
+            ..PLAIN
+        };
+        table(s, style, &columns, &rows, listing);
     }
 }
 

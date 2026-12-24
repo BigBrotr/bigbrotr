@@ -249,7 +249,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Query(args) => read::query(&args, global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),
-        Command::Stats(cmd) => read::stats(&cmd, global, out),
+        Command::Stats(args) => read::stats(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
         Command::Maintain => maintain::role(global, out),
         Command::Serve(ServeCmd::Serve) => serve::role(global, out),

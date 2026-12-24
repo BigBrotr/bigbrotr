@@ -10,53 +10,63 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::{Kind, Level};
 
-use super::frame::{Reads, Tables, states};
-use super::headline::{Log, days};
+use super::frame::{Reads, Tables, states, written};
+use super::headline::Log;
 use super::{author_volume, authors, delay, deletions, events, overlap, relay, replication};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
-/// Every question of the build, at the time of the request `now_ms`. The headline log is read once for all of them.
-pub async fn index(q: &Query, now_ms: i64, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
+/// Every question of the build. The headline log is read once for all of them.
+pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError> {
     let r = Reads::new(q, budget);
     let of: Vec<(&StatsQuestion, &Built, Source)> = questions_of_the_build()
         .filter_map(|(question, built)| Some((question, built, Source::of(built.question)?)))
         .collect();
-    let needed: BTreeSet<&str> = of
-        .iter()
-        .flat_map(|(_, _, source)| source.tables.needed)
-        .copied()
-        .collect();
-    let needed: Vec<&str> = needed.into_iter().collect();
-    let states = states(r, &[&needed]).await?;
-    let with_items = with_items(r, &of).await?;
-    let is_unrecorded = !r.within(q.unrecorded_days(r.rest)).await?.is_empty();
-    let log = match days(r).await? {
-        Some((_, newest)) => Some(Log::read(r, newest).await?),
-        None => None,
+    let written = written(&r.within(q.unrecorded_days(r.rest)).await?);
+    let tables = of.iter().map(|(_, _, source)| source.tables);
+    let tables = tables.flat_map(|tables| tables.needed.iter().chain(tables.daily));
+    let tables: BTreeSet<&str> = tables.chain(written).copied().collect();
+    let tables: Vec<&str> = tables.into_iter().collect();
+    let states = states(r, &[&tables]).await?;
+    let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
+    // why there is no number of `kinds` from the tables `of`, as `Frame::known` says it; `None`: it is known that none
+    // exists
+    let cause = |of: &Tables, kinds: &[u16]| {
+        let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
+        if !q.collect.runs || !kinds.is_empty() && kinds.iter().all(is_skipped) {
+            Some(MissingWord::NotCollected)
+        } else {
+            (of.sightings && !written.is_empty()).then_some(MissingWord::NotRecorded)
+        }
     };
+    let can_be_empty =
+        |(_, _, source): &&(_, _, Source)| cause(source.tables, source.kinds).is_some();
+    let with_items = with_items(r, of.iter().filter(can_be_empty)).await?;
+    let log = Log::read(r, u16::MAX).await?;
 
     let mut missing = Missing::default();
     let mut items = Vec::new();
     for (question, built, source) in &of {
         let word = built.question.word();
-        let done = source.tables.needed.iter();
-        let done = done.map(|table| states.get(*table).map_or(0, |state| state.done_ins));
-        let done = done.min().filter(|day| *day > 0);
-        let why = if done.is_none() {
+        let written = written.iter().filter(|_| source.tables.sightings);
+        let written: Vec<&str> = written.copied().collect();
+        let mut needed = source.tables.needed.iter().chain(&written);
+        let newest = source.tables.newest(built.question, &written, done);
+        let newest = Some(newest).filter(|_| needed.all(|table| done(table) > 0));
+        let why = if newest.is_none() {
             Some(MissingWord::NotMeasured)
         } else if with_items.contains(word) {
             None
         } else {
-            let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
-            let is_never_stored = !source.kinds.is_empty() && source.kinds.iter().all(is_skipped);
-            if is_never_stored || !q.collect.runs {
-                Some(MissingWord::NotCollected)
-            } else {
-                (source.tables.sightings && is_unrecorded).then_some(MissingWord::NotRecorded)
-            }
+            cause(source.tables, source.kinds)
         };
-        let now = log.as_ref().and_then(|log| now(log, built));
+        let now = now(&log, built);
+        // the number of a question that cannot be answered is missing with it
+        let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
+        let no_now = no_now.map(|(_, args)| {
+            let word = cause(source.tables, &kinds_of(args)).unwrap_or(MissingWord::NotMeasured);
+            (format!("{}.now", built.question.word()), word)
+        });
         let links = QuestionLinks {
             self_: (built.question != Question::Relay).then(|| format!("/v1/stats/{word}")),
             now: now.as_ref().map(|(_, link)| link.clone()),
@@ -78,25 +88,26 @@ pub async fn index(q: &Query, now_ms: i64, budget: Budget) -> Result<StatsIndexD
             },
             views: built.views.iter().map(|view| (*view).to_owned()).collect(),
             available: why.is_none(),
-            complete_to: done.map(|day| date(day.into())),
+            complete_to: newest.map(|day| date(day.into())),
             now: now.map(|(now, _)| now),
             links,
         });
-        missing.0.extend(why.map(|why| (word.to_owned(), why)));
+        let why = why.map(|why| (word.to_owned(), why));
+        missing.0.extend(why.or(no_now));
     }
     Ok(StatsIndexDoc {
         format: StatsIndexFormat::V1,
         items,
         missing,
         links: IndexOfStatsLinks::default(),
-        as_of_ms: now_ms,
     })
 }
 
 /// Where the items of a question come from.
 struct Source {
     tables: &'static Tables,
-    /// SQL that has a row when the question, asked with no filter, has an item.
+    /// A `FROM` that has a row when the question, asked with no filter, has an item. The rows of a table that grows with
+    /// the days or the pairs of the relays do not fit a request, so it reads a part that is enough.
     item: &'static str,
     /// The kinds that it counts; empty for every kind.
     kinds: &'static [u16],
@@ -111,33 +122,53 @@ impl Source {
             kinds: &[],
         };
         Some(match question {
-            Question::Events => of(&events::TABLES, "kind_day WHERE n > 0"),
-            Question::Replication(_) => of(&replication::SEEN, "replication WHERE delta > 0"),
-            Question::Authors => of(&authors::TABLES, "active_authors WHERE n > 0"),
-            Question::AuthorVolume => of(&author_volume::TABLES, "author_volume_month"),
-            Question::Delay => of(&delay::TABLES, "kind_day WHERE n > 0 AND kind != 1059"),
+            Question::Events => of(&events::TABLES, "bigbrotr.kind_day WHERE n > 0"),
+            Question::Replication(_) => of(
+                &replication::SEEN,
+                "(SELECT delta FROM bigbrotr.replication LIMIT 1000000) WHERE delta > 0",
+            ),
+            Question::Authors => of(&authors::TABLES, "bigbrotr.active_authors WHERE n > 0"),
+            Question::AuthorVolume => of(&author_volume::TABLES, "bigbrotr.author_volume_month"),
+            Question::Delay => of(
+                &delay::TABLES,
+                "bigbrotr.kind_day WHERE n > 0 AND kind != 1059",
+            ),
             Question::Deletions => Source {
                 tables: &deletions::TABLES,
-                item: "kind_day WHERE n > 0 AND kind IN (5, 62)",
+                item: "bigbrotr.kind_day WHERE n > 0 AND kind IN (5, 62)",
                 kinds: &deletions::KINDS,
             },
-            Question::Overlap => of(&overlap::TABLES, "overlap WHERE r1 != r2 AND n > 0"),
-            Question::Relay => of(&relay::TABLES, "relay_day WHERE n > 0"),
+            // a relay has one row with itself for each month: of a million rows some are pairs
+            Question::Overlap => of(
+                &overlap::TABLES,
+                "(SELECT r1, r2, n FROM bigbrotr.overlap LIMIT 1000000) WHERE r1 != r2 AND n > 0",
+            ),
+            Question::Relay => of(&relay::TABLES, "bigbrotr.relay_span"),
             _ => return None,
         })
     }
 }
 
+/// The kinds of a headline, from the arguments of its request; empty for every kind.
+fn kinds_of(args: &[(&str, &str)]) -> Vec<u16> {
+    let kinds = args.iter().filter(|(name, _)| *name == "kinds");
+    let kinds = kinds.flat_map(|(_, kinds)| kinds.split(','));
+    kinds.filter_map(|kind| kind.parse().ok()).collect()
+}
+
 /// The words of the questions that have an item.
-async fn with_items(
+async fn with_items<'a>(
     r: Reads<'_>,
-    of: &[(&StatsQuestion, &Built, Source)],
+    of: impl Iterator<Item = &'a (&'a StatsQuestion, &'a Built, Source)>,
 ) -> Result<BTreeSet<String>, ReadError> {
     let one = |(_, built, source): &(&StatsQuestion, &Built, Source)| {
         let word = built.question.word();
-        format!("(SELECT '{word}' FROM bigbrotr.{} LIMIT 1)", source.item)
+        format!("(SELECT '{word}' FROM {} LIMIT 1)", source.item)
     };
-    let sql: Vec<String> = of.iter().map(one).collect();
+    let sql: Vec<String> = of.map(one).collect();
+    if sql.is_empty() {
+        return Ok(BTreeSet::new());
+    }
     let sql = sql.join(" UNION ALL ");
     let found: Vec<String> = r.rows("questions with an answer", &sql, &[]).await?;
     Ok(found.into_iter().collect())

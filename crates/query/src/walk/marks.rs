@@ -10,7 +10,7 @@ use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Marks;
 use bigbrotr_core::policy::KindClass;
 
-use super::{Beside, Body, Group, Reads, join, now, seen};
+use super::{Beside, Body, FINAL, Group, Reads, join, now, seen};
 use crate::ReadError;
 use crate::filter::Filter;
 use crate::presence::{DELETION, Periods, VANISH};
@@ -245,7 +245,8 @@ impl Reads<'_> {
     }
 
     async fn beside_of(&mut self, f: &Filter, rows: &[&Body]) -> Result<Vec<Beside>, ReadError> {
-        let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows));
+        let settings = self.q.settings(FINAL);
+        let sightings = |rows: &[&Body]| f.with_relays.then(|| seen::read(rows, settings));
         let groups: Vec<Group> = rows.iter().map(|b| (b.created_at, b.id.clone())).collect();
         let n = self
             .fitting(f, &groups, |n| {

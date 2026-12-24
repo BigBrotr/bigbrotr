@@ -126,10 +126,11 @@ Read (read-only ClickHouse user):
   author       An author's summary (hex, npub, nprofile)
   kinds        The kind registry: name, NIP, family, class and level here
   coverage     What was collected per relay and month, and what is unknown
-  stats        events | replication | authors | delay | deletions
-               overlap | relay | arrival-spread | spot-checks
-               deletion-compliance | no-holder-left | selective-absence
-               relay-reach | zaps
+  stats        every question with its answer now, or one question:
+               events | replication | authors | author-volume | delay
+               deletions | overlap | summary | relay | arrival-spread
+               spot-checks | deletion-compliance | no-holder-left
+               selective-absence | relay-reach | zaps
   rank         The newest ranking run, one key in it, or --from a key
 ```
 
@@ -791,7 +792,8 @@ relays covered 1,294 of 1,482 ·
 bigbrotr stats author-volume --month 2026-11 --kinds 1
 $ ./bigbrotr stats delay --month 2026-11 --kinds 1
 Published events by kind and month of created_at, by the time from created_at to
-their first live arrival at this installation.
+their first live arrival at this installation, by the clock of its host, also
+while that clock was wrong.
 
 MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN       LATE
 2026-11     1  9,918,932  5,989,067  < 2.0 s  < 2 h 17 min  433,992
@@ -807,11 +809,47 @@ observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
 bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 ·
 imports 1 · config e67d23e7820c · schema 8 · denominator none ·
 bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09
+$ ./bigbrotr stats
+QUESTION       PERIOD FROM  NOW                     CHANGE  COMPLETE TO
+events         2026-11-01        56,204,118 events  +7.7 %  2026-12-09
+  Published events by kind, NIP or family, or all together, and by the day or
+  month of their created_at, among the events that this installation stored.
+replication    2026-11-01   46.6 % one relay share  -3.0 %  2026-12-09
+  Published events by kind and month of created_at, by the number of relays on
+  which this installation saw each one at any time; with count_by
+  content_groups, by the number of distinct content groups of these relays.
+authors        2026-11-01          431,877 authors  +4.8 %  2026-12-09
+  Authors with a published event in a day, week or month of created_at, among
+  the authors that this installation stored; a key with only gift wraps is no
+  author.
+author-volume  2026-11-01          412,806 authors  +4.2 %  2026-12-09
+  Authors with a published event of a kind, a NIP or a family in a month of
+  created_at, and how those events are spread over them, among the events that
+  this installation stored; an author counts once in each group, and kind 1059
+  is left out.
+delay          —                                 —       —  2026-12-09
+  Published events by kind and month of created_at, by the time from created_at
+  to their first live arrival at this installation, by the clock of its host,
+  also while that clock was wrong.
+deletions      —                                 —       —  2026-12-09
+  Published deletion and vanish requests by month of created_at, among the
+  events that this installation stored.
+overlap        —                                 —       —  2026-12-09
+  Pairs of relays by month of created_at, by the published events that this
+  installation saw on both.
+relay          —                                 —       —  2026-12-09
+  One relay, by the published events that this installation saw on it.
+
+missing    delay: not recorded
+$ ./bigbrotr stats summary --name events_total,events_month,one_relay_share
+SUMMARY
 ```
 
 The answers are documents of [api.md#res-stats](api.md#res-stats). A text is the `meaning` of the document, its items, then a line for each other field: `coverage` (one item per month, per month and kind for `replication`; the percent is the share weighted by events, and "low coverage" follows when `low_coverage` is true), `missing` with its words, `complete_to`, and `cite`. `events on` is the distribution of one item, by the number of relays, as `by events` is by the events that an author signed and `delay` by the time to the first live arrival: with more items in the page only `--json` has it. `HALF IN` and `95 % IN` are the ends of the buckets that hold the median and the 95th percentile, `early` for a first arrival before `created_at`; `LATE` counts the first live arrivals of 1 h and more, by class in `late`. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again. On a terminal it stands on its own lines, broken between two words, first where a part ends: the lines joined by a space are the field, and no word of it is cut.
 
 A pipe has the items alone, tab-separated and bare, so a script reads one form; what stands under them on a terminal goes to stderr there, one line for each fact, the citation whole on the last one (`-q` leaves it out). `stats relay` has more than one list: the first column of a pipe names the part. The pair of `stats overlap` stands under its numbers.
+
+`stats` with no question has one line for each: the first day of the period of its number, the number with its unit, the change on the period before and the last insert day of its tables, and under it what the question counts (`-q` leaves that out). A dash is a number that is not there, and `missing` says why: of the question ("delay: not recorded"), or of its number alone while the log does not have it yet ("authors.now: not measured by this installation"). `stats summary` has one line for each headline and period: the last value shown and its day, the first one where it is another, then what moved behind the numbers (`revised`, `coverage`). In a pipe the values are those of the document, and more columns follow: the field, the theme and the sentence of a question; the unit, the first value, its day and the coverage of a headline.
 
 Flags, with the words of the API parameters: `--since` and `--until` (days or months of `created_at`), `--month` (one month: `--month 2026-11` equals `--since 2026-11 --until 2026-11`), `--kinds`, `--relay <url>`, `--period day|week|month` (where the question has periods), `--count-by` (replication), `--as-of <insert day>`, `--limit N` (items per page, default 100, maximum 500, as in the API), `--cursor`. A flag of a question that does not take it exits 2. `--as-of` gives the answer as it was with that insert day as the last one included, exact for the per-period tables, also after a rebuild ([api.md#cut](api.md#cut)); `stats authors`, `stats overlap` and `stats replication --count-by held_at_last_audit|content_groups` keep only their last state, so `--as-of` there exits 2 with the problem `cut-not-kept` ("this question keeps only its last state"), which names the SQL recipe or the section of the table, as the API's `422 cut-not-kept` ([api.md#errors](api.md#errors)). `stats deletions` and `stats relay` take `--as-of`: their parts from per-period tables are exact; with an `--as-of` before the current cut, `targets`, `marked`, `seen_on_no_other`, `overlap` and (v0.10) `reach` print "not kept per insert day", the word of `missing`, and the `--as-of` of the current cut, the one in their `cite`, gives every part ([api.md#cut](api.md#cut)). The `cite` line starts with the source and says "as of insert day" (`Example Observatory (npub1…) · bigbrotr 0.4.0 · replication 2026-11, kinds 1 · as of insert day 2026-12-09 · …`, [api.md#cut](api.md#cut)); when the months of `stats overlap` or of `stats replication --count-by content_groups` were counted on different days, it says "as of insert days" with the first and the last, and the text prints the day of each month, the `as_of` of its items. `stats` with no question prints the statistics index, `bigbrotr.stats/1`: one line per question with its meaning and its headline value; `stats summary` prints the headline numbers over time (`bigbrotr.stats.summary/1`); `--compare previous|year` adds the value of the other period and the change, printed with both values (`+4.0 % on 2026-10 (56.0 M)`), and is refused on `overlap` and on a question with no period; and `--format csv` prints the rows of the page as CSV ([api.md#res-stats](api.md#res-stats)).
 

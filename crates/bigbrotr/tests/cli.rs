@@ -1203,6 +1203,10 @@ fn v04_tree() {
          --cursor abc",
         "stats relay wss://relay.example.com --since 2026-10 --until 2026-11 --as-of 2026-12-09",
         "stats relay wss://relay.example.com --month 2026-11",
+        "stats",
+        "stats summary",
+        "stats summary --name events_month,one_relay_share --since 2026-10 --until 2026-11 --as-of 2026-12-09 \
+         --limit 3 --cursor abc",
         "relay alias wss://relay.example.com/inbox --of wss://relay.example.com --confirm=relay.example.com",
         "relay alias wss://relay.example.com/inbox --none --confirm=wss://relay.example.com/inbox",
     ] {
@@ -1253,7 +1257,10 @@ fn v04_tree() {
         "coverage --since 30d",
         "coverage --since=",
         "coverage --limit 501",
-        "stats",
+        "stats --month 2026-11",
+        "stats summary --name events",
+        "stats summary --name=",
+        "stats summary --kinds 1",
         "stats events --month 2026-11-03",
         "stats events --month 2026-13",
         "stats events --month 2026-11 --month 2026-12",
@@ -1364,7 +1371,7 @@ fn v04_tree() {
     let jobs = <bigbrotr_jobs::JobsCmd as clap::Subcommand>::augment_subcommands(
         clap::Command::new("bigbrotr"),
     );
-    for name in ["query"]
+    for name in ["query", "author", "coverage", "stats"]
         .into_iter()
         .chain(jobs.get_subcommands().map(clap::Command::get_name))
         .filter(|name| *name != "refetch")
@@ -1375,9 +1382,6 @@ fn v04_tree() {
     assert!(!help.iter().any(|h| h == "refetch"), "{help:?}");
     let refetch = bigbrotr(&["refetch", "--help"], &[]);
     assert_eq!(refetch.status.code(), Some(0));
-    for name in ["author", "coverage", "stats"] {
-        assert!(!help.iter().any(|h| h == name), "{name} in {help:?}");
-    }
     let relay = listed(&["relay", "--help"]);
     for name in ["check", "alias"] {
         assert!(relay.iter().any(|h| h == name), "no {name} in {relay:?}");

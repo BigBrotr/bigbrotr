@@ -77,9 +77,10 @@ pub async fn authors(
     };
     let last = last.map(|(start, _)| month_of(start));
     let months = found.iter().map(|(start, _)| month_of(*start)).collect();
-    let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
+    let coverage = of_months(r, months, last, frame.day).await?;
 
     let mut missing = Missing::default();
+    missing.0.extend(coverage.missing("coverage"));
     let gift_wrap_keys = if let Some(word) = frame.left_out("author_dist") {
         missing.0.push(("gift_wrap_keys".to_owned(), word));
         None
@@ -98,10 +99,10 @@ pub async fn authors(
         params: PeriodParams { period },
         gift_wrap_keys,
         items: frame.known(q, items.collect(), ("items", &[]), &mut missing),
-        coverage,
+        coverage: coverage.months,
         missing,
         complete: frame.complete(),
-        citation: frame.citation(denominator),
+        citation: frame.citation(coverage.slot),
         page: StatsPage {
             next,
             plan: "stats.authors".to_owned(),

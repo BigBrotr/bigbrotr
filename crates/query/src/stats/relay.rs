@@ -12,7 +12,9 @@ use bigbrotr_core::url::RelayUrl;
 
 use super::ask::{Filter, Range};
 use super::deletions::within_budget;
-use super::frame::{Frame, Reads, Start, Tables, canonical, kept_months, of_months, runs};
+use super::frame::{
+    Frame, PageCoverage, Reads, Start, Tables, canonical, kept_months, of_months, runs,
+};
 use super::overlap::{End, of_not_stored, pairs};
 use crate::denominator::{month_name, month_of};
 use crate::error::date;
@@ -104,8 +106,9 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         rows.retain(|row| row.events() > 0);
         let of = rows.iter().map(|row| (row.month, row.as_of)).collect();
         kept.extend(frame.kept("seen_only_here", &of));
-        let (items, slot) = with_coverage(r, rows, frame.day).await?;
-        denominator = slot;
+        let (items, coverage) = with_coverage(r, rows, frame.day).await?;
+        denominator = coverage.slot;
+        missing.0.extend(coverage.missing("seen_on_no_other"));
         frame.known(q, items, ("seen_on_no_other", &[]), &mut missing)
     };
     // the last read, as the direct counts take half of the time that is left
@@ -246,20 +249,20 @@ pub(super) async fn no_other(
     Ok(rows.into_iter().map(row).collect())
 }
 
-/// `rows` with the denominators of each month, and those of the last one for the `cite` line.
+/// `rows` with the denominators of each month, and these denominators.
 async fn with_coverage(
     r: Reads<'_>,
     rows: Vec<NoOther>,
     day: u16,
-) -> Result<(Vec<SeenOnNoOther>, Denominator<'static>), ReadError> {
+) -> Result<(Vec<SeenOnNoOther>, PageCoverage<MonthCoverage>), ReadError> {
     let last = rows.last().map(|row| row.month);
     let months = rows.iter().map(|row| row.month).collect();
-    let (coverage, slot) = of_months(r, months, last, day).await?;
+    let coverage = of_months(r, months, last, day).await?;
     let items = rows.iter().filter_map(|row| {
         let month = month_name(row.month);
-        row.object(coverage.iter().find(|c| c.month == month))
+        row.object(coverage.months.iter().find(|c| c.month == month))
     });
-    Ok((items.collect(), slot))
+    Ok((items.collect(), coverage))
 }
 
 /// The condition for the rows of one relay, none for every relay.

@@ -9,7 +9,9 @@
       "family": "note",
       "class": "regular",
       "level": "full",
-      "marks": []
+      "marks": [
+        "text"
+      ]
     },
     {
       "kind_min": 1059,
@@ -32,7 +34,9 @@
       "family": "note",
       "class": "addressable",
       "level": "full",
-      "marks": []
+      "marks": [
+        "text"
+      ]
     }
   ],
   "as_of_ms": 1796812937104

@@ -4,7 +4,8 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CoverageDoc, DeletionsDoc, EventsDoc, KindsDoc,
-    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsRelayDoc,
+    OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc,
+    StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -120,6 +121,12 @@ fn text_renders_from_document() {
         page,
     );
     same("stats relay", &golden("stats.relay"), stats::relay);
+    same("stats", &golden("stats"), stats::index);
+    same(
+        "stats summary",
+        &golden::<StatsSummaryDoc>("stats.summary"),
+        page,
+    );
 }
 
 fn by_relay() -> CoverageDoc {
@@ -176,6 +183,12 @@ fn v04_texts_of_cli_md() {
         "stats",
         "stats delay --month 2026-11 --kinds 1",
         page(&golden::<StatsDelayDoc>("stats.delay"), &TTY),
+    );
+    show("stats", "stats", stats::index(&golden("stats"), &TTY));
+    show(
+        "stats",
+        "stats summary --name events_total,events_month,one_relay_share",
+        page(&golden::<StatsSummaryDoc>("stats.summary"), &TTY),
     );
     show(
         "kinds",
@@ -366,6 +379,120 @@ fn first_screen_fits() {
         "stats deletions",
         &page(&golden::<DeletionsDoc>("stats.deletions"), &TTY),
     );
+    let doc: StatsIndexDoc = changed("stats", |doc| {
+        for i in 0..4 {
+            let now = &mut doc["items"][i]["now"];
+            (now["low_coverage"], now["coverage_changed"]) = (true.into(), true.into());
+            now["change"] = json!(1234.5);
+        }
+        doc["items"][0]["now"]["value"] = large.into();
+        let every = [
+            "events.now",
+            "replication",
+            "authors.now",
+            "author-volume.now",
+            "delay",
+            "deletions",
+            "overlap",
+            "relay",
+        ];
+        doc["missing"] = every
+            .map(|q| (q.to_owned(), json!("not_measured")))
+            .into_iter()
+            .collect();
+    });
+    fits("stats", &stats::index(&doc, &TTY));
+    let doc: StatsSummaryDoc = changed("stats.summary", |doc| {
+        doc["items"][2]["name"] = "events_on_relays_total".into();
+        doc["items"][2]["coverage_changed"] = true.into();
+        for end in ["first", "last"] {
+            doc["items"][2][end]["value"] = large.into();
+            doc["changes"][0][end.replace("first", "before")]["value"] = large.into();
+        }
+    });
+    fits("stats summary", &page(&doc, &TTY));
+}
+
+// Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
+// number that is not there is a dash with its reason, never a zero, and a change over two coverages says so. `stats
+// summary` prints the first value where it is another one, and what changed. A pipe has the bare values, and no unit in
+// them. Source of truth: the golden documents, whose numbers are by hand; docs/spec/web.md#states.
+#[test]
+fn headlines_in_words() {
+    let index: StatsIndexDoc = changed("stats", |doc| {
+        doc["items"][0]["now"]["coverage_changed"] = true.into();
+        doc["items"][2]["now"] = Value::Null;
+        doc["missing"]["authors.now"] = "not_measured".into();
+    });
+    let text = stats::index(&index, &TTY);
+    let line = |start: &str| text.lines().find(|l| l.starts_with(start)).unwrap();
+    let cells = |start: &str| line(start).split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        cells("events "),
+        "events 2026-11-01 56,204,118 events +7.7 % 2026-12-09"
+    );
+    assert_eq!(
+        cells("replication "),
+        "replication 2026-11-01 46.6 % one relay share -3.0 % 2026-12-09"
+    );
+    assert_eq!(cells("authors "), "authors — — — 2026-12-09");
+    let words = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(
+        words
+            .matches("so the change can be that of the collector")
+            .count(),
+        1,
+        "{text}"
+    );
+    for item in &index.items {
+        assert!(words.contains(&item.meaning), "{}", item.meaning);
+    }
+    assert_eq!(
+        text.lines()
+            .skip_while(|l| !l.starts_with("missing"))
+            .collect::<Vec<_>>(),
+        [
+            "missing    authors.now: not measured by this installation",
+            "           delay: not recorded"
+        ]
+    );
+    assert_eq!(
+        stats::no_answer(&index),
+        [
+            "missing\tauthors.now: not measured by this installation",
+            "missing\tdelay: not recorded"
+        ]
+    );
+    let piped = stats::index(&index, &PIPE);
+    assert_eq!(piped.lines().count(), 8, "{piped}");
+    let first = "events\t2026-11-01\t56204118\t0.07696657988331673\t2026-12-09\tevents\tsize\tPublished events by kind";
+    assert!(piped.starts_with(first), "{piped}");
+    assert!(
+        piped.contains("\nauthors\t—\t—\t—\t2026-12-09\t—\tkeys\t"),
+        "{piped}"
+    );
+
+    let summary: StatsSummaryDoc = changed("stats.summary", |doc| {
+        doc["items"][0]["first"] = doc["items"][0]["last"].clone();
+        let shares = |value: f64| json!({ "value": value, "as_of": "2026-12-09" });
+        doc["changes"].as_array_mut().unwrap().push(json!({
+            "what": "coverage_fell", "name": null, "start": "2026-11-01", "before": shares(0.9), "last": shares(0.84)
+        }));
+    });
+    let text = page(&summary, &TTY);
+    assert_eq!(text.matches("first shown as").count(), 4, "{text}");
+    for line in [
+        "\nevents_total     —            684,120,977  2026-12-09        —\n",
+        "\n  first shown as 51,004,118 on 2026-11-01\n",
+        "\nrevised    events_month from 2026-10-01: 51,640,022 on 2026-12-02, 52,187,430 on\n           2026-12-09\n",
+        "\ncoverage   month from 2026-11-01: 84 % of the relays covered, 90 % the month before\n",
+    ] {
+        assert!(text.contains(line), "{line}{text}");
+    }
+    let piped = page(&summary, &PIPE);
+    let last = piped.lines().last().unwrap();
+    let want = "one_relay_share\t2026-11-01\t0.46578774811643026\t2026-12-09\t-0.029608858090770265\tshare\t0.47\t2026-12-01\tfalse\t1294\t1482\tfalse";
+    assert_eq!(last, want);
 }
 
 // Property: the lines of the citation, joined by a space, are the `cite` of the document, a name of many words and a

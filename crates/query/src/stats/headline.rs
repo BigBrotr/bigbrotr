@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
     AvailableDays, Change, Compared, Complete, Denominator, Grain, Headline, Instead, Missing,
-    Moved, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
+    Moved, Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
     SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, questions_of_the_build,
 };
 use clickhouse::Row;
@@ -19,10 +19,10 @@ use crate::doors::rows;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
-/// A value that moved by this part of itself or more is a revision (start value).
-const REVISED: f64 = 0.01;
-/// Two shares of covered relays that differ by more than this are two coverages (start value).
-pub(super) const COVERAGE: f64 = 0.05;
+/// A value that moved by this many percent of itself or more is a revision (start value).
+const REVISED: f64 = 1.0;
+/// Two shares of covered relays that differ by more points than this are two coverages (start value).
+const COVERAGE: u8 = 5;
 /// A revision is read against the cut of so many days before.
 const DAYS: u16 = 7;
 /// The periods of a series at most.
@@ -84,7 +84,7 @@ pub async fn summary(
                     to: date(newest.into()),
                     month_ends: Vec::new(),
                 }),
-                instead: Instead::Methods("statistics.md#headline-log"),
+                instead: Instead::Methods("/docs/methods#headline-log"),
             });
         }
         (None, day) => day.unwrap_or(newest),
@@ -130,8 +130,8 @@ pub async fn summary(
             name: (!names.is_empty()).then_some(names),
             since: ask.range.since.map(text),
             until: ask.range.until.map(text),
-            revised_share: REVISED,
-            coverage_fell_share: COVERAGE,
+            revised_share: REVISED / 100.0,
+            coverage_fell_share: f64::from(COVERAGE) / 100.0,
         },
         changes: log.changes(),
         items,
@@ -149,7 +149,7 @@ pub async fn summary(
 }
 
 /// The first and the last insert day of the log; `None` for an empty one.
-pub(super) async fn days(r: Reads<'_>) -> Result<Option<(u16, u16)>, ReadError> {
+async fn days(r: Reads<'_>) -> Result<Option<(u16, u16)>, ReadError> {
     let sql =
         "SELECT toUInt16(min(insert_day)), toUInt16(max(insert_day)) FROM bigbrotr.headline_log";
     let found: Vec<(u16, u16)> = r.rows("days of the headline log", sql, &[]).await?;
@@ -200,7 +200,7 @@ impl Entry {
 }
 
 impl Log {
-    /// The rows up to the insert day `day`.
+    /// The rows up to the insert day `day`: one read of the table.
     pub(super) async fn read(r: Reads<'_>, day: u16) -> Result<Log, ReadError> {
         let before = day.saturating_sub(DAYS);
         let sql = format!(
@@ -276,7 +276,7 @@ impl Log {
     }
 
     /// The `last` values of the newest periods of `name`, the oldest first.
-    pub(super) fn series(&self, name: Headline) -> Vec<Option<f64>> {
+    pub(super) fn series(&self, name: Headline) -> Vec<Option<Number>> {
         let of: BTreeMap<u16, f64> = self
             .of_name(name)
             .filter_map(|e| Some((e.start?, e.last.0)))
@@ -285,7 +285,7 @@ impl Log {
         let mut series = Vec::new();
         let mut start = of.keys().next_back().copied();
         while let Some(at) = start.filter(|at| series.len() < SERIES && Some(*at) >= oldest) {
-            series.push(of.get(&at).copied());
+            series.push(of.get(&at).copied().map(Number));
             start = before(name.grain(), at);
         }
         // the oldest one of 13 periods can be one that the log does not hold
@@ -299,7 +299,7 @@ impl Log {
     /// The item of `entry`.
     pub(super) fn item(&self, entry: &Entry) -> SummaryItem {
         let shown = |(value, day): (f64, u16)| Shown {
-            value,
+            value: Number(value),
             as_of: date(day.into()),
         };
         let before = self.period_before(entry);
@@ -312,7 +312,7 @@ impl Log {
             compared: before.and_then(|b| {
                 Some(Compared {
                     start: date(b.start?.into()),
-                    value: b.last.0,
+                    value: Number(b.last.0),
                 })
             }),
             change: before.and_then(|b| relative(b.last.0, entry.last.0)),
@@ -328,13 +328,14 @@ impl Log {
     /// What moved behind the newest numbers, the newest first.
     fn changes(&self) -> Vec<Change> {
         let shown = |value: f64, day: u16| Shown {
-            value,
+            value: Number(value),
             as_of: date(day.into()),
         };
         let revised = self.entries.iter().filter_map(|e| {
             let (before, start) = (e.before?, e.start?);
             let is_whole = e.name.grain() == Grain::Whole;
-            let moved = (e.last.0 - before.0).abs() >= REVISED * before.0.abs();
+            // as percents, so that a change of exactly 1% of a count is one
+            let moved = (e.last.0 - before.0).abs() * 100.0 >= before.0.abs() * REVISED;
             (!is_whole && moved && e.last.0 != before.0).then(|| Change {
                 what: Moved::Revised,
                 name: Some(e.name),
@@ -355,23 +356,23 @@ impl Log {
         let of_months = || {
             let monthly = self.entries.iter();
             let monthly = monthly.filter(|e| e.name.grain() == Grain::Month);
-            monthly.filter_map(|e| Some((e.start?, e.last.1, share(&e.coverage?))))
+            monthly.filter_map(|e| Some((e.start?, e.last.1, e.coverage?)))
         };
         let (start, day, last) = of_months().max_by_key(|(start, day, _)| (*start, *day))?;
         let month = before(Grain::Month, start)?;
-        let (_, day_before, share_before) = of_months()
+        let (_, day_before, before) = of_months()
             .filter(|(start, _, _)| *start == month)
             .max_by_key(|(_, day, _)| *day)?;
-        (share_before - last > COVERAGE).then(|| Change {
+        is_below(&last, &before).then(|| Change {
             what: Moved::CoverageFell,
             name: None,
             start: date(start.into()),
             before: Shown {
-                value: share_before,
+                value: Number(share(&before)),
                 as_of: date(day_before.into()),
             },
             last: Shown {
-                value: last,
+                value: Number(share(&last)),
                 as_of: date(day.into()),
             },
         })
@@ -389,7 +390,7 @@ fn before(grain: Grain, start: u16) -> Option<u16> {
 }
 
 /// The relative change from `before` to `now`; `None` from 0.
-pub(super) fn relative(before: f64, now: f64) -> Option<f64> {
+fn relative(before: f64, now: f64) -> Option<f64> {
     (before != 0.0).then(|| (now - before) / before)
 }
 
@@ -399,13 +400,21 @@ fn share(c: &ShownCoverage) -> f64 {
     c.relays_covered as f64 / (c.relays_collected as f64).max(1.0)
 }
 
+/// Whether the share of covered relays of `a` is more than `COVERAGE` points under that of `b`, in whole numbers: a
+/// difference of exactly these points is none.
+fn is_below(a: &ShownCoverage, b: &ShownCoverage) -> bool {
+    let [of_a, of_b] = [a, b].map(|c| u128::from(c.relays_collected));
+    let [a, b] = [a, b].map(|c| u128::from(c.relays_covered));
+    100 * b * of_a > 100 * a * of_b + u128::from(COVERAGE) * of_a * of_b
+}
+
 /// Whether a change between two periods can be that of the collector.
-pub(super) fn coverage_changed(a: &ShownCoverage, b: &ShownCoverage) -> bool {
-    a.low_coverage || b.low_coverage || (share(a) - share(b)).abs() > COVERAGE
+fn coverage_changed(a: &ShownCoverage, b: &ShownCoverage) -> bool {
+    a.low_coverage || b.low_coverage || is_below(a, b) || is_below(b, a)
 }
 
 /// The request whose one item holds the number of `name` for the period that begins on `start`.
-pub(super) fn now(name: Headline, start: u16) -> Option<String> {
+fn now(name: Headline, start: u16) -> Option<String> {
     let mut of = questions_of_the_build().filter_map(|(_, built)| Some((built, built.headline?)));
     let (built, (_, args)) = of.find(|(_, (headline, _))| *headline == name)?;
     let args: Vec<String> = args.iter().map(|(k, v)| format!("{k}={v}")).collect();

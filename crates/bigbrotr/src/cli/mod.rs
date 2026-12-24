@@ -36,7 +36,7 @@ pub(crate) use args::{
 pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
-use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, StatsCmd};
+use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, StatsArgs};
 pub(crate) use reference::relay_reference;
 
 #[derive(Parser, Debug)]
@@ -159,9 +159,8 @@ pub(crate) enum Command {
     Query(QueryArgs),
     /// The kind registry: name, NIP, family and the storage level here
     Kinds(KindsArgs),
-    /// events | replication | authors | author-volume | delay | deletions | overlap | relay
-    #[command(subcommand)]
-    Stats(StatsCmd),
+    /// The statistics: every question with its answer now, or one question
+    Stats(StatsArgs),
     /// The references that come from the code
     #[command(subcommand)]
     Schema(SchemaCmd),

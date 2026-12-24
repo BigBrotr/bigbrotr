@@ -5,7 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::Period;
-use super::headline::Unit;
+use super::headline::{Number, Unit};
 use super::meaning::{Counted, Param, Theme, Value};
 use crate::doc::Missing;
 
@@ -16,11 +16,10 @@ format_word!(StatsIndexFormat, "bigbrotr.stats/1");
 pub struct StatsIndexDoc {
     pub format: StatsIndexFormat,
     pub items: Vec<IndexItem>,
-    /// The questions that this installation cannot answer, each by its `question` with its word.
+    /// The questions that this installation cannot answer, each by its `question` with its word; and `<question>.now` of
+    /// an answered one whose number the log of the headlines does not have yet.
     pub missing: Missing,
     pub links: IndexOfStatsLinks,
-    /// The time of the request.
-    pub as_of_ms: i64,
 }
 
 /// One question.
@@ -48,8 +47,8 @@ pub struct IndexItem {
     pub available: bool,
     /// The last insert day that the tables of the question hold, `YYYY-MM-DD`; null before the first one.
     pub complete_to: Option<String>,
-    /// The number that stands for the question in its last ended period; null for a question with none, and before the
-    /// log of the headline numbers has it.
+    /// The number that stands for the question in its last ended period; null for a question with none, and with its word
+    /// in `missing` before the log of the headline numbers has it.
     pub now: Option<Now>,
     pub links: QuestionLinks,
 }
@@ -110,7 +109,7 @@ pub struct Now {
     pub start: String,
     /// The field that holds the value in the one item of `links.now`.
     pub field: String,
-    pub value: f64,
+    pub value: Number,
     pub unit: Unit,
     /// The relative change on the period before; null when there is none.
     pub change: Option<f64>,
@@ -120,7 +119,7 @@ pub struct Now {
     pub as_of: String,
     /// The values of the newest ended periods that the log holds, 13 at most, the oldest first; null for a period between
     /// two of them that it does not hold.
-    pub series: Vec<Option<f64>>,
+    pub series: Vec<Option<Number>>,
     /// Null for a value with no coverage.
     pub low_coverage: Option<bool>,
 }

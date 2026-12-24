@@ -13,7 +13,7 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 9] = [
+const QUESTIONS: [&str; 10] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11 --by nip --sort events",
     "author-volume --month 2026-11 --by family",
@@ -23,6 +23,7 @@ const QUESTIONS: [&str; 9] = [
     "deletions --month 2026-11",
     "overlap --month 2026-11",
     "relay wss://r001.example --since 2026-10 --until 2026-11",
+    "summary --name events_total,events_month",
 ];
 
 /// Two relays, three events of one author with their sightings, and the statistics of one closed insert day.
@@ -50,6 +51,10 @@ async fn installed() -> (TempDb, Env, Ev) {
     for sql in [
         format!(
             "INSERT INTO kind_day SELECT toDate('2026-11-28'), arrayJoin([1, 7]) AS kind, {day}, if(kind = 1, 2, 1), 22, 0"
+        ),
+        format!(
+            "INSERT INTO headline_log SELECT {day}, 'events_month', toDate('2026-11-01'), 3, 2, 2, 0, now64(3) \
+             UNION ALL SELECT {day}, 'events_total', toDate(0), 3, 0, 0, 0, now64(3)"
         ),
         format!(
             "INSERT INTO author_kind SELECT {key}, arrayJoin([1, 7]) AS kind, if(kind = 1, 2, 1), {AT} + 1, {AT} + 3, {day}"
@@ -220,6 +225,99 @@ async fn answers_of_the_rows() {
             text(&out.stdout)
         );
         assert_eq!(problem(&out), "/docs/problems#not-found", "{missing:?}");
+    }
+}
+
+/// The commands under `path` in the help of the binary: each stands two columns in.
+fn commands_of(path: &str) -> Vec<String> {
+    let out = bigbrotr(&[path, "--help"], &Env::new(), "");
+    let help = text(&out.stdout);
+    let (list, _) = help.split_once("\nGlobal options:\n").unwrap();
+    let names = list.lines().filter_map(|line| line.strip_prefix("  "));
+    names
+        .filter(|name| name.starts_with(|c: char| c.is_ascii_lowercase()))
+        .map(|name| name.split_whitespace().next().unwrap().to_owned())
+        .collect()
+}
+
+// Property: `stats` with no question lists each question that the binary answers, one item and one row each, with the
+// sentence of its own document and a theme of the page; the number now is that of the log, `null` with its word where
+// there is none. An installation that runs only the census has each question that counts events as not collected. Source
+// of truth: the help of `bigbrotr stats`, the documents of the questions, the table of docs/spec/web.md#stats-index, the
+// row of the log written here.
+#[tokio::test]
+async fn stats_index_is_the_list() {
+    let (_db, env, _) = installed().await;
+    let index = |env: &Env| -> Value {
+        serde_json::from_str(&pages::printed(&["stats", "--json"], env)).unwrap()
+    };
+    let doc = index(&env);
+    let items = doc["items"].as_array().unwrap();
+    let word = |item: &Value| item["question"].as_str().unwrap().to_owned();
+    let mut listed: Vec<String> = items.iter().map(word).collect();
+    let rows = pages::printed(&["stats"], &env);
+    let first = rows.lines().map(|row| row.split('\t').next().unwrap());
+    assert_eq!(first.collect::<Vec<_>>(), listed, "{rows}");
+    let mut commands = commands_of("stats");
+    assert!(
+        commands.iter().any(|name| name == "summary"),
+        "{commands:?}"
+    );
+    commands.retain(|name| name != "summary");
+    commands.sort();
+    listed.sort();
+    assert_eq!(listed, commands);
+
+    let web = concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/spec/web.md");
+    let web = std::fs::read_to_string(web).unwrap();
+    let (_, table) = web.split_once("| Theme | Token | Questions |").unwrap();
+    let (table, _) = table.split_once("\n\n").unwrap();
+    let theme_of = |question: &str| {
+        let route = match question {
+            "relay" => return "relays".to_owned(),
+            question => format!("`/stats/{question}`"),
+        };
+        let row = table.lines().find(|row| row.contains(&route)).unwrap();
+        row.split('`').nth(1).unwrap().to_owned()
+    };
+    for item in items {
+        let question = word(item);
+        assert_eq!(item["theme"], theme_of(&question), "{question}");
+        let with_flags = QUESTIONS
+            .iter()
+            .find(|q| q.split(' ').next() == Some(&question));
+        let (_, of_question) = cite(with_flags.unwrap(), &env);
+        assert_eq!(item["meaning"], of_question["meaning"], "{question}");
+        assert_eq!(
+            item["complete_to"], of_question["complete_to"],
+            "{question}"
+        );
+    }
+    let events = items.iter().find(|item| word(item) == "events").unwrap();
+    assert_eq!(events["now"]["value"], 3, "{events}");
+    assert_eq!(events["now"]["change"], Value::Null, "{events}");
+    let authors = items.iter().find(|item| word(item) == "authors").unwrap();
+    assert_eq!(authors["now"], Value::Null, "{authors}");
+
+    // with every kind at `skip` collect does not run
+    let (empty, census) = pages::installed(2, record::now_ms()).await;
+    record::closed(&empty, record::now_ms().unsigned_abs() / 86_400_000).await;
+    let file = census.iter().find(|(name, _)| *name == "BIGBROTR_CONFIG");
+    let file = &file.unwrap().1;
+    let of_collect = std::fs::read_to_string(file).unwrap();
+    let of_census = of_collect.replacen("[collect]\n", "[collect]\ndefault = \"skip\"\n", 1);
+    std::fs::write(
+        file,
+        format!("{of_census}[collect.kinds]\nencrypted = \"skip\"\n"),
+    )
+    .unwrap();
+    let doc = index(&census);
+    let items = doc["items"].as_array().unwrap();
+    assert_eq!(items.len(), listed.len());
+    for item in items {
+        assert_eq!(item["available"], false, "{item}");
+        assert_eq!(item["now"], Value::Null, "{item}");
+        assert_eq!(doc["missing"][word(item)], "not_collected", "{doc}");
     }
 }
 

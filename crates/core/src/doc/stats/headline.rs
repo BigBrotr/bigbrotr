@@ -2,7 +2,7 @@
 //! showed of them, and when (docs/spec/api.md#res-stats-summary).
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
@@ -164,10 +164,29 @@ pub struct SummaryParams {
     pub coverage_fell_share: f64,
 }
 
+/// A value of a headline. A count is written as a whole number: `56204118`, not `56204118.0`.
+#[derive(Clone, Copy, Debug, PartialEq, PartialOrd, Deserialize, JsonSchema)]
+#[serde(transparent)]
+#[schemars(inline)]
+pub struct Number(pub f64);
+
+impl Serialize for Number {
+    // Below 2^53 each whole number is itself as `f64` and as `i64`.
+    #[allow(clippy::as_conversions)]
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        const EXACT: f64 = 9_007_199_254_740_992.0;
+        if self.0.fract() == 0.0 && self.0.abs() < EXACT {
+            serializer.serialize_i64(self.0 as i64)
+        } else {
+            serializer.serialize_f64(self.0)
+        }
+    }
+}
+
 /// A value of the log.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Shown {
-    pub value: f64,
+    pub value: Number,
     /// The insert day of its cut, `YYYY-MM-DD`.
     pub as_of: String,
 }
@@ -223,7 +242,7 @@ pub struct SummaryItem {
 pub struct Compared {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
-    pub value: f64,
+    pub value: Number,
 }
 
 /// The relays that covered the month in which a period starts, whatever the kind.

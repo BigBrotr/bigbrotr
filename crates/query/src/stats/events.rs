@@ -88,7 +88,7 @@ pub async fn events(
         found.last().map(|e| month_of(e.start))
     };
     let months = found.iter().map(|e| month_of(e.start)).collect();
-    let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
+    let coverage = of_months(r, months, last, frame.day).await?;
 
     let items = found.into_iter().map(|e| EventsPerPeriod {
         start: date(e.start.into()),
@@ -97,6 +97,7 @@ pub async fn events(
         content_bytes: e.bytes,
     });
     let mut missing = Missing::default();
+    missing.0.extend(coverage.missing("coverage"));
     Ok(StatsEventsDoc {
         format: StatsEventsFormat::V1,
         meaning: EventsMeaning::Sentence,
@@ -105,10 +106,10 @@ pub async fn events(
             period,
         },
         items: frame.known(q, items.collect(), ("items", &groups.asked()), &mut missing),
-        coverage,
+        coverage: coverage.months,
         missing,
         complete: frame.complete(),
-        citation: frame.citation(denominator),
+        citation: frame.citation(coverage.slot),
         page: StatsPage {
             next,
             plan: "stats.events".to_owned(),

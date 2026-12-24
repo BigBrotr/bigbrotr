@@ -1,7 +1,7 @@
 //! What the record has of the collected relays: the `collection` of the relay document, whose fields each item of the
 //! relay list shows too (docs/spec/api.md#res-relay, #res-relays). One read gives both.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 
 use bigbrotr_core::doc::{Collection, DayEvents, History, MissingWord, SeenOnNoOther};
 use bigbrotr_core::session::Status;
@@ -12,9 +12,9 @@ use clickhouse::Row;
 use serde::Deserialize;
 
 use super::ask::{first_day, next_month};
-use super::frame::{Reads, newest, of_months};
+use super::frame::{Reads, newest};
 use super::relay::{NoOther, and_relay, no_other};
-use crate::denominator::month_of;
+use crate::denominator::{Denominator, month_kindless, month_of};
 use crate::error::date;
 use crate::windows::{Range, covered, covered_share, union, without};
 use crate::{Query, ReadError, Rest};
@@ -141,8 +141,12 @@ async fn on_no_other(
         return Ok(Err(MissingWord::NotRecorded));
     }
     let rows = no_other(r, relay, &BTreeMap::from([(month, run)])).await?;
-    let (coverage, _) = of_months(r, BTreeSet::from([month]), None, day).await?;
-    let of = |row: &NoOther| Some((row.relay, row.object(coverage.first())?));
+    let found = month_kindless(r.q, &[month], day, r.rest).await?;
+    let coverage = found.of.first().and_then(|of| match of {
+        Denominator::Of(coverage) => Some(coverage),
+        Denominator::NotAsked | Denominator::NotYet => None,
+    });
+    let of = |row: &NoOther| Some((row.relay, row.object(coverage)?));
     Ok(Ok(rows.iter().filter_map(of).collect()))
 }
 

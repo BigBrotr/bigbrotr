@@ -92,7 +92,7 @@ pub async fn author_volume(
         found.last().map(|v| v.month)
     };
     let months = found.iter().map(|v| v.month).collect();
-    let (coverage, denominator) = of_months(r, months, last, frame.day).await?;
+    let coverage = of_months(r, months, last, frame.day).await?;
 
     let runs: BTreeMap<u32, u16> = found
         .iter()
@@ -117,16 +117,17 @@ pub async fn author_volume(
     });
     let items = items.collect();
     let mut missing = Missing::default();
+    missing.0.extend(coverage.missing("coverage"));
     Ok(AuthorVolumeDoc {
         format: AuthorVolumeFormat::V1,
         meaning: AuthorVolumeMeaning::Sentence,
         params: ByParams { by: groups.by },
         items: frame.known(q, items, ("items", &groups.asked()), &mut missing),
-        coverage,
+        coverage: coverage.months,
         missing,
         complete: frame.complete(),
         kept: kept_months(frame.kept("author_volume_month", &runs)),
-        citation: frame.citation(denominator),
+        citation: frame.citation(coverage.slot),
         page: StatsPage {
             next,
             plan: "stats.author_volume".to_owned(),

@@ -174,7 +174,7 @@ meanings! {
         Some(Built {
             question: Question::Replication(CountBy::SeenAtAnyTime),
             periods: &[Period::Month],
-            params: &[words("count_by", "seen_at_any_time", &["seen_at_any_time", "held_at_last_audit", "content_groups"]), any("kinds")],
+            params: &[words("count_by", "seen_at_any_time", &["seen_at_any_time", "content_groups"]), any("kinds")],
             denominator: Some("relays_covered of relays_collected, per month and kind"),
             views: &["bb.replication", "bb.replication_month", "bb.replication_summary", "bb.coverage_month"],
             field: Some("one_relay_share"),

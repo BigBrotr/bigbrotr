@@ -6,7 +6,7 @@
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
     AuthorVolumeDoc, AuthorsDoc, DeletionsDoc, OverlapDoc, RelaysDoc, ReplicationDoc,
-    StatsDelayDoc, StatsEventsDoc,
+    StatsDelayDoc, StatsEventsDoc, StatsSummaryDoc,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -147,6 +147,7 @@ fn equals_json() {
     check::<StatsEventsDoc>("stats.events by family", &families);
     check::<DeletionsDoc>("stats.deletions", &golden("stats.deletions"));
     check::<OverlapDoc>("stats.overlap", &golden("stats.overlap"));
+    check::<StatsSummaryDoc>("stats.summary", &golden("stats.summary"));
     let mut relays = golden("relays");
     check::<RelaysDoc>("relays", &relays);
     // stranger text, an empty one, and objects that are null

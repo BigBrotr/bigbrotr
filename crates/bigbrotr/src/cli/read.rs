@@ -2,7 +2,7 @@
 //! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
 //! so clap refuses it.
 
-use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Question};
+use bigbrotr_core::doc::{self, CountBy as Counted, GroupBy, Headline, Question};
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
@@ -237,6 +237,13 @@ impl From<EventSort> for bigbrotr_query::EventSort {
     }
 }
 
+/// `stats [<question>]`: with none the list of the questions.
+#[derive(clap::Args, Debug)]
+pub(crate) struct StatsArgs {
+    #[command(subcommand)]
+    pub(crate) question: Option<StatsCmd>,
+}
+
 /// `stats <question>`.
 #[derive(Subcommand, Debug)]
 pub(crate) enum StatsCmd {
@@ -340,6 +347,18 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         file: AsFile,
     },
+    /// The headline numbers over time: each period as shown first and last, and what changed
+    Summary {
+        #[command(flatten)]
+        asked: Asked,
+        /// Headlines, comma-separated (default: all)
+        #[arg(long, value_name = "NAME", value_delimiter = ',', value_parser = headline())]
+        name: Vec<Headline>,
+        #[command(flatten)]
+        page: Page,
+        #[command(flatten)]
+        file: AsFile,
+    },
     /// The statistics of one relay
     Relay {
         /// The relay URL
@@ -359,7 +378,8 @@ impl StatsCmd {
             | StatsCmd::AuthorVolume { file, .. }
             | StatsCmd::Delay { file, .. }
             | StatsCmd::Deletions { file, .. }
-            | StatsCmd::Overlap { file, .. } => Some(file),
+            | StatsCmd::Overlap { file, .. }
+            | StatsCmd::Summary { file, .. } => Some(file),
             StatsCmd::Relay { .. } => None,
         }
     }
@@ -377,6 +397,7 @@ impl StatsCmd {
             StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
+            StatsCmd::Summary { asked, .. } => (Question::Summary, asked),
         }
     }
 }
@@ -454,6 +475,14 @@ fn family() -> impl TypedValueParser<Value = Family> {
     words.try_map(|word| {
         let family = Family::ALL.into_iter().find(|f| f.as_str() == word);
         family.ok_or("not a family")
+    })
+}
+
+fn headline() -> impl TypedValueParser<Value = Headline> {
+    let words = PossibleValuesParser::new(Headline::ALL.map(Headline::as_str));
+    words.try_map(|word| {
+        let headline = Headline::ALL.into_iter().find(|h| h.as_str() == word);
+        headline.ok_or("not a headline")
     })
 }
 

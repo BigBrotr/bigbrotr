@@ -109,7 +109,7 @@ pub async fn replication(
         first.map(|h| (h.month, h.kind))
     };
     let page = found.iter().map(|h| (h.month, h.kind)).collect();
-    let (coverage, denominator) = of_months_and_kinds(r, page, last, frame.day).await?;
+    let coverage = of_months_and_kinds(r, page, last, frame.day).await?;
 
     let runs: BTreeMap<u32, u16> = found.iter().map(|h| (h.month, h.as_of)).collect();
     let items = found.into_iter().filter_map(|h| {
@@ -121,6 +121,7 @@ pub async fn replication(
         )
     });
     let mut missing = Missing::default();
+    missing.0.extend(coverage.missing("coverage"));
     Ok(ReplicationDoc {
         format: ReplicationFormat::V1,
         meaning: ReplicationMeaning::Sentence,
@@ -128,11 +129,11 @@ pub async fn replication(
         count_by: ask.count_by,
         not_recorded: frame.months_not_recorded(),
         items: frame.known(q, items.collect(), ("items", &kinds), &mut missing),
-        coverage,
+        coverage: coverage.months,
         missing,
         complete: frame.complete(),
         kept: kept_months(frame.kept(table, &runs)),
-        citation: frame.citation(denominator),
+        citation: frame.citation(coverage.slot),
         page: StatsPage {
             next,
             plan: "stats.replication".to_owned(),
