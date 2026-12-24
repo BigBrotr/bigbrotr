@@ -325,11 +325,11 @@ With `--json`, `init` prints `bigbrotr.init/1` after it writes the files. Keys r
 | the data folder | `clickhouse/`, `postgres/` (mode 0700), owned by the same person |
 | `bigbrotr`, `README` | the wrapper ([deploy.md#static-binary](deploy.md#static-binary)) and the handover document ([deploy.md#handover](deploy.md#handover)); the `README` prints its commands as `./bigbrotr …` |
 
-`init` runs with `--user "$(id -u):$(id -g)"` in the documented command, so every file belongs to the operator, and it writes that uid and gid into `.env`. It never overwrites a file: in a folder that holds one of its files it exits 2, names the files it found (an engine folder with files in it counts: its passwords are not the new ones) and says how to start again (`found bigbrotr.toml, .env, secrets/. init never overwrites. To start again: mkdir ../bigbrotr-new && cd ../bigbrotr-new`). Outside a terminal it asks nothing and needs `--yes`; without it, it exits 2 and prints the command with `--yes`. A run that cannot end takes away the files that it made, so the next one finds the folder as it was.
+`init` runs with `--user "$(id -u):$(id -g)"` in the documented command, so every file belongs to the operator, and it writes that uid and gid into `.env`. As root it gives what it made to uid and gid 65532, the user of the image, writes those into `.env` and says so in one line; the `next:` block then starts with `chown 65532:65532 .` ([deploy.md#root](deploy.md#root)). It never overwrites a file: in a folder that holds one of its files it exits 2, names the files it found (an engine folder with files in it counts: its passwords are not the new ones) and says how to start again (`found bigbrotr.toml, .env, secrets/. init never overwrites. To start again: mkdir ../bigbrotr-new && cd ../bigbrotr-new`). Outside a terminal it asks nothing and needs `--yes`; without it, it exits 2 and prints the command with `--yes`. A run that cannot end takes away the files that it made, so the next one finds the folder as it was.
 
 The secret path of a relay URL (never published, [data.md#export](data.md#export)) stands only in the list of `bigbrotr.toml`, which then has mode 0600. Every other line shows it as `/…`, and in place of the command that gives the same result `init` says that no command shows the answers.
 
-The `next:` block has two commands, and both work as pasted in the install folder: `docker compose up -d` and `./bigbrotr status`. `config check` is not a step of the install, because `init` has checked the file that it wrote; it is the line `after an edit of bigbrotr.toml`. `init` cannot see the Docker version from inside its container, so the first line of the install page is the check `docker version --format '{{.Server.Version}}'` (27 or newer, [deploy.md#compose](deploy.md#compose)).
+The `next:` block has two commands, and both work as pasted in the install folder: `docker compose up -d` and `./bigbrotr status` (after a run as root, the `chown` comes first). `config check` is not a step of the install, because `init` has checked the file that it wrote; it is the line `after an edit of bigbrotr.toml`. `init` cannot see the Docker version from inside its container, so the first line of the install page is the check `docker version --format '{{.Server.Version}}'` (27 or newer, [deploy.md#compose](deploy.md#compose)).
 
 `init --help` shows the goals of [product.md#users](product.md#users) as its examples, so a person finds their case without the documentation:
 
@@ -1233,7 +1233,7 @@ One command, `import <path>`, and the path says the form: a folder with a `MANIF
 
 | Path | Source | Sightings | From |
 |---|---|---|---|
-| a folder with `MANIFEST.json` | a folder written by `export` on another installation | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
+| a folder with `MANIFEST.json` | a folder written by `export` on another installation, Parquet or JSON lines, private or `--public` | as exported: the relay URL of each sighting (through the URL rules) and its method, with `src = N` | v0.4 |
 | a file, with `--source <name>` (1 to 64 lower-case letters, digits, `.`, `_` and `-`, a letter or a digit first) | any file of signed NIP-01 events, one per line | on a placeholder relay `import:<name>` (network `import`), method `import`, `src = N`; relay counts and public views leave network `import` out | v0.4 |
 
 ```
@@ -1305,7 +1305,7 @@ Every line ends in exactly one counter (3,103,208 + 1,018 + 6,776,751 + 1,433 = 
 
 **A stop and a repeat.** Ctrl-C ends the command after the block that it writes at that moment, and a second Ctrl-C ends it at once. A stop, or an error on the way, leaves the blocks that were written whole. The same command goes on after the last of them, under the same number, and adds its counts to those of the first part; one with `--again` too, which starts at the first row only when the run before it has ended. An import of a folder that stopped before a `prune --import` of another run starts at the first row too, under the same number, with new counts ([data.md#prune-import](data.md#prune-import)). A source is known by the SHA-256 of its manifest, or by that of the file with its `--source`: when the run of that source has ended, the same command reads nothing and prints `nothing to do`, with the exit code of the run. A line of progress comes at the end of each phase, and each 10 s within one.
 
-**Rejected rows.** A line of `rejects/<N>.jsonl` is a JSON object: `row`, the number of the row or of the line, from 1; `reason`, a word of [collect.md#verification](collect.md#verification); `raw`, the row as it was read; and `file` for a folder. A line of a file is at most `max_event_size` + 1 KiB, as a message of a relay ([config.md#event-size](config.md#event-size)): of a longer one, and of one that is no UTF-8, the file has no `raw`. It is the one place that holds a byte of a rejected event: no message, no report and no log line repeats one. A run with a rejected row exits 3.
+**Rejected rows.** A line of `rejects/<N>.jsonl` is a JSON object: `row`, the number of the row or of the line, from 1; `reason`, a word of [collect.md#verification](collect.md#verification); `raw`, the row as it was read; and `file` for a folder. A line of a file is at most `max_event_size` + 1 KiB, as a message of a relay ([config.md#event-size](config.md#event-size)): of a longer one, and of one that is no UTF-8, the file has no `raw`. It is the one place that holds a byte of a rejected event: no message, no report and no log line repeats one. The file ends with the line that reaches 1 GB (10^9 bytes), so no source can fill the disk of the engines with it: the rows after that are counted and not written, `rejects_full` of the report is `true`, and the screen says that the file is full. A file of a folder with more rows than its `MANIFEST.json` names ends the import with exit 1 before a row beyond that number goes there. A run with a rejected row exits 3.
 
 **A folder from a stranger** is checked whole before a number is taken: each file of its manifest is in the folder, at a path that `export` can write, once, is no link, and has its bytes and its SHA-256; the rows of a table are the sum of its files. Else exit 2, and nothing is written.
 
@@ -1328,25 +1328,28 @@ The volume is the folder that holds the path, after its links. `config env` stan
 
 A file whose first line is no JSON object exits 2 with the text that names both forms, with no import number and no file in `rejects/`; an empty file reads 0 events and exits 0. An import writes `events`, `sightings` and the registry rows of addresses new here; the other tables of an export folder (sessions, checks, documents, transitions, retention, samples) are facts of the other installation and only its `views.sql` reads them ([data.md#import](data.md#import)).
 
-**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import_id` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`, those of the source that the record holds with `src = N`: one that the source has twice counts once; `left_out`, those of no stored event or of an address that the URL rules refuse; `placeholder`, those that the import gave to the events of a folder that had none of this run or of collect, also in an earlier run of N; the sum of `written` and `placeholder` is exact, but each repeat of a sighting on `import:unnamed` in the folder itself, as from two imports into its installation, moves one from `placeholder` to `written`), `relays` (`new`, `known`, `refused`), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names). `stop` is the line `stop` of the plan ([#output](#output)), `rejects` the file of the rejected rows, `null` with none.
+**The report.** Each run writes its report, the document `bigbrotr.import/1`, to `imports/<N>.json` in the install folder (beside `rejects/`) and prints it with `--json`. Keys read by tests: `import_id` (N), `events` (`read`, `new`, `known`, `skipped`, `rejected`, `not_verifiable`), `sightings` (`written`, those of the source that the record holds with `src = N`: one that the source has twice counts once; `left_out`, those of no stored event, of an address that the URL rules refuse, or of a time before 1970 or after the cut of the folder; `replaced`, those of a URL whose secret path `export --public` replaced by `/…`; `placeholder`, those that the import gave to the events of a folder that had none of this run or of collect, also in an earlier run of N; the sum of `written` and `placeholder` is exact, but each repeat of a sighting on `import:unnamed` in the folder itself, as from two imports into its installation, moves one from `placeholder` to `written`), `relays` (`new`, `known`, `refused`, and `replaced`, the relays whose URL has such a `/…`, two secret paths of one host as two), `conflicts` (one item per address whose registry row here wins: `url`, `state_here`, `state_folder`), and for an export folder `manifest` (`events`, `sightings`: the rows its `MANIFEST.json` names). `stop` is the line `stop` of the plan ([#output](#output)), `rejects` the file of the rejected rows, `null` with none, and `rejects_full` whether it holds only the first of them.
 
 Release: v0.4
 
 <a id="export"></a>
 ## export
 
-`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, transitions, retention, samples, checks, relays) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
+`export` writes a subset of the record into a folder: Parquet (events, sightings, sessions, transitions, retention, samples, checks, relays, and the statistics by period of the whole installation, `stats`) or JSONL (the same tree, with the events and the sightings as lines: `events/month=…/part-0000.jsonl.zst` and `sightings/month=…/part-0000.jsonl.zst`). The manifest (`MANIFEST.json`, counts, the SHA-256 of each file, filter, cut, config hash, version) is written last: if it is there, the folder is complete. The cut is an insert day: an export holds the rows inserted up to that day, so exports add up. File format: [api.md#export](api.md#export) and [data.md#export](data.md#export).
 
 ```
 $ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
 plan      filter kinds 1, 6, 7 · all relays
           created_at 2027-05-01 → 2027-05-31 (UTC), both days included
           levels as stored (an export never adds content)
+          kinds 5 and 62 left out: read with a later folder, an event of
+          this one shows no deletion or vanish request made after the cut
           format parquet
           cut rows inserted up to insert day 2027-06-20
           412,330 rows entered after it and are in no folder:
           export --after this manifest once 2027-06-21 is closed
-          size at most 100 relays
+          size at most 4,190,277 stats
+                       100 relays
                        5,016 sessions
                        1,912 samples
                        24,410 checks
@@ -1355,13 +1358,14 @@ plan      filter kinds 1, 6, 7 · all relays
           about 3.0 GB (from the indexes, estimate)
 stop      safe: the manifest is written last, so a folder with no
           manifest is not complete; run the command again
+stats     3,902,114 rows · 10 files
 relays    100 rows · 1 file
 sessions  4,212 rows · 1 file
 samples   1,740 rows · 1 file
 checks    24,410 rows · 1 file
 events    10,088,104 rows · 48 files
 sightings 67,590,297 rows · 101 files
-✓ ./exports/notes-2027-05 · 2.8 GB · 153 files
+✓ ./exports/notes-2027-05 · 2.8 GB · 166 files
 next time:
   bigbrotr export --after ./exports/notes-2027-05/MANIFEST.json \
       --out <DIR> --kinds 1,6,7 --month 2027-05
@@ -1374,7 +1378,7 @@ events    3,412,077 rows · 18 files
 sightings 4,620,411 rows · 9 files
 left out  events 1,170,221 lean, 38,113 meta: JSONL holds only events that
           verify; Parquet keeps them, with their level
-✓ ./exports/nos-lol · 1.1 GB · 31 files
+✓ ./exports/nos-lol · 1.1 GB · 44 files
 next time:
   bigbrotr export --after ./exports/nos-lol/MANIFEST.json \
       --out <DIR> --relay wss://nos.lol --format jsonl

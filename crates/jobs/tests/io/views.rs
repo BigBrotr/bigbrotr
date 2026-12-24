@@ -149,7 +149,7 @@ pub(crate) fn events() -> Vec<Ev> {
 }
 
 /// The record of `events`, and an event and a sighting of the day after `LAST`, which is not closed.
-async fn record() -> Rig {
+pub(crate) async fn record() -> Rig {
     let mut events = events();
     let second = events.iter_mut().find(|e| e.id == id(2)).unwrap();
     *second = second.clone().seen(2, "req", NEXT + DAY, LAST + 1);
@@ -252,7 +252,7 @@ async fn months(rig: &Rig) {
 }
 
 /// The rows of `sql` on ClickHouse as the user `reader`, sorted. `bb.` is this database.
-async fn read(rig: &Rig, sql: &str) -> Vec<String> {
+pub(crate) async fn read(rig: &Rig, sql: &str) -> Vec<String> {
     sorted(read_in_order(rig, sql).await)
 }
 
