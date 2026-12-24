@@ -471,12 +471,11 @@ fn rank(
                 warnings.push(("rank.publish.relays", "not-own-relay", message));
             }
             let pushed = floor.filter(|_| !publish.relays.is_empty());
-            let is_served = config.serve.surfaces.contains(&Surface::Relay);
             Some(RankPublishPlan {
                 secret_mode: file_mode(KeyFile::Nip85, None, &env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
-                served: is_served.then(|| config.serve.access.as_str().to_owned()),
+                served: served(config),
                 relays: publish.relays.iter().map(RelayUrl::shown).collect(),
                 first_push_events: pushed,
                 first_push_bytes: pushed.map(|events| events * ASSERTION),
@@ -537,6 +536,12 @@ fn ask<T>(
         let title = |e: bigbrotr_store::Error| e.problem().title;
         of_store.await.map_err(title)
     }))
+}
+
+/// The access mode of the relay interface, which serves the own events; `None`: it is off.
+fn served(config: &Config) -> Option<String> {
+    let is_on = config.serve.surfaces.contains(&Surface::Relay);
+    is_on.then(|| config.serve.access.as_str().to_owned())
 }
 
 /// The NIP-11 `pubkey` of each of `relays`, as the census last read it; a relay with none is not here.

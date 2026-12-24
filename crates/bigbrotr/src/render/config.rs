@@ -887,6 +887,7 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
             "key",
             vec![format!("{file}{DOT}mode {mode}"), p.key.clone()],
         ),
+        ("served", served(p.served.as_deref(), "the signing key")),
         ("relays", publish_relays(p)),
         (
             "30166",
@@ -906,6 +907,9 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
 
 /// The relays of the publication, the limits of the strictest one that gets the 30166, and each one that does not.
 fn publish_relays(p: &PublishPlan) -> Vec<String> {
+    if p.relays.is_empty() {
+        return vec!["none ([census.publish] relays is empty)".to_owned()];
+    }
     let urls: Vec<&str> = p.relays.iter().map(|r| r.url.as_str()).collect();
     let mut lines = vec![first_items("relay", &urls)];
     let to = || p.relays.iter().filter(|r| r.gets_30166);
@@ -1023,16 +1027,21 @@ fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
             }
         }
     }
-    let by_key = "the relay interface answers REQ by the service key";
-    let served = match publish.served.as_deref() {
+    let served = served(publish.served.as_deref(), "the service key");
+    [("service", service), ("served", served), ("pushed", pushed)]
+}
+
+/// Whether the relay interface answers with the events that `key` signs, and to whom.
+fn served(access: Option<&str>, key: &str) -> Vec<String> {
+    let by_key = format!("the relay interface answers REQ by {key}");
+    match access {
         None => vec!["no ([serve] surfaces has no \"relay\")".to_owned()],
         Some("private") => vec![
             format!("{by_key} (access private:"),
             "NIP-42 with a pubkey of the tokens file, or a token)".to_owned(),
         ],
         Some(access) => vec![format!("{by_key} (access {access})")],
-    };
-    [("service", service), ("served", served), ("pushed", pushed)]
+    }
 }
 
 /// The bytes of an event, what the record takes on the disk and when history stops, by the header of the seed list;

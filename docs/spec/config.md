@@ -77,6 +77,7 @@ Every key, its default and why. The meaning of each key is in the section of its
 | `[serve] allowed_origins` | `[]` | no origin may send a token; an anonymous read in `public` mode answers `*` without it | — |
 | `[serve] trusted_proxies` | `[]` | `X-Forwarded-For` is believed only from a known proxy; the `edge` subnet of the `proxy` service (without its gateway address) is trusted without this key, by the one rule of [security.md#public-mode](security.md#public-mode) | — |
 | `[serve] surfaces` | `["web", "api", "relay"]`, every surface | a surface the user does not want is turned off, not turned on | — |
+| `[serve] url` | `""`: none | the program does not know the name under which the world reaches it | — |
 
 Release: v0.3
 
@@ -636,7 +637,7 @@ Release: v0.1 (shares), v0.2 (history pool), v0.3 (`config env` block, the compu
 | `allowed_origins` | array of origins | the origins whose pages may send a token or a cookie, and any origin in `private` mode; an anonymous `GET` in `public` mode answers `*` without it ([api.md#access](api.md#access)) | v0.6 |
 | `trusted_proxies` | array of addresses or CIDR blocks | proxies whose `X-Forwarded-For` serve believes, besides the `edge` subnet without its gateway address; the per-address rate limit uses the rightmost address of `X-Forwarded-For` that is not a trusted peer. One rule: [security.md#public-mode](security.md#public-mode). A block with the prefix 0 is refused, because each client could then name itself another address; so is a block whose address has bits after its prefix, and the error writes the block | v0.6 |
 | `surfaces` | array of `"web"`, `"api"`, `"relay"`, at least one | which read surfaces serve opens; the page of the error types (`/docs/problems`) and the files of a page are in every serve, because each error leads there | v0.6 (`web`, `api`), v0.9 (`relay`) |
-| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
+| `url` | a `ws` or `wss` URL, or absent | the public URL of the relay interface, for example `wss://observatory.example.org/relay`; empty: none. serve checks the `relay` tag of a NIP-42 answer against it (with no `url` a NIP-42 answer gets `invalid:`, and a token still works); census and collect keep it out of the registry and of collection, as `relay discover` does ([census.md#sources](census.md#sources)); the kind 10002 of the monitor key names it ([nip66.md#monitor-identity](nip66.md#monitor-identity)). No role opens a connection to it, also when an old row of the registry has it, and `relay add` rejects it. `config check` refuses a value that the URL rules refuse and a list of relays that holds the `url`, and warns when `"relay"` is a surface in `public` mode with no `url`. Read by serve, census and collect ([How a change is applied](#reload)) | v0.9 |
 
 Release: per row
 
@@ -1393,10 +1394,11 @@ memory = "11GB"                      # the whole installation; computed need for
 # quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
 
 [serve]
-# access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1
+# access = "private"                 # every request needs a token (bigbrotr open); "public": anyone reads the pages, /v1 and the relay
 # allowed_origins = []
 # trusted_proxies = []
-# surfaces = ["web", "api"]
+# surfaces = ["web", "api", "relay"]
+# url = ""                           # the public address of the relay, as "wss://…/relay"; empty: none
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]

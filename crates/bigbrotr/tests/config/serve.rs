@@ -167,6 +167,7 @@ fn serve_url() {
     let public = "access = \"public\"";
     for (case, lines, warnings) in [
         ("public", public.to_owned(), 1),
+        ("public-empty", format!("{public}\nurl = \"\""), 1),
         ("public-url", format!("{public}\n{own}"), 0),
         ("public-off", format!("{public}\nsurfaces = [\"web\"]"), 0),
         ("private", "surfaces = [\"relay\"]".to_owned(), 0),

@@ -58,10 +58,11 @@ memory = "6GB"                       # the whole installation; computed need for
 # quiet_hour = "03:00"               # the daily backup and checks start here; UTC, or "03:00+09:00"
 
 [serve]
-# access = "private"                 # every request needs a token (bigbrotr open); "public": anonymous reads of pages and /v1
+# access = "private"                 # every request needs a token (bigbrotr open); "public": anyone reads the pages, /v1 and the relay
 # allowed_origins = []
 # trusted_proxies = []
-# surfaces = ["web", "api"]
+# surfaces = ["web", "api", "relay"]
+# url = ""                           # the public address of the relay, as "wss://…/relay"; empty: none
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]

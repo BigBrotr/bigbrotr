@@ -95,7 +95,7 @@ async fn live_tail_by_arrival() {
     write(
         &db,
         base + 20,
-        &[&[old.clone()], others.as_slice()].concat(),
+        &[std::slice::from_ref(&old), others.as_slice()].concat(),
     )
     .await;
     write(&db, base + 30, &[of(6)]).await;

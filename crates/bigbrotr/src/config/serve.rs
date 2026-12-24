@@ -37,8 +37,8 @@ impl File {
             DeValue::String(s) if s == "public" => Some(Access::Public),
             _ => {
                 let message = format!(
-                    "access = {}: write \"private\" (every request needs a token) or \"public\" (the pages and /v1 \
-                     answer without one)",
+                    "access = {}: write \"private\" (every request needs a token) or \"public\" (the pages, /v1 and the \
+                     archive relay answer without one)",
                     self.written(item)
                 );
                 self.error_at("serve.access", item.span().start, "access", message);
@@ -114,11 +114,13 @@ impl File {
         )
     }
 
+    /// The URL of the relay; an empty text is none.
     pub(super) fn serve_url(&mut self, item: &Item<'_>) -> Option<RelayUrl> {
         const KEY: &str = "serve.url";
         let written = self.written_relay(item);
         let fix = "write the URL at which clients reach the relay, as \"wss://observatory.example.org/relay\"";
         let read = match item.get_ref() {
+            DeValue::String(text) if text.trim().is_empty() => return None,
             DeValue::String(text) => url::typed(text).map_err(|e| match e {
                 UrlError::Userinfo => ("credentials", e.to_string()),
                 _ => ("url-rules", e.to_string()),

@@ -94,7 +94,7 @@ relays = ["wss://relay.damus.io", "wss://nos.lol"]   # where 30166, 10166, 10002
 - **The kind 0** is published with the first event; its `name` and `nip05` come from the `[identity]` table, and without them it still says what the key is ([monitor identity](#monitor-identity)).
 - **The clock.** While the clock of the host is off by more than 60 s (start value; the offset of [census.md#clock](census.md#clock)), the census signs no own event and no probe event, and collect answers no AUTH. Everything else goes on: the checks, and the sends of the events that are signed already. Signing starts again at the first offset at or under the limit. `status` names the stop (`clock off by 90 s: nothing is signed`); an offset that is not known stops nothing, and `status` says `clock offset unknown`. Why: `created_at` would be wrong, relays refuse such events (NIP-42 checks about 10 minutes; relays state a `created_at_upper_limit` of 900 s), and a refusal for this host's clock must never be stored or published as a fact of a relay.
 - **`OK true` is not proof.** A relay can answer `OK true` and not keep an event, and the deliverer reads nothing back ([own events](#own-events)). `relaypag.es` and `relay.nostr.watch`, two of the three default NIP-66 relays of nostr.watch, answered `OK true` to the 10166 and the 30166 of three new keys and dropped each one that carried an `expiration` tag ([expiration](#expiration)); they kept the same events without the tag, the form that BigBrotr publishes. A user who doubts a relay reads the events back there with a `REQ` by the signing key.
-- Events are pushed only to `[census.publish] relays`, through the dial guard, and never over a connection with an unverified certificate; from v0.9 they are also served to a `REQ` by the signing key ([own events](#own-events)).
+- Events are pushed only to `[census.publish] relays`, through the dial guard, and never over a connection with an unverified certificate; the relay interface also serves them to a `REQ` by the signing key ([own events](#own-events)).
 - `config check` shows what will go out:
 
 ```
@@ -103,6 +103,8 @@ publication
   effect    census publishes NIP-66: yes
   key       identity_key (BIGBROTR_IDENTITY_KEY_FILE) · mode 0600
             npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
+  served    the relay interface answers REQ by the signing key (access private:
+            NIP-42 with a pubkey of the tokens file, or a token)
   relays    2 relays: wss://relay.damus.io, wss://nos.lol
             strictest max_event_tags 2000
   30166     every hour per relay · about 43,200 events/day at 1,800 relays
@@ -115,7 +117,7 @@ publication
   vantage   u0 in the 10166 (auto: egress address in geo_database)
 ```
 
-This is the file above with a `[census] geo_database`. The relays of the line `30166` are the active ones with health `up`. The limits are those of the stored NIP-11 of each publish relay; one that no census has read counts as having none. A publish relay below the smallest event of a relay that answered every check has a line of its own: `left out of the 30166 delivery: wss://relay.example.org (max_event_tags 13, the smallest event has 14 tags)` ([size](#size)). The place is the one of the newest round. Without the engines these are not known, and a note says why. With the publication off the block is the one line `effect    census publishes NIP-66: no`, also with a key in place. A key file that breaks a file rule is an error (exit 2), and what the edit changes is said with every other change ([config.md#config-check](config.md#config-check)). From v0.9 a line `served` says that the relay interface answers a `REQ` by the signing key.
+This is the file above with a `[census] geo_database`. The relays of the line `30166` are the active ones with health `up`. The limits are those of the stored NIP-11 of each publish relay; one that no census has read counts as having none. A publish relay below the smallest event of a relay that answered every check has a line of its own: `left out of the 30166 delivery: wss://relay.example.org (max_event_tags 13, the smallest event has 14 tags)` ([size](#size)). The place is the one of the newest round. Without the engines these are not known, and a note says why. With the publication off the block is the one line `effect    census publishes NIP-66: no`, also with a key in place. A key file that breaks a file rule is an error (exit 2), and what the edit changes is said with every other change ([config.md#config-check](config.md#config-check)). `served` says who can read the events from the installation's own relay interface; without `"relay"` in `[serve] surfaces` it says `no`, and an empty `relays` is then an error.
 
 Release: v0.5.
 
@@ -338,7 +340,7 @@ Release: v0.5.
 Every event that the installation signs for the network is an *own event*: NIP-66 (30166, 10166, the kind 10002 and kind 0 of the signing key) and, from v0.10, NIP-85 (30382, kind 5 deletions and the kind 0 of the service key, [nip85.md#signing](nip85.md#signing)). One PostgreSQL table, `own_events`, keeps them with their exact bytes ([data.md#postgresql](data.md#postgresql)), and they leave in two ways, the same for every publication and both off by default (P12):
 
 - **Pushed** to the relays that the operator lists for that publication (`[census.publish] relays`, `[rank.publish] relays`; default empty: the program never chooses where to publish), by the delivery rules below.
-- **Served**, from v0.9, by the installation's relay interface to a `REQ` whose `authors` names one of the installation's signing keys, under the access rules of the archive relay ([api.md#archive-relay](api.md#archive-relay)).
+- **Served**, from v0.9, by the installation's relay interface to a `REQ` whose `authors` names one of the installation's signing keys, or whose `ids` name the event, under the access rules of the archive relay ([api.md#archive-relay](api.md#archive-relay)).
 
 ```mermaid
 flowchart LR

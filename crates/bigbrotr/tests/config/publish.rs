@@ -190,10 +190,12 @@ fn publish_strictest_limit() {
     };
     let (_, said) = of("two", &["wide", "close", "unread"]);
     assert_eq!(
-        &said[1..6],
+        &said[1..8],
         [
             "  key       /run/secrets/nip66_key ([census.publish] key_file) · mode 0600",
             &format!("            {NPUB}"),
+            "  served    the relay interface answers REQ by the signing key (access private:",
+            "            NIP-42 with a pubkey of the tokens file, or a token)",
             "  relays    3 relays: wss://wide.example, wss://close.example,",
             "            wss://unread.example",
             "            strictest max_event_tags 30 · max_message_length 70000",
@@ -229,4 +231,21 @@ fn publish_strictest_limit() {
     ] {
         assert!(said.contains(words), "{words}: {said}");
     }
+}
+
+/// Property: with the relay interface alone, the block says who reads the events there and that nothing is pushed.
+/// Source of truth: docs/spec/nip66.md#enable (`served`, `relays`).
+#[test]
+fn publish_served_alone() {
+    let tables = "[census.publish]\nenabled = true\n[serve]\naccess = \"public\"\n";
+    let (path, folder) = installation("publish-served", tables, &KEYS);
+    let (doc, text) = checked(&path, &folder, None);
+    let said = block(&text, "publication");
+    for line in [
+        "  served    the relay interface answers REQ by the signing key (access public)",
+        "  relays    none ([census.publish] relays is empty)",
+    ] {
+        assert!(said.iter().any(|l| l == line), "{line}: {said:?}");
+    }
+    assert_eq!(doc.publish.unwrap().served.as_deref(), Some("public"));
 }

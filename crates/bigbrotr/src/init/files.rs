@@ -76,7 +76,13 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
     ),
     (
         "serve",
-        &["access", "allowed_origins", "trusted_proxies", "surfaces"],
+        &[
+            "access",
+            "allowed_origins",
+            "trusted_proxies",
+            "surfaces",
+            "url",
+        ],
     ),
 ];
 
@@ -406,8 +412,11 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             "the daily backup and checks start here; + the offset of this machine from UTC",
         ),
         "serve.access" => of_default(
-            "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",
+            "every request needs a token (bigbrotr open); \"public\": anyone reads the pages, /v1 and the relay",
         ),
+        "serve.url" => {
+            of_default("the public address of the relay, as \"wss://…/relay\"; empty: none")
+        }
         "search.enabled" => of_default("the text index of the search; false: no index, no search"),
         "search.kinds" => of_default(
             "the kinds that people write to be read; \"all\", or a list such as [1, \"30000-30009\"]",
