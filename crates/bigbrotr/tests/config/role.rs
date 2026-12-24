@@ -475,7 +475,10 @@ fn role_starts_from_its_keys() {
 /// list. Source of truth: "What reads it" of docs/spec/census.md#seeds.
 #[test]
 fn seed_list_stops_only_its_readers() {
-    let file = write("no-seeds", &toml(&[("collect.relays", "\"discovered\""), MEMORY]));
+    let file = write(
+        "no-seeds",
+        &toml(&[("collect.relays", "\"discovered\""), MEMORY]),
+    );
     let broken = || Some(Err("cannot read seeds.txt".to_owned()));
     for seeds in [|| None, broken] {
         for (service, name) in SERVICES {

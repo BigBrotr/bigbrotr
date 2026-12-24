@@ -717,7 +717,12 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     summary(s, style, "disk", &disk);
 
     if e.collects {
-        summary(s, style, "traffic", &traffic_lines(t, c.live_month_bytes, e, &written));
+        summary(
+            s,
+            style,
+            "traffic",
+            &traffic_lines(t, c.live_month_bytes, e, &written),
+        );
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
     }
@@ -796,10 +801,7 @@ fn traffic_lines<'a>(
         let cap = written("resources.transfer_per_month");
         let _ = write!(history, ", in what live leaves of {cap} a month");
     }
-    let live = format!(
-        "live about {} a month (estimate)",
-        about_bytes(live_month)
-    );
+    let live = format!("live about {} a month (estimate)", about_bytes(live_month));
     let mut traffic = vec![live, history];
     if let Some(download) = &e.history_download {
         let end = match download.cause {

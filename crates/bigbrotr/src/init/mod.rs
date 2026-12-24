@@ -185,8 +185,14 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     if !args.yes && !asks {
         return Err(needs_yes(args));
     }
-    let seeds = crate::config::seeds::given(Seeds::load())
-        .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    let seeds = match Seeds::load() {
+        Some(seeds) => seeds,
+        None => Err(format!(
+            "this build ships no seed list (config/seeds.txt) and {} names none",
+            crate::config::seeds::ENV
+        )),
+    }
+    .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
     let (uid, gid) = owner::of_a_new_installation();
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),

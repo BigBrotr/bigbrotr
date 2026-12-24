@@ -218,7 +218,11 @@ async fn applied_states() {
     f.write("bigbrotr.toml", &canary);
     f.says("a key of the census", &["census", "serve"], false);
     f.write("bigbrotr.toml", &TOML.replace("11GB", "12GB"));
-    f.says("a key of three roles", &["collect", "serve", "maintain"], false);
+    f.says(
+        "a key of three roles",
+        &["collect", "serve", "maintain"],
+        false,
+    );
     f.write("bigbrotr.toml", &comment);
     f.says("a comment", &[], false);
 
@@ -227,7 +231,11 @@ async fn applied_states() {
     f.runs(&f.load("")).await;
     f.says("an edit, both commands", &[], true);
     f.write("bigbrotr.toml", TOML);
-    f.says("both commands, then taken back", &["collect", "serve"], false);
+    f.says(
+        "both commands, then taken back",
+        &["collect", "serve"],
+        false,
+    );
     f.config_env();
     f.runs(&a).await;
 
@@ -307,7 +315,10 @@ async fn apply_line_is_the_one_way() {
     f.config_env();
     let text = shown();
     let file = text.lines().find(|l| l.starts_with("file "));
-    assert!(file.unwrap().ends_with(" · not applied: collect, serve"), "{text}");
+    assert!(
+        file.unwrap().ends_with(" · not applied: collect, serve"),
+        "{text}"
+    );
     let apply = format!(
         "\napply       {WAY}\n            it restarts collect and serve: live sockets close for a few\n            \
          seconds, and the gap is fetched again as req\n"

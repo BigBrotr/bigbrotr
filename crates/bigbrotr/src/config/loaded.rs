@@ -9,8 +9,8 @@ use bigbrotr_store::disk;
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR, Relays,
-    SOCKET, TOR, WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
+    Relays, SOCKET, TOR, WORKING_MEMORY,
 };
 
 /// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names a secret file gives its path, and

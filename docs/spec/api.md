@@ -1581,6 +1581,7 @@ The CLI prints `bigbrotr.problem/1` with the types above where they apply (`not-
 | `census-lock-lost` | 503 | 1 | the census lost its lock |
 | `no-status` | 503 | 1 | no status row yet |
 | `status-row` | 500 | 1 | a status row that cannot be read |
+| `serve-unavailable` | 503 | 1 | `bigbrotr open`: serve does not answer, or another program has its port |
 | `relay-unreachable` | 503 | 1 | a probe with no class ([collect.md#class](collect.md#class)): the relay gave no answer to measure |
 | `relay-timeout` | 504 | 1 | a probe with no class in its time |
 | `relay-refused`, `host-paused`, `probe-limit` | 429 | 1 | a probe with no class: the relay refused this installation; its host is paused after a refusal; the shared connections of this hour are used |

@@ -27,7 +27,7 @@ use tokio::sync::oneshot;
 
 use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
-use crate::config::seeds::Seeds;
+use crate::config::seeds::{self, Seeds};
 use crate::config::serve::{NO_PROXY, public_without_proxy};
 use crate::config::{self, Config, Derived, Service, Start};
 use crate::deploy::env;
@@ -142,6 +142,12 @@ async fn run(
         .await
         .map_err(|e| Failure::read(&e))?;
     let installation = installation(start, pg).await?;
+    if start.derived.is_none() {
+        tracing::warn!(
+            "serve has no seed list that it can read ({}): /v1/config and its page have no plan of collect",
+            seeds::ENV
+        );
+    }
     let edge = trust.edge.is_some();
     let app = match &secrets.public {
         None => App::private(access, operator, installation),

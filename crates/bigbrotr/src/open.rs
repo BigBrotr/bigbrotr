@@ -1,23 +1,35 @@
-//! `bigbrotr open` (docs/spec/cli.md#short-commands): the login link of the pages, from the tokens file. It starts no
-//! browser and no other process, whose arguments every user of the host could read, and it asks nothing of serve.
+//! `bigbrotr open` (docs/spec/cli.md#short-commands): the login link of the pages, from the tokens file, once serve
+//! answers. It starts no browser and no other process, whose arguments every user of the host could read.
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
-use bigbrotr_core::doc::Sought;
+use bigbrotr_core::doc::{ProblemType, Sought};
 use bigbrotr_core::shell_word;
+use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_serve::tokens::{self, OPS, Token};
 use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::Request;
+use hyper::header::USER_AGENT;
 use schemars::JsonSchema;
 use serde::Serialize;
 
 use crate::cli::{Failure, Out};
 use crate::deploy::env;
+use crate::https;
 
 /// The variable that names the tokens file (docs/spec/config.md#serve).
 const VARIABLE: &str = "BIGBROTR_TOKENS_FILE";
 /// The name of the file in the folder of the secrets.
 pub(crate) const FILE: &str = "serve_tokens";
+/// serve on the network of Compose, where the `cli` service finds it: 127.0.0.1 is the container itself there.
+const IN_COMPOSE: &str = "serve:7070";
+/// The longest wait for its answer.
+const WITHIN: Duration = Duration::from_secs(5);
+/// Its answer has the routes of the API, some KiB.
+const ANSWER_MAX: usize = 1024 * 1024;
 
 /// `bigbrotr.open/1`: the login link of one token. It holds the secret of the token.
 #[derive(Debug, Serialize, JsonSchema)]
@@ -53,8 +65,64 @@ pub(crate) fn command(name: Option<&str>, out: &Out) -> Result<u8, Failure> {
             vec![format!("bigbrotr open --token {}", shell_word(first))],
         ));
     };
-    let doc = document(token, &env::http_port(), env::public_name());
+    let port = env::http_port();
+    let address = if in_cli_service() {
+        IN_COMPOSE.to_owned()
+    } else {
+        format!("127.0.0.1:{port}")
+    };
+    let runtime = match crate::runtime(out) {
+        Ok(runtime) => runtime,
+        Err(code) => return Ok(code),
+    };
+    runtime.block_on(answers(&address))?;
+    let doc = document(token, &port, env::public_name());
     Ok(out.document(&doc, |_| text(&doc)))
+}
+
+/// Whether the serve of an installation is behind `address`: a link that leads nowhere, or to another program, which would
+/// get the token, is not given. The request has no token for the same reason, so in `private` mode the answer is a problem
+/// document.
+async fn answers(address: &str) -> Result<(), Failure> {
+    let no_serve = |title: String, detail: &str, fix: &[&str]| {
+        let fix = fix.iter().map(|&line| line.to_owned()).collect();
+        Failure::unavailable(ProblemType::ServeUnavailable, title, detail.to_owned(), fix)
+    };
+    let client = https::client()
+        .map_err(|why| Failure::internal("the HTTP client does not start".into(), why))?;
+    let request = Request::get(format!("http://{address}/v1"))
+        .header(USER_AGENT, bigbrotr_net::USER_AGENT)
+        .body(Full::default())
+        .map_err(|e| Failure::internal("the request is not valid".into(), e.to_string()))?;
+    let asked = async {
+        let answer = client.request(request).await.ok()?;
+        let body = Limited::new(answer.into_body(), ANSWER_MAX).collect().await;
+        // An answer that breaks off is one of a program that speaks: not that of serve.
+        Some(body.map(|b| b.to_bytes()).unwrap_or_default())
+    };
+    let Ok(Some(body)) = tokio::time::timeout(WITHIN, asked).await else {
+        return Err(no_serve(
+            "serve does not run".into(),
+            &format!(
+                "nothing answers at {address}, so a login link would lead nowhere; a serve that starts answers after \
+                 some seconds"
+            ),
+            &["docker compose up -d serve", "docker compose logs serve"],
+        ));
+    };
+    let doc: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+    let format = doc["format"].as_str().unwrap_or_default();
+    if format.starts_with("bigbrotr.") {
+        return Ok(());
+    }
+    Err(no_serve(
+        format!("another program answers at {address}"),
+        "it is not serve, and a login link would give it your token",
+        &[
+            "set BIGBROTR_HTTP_PORT in .env to a port that is free",
+            "docker compose up -d serve",
+        ],
+    ))
 }
 
 fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {

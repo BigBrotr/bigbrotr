@@ -784,19 +784,22 @@ impl File {
         if let Some(Service::Migrate | Service::Maintain) = self.service {
             return None;
         }
-        match seeds::given(seeds) {
-            Ok(seeds) => {
+        let why = match seeds {
+            Some(Ok(seeds)) => {
                 let derived = Derived::of(config, config.memory?, self.today, &seeds);
                 self.phase_two(config, &derived, &seeds);
-                Some(derived)
+                return Some(derived);
             }
-            Err(why) => {
-                if self.service != Some(Service::Serve) {
-                    self.no_seeds(why);
-                }
-                None
-            }
+            Some(Err(why)) => why,
+            None => format!(
+                "this build ships no seed list (config/seeds.txt) and {} names none",
+                seeds::ENV
+            ),
+        };
+        if self.service != Some(Service::Serve) {
+            self.no_seeds(why);
         }
+        None
     }
 
     /// Whether every key of `paths` is read here: a check across keys runs only then.
@@ -868,18 +871,17 @@ impl File {
         self.warnings.push(f);
     }
 
-    /// The seed list cannot be read: the census has no candidate and no canary, and nothing can be estimated for the
-    /// others, so the file is refused.
+    /// The seed list cannot be read: nothing can be estimated, so the file is refused.
     fn no_seeds(&mut self, why: String) {
-        let needs = match self.service {
-            Some(Service::Census) => "the census takes its first relays and its canaries from it",
-            _ => "the memory need and the estimates read its header",
-        };
         let f = self.finding(
             "collect.relays",
             self.at("collect.relays"),
             NO_SEEDS,
-            format!("{why}; {needs}: set {} to a seed list file", seeds::ENV),
+            format!(
+                "{why}; the memory need and the estimates read its header: set {} to a \
+                 seed list file",
+                seeds::ENV
+            ),
         );
         self.errors.push(f);
     }
