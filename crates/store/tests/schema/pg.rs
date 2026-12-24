@@ -650,7 +650,9 @@ async fn due_urls(
     networks: &[Network],
     limit: i64,
 ) -> Vec<String> {
-    let rows = candidate::due(pg, t(at), networks, &[], limit).await.unwrap();
+    let rows = candidate::due(pg, t(at), networks, &[], limit)
+        .await
+        .unwrap();
     rows.iter().map(|c| c.url.as_str().to_owned()).collect()
 }
 
