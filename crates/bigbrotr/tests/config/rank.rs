@@ -107,11 +107,11 @@ fn rank_publish_errors() {
         ),
         (
             "no-relay",
-            format!("{}[serve]\nsurfaces = [\"web\"]\n", publishing(&[SEED], "")),
+            publishing(&[SEED], ""),
             &secret[..],
             "publish-relays",
             8,
-            "add \"relay\" to surfaces",
+            "the relay interface does not serve them yet",
         ),
         (
             "npub1x",
@@ -284,10 +284,7 @@ fn rank_publish_check_block() {
             &service,
         ];
         lines.extend([new].into_iter().filter(|l| !l.is_empty()));
-        lines.extend([
-            "  served    the relay interface answers REQ by the service key (access private:",
-            "            NIP-42 with a pubkey of the tokens file, or a token)",
-        ]);
+        lines.push("  served    no: the relay interface does not serve them yet");
         lines.extend(pushed);
         lines.push(floor);
         lines.into_iter().map(str::to_owned).collect::<Vec<_>>()

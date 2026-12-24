@@ -4,7 +4,6 @@
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Level, PubKey, sign};
-use bigbrotr_serve::settings::Surface;
 use toml::de::DeValue;
 
 use super::{Config, File, Item, kinds};
@@ -70,15 +69,9 @@ impl File {
     /// the publication needs.
     pub(super) fn ranking(&mut self, config: &Config) {
         let publish = &config.rank.publish;
-        let is_served = config.serve.surfaces.contains(&Surface::Relay);
-        if self.reads(&["serve.surfaces"])
-            && publish.enabled
-            && publish.relays.is_empty()
-            && !is_served
-        {
-            let message = "enabled = true with no relays, and surfaces of [serve] has no \"relay\", so no NIP-85 event \
-                           reaches a reader; write relays = [\"wss://…\"] in [rank.publish], add \"relay\" to \
-                           surfaces, or write enabled = false";
+        if publish.enabled && publish.relays.is_empty() {
+            let message = "enabled = true with no relays, so no NIP-85 event reaches a reader: the relay interface does \
+                           not serve them yet; write relays = [\"wss://…\"] in [rank.publish], or enabled = false";
             let f = self.finding(ENABLED, self.at(ENABLED), "publish-relays", message.into());
             self.errors.push(f);
         }

@@ -379,8 +379,6 @@ pub(crate) struct RankPublishPlan {
     pub(crate) service_key: String,
     /// Why it is not the service key of the newest run that has one; `null`: it is the same, or the runs were not read.
     pub(crate) service_key_new: Option<String>,
-    /// The access mode of the relay interface that serves them; `null`: `[serve] surfaces` has no `"relay"`.
-    pub(crate) served: Option<String>,
     /// The relays that the census pushes to; `[]`: the relay interface alone serves them.
     pub(crate) relays: Vec<String>,
     /// The events of the first push, by the floor set of `last_run`; `null`: it is not known, or nothing is pushed.

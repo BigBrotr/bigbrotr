@@ -887,7 +887,7 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
             "key",
             vec![format!("{file}{DOT}mode {mode}"), p.key.clone()],
         ),
-        ("served", served(p.served.as_deref(), "the signing key")),
+        ("served", served(p.served.as_deref())),
         ("relays", publish_relays(p)),
         (
             "30166",
@@ -1027,13 +1027,17 @@ fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
             }
         }
     }
-    let served = served(publish.served.as_deref(), "the service key");
-    [("service", service), ("served", served), ("pushed", pushed)]
+    let served = "no: the relay interface does not serve them yet".to_owned();
+    [
+        ("service", service),
+        ("served", vec![served]),
+        ("pushed", pushed),
+    ]
 }
 
-/// Whether the relay interface answers with the events that `key` signs, and to whom.
-fn served(access: Option<&str>, key: &str) -> Vec<String> {
-    let by_key = format!("the relay interface answers REQ by {key}");
+/// Whether the relay interface answers with the events of the monitor, and to whom.
+fn served(access: Option<&str>) -> Vec<String> {
+    let by_key = "the relay interface answers REQ by the signing key";
     match access {
         None => vec!["no ([serve] surfaces has no \"relay\")".to_owned()],
         Some("private") => vec![

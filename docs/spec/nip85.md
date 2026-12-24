@@ -53,7 +53,7 @@ ranking
   floor     81,855 keys above the uniform score in run 412
 ```
 
-Without `"relay"` in `[serve] surfaces`, `served` says `no`, and an empty `relays` is an error. `service` is new when the last run with publication on had another service key, or when no run had one; `floor` is the one of the last run that converged, or `not known`. Without the engines a note says that the runs are not read.
+Until the relay interface serves these events ([how they are served](#serve)), `served` says `no`, and an empty `relays` is an error. `service` is new when the last run with publication on had another service key, or when no run had one; `floor` is the one of the last run that converged, or `not known`. Without the engines a note says that the runs are not read.
 
 With a relay that is not the operator's own:
 
