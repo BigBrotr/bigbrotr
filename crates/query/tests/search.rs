@@ -427,19 +427,23 @@ async fn newest_first() {
     for (fields, cond) in cases {
         let scan = common::direct(&db, &cond).await;
         let f = filter(&format!("{{{fields}, \"limit\": 60}}"));
+        let mut bounds = Vec::new();
         for q in [&q, &visitor] {
             let pages = pages(q, &f, ANSWER, 4).await;
             let got: Vec<String> = pages.iter().flat_map(common::ids_of).collect();
             assert_eq!(got, scan[..scan.len().min(240)], "{fields}");
             assert!(pages.iter().all(|p| p.page.plan == "search"), "{fields}");
-            assert!(
-                pages[0].matching_at_most >= Some(count(&scan)),
-                "{fields}: {:?}",
-                pages[0].matching_at_most
-            );
+            bounds.push(pages[0].matching_at_most);
             let ended = pages.last().unwrap().page.next.is_none();
             assert_eq!(ended, scan.len() <= 240, "{fields}");
         }
+        assert_eq!(bounds[0], bounds[1], "{fields}");
+        // no bound where its count costs more than the page: the dates
+        let is_bound = |n: u64| n >= count(&scan);
+        assert!(
+            bounds[0].map_or(cond.contains("BETWEEN"), is_bound),
+            "{fields}: {bounds:?}"
+        );
     }
 }
 

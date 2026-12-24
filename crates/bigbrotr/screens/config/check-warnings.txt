@@ -22,8 +22,8 @@ collect     needs 2.46 of its 2.48 GB
             history pool 400 (room for 2,250 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
@@ -31,6 +31,12 @@ traffic     live about 2.2 TB a month (estimate)
 estimate    at most 414 B per event · history at most 580 GB once
             then at most 38 GB a month
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none · notify off · heartbeat off
