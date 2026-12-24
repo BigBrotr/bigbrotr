@@ -3187,12 +3187,13 @@ async fn search_memory_stop() {
         assert_eq!(shown().await["state"], "ready", "an old failure is no stop");
 
         let sql = if step == "insert" {
-            "INSERT INTO system.query_log (type, event_date, event_time, query_kind, current_database, query, \
-             exception_code) SELECT 'ExceptionWhileProcessing', today(), now(), 'Insert', currentDatabase(), \
+            "INSERT INTO system.query_log (type, event_date, event_time, event_time_microseconds, query_kind, \
+             current_database, query, exception_code) \
+             SELECT 'ExceptionWhileProcessing', today(), now(), now64(6), 'Insert', currentDatabase(), \
              'INSERT INTO `events`(`kind`,`content`) FORMAT RowBinary', 241"
         } else {
-            "INSERT INTO system.part_log (event_type, event_date, event_time, database, table, error) \
-             SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241"
+            "INSERT INTO system.part_log (event_type, event_date, event_time, event_time_microseconds, database, \
+             table, error) SELECT 'MergeParts', today(), now(), now64(6), currentDatabase(), 'events', 241"
         };
         db.clickhouse().query(sql).execute().await.unwrap();
         // The engine counts the failure, as it does with that of a write.

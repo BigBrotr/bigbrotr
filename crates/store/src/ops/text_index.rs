@@ -260,19 +260,24 @@ impl<'a> TextIndex<'a> {
         // The logs are written some seconds late, and a new server has no table of a log before its first flush.
         self.run("SYSTEM FLUSH LOGS query_log, part_log").await?;
         let from = since.max(SystemTime::now() - LOOK_BACK);
-        let from = from.duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let window = format!("event_date >= toDate({from}) AND event_time >= toDateTime({from})");
+        let from = from.duration_since(UNIX_EPOCH).unwrap_or_default();
+        // To the microsecond: a failure in the second of `since`, but before it, is one of the time before a restart.
+        let window = format!(
+            "event_date >= toDate({}) AND event_time_microseconds >= fromUnixTimestamp64Micro({})",
+            from.as_secs(),
+            from.as_micros()
+        );
         let first: Option<(String, i64)> = self
             .store
             .clickhouse()
             .query(&format!(
-                "SELECT step, at * 1000 FROM (\
+                "SELECT step, toUnixTimestamp64Milli(at) FROM (\
                  SELECT if(event_type = 'MergeParts', 'merge', 'build') AS step, \
-                 toInt64(toUnixTimestamp(event_time)) AS at FROM system.part_log \
+                 event_time_microseconds AS at FROM system.part_log \
                  WHERE {window} AND database = currentDatabase() AND table = 'events' \
                  AND event_type IN ('MergeParts', 'MutatePart') AND error = {OUT_OF_MEMORY} \
                  UNION ALL \
-                 SELECT 'insert', toInt64(toUnixTimestamp(event_time)) FROM system.query_log \
+                 SELECT 'insert', event_time_microseconds FROM system.query_log \
                  WHERE {window} AND type IN ('ExceptionBeforeStart', 'ExceptionWhileProcessing') \
                  AND exception_code = {OUT_OF_MEMORY} AND {INSERTS}\
                  ) ORDER BY at LIMIT 1"

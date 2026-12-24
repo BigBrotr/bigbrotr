@@ -1084,7 +1084,7 @@ async fn engine_unreadable_halves() {
 
     assert_eq!(pool.credit().get(), before / 2);
     let why = metrics.engines.answer().unwrap_err();
-    assert!(why.contains("read the governor signals"), "{why}");
+    assert!(why.starts_with("ClickHouse refused a statement: "), "{why}");
     let r = row::read(db.postgres()).await.unwrap().unwrap();
     assert_eq!((r.at, r.p, r.m, r.l), (time(t), None, None, None));
     assert_eq!(r.disk_free, known.disk_free, "the last read, not 0");

@@ -261,17 +261,25 @@ async fn health_gives_the_last_look() {
     let nothing = |at: &str| Err(format!("census is not ready: nothing answers at {at}"));
     let closed = "127.0.0.1:0";
     assert_eq!(asked(Role::Census, closed).await, nothing(closed));
-    let (other, at) = {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let at = listener.local_addr().unwrap().to_string();
-        (listener, at)
-    };
-    let hangs = tokio::join!(asked(Role::Census, &at), async {
-        let (mut client, _) = other.accept().await.unwrap();
-        client.write_all(b"SSH-2.0-other\r\n").await.unwrap();
-        other.accept().await
-    });
-    assert_eq!(hangs.0, nothing(&at));
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let at = other.local_addr().unwrap().to_string();
+    for greets in [true, false] {
+        // The clock goes on at once when nothing is left to do but the wait for an answer.
+        tokio::time::pause();
+        let program = async {
+            let (mut client, _) = other.accept().await.unwrap();
+            if greets {
+                client.write_all(b"SSH-2.0-other\r\n").await.unwrap();
+            }
+            std::future::pending::<()>().await
+        };
+        let said = tokio::select! {
+            said = asked(Role::Census, &at) => said,
+            () = program => unreachable!("it never ends"),
+        };
+        assert_eq!(said, nothing(&at), "{greets}");
+        tokio::time::resume();
+    }
 }
 
 // Property: a process beside the role asks at the address where it listens, by the loopback address when that is every
