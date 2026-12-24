@@ -906,7 +906,8 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
 // day that no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is
 // open again. A day that has not ended is never closed. A running import keeps the day open the same way while it holds
-// its own job lock, and with that lock free while an insert with an id of its run still runs. The days come oldest
+// its own job lock, and with that lock free while its number is open, which no release takes before the engine has ended
+// the insert of the dead process; with neither, a run that nobody ended closes the day. The days come oldest
 // first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
 // docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on chosen insert days, the mark read
 // with `Store::collect_clean`, and the locks taken here.
@@ -994,7 +995,12 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1]
     );
-    // Its process dies in an insert: the lock is free, and D + 2 stays open until the engine has ended the insert.
+    // Its process dies in an insert under the number 101: the lock is free, and D + 2 stays open until the engine has
+    // ended the insert and the number is released.
+    db.postgres()
+        .batch_execute("INSERT INTO open_epoch (epoch, writer) VALUES (101, 'import:7')")
+        .await
+        .unwrap();
     let id = import_id(&db, 7, &token(&db).await);
     insert_of_a_dead_client(&db, db.clickhouse().clone(), &id, 1_800_000_000).await;
     drop(import);
@@ -1015,7 +1021,18 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1]
     );
+    let released = async || {
+        let freed = db.store().free_stopped_writers(SystemTime::now()).await;
+        let numbers = freed.unwrap().into_iter().map(|(_, n)| n.unwrap());
+        numbers.sum::<u64>()
+    };
+    assert_eq!(released().await, 0);
     kill(&db, &id).await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1]
+    );
+    assert_eq!(released().await, 1);
     assert_eq!(
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1, D + 2, D + 3]
@@ -1230,8 +1247,7 @@ async fn open_days_checked() {
     assert!(!finding.detail.contains("stored"), "{finding:?}");
 }
 
-// Property (restricted): with no import that stopped before its end, the day closure reads no system table of
-// ClickHouse. As the user `census`, which has no grant
+// Property (restricted): the day closure reads no system table of ClickHouse. As the user `census`, which has no grant
 // on `system.processes` (its read is ACCESS_DENIED), `closed_days` closes D and D + 1 where collect never ran, no day
 // after a collect that went with no clean end, and both again after a clean stop. Source of truth: the grants of
 // migrations/clickhouse, the lock taken and the mark set by a chain that ends normally here.
