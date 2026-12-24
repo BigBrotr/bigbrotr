@@ -1765,6 +1765,65 @@ async fn statistics_jobs() {
     }
 }
 
+// maintain::month_end_waits_for_space. Property: when the disk has no room for the run of a table at a month end, that run
+// does not start and its table stays as it is; `status` names the table, the space that it needs and what is missing, and
+// the job is due again within an hour; with room the run works, and `status` names nothing. Source of truth:
+// docs/spec/statistics.md#author-dist and docs/spec/flow.md#disk (5/3 of `disk_free_min`), `derived`.
+#[tokio::test]
+async fn month_end_waits_for_space() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let may = u64::try_from(JUNE / 1000).unwrap() - 20 * 86_400;
+    for (n, at_ms) in [(0, day(-1)), (100, day(0))] {
+        let events = [list(1, may + n, &[2, 3])];
+        Box::pin(import_at(&db, at_ms + 12 * HOUR_MS, [seen(&events, relay)])).await;
+    }
+    let mut m = working(&db, no_target()).await;
+    until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    let (started, _) = until_idle(&mut m, day(1) + 15 * MINUTE_MS).await;
+    assert!(started.contains(&"statistics"), "{started:?}");
+    let of_table = ["author_dist"];
+    assert_eq!(done(&db, &of_table).await, [JUNE / DAY_MS - 1]);
+    let waits = async || status(&db).await.fields["waits_for_space"].clone();
+    assert_eq!(waits().await, json!(null));
+
+    // 3 EB: more than any disk of a test.
+    let min = 3_000_000_000_000_000_000;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let set = |m: &mut Maintain<'_>, min: u64| {
+        let with = Arc::get_mut(&mut m.jobs.with).unwrap();
+        with.config.disk_free_min = DiskFreeMin::Bytes(min);
+    };
+    set(&mut m, min);
+    let (started, now) = until_idle_with(&db, &mut m, day(1) + 180 * MINUTE_MS).await;
+    assert!(started.contains(&"monthly"), "{started:?}");
+    let total: u64 = (db.clickhouse())
+        .query("SELECT max(total_space) FROM system.disks")
+        .fetch_one()
+        .await
+        .unwrap();
+    let wait = waits().await;
+    assert_eq!(wait["table"], "author_dist", "{wait}");
+    let need = wait["need_bytes"].as_u64().unwrap();
+    // Two follows and the row of the list itself, and those of the list before it.
+    assert!(need > 0 && need.is_multiple_of(64), "{wait}");
+    let guard = min / 3 * 5 + need;
+    let missing = wait["missing_free_bytes"].as_u64().unwrap();
+    assert!((guard - total..=guard).contains(&missing), "{wait}");
+    let jobs = next(&db).await;
+    let &(_, again) = jobs.iter().find(|(job, _)| job == "monthly").unwrap();
+    assert!(again > now && again <= now + HOUR_MS, "{again}");
+    assert_eq!(done(&db, &of_table).await, [JUNE / DAY_MS - 1]);
+
+    set(&mut m, 1);
+    let (started, _) = until_idle_with(&db, &mut m, again).await;
+    assert!(started.contains(&"monthly"), "{started:?}");
+    assert_eq!(done(&db, &of_table).await, [JUNE / DAY_MS]);
+    assert_eq!(waits().await, json!(null));
+}
+
 /// A kind 3 list of the test key `author` that names the test keys `follows`.
 fn list(author: usize, created_at: u64, follows: &[usize]) -> Event {
     let keys = keys();

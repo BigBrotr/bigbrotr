@@ -429,9 +429,7 @@ impl Maintain<'_> {
             let written = match engine.of(disk::partitions(self.store)).await {
                 None => return self.coordination.growth_per_day(now).await,
                 Some(Ok(parts)) => {
-                    let bytes = parts
-                        .iter()
-                        .fold(0, |sum: u64, p| sum.saturating_add(p.bytes));
+                    let bytes = disk::table_bytes(&parts);
                     self.coordination.put_disk_day(now, bytes).await
                 }
                 Some(Err(e)) => Err(e),

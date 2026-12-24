@@ -52,9 +52,9 @@ struct Groups {
     count: &'static str,
 }
 
-/// The most bytes on disk that `<table>_part` takes for a row of the lists, with the parts that its merges replace: they
-/// stay for minutes (docs/spec/statistics.md#author-dist).
-const ROW_BYTES: u64 = 80;
+/// The most bytes on disk that `<table>_part` takes for a row of the lists, with the parts that its merges replace (start
+/// value, docs/spec/statistics.md#lists-once).
+const ROW_BYTES: u64 = 64;
 
 pub const TABLES: [Table; 2] = [
     Table {

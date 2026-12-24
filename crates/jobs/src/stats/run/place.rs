@@ -113,7 +113,10 @@ pub async fn exchange(store: &Store, next: Next) -> Result<(), Error> {
 /// apart, or the engine adds them up, until the last statement of the step reads them (docs/spec/statistics.md#parts).
 pub(crate) async fn part(store: &Store, table: &str, form: &str) -> Result<(), Error> {
     drop_part(store, table).await?;
-    let create = format!("CREATE TABLE {table}_part {form} SETTINGS storage_policy = 'derived'");
+    // The parts that a merge replaced go at once: nobody restores a working table after a power loss.
+    let create = format!(
+        "CREATE TABLE {table}_part {form} SETTINGS storage_policy = 'derived', old_parts_lifetime = 0"
+    );
     run(store, &create, table, "create_part").await
 }
 

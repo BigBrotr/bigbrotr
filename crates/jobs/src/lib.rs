@@ -126,11 +126,15 @@ impl std::fmt::Display for Error {
                 table,
                 need,
                 missing,
-            }) => write!(
-                f,
-                "{table} needs {need} bytes of free space for its working table, {missing} more than there is above the \
-                 history guard"
-            ),
+            }) => {
+                let megabytes = |bytes: &u64| bytes.div_ceil(1_000_000);
+                write!(
+                    f,
+                    "{table} waits for {} MB of free space, {} MB more than the disk has above the history guard",
+                    megabytes(need),
+                    megabytes(missing)
+                )
+            }
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
             Error::Graph(e) => write!(f, "the graph of the ranking: {e}"),
