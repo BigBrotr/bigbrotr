@@ -1,9 +1,9 @@
 //! The history runner against replay relays and the engines of compose.yaml, wired as the role wires it: the actors,
 //! the admission stage with its hub, the chain of the writer as the SQL user `collect`, and `Runner`. The clock of the
 //! plan is the test's: each step reads it once and moves it on by `STEP_S`, so a window closes 10 min after its last
-//! session at the next step, and the test counts the steps. A test can give the actors and the host table the plan's
-//! clock as their wall clock (`PlanNet`), so a refusal pause ends after its time of plan steps. The record is read with
-//! the SQL of this file.
+//! session at the next step, and the test counts the steps. The host table counts its requests on that clock too, and a
+//! test can give it to the actors and the table as their wall clock, so a refusal pause ends after its time of plan
+//! steps (`PlanNet`). The record is read with the SQL of this file.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
