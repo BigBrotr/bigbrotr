@@ -141,7 +141,7 @@ pub struct CollectPlan {
     pub live_pool_bytes: u64,
     /// The cap of the history credit: 1/8 of the rest, at most 1 GB.
     pub history_cap_bytes: u64,
-    /// The total cold buffer quota: 1/8 of the rest, at most 512 MB.
+    /// The total cold buffer quota: 1/8 of the rest, half of it for each lane, live and history.
     pub cold_total_bytes: u64,
     /// The cold quota of one relay in each lane, live and history: 1/16 of the total, from 2 MiB to 32 MB.
     pub cold_per_relay_bytes: u64,

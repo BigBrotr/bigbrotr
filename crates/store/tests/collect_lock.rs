@@ -1221,6 +1221,51 @@ async fn fenced_lane_stops_no_other_collect() {
     assert_eq!(epochs(&db).await, 3);
 }
 
+// Property (race): a second collect that starts holds the lock of a lane for a moment, before it finds the collect lock
+// held and ends. A lane that opens its session again just then waits for that lock and goes on, so the running collect
+// does not end. Source of truth: the lane lock, which this test holds as such a start does, the waits for it in
+// `pg_locks`, and the `batch` rows by SQL.
+#[tokio::test]
+async fn a_start_beside_a_lost_session_stops_no_lane() {
+    for (lane, key) in [(Lane::Live, b"bblalive"), (Lane::Bulk, b"bblabulk")] {
+        let key = i64::from_be_bytes(*key);
+        let db = TempDb::new().await;
+        let lock = db.store().collect_lock().await.unwrap();
+        let mut w = db.store().collect_writers(lock).await.unwrap();
+        w.live.commit(&empty(1)).await.unwrap();
+        w.bulk.commit(&empty(2)).await.unwrap();
+        assert_eq!(holders(&db, key, true).await, 1);
+        let pg = db.postgres();
+        let hold = format!("SELECT pg_advisory_lock({key})");
+        within(
+            "the start holds the lock of the lane",
+            pg.execute(&hold, &[]),
+        )
+        .await
+        .unwrap();
+        let mut lost = match lane {
+            Lane::Live => w.live,
+            Lane::Bulk => w.bulk,
+        };
+        let goes_on = tokio::spawn(async move { commit_after_end(&mut lost, &empty(3)).await });
+        within("the lane waits, or ended", async {
+            let sql = format!(
+                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                 AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+                 AND (classid::bigint << 32) | objid::bigint = {key}"
+            );
+            let waits = async || -> i64 { pg.query_one(&sql, &[]).await.unwrap().get(0) };
+            while !goes_on.is_finished() && waits().await < 1 {}
+        })
+        .await;
+        pg.execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .unwrap();
+        goes_on.await.unwrap().unwrap();
+        assert_eq!(epochs(&db).await, 3, "{lane:?}");
+    }
+}
+
 // Property: when both sessions end and another collect takes the lock, neither lane of the first one writes again, also
 // after the second one is gone. Source of truth: the `batch` rows by SQL, docs/spec/collect.md#collect-fence.
 #[tokio::test]

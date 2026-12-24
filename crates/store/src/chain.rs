@@ -28,7 +28,7 @@ use crate::writer::{
     Stream, Transition, Writer,
 };
 
-/// The total cold quota without a configuration.
+/// The cold quota of a writer without a configuration.
 pub const COLD_QUOTA_MAX: u64 = 512_000_000;
 /// The first wait after a failed commit; each next failure doubles it, up to `RETRY_MAX`.
 const RETRY_FIRST: Duration = Duration::from_millis(100);

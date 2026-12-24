@@ -1046,12 +1046,12 @@ impl Held {
             // collect opens for the same lane finds it free.
             share(client, false).await?;
             fence(client, Some(token)).await?;
-            self.last = Some(take(client, self.lane, self.last).await?);
+            self.last = Some(take(client, self.lane, self.last, false).await?);
             return Ok(());
         }
         // Kept before the rest: after an error below, this backend can still hold the locks while it ends, and the next
         // take waits for it as for its own.
-        self.last = Some(take(client, self.lane, self.last).await?);
+        self.last = Some(take(client, self.lane, self.last, true).await?);
         share(client, true).await?;
         let token = fence(client, None).await?;
         // The first take of this writer clears the clean-stop mark, before the request that opened the connection: from
@@ -1246,8 +1246,15 @@ async fn fence(client: &Client, kept: Option<&str>) -> Result<String, Error> {
 
 /// Takes the lock of `lane` on `client`; `last` is the backend that held it for this writer before. That backend can
 /// still hold it while it ends (it ends at the latest when a statement of it reaches `statement_timeout`): its end is
-/// waited for, up to `LOCK_WAIT_MS`, in PostgreSQL. A hold by any other backend is `CollectLocked`.
-async fn take(client: &Client, lane: Lane, last: Option<Backend>) -> Result<Backend, Error> {
+/// waited for, up to `LOCK_WAIT_MS`, in PostgreSQL. A hold by any other backend is `CollectLocked` for the `first`
+/// session of a writer. A later one waits for it too: it has the collect lock and the token of its writer, so nobody
+/// keeps the lane against it, and the holder is a collect that starts, finds the collect lock held and goes.
+async fn take(
+    client: &Client,
+    lane: Lane,
+    last: Option<Backend>,
+    first: bool,
+) -> Result<Backend, Error> {
     let at = "take the collect lock";
     let key = Key::lane(lane);
     let row = client
@@ -1281,12 +1288,12 @@ async fn take(client: &Client, lane: Lane, last: Option<Backend>) -> Result<Back
             pid: r.get(0),
             start: r.get(1),
         });
-    if holder.is_some() && holder != last {
+    if first && holder.is_some() && holder != last {
         return Err(Error::CollectLocked);
     }
-    // The last backend of this writer, or none (released between the two reads). A lock taken in a transaction is
-    // held by the session after the COMMIT. Another process that takes the lock first makes this wait end with the
-    // lock timeout: the next try names that holder.
+    // The last backend of this writer, none (released between the two reads), or, for a later session, a start that
+    // goes. A lock taken in a transaction is held by the session after the COMMIT. When another process takes the lock
+    // first, this wait of a first session ends with the lock timeout, and its next try names that holder.
     client
         .batch_execute(&format!(
             "BEGIN; SET LOCAL lock_timeout = {LOCK_WAIT_MS}; SELECT pg_advisory_lock({}); COMMIT",
@@ -1608,17 +1615,19 @@ mod tests {
         };
         let client = connect(&db).await;
         assert!(matches!(
-            take(&client, Lane::Live, Some(reused)).await,
+            take(&client, Lane::Live, Some(reused), true).await,
             Err(Error::CollectLocked)
         ));
         assert!(matches!(
-            take(&client, Lane::Live, None).await,
+            take(&client, Lane::Live, None, true).await,
             Err(Error::CollectLocked)
         ));
 
         // The task gives the client back: the lock lives as long as its connection.
         let waiting = tokio::spawn(async move {
-            let taken = take(&client, Lane::Live, Some(last)).await.map(|b| b.pid);
+            let taken = take(&client, Lane::Live, Some(last), true)
+                .await
+                .map(|b| b.pid);
             (taken, client)
         });
         let not_granted = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
