@@ -96,22 +96,15 @@ fn collect_state(doc: &StatusDoc) -> Option<RoleState> {
     doc.roles.collect.as_ref().map(|c| c.state)
 }
 
-/// `warn · BackupLate: last backup 31 h ago`: the state, and the reason with the value of the alert or the warning of
-/// that name; its fix is on the lines under it.
+/// `warn · BackupLate: last backup 31 h ago`: the state, and the reason with its value; the fix is on the lines under
+/// it.
 fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
     let v = &doc.verdict;
     let mut facts = vec![word(&v.state)];
     if let Some(reason) = &v.reason {
-        let value = doc
-            .alerts
-            .iter()
-            .chain(doc.warnings.iter())
-            .flatten()
-            .find(|a| &a.name == reason)
-            .map(|a| inert_line(&a.value))
-            .filter(|v| !v.is_empty());
+        let value = v.value.as_deref().filter(|v| !v.is_empty());
         facts.push(match value {
-            Some(value) => format!("{}: {value}", inert_line(reason)),
+            Some(value) => format!("{}: {}", inert_line(reason), inert_line(value)),
             None => inert_line(reason),
         });
     }
@@ -191,12 +184,12 @@ fn version(s: &mut Screen<'_>, doc: &StatusDoc) {
 /// The mark of a role: full while it works, a ring while it does not.
 pub(super) fn state_mark(state: RoleState) -> Mark {
     match state {
-        RoleState::Running | RoleState::Idle => Mark::Full,
+        RoleState::Running | RoleState::Idle | RoleState::Late => Mark::Full,
         RoleState::Paused | RoleState::Stopped | RoleState::Stale => Mark::Ring,
     }
 }
 
-/// The ticks of the role go on.
+/// The process of the role lives.
 pub(super) fn runs(state: RoleState) -> bool {
     !matches!(state, RoleState::Stopped | RoleState::Stale)
 }
@@ -222,18 +215,24 @@ pub(super) fn last_tick(age_s: u64) -> String {
     format!("last tick {} ago", age(age_s.saturating_mul(1000)))
 }
 
+/// `held by the chain`, for a collect that is late.
+pub(super) fn held(c: &CollectStatus) -> Option<String> {
+    let by = c.held_by.as_deref()?;
+    (c.state == RoleState::Late).then(|| format!("held by the {}", inert_line(by)))
+}
+
 fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     let r = &doc.roles;
     match &r.collect {
         None if doc.collects => no_state(s, true),
         None => {}
-        Some(c) => role(
-            s,
-            "collect",
-            c.state,
-            c.heartbeat_age_s,
-            &collect_facts(style, doc, c),
-        ),
+        Some(c) => {
+            let mut facts = collect_facts(style, doc, c);
+            if let Some(held) = held(c) {
+                facts.insert(0, vec![held]);
+            }
+            role(s, "collect", c.state, c.heartbeat_age_s, &facts);
+        }
     }
     if let Some(c) = &r.census {
         role(
@@ -255,8 +254,8 @@ fn roles(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     }
 }
 
-/// The line of a role: its state, then its numbers. One that does not run says that they are its last, and has the
-/// command that starts it under them.
+/// The line of a role: its state, then its numbers. One that does not tick says that they are its last; one that does
+/// not run has the command that starts it under them.
 fn role(
     s: &mut Screen<'_>,
     label: &str,
@@ -265,7 +264,7 @@ fn role(
     numbers: &[Vec<String>],
 ) {
     let mut groups = numbers.to_vec();
-    if !runs(state) {
+    if !runs(state) || state == RoleState::Late {
         let last = format!("{}, its last numbers:", last_tick(tick_age_s));
         groups.insert(0, vec![last]);
     }

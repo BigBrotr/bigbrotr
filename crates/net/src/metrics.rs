@@ -21,7 +21,7 @@ pub struct AnswerLabel {
 impl AnswerLabel {
     pub fn of(refusal: Refusal) -> Self {
         Self {
-            answer: refusal.name(),
+            answer: refusal.key().to_owned(),
         }
     }
 }

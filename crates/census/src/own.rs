@@ -632,7 +632,7 @@ impl<R: Resolve + Sync> Line<'_, R> {
                 },
             ),
             Answer::Failed(failure) => (false, validate::word(failure.reason)),
-            Answer::Refused(refusal, _) => (false, refusal.name()),
+            Answer::Refused(refusal, _) => (false, refusal.key().to_owned()),
             // Only a connection that is not made is paused (`open`).
             Answer::Paused(_) => return None,
         };

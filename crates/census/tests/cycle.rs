@@ -905,6 +905,57 @@ async fn until(what: &str, done: impl Fn() -> bool) {
     }
 }
 
+// Property: a governor tick that comes while a check waits for its budget statement stops nothing: the check goes on
+// once the statement has its answer, the round ends, and the tick after it writes the `REQ` of the check into the day
+// counters of the relay. Both statements have the one connection of the run. Source of truth:
+// docs/spec/collect.md#limits (the refusal measure: written at each tick); the lock that this test holds on the row of
+// the relay (`pg_locks`); the `REQ`s that the replay relay counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_beside_a_waiting_statement() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let mut hosts = Fixed::default();
+    hosts
+        .0
+        .insert("held.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    let url = format!("ws://held.test:{}", relays.addr(0).port());
+    let r = relay(&db, &url, "dormant", "down").await;
+    let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
+    let pg = db.postgres();
+    pg.execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .await
+        .unwrap();
+    pg.batch_execute(&format!(
+        "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ({0}, to_timestamp({T0} / 1000 - 60), 'idle', 0); \
+         BEGIN; SELECT 1 FROM relay_status WHERE relay = {0} FOR UPDATE",
+        r.0
+    ))
+    .await
+    .unwrap();
+    let clock = Manual::new(T0);
+    let run = Run::begin(&db, &clock, CensusMetrics::default(), hosts).await;
+    let waits = "SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+    let first = Instant::now();
+    while pg.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {
+        assert!(first.elapsed() < DEADLINE, "no statement of the run waits");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    run.tick().await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    open_until(&clock, T0 + SLICE_MS).await;
+    run.tick().await;
+    run.stop().await.unwrap();
+    let asked = relays.counters(0).reqs.len();
+    assert!(asked > 0);
+    let row = "SELECT requests_day::bigint FROM relay_status WHERE relay = $1";
+    let counted: i64 = pg
+        .query_one(row, &[&r.0.cast_signed()])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(usize::try_from(counted).unwrap(), asked);
+}
+
 /// The census rows of the checks `open`, `read` and `nip11` of a relay: (relay, round, type, status, at), by relay, round
 /// and type.
 async fn census_rows(db: &TempDb) -> Vec<(u32, u32, String, String, i64)> {

@@ -404,14 +404,7 @@ async fn heartbeat_stops_when_unhealthy() {
     let mut warn = calm();
     warn.repeated_bodies = Some(0.5);
     let mut fail = calm();
-    fail.roles = vec![crate::alerts::RoleRow {
-        role: "collect",
-        age_ms: Some(31_000),
-        stopped: false,
-        since_ms: NOW,
-        restarts: 0,
-        restarts_known: true,
-    }];
+    fail.roles = vec![crate::alerts::tests::role("collect", 31_000)];
     let mut beats = Vec::new();
     let mut prev = Previous::default();
     for k in 0..=240 {

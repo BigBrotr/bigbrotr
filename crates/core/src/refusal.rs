@@ -63,13 +63,19 @@ impl Refusal {
         matches!(self, Refusal::Http(status) if NO.contains(&status))
     }
 
-    /// The name of the answer in the refusal measure (docs/spec/collect.md#limits): the HTTP status, `rate-limited` or
-    /// `notice`.
-    pub fn name(self) -> String {
+    /// The name of the answer in the refusal counters and in the reason of a refused outcome
+    /// (docs/spec/data.md#postgresql, `refusals_day`).
+    pub fn key(self) -> &'static str {
         match self {
-            Refusal::Http(status) => status.to_string(),
-            Refusal::ClosedRateLimited => "rate-limited".to_owned(),
-            Refusal::Notice => "notice".to_owned(),
+            Refusal::Http(429) => "429",
+            Refusal::Http(401) => "401",
+            Refusal::Http(402) => "402",
+            Refusal::Http(403) => "403",
+            Refusal::Http(451) => "451",
+            // The class holds one more status (`from_upgrade`).
+            Refusal::Http(_) => "503",
+            Refusal::ClosedRateLimited => "rate-limited",
+            Refusal::Notice => "notice",
         }
     }
 

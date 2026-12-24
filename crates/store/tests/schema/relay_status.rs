@@ -1,13 +1,15 @@
 //! `relay_status::list` and the reads that share its columns and decoder (docs/spec/flow.md#status).
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::refusal::Refusal;
+use bigbrotr_core::unix_ms;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::relay_status::{self, Listed, Socket, Tick};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
 use crate::pg::second;
-use crate::rows::{DAY_START, full_tick, host, t};
+use crate::rows::{DAY_START, full_tick, host, id_of, t};
 
 /// The registry URL of each relay id, by SQL.
 async fn urls(db: &TempDb) -> std::collections::BTreeMap<i32, String> {
@@ -116,7 +118,9 @@ async fn list_equals_read() {
         relay_status::count_connection(pg, r, t(DAY_START + 12))
             .await
             .unwrap();
-        relay_status::count_refusal(pg, r, t(DAY_START + 13), Refusal::Http(429), true)
+        let asks = Asks::default();
+        asks.refusal(id_of(r), unix_ms(t(DAY_START + 13)), Refusal::Http(429));
+        relay_status::add_asked(pg, t(DAY_START + 13), &asks.take())
             .await
             .unwrap();
     }
@@ -153,14 +157,14 @@ async fn list_equals_read() {
     pg.execute(
         "INSERT INTO relay_status (relay, at, socket, class, probed_at, page, depth_limit, auth_required, \
            refused_until, refused_wait, refused_daily, refused_since, outcome, outcome_reason, outcome_at, failed_run, \
-           hour_start, conns_hour, day, conns_day, requests_day, refusals_day, refused_after_success, \
+           hour_start, conns_hour, day, conns_day, requests_day, refusals_day, \
            spot_checks_day, broad_filters_refused, attempts, next_attempt, last_error, live_rate, live_event_at, \
            bucket, read_pause_ms, credit_bytes, served_today, cold_bytes, pinned, wanted, invalid, \
            silence_closes, seen_on_no_other) \
          VALUES ($1, '9999-12-31 23:59:59.999999+00', 'revisit', 'paged', '0001-01-01 00:00:00+00', 2147483647, \
            -9223372036854775808, false, '1969-12-31 23:59:59+00', -2147483648, true, '9999-12-31 00:00:00+00', 'failed', \
            'tls: ''quoted'' \"double\" ü 🦀', '0001-01-01 00:00:00+00', 32767, '1970-01-01 00:00:00+00', -32768, \
-           '9999-12-31', 2147483647, -2147483648, '{\"429\": 9223372036854775807}', 2147483647, \
+           '9999-12-31', 2147483647, -2147483648, '{\"429\": 9223372036854775807}', \
            '{\"a\": [[[[1, 2.5, null, true, \"x\"]]]]}', true, -2147483648, '0001-01-01 00:00:00+00', '', \
            3.4028235e38, '9999-12-31 23:59:59+00', -3.4028235e38, 9223372036854775807, -9223372036854775808, \
            9223372036854775807, 0, -9223372036854775808, -2147483648, '{}', 2147483647, 1.17549435e-38)",
