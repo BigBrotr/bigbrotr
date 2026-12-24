@@ -1894,7 +1894,7 @@ async fn backup_between_steps_of_the_ranking() {
 }
 
 // maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, after the step of
-// the day in `list_span`, at the quiet hour; that of a view with no run, or with another bound, starts at the next check.
+// the day in `list_span`, at the first check of the quiet hour; that of a view with no run, or with another bound, starts at the next check.
 // No run starts while the governor says stop, and it starts when that ends. The status
 // row says which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has
 // the nodes, the edges, the need and the bound. Without seeds it is no job. Source of truth:
@@ -1924,7 +1924,8 @@ async fn rank_daily_after_follow_span() {
     with.rank = Some(seed(0));
     let watch = async |m: &mut Maintain<'_>, from: i64| {
         let mut starts = Vec::new();
-        for minute in [14, 15, 25, 179, 180, 1430] {
+        // The check of minute 179 comes before the quiet hour, the next one 5 minutes later.
+        for minute in [14, 15, 25, 179, 184, 1430] {
             let (names, _) = until_idle(m, from + minute * MINUTE_MS).await;
             starts.extend(names.into_iter().map(|name| (minute, name)));
         }
@@ -1941,7 +1942,7 @@ async fn rank_daily_after_follow_span() {
     assert_eq!(runs().await, [one]);
 
     bring(list(1, second(0), &[0]), 0).await;
-    let quiet = [(15, "statistics"), (180, "rank")];
+    let quiet = [(15, "statistics"), (184, "rank")];
     assert_eq!(watch(&mut m, day(1)).await, quiet);
     let two = (day(0) / DAY_MS, 3, 3);
     assert_eq!(runs().await, [one, two]);
