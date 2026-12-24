@@ -1921,7 +1921,7 @@ The first page of the SQL reference. A researcher finds the question, then the v
 | Deletion and vanish requests per month, and the current events they mark | `bb.kind_day` (kinds 5 and 62), `bb.deletion`, `bb.current_*` | ms; seconds for `bb.deletion` and `bb.current_*` | v0.4 |
 | Where an author's events are found; follows; declared relays now and at a past instant | `bb.author_relay`, `bb.follows`, `bb.relay_list`, `bb.write_relay_span` | seconds: they read every row. One key in ms: `bigbrotr.author_relay` by `pk8`, `bigbrotr.follows` by `dst`, `bigbrotr.relay_list` and `bigbrotr.write_relay_span` by `pubkey`, each `= unhex('…')` | v0.4 |
 | Authors active in any range of days; the kinds of every author; how many of the events on a relay come from authors who list it | `bb.author_day`, `bb.author_kind`; `bb.relay_declared` | seconds; ms for `bb.relay_declared` | v0.4 |
-| Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; over all relays, by the age of the events: `bb.gone_month`; one row per transition: `bb.transition` | ms | v0.5 |
+| Which copies a relay stopped serving, per month and removal cause | `bb.relay_removal_month`; over all relays, by the age of the events: `bb.gone_month`; one row per transition: `bb.transition` | ms; about 1 s for `bb.gone_month` | v0.5 |
 | How far back each relay still holds events, beside the retention that it declares | `bb.retention_horizon` | ms | v0.5 |
 | How many relays have each network, software, country, tested NIP or requirement, per day | `bb.relay_census_day` | ms | v0.5 |
 | RTT and check results of a relay, per day | `bb.relay_health_day` | ms | v0.5 |

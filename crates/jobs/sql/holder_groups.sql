@@ -23,7 +23,7 @@ SELECT dim.1, relay, toUInt32(dense_rank() OVER (PARTITION BY dim.1 ORDER BY gro
 FROM (
   SELECT ranked.relay AS relay,
          if(c.has_address AND c.address.2 != '', concat('cdn:', c.address.2), '') AS cdn,
-         [('no_other_address', multiIf(cdn != '', cdn, NOT c.has_address, '', replaceOne(toString(c.address.1), '::ffff:', ''))),
+         [('no_other_address', multiIf(cdn != '', cdn, NOT c.has_address, '', replaceRegexpOne(toString(c.address.1), '^::ffff:([0-9.]+)$', '\\1'))),
           ('no_other_asn', if(cdn != '', cdn, ifNull(toString(p.asn), ''))),
           ('no_other_country', if(cdn != '', cdn, p.country)),
           ('no_other_operator', if(match(s.key, '^[0-9a-f]{64}$'), s.key, '')),

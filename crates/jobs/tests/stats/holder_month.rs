@@ -526,3 +526,21 @@ async fn groups_of_the_run() {
         assert_eq!(rig.read(address).await, expected);
     }
 }
+
+// Property: an address is the name of its group as it is written: two IPv6 addresses that hold `::ffff:` inside are two
+// groups, and only the prefix of a mapped IPv4 address is left out. Source of truth: the addresses written here, which
+// are one text without that part of each.
+#[tokio::test]
+async fn an_address_keeps_its_text() {
+    let rig = Rig::new().await;
+    open(&rig, 1, T, Some("2001:db8:1::ffff:23"), "").await;
+    open(&rig, 2, T, Some("2001:db8:12::ffff:3"), "").await;
+    rig.write(&[on(1, START, 1, &[1, 2]), on(1, START, 2, &[2])])
+        .await;
+    rig.run(D).await;
+    monthly_rows(&rig).await;
+    run(&rig, NAME, MONTH, ONE).await.unwrap();
+    let address =
+        "SELECT key, events, on_one_relay FROM holder_month WHERE dim = 'no_other_address'";
+    assert_eq!(rig.read(address).await, ["2001:db8:12::ffff:3 1 1"]);
+}

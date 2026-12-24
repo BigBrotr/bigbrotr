@@ -1002,8 +1002,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- Who holds the events of a month; no restricted kind but in the rank rows
 CREATE TABLE IF NOT EXISTS holder_month (
   month    Date                   COMMENT 'Month of created_at, from 2020 to 2039.',
-  dim      LowCardinality(String) COMMENT 'rank, cover, no_other_host or no_other_network.',
-  key      String                 COMMENT 'rank, cover: the relay id; no_other_host: the host id; no_other_network: the network.',
+  dim      LowCardinality(String) COMMENT 'rank, cover, no_other_host, no_other_network, or a dim of holder_groups.',
+  key      String                 COMMENT 'rank, cover: the relay id; no_other_host: the host id; no_other_network: the network; else holder_groups.name.',
   position UInt32                 COMMENT 'rank, cover: place of the relay by its events of the month, 1: the most; else 0.',
   events   UInt64                 COMMENT 'rank: the events of the relay. cover: the events whose best-placed holder is this relay. no_other: the events whose every holder is in this group.',
   notes    UInt64                 COMMENT 'Of them, the events of kind 1; 0 in the rank rows.',
@@ -4090,7 +4090,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, kind, sum(events) AS events FROM bb.restricted_served GROUP BY relay, kind ORDER BY events DESC LIMIT 20'),
   ('bb.gone_month', 'statistics', NULL,
    'What did the audited relays stop returning, by cause, and how old were the events?',
-   'under 1 s: it sums every row of relay_removal_month',
+   'about 1 s with a year of audits: it sums every row of relay_removal_month',
    'SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = ''2026-11-01'' ORDER BY window_month'),
   ('bb.relay_census_day', 'statistics', NULL,
    'How many relays have each network, software, country, tested NIP or requirement, per day?',

@@ -144,13 +144,13 @@ async fn rows(rig: &Rig, scope: &str, dims: &[&str]) -> Vec<String> {
 }
 
 /// The relays beside 1 (`wss`), 2 (`wss`), the alias 3 of 1 and the pseudo relay 4: 5 is a Tor relay, 6 one behind a CDN,
-/// 7 one with no document, 8 a `dormant` one and 9 one that answers on IPv6 alone.
+/// 7 one with no document, 8 a `dormant` one and 9 one that answers on IPv6 alone, by its address and a port.
 async fn eight(rig: &Rig) {
     rig.ch(
         "INSERT INTO relays (id, url, network, host, discovered_source) VALUES \
          (5, 'ws://five.onion', 'tor', 5, 'nip66'), (6, 'wss://six.example:8443/x', 'clearnet', 6, 'nip66'), \
          (7, 'wss://seven.example', 'clearnet', 7, 'lists'), (8, 'wss://eight.example', 'clearnet', 8, 'lists'), \
-         (9, 'wss://nine.example', 'clearnet', 9, 'lists')",
+         (9, 'wss://[2001:db8::9]:444', 'clearnet', 9, 'lists')",
     )
     .await;
     let log: Vec<String> = [1, 2, 3, 5, 6, 7, 8, 9]
@@ -187,9 +187,10 @@ async fn eight(rig: &Rig) {
 // Property: every row of both scopes over eight relays: two names of software, a Tor relay, one on a CDN address in no
 // country, one with no document, an alias that is counted in its canonical relay alone, two with no source, a `dormant` one that is in no row
 // of the health, and one reached over IPv6 alone. The AS and the country are those of the edition of the check; the
-// newest check that ran wins over one that was skipped; a check of 8 days ago and one of the next day are in no row, but the
-// place of an address is that of its last look-up, however old; a relay whose IPv6 this host could not try is not counted; a
-// second run writes the same rows. Source of truth: the rows written here, counted by hand.
+// newest check that ran wins over one that was skipped; a handshake counts for the relays of its port, that of an IPv6
+// host too; a check of 8 days ago and one of the next day are in no row, but the place of an address is that of its last
+// look-up, however old; a relay whose IPv6 this host could not try is not counted; a second run writes the same rows. Source
+// of truth: the rows written here, counted by hand.
 #[tokio::test]
 async fn relay_census_day_equals_direct() {
     let rig = Rig::new().await;
@@ -217,6 +218,7 @@ async fn relay_census_day_equals_direct() {
         ssl(1, 443, "ok", 1),
         ssl(6, 8443, "expired", 2),
         ssl(6, 443, "ok", 1),
+        ssl(9, 444, "ok", 1),
         Check {
             v4: "timeout",
             v6: "timeout",
@@ -268,10 +270,10 @@ async fn relay_census_day_equals_direct() {
         "retention_declared no 5 5 2 1".to_owned(),
         "software khatru 2 5 2 0".to_owned(),
         "software strfry 3 5 1 1".to_owned(),
-        "tls_issuer An issuer 1 2 1 0".to_owned(),
-        "tls_issuer R2 1 2 0 1".to_owned(),
-        "tls_verify expired 1 2 0 1".to_owned(),
-        "tls_verify ok 1 2 1 0".to_owned(),
+        "tls_issuer An issuer 2 3 2 0".to_owned(),
+        "tls_issuer R2 1 3 0 1".to_owned(),
+        "tls_verify expired 1 3 0 1".to_owned(),
+        "tls_verify ok 2 3 2 0".to_owned(),
         "version strfry 1.0 3 5 1 1".to_owned(),
     ];
     let known = [

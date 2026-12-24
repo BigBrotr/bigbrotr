@@ -703,7 +703,7 @@ Copies that the relays stopped returning, over all relays, per audit month and m
 
 Answers: What did the audited relays stop returning, by cause, and how old were the events?
 
-Cost: under 1 s: it sums every row of relay_removal_month.
+Cost: about 1 s with a year of audits: it sums every row of relay_removal_month.
 
 ```sql
 SELECT window_month, unexplained_audited, audited, unexplained_share FROM bb.gone_month WHERE month = '2026-11-01' ORDER BY window_month

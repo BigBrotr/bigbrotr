@@ -9,13 +9,15 @@ WITH
   toDateTime64(86400 * (toUInt32({d2:UInt16}) + 1), 3, 'UTC') AS t1, t1 - INTERVAL 7 DAY AS t0,
   unknown AS (SELECT round FROM rounds WHERE status = 'unknown' AND started < t1 AND finished > t0),
   known AS (
-    SELECT id, host, network, discovered_source AS source, url LIKE 'wss://%' AS tls, port(url, 443) AS port
+    SELECT id, host, network, discovered_source AS source, url LIKE 'wss://%' AS tls,
+           -- as in bb.relay_check_latest: `port` of the engine does not know that of an IPv6 host
+           toUInt16OrDefault(extract(url, '^wss://[^/]*:([0-9]+)(?:/|$)'), toUInt16(443)) AS port
     FROM relays FINAL
     WHERE network != 'import' AND discovered_at < t1 AND dictGetOrDefault('canon', 'canonical', toUInt64(id), id) = id),
   days AS (
     SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r, sum(answered) AS answered,
            anyIf((toString(state), toString(health)), relay = r) AS stands,
-           argMaxIf(assumeNotNull(doc), relay = r, doc IS NOT NULL) AS sha256
+           argMaxIf(assumeNotNull(doc), (relay = r, relay), doc IS NOT NULL) AS sha256
     FROM relay_health_day FINAL WHERE day = D GROUP BY r),
   found AS (
     SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS r,
