@@ -25,9 +25,9 @@ Before a push: `tools/gate fast`, and only the tests that you wrote or changed
 and those that name a function you changed: `timeout 300 cargo nextest run
 --workspace --locked --test-threads "$RUST_TEST_THREADS" -E 'test(<name>) |
 test(<name>)'`, never a whole test binary, a crate or a plain `cargo test`.
-What has not run in these 5 minutes is not run here: push. The hosted
-`pr-tests` runs every test of the crates of the diff when the PR opens, and the
-train runs all; a red one comes back as a fix. After a merge of `dev`:
+What has not run in these 5 minutes is not run here: push. The train runs
+every test; a red one comes back as a fix. For a large branch the coordinator
+can ask for every test before the train (docs/LOOP.md, a try). After a merge of `dev`:
 `cargo check --tests` and the tests of the files that had a conflict, no more.
 
 **Issues.**
@@ -72,9 +72,7 @@ train runs all; a red one comes back as a fix. After a merge of `dev`:
    it. The PR body names it under "Left for the harden phase".
 
 **A fix** (a PR number and the reason: the end of the gate log, "conflict",
-the must-fix list of the reviewer, "pr-tests red: <jobs>" (the tests:
-`gh run list --workflow pr-tests.yml --branch <headRefName> --limit 1`, then
-`gh run view <id> --log-failed`), "box names no open issue", or "spec
+the must-fix list of the reviewer, "box names no open issue", or "spec
 answer": read the last `Spec answer:` comment, remove the `Spec conflict:`
 line and the label `blocked`, then finish the issue on the answered text). Every push gets a review of its diff.
 

@@ -4,8 +4,9 @@
 # image and the advisories.
 # - Push to dev: every job, but for the tests and the checks of a tree that a green train run proved: a merge makes
 #   the tree of the train, so its push run would repeat them (job "changed"). Never on a pull request: a merge needs
-#   the commit status "gate/full", which tools/merge-train writes after the gate of its train. The tests of the
-#   crates that a pull request touches run in pr-tests.yml: a green one merges nothing, a red one is a fix.
+#   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
+#   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
+#   hand: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train, and merges nothing.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of

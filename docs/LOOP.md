@@ -39,7 +39,7 @@ A `model=` on a line is the model and effort to pass to that agent
 | Line | Action |
 |---|---|
 | PR, step `review` | Start the `reviewer` in the `mode=` of the line (`plan` only for a plan PR). Post its report as one PR comment (`gh pr comment N --body-file`) |
-| PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, the open box, or "pr-tests red: <jobs>" |
+| PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
 | `join #A #B` | One `implementer` joins them (`DECISIONS.md`); no other `fix` for them; an agent at work on one ends first |
 | PR, step `train`, `wait`, `check`, `owner` or `blocked` | Nothing (`check`: hosted tests run; `blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`; on a non-zero exit, do not start it. Then one `implementer` with the numbers and the `branch=` of the item |
