@@ -172,7 +172,7 @@ fn new(path: &Path, name: &str, scope: Scope, quota: &str) -> Result<NewDoc, Fai
         scope: token.scope.as_str().to_owned(),
         rows_per_minute: token.rows_per_minute,
         header: format!("Authorization: Bearer {}", token.secret()),
-        link: link(format!("http://{}", open::PUBLISHED)),
+        link: link(format!("http://127.0.0.1:{}", env::http_port())),
         public_link: env::public_name().map(|domain| link(format!("https://{domain}"))),
         then: THEN.to_owned(),
     })

@@ -51,7 +51,7 @@ while (defined(my $from = recv($s, my $p, 65535, 0))) {
 }
 "#;
 
-const ROLES: [&str; 3] = ["collect", "census", "maintain"];
+const ROLES: [&str; 4] = ["collect", "census", "maintain", "serve"];
 
 /// A line of a capture that is allowed, with its class (the rows of docs/spec/security.md#outbound).
 #[derive(Clone, Debug)]
@@ -308,6 +308,7 @@ async fn no_other_outbound() {
             "maintain",
             &["backup", "clickhouse", "heartbeat", "notify", "postgres"],
         ),
+        ("serve", &["clickhouse", "postgres"]),
     ];
     let captures = ROLES.map(|role| (role, log(&format!("capture-{role}"))));
     let captures = BTreeMap::from(captures);
