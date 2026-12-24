@@ -104,13 +104,15 @@ pub struct Verdict {
 }
 
 /// `fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires;
-/// `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.
+/// `starting`: maintain started in the last 30 s and has evaluated no rule yet; `unknown`: no rule was evaluated in the
+/// last 30 s, so nothing says that all is well. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum VerdictState {
     Ok,
     Warn,
     Fail,
+    Starting,
     Unknown,
 }
 

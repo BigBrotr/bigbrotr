@@ -336,10 +336,17 @@ fn judged_now(maintain: &RoleStatus, now_ms: i64) -> bool {
         .is_some_and(|at| (-STALE_MS..=STALE_MS).contains(&now_ms.saturating_sub(at)))
 }
 
+/// maintain started in the last 3 ticks, and has evaluated no rule since.
+fn starts(maintain: &RoleStatus, now_ms: i64) -> bool {
+    let since = unix_ms(maintain.since);
+    (0..=STALE_MS).contains(&now_ms.saturating_sub(since))
+        && field::<i64>(maintain, EVALUATED).is_none_or(|at| at < since)
+}
+
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a role that is down, by its
 /// row or by what collect counted of the starts of maintain (`maintain_down`); a critical rule that maintain left
 /// firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because no rule that fires
-/// then means nothing; the other rules. `migrates`: a `migrate` lives.
+/// then means nothing, and `starting` when maintain has just started; the other rules. `migrates`: a `migrate` lives.
 fn judged(
     rules: &[Rule],
     lives: &[RoleRow],
@@ -408,6 +415,14 @@ fn judged(
             "maintain waits for the schema lock, which PostgreSQL has not given".to_owned(),
             "docker compose logs postgres --tail 50".to_owned(),
         ),
+        Some(r) if starts(r, now_ms) => {
+            return Verdict {
+                state: VerdictState::Starting,
+                reason: None,
+                value: Some("the first check comes in the first 30 s".to_owned()),
+                fix: Vec::new(),
+            };
+        }
         Some(r) => (
             match field::<i64>(r, EVALUATED) {
                 Some(at) if at > now_ms => {

@@ -1051,3 +1051,17 @@ fn install_keeps_the_data_of_the_same_schema() {
     assert!(said.contains("another build made this database"), "{said}");
     assert_eq!(at.sql(mark), "");
 }
+
+/// Property: an installation takes the next release by the commands of docs/spec/deploy.md#upgrade, with its record, a
+/// backup from before it and the old `compose.yaml`.
+#[test]
+fn upgrade() {
+    super::moves::upgrade();
+}
+
+/// Property: with the backups and the kept identity key of a host that is gone, the commands of
+/// docs/spec/deploy.md#restore make the installation again: the same events, key and `bigbrotr.toml`.
+#[test]
+fn restore_on_another_host() {
+    super::moves::restore_on_another_host();
+}

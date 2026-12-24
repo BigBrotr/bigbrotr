@@ -34,6 +34,7 @@ mod init;
 mod install;
 mod io;
 mod logs;
+mod moves;
 mod network;
 mod postgres;
 mod reader;

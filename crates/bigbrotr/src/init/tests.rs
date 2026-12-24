@@ -13,6 +13,7 @@ use super::*;
 use crate::cli::{Cli, Command};
 use crate::config::check_tests::{block, fixture, large_machine, spec};
 use crate::config::{GB, QuietHour};
+use crate::render::form::thousands;
 use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
@@ -428,7 +429,14 @@ fn enter_at_every_question() {
             assert_eq!((bytes.len(), mode), (long, 0o600), "{name}");
             Vec::new()
         } else {
-            let text = String::from_utf8(bytes).unwrap();
+            let mut text = String::from_utf8(bytes).unwrap();
+            // Both of these hold a hash of the random secrets.
+            if ["bigbrotr", "deploy/made"].contains(&name.as_str()) {
+                text = text
+                    .split_inclusive([' ', '\'', '\n'])
+                    .filter(|w| !w.starts_with("secrets:") && w.len() < 64)
+                    .collect();
+            }
             // What the random secrets decide: the hashes of the passwords, the npub, and the hash of all the secrets at
             // the end of the block of `config env`.
             let hash = |l: &&str| {
@@ -1387,4 +1395,137 @@ fn env_names_the_project() {
         let checked = crate::config::check_text(toml, there.today, &seeds);
         assert_eq!(checked.valid.unwrap().0.quiet_hour, quiet_hour, "{zone}");
     }
+}
+
+/// Property: in a build with no seed list `init` takes the relays that the person names, with a flag or at the
+/// question, and writes a file that `config check` accepts there; each number that comes from the list is not known, and
+/// no answer offers the list. With no relay it is refused with the command that works, and writes nothing. Source of
+/// truth: docs/spec/config.md#shares ("Without a seed list"): 534,000 events a day for one relay, so 6GB.
+#[test]
+fn own_relays_need_no_list() {
+    let none = Seeds::none();
+    let host = host(&none);
+    let relay = "wss://relay.example.com";
+    empty("no-list");
+    let (code, text) = failure(yes(&[], &host));
+    assert_eq!(code, 2, "{text}");
+    assert!(text.contains("bigbrotr init --relay wss://"), "{text}");
+    assert!(files().is_empty());
+
+    for (folder, flags, answers) in [
+        ("flag", &["--relay", relay, "--yes"][..], &[][..]),
+        ("enter", &[], &["", relay, "", "", "", ""]),
+        (
+            "typed",
+            &[],
+            &["2", "discovered", "seeds:20", relay, "", "", ""],
+        ),
+    ] {
+        empty(folder);
+        let shown = session(flags, &host, answers);
+        let doc = shown.doc.unwrap();
+        assert_eq!(doc.answers.relays, relay, "{}", shown.text);
+        assert_eq!(doc.answers.memory_bytes, 6 * GB);
+        assert_eq!(
+            (doc.estimate.month_bytes, doc.estimate.live_month_bytes),
+            (None, None)
+        );
+        assert_eq!(doc.estimate.seeds_date, None);
+        assert!(
+            shown
+                .text
+                .contains("not known: this build has no seed list")
+        );
+        assert!(!shown.text.contains("seed relays"), "{}", shown.text);
+        let path = Path::new("bigbrotr.toml");
+        let checked = crate::config::check(path, host.today, None);
+        assert!(checked.valid.is_some(), "{:?}", checked.errors);
+        assert!(
+            checked.notes.iter().any(|n| n.contains("[census] canary")),
+            "{:?}",
+            checked.notes
+        );
+    }
+    fs::write(
+        "bigbrotr.toml",
+        "[collect]\nrelays = \"discovered\"\n[resources]\nmemory = \"16GB\"\n",
+    )
+    .unwrap();
+    let checked = crate::config::check(Path::new("bigbrotr.toml"), host.today, None);
+    assert_eq!(checked.errors[0].rule, "seeds");
+}
+
+/// Property: question 4 accepts the need that it prints, for one relay, for many and for the whole registry, and says
+/// of a smaller size in one line what the relays need, which it accepts as well. Source of truth: the questions
+/// themselves: each printed size is typed.
+#[test]
+fn the_printed_need_is_accepted() {
+    let seeds = fixture(3_000_000);
+    let host = host(&seeds);
+    let urls: Vec<String> = (0..4)
+        .map(|n| format!("wss://own{n}.example.com"))
+        .collect();
+    let own: Vec<&str> = std::iter::once("3")
+        .chain(urls.iter().map(String::as_str))
+        .chain([""])
+        .collect();
+    let one = ["wss://relay.example.com"];
+    for (name, which) in [("four", &own[..]), ("one", &one), ("all", &["1"])] {
+        empty(name);
+        let to_four = [which, &["", ""]].concat();
+        let shown = session(&[], &host, &[&to_four[..], &[""]].concat());
+        let printed = |text: &str| {
+            let (_, rest) = text.split_once("(need: ").unwrap();
+            rest.split_once(')').unwrap().0.to_owned()
+        };
+        let need = printed(&shown.text);
+        let whole: u64 = need.strip_suffix("GB").unwrap().parse().unwrap();
+        empty(name);
+        let shown = session(&[], &host, &[&to_four[..], &[need.as_str()]].concat());
+        assert_eq!(shown.doc.unwrap().answers.memory_bytes, whole * GB);
+        if whole == 6 {
+            continue;
+        }
+        empty(name);
+        let shown = session(&[], &host, &[&to_four[..], &["6GB", &need]].concat());
+        let said = shown.text.lines().find(|l| l.starts_with("  ! ")).unwrap();
+        let relays = shown.doc.unwrap().estimate.relays;
+        assert!(
+            said.starts_with(&format!("  ! {} relays need {need}", thousands(relays))),
+            "{said}"
+        );
+        assert!(!shown.text.contains("dedupe map"), "{}", shown.text);
+    }
+}
+
+/// Property: a list at a relay question is told to be one, in both places where a URL is asked for, and the relays then
+/// come one by one. Source of truth: docs/spec/cli.md#init.
+#[test]
+fn one_relay_for_each_answer() {
+    let seeds = fixture(3_000_000);
+    empty("list");
+    let both = "wss://a.example.com, wss://b.example.com";
+    let answers = [
+        both,
+        "3",
+        both,
+        "wss://a.example.com",
+        "wss://b.example.com",
+        "",
+        "",
+        "",
+        "",
+    ];
+    let shown = session(&[], &host(&seeds), &answers);
+    assert_eq!(
+        shown.text.matches("one relay for each answer").count(),
+        2,
+        "{}",
+        shown.text
+    );
+    assert!(!shown.text.contains("host name"), "{}", shown.text);
+    assert_eq!(
+        shown.doc.unwrap().answers.relays,
+        "wss://a.example.com wss://b.example.com"
+    );
 }
