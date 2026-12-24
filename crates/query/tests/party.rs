@@ -179,17 +179,14 @@ async fn one_set_for_a_party() {
 // and the document of the author, the plan that the answer names, and the estimate and the words of a refusal for its
 // size are the same when the person has no restricted event and when it has 20,000, in every read that aims at it. So
 // neither the quota nor an answer tells the two apart. An id of a restricted event has the answer and the cost of one that
-// nothing has. Source of truth: docs/spec/api.md#restricted-cost and #without-a-token, the rows that
-// ClickHouse says it read, and the same requests on the same record before and after.
+// nothing has. Events of any kind move the ends of the granules, for everybody: so the measure is what the 20,000 add for
+// their person over what they add for another one, with as many public events and none of these. Source of truth:
+// docs/spec/api.md#restricted-cost and #without-a-token, the rows that ClickHouse says it read, and the same requests on
+// the same record before and after.
 #[tokio::test]
 async fn a_visitor_pays_the_same_for_everybody() {
-    let db = database().await;
-    let at = |step: u64| format!("{T0} + number * {step}");
-    let person = |n: &str| format!("SHA256(toString({n} % 500))");
-    let to = |n: &str| format!("[['p', lower(hex({}))]]", person(n));
-    // Other people, with each restricted kind and each kind that the document of an author reads, more of them than one
-    // granule: as in a record of the network, what lies beside the rows of the person is of somebody else.
-    for (kind, n) in [
+    // each restricted kind and each kind that the document of an author reads, more of them than one granule
+    let others = [
         ("1", 12_000),
         ("1059", 12_000),
         ("4", 12_000),
@@ -198,13 +195,45 @@ async fn a_visitor_pays_the_same_for_everybody() {
         ("0", 3_000),
         ("3", 3_000),
         ("10002", 3_000),
-    ] {
+    ];
+    Box::pin(pays_the_same(&others)).await;
+}
+
+// Property: as above, in a record where the person is the only one with an event of a restricted kind: all that lies
+// beside its public rows is its own.
+#[tokio::test]
+async fn a_visitor_pays_the_same_for_the_only_one() {
+    let others = [("1", 12_000), ("0", 3_000), ("3", 3_000), ("10002", 3_000)];
+    Box::pin(pays_the_same(&others)).await;
+}
+
+/// The two tests above, beside `others`: so many events of each kind, by 500 other people.
+async fn pays_the_same(others: &[(&str, u64)]) {
+    const B1: &str = "2222222222222222222222222222222222222222222222222222222222222222";
+    const B2: &str = "3333333333333333333333333333333333333333333333333333333333333333";
+    let db = database().await;
+    let at = |step: u64| format!("{T0} + number * {step}");
+    let person = |n: &str| format!("SHA256(toString({n} % 500))");
+    let to = |n: &str| format!("[['p', lower(hex({}))]]", person(n));
+    for &(kind, n) in others {
         let rows = [kind, &person("number"), &at(3), &to("number * 7")];
         bodies(&db, &format!("other{kind}"), n, rows).await;
     }
     let hex = |key: &str| format!("unhex('{key}')");
     let mine = format!("[['p', '{A2}']]");
-    bodies(&db, "mine", 150, ["1", &hex(A1), &at(200), &mine]).await;
+    // the person, and another one who never has a restricted event
+    for (by, to) in [(A1, A2), (B1, B2)] {
+        let tags = format!("[['p', '{to}']]");
+        bodies(&db, by, 150, ["1", &hex(by), &at(200), &tags]).await;
+        for kind in ["0", "3", "10002"] {
+            let salt = format!("{kind}{by}");
+            bodies(&db, &salt, 1, [kind, &hex(by), &at(1), "[]"]).await;
+        }
+    }
+    let relays = "INSERT INTO relays (id, url, network, host, discovered_at, discovered_source) \
+                  SELECT number, concat('wss://r', toString(number), '.example'), 'clearnet', number, now64(3), 'seed' \
+                  FROM numbers(1, 300)";
+    run(&db, relays).await;
     let summed = async || {
         for sql in [
             "TRUNCATE TABLE author_kind",
@@ -213,7 +242,9 @@ async fn a_visitor_pays_the_same_for_everybody() {
              FROM events GROUP BY pubkey, kind",
             // each event on a relay and a day of its own, the worst for the rows of its author
             "INSERT INTO author_relay SELECT substring(pubkey, 1, 8), n % 300, intDiv(n, 300), kind IN (4, 78, 1059, 30078), 1 \
-             FROM (SELECT pubkey, kind, row_number() OVER (PARTITION BY pubkey, kind ORDER BY id) AS n FROM events)",
+             FROM (SELECT pubkey, kind, \
+                          row_number() OVER (PARTITION BY pubkey, kind IN (4, 78, 1059, 30078) ORDER BY id) AS n \
+                   FROM events)",
         ] {
             run(&db, sql).await;
         }
@@ -222,11 +253,14 @@ async fn a_visitor_pays_the_same_for_everybody() {
         merge(&db, &tables).await;
         merge(&db, &["author_kind", "author_relay"]).await;
     };
+    // every table of the document of an author, or it leaves out the relays and the marks
     for table in [
+        "author_counts",
         "author_kind",
         "author_relay",
         "current",
         "deletion",
+        "list_span",
         "relay_declared",
         "write_relay_span",
     ] {
@@ -272,35 +306,47 @@ async fn a_visitor_pays_the_same_for_everybody() {
             let refused = serde_json::to_value(refused.problem()).unwrap();
             said.push((format!("refused list {json}"), 0, refused));
         }
-        let rows = RowCount::new(u64::MAX);
-        let doc = Box::pin(rows.over(q.author(&key(A1), ANSWER)))
-            .await
-            .unwrap();
-        said.push((
-            "author".to_owned(),
-            rows.rows(),
-            serde_json::to_value(doc).unwrap(),
-        ));
         said
+    };
+    let document = async |by: &str| {
+        let rows = RowCount::new(u64::MAX);
+        let doc = Box::pin(rows.over(q.author(&key(by), ANSWER))).await;
+        let doc = serde_json::to_value(doc.unwrap()).unwrap();
+        // every read of the document ran
+        assert_eq!(doc["missing"], json!({}), "{by}");
+        assert_eq!(doc["found_on"].as_array().map(Vec::len), Some(153), "{by}");
+        (rows.rows(), doc)
     };
     // twice, as after it: the granules of a part follow the inserts and the merges that made it
     summed().await;
     summed().await;
     let none = Box::pin(asked()).await;
+    let (first, was) = document(A1).await;
+    let (first_of_other, _) = document(B1).await;
     for (salt, kind) in [("x", "1059"), ("y", "4"), ("z", "78"), ("w", "30078")] {
         bodies(&db, salt, 5_000, [kind, &hex(A1), &at(5), &mine]).await;
     }
     summed().await;
     let many = Box::pin(asked()).await;
+    let (last, is) = document(A1).await;
+    let (last_of_other, _) = document(B1).await;
     // a count reads a locator alone; a page and the document of an author read rows of `events` by their whole key, whose
     // granule ends where the rows of other keys do
     const GRANULES: u64 = 2 * 1_024;
+    let said = [was, is].map(|mut doc| {
+        doc.as_object_mut().unwrap().remove("as_of_ms");
+        doc
+    });
+    assert_eq!(said[0], said[1]);
+    // the document has some reads of a few granules in each part, so its sum moves for everybody
+    let [more, more_of_other] = [(first, last), (first_of_other, last_of_other)]
+        .map(|(was, is)| is.cast_signed() - was.cast_signed());
+    assert!(
+        more.abs_diff(more_of_other) <= GRANULES,
+        "author: {first} rows, then {last}; of another one {first_of_other}, then {last_of_other}"
+    );
     for ((what, before, was), (_, after, is)) in none.iter().zip(&many) {
-        let mut said = [was.clone(), is.clone()];
-        for doc in &mut said {
-            doc.as_object_mut().map(|doc| doc.remove("as_of_ms"));
-        }
-        assert_eq!(said[0], said[1], "{what}");
+        assert_eq!(was, is, "{what}");
         let most = if what.starts_with("count") {
             0
         } else {
