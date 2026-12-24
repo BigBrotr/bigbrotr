@@ -1,0 +1,266 @@
+//! `README.md` of a folder, and the line to cite it with (docs/spec/data.md#export): both from the manifest alone, so
+//! neither can name the machine.
+
+use std::fmt::Write as _;
+
+use bigbrotr_core::doc::thousands;
+use bigbrotr_core::url::HIDDEN_PATH;
+use serde_json::Value;
+
+use super::words;
+use crate::io::folder::{Form, Manifest, Period, Source, extension, tables};
+use crate::io::text::counted;
+use crate::io::time;
+
+/// Three queries that run on every folder, each with what it answers.
+const QUERIES: [(&str, &str); 3] = [
+    (
+        "The events by kind, and how many of them have their content:",
+        include_str!("sql/readme_kinds.sql"),
+    ),
+    (
+        "The relays that served the most of these events:",
+        include_str!("sql/readme_relays.sql"),
+    ),
+    (
+        "What was asked of each relay URL, and how it ended:",
+        include_str!("sql/readme_sessions.sql"),
+    ),
+];
+
+/// The line to cite a folder with: its source, its software, its filter, its cut, its relay map and its configuration.
+pub(super) fn cite(manifest: &Manifest) -> String {
+    let filter = &manifest.filter;
+    let kinds = filter.kinds.as_ref().map_or_else(
+        || "all kinds".to_owned(),
+        |kinds| format!("kinds {}", super::list(kinds, ", ")),
+    );
+    let window = match (filter.since, filter.until) {
+        (None, None) => "every created_at".to_owned(),
+        (Some(since), Some(until)) if time::whole_days(since, until) => format!(
+            "created_at {}..{}",
+            time::date(since / time::DAY_S),
+            time::date(until / time::DAY_S)
+        ),
+        (since, until) => format!(
+            "created_at {}..{}",
+            since.map_or_else(String::new, time::instant),
+            until.map_or_else(String::new, time::instant)
+        ),
+    };
+    let mut parts = vec![
+        maker(manifest.source.as_ref()),
+        format!("bigbrotr {}", manifest.software.version),
+        format!("export {kinds}"),
+    ];
+    parts.extend(filter.relay.as_ref().map(|url| format!("relay {url}")));
+    parts.push(window);
+    let after = manifest.cut.after.as_ref();
+    parts.extend(after.map(|day| format!("only what entered after insert day {day}")));
+    let hash = manifest.collect.last().map(|p| p.config_hash.as_str());
+    parts.extend([
+        format!("as of insert day {}", manifest.cut.as_of),
+        format!("map {}", manifest.cut.canon),
+        format!("config {}", hash.unwrap_or("none")),
+    ]);
+    parts.join(" · ")
+}
+
+fn maker(source: Option<&Source>) -> String {
+    source.map_or_else(
+        || "unnamed installation".to_owned(),
+        |source| source.named.to_string(),
+    )
+}
+
+/// The template of `README.md`. It says no time of its own: two exports of one cut have equal files.
+pub(super) fn readme(manifest: &Manifest, form: Form) -> String {
+    let [filter, window] = words(&manifest.filter);
+    let software = &manifest.software;
+    let commit = match software.commit.as_str() {
+        "" => String::new(),
+        commit => format!(" ({commit})"),
+    };
+    let licence = manifest.licence.as_ref().map_or_else(
+        || "no licence stated".to_owned(),
+        |licence| format!("{licence},"),
+    );
+    let (from, networks) = manifest.source.as_ref().map_or_else(
+        || ("unknown".to_owned(), String::new()),
+        |source| {
+            let vantage = source.vantage.as_ref();
+            (
+                vantage.map_or_else(
+                    || "a place that it does not state".to_owned(),
+                    |cell| format!("the geohash cell {cell}"),
+                ),
+                format!(", over {}", source.networks.join(" and ")),
+            )
+        },
+    );
+    let mut cut = format!(
+        "insert day {}: the rows that entered the installation up to that day",
+        manifest.cut.as_of
+    );
+    // A write to a String never fails.
+    if let Some(after) = &manifest.cut.after {
+        let _ = write!(cut, ", and after insert day {after}");
+    }
+    let end = extension(form);
+    let mut held = String::new();
+    for table in tables() {
+        if let Some(files) = manifest.tables.get(table.name) {
+            let _ = writeln!(
+                held,
+                "- `{}/`: {} in {}. {}",
+                table.name,
+                counted(files.rows, "row"),
+                counted(files.files, "file"),
+                table.what
+            );
+        }
+    }
+    let mut queries = String::new();
+    for (what, sql) in QUERIES {
+        let _ = write!(queries, "\n{what}\n\n```sql\n{}\n```\n", sql.trim_end());
+    }
+    let limits: String = limits(manifest, form)
+        .iter()
+        .map(|limit| format!("- {limit}\n"))
+        .collect();
+    format!(
+        "# What one BigBrotr installation saw on Nostr\n\n\
+         This folder is an export of BigBrotr (https://bigbrotr.com), an observatory and archive of the Nostr network: \
+         signed events, on which relays they were seen and since when, and what was asked of which relay.\n\n\
+         - Made by: {maker}\n\
+         - Observed from: {from}{networks}\n\
+         - Software: bigbrotr {version}{commit}, ClickHouse {clickhouse}\n\
+         - Filter: {filter} · {window}\n\
+         - Cut: {cut}\n\
+         - Licence: {licence} for the observations of this installation (its sightings, sessions and checks). The \
+         events belong to their authors.\n\n\
+         ## What is in it\n\n\
+         {held}\n\
+         The files of the events and the sightings are `.{end}` files, one folder per month of `created_at`. \
+         `SCHEMA.md` says what each column is, `MANIFEST.json` holds every fact of this page and more, and \
+         `sha256sum -c SHA256SUMS` checks the files.\n\n\
+         ## Open it\n\n\
+         Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the \
+         installation, so a query runs on both.\n\
+         {queries}{joined}\n\
+         ## What it cannot say\n\n\
+         {limits}\n\
+         ## Cite it\n\n\
+         ```text\n{cite}\n```\n",
+        maker = maker(manifest.source.as_ref()),
+        joined = joined(manifest),
+        version = software.version,
+        clickhouse = software.clickhouse,
+        cite = manifest.cite.as_deref().unwrap_or_default(),
+    )
+}
+
+/// How to read a folder of `--after` with the one before it.
+fn joined(manifest: &Manifest) -> String {
+    let cut = &manifest.cut;
+    let (Some(after), Some(base)) = (&cut.after, &cut.base_sha256) else {
+        return String::new();
+    };
+    format!(
+        "\n## Read it with the folder before it\n\n\
+         This folder holds only what entered after insert day {after}. The folder that it goes on from has a \
+         `MANIFEST.json` with the SHA-256 `{base}`. Name both in DuckDB, and the ones before that one, and the views read \
+         them as one, with the marks and the statistics of the newest cut:\n\n\
+         ```sql\nSET VARIABLE folders = ['../the-folder-before', '.'];\n```\n"
+    )
+}
+
+fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
+    let mut limits = vec![
+        "One point of view: it holds what the relays served to this installation, from its place. What is not here can \
+         still exist."
+            .to_owned(),
+    ];
+    limits.extend(manifest.collect.last().map(|now| {
+        let before = match manifest.collect.len() {
+            1 => "",
+            _ => "; the key `collect` of `MANIFEST.json` has the levels of every time before",
+        };
+        format!(
+            "The levels of the kinds: `full` keeps an event whole, `lean` drops its content, `meta` also its signature \
+             and most tags, and an event of a kind at `skip` is not stored. At the cut: {}{before}.",
+            levels(now)
+        )
+    }));
+    if form == Form::Jsonl {
+        limits.push(
+            "A line of `events/` is a signed event, so the events below the level `full` are not in this folder; their \
+             sightings are."
+                .to_owned(),
+        );
+    }
+    if manifest.access_mode == super::access_mode(true) {
+        limits.push(
+            "This is a public folder: a check has no `reason_text`, `retry_after`, `cf_mitigated`, `via` or `server`, \
+             and a relay no `software` or `version`, where that text of the relay can name the secret path of a relay \
+             URL."
+                .to_owned(),
+        );
+    }
+    if manifest.left_out.secret_paths > 0 {
+        limits.push(format!(
+            "The path of a relay URL can be a secret. Here {} with such a path {} in `{HIDDEN_PATH}`, and two of one host \
+             read as one relay. An event is as its author signed it, also when its own text names such a URL.",
+            counted(manifest.left_out.secret_paths, "URL"),
+            if manifest.left_out.secret_paths == 1 { "ends" } else { "end" }
+        ));
+    }
+    if manifest.cut.after.is_some() {
+        limits.push(
+            "An event is in the folder of the day it entered, and stays there as it was: a body that this installation \
+             got in full only after that cut is not in this folder. A new export with no `--after` has it."
+                .to_owned(),
+        );
+        limits.extend(super::no_requests(&manifest.filter).map(|kinds| {
+            format!(
+                "The filter leaves out {kinds}, so with the folders before this one an event does not show a deletion \
+                 or vanish request that entered after their cut."
+            )
+        }));
+    }
+    limits.extend(manifest.coverage.as_ref().map(|coverage| {
+        let sessions = coverage.sessions;
+        let ended = format!(
+            "The coverage: {} ended ok and {} in another way.",
+            counted(sessions.ok, "session"),
+            thousands(sessions.other)
+        );
+        match &coverage.months {
+            Some([first, last]) => format!(
+                "{ended} The ok ones cover `created_at` from {first} to {last}, each its own window of its own relay \
+                 (`bb.session`): only in such a window does \"not here\" mean \"the relay did not serve it\"."
+            ),
+            None => format!(
+                "{ended} None of the ok ones covers a time, so the folder can say \"seen\" and never \"not seen\"."
+            ),
+        }
+    }));
+    limits
+}
+
+/// `default full, 7 lean`: the level of each rule of a configuration.
+fn levels(of: &Period) -> String {
+    let Some(rules) = of.levels.as_object() else {
+        return "unknown".to_owned();
+    };
+    let word = |level: &Value| level.as_str().unwrap_or("unknown").to_owned();
+    let default = rules
+        .get("default")
+        .map(|level| format!("default {}", word(level)));
+    let others = rules.iter().filter(|(kind, _)| *kind != "default");
+    default
+        .into_iter()
+        .chain(others.map(|(kind, level)| format!("{kind} {}", word(level))))
+        .collect::<Vec<_>>()
+        .join(", ")
+}

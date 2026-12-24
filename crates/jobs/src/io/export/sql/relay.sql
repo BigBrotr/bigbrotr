@@ -1,6 +1,6 @@
--- The canonical relay of a registry URL.
+-- The canonical relay of a registry URL, and whether its path is a secret.
 WITH (SELECT any(id) FROM relays WHERE url = {url:String}) AS address
-SELECT id, argMax(url, discovered_at) AS url
+SELECT id, argMax(url, discovered_at) AS url, max(secret_path) = 1 AS secret
 FROM relays
 WHERE address != 0 AND id = dictGetOrDefault('canon', 'canonical', toUInt64(address), address)
 GROUP BY id

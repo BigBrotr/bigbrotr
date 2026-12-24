@@ -3,6 +3,7 @@
 
 mod dotenv;
 pub(crate) mod env;
+pub(crate) mod owner;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -67,11 +68,26 @@ fn write(global: &Global) -> Result<env::Written, Failure> {
     })
 }
 
+/// Whether `path` is a file in `secrets/` of the install folder that the working folder is, there or not.
+fn is_of_here(path: &Path) -> bool {
+    let real = |path: &Path| std::fs::canonicalize(path.parent()?).ok();
+    env::is_install_folder()
+        && real(path).is_some_and(|folder| real(Path::new(env::IDENTITY)) == Some(folder))
+}
+
+/// Whose the key file `path` is, and whom `bigbrotr key` gives it.
+pub(crate) fn owner_of_key(path: &Path) -> Result<owner::Owner, env::Refusal> {
+    if is_of_here(path) {
+        env::owner_here()
+    } else {
+        Ok(owner::Owner::default())
+    }
+}
+
 /// `config env` after a new key at `path`, so `.env` names it: the files that it wrote. None for a key that is not the
-/// one of an install folder that the working folder is: no `.env` names it.
+/// identity key of an install folder that the working folder is: no `.env` names it.
 pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Failure> {
-    let real = |path: &Path| std::fs::canonicalize(path).ok();
-    if env::is_install_folder() && real(path) == real(Path::new(env::IDENTITY)) {
+    if path.file_name() == Path::new(env::IDENTITY).file_name() && is_of_here(path) {
         write(global).map(|written| written.files)
     } else {
         Ok(Vec::new())

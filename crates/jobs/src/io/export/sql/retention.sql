@@ -1,8 +1,9 @@
 -- The horizons whose window overlaps the filter, of the audits that ended up to a cut: the columns of `bb.retention`
 -- (docs/spec/data.md#views). A horizon has no kind: the filter on kinds takes no row out, as with the sessions.
 WITH
-  (SELECT (groupArray(id), groupArray(url)) FROM (SELECT id, argMax(url, discovered_at) AS url FROM relays GROUP BY id))
-    AS urls
+  (SELECT (groupArray(id), groupArray(url)) FROM (
+{{urls}}
+  )) AS urls
 SELECT
   h.relay AS k1, toUnixTimestamp64Milli(h.at) AS k2, h.session AS k3,
   200 AS weight,

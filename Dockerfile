@@ -31,10 +31,12 @@ ARG BIGBROTR_BUILD_COMMIT=0000000000000000000000000000000000000000
 ARG BIGBROTR_RELEASE=no
 # Cargo features, for the test build of a push run of dev alone (docs/spec/code.md#artefacts): empty in a release.
 ARG FEATURES=
+# The cargo profile: "train" in the run of a merge train alone (Cargo.toml).
+ARG PROFILE=release
 RUN --mount=type=cache,id=bigbrotr-cargo,target=/cargo \
     if [ "$BIGBROTR_RELEASE" = yes ]; then unset BIGBROTR_BUILD_COMMIT; fi \
-    && CARGO_HOME=/cargo cargo build --release --locked --target x86_64-unknown-linux-musl -p bigbrotr --features "$FEATURES" \
-    && cp target/x86_64-unknown-linux-musl/release/bigbrotr /bigbrotr
+    && CARGO_HOME=/cargo cargo build --profile "$PROFILE" --locked --target x86_64-unknown-linux-musl -p bigbrotr --features "$FEATURES" \
+    && cp "target/x86_64-unknown-linux-musl/$PROFILE/bigbrotr" /bigbrotr
 
 FROM scratch AS binary
 COPY --from=build /bigbrotr /bigbrotr

@@ -5,7 +5,7 @@
 use std::fmt::Write as _;
 
 use bigbrotr_core::policy::KindClass;
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, canonical, hide_path};
 use bigbrotr_core::{Kind, Level, shell_word};
 
 use crate::cli::Failure;
@@ -384,8 +384,5 @@ pub(crate) fn shown(url: &RelayUrl) -> String {
     if !url.secret_path() {
         return url.as_str().to_owned();
     }
-    let host = url.as_str().find(url.host()).unwrap_or(0);
-    let path = url.as_str()[host..].find('/');
-    let end = path.map_or(url.as_str().len(), |at| host + at);
-    format!("{}/…", &url.as_str()[..end])
+    hide_path(url.as_str())
 }
