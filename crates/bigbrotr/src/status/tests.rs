@@ -2678,9 +2678,9 @@ async fn disk_growth() {
 // target is `null` with none, and then the line is left out; the cycle and the last failure are those of the rows.
 // `status backup` gives the way on: maintain that never ran is started, no target is set up, a failed or missing backup
 // is run, a failed verify is run again, and a whole one needs nothing. A backup that a check refuses, as after a restore,
-// is a gap of the setup, so the first screen says that it is off, beside the last good one of the old host. Hostile: the error of a run prints inert. Source
-// of truth: docs/spec/api.md#res-status (`backup`, "`\"target\": null` means read, and none"), docs/spec/cli.md#status
-// (the table "Parts").
+// is a gap of the setup, so the first screen says that it is off, beside the last good one of the old host. Hostile: the
+// error of a run prints inert. Source of truth: docs/spec/api.md#res-status (`backup`, "`\"target\": null` means read,
+// and none"), docs/spec/cli.md#status (the table "Parts").
 #[test]
 fn backup_of_the_rows() {
     let of = |target: Option<Value>, backup: BackupStatus| {
