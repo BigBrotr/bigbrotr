@@ -87,7 +87,7 @@ fn part(at_ms: i64) -> Value {
             "admission": { "queue_bytes": 1000u64, "oldest_ms": 3, "received_per_s": 43.1, "new_share": 0.15,
                            "verify_busy_share": 0.01 },
             "dedupe": { "waiting": 0, "oldest_ms": 0 },
-            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64 },
+            "writer": { "hot_months": 1, "oldest_ms": 900, "cold_bytes": 0u64, "cold_holds": false },
             "wanted": { "oldest_ms": 0u64, "fetch_per_s": 0.0 },
             "derived": { "tables": [], "oldest_ms": 0 }
         }
@@ -100,7 +100,6 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         at,
         credit: 1 << 29,
         cap: 1 << 30,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -796,7 +795,6 @@ async fn problems_when_rows_cannot_answer() {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -1295,7 +1293,6 @@ fn unread_row(at: SystemTime, collect: Option<Value>) -> Governor {
         at,
         credit: 0,
         cap: 0,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -1682,8 +1679,8 @@ async fn delayed_inserts_not_read_without_key() {
 }
 
 // Property: `status collect -v` shows the global pace of new connections of the file (20 by default, 7 when the
-// file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/8 of
-// the cold total, below it; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
+// file says 7), and `relay show` the cold quota of one relay that `config check` derives from the same file: 1/16 of
+// the cold total, at least 2 MiB; a file whose pace breaks its rule is a problem of exit 2 for both. Source of truth:
 // docs/spec/flow.md#permits (row "cold per relay"), docs/spec/config.md#resources (the key and its default), the
 // `config check --json` of the same file.
 #[tokio::test]
@@ -1737,7 +1734,7 @@ async fn shows_pace_and_relay_quota() {
         .unwrap();
         let total = checked["collect"]["cold_total_bytes"].as_u64().unwrap();
         let per_relay = checked["collect"]["cold_per_relay_bytes"].as_u64().unwrap();
-        assert_eq!(per_relay, total / 8);
+        assert_eq!(per_relay, (total / 16).clamp(2 << 20, 32_000_000));
         let relay: Value = serde_json::from_str(&stdout(&with_file(
             &config,
             &["relay", "show", "wss://relay.example.org", "--json"],
@@ -1803,7 +1800,7 @@ async fn publish(
     common::role::wait_until("the epochs of the copies are acknowledged", c, || async {
         db.postgres()
             .query_one(
-                "SELECT count(*) = 1 FROM seen WHERE events >= $1 AND sightings >= $2",
+                "SELECT coalesce(sum(events) >= $1::bigint AND sum(sightings) >= $2::bigint, false) FROM seen",
                 &[&all, &sightings],
             )
             .await
@@ -1829,7 +1826,7 @@ async fn seen_counts() {
         sent += i64::try_from(part.len()).unwrap();
         publish(&db, &c, &net, part, (sent, sent * 4)).await;
     }
-    assert!(common::role::epochs(&db).await >= 3);
+    assert!(common::role::epochs_of(&db, &["live"]).await >= 3);
     let seen = seen(&db);
     let n = |key: &str| seen[key].as_u64().unwrap();
     assert_eq!(
@@ -1937,7 +1934,7 @@ async fn seen_nothing_yet_and_no_import() {
         let want: (i64, i64) = if n == 0 { (0, 0) } else { (1, 7) };
         assert_eq!((row.get(0), row.get(1)), want);
         if n == 0 {
-            let one = "INSERT INTO seen VALUES (1, 7, 8, '{1}', now(), 20000, 7, 0)";
+            let one = "INSERT INTO seen VALUES ('live', 7, 8, '{1}', now(), 20000, 7, 0)";
             db.postgres().batch_execute(one).await.unwrap();
         }
     }

@@ -34,7 +34,7 @@ pub async fn set_if_never_ran(c: &impl GenericClient) -> Result<(), Error> {
         "DO $$ BEGIN \
            IF to_regclass('collect_stop') IS NULL OR NOT pg_try_advisory_xact_lock({}) THEN RETURN; END IF; \
            UPDATE collect_stop SET clean = true WHERE NOT clean \
-             AND NOT EXISTS (SELECT FROM batch WHERE writer = 'collect') AND NOT EXISTS (SELECT FROM epoch_journal); \
+             AND NOT EXISTS (SELECT FROM batch WHERE writer IN ('live', 'bulk')) AND NOT EXISTS (SELECT FROM epoch_journal); \
            IF FOUND THEN UPDATE collect_fence SET token = gen_random_uuid(); END IF; \
          END $$",
         Key::COLLECT.sql()

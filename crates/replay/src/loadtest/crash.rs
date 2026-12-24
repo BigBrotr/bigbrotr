@@ -241,7 +241,7 @@ pub async fn around_the_drop<T>(
     Ok((judged, lost))
 }
 
-/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<token>`
+/// Stops each insert of the chain of collect into `db`, which carries a chain id `chain:<db>:<table>:<lane>:<token>`
 /// (docs/spec/data.md#writer-stopped), and returns after each has ended. The answer would name the ids, which end in
 /// the token of `chain_token`: `FORMAT Null` keeps it on the server.
 fn stop_inserts(ch: &Ch, db: &str) -> io::Result<()> {
@@ -733,11 +733,11 @@ fn psql(stack: &Stack, sql: &str) -> io::Result<String> {
     ])
 }
 
-/// `(epoch, W in ms)` of every `batch` row of collect.
+/// `(epoch, W in ms)` of every `batch` row of the live lane of collect.
 fn batch(stack: &Stack) -> io::Result<Vec<(u64, i64)>> {
     psql(
         stack,
-        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'collect' ORDER BY epoch",
+        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'live' ORDER BY epoch",
     )?
     .lines()
     .map(|l| match l.split_once('\t') {

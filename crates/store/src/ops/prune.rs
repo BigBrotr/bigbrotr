@@ -40,7 +40,6 @@ use crate::pg::Again;
 use crate::pg::lock::{self, JobLock, Key};
 use crate::pg::rows::job;
 use crate::pg::rows::marked_day::Locator;
-use crate::pg::rows::open_epoch::BodyWriter;
 use crate::pg::rows::part_snapshot;
 use crate::pg::rows::repeats::{self, Table};
 use crate::writer::{Lowering, Rewrite, Runs};
@@ -1593,13 +1592,13 @@ async fn writers_stopped(
     let called = tokio::time::Instant::now();
     loop {
         let read = async {
-            match store.what_runs(BodyWriter::Collect).await? {
+            match store.collect_writer_runs().await? {
                 Runs::Nothing => {
                     let live = store.live_imports(held).await?;
                     let first = live.first().copied();
-                    Ok(first.map(|(run, runs)| (BodyWriter::Import(run), runs)))
+                    Ok(first.map(|(run, runs)| (Some(run), runs)))
                 }
-                runs => Ok::<_, Error>(Some((BodyWriter::Collect, runs))),
+                runs => Ok::<_, Error>(Some((None, runs))),
             }
         };
         let live = tokio::time::timeout(STOP_WAIT, read).await.map_err(|_| {
@@ -1611,26 +1610,27 @@ async fn writers_stopped(
                 fix: "bigbrotr doctor, then run the prune again".to_owned(),
             }
         })??;
-        let Some((writer, runs)) = live else {
+        let Some((run, runs)) = live else {
             return Ok(());
         };
         let waited = called.elapsed();
         if waited >= bound {
-            return Err(not_stopped(writer, runs, waited.as_secs()));
+            return Err(not_stopped(run, runs, waited.as_secs()));
         }
         tokio::time::sleep(STOP_POLL.min(bound - waited)).await;
     }
 }
 
-/// The error of a prune that gave up after `waited` seconds, while `runs` was left of `writer`.
-fn not_stopped(writer: BodyWriter, runs: Runs, waited: u64) -> Error {
-    let (name, fix) = match writer {
-        BodyWriter::Collect => (
+/// The error of a prune that gave up after `waited` seconds, while `runs` was left of the import `run`, or of collect
+/// with none.
+fn not_stopped(run: Option<NonZeroU16>, runs: Runs, waited: u64) -> Error {
+    let (name, fix) = match run {
+        None => (
             "collect".to_owned(),
             "run the prune again; if collect does not stop again: docker compose logs collect --tail 50"
                 .to_owned(),
         ),
-        BodyWriter::Import(run) => (
+        Some(run) => (
             format!("import {run}"),
             format!(
                 "run the prune again; if import {run} does not stop again: stop it with Ctrl-C, and run the same \

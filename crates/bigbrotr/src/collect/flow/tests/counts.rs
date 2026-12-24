@@ -61,7 +61,7 @@ async fn refused_in_one_day(refusals: Vec<Refusal>) -> Vec<(i32, Value, Option<S
     let day = || wall_s() / 86_400;
     loop {
         let started = day();
-        let counted = refused(refusals.clone()).await;
+        let counted = Box::pin(refused(refusals.clone())).await;
         if day() == started {
             return counted;
         }

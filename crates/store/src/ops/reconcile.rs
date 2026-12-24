@@ -25,14 +25,14 @@ pub async fn run(store: &Store) -> Result<ReconcileDoc, Error> {
     })
 }
 
-/// Moves each cursor above W, the W of the newest `batch` row of collect (docs/spec/flow.md#epoch), back to it, and
+/// Moves each cursor above W, the highest W of the live lane (docs/spec/flow.md#epoch), back to it, and
 /// never one forward: the live rows are acknowledged up to W alone. With no acknowledged epoch a cursor has no position.
 /// collect's start repair calls this with no command around it (docs/spec/collect.md#start-stop-crash, step 3.1).
 pub async fn cursors(store: &Store) -> Result<CursorsDone, Error> {
     let row = super::open_postgres(store)
         .await?
         .query_one(
-            "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch WHERE writer = 'collect'), \
+            "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch WHERE writer = 'live'), \
              back AS (UPDATE cursor SET pos = w.ms FROM w WHERE pos > coalesce(w.ms, 0) RETURNING relay) \
              SELECT (SELECT count(pos) FROM cursor), (SELECT count(*) FROM back)",
             &[],

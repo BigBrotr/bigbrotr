@@ -49,7 +49,7 @@ async fn row_on_disk_before_a_later_body_reads() {
         .await;
     let acks = run.acks.clone();
     run.until("the copy and a W above it acknowledged", || async {
-        sightings_of(&db, &e).await == 1 && acks.borrow().is_some_and(|a| a.w_ms > recv)
+        sightings_of(&db, &e).await == 1 && acks.live.borrow().is_some_and(|a| a.w_ms > recv)
     })
     .await;
     assert!(waits_on_lock(&db).await, "the insert is still held");
@@ -233,7 +233,7 @@ async fn ids_of_two_pieces_count_once() {
     assert!(s.line_out().await.is_ok());
     assert!(s.report(neg_end(7, r, Status::Ok)).await.is_ok());
     let mut sighted = Vec::new();
-    while let Ok(item) = chain.try_recv() {
+    while let Some(item) = chain.try_recv() {
         if let Item::Announced { id, .. } = item {
             sighted.push(id.id());
         }
@@ -290,4 +290,53 @@ async fn waiting_bodies_share_a_read() {
         }
     }
     assert!(announced.iter().eq(events.iter().map(|e| &e.id)));
+}
+
+// Property: the sweep leaves the row of an id whose delete the stage sent until an epoch holds the delete, and the
+// chain of history keeps the delete back while live has a body of the id that it has not acknowledged. So one epoch of
+// history tells nothing before one of live, and then only one with a W sent after that acknowledgement; a cold row of
+// the relay in the lane, received before the delete, holds each step. Source of truth: docs/spec/flow.md#lanes and
+// docs/spec/collect.md#sweep.
+#[tokio::test]
+async fn sweep_leaves_a_delete_that_waits_for_live() {
+    let map: SharedMap = Arc::default();
+    let f = RelayId(3);
+    let (mut s, _chain, hub, _toward) = hub_stage(&map, vec![f]);
+    let cold = Lanes::each(|_| watch::Sender::new(ColdBytes::default()));
+    s.cold = Lanes::each(|lane| cold.of(lane).subscribe());
+    s.clock = Arc::new(Manual::new(1_500));
+    let e = &synthetic(1)[0];
+    known(&map, std::slice::from_ref(e));
+    s.advance(1_000).await.ok().unwrap();
+    hub.state().leaves(std::iter::once(&e.id));
+    s.rows(vec![body_of(e, RelayId(9))]);
+    assert!(s.line_out().await.is_ok());
+
+    let leaves = |s: &mut Stage, lane: Lane, w_ms: i64| {
+        s.confirm(lane, w_ms);
+        hub.state().leaving.contains_key(&e.id)
+    };
+    let pin = |lane, at_ms: Option<i64>| {
+        cold.of(lane)
+            .send_modify(|c| c.pinned = at_ms.map(|at| (f, at)).into_iter().collect());
+    };
+    s.advance(2_000).await.ok().unwrap();
+    assert!(leaves(&mut s, Lane::Bulk, 2_000), "live has not written");
+    assert!(
+        leaves(&mut s, Lane::Live, 1_000),
+        "sealed before the delete"
+    );
+    pin(Lane::Live, Some(1_400));
+    assert!(leaves(&mut s, Lane::Live, 2_000), "a cold row of live");
+    pin(Lane::Live, None);
+    assert!(leaves(&mut s, Lane::Live, 2_000), "history has the delete");
+    assert!(
+        leaves(&mut s, Lane::Bulk, 2_000),
+        "sealed before live wrote"
+    );
+    s.advance(3_000).await.ok().unwrap();
+    pin(Lane::Bulk, Some(1_400));
+    assert!(leaves(&mut s, Lane::Bulk, 3_000), "a cold row of history");
+    pin(Lane::Bulk, None);
+    assert!(!leaves(&mut s, Lane::Bulk, 3_000), "an epoch holds it");
 }

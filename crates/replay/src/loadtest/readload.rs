@@ -559,7 +559,7 @@ async fn measure(
         let epochs = run.ch.query(&format!(
             "SELECT count(), quantileOrNull(0.5)(chain_ms) / 1000 FROM (SELECT chain_ms, \
              toUnixTimestamp64Milli(toDateTime64(acked, 3)) - chain_ms AS seal FROM {PG_FROM_CH} \
-             WHERE writer = 'collect') WHERE seal >= {from} AND seal < {to}"
+             WHERE writer = 'live') WHERE seal >= {from} AND seal < {to}"
         ))?;
         let (epochs, chain_p50_s) = chain_of(&epochs)?;
         phases.push(Phase {

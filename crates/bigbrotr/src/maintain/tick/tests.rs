@@ -387,7 +387,6 @@ async fn collection_paused_is_critical() {
             rejected_inserts: 0,
             disk_free: free,
             wanted: 0,
-            chain_floor: governor::EPOCH_MIN,
         };
         state = governor::decide(&signals, &state, 640_000_000, 1_000_000, &guards);
         let now = NOW + tick * 300_000;
@@ -1130,7 +1129,7 @@ async fn warnings_wake_nobody() {
         severity: alert_state::Severity::Warn,
         state: alert_state::State::Firing,
         since: Some(at(NOW - 60_000)),
-        value: Some("chain 60% of the epoch".to_owned()),
+        value: Some("chain of history 60% of its epoch".to_owned()),
         resolved_at: None,
         notified_at: None,
         notify_error: None,
@@ -1940,22 +1939,22 @@ async fn collect_is_free(db: &TempDb) -> bool {
     .get(0)
 }
 
-// maintain::tick_frees_a_dead_collect. Property: an open row of `collect` stays, and the fence token with it, while a
-// session holds the collect lock, or while the heartbeat of collect is at most 10 min old. With the lock free and a
-// heartbeat 11 min old, in a `governor` row that is new, one tick deletes the row and replaces the token, and the writer
-// that had lost its session ends with `collect-fenced` at its next take of the lock. A database with no `governor` row
-// has no heartbeat, so its row goes too. Source of truth: the heartbeats and the row written here, `open_epoch` and
-// `collect_fence` by SQL, docs/spec/flow.md#epoch-number, rule 3.
+// maintain::tick_frees_a_dead_collect. Property: an open row of a lane of collect stays, and the fence token with it,
+// while a session holds the collect lock, or while the heartbeat of collect is at most 10 min old. With the lock free
+// and a heartbeat 11 min old, in a `governor` row that is new, one tick deletes the row and replaces the token, and the
+// writer that had lost its session ends with `collect-fenced` at its next take of the lock. A database with no
+// `governor` row has no heartbeat, so its row goes too. Source of truth: the heartbeats and the row written here,
+// `open_epoch` and `collect_fence` by SQL, docs/spec/flow.md#epoch-number, rule 3.
 #[tokio::test]
 async fn tick_frees_a_dead_collect() {
     const MINUTE: i64 = 60_000;
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut writer = db.store().collect_writer(lock).await.unwrap();
-    let open = "INSERT INTO open_epoch VALUES (21, 'collect')";
+    let mut writer = db.store().collect_writers(lock).await.unwrap().live;
+    let open = "INSERT INTO open_epoch VALUES (21, 'live')";
     db.postgres().batch_execute(open).await.unwrap();
     let held = open_and_token(&db).await;
-    assert_eq!(held.0, [(21, "collect".to_owned())]);
+    assert_eq!(held.0, [(21, "live".to_owned())]);
     let mut m = maintain(&db, &db.postgres_url(), courier(None, None)).await;
     let mut now = NOW;
     let mut tick = async |heartbeat_age: i64| {

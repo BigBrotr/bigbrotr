@@ -2945,15 +2945,15 @@ mod actor {
         let spent = Instant::now();
         assert_eq!(run.clock.unix_ms(), HOUR_MS + 860_000);
         spend_relay(&run, net.addr(0));
-        run.actor.hold_reads(true);
+        run.actor.hold_history(true);
         run.actor
             .history(twenty(), Class::Paged, SessionId(101), None);
         held_dial_is_no_wait_for_host(&run).await;
-        run.actor.hold_reads(false);
+        run.actor.hold_history(false);
         host_wait_is(&run, true).await;
-        run.actor.hold_reads(true);
+        run.actor.hold_history(true);
         held_dial_is_no_wait_for_host(&run).await;
-        run.actor.hold_reads(false);
+        run.actor.hold_history(false);
         host_wait_is(&run, true).await;
         assert!(net.counters(0).upgrades.is_empty());
 
@@ -3004,9 +3004,9 @@ mod actor {
             .history(twenty(), Class::Paged, SessionId(101), None);
         assert_eq!(run.open().await.session, SessionId(101));
         host_wait_is(&run, true).await;
-        run.actor.hold_reads(true);
+        run.actor.hold_history(true);
         host_wait_is(&run, false).await;
-        run.actor.hold_reads(false);
+        run.actor.hold_history(false);
         host_wait_is(&run, true).await;
 
         let (table, url) = (run.table.clone(), run.url.clone());

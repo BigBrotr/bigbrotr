@@ -307,7 +307,7 @@ async fn document_form() {
     db.postgres()
         .batch_execute(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES (1, 'collect', to_timestamp(1797000000.123), 20000, 3, 5)",
+             VALUES (1, 'live', to_timestamp(1797000000.123), 20000, 3, 5)",
         )
         .await
         .unwrap();
