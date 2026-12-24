@@ -27,9 +27,10 @@ use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
-const NO_RELAY: [&str; 6] = [
+const NO_RELAY: [&str; 7] = [
     "active_authors",
     "author_dist",
+    "cited_day",
     "current",
     "deletion",
     "kind_day",

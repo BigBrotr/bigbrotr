@@ -569,7 +569,10 @@ async fn marked_reads_under_the_limits_of_a_job() {
         .await;
     let at = |word: &str| {
         let start = format!("SELECT '{word}'");
-        (logged.iter().position(|(query, _)| query.starts_with(&start))).unwrap()
+        (logged
+            .iter()
+            .position(|(query, _)| query.starts_with(&start)))
+        .unwrap()
     };
     let reads = |query: &str| {
         !query.starts_with("INSERT INTO events ")

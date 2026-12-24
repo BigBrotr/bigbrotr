@@ -57,6 +57,7 @@ async fn every_read_without_a_token() {
         "/v1/stats/events",
         "/v1/stats/replication",
         "/v1/stats/authors",
+        "/v1/stats/cited",
         "/v1/stats/deletions",
         "/v1/stats/overlap",
         "/v1/stats/relays/wss/r1.example",

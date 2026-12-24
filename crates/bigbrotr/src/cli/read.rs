@@ -251,13 +251,24 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         page: Page,
     },
-    /// Active authors per day, week and month, the gift-wrap keys apart
+    /// Active authors per day, week and month, the one-time keys apart
     Authors {
         #[command(flatten)]
         asked: Asked,
         /// The period of a row
         #[arg(long, value_enum)]
         period: Option<Period>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// The events that the most different authors referred to on a day
+    Cited {
+        /// The insert day of the references, YYYY-MM-DD: the last closed one if none is given
+        #[arg(long, visible_alias = "day", value_name = "DAY", value_parser = parse_insert_day)]
+        as_of: Option<Date>,
+        /// Count and order by this kind of reference
+        #[arg(long, value_enum, default_value_t = Reference::Any)]
+        reference: Reference,
         #[command(flatten)]
         page: Page,
     },
@@ -309,9 +320,10 @@ pub(crate) enum StatsCmd {
 }
 
 impl StatsCmd {
-    /// The question in the words of the documents, and what every question takes.
-    pub(crate) fn asked(&self) -> (Question, &Asked) {
-        match self {
+    /// The question in the words of the documents, the periods of its answer, where it has some, and its insert day.
+    pub(crate) fn asked(&self) -> (Question, Option<&Range>, Option<Date>) {
+        let (question, asked) = match self {
+            StatsCmd::Cited { as_of, .. } => return (Question::Cited, None, *as_of),
             StatsCmd::Events { asked, .. } => (Question::Events, asked),
             StatsCmd::Replication {
                 asked, count_by, ..
@@ -321,11 +333,12 @@ impl StatsCmd {
             StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
-        }
+        };
+        (question, Some(&asked.range), asked.as_of)
     }
 }
 
-/// The flags of every question.
+/// The flags of every question about periods.
 #[derive(clap::Args, Debug)]
 pub(crate) struct Asked {
     #[command(flatten)]
@@ -357,6 +370,17 @@ pub(crate) enum Period {
     Day,
     Week,
     Month,
+}
+
+/// How an event refers to another one, for `stats cited`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Reference {
+    Any,
+    Reply,
+    Quote,
+    Reaction,
+    Repost,
+    Zap,
 }
 
 /// What `stats replication` counts per event.

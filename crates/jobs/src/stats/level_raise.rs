@@ -12,8 +12,9 @@ use super::sql;
 use crate::Error;
 
 /// The tables that a raise can mark.
-const TABLES: [Table; 6] = [
+const TABLES: [Table; 7] = [
     Table::AuthorCounts,
+    Table::CitedDay,
     Table::Deletion,
     Table::FacetDay,
     Table::FacetMonth,
@@ -37,6 +38,12 @@ fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
         // They read the tags of these kinds, as `deletion` does.
         Table::AuthorCounts => {
             matches!(kind, Kind(1 | 7 | 1984)) && from == Level::Meta && to != Level::Meta
+        }
+        // It reads the references of these kinds.
+        Table::CitedDay => {
+            matches!(kind, Kind(1 | 6 | 7 | 16 | 1111 | 9735))
+                && from == Level::Meta
+                && to != Level::Meta
         }
         // They read the tags of the lists.
         Table::ListSpan => {

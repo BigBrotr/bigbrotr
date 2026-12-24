@@ -22,8 +22,8 @@
 //!
 //! The distinct events of the window are the events with `created_at` in the window that this installation saw: the
 //! tie of the order, the two numbers of each line, `network_rate` and `relays_per_event` all count them. Authors:
-//! a declaring author has a kind 10002 version and a kind 0 author a kind 0, so neither is a gift-wrap key, whose
-//! every stored event is a kind 1059 (docs/spec/README.md#vocabulary).
+//! a declaring author has a kind 10002 version and a kind 0 author a kind 0, so neither is a one-time key, whose
+//! every stored event is a gift wrap or a group message (docs/spec/README.md#vocabulary).
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;

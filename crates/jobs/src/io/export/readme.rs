@@ -146,7 +146,8 @@ pub(super) fn readme(manifest: &Manifest, form: Form, site: &str) -> String {
          `sha256sum -c SHA256SUMS` checks the files.\n\n\
          ## Open it\n\n\
          Start DuckDB (https://duckdb.org) in this folder: `duckdb -init views.sql`. The views `bb.*` are those of the \
-         installation, so a query runs on both.\n\
+         installation, so a query runs on both. Only the parameter of a view has another sign: \
+         `FROM bb.relay_day(relay := 'wss://relay.example')` here, and `=` in place of `:=` there.\n\
          {queries}{joined}\n\
          ## What it cannot say\n\n\
          {limits}\n\
