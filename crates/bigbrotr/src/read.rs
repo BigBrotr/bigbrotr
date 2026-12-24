@@ -20,11 +20,9 @@ use crate::cli::read::{Asked, AuthorArgs, CoverageArgs, QueryArgs, Range, StatsC
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
 use crate::date::now_ms;
+use crate::deploy::env::NPUB;
 use crate::login::User;
 use crate::render;
-
-/// The line of `.env` with the public part of the identity key.
-const NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
 
 pub(crate) fn author(args: &AuthorArgs) -> Result<u8, Failure> {
     author_reference(&args.author)?;
@@ -63,14 +61,14 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
                 // A pipe has the rows alone, so there a short page would look like the last one.
                 let style = out.style();
                 if !(out.json() || style.tty || style.quiet || args.page.all)
-                    && let Some(short) = render::query::short(&page)
+                    && let Some(short) = render::query::short(&page, filter.limit)
                 {
                     out.line(&short);
                 }
                 Ok(page)
             },
             |page| page.page.next.as_ref(),
-            render::query::events,
+            |page, style, listing| render::query::events(page, filter.limit, style, listing),
         )
         .await
     })

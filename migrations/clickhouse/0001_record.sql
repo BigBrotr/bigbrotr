@@ -80,7 +80,7 @@ CREATE TABLE IF NOT EXISTS sessions (
   ended   DateTime64(3) CODEC(LZ4),
   found   UInt64 CODEC(LZ4),                        -- copies or ids found
   missing UInt64 CODEC(LZ4),                        -- ids announced and never served
-  remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the window; 0 for req and live
+  remote_ids UInt64 CODEC(LZ4),                     -- neg: size of the relay's set for the finished pieces; 0 for req and live
   bytes    UInt64 CODEC(LZ4),                       -- bytes received in the session
   messages UInt64 CODEC(LZ4),                       -- relay messages received
   pages    UInt32 CODEC(LZ4),                       -- REQ pages or NEG-MSG rounds
@@ -1602,7 +1602,7 @@ CREATE OR REPLACE VIEW bb.session (
   ended         Nullable(DateTime64(3))         COMMENT 'When the session ended; NULL while it is open.',
   found         UInt64                          COMMENT 'Copies or ids found.',
   missing       UInt64                          COMMENT 'neg: ids unserved by the relay (docs/spec/collect.md#nip77).',
-  remote_ids    Nullable(UInt64)                COMMENT 'neg: size of the set of the relay for the window; NULL for req and live.',
+  remote_ids    Nullable(UInt64)                COMMENT 'neg: size of the set of the relay for the finished pieces; NULL for req and live.',
   bytes         UInt64                          COMMENT 'Bytes received in the session.',
   messages      UInt64                          COMMENT 'Relay messages received.',
   pages         UInt32                          COMMENT 'REQ pages or NEG-MSG rounds.',

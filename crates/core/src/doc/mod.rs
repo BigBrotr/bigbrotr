@@ -1,8 +1,8 @@
 //! The documents of docs/spec/api.md#documents: one Rust type per schema, serde and schemars. The CLI renders text
 //! from them; serve writes them as JSON; neither adds a fact.
 //!
-//! A settled document has its generated schema committed as `crates/core/schemas/<name>-<major>.json`, and the
-//! schema changes only by added keys (docs/spec/code.md#migrations): `removed_or_retyped` is that check.
+//! A document that a held-out script reads has its generated schema committed as
+//! `crates/core/schemas/<name>-<major>.json` (docs/spec/code.md#migrations).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -558,20 +558,6 @@ pub fn keys(schema: &Value) -> BTreeMap<String, String> {
         out.insert(path.to_owned(), types.join("|"));
     });
     out
-}
-
-/// The keys of `committed` that `generated` removes or retypes, each as `<path>: <what changed>`; empty when
-/// `generated` only adds keys.
-pub fn removed_or_retyped(committed: &Value, generated: &Value) -> Vec<String> {
-    let now = keys(generated);
-    keys(committed)
-        .into_iter()
-        .filter_map(|(path, was)| match now.get(&path) {
-            None => Some(format!("{path}: removed (was {was})")),
-            Some(is) if *is != was => Some(format!("{path}: {was} became {is}")),
-            Some(_) => None,
-        })
-        .collect()
 }
 
 // A path or a chain of variants this deep is a recursive type; the documents have none, and the walk must end.

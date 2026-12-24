@@ -288,7 +288,7 @@ impl<R: Resolve + Send + Sync + 'static> History<R> {
     /// 0 (`may_go`), so a `reserve` that does not come back at credit 0 after the dial gives no result either.
     async fn ready(&mut self, reserve: &mut Option<Permit>) -> Result<(), NoResult> {
         self.may_go()?;
-        let socket = self.open(reserve).await;
+        let socket = self.open(None, reserve).await;
         self.socket = Some(socket.map_err(|_| NoResult)?);
         Ok(())
     }

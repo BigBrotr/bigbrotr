@@ -43,8 +43,9 @@ claim" section, answered now, not guessed tasks; a wait is `needs-time` or
 of later rows with a lead time. Then the longest chain and the issue most
 others need. An issue never depends on one of a later milestone. A capability
 gets one box through the user's entry point. A change of results starts with
-an issue that records the baseline on real data. Before the settle (the tag
-`0.1.0`) and before v1.0, read every later row and reserve what it needs.
+an issue that records the baseline on real data. Read every later row and plan
+the final form at once, never a step between: until `1.0.0` everything may
+change, with no migration and no compatibility (`DECISIONS.md`).
 At stakes high: an issue of a critical lane
 or area (`ROADMAP.md`) gets the label `critical` and the boxes of the stakes
 row.
@@ -71,7 +72,7 @@ each other one; inside `open_issues`. No new train row.
 **A spec conflict** (a `replan PR #P <- Spec conflict: <anchor>: <reason>`
 line). Check the reason against the code, the measured facts, the later
 train rows. It holds: a PR "Plan decision: <anchor>" with the
-erratum of the settled or frozen item or the `DECISIONS.md` row, with the
+erratum of the specification or the `DECISIONS.md` row, with the
 number behind it; it does not: no PR. Either way one comment on PR P, first line
 `Spec answer: <anchor>: erratum in plan PR #Q` or
 `Spec answer: <anchor>: no change: <reason>`.

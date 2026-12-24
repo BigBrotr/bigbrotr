@@ -267,7 +267,8 @@ y=$(date -u -d "yesterday" +%Y%m%d)
 need=$d1; [ "$y" -lt "$d1" ] && need=$y   # the last insert day of the run that is closed at the check
 i=0
 while :; do
-  bbs doctor --json > "$RUN_LOG/doctor.json" 2> /dev/null || true
+  # in the cli service: collect holds no secret of the admin user, which doctor needs
+  (cd "$STAGING" && docker compose run --rm -T cli doctor --json) > "$RUN_LOG/doctor.json" 2> /dev/null || true
   jq -e '.format == "bigbrotr.doctor/1"' "$RUN_LOG/doctor.json" > /dev/null || acc_fail "doctor --json printed no bigbrotr.doctor/1"
   [ "$need" -lt "$d0" ] && break   # no insert day of the run is closed: doctor checks the open day itself
   to=$(jq -r '.invariants_checked_to // "" | gsub("-"; "")' "$RUN_LOG/doctor.json")

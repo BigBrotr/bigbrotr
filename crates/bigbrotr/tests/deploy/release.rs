@@ -1,18 +1,25 @@
 //! The release tests and their guard (docs/spec/code.md#release-build-tests). A release test needs the release image
 //! or the release binary, so it never runs in the full gate: it has the release reason on its ignore attribute, builds
-//! nothing, and reads what the `release-build` job of ci.yml built from `RELEASE_IMAGE` and `RELEASE_BINARY`. The
+//! nothing, and reads what the `release-build` job of ci.yml built from `RELEASE_IMAGE`, `RELEASE_BINARY` and
+//! `RELEASE_FILES`. The
 //! guard holds every ignored test in a tier: a release test in this target, which that job runs with `--ignored`, or a
 //! quarantined flaky test outside it.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
 
+use bigbrotr_store::testkit::fresh_name;
+use serde_json::{Value, json};
+
+use super::stack::{Release, text};
 use super::{read, root};
 
 /// The tag of the release image.
 pub(super) const IMAGE: &str = "RELEASE_IMAGE";
 /// The path of the binary of the Dockerfile target `binary`.
 pub(super) const BINARY: &str = "RELEASE_BINARY";
+/// The folder with the compose.yaml and the SHA256SUMS of the build.
+const FILES: &str = "RELEASE_FILES";
 
 /// The start of an ignore attribute. Split, so this file's own text holds none but its real attributes.
 const IGNORE: &str = concat!("#[", "ignore");
@@ -121,7 +128,7 @@ fn sources() -> Vec<(String, String)> {
     files
 }
 
-/// Whether the `release-build` job of `ci` runs the release tests: one step with the command and both variables, before
+/// Whether the `release-build` job of `ci` runs the release tests: one step with the command and the three variables, before
 /// the step that pushes the image.
 fn release_step(ci: &str) -> Result<(), String> {
     let job: Vec<&str> = ci
@@ -150,7 +157,7 @@ fn release_step(ci: &str) -> Result<(), String> {
             })
         })
         .ok_or_else(|| format!("no step of release-build runs `{COMMAND}`"))?;
-    for name in [IMAGE, BINARY] {
+    for name in [IMAGE, BINARY, FILES] {
         if !steps[test]
             .lines()
             .any(|l| l.trim_start().starts_with(&format!("{name}:")))
@@ -176,6 +183,7 @@ fn spawn(name: &str, flags: &[&str], env: &[(&str, &str)]) -> std::process::Chil
         .args(flags)
         .env_remove(IMAGE)
         .env_remove(BINARY)
+        .env_remove(FILES)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (k, v) in env {
@@ -225,7 +233,11 @@ fn release_tests_run_in_release_build_only() {
     let absent = "bigbrotr-test:absent-i548";
     let mut runs = Vec::new();
     for test in &tests {
-        runs.push((test.clone(), vec![IMAGE, BINARY], spawn(test, &exact, &[])));
+        runs.push((
+            test.clone(),
+            vec![IMAGE, BINARY, FILES],
+            spawn(test, &exact, &[]),
+        ));
     }
     for (test, set, unset) in [
         ("image::static_binary", (IMAGE, absent), BINARY),
@@ -313,7 +325,7 @@ fn release_guard_finds_each_hostile_case() {
 
     // A fixture of ci.yml: release-build runs the release tests between its build and its push.
     let step = format!(
-        "      - env:\n          {IMAGE}: i\n          {BINARY}: b\n        run: {COMMAND}\n"
+        "      - env:\n          {IMAGE}: i\n          {BINARY}: b\n          {FILES}: f\n        run: {COMMAND}\n"
     );
     let push = "      - run: docker push i\n";
     let ci = format!(
@@ -333,6 +345,7 @@ fn release_guard_finds_each_hostile_case() {
             "no binary",
             ci.replacen(&format!("{BINARY}:"), "BINARY:", 1),
         ),
+        ("no files", ci.replacen(&format!("{FILES}:"), "FILES:", 1)),
         (
             "in another job",
             moved.replacen("  release-build:", &format!("{step}  release-build:"), 1),
@@ -352,6 +365,176 @@ fn release_guard_finds_each_hostile_case() {
     for (hostile, child) in [("reads neither variable", neither), ("runs no test", none)] {
         let out = child.wait_with_output().unwrap();
         assert!(out.status.success(), "{hostile}");
-        assert!(!names_unset(&out, &[IMAGE, BINARY]), "{hostile}");
+        assert!(!names_unset(&out, &[IMAGE, BINARY, FILES]), "{hostile}");
     }
+}
+
+/// `docker image inspect` of `image`, one field as JSON.
+fn inspect(image: &str, field: &str) -> Value {
+    let format = format!("{{{{json {field}}}}}");
+    let out = Command::new("docker")
+        .args(["image", "inspect", "--format", &format, image])
+        .output()
+        .unwrap();
+    serde_json::from_str(&text(&out, image)).unwrap()
+}
+
+/// The images that the services of the binary run in the compose.yaml of the build.
+fn service_images() -> Vec<String> {
+    let file = std::fs::read_to_string(Path::new(&var(FILES)).join("compose.yaml")).unwrap();
+    let images = file
+        .lines()
+        .filter_map(|l| l.trim().strip_prefix("image: "));
+    let image = var(IMAGE);
+    let repository = image.rsplit_once(':').unwrap().0;
+    let mut own: Vec<String> = images
+        .filter(|image| image.starts_with(repository))
+        .map(|image| image.split(' ').next().unwrap().to_owned())
+        .collect();
+    own.dedup();
+    own
+}
+
+// Property: the compose.yaml in the image of the tag is the file that the release attaches, byte for byte, and that
+// file fits its SHA256SUMS. Sources of truth: `docker cp` out of the image, and sha256sum(1).
+#[test]
+#[ignore = "release build: ci.yml release-build"]
+fn tag_image_holds_the_release_compose() {
+    let (image, files) = (var(IMAGE), var(FILES));
+    let run = |cmd: &mut Command| text(&cmd.output().unwrap(), "the file of the image");
+    let made = run(Command::new("docker").args(["create", &image]));
+    let from = format!("{}:/usr/share/bigbrotr/compose.yaml", made.trim_end());
+    let copy = Path::new(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());
+    let out = Command::new("docker")
+        .args(["cp", &from])
+        .arg(&copy)
+        .output();
+    run(Command::new("docker").args(["rm", made.trim_end()]));
+    text(&out.unwrap(), "docker cp");
+    let held = std::fs::read(&copy).unwrap();
+    std::fs::remove_file(&copy).unwrap();
+    let attached = std::fs::read(Path::new(&files).join("compose.yaml")).unwrap();
+    assert!(
+        held == attached,
+        "the image of the tag holds another compose.yaml"
+    );
+    run(Command::new("sha256sum")
+        .args(["-c", "SHA256SUMS"])
+        .current_dir(&files));
+}
+
+// Property: every service of the binary runs the runtime image, pinned by its digest, and the image of the tag is that
+// image plus one layer. Source of truth: the digest that the registry gave to the runtime image at its push, and the
+// layers of the two images as Docker lists them.
+#[test]
+#[ignore = "release build: ci.yml release-build"]
+fn compose_pins_the_runtime_image() {
+    let (image, own) = (var(IMAGE), service_images());
+    let runtime = format!("{image}-runtime");
+    let [pinned] = &own[..] else {
+        panic!("more than one image of the binary: {own:?}")
+    };
+    let digest = pinned.strip_prefix(&format!("{runtime}@")).expect(pinned);
+    let repository = image.rsplit_once(':').unwrap().0;
+    let known = inspect(&runtime, ".RepoDigests");
+    assert!(
+        known
+            .as_array()
+            .unwrap()
+            .contains(&json!(format!("{repository}@{digest}"))),
+        "{known}"
+    );
+    let layers = |image: &str| inspect(image, ".RootFS.Layers").as_array().unwrap().clone();
+    let (of_tag, of_runtime) = (layers(&image), layers(&runtime));
+    assert_eq!(of_tag.len(), of_runtime.len() + 1);
+    assert_eq!(of_tag[..of_runtime.len()], of_runtime[..]);
+}
+
+// Property: `init --yes` from the image of the tag, then `docker compose up`, starts every role on the runtime image:
+// each container of a role runs, was never started again, and collect and maintain are healthy (the census is so only
+// after its first round of 5 minutes). Source of truth: the state of the containers as Docker keeps it.
+#[test]
+#[ignore = "release build: ci.yml release-build"]
+fn init_from_the_tag_image() {
+    let (_image, own) = (var(IMAGE), service_images());
+    let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);
+    let written = std::fs::read(release.dir.join("compose.yaml")).unwrap();
+    let attached = std::fs::read(Path::new(&var(FILES)).join("compose.yaml")).unwrap();
+    assert!(written == attached, "init wrote another compose.yaml");
+    release.up();
+    for role in ["collect", "census", "maintain"] {
+        let state = release.inspect(role);
+        assert_eq!(state["State"]["Status"], "running", "{role}");
+        assert_eq!(state["RestartCount"], 0, "{role}");
+        assert_eq!(state["Config"]["Image"], own[0], "{role}");
+    }
+}
+
+/// The block of the job `name` in a workflow, comments left out.
+fn job(ci: &str, name: &str) -> String {
+    let head = format!("  {name}:");
+    ci.lines()
+        .skip_while(|l| *l != head)
+        .skip(1)
+        .take_while(|l| l.is_empty() || l.starts_with("   ") || l.trim_start().starts_with('#'))
+        .filter(|l| !l.trim_start().starts_with('#'))
+        .fold(String::new(), |all, l| all + l + "\n")
+}
+
+// Property: the two test builds and the run of the release Compose are jobs of a push run alone, each writes or reads
+// what docs/spec/code.md#artefacts names, a failed one is reported, and no job of a train waits for one. Sources of
+// truth: that section, and the ci.yml of this checkout. (`gate` is the status that tools/merge-train writes: no job.)
+#[test]
+fn candidate_jobs() {
+    let ci = read(".github/workflows/ci.yml");
+    let report = job(&ci, "report");
+    for (name, needs) in [
+        (
+            "test-dial",
+            &[
+                "FEATURES=bigbrotr-net/test-dial",
+                "loopback-check \"$IMAGE-runtime\" test-dial",
+                "name: candidate-test-dial",
+            ][..],
+        ),
+        (
+            "next",
+            &[
+                "tests/upgrade/next \"$RUNNER_TEMP/next\"",
+                "tests/upgrade/next-check \"$IMAGE-runtime\"",
+                "name: candidate-next",
+            ],
+        ),
+        (
+            "release-compose",
+            &[
+                "needs: release-build",
+                "stack::secrets_readable_under_compose",
+                "stack::backup_to_an_object_store",
+            ],
+        ),
+    ] {
+        let own = job(&ci, name);
+        assert!(
+            own.contains("\n    if: github.event_name == 'push'\n")
+                || own.starts_with("    if: github.event_name == 'push'\n"),
+            "{name}: {own}"
+        );
+        for part in needs {
+            assert!(own.contains(part), "{name} has no {part}");
+        }
+        assert!(
+            report.contains(&format!(" {name},")),
+            "report does not need {name}"
+        );
+        for train in ["tests", "checks", "release-build"] {
+            let block = job(&ci, train);
+            let waits = block
+                .lines()
+                .find(|l| l.starts_with("    needs:"))
+                .unwrap_or_default();
+            assert!(!waits.contains(name), "{train} waits for {name}");
+        }
+    }
+    assert!(job(&ci, "release-build").contains("name: candidate\n"));
 }
