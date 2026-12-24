@@ -360,6 +360,12 @@ async fn how_complete_reads_no_past() {
                     {past} + number * 86 + 5, 'ok' FROM numbers(300000)",
             past = NOV - 300 * DAY
         ),
+        // each of those relays goes on: a key that starts with the relay has a later session beside every past one
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 400000 + number, 5 + number, 'anon', 'req', '{{}}', 0, 1, {late}, {late} + 5, 'ok' FROM numbers(1500)",
+            late = NOV + 2 * DAY
+        ),
     ] {
         run(&db, &sql).await;
     }
@@ -375,7 +381,7 @@ async fn how_complete_reads_no_past() {
     .await;
     for q in [query(&db).await, anonymous(&db).await] {
         for (since, read, whole) in [
-            (NOV, 3, 1),
+            (NOV, 1503, 1),
             (NOV + 10 * DAY, 2, 1),
             (NOV + 21 * DAY, 1, 1),
             (NOV + 31 * DAY, 1, 0),
