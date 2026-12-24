@@ -118,6 +118,9 @@ pub enum ReadError {
         available: Option<AvailableDays>,
         instead: Instead,
     },
+    /// `422 arrival-not-kept`: a walk by arrival from a position before `from`, the first epoch number that it still
+    /// has.
+    ArrivalNotKept { from: u64 },
     /// `422 search-unavailable`.
     SearchUnavailable(NoSearch),
     /// `503 search-building`: maintain has built `progress` % of the text index.
@@ -190,6 +193,23 @@ impl ReadError {
                     None => "ask with no as_of: the answer names its cut".to_owned(),
                 };
                 ProblemDoc::cut_not_kept(as_of.clone(), available.clone(), ask, *instead)
+            }
+            ReadError::ArrivalNotKept { from } => {
+                let day = date(i32::try_from(from / 86_400_000).unwrap_or(i32::MAX));
+                ProblemDoc::new(
+                    ProblemType::ArrivalNotKept,
+                    "The walk by arrival no longer goes back so far".to_owned(),
+                    format!(
+                        "sort=arrived_ms has the events that arrived since {day}, and what arrived between your position \
+                         and that day is not on it any more; the record still holds these events"
+                    ),
+                    vec![
+                        "bigbrotr export --out ./exports/all".to_owned(),
+                        "then sort=arrived_ms with no cursor, and arrived_since = the day after as_of in the \
+                         MANIFEST.json of that folder"
+                            .to_owned(),
+                    ],
+                )
             }
             ReadError::SearchUnavailable(why) => {
                 let (title, detail, fix) = match why {
@@ -392,6 +412,7 @@ impl ReadError {
         match self {
             ReadError::InvalidFilter { .. }
             | ReadError::CutNotKept { .. }
+            | ReadError::ArrivalNotKept { .. }
             | ReadError::SearchUnavailable(_)
             | ReadError::CursorFilterMismatch
             | ReadError::QueryTooBroad { .. } => 2,

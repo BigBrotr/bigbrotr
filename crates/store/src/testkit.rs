@@ -23,10 +23,11 @@ use tokio::sync::watch;
 use crate::chain::Clock;
 
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
+use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower};
+use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower, lower_to};
 use crate::{Engine, Store, clickhouse_client};
 
 #[cfg(test)]
@@ -551,6 +552,13 @@ impl TempDb {
     /// The stored event `id` is lowered to `meta` for good, as a mark leaves it.
     pub async fn lower(&self, id: &EventId) {
         if let Err(e) = lower(&self.store, id).await {
+            panic!("{e}");
+        }
+    }
+
+    /// The stored events `ids` are lowered to `to` by the level copy of `prune --marked`, whatever their marks.
+    pub async fn lower_to(&self, ids: &[EventId], to: Poorer) {
+        if let Err(e) = lower_to(&self.store, ids, to).await {
             panic!("{e}");
         }
     }

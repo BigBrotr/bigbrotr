@@ -85,9 +85,9 @@ pub use index::{
 pub use kinds::{KindItem, KindsDoc, KindsFormat, kinds_named, kinds_of_registry};
 pub use meta::{
     BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
-    CollectionScope, EngineSchemas, IdentityWords, ImportRun, MetaDoc, MetaFormat, Nip85Surface,
-    PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer, SearchSurface,
-    Software, StatisticsState, Surfaces,
+    CollectionScope, EngineSchemas, IdentityWords, ImportRun, LevelRule, MetaDoc, MetaFormat,
+    Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
+    SearchSurface, Software, StatisticsState, Surfaces,
 };
 pub use page::{Page, StatsPage};
 pub use presence::{

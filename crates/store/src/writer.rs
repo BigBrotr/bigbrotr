@@ -38,9 +38,9 @@ use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
-pub(crate) use level::Rewrite;
+pub(crate) use level::{Lowering, REQUESTS, Rewrite};
 #[cfg(feature = "testkit")]
-pub(crate) use level::lower;
+pub(crate) use level::{lower, lower_to};
 use samples::SampleRecord;
 pub use samples::{Claim, SampleOutcome, SampleRow};
 pub(crate) use stopped::Runs;
@@ -592,6 +592,16 @@ impl Epoch {
             *out.entry(partition(b.row.created_at)).or_default() += 1;
         }
         out
+    }
+
+    /// The bodies that the epoch writes: all but those of an event that a prune lowered for good. Its row stays, and a
+    /// body written beside it would bring its tags back into `tags` (docs/spec/data.md#marked-level).
+    fn kept<'a>(&'a self, found: &'a Found) -> impl Iterator<Item = &'a EventRow> {
+        let is_lowered = |b: &&Body| found.get(&b.row.id).is_some_and(Stored::is_lowered);
+        self.bodies
+            .iter()
+            .filter(move |b| !is_lowered(b))
+            .map(|b| &b.row)
     }
 
     /// The `events` keys of the bodies that came `Unsure`.
@@ -1675,14 +1685,10 @@ impl Writer {
     /// A row of an id in `found` is a copy with the first insert day, for the time of the insert.
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
         let rows: Vec<Cow<'_, EventRow>> = epoch
-            .bodies
-            .iter()
-            .map(|b| match first_ins(&b.row, found) {
-                ins if ins == b.row.ins => Cow::Borrowed(&b.row),
-                ins => Cow::Owned(EventRow {
-                    ins,
-                    ..b.row.clone()
-                }),
+            .kept(found)
+            .map(|row| match first_ins(row, found) {
+                ins if ins == row.ins => Cow::Borrowed(row),
+                ins => Cow::Owned(EventRow { ins, ..row.clone() }),
             })
             .collect();
         self.insert_chain("events", rows.iter().map(Cow::as_ref))
@@ -2085,9 +2091,7 @@ enum Rows {
 /// The `tags` rows: the single-letter tags with a value that each body row keeps.
 fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
     epoch
-        .bodies
-        .iter()
-        .map(|b| &b.row)
+        .kept(found)
         .flat_map(|b| {
             b.tags.iter().filter_map(move |t| match t.as_slice() {
                 [name, value, ..] if is_single_letter(name) => Some(TagRow {
@@ -2097,7 +2101,6 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
                     kind: b.kind,
                     pk4: prefix(&b.pubkey),
                     id4: prefix(&b.id),
-                    ins: first_ins(b, found),
                 }),
                 _ => None,
             })
@@ -2322,7 +2325,6 @@ struct TagRow {
     kind: u16,
     pk4: [u8; 4],
     id4: [u8; 4],
-    ins: u16,
 }
 
 /// A `FixedString(N)` is a tuple of N bytes for the RowBinary serializer; serde derives it only up to 32 bytes.
