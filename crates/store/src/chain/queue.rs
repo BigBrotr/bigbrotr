@@ -1,6 +1,6 @@
 //! The queue of each lane, between the producer of collect and the chain of that lane (docs/spec/flow.md#lanes). A
-//! send never waits, so a full bulk lane never holds a live row; the producer asks for room before it takes work
-//! that can be asked again (`Rows::room`).
+//! send never waits, so a full lane never holds a row of the other; the producer asks for room before it takes more
+//! work of a lane (`Rows::room`), so the rows that wait stay few.
 
 use std::pin::Pin;
 use std::sync::Arc;

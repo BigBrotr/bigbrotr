@@ -85,6 +85,56 @@ async fn live_goes_first() {
     assert_eq!(first, Some(SessionId(1)));
 }
 
+// Property: a lane whose chain takes nothing stops the reads of its own channel once its queue is full, so the rows in
+// RAM stay bounded, and a report of the other channel still goes to its chain; in both directions. Source of truth:
+// docs/spec/flow.md#lanes; the reports sent here, 3,000 at most, against the 1,000 rows and the 16 reports that may
+// wait.
+#[tokio::test]
+async fn a_full_lane_stops_only_its_own_channel() {
+    let db = TempDb::new().await;
+    let a = RelayId(1);
+    for (full, free) in [(Lane::Live, Lane::Bulk), (Lane::Bulk, Lane::Live)] {
+        // Nothing reads the queues.
+        let (rows, _items) = chain::queues(&db.writers().await);
+        let (sinks, inbox) = Inbox::new(16);
+        let (hub, _toward, _checks) = Hub::new();
+        let admission = Admission {
+            hub: Some(hub.clone()),
+            ..bare()
+        };
+        let acks_tx = Lanes::each(|_| watch::Sender::new(None));
+        let acks = Lanes::each(|lane| acks_tx.of(lane).subscribe());
+        let (_stop, stopping) = oneshot::channel();
+        let stage = tokio::spawn(stage(inbox, rows.clone(), acks, admission, stopping));
+        let sink = |lane| match lane {
+            Lane::Live => &sinks.live,
+            Lane::Bulk => &sinks.history,
+        };
+        let report = |lane, id| match lane {
+            Lane::Live => open(id, a, Method::Live, r#"{"limit":0}"#, 1_000),
+            Lane::Bulk => {
+                hub.run(SessionId(id), a, None);
+                open(id, a, Method::Req, "{}", 1_000)
+            }
+        };
+        let mut sent = 0;
+        while sink(full).capacity() > 0 || rows.queued(full) < 1_000 {
+            if sink(full).capacity() > 0 {
+                sent += 1;
+                assert!(sent < 3_000, "{full:?}: its channel never fills");
+                sink(full).try_send(report(full, sent)).unwrap();
+            }
+            tokio::task::yield_now().await;
+        }
+        // More than its channel holds: each send past the 16th waits for a read of the stage.
+        for id in 9_000..9_050 {
+            sink(free).send(report(free, id)).await.unwrap();
+        }
+        assert!(rows.queued(full) < 1_100, "{full:?}");
+        stage.abort();
+    }
+}
+
 // Property: W moves while the channel of live is never empty: it goes by the marks of the stage, each behind the
 // reports sent before it. Race: a sender that always has the next copy ready, as many relays at once have. Source of
 // truth: docs/spec/collect.md#start-stop-crash (W, "the receive time up to which every live row was sent").

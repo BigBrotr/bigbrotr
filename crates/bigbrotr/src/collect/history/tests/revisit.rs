@@ -297,7 +297,9 @@ async fn paged_live_relay_no_walk() {
         rows(&db, quiet).await
     );
     // On a slow host the plan clock reaches the next probe of the class, 7 days on, and that asks with no `since`.
-    let walks = walk_reqs(&net, 0).into_iter().filter(|(since, _)| *since > 0);
+    let walks = walk_reqs(&net, 0)
+        .into_iter()
+        .filter(|(since, _)| *since > 0);
     for (since, until) in walks {
         assert!(
             until < daily(&db, quiet).await[0].1

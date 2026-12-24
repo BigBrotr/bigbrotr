@@ -823,8 +823,9 @@ pub(super) fn one_sink(sink: mpsc::Sender<Report>) -> Sinks {
 /// Live comes first: a history report is read only when no live report waits. W speaks of live alone: every
 /// `WATERMARK_EVERY` the stage puts a mark on the channel of live, behind the reports that are on it or wait for a
 /// place, and W moves when the mark comes back. So neither a history that never pauses nor a live channel that is never
-/// empty holds it. The rows go to the chain of their lane (docs/spec/flow.md#lanes), and a history report is read only
-/// when the lane of history has room, so a slow chain of history holds nothing of live.
+/// empty holds it. The rows go to the chain of their lane (docs/spec/flow.md#lanes), and a report is read only when the
+/// lane of its channel has room: a slow chain of history holds nothing of live, and one of live stops only the sockets
+/// of live.
 pub(super) async fn stage(
     inbox: Inbox,
     rows: ToChains,
@@ -902,7 +903,7 @@ pub(super) async fn stage(
                 mark = None;
                 Ok(())
             }
-            report = live.recv(), if live_open => match report {
+            report = async { rows.room(Lane::Live).await; live.recv().await }, if live_open => match report {
                 Some(Report::Mark { at_ms }) => {
                     marked = false;
                     s.tick(at_ms).await

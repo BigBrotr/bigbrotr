@@ -1892,7 +1892,7 @@ async fn restart_gap_hostile_answers() {
     assert_doctor_zero(&db);
 }
 
-// Property: a writer that ClickHouse refuses stops the reads of every actor, so the memory of collect stays under
+// Property: a writer that ClickHouse refuses stops the reads of every live socket, so the memory of collect stays under
 // 2 × its value at the first acknowledged epoch while the relays push far more than that; when the grant returns,
 // every pushed copy is in the record as a `live` copy.
 // The push is many relays at one burst each: a relay gets at most the burst of its live token bucket, so its reads
@@ -1917,8 +1917,8 @@ async fn full_channel_stops_reads() {
     for e in &events[..10] {
         net.publish(0, e.clone());
     }
-    // Six refused commits: the waits between them (0.1 s doubling) pass 2 s, so the next epoch is due and the chain
-    // reads no row until the sealed one is acknowledged.
+    // Six refused commits: the waits between them (0.1 s doubling) pass 2 s, so the next epoch waits for the sealed
+    // one: the rows of the push fill it (16 MB of `events` rows in the lane of live), then the queue of its lane.
     let refused = "epoch not acknowledged";
     wait_until("six refused commits", &c, || async {
         c.count(refused) >= 6
