@@ -15,7 +15,7 @@ use super::groups::Sort;
 use crate::denominator::{month_name, month_of};
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day", "delay_first"],
     daily: &[],
     monthly: &[],

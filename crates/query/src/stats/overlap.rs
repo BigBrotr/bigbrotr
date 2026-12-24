@@ -22,7 +22,7 @@ use crate::denominator::{month_name, month_of};
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["overlap"],
     daily: &[],
     monthly: &[],
@@ -68,8 +68,8 @@ impl Default for OverlapAsk {
             range: Range::default(),
             relay: None,
             pair: None,
-            group_containment: Self::CONTAINMENT,
-            group_min_shared: Self::MIN_SHARED,
+            group_containment: GROUP_CONTAINMENT,
+            group_min_shared: GROUP_MIN_SHARED,
             as_of: None,
         }
     }

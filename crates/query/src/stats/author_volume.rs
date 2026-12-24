@@ -18,7 +18,7 @@ use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["author_volume_month"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],

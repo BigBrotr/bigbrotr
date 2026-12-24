@@ -65,6 +65,8 @@ pub enum Question {
     SelectiveAbsence,
     RelayReach,
     Zaps,
+    /// The headline numbers over time: no question of the statistics index.
+    Summary,
 }
 
 impl Question {
@@ -86,6 +88,7 @@ impl Question {
             Question::SelectiveAbsence => "selective-absence",
             Question::RelayReach => "relay-reach",
             Question::Zaps => "zaps",
+            Question::Summary => "summary",
         }
     }
 
@@ -109,7 +112,8 @@ impl Question {
             | Question::Relay
             | Question::ArrivalSpread
             | Question::SpotChecks
-            | Question::Zaps => true,
+            | Question::Zaps
+            | Question::Summary => true,
         }
     }
 }

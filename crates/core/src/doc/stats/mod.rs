@@ -26,6 +26,8 @@ mod delay;
 mod deletion_compliance;
 mod deletions;
 mod events;
+mod headline;
+mod index;
 mod meaning;
 mod no_holder_left;
 mod overlap;
@@ -53,11 +55,20 @@ pub use deletion_compliance::{
 };
 pub use deletions::{Deletions, DeletionsDoc, DeletionsFormat, Marked, Targets};
 pub use events::{EventsParams, EventsPerPeriod, StatsEventsDoc, StatsEventsFormat};
+pub use headline::{
+    Change, Compared, Grain, Headline, Moved, Shown, ShownCoverage, StatsSummaryDoc,
+    StatsSummaryFormat, SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, Unit,
+};
+pub use index::{
+    Axis, IndexItem, IndexOfStatsLinks, IndexParam, KeptState, Now, ParamValue, QuestionLinks,
+    StatsIndexDoc, StatsIndexFormat,
+};
 pub use meaning::{
-    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Counted, DelayMeaning,
-    DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, NoHolderLeftMeaning,
-    OverlapMeaning, QUESTIONS, RelayMeaning, RelayReachMeaning, ReplicationMeaning,
-    SelectiveAbsenceMeaning, SpotChecksMeaning, StatsQuestion, Theme, ZapsMeaning,
+    ArrivalSpreadMeaning, AuthorVolumeMeaning, AuthorsMeaning, Built, Counted, DelayMeaning,
+    DeletionComplianceMeaning, DeletionsMeaning, EventsMeaning, GROUP_CONTAINMENT,
+    GROUP_MIN_SHARED, NoHolderLeftMeaning, OverlapMeaning, QUESTIONS, RelayMeaning,
+    RelayReachMeaning, ReplicationMeaning, SelectiveAbsenceMeaning, SpotChecksMeaning,
+    StatsQuestion, Theme, ZapsMeaning, built as questions_of_the_build,
 };
 pub use no_holder_left::{
     NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem,

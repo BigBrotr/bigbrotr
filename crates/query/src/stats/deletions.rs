@@ -15,7 +15,7 @@ use crate::denominator::{month_name, month_of};
 use crate::presence::{DELETION, Periods, VANISH};
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["deletion", "current"],
     monthly: &[],

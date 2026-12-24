@@ -104,9 +104,9 @@ pub(super) struct Tables {
 
 /// A row of `derived_state`.
 #[derive(Row, Deserialize)]
-struct State {
+pub(super) struct State {
     tbl: String,
-    done_ins: u16,
+    pub(super) done_ins: u16,
     canon: u32,
     canon_removed: Option<u32>,
     kept_months: Vec<u32>,
@@ -333,17 +333,13 @@ impl<const N: usize> Frame<N> {
     pub(super) fn citation(self, denominator: Denominator<'_>) -> Citation {
         let oldest = self.runs.values().min().filter(|day| **day < self.day);
         let oldest = oldest.map(|day| date((*day).into()));
-        let cite = self.cut.cite(&Cited {
-            question: self.question,
-            filter: &self.filter.words(),
-            args: &self.filter.args(),
-            oldest_run: oldest.as_deref(),
+        cite(
+            self.cut,
+            self.question,
+            &self.filter,
+            oldest.as_deref(),
             denominator,
-        });
-        Citation {
-            cut: self.cut,
-            cite,
-        }
+        )
     }
 
     pub(super) fn into_cut(self) -> Cut {
@@ -361,6 +357,24 @@ impl<const N: usize> Frame<N> {
     pub(super) fn is_part(&self, has_next: bool) -> bool {
         has_next || self.key.is_some()
     }
+}
+
+/// The citation of the answer to `question` with `filter`, at `cut`.
+pub(super) fn cite(
+    cut: Cut,
+    question: Question,
+    filter: &Filter,
+    oldest_run: Option<&str>,
+    denominator: Denominator<'_>,
+) -> Citation {
+    let cite = cut.cite(&Cited {
+        question,
+        filter: &filter.words(),
+        args: &filter.args(),
+        oldest_run,
+        denominator,
+    });
+    Citation { cut, cite }
 }
 
 /// `kept` of a document: its months, each with the day of its numbers.
@@ -385,7 +399,10 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
 }
 
 /// The rows of `derived_state` of the tables `names`.
-async fn states(r: Reads<'_>, names: &[&[&str]]) -> Result<BTreeMap<String, State>, ReadError> {
+pub(super) async fn states(
+    r: Reads<'_>,
+    names: &[&[&str]],
+) -> Result<BTreeMap<String, State>, ReadError> {
     let names = names.concat();
     let sql = format!(
         "SELECT toString(tbl) AS tbl, done_ins, canon, canon_removed, kept_months, \
@@ -474,7 +491,11 @@ async fn first_kept(r: Reads<'_>) -> Result<Option<u16>, ReadError> {
 }
 
 /// The cut at the end of the insert day `day`.
-async fn cut(r: Reads<'_>, day: u16, states: &BTreeMap<String, State>) -> Result<Cut, ReadError> {
+pub(super) async fn cut(
+    r: Reads<'_>,
+    day: u16,
+    states: &BTreeMap<String, State>,
+) -> Result<Cut, ReadError> {
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
     let sql = format!(
         "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
