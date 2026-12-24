@@ -228,8 +228,10 @@ fn no_target_needs_the_version() {
 
 // Property: with a target the backup `pre-<version>` is complete before `compose.yaml` changes: a target that refuses
 // the backup leaves both files as they were, and after an upgrade `backup list` holds the tag, and the document names
-// that backup. Restricted: the credentials of the target are never printed. Source of truth: docs/spec/deploy.md#upgrade
-// (step 1), the backups that the target lists, the files written here.
+// that backup. The target that refuses differs in its folder alone, which holds a `BACKUP.json` that is no manifest:
+// the binary writes the bucket, the address and the key of its target into the collection that all tests share
+// (docs/spec/deploy.md#test-s3). Restricted: the credentials of the target are never printed. Source of truth:
+// docs/spec/deploy.md#upgrade (step 1), the backups that the target lists, the files written here.
 #[tokio::test]
 async fn backup_before_compose() {
     let mut install = Install::new("backup");
@@ -246,8 +248,12 @@ async fn backup_before_compose() {
     .unwrap();
     let server =
         std::env::var("BB_TEST_S3").unwrap_or_else(|_| "http://127.0.0.1:18333".to_owned());
-    let url = format!("s3://{BUCKET}/upgrade-{}?endpoint={server}", db.name());
-    target(&url).await;
+    let url = |folder: &str| format!("s3://{BUCKET}/{folder}-{}?endpoint={server}", db.name());
+    let (refusing, taking) = (url("refuses"), url("upgrade"));
+    target(&taking).await;
+    let broken = "backups/2026-01-01T0000Z/BACKUP.json";
+    let refuses = target(&refusing).await;
+    refuses.put(broken, b"{}".to_vec()).await.unwrap();
     let env = |url: &str| {
         vec![
             ("BIGBROTR_CONFIG", file("bigbrotr.toml")),
@@ -261,23 +267,19 @@ async fn backup_before_compose() {
             ("BIGBROTR_POSTGRES_URL", postgres_url(&db)),
         ]
     };
-    let (refusing, taking) = (
-        env("s3://no-such-bucket/a?endpoint=http://127.0.0.1:1"),
-        env(&url),
-    );
 
     let before = install.files();
-    install.env = refusing;
+    install.env = env(&refusing);
     let out = install.upgrade(&[]);
-    assert_ne!(out.status.code(), Some(0), "{}", text(&out.stdout));
-    assert!(
-        text(&out.stderr).contains("that file was not changed"),
-        "{}",
-        text(&out.stderr)
-    );
+    let said = text(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{said}");
+    for part in [broken, "that file was not changed"] {
+        assert!(said.contains(part), "{part}: {said}");
+    }
     assert_eq!(install.files(), before);
+    refuses.delete(broken).await.unwrap();
 
-    install.env = taking;
+    install.env = env(&taking);
     let out = install.upgrade(&["--json"]);
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let doc = json(&out);
