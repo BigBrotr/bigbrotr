@@ -5,6 +5,7 @@ use bigbrotr_core::doc::{CollectStatus, Lag, Memory, every_key_required};
 use bigbrotr_query::status::stages::{CHAIN_HOT, MERGES_HOT, PARTS_HOT, Stages, above};
 use bigbrotr_query::status::{MonthBytes, MonthsRow, PartitionBytes, PartitionName, View};
 use bigbrotr_store::ops::prune::Month;
+use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -96,9 +97,9 @@ pub(crate) struct HistoryDoc {
     pub(crate) most_parts: Option<PartitionName>,
     /// The part of the merge threads of ClickHouse that work, 0 to 1; null when it was not read.
     pub(crate) merge_pool_share: Option<f64>,
-    /// The chain time as a share of the epoch.
+    /// The chain time of history as a share of its epoch.
     pub(crate) chain_share: Option<f64>,
-    /// The time that an epoch is open, in seconds.
+    /// The time that an epoch of history is open, in seconds.
     pub(crate) epoch_s: f64,
     /// Null when the tick did not measure them.
     pub(crate) delayed_inserts: Option<u64>,
@@ -335,7 +336,7 @@ impl Parts for View {
             most_parts: g.most_parts.clone(),
             merge_pool_share: g.merges,
             chain_share: g.chain,
-            epoch_s: float(g.epoch_ms) / 1000.0,
+            epoch_s: Lane::Bulk.epoch().as_secs_f64(),
             delayed_inserts: g.delayed,
             wanted: g.wanted,
             wanted_max: g.wanted_max,

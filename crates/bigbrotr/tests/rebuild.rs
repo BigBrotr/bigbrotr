@@ -179,7 +179,6 @@ fn go_ahead() -> Governor {
         at: SystemTime::now(),
         credit: 0,
         cap: 1,
-        epoch_ms: 2_000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -518,7 +517,7 @@ async fn interrupted_then_again() {
     db.postgres()
         .batch_execute(
             "ALTER TABLE governor RENAME TO governor_row; CREATE SEQUENCE asks; \
-             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, epoch_ms, live, \
+             CREATE VIEW governor AS SELECT id, now() AS at, credit, cap, live, \
                CASE WHEN nextval('asks') = 1 THEN bulk ELSE 'pause' END AS bulk, guard, p, m, l, delayed, \
                rejected, disk_free, wanted, reason, stages FROM governor_row",
         )
@@ -857,7 +856,7 @@ async fn statistics_from_the_record() {
 /// of it in the sequence `asks`.
 fn governor(at: &str, bulk: &str) -> String {
     format!(
-        "CREATE OR REPLACE VIEW governor AS SELECT id, {at} AS at, credit, cap, epoch_ms, live, \
+        "CREATE OR REPLACE VIEW governor AS SELECT id, {at} AS at, credit, cap, live, \
            CASE WHEN nextval('asks') > 0 THEN {bulk} END AS bulk, guard, p, m, l, delayed, rejected, disk_free, \
            wanted, reason, stages FROM governor_row"
     )

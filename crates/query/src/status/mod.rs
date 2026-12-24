@@ -32,6 +32,7 @@ use bigbrotr_store::pg::rows::job::{self, BackupStatus};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
+use bigbrotr_store::writer::Lane;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -514,7 +515,6 @@ pub struct GovernorRow {
     pub at_ms: i64,
     pub credit: u64,
     pub cap: u64,
-    pub epoch_ms: u64,
     pub parts: Option<f64>,
     pub merges: Option<f64>,
     pub chain: Option<f64>,
@@ -813,7 +813,6 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         at_ms: unix_ms(g.at),
         credit: unsigned(g.credit),
         cap: unsigned(g.cap),
-        epoch_ms: unsigned(i64::from(g.epoch_ms)),
         parts: g.p.map(f64::from),
         merges: g.m.map(f64::from),
         chain: g.l.map(f64::from),
@@ -952,7 +951,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
             .map(|cap| traffic(transfer, cap, now_ms)),
         lag: Lag {
             admit_s: collect.as_ref().map(|c| c.lag.admit_s),
-            epoch_s: Some(float(governor.epoch_ms) / 1000.0),
+            epoch_s: Some(Lane::Live.epoch().as_secs_f64()),
             chain_s: chain_p95(&rows.epochs),
             derived_s: collect.as_ref().map(|c| c.lag.derived_s),
             live_p95_s: collect.as_ref().map(|c| c.lag.live_p95_s),

@@ -17,7 +17,7 @@ use bigbrotr_jobs::stats::day::{self, Report};
 use bigbrotr_jobs::stats::run::{Limits, Session};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
-use bigbrotr_store::chain::{self, Inputs};
+use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual};

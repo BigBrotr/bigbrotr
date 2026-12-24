@@ -19,6 +19,7 @@ use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::rebuild::trim_arrivals;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, acknowledge, arrive, bodies, budget, database, direct, filter,
     ids_of, merge, next_of, query, rebuild, relay_month, rows, run, too_broad,
@@ -768,7 +769,7 @@ async fn history_rows_after_cursor() {
     let relay = db.store().relay_id(&relay, "operator").await.unwrap();
     let mut writer = db.writer().await;
     let mut commit = async |sealed: i64, events: &[Event]| {
-        let number = open_epoch::take(db.postgres(), BodyWriter::Collect, sealed, &[])
+        let number = open_epoch::take(db.postgres(), BodyWriter::Collect(Lane::Live), sealed, &[])
             .await
             .unwrap();
         let mut epoch = testkit::epoch(number);

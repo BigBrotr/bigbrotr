@@ -121,7 +121,6 @@ pub(crate) fn governor(row_ms: i64, collect: Option<Value>) -> Governor {
         at: at(row_ms),
         credit: 640_000_000,
         cap: 640_000_000,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
