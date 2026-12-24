@@ -1,0 +1,16 @@
+$ bigbrotr stats arrival-spread --month 2026-11 --kinds 1
+"Arrival spread across relays": for one published event, the time between its
+first and its last live arrival here from distinct relays, within 7 days of the
+first one, by the clock of this host.
+
+MONTH    KIND  RELAYS  EVENTS  HALF IN  95 % IN       ALL IN
+2026-11     1     50+     412  < 4.1 s  < 2 min 11 s  < 34 min 57 s
+
+spread     < 1.0 s: 150 · < 4.1 s: 200 · < 33 s: 30 · < 2 min 11 s: 20
+           < 34 min 57 s: 12
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.8.0 · arrival-spread 2026-11, kinds 1 · as of insert day 2026-12-09 ·
+map 14 · imports 1 · config e67d23e7820c · schema 8 · params none ·
+bigbrotr stats arrival-spread --month 2026-11 --kinds 1 --as-of 2026-12-09
