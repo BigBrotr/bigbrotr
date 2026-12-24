@@ -142,6 +142,8 @@ fn open_needs_a_serve() {
         assert!(asked[0].starts_with("GET /v1 HTTP/1.1\r\n"), "{asked:?}");
         assert!(!asked.concat().contains(&secret[..8]), "{asked:?}");
     }
+    // A port that Docker holds for a container in its start: the connection is taken and closed.
+    refused(&answering(String::new()).0, "serve does not run", &[up]);
 }
 
 /// Property: `open` prints the login link of the token `ops`, or of the named one, and the command for another machine;
@@ -208,7 +210,7 @@ fn open_prints_login() {
     assert_eq!(run(&["open"], &proxy[1..]).1, two(&ops), "no proxy");
     folder.write(
         ".env",
-        "BIGBROTR_DATA=./data\nCOMPOSE_PROFILES=observe,proxy\nBIGBROTR_DOMAIN=nostr.example.org\n",
+        &format!("BIGBROTR_DATA=./data\nBIGBROTR_HTTP_PORT={port}\nCOMPOSE_PROFILES=observe,proxy\nBIGBROTR_DOMAIN=nostr.example.org\n"),
     );
     assert_eq!(run(&["open"], &[]).1, public(&ops));
     let doc: Value = serde_json::from_str(&run(&["open", "--json"], &[]).1).unwrap();

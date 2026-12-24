@@ -99,7 +99,12 @@ fn public_behind_proxy(release: &Release) {
         ask.args(["-s", "-o", "/dev/null", "--resolve", &to, "--cacert"]);
         ask.arg(&root).arg(url).status().unwrap().success()
     });
-    for (path, status) in [("/v1", "200"), ("/v1/status", "401"), ("/metrics", "404")] {
+    for (path, status) in [
+        ("/", "200"),
+        ("/v1", "200"),
+        ("/v1/status", "401"),
+        ("/metrics", "404"),
+    ] {
         assert_eq!(at(path).0, status, "{path}");
     }
 

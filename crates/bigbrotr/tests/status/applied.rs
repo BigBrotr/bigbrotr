@@ -320,8 +320,8 @@ async fn apply_line_is_the_one_way() {
         "{text}"
     );
     let apply = format!(
-        "\napply       {WAY}\n            it restarts collect and serve: live sockets close for a few\n            \
-         seconds, and the gap is fetched again as req\n"
+        "\napply       {WAY}\n            it restarts collect and serve: live sockets close for a few seconds,\n            \
+         and the gap is fetched again as req\n"
     );
     assert!(text.contains(&apply), "{text}");
 }
@@ -368,7 +368,11 @@ async fn config_not_applied_is_a_warning() {
 
     let since = TOML.replace("[resources]", "since = \"3 days\"\n\n[resources]");
     for (toml, applied, words) in [
-        (since, false, "not applied: collect · generated files stale"),
+        (
+            since,
+            false,
+            "not applied: collect, serve · generated files stale",
+        ),
         (format!("# mine\n{TOML}"), true, "generated files stale"),
     ] {
         f.write("bigbrotr.toml", &toml);
@@ -379,7 +383,7 @@ async fn config_not_applied_is_a_warning() {
             findings,
             [json!({ "key": "config", "severity": "warning", "detail": words, "fix": STEPS })]
         );
-        let named = "config\tapplied\tfalse\tnot applied: collect".to_owned();
+        let named = "config\tapplied\tfalse\tnot applied: collect, serve".to_owned();
         assert_eq!(lines().contains(&named), !applied);
         assert_eq!(doctor(&["--strict"]).status.code(), Some(3));
     }

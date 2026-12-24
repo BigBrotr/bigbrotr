@@ -18,5 +18,4 @@ services:
   census: *role
   maintain: *role
   serve: *role
-  tor: {cpuset: "24-27"}
   cli: *role

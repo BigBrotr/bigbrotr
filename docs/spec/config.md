@@ -948,7 +948,7 @@ $ bigbrotr config check
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 · not applied: collect, census
+file        hash 5be091c2 · not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
   collect.kinds."5"           meta → lean                 bigbrotr.toml:22
@@ -980,7 +980,7 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
 apply       bigbrotr config env && docker compose up -d
-            it restarts collect and census: live sockets close for a few
+            it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
 ```
 
@@ -1107,7 +1107,7 @@ A generated file that a person changed by hand is outside the table. `config env
 
 ```
 bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
-config    not applied: collect, census, maintain !
+config    not applied: collect, census, serve, maintain !
           generated files stale !
           fix: bigbrotr config env && docker compose up -d
 ```

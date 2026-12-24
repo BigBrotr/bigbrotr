@@ -95,10 +95,16 @@ async fn answers(address: &str) -> Result<(), Failure> {
         .body(Full::default())
         .map_err(|e| Failure::internal("the request is not valid".into(), e.to_string()))?;
     let asked = async {
-        let answer = client.request(request).await.ok()?;
-        let body = Limited::new(answer.into_body(), ANSWER_MAX).collect().await;
-        // An answer that breaks off is one of a program that speaks: not that of serve.
-        Some(body.map(|b| b.to_bytes()).unwrap_or_default())
+        let body = match client.request(request).await {
+            Ok(answer) => Limited::new(answer.into_body(), ANSWER_MAX)
+                .collect()
+                .await
+                .ok(),
+            Err(e) if is_no_http(&e) => None,
+            // Docker takes a connection to the port of a container that does not listen yet, and closes it.
+            Err(_) => return None,
+        };
+        Some(body.map(|body| body.to_bytes()).unwrap_or_default())
     };
     let Ok(Some(body)) = tokio::time::timeout(WITHIN, asked).await else {
         return Err(no_serve(
@@ -123,6 +129,12 @@ async fn answers(address: &str) -> Result<(), Failure> {
             "docker compose up -d serve",
         ],
     ))
+}
+
+/// The other side sent bytes that are no HTTP answer.
+fn is_no_http(e: &hyper_util::client::legacy::Error) -> bool {
+    let of_hyper = std::error::Error::source(e).and_then(|e| e.downcast_ref::<hyper::Error>());
+    of_hyper.is_some_and(hyper::Error::is_parse)
 }
 
 fn document(token: &Token, port: &str, domain: Option<String>) -> OpenDoc {
