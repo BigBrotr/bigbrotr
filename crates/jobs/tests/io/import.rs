@@ -31,7 +31,7 @@ use bigbrotr_store::ops::stop::Stop;
 use bigbrotr_store::ops::{Hooks, LOCATORS, repair};
 use bigbrotr_store::pg::rows::governor::{self, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::registry::{self as rows, Discovery};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
@@ -40,6 +40,7 @@ use crate::fixture::{
     self, CUT, Dir, NOON, NOV, NPUB, OCT, SECRET, Stored, close_day, command, exec, export,
     put_events, put_sightings, stored,
 };
+use crate::pages;
 use crate::rig::ONE;
 use crate::section;
 
@@ -55,9 +56,12 @@ pub(crate) struct Here {
 }
 
 impl Here {
-    /// A new installation, `TempDb` with the one user that loads the relay map.
     pub(crate) async fn new() -> Here {
-        let db = TempDb::without_fsync().await;
+        Here::of(TempDb::without_fsync().await).await
+    }
+
+    /// A new installation: `db` with the one user that loads the relay map.
+    pub(crate) async fn of(db: TempDb) -> Here {
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'"
                 .to_owned(),
@@ -2196,6 +2200,60 @@ fn own_folder(here: &Here, name: &str, files: &[(&str, Vec<u8>, u64)]) -> PathBu
         json!({ "format": "bigbrotr.export/1", "source": { "name": name }, "files": entries });
     tell(&folder, &manifest);
     folder
+}
+
+// Property: no file of a stranger holds a core of a running server. A file of each codec whose first page names a byte
+// more than it has is refused in words, a second import of each too, and then the server has no query and no thread in its
+// reader of Parquet; the whole files come in on the same server. One of zstd and one of brotli are refused before the
+// server gets them, for these two never end there. The first page is one of data (no dictionary), whose sizes the server
+// compares also where nothing is packed. The server is one of the test's own, so a walk that lets such a file
+// through takes the core of no other test. Source of truth: the page header that this test changes by the format, and
+// `system.processes` and `system.stack_trace` of the server.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_file_holds_a_core() {
+    let server = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
+    let here = Here::of(TempDb::on_clickhouse(&server.url()).await).await;
+    let ch = here.db.clickhouse();
+    let busy = async || {
+        let sql = "SELECT concat(thread_name, ' ', query_id) FROM system.stack_trace \
+                   WHERE thread_name = 'ParquetDecoder' \
+                      OR arrayExists(at -> demangle(addressToSymbol(at)) LIKE '%DB::Parquet::%', trace) \
+                   UNION ALL SELECT query FROM system.processes WHERE query_id != queryID()";
+        let sql = ch
+            .query(sql)
+            .with_setting("allow_introspection_functions", "1");
+        sql.fetch_all::<String>().await.unwrap()
+    };
+    let codecs = ["none", "snappy", "lz4", "gzip", "zstd", "brotli"];
+    for (n, codec) in (0..).zip(codecs) {
+        let event = stored(1, NOV + n, 1, &[&["t", "x"]], &"mine ".repeat(40), CUT);
+        let sql = format!(
+            "{} SETTINGS output_format_parquet_compression_method = '{codec}', output_format_parquet_max_dictionary_size = 0",
+            rows_of_events(&[line(&event)])
+        );
+        let whole = parquet(&here, &sql).await;
+        let (damaged, size) = pages::first_page_names(&whole, 1);
+        let before = match codec {
+            "zstd" => format!("does not unpack to the {size} bytes that its header names"),
+            "brotli" => "its pages are packed with brotli".to_owned(),
+            _ => "ClickHouse did not read events/part-0000.parquet (code ".to_owned(),
+        };
+        for again in ["one", "two"] {
+            let name = format!("{codec}-{again}");
+            let file = ("events/part-0000.parquet", damaged.clone(), 1);
+            let refused = here.import(&own_folder(&here, &name, &[file]), None).await;
+            let said = refused.unwrap_err().to_string();
+            assert!(said.contains(&before), "{codec}: {said}");
+            assert_eq!(busy().await, Vec::<String>::new(), "{codec}");
+        }
+        let folder = own_folder(&here, codec, &[("events/part-0000.parquet", whole, 1)]);
+        let done = here.import(&folder, None).await;
+        if codec == "brotli" {
+            assert!(done.unwrap_err().to_string().contains(&before));
+        } else {
+            assert_eq!(done.unwrap().0.events.new, 1, "{codec}");
+        }
+    }
 }
 
 // Property: a row of a folder of another person that is left out is counted under its own reason, in the report and on

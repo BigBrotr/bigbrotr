@@ -16,7 +16,7 @@ use bigbrotr_store::migrations::users::{USERS, UserError, set_users};
 use bigbrotr_store::ops::{OpsCmd, OpsReport};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
-use bigbrotr_store::testkit::TempDb;
+use bigbrotr_store::testkit::{OwnClickHouse, TempDb};
 use bigbrotr_store::transfer::Received;
 use tokio::sync::watch;
 
@@ -826,190 +826,32 @@ async fn collect_reads_error_counts() {
     assert_eq!(granted, want);
 }
 
-/// A ClickHouse server of its own: a container of the image of compose.yaml, with the storage policies of its
-/// `clickhouse-storage` config and the health check of its service, on a free port of 127.0.0.1. SQL users, settings
-/// profiles and workloads are global to a server, so a test that breaks the users or writes the reader limits of a
-/// machine needs a server of its own (docs/spec/code.md#own-engine). The container and its data volume go when the
-/// test ends.
-struct OwnClickHouse {
-    name: String,
-    image: String,
-    /// The shell command of the health check of the service, which Compose runs as `sh -c` in the container.
-    probe: String,
-    storage: PathBuf,
+/// Runs `script` in a shell on the data volume of the stopped server, as root.
+fn on_data(own: &OwnClickHouse, script: &str) {
+    own.docker(&[
+        "run",
+        "--rm",
+        "--volumes-from",
+        own.name(),
+        "--entrypoint",
+        "sh",
+        own.image(),
+        "-c",
+        script,
+    ]);
 }
 
-impl OwnClickHouse {
-    fn start() -> OwnClickHouse {
-        let compose = std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../compose.yaml"),
-        )
-        .unwrap();
-        // The lines of the service, up to the next service.
-        let service: Vec<&str> = compose
-            .split("\n  clickhouse:\n")
-            .nth(1)
-            .unwrap()
-            .lines()
-            .take_while(|l| l.is_empty() || l.starts_with("    "))
-            .collect();
-        let image = service
-            .iter()
-            .find_map(|l| l.trim().strip_prefix("image:"))
-            .unwrap()
-            .trim()
-            .to_owned();
-        // `CMD-SHELL` runs the string with `sh -c`; YAML reads `\"` as `"`, and Compose reads `$$` as `$`.
-        let probe = service
-            .iter()
-            .find_map(|l| l.trim().strip_prefix(r#"test: ["CMD-SHELL", ""#))
-            .and_then(|l| l.strip_suffix(r#""]"#))
-            .unwrap()
-            .replace(r#"\""#, "\"")
-            .replace("$$", "$");
-        let policies: Vec<&str> = compose
-            .split("\n  clickhouse-storage:\n    content: |\n")
-            .nth(1)
-            .unwrap()
-            .lines()
-            .take_while(|l| l.starts_with("      "))
-            .collect();
-        // `t_<unix>_` first, as a test database (docs/spec/code.md#own-engine).
-        let name = format!("{}_users", bigbrotr_store::testkit::fresh_name());
-        let storage =
-            PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(format!("{name}_storage.xml"));
-        std::fs::write(&storage, policies.join("\n")).unwrap();
-        let own = OwnClickHouse {
-            name,
-            image,
-            probe,
-            storage,
-        };
-        let mount = format!(
-            "{}:/etc/clickhouse-server/config.d/storage.xml:ro",
-            own.storage.display()
-        );
-        let env = |kv: &str| ["-e".to_owned(), kv.to_owned()];
-        let mut args: Vec<String> = [
-            "run",
-            "-d",
-            "--name",
-            &own.name,
-            "-p",
-            "127.0.0.1::8123",
-            "--memory",
-            "2g",
-        ]
-        .map(str::to_owned)
-        .to_vec();
-        for kv in [
-            "CLICKHOUSE_USER=bigbrotr",
-            "CLICKHOUSE_PASSWORD=bigbrotr",
-            "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
-            "CLICKHOUSE_DB=bigbrotr",
-        ] {
-            args.extend(env(kv));
-        }
-        args.extend(["-v".to_owned(), mount, own.image.clone()]);
-        own.docker(&args.iter().map(String::as_str).collect::<Vec<_>>());
-        own.ready();
-        own
-    }
-
-    fn docker(&self, args: &[&str]) -> String {
-        let out = Command::new("docker").args(args).output().unwrap();
-        assert!(
-            out.status.success(),
-            "docker {args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8_lossy(&out.stdout).trim().to_owned()
-    }
-
-    /// The address of the server, `http://127.0.0.1:<port>`: the published port changes when the container starts
-    /// again.
-    fn url(&self) -> String {
-        format!("http://{}", self.docker(&["port", &self.name, "8123/tcp"]))
-    }
-
-    /// Waits until the server answers on the address of the container, by the health check of the service. At each
-    /// start (`CLICKHOUSE_DB`) the entrypoint first runs a server on 127.0.0.1 only, which a probe at `$HOSTNAME` does
-    /// not reach. Each probe is a docker command that blocks, so the loop needs no pause; the deadline only ends a
-    /// hang. A container that stopped fails at once, with its log.
-    fn ready(&self) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(300);
-        loop {
-            let probe = Command::new("docker")
-                .args(["exec", &self.name, "sh", "-c", &self.probe])
-                .output()
-                .unwrap();
-            if probe.status.success() {
-                return;
-            }
-            let state = self.docker(&[
-                "inspect",
-                "-f",
-                "{{.State.Running}} {{.State.ExitCode}}",
-                &self.name,
-            ]);
-            if !state.starts_with("true ") {
-                let log = Command::new("docker")
-                    .args(["logs", &self.name])
-                    .output()
-                    .unwrap();
-                panic!(
-                    "{} stopped (running, exit code: {state}): {}\nlog:\n{}{}",
-                    self.name,
-                    String::from_utf8_lossy(&probe.stderr).trim(),
-                    String::from_utf8_lossy(&log.stdout),
-                    String::from_utf8_lossy(&log.stderr)
-                );
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "{} not ready: {}",
-                self.name,
-                String::from_utf8_lossy(&probe.stderr).trim()
-            );
-        }
-    }
-
-    /// Runs `script` in a shell on the data volume of the stopped server, as root.
-    fn on_data(&self, script: &str) {
-        self.docker(&[
-            "run",
-            "--rm",
-            "--volumes-from",
-            &self.name,
-            "--entrypoint",
-            "sh",
-            &self.image,
-            "-c",
-            script,
-        ]);
-    }
-
-    /// Kills the server, as a power loss ends it with no clean stop, runs `damage` on its data and starts it again. The
-    /// lists of its users, profiles and roles are written before: the server writes them up to a minute after a change,
-    /// and one that is killed before makes them again at its start from the files that it can read. The user of an
-    /// emptied file is then gone, where a server that has run for longer keeps it as broken (code 515).
-    async fn lose_power(&self, damage: &str) {
-        let written = admin(&self.url()).query("SYSTEM RELOAD USERS").execute();
-        written.await.unwrap();
-        self.docker(&["kill", &self.name]);
-        self.on_data(damage);
-        self.docker(&["start", &self.name]);
-        self.ready();
-    }
-}
-
-impl Drop for OwnClickHouse {
-    fn drop(&mut self) {
-        let _ = Command::new("docker")
-            .args(["rm", "-f", "-v", &self.name])
-            .output();
-        let _ = std::fs::remove_file(&self.storage);
-    }
+/// Kills the server, as a power loss ends it with no clean stop, runs `damage` on its data and starts it again. The
+/// lists of its users, profiles and roles are written before: the server writes them up to a minute after a change,
+/// and one that is killed before makes them again at its start from the files that it can read. The user of an
+/// emptied file is then gone, where a server that has run for longer keeps it as broken (code 515).
+async fn lose_power(own: &OwnClickHouse, damage: &str) {
+    let written = admin(&own.url()).query("SYSTEM RELOAD USERS").execute();
+    written.await.unwrap();
+    own.docker(&["kill", own.name()]);
+    on_data(own, damage);
+    own.docker(&["start", own.name()]);
+    own.ready();
 }
 
 /// The names of the objects of one kind that SQL made on the server (`users`, `settings_profiles`), not those of its
@@ -1232,7 +1074,8 @@ async fn user_step_repairs_after_a_power_loss(
     ] {
         admin(&url).query(sql).execute().await.unwrap();
     }
-    own.lose_power(
+    lose_power(
+        own,
         "cd /var/lib/clickhouse && : > \"$(grep -l '^ATTACH USER reader ' access/*.sql)\" \
          && rm workload/workload_reads_operator.sql",
     )
@@ -1271,7 +1114,7 @@ async fn user_step_repairs_after_a_power_loss(
 // last: it changes a password.
 #[tokio::test]
 async fn earlier_objects_take_the_file() {
-    let own = OwnClickHouse::start();
+    let own = OwnClickHouse::start(Path::new(env!("CARGO_TARGET_TMPDIR")));
     let db = TempDb::unmigrated().await;
     let dir = secrets(&db);
     for user in USERS {
