@@ -71,15 +71,14 @@ pub async fn sliced(
 
 /// The statement of one part of a fill: an `INSERT INTO <table>_slice … SELECT`, with the parameters that every part has.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::stats) struct Statement<'a> {
-    pub(in crate::stats) target: Target,
-    pub(in crate::stats) sql: &'a str,
-    pub(in crate::stats) params: Params<'a>,
+pub(crate) struct Statement<'a> {
+    pub(crate) target: Target,
+    pub(crate) sql: &'a str,
+    pub(crate) params: Params<'a>,
 }
 
 /// The smaller parts of a part. The type names `Send`, for maintain runs each job in a task of its own.
-pub(in crate::stats) type Cut<'a, P> =
-    Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> + Send + 'a>>;
+pub(crate) type Cut<'a, P> = Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> + Send + 'a>>;
 
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
@@ -87,7 +86,7 @@ pub(in crate::stats) type Cut<'a, P> =
 ///
 /// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
-pub(in crate::stats) async fn in_parts<'a, P: Copy>(
+pub(crate) async fn in_parts<'a, P: Copy>(
     job: Job<'_>,
     session: &Session,
     statement: Statement<'_>,
@@ -177,7 +176,7 @@ pub(in crate::stats) async fn halves(
 
 /// Two keys next to each other about halfway between `least` and `most`: the first is not below `least`, the second not
 /// above `most`, so there is a key on both sides. None when the two are equal.
-fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+pub(crate) fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     let at = (0..32).find(|&n| least[n] != most[n])?;
     let half = least[at].midpoint(most[at]);
     let (mut low, mut high) = (least, most);

@@ -4,8 +4,8 @@
 mod common;
 
 use bigbrotr_core::doc::{
-    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, RankSurface,
-    Software,
+    AccessMode, CensusSurface, CollectionOf, CollectionRole, MetaDoc, MissingWord, Nip85Surface,
+    RankSurface, Software,
 };
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::meta::{self, About};
@@ -38,6 +38,7 @@ fn about() -> About {
         relay: false,
         geo: false,
         nip66: true,
+        nip85: false,
         has_seeds: false,
     }
 }
@@ -230,12 +231,27 @@ async fn fields_per_installation() {
     assert_eq!(doc.imports.unwrap().len(), 2);
 
     let seeded = About {
+        nip85: true,
         has_seeds: true,
         ..about()
     };
     let limits = meta::limits(Budget::OPERATOR, None, None);
     let doc = q.meta(&seeded, limits, ANSWER).await.unwrap();
-    assert_eq!(doc.surfaces.rank, RankSurface::NoConvergedRun);
+    assert_eq!(
+        (doc.surfaces.rank, doc.surfaces.nip85),
+        (RankSurface::NoConvergedRun, Nip85Surface::Pushed)
+    );
+    // the word of the row of maintain, and none of it without seeds
+    let ready = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
+        '{\"rank\": {\"state\": \"ready\", \"in_force\": 412, \"last\": null, \"over\": null}}')";
+    db.postgres().batch_execute(ready).await.unwrap();
+    let doc = q.meta(&seeded, limits, ANSWER).await.unwrap();
+    assert_eq!(doc.surfaces.rank, RankSurface::Ready);
+    let doc = meta(&q).await;
+    assert_eq!(
+        (doc.surfaces.rank, doc.surfaces.nip85),
+        (RankSurface::NoSeeds, Nip85Surface::Off)
+    );
 }
 
 // Property (`meta::monitor_only_not_collected`): on an installation that runs only the census and never stored an

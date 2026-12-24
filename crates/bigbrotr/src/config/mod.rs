@@ -16,7 +16,7 @@ mod keys;
 pub(crate) mod kinds;
 mod loaded;
 mod phase_two;
-mod rank;
+pub(crate) mod rank;
 mod reference;
 mod role;
 pub(crate) mod seeds;
@@ -27,6 +27,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::net::IpAddr;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 
 use bigbrotr_core::doc::SetupGap;
@@ -160,6 +161,13 @@ impl Default for Config {
             quiet_hour: QuietHour::default(),
         }
     }
+}
+
+/// The defaults, made once: the policy in them resolves the level of all 65,536 kinds, and a file is written and checked
+/// with one look at them for each key.
+pub(crate) fn defaults() -> &'static Config {
+    static DEFAULTS: LazyLock<Config> = LazyLock::new(Config::default);
+    &DEFAULTS
 }
 
 impl Config {
@@ -514,12 +522,16 @@ fn checked(mut file: File, seeds: Option<Result<Seeds, String>>) -> Checked {
     file.finish(valid)
 }
 
-/// Every setup gap of docs/spec/deploy.md#monitoring that is open: no backup target, no `notify_url`, no `heartbeat_url`. `env` reads a variable; an alert target counts when its variable names a file
-/// that holds a line, and a missing file is a target that is off (maintain reads each "only when its file exists",
-/// docs/spec/deploy.md#secrets). A file that is there and breaks a file rule of docs/spec/security.md#secrets is an
-/// error (rule `secret-file`), as it stops the role that reads it with exit 2. The error names the file and the rule,
-/// never a byte of it.
-pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>, Vec<Finding>) {
+/// Every setup gap of docs/spec/deploy.md#setup-gaps that is open: no backup target, no `notify_url`, no
+/// `heartbeat_url`, and no ranking, when the file does not give one (`ranking`). `env` reads a variable; an alert
+/// target counts when its variable names a file that holds a line, and a missing file is a target that is off (maintain
+/// reads each "only when its file exists", docs/spec/deploy.md#secrets). A file that is there and breaks a file rule of
+/// docs/spec/security.md#secrets is an error (rule `secret-file`), as it stops the role that reads it with exit 2. The
+/// error names the file and the rule, never a byte of it.
+pub(crate) fn setup_gaps(
+    env: impl Fn(&str) -> Option<String>,
+    ranking: bool,
+) -> (Vec<SetupGap>, Vec<Finding>) {
     let set = |name: &str| env(name).filter(|v| !v.trim().is_empty());
     let mut errors = Vec::new();
     // The one read of maintain (`alerts::notify::read_url`): a file that maintain refuses is an error here too.
@@ -545,6 +557,7 @@ pub(crate) fn setup_gaps(env: impl Fn(&str) -> Option<String>) -> (Vec<SetupGap>
         set(BACKUP_URL).is_some(),
         on(crate::alerts::notify::NOTIFY_FILE),
         on(crate::alerts::notify::HEARTBEAT_FILE),
+        ranking,
     );
     (gaps, errors)
 }
@@ -863,7 +876,7 @@ impl File {
 
     fn phase_one(&mut self, root: &Table<'_>) -> Option<Config> {
         self.alert_targets(root, "");
-        let mut config = Config::default();
+        let mut config = defaults().clone();
         let tables = keys::tables();
         for (key, item) in root.iter() {
             match key.get_ref().as_ref() {

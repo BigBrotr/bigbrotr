@@ -363,6 +363,26 @@ impl Store {
             .await
     }
 
+    /// `own_events::forget_ended` for NIP-85: removes the last events of the views that ended, once they went out.
+    pub async fn forget_ended_views(&self, now: SystemTime) -> Result<u64, Error> {
+        self.postgres_run(Again::Always, |pg| {
+            own_events::forget_ended(pg, Publication::Nip85, now)
+        })
+        .await
+    }
+
+    /// `own_events::route`: the events of `publication` go to `relays` and to no other one.
+    pub async fn route_own_events(
+        &self,
+        publication: Publication,
+        relays: &[String],
+    ) -> Result<(u64, u64), Error> {
+        self.postgres_run(Again::Always, |pg| {
+            own_events::route(pg, publication, relays)
+        })
+        .await
+    }
+
     /// `own_events::due`: the sends to `relay_url` that are due at `now`.
     pub async fn due_sends(
         &self,

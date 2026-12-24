@@ -130,6 +130,7 @@ pub(crate) fn about(config: &Config) -> About {
         relay: serves(Surface::Relay),
         geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
         nip66: config.publish.enabled,
+        nip85: config.rank.publish.enabled,
         has_seeds: !config.rank.seeds.is_empty(),
     }
 }

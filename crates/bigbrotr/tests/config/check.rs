@@ -2923,14 +2923,22 @@ fn setup_line_names_the_page() {
     assert_eq!(code, 0, "{doc}");
     assert_eq!(
         doc["setup"],
-        serde_json::json!(["backup none", "notify off", "heartbeat off"])
+        serde_json::json!([
+            "backup none",
+            "notify off",
+            "heartbeat off",
+            "ranking off: set [rank] seeds, for example your own key"
+        ])
     );
     assert_eq!(
         doc["relays_see"],
         format!("{}, no operator contact", bigbrotr_net::USER_AGENT)
     );
 
-    // A backup target and notify_url set: only the heartbeat is named; all three set: no setup line.
+    // Seeds, a backup target and notify_url set: only the heartbeat is named; all four set: no setup line.
+    let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+    let seeds = file_text.replace("# seeds = []", &format!("seeds = [\"{seed}\"]"));
+    let path = named("setup-seeds", &seeds);
     let secret = dir().join("config-named/notify_url");
     std::fs::write(&secret, "https://hooks.example.com/secret-path\n").unwrap();
     // The file rules of docs/spec/security.md#secrets: mode 0600.

@@ -707,6 +707,15 @@ END $$";
 /// on again signs them anew, and sends none of the backup.
 const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
 
+/// The NIP-85 events of the backup stay, as the keys that a later run deletes. Their relays can hold newer ones, so the
+/// signing of maintain (`jobs::nip85`) dates every event after this time (docs/spec/nip85.md#signing).
+const NIP85_AFTER: &str = "\
+WITH said AS (SELECT jsonb_build_object('after', ceil(extract(epoch FROM now()))::bigint) AS after),
+up AS (UPDATE job SET checkpoint = coalesce(checkpoint, '{}') || said.after FROM said
+       WHERE id = (SELECT max(id) FROM job WHERE name = 'nip85') RETURNING id)
+INSERT INTO job (name, state, started, ended, checkpoint)
+SELECT 'nip85', 'done', now(), now(), said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
+
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
 /// restore, the state of the locators (`rebuild::lost`) and the jobs of the statistics tables
 /// (`rebuild::queue_statistics`): a file that fails leaves no row of any.
@@ -737,6 +746,9 @@ async fn load_postgres(
         pg.batch_execute(NO_NIP66)
             .await
             .map_err(pg_error("remove the NIP-66 events of the backup"))?;
+        pg.batch_execute(NIP85_AFTER)
+            .await
+            .map_err(pg_error("date the NIP-85 events after the restore"))?;
         let locators = rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;

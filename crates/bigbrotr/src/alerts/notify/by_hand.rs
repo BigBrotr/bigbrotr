@@ -87,7 +87,7 @@ fn test(global: &Global, out: &Out) -> Result<u8, Failure> {
         )
     })?;
     if targets.notify.is_none() && targets.heartbeat.is_none() {
-        let gaps = crate::status::setup_gaps(true, false, false);
+        let gaps = crate::status::setup_gaps(true, false, false, true);
         return Err(Failure::config(
             "no alert target is on".into(),
             format!("{}; {}", why_off(&notify), why_off(&heartbeat)),
