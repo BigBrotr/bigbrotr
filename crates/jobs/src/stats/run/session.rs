@@ -4,6 +4,7 @@
 
 use std::time::SystemTime;
 
+use bigbrotr_core::unix_ms;
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use serde_json::Value;
 use tokio_postgres::{Client, GenericClient, NoTls};
@@ -116,10 +117,7 @@ impl Session {
     /// (docs/spec/statistics.md#sum-once).
     pub(crate) async fn checkpoint(&self, job: Job<'_>, row: &Derived) -> Result<(), Error> {
         const KIND: &str = "derived_state";
-        let ms = row
-            .updated
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+        let ms = unix_ms(row.updated);
         let params = [
             ("tbl", row.tbl.as_str().into()),
             ("done_ins", row.done_ins.into()),

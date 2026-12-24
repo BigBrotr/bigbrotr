@@ -455,9 +455,9 @@ fn kill_and_restart_keep_the_url() {
 
 /// Property: from `kill` to `restart`, and from `cut_all` to `restore_all`, a dial to each listener of the network is
 /// refused and no other socket of the host binds its port: not the local end of a connect, which takes a freed port
-/// with no `SO_REUSEADDR` (the red gate of #1386: `restore_all` met `AddrInUse`), nor a listener with `SO_REUSEADDR`
-/// (#1551); then each listener serves again on its address. The listeners: an own one, the shared one of a `Paths`
-/// network, both of `TwoPorts`. Source of truth: the bind and connect results of the operating system, and the corpus.
+/// with no `SO_REUSEADDR`, nor a listener with `SO_REUSEADDR`; then each listener serves again on its address. The
+/// listeners: an own one, the shared one of a `Paths` network, both of `TwoPorts`. Source of truth: the bind and
+/// connect results of the operating system, and the corpus.
 #[test]
 fn killed_ports_stay_held() {
     let rt = runtime();
@@ -1967,8 +1967,8 @@ fn spawn_on_every_listener() {
 }
 
 /// Property: `free_on_localhost` is false while a listener holds the port on 127.0.0.1 or on 0.0.0.0, and
-/// `on_free_ports` passes when such a stranger is there only in the first run, as a test beside it can be (the red
-/// full gates of #1235). Source of truth: the listeners of this test and the count of runs.
+/// `on_free_ports` passes when such a stranger is there only in the first run, as a test beside it can be. Source of
+/// truth: the listeners of this test and the count of runs.
 #[test]
 fn on_free_ports_retries_a_stranger() {
     for ip in [

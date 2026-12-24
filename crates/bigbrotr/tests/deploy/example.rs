@@ -139,9 +139,9 @@ fn example_names_every_key_with_its_default() {
 
 // Property: the line of a key in config/example.toml says "not applied in this build" exactly when config check of
 // this build marks that key not applied, and then it names each issue (`#N`) that config check names; so no comment
-// says that this build does what it does not do (a pace of the whole host, a cap of the sockets), or the reverse. Hostile
-// inputs: the three lines of #2195 round 1 with their old texts, each found. Source of truth: `not_applied` of each
-// row of `config check --json` of this build.
+// says that this build does what it does not do (a pace of the whole host, a cap of the sockets), or the reverse.
+// Hostile inputs: three lines with a false text, each found. Source of truth: `not_applied` of each row of `config
+// check --json` of this build.
 #[test]
 fn example_says_what_this_build_does_not_apply() {
     let dir = std::path::PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(fresh_name());

@@ -882,8 +882,8 @@ fn socket_for(addr: SocketAddr) -> io::Result<TcpSocket> {
 /// A listening socket and a second descriptor of it. Dropped, it shuts the socket down before its descriptors
 /// close: a child process that any thread of this process starts holds a copy of every descriptor from its fork to
 /// its exec (the `cargo metadata` of a replay test), and while one copy is open a socket that is only closed still
-/// listens. A dial to a killed relay then connected (#1551). std has `shutdown` only on a `TcpStream`; on a
-/// listening socket the call stops the listening and resets the connections not yet accepted.
+/// listens, and a dial to a killed relay connects. std has `shutdown` only on a `TcpStream`; on a listening socket the
+/// call stops the listening and resets the connections not yet accepted.
 struct Listener {
     socket: TcpListener,
     stop: std::net::TcpStream,
@@ -910,9 +910,9 @@ fn listen_on(addr: SocketAddr) -> io::Result<Listener> {
 
 /// A socket bound to the port of a killed listener, not listening: a dial is refused, and while it lives no other
 /// socket of the host takes the port. Without it the listener of another test, bound to port 0, or the local end of
-/// a connect can take the freed port, and `restart` fails with `AddrInUse` (#1386). `SO_REUSEPORT` alone: a bound
+/// a connect can take the freed port, and `restart` fails with `AddrInUse`. `SO_REUSEPORT` alone: a bound
 /// socket with `SO_REUSEADDR` that does not listen lets any socket with `SO_REUSEADDR` bind and listen beside it, as
-/// `std::net::TcpListener::bind` does, and a dial then connects to that one (#1551). Only a socket of this user with
+/// `std::net::TcpListener::bind` does, and a dial then connects to that one. Only a socket of this user with
 /// `SO_REUSEPORT` binds beside it: `restart`. `None` when the bind fails: `restart` then binds as without it.
 fn hold(addr: SocketAddr) -> Option<TcpSocket> {
     let socket = socket_for(addr).ok()?;
@@ -2073,8 +2073,8 @@ mod tests {
     use super::*;
 
     /// Property: when the accept task of a listener ends, as `Handle::kill` ends it, a dial to its address is refused,
-    /// also while a second descriptor of its socket is open: a child process holds one from its fork to its exec
-    /// (#1551). Source of truth: the connect result of the operating system.
+    /// also while a second descriptor of its socket is open: a child process holds one from its fork to its
+    /// exec. Source of truth: the connect result of the operating system.
     #[tokio::test(flavor = "multi_thread")]
     async fn an_ended_listener_refuses_beside_a_copy() {
         let config = Config {
