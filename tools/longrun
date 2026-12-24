@@ -1018,7 +1018,9 @@ def self_test():
                     if os.path.exists(path):
                         return act()
                     time.sleep(0.05)
-            threading.Thread(target=wait, daemon=True).start()
+            t = threading.Thread(target=wait, daemon=True)
+            t.start()
+            return t
 
         assert not gate_running(), "no slot lock is held"
         slot = case()
@@ -1138,9 +1140,10 @@ def self_test():
                                                                   capture_output=True, text=True).stdout.strip()))
                     os.write(pipe, b"..")  # one byte for the sibling, one for the job
                 over = threading.Event()  # the watcher ends with its run: a later run writes the same file
-                on_mark(killed, hog, over)
+                watcher = on_mark(killed, hog, over)
                 st = run_one("oom", oom, fake)
                 over.set()
+                watcher.join()  # its own waits end; after it nothing writes to the pipe
                 os.close(pipe)
                 return st, seen if journal else None, words(hog), words(sib), words(ev), lines("results")[-1]
 
