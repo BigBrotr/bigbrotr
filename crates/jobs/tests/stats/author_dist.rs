@@ -136,10 +136,15 @@ fn list(kind: u16, author: u8, at: u64, named: &[u8]) -> Ev {
 
 /// Writes `events` on the insert day `D`, and runs the day and then the month end.
 async fn counted(rig: &Rig, events: &[Ev]) {
+    counted_on(rig, events, D).await;
+}
+
+/// `counted` of the insert day `day`.
+async fn counted_on(rig: &Rig, events: &[Ev], day: i32) {
     rig.write(events).await;
-    rig.run(D).await;
+    rig.run(day).await;
     let run = Box::pin(run_k(rig, 1, ONE));
-    assert_eq!(rig.beside_collect(run).await, Some(D));
+    assert_eq!(rig.beside_collect(run).await, Some(day));
 }
 
 /// Eight keys, with the follows 1 to 2 and 4, 2 to 1 and 8, 3 to 1, and 5 to 1, 2, 3 and 4. 1 names 2 twice, and itself.
@@ -329,4 +334,74 @@ async fn at_meta_nobody_is_named() {
     ];
     counted(&rig, &events.map(|event| event.level("meta"))).await;
     assert_eq!(rig.read(GRAPH).await, ["list_age 0 2"]);
+}
+
+// Property: the metrics are those of the lists that stand after the last day, not of a row that a later day replaced: 3
+// follows 4 and no longer 2, an older list of 4 that comes a day later changes nothing, and 1 takes back its only mute. A
+// request to delete a list (6) or to vanish (7) takes no follow away. 1 names 3 twice, itself, and a one-time key (10),
+// and a mute of a word or a tag (9) names no key. Of the reports, one is by its own subject and one at `meta`. No merge
+// runs, so the replaced rows are there. Source of truth: the lists written here, counted by hand.
+#[tokio::test]
+async fn a_later_day_replaces_the_lists() {
+    let rig = rig().await;
+    for table in ["list_span", "current"] {
+        rig.ch(&format!("SYSTEM STOP MERGES {table}")).await;
+    }
+    let reports = |author: u8, named: &[u8]| {
+        let event = Ev::new(1984, &key(author), T, &hex32(author, 1984), D);
+        named.iter().fold(event, |e, &n| e.tag(&["p", &key(n)]))
+    };
+    let first = [
+        list(3, 1, T, &[2, 3, 3, 1, 10]),
+        list(3, 2, T, &[1, 4]),
+        list(3, 3, T, &[2]),
+        list(3, 4, T + 50, &[1]),
+        list(3, 6, T, &[1]),
+        list(3, 7, T, &[1]),
+        list(3, 8, T - 400 * DAY, &[1]).level("meta"),
+        list(10_000, 1, T, &[12]),
+        list(10_000, 9, T, &[]).tag(&["word", "x"]).tag(&["t", "x"]),
+        list(10_000, 11, T, &[1]).level("meta"),
+        list(10_000, 12, T, &[1, 9, 1, 12]),
+        Ev::new(1059, &key(10), T, &hex32(10, 1), D),
+        reports(2, &[14]),
+        reports(3, &[2]).level("meta"),
+        reports(9, &[1]),
+        reports(12, &[1, 12]),
+    ];
+    rig.write(&first).await;
+    rig.run(D).await;
+    let later = |kind: u16, author: u8, at: u64| {
+        Ev::new(kind, &key(author), at, &hex32(author, 9_000), D + 1)
+    };
+    let second = [
+        later(3, 3, T + 10).tag(&["p", &key(4)]),
+        later(3, 4, T - 100).tag(&["p", &key(5)]),
+        later(3, 5, T + 2 * DAY + 100).tag(&["p", &key(1)]),
+        later(10_000, 1, T + 10),
+        later(5, 6, T + 20).tag(&["e", &hex32(6, 3)]),
+        later(62, 7, T + 20).tag(&["relay", "ALL_RELAYS"]),
+    ];
+    counted_on(&rig, &second, D + 1).await;
+    assert_eq!(
+        rig.read(GRAPH).await,
+        [
+            "followers 0 3", // 5, 6, 7
+            "followers 1 3", // 2, 3, 10
+            "followers 2 1", // 4
+            "followers 3 1", // 1 with five
+            "follows 0 1",   // 10
+            "follows 1 5",   // 3, 4, 5, 6, 7
+            "follows 2 2",   // 1, 2
+            "list_age 0 7",
+            "list_age 1 1", // 8
+            "muted_by 0 1", // 12
+            "muted_by 1 2", // 1, 9
+            "mutual 0 8",
+            "mutual 1 2", // 1 and 2
+            "reports_recd 0 10",
+            "reports_recd 1 1", // 14
+            "reports_recd 2 1", // 1
+        ]
+    );
 }

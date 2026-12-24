@@ -2433,7 +2433,7 @@ SELECT t.facet AS facet, t.month AS month, t.kind AS kind, nullIf(t.value, '') A
        if(t.facet = 'size', t.high, NULL) AS content_bytes_max,
        if(t.value = '', NULL, t.n) AS events, t.n AS uses, toDate(nullIf(done, 0)) AS as_of
 FROM (SELECT facet, month, kind, value, sum(events) AS n, least(toUInt8OrZero(value), 64) AS bits,
-             -- 0 apart: a shift by 64 gives 0, and every bit once the engine has compiled the expression
+             -- 0 apart: a shift by 64 gives 0, but every bit in some rows once the engine has compiled the expression
              if(bits = 0, 0, bitShiftRight(18446744073709551615, toUInt8(64 - bits))) AS high
       FROM bigbrotr.facet_month FINAL WHERE ins <= done
       GROUP BY facet, month, kind, value) AS t

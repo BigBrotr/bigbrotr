@@ -69,8 +69,9 @@ async fn read(db: &TempDb, view: &str) -> Vec<String> {
     in_order(db, view, order).await
 }
 
-/// The rows of `view` with `column = 'value'`, read by that filter and with every expression compiled. The engine compiles
-/// the expressions of a statement that it saw three times, and only then a shift by 64 gives every bit and not 0.
+/// The rows of `view` with `column = 'value'`, read by that filter and with every expression compiled, as the engine does
+/// for a statement that it saw three times. A compiled shift by 64 gives 0 in the rows that the processor takes four at a
+/// time, and every bit in the one to three rows after them: so the filter leaves fewer than four rows.
 async fn compiled(db: &TempDb, view: &str, column: &str, value: &str) -> Vec<String> {
     let order = VIEWS.iter().find(|(v, _)| *v == view).unwrap().1;
     let sql = format!(
@@ -164,8 +165,8 @@ async fn v04_question_views_exact() {
             r"tag 2026-11-01 1 \N \N \N \N 8 2026-11-04",
         ]
     );
-    let sizes = compiled(&db, "facet_month", "facet", "size").await;
-    assert_eq!(sizes[0], "size 2026-11-01 1 0 0 0 3 3 2026-11-04");
+    let empty = compiled(&db, "facet_month", "value", "0").await;
+    assert_eq!(empty, ["size 2026-11-01 1 0 0 0 3 3 2026-11-04"]);
 
     insert(
         &db,
@@ -258,6 +259,7 @@ async fn v04_question_views_exact() {
     );
     for metric in ["lifetime", "followers", "reports_recd"] {
         let rows = compiled(&db, "author_dist", "metric", metric).await;
+        assert!(rows.len() < 4, "{rows:?}");
         assert!(rows[0].starts_with(&format!("{metric} 0 0 ")), "{rows:?}");
     }
 
