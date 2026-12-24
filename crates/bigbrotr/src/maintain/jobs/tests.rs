@@ -2203,8 +2203,9 @@ async fn text_index_follows_the_key() {
 // maintain::search_memory_stop. Property: an insert of collect or a merge of `events` that fails on memory while the
 // index is on takes the index out, as the key does, and the status row says which write failed and when; collect writes
 // on; the stop stands over a restart with the key on, and goes with the key off or with other kinds, after which the old
-// failure stops nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The insert fails in
-// the engine at a limit of the test; the row of a merge is written into `system.part_log` as the engine writes one.
+// failure stops nothing. Source of truth: docs/spec/config.md#search-guard, the table of its test. The rows of the two
+// failures are written into the logs of the engine as it writes them; inserts that the engine refuses are in
+// `search_failed_inserts` of the store.
 #[tokio::test]
 async fn search_memory_stop() {
     let db = TempDb::new().await;
@@ -2229,24 +2230,15 @@ async fn search_memory_stop() {
         (_, now) = until_idle(&mut m, now).await;
         assert_eq!(shown().await["state"], "ready", "an old failure is no stop");
 
-        if step == "insert" {
-            let failed = db
-                .clickhouse_as("collect")
-                .query_raw(
-                    "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
-                     SELECT 1, SHA256('a'), 1796000000, SHA256(toString(number)), toFixedString('', 64), [], \
-                     repeat(toString(cityHash64(number)), 50), 900, 'full', 20785 FROM numbers(200000)",
-                )
-                .with_setting("max_memory_usage", "30000000")
-                .execute()
-                .await;
-            let failed = failed.unwrap_err().to_string();
-            assert!(failed.contains("MEMORY_LIMIT_EXCEEDED"), "{failed}");
+        let sql = if step == "insert" {
+            "INSERT INTO system.query_log (type, event_date, event_time, query_kind, current_database, query, \
+             exception_code) SELECT 'ExceptionWhileProcessing', today(), now(), 'Insert', currentDatabase(), \
+             'INSERT INTO `events`(`kind`,`content`) FORMAT RowBinary', 241"
         } else {
-            let sql = "INSERT INTO system.part_log (event_type, event_date, event_time, database, table, error) \
-                       SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241";
-            db.clickhouse().query(sql).execute().await.unwrap();
-        }
+            "INSERT INTO system.part_log (event_type, event_date, event_time, database, table, error) \
+             SELECT 'MergeParts', today(), now(), currentDatabase(), 'events', 241"
+        };
+        db.clickhouse().query(sql).execute().await.unwrap();
         (_, now) = until_idle(&mut m, now).await;
         let stopped = shown().await;
         assert_eq!(stopped["state"], "disabled");

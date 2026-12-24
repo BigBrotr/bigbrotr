@@ -293,31 +293,35 @@ async fn search_on_during_a_clear() {
 // two statements that the engine refuses here.
 #[tokio::test]
 async fn search_failed_inserts() {
-    let db = TempDb::new().await;
-    let index = TextIndex::of(db.store()).await.unwrap();
-    let since = SystemTime::now() - Duration::from_secs(60);
-    collect_inserts(&db, "a").await;
-    run(&db, "CREATE TABLE of_a_job (h UInt64) ENGINE = Memory").await;
-    let refused = async |ch: clickhouse::Client, sql: &str, bytes: &str| {
-        let ran = ch.query_raw(sql).with_setting("max_memory_usage", bytes);
-        let refused = ran.execute().await.unwrap_err().to_string();
-        assert!(refused.contains("Code: 241"), "{refused}");
-    };
-    refused(
-        db.clickhouse().clone(),
-        "INSERT INTO of_a_job SELECT cityHash64(e.id, n.number) FROM events AS e, numbers(1000) AS n GROUP BY 1",
-        "30000000",
-    )
-    .await;
-    assert_eq!(index.failed(since).await.unwrap(), None);
-    // The text of the insert as the client writes it for the writer of collect; that of a statement is in
-    // `maintain::search_memory_stop`.
-    refused(
-        db.clickhouse_as("collect"),
-        "INSERT INTO `events`(`kind`,`content`) SELECT 1, 'gm'",
-        "1",
-    )
-    .await;
-    let stop = index.failed(since).await.unwrap().unwrap();
-    assert_eq!(stop.step, IndexStep::Insert);
+    // The text of the insert as the client writes it for the writer of collect, then that of a statement.
+    for (insert, bytes) in [
+        ("INSERT INTO `events`(`kind`,`content`) SELECT 1, 'gm'", "1"),
+        (
+            "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+             SELECT 1, SHA256('a'), 1796000000, SHA256(toString(number)), toFixedString('', 64), [], \
+             repeat(toString(cityHash64(number)), 50), 900, 'full', 20785 FROM numbers(200000)",
+            "30000000",
+        ),
+    ] {
+        let db = TempDb::new().await;
+        let index = TextIndex::of(db.store()).await.unwrap();
+        let since = SystemTime::now() - Duration::from_secs(60);
+        collect_inserts(&db, "a").await;
+        run(&db, "CREATE TABLE of_a_job (h UInt64) ENGINE = Memory").await;
+        let refused = async |ch: clickhouse::Client, sql: &str, bytes: &str| {
+            let ran = ch.query_raw(sql).with_setting("max_memory_usage", bytes);
+            let refused = ran.execute().await.unwrap_err().to_string();
+            assert!(refused.contains("Code: 241"), "{refused}");
+        };
+        refused(
+            db.clickhouse().clone(),
+            "INSERT INTO of_a_job SELECT cityHash64(e.id, n.number) FROM events AS e, numbers(1000) AS n GROUP BY 1",
+            "30000000",
+        )
+        .await;
+        assert_eq!(index.failed(since).await.unwrap(), None);
+        refused(db.clickhouse_as("collect"), insert, bytes).await;
+        let stop = index.failed(since).await.unwrap().unwrap();
+        assert_eq!(stop.step, IndexStep::Insert, "{insert}");
+    }
 }

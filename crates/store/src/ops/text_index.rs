@@ -24,7 +24,7 @@ const BUILDS: &str = "database = currentDatabase() AND table = 'events' AND NOT 
 /// An insert into `events`, by the text of a query: `tables` also has what an insert reads, and it is empty for one that
 /// failed before its first block.
 const INSERTS: &str = "query_kind = 'Insert' AND current_database = currentDatabase() \
-                       AND match(replaceAll(query, '`', ''), '^INSERT INTO events[ (]')";
+                       AND match(replaceAll(query, '`', ''), '^INSERT +INTO +events[ (]')";
 /// Between two reads of the engine while a clear, an insert, or a build that an earlier maintain started goes on.
 const WAIT: Duration = Duration::from_secs(1);
 
