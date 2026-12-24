@@ -1,8 +1,8 @@
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-✗ cursors beyond acknowledged: 41 cursors claim history that the record does not
-  hold: the record lost rows after they were acknowledged, or a restore was
+✗ cursors beyond acknowledged: 41 cursors claim live events that the record does
+  not hold: the record lost rows after they were acknowledged, or a restore was
   partial
   ways forward, none deletes anything:
     bigbrotr reconcile

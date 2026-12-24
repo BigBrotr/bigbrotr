@@ -16,7 +16,7 @@ use bigbrotr_jobs::io::keep::{self, Keep, Limit, Plan, Removal, Round};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::dedupe::fallback::{Key, resolve};
-use bigbrotr_store::dedupe::{Hold, Map, Seen};
+use bigbrotr_store::dedupe::{Recent, Seen};
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::governor::{self as go, Bulk, Disk, Live};
 use bigbrotr_store::migrations::Target;
@@ -808,11 +808,11 @@ async fn removed_id_comes_back() {
     assert_eq!((count("events").await, count("sightings").await), (0, 0));
 
     let store = rig.db.store();
-    let mut map = Map::new();
+    let mut map = Recent::default();
     let back = copy(&e, rig.relays[1]);
-    assert_eq!(map.lookup(&e.id, e.created_at), Seen::Unsure);
+    assert_eq!(map.lookup(&e.id), Seen::Unsure);
     assert!(resolve(store, &[Key::of(&e)]).await.unwrap().is_empty());
-    let seen = map.enter(&back, 1, Hold::Arrival);
+    let seen = map.enter(&back, 1);
     assert_eq!(seen, Seen::New);
     let lock = store.collect_lock().await.unwrap();
     let mut writer = store.collect_writer(lock).await.unwrap();

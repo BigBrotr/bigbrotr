@@ -1,9 +1,13 @@
-//! The coverage reads of collect's scheduler on `sessions FINAL` (docs/spec/collect.md#history-asks,
+//! The coverage that collect's scheduler reads once from `sessions FINAL` (docs/spec/collect.md#history-asks,
 //! #recovery-windows, #sessions, #scheduler rule 3) and the history sums (docs/spec/data.md#sessions), as the
 //! ClickHouse user `collect`. The source of truth is a fold, written here from those rules and from the merge rule of
 //! the table (`ReplacingMergeTree(ended)` on `(relay, method, id)`: the row with the latest `ended` stays), of the rows
 //! that the test inserts with SQL.
 #![allow(clippy::unwrap_used, clippy::panic)]
+
+mod chain_common;
+#[path = "../../replay/tests/common/rounds.rs"]
+mod rounds;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -12,7 +16,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, Method, RelayId, Window};
 use bigbrotr_store::Store;
-use bigbrotr_store::coverage::{Cut, HistorySum, Refused};
+use bigbrotr_store::coverage::{Coverage, Cut, History, HistorySum, Refused};
 use bigbrotr_store::testkit::TempDb;
 
 /// The time of the reads: 2026-12-09 00:00:00 UTC, in ms.
@@ -91,64 +95,111 @@ fn latest(rows: &[Row]) -> Vec<Row> {
     kept.into_values().collect()
 }
 
+/// The relay said something of its history: the session covers a window, or it ended by an answer of the relay
+/// (docs/spec/collect.md#recovery-windows, "the first history session with an answer").
+fn tells(r: &Row) -> bool {
+    let answers = [
+        "refused_age",
+        "refused_auth",
+        "refused_size",
+        "violation",
+        "inconsistent",
+    ];
+    r.t_from < r.t_to || answers.contains(&r.status)
+}
+
 /// A `req` or `neg` session that is history: a live recovery asks up to its start, so its `t_to` is above its started
 /// second (docs/spec/collect.md#history-asks: a live recovery is no history session).
 fn history(r: &Row) -> bool {
     matches!(r.method, "req" | "neg") && i128::from(r.t_to) * 1000 <= i128::from(r.started_ms)
 }
 
-fn covered(rows: &[Row]) -> BTreeMap<RelayId, Vec<Window>> {
-    let mut out: BTreeMap<RelayId, Vec<Window>> = BTreeMap::new();
-    for r in latest(rows) {
-        if history(&r) && r.status != "open" && r.t_from < r.t_to {
-            out.entry(RelayId(r.relay)).or_default().push(Window {
-                t_from: r.t_from,
-                t_to: r.t_to,
-            });
+/// The windows as one set of seconds: sorted, with no two that touch.
+fn union(mut windows: Vec<Window>) -> Vec<Window> {
+    windows.sort_by_key(|w| (w.t_from, w.t_to));
+    let mut out: Vec<Window> = Vec::new();
+    for w in windows {
+        match out.last_mut() {
+            Some(last) if w.t_from <= last.t_to => last.t_to = last.t_to.max(w.t_to),
+            _ => out.push(w),
         }
-    }
-    for w in out.values_mut() {
-        w.sort_by_key(|w| (w.t_from, w.t_to));
     }
     out
 }
 
-fn refused(rows: &[Row]) -> BTreeMap<RelayId, Vec<Refused>> {
-    let mut out: BTreeMap<RelayId, Vec<(u64, i64, u64, Refused)>> = BTreeMap::new();
-    for r in latest(rows) {
+/// What the coverage of one relay says.
+#[derive(Debug, PartialEq)]
+struct Said {
+    covered: Vec<Window>,
+    /// The refused tops, each with its status and the newest start.
+    refused: BTreeMap<(u8, u64), i64>,
+    recovered: Vec<Window>,
+    revisited: Option<u64>,
+    top: Option<u64>,
+}
+
+impl From<History> for Said {
+    fn from(h: History) -> Said {
+        let of = |r: &Refused| ((u8::from(r.status), r.top), r.started_ms);
+        Said {
+            refused: h.refused.iter().map(of).collect(),
+            top: h.top(),
+            covered: h.covered,
+            recovered: h.recovered,
+            revisited: h.revisited,
+        }
+    }
+}
+
+/// The fold of the rows of one relay. A row with `t_to` 0 is the end that a start gives to a session that a crash cut
+/// (docs/spec/collect.md#start-stop-crash): it says nothing.
+fn said(rows: &[Row], relay: u32) -> Said {
+    let closed = |r: &Row| r.relay == relay && r.status != "open" && r.t_to > 0;
+    let rows: Vec<Row> = latest(rows).into_iter().filter(closed).collect();
+    let (revisits, asks): (Vec<&Row>, Vec<&Row>) =
+        (rows.iter().filter(|r| history(r))).partition(|r| r.filter.contains(r#""revisit":true"#));
+    let covers = |r: &&Row| {
+        (r.t_from < r.t_to).then_some(Window {
+            t_from: r.t_from,
+            t_to: r.t_to,
+        })
+    };
+    let covered = union(asks.iter().chain(&revisits).filter_map(covers).collect());
+    let mut refused = BTreeMap::new();
+    for r in &asks {
         let status = match r.status {
             "refused_age" => Status::RefusedAge,
             "refused_auth" => Status::RefusedAuth,
             "refused_size" => Status::RefusedSize,
             _ => continue,
         };
-        if !history(&r) {
-            continue;
-        }
-        let method = if r.method == "req" {
-            Method::Req
-        } else {
-            Method::Neg
-        };
-        out.entry(RelayId(r.relay)).or_default().push((
-            r.t_to,
-            r.started_ms,
-            r.id,
-            Refused {
-                status,
-                method,
-                t_to: r.t_to,
-                started_ms: r.started_ms,
-                ended_ms: r.ended_ms,
-            },
-        ));
+        let newest = refused
+            .entry((u8::from(status), r.t_to))
+            .or_insert(r.started_ms);
+        *newest = r.started_ms.max(*newest);
     }
-    out.into_iter()
-        .map(|(relay, mut v)| {
-            v.sort_by_key(|(t_to, started, id, _)| (*t_to, *started, *id));
-            (relay, v.into_iter().map(|(_, _, _, r)| r).collect())
-        })
-        .collect()
+    let held = |w: &Window| {
+        covered
+            .iter()
+            .any(|c| c.t_from <= w.t_from && w.t_to <= c.t_to)
+    };
+    let mut recovered = recoveries(&rows)
+        .remove(&RelayId(relay))
+        .unwrap_or_default();
+    recovered.retain(|w| !held(w));
+    recovered.sort_by_key(|w| (w.t_from, w.t_to));
+    recovered.dedup();
+    let first = asks
+        .iter()
+        .filter(|r| tells(r))
+        .min_by_key(|r| (r.started_ms, r.id));
+    Said {
+        refused,
+        recovered,
+        revisited: revisits.iter().filter_map(covers).map(|w| w.t_to).max(),
+        top: first.map(|r| r.t_to),
+        covered,
+    }
 }
 
 fn served(rows: &[Row], at_ms: i64) -> BTreeMap<RelayId, u64> {
@@ -198,13 +249,27 @@ fn recoveries(rows: &[Row]) -> BTreeMap<RelayId, Vec<Window>> {
         .collect()
 }
 
-/// The four reads of `store` against the fold of `rows`.
+/// The coverage that `store` reads at `AT`.
+async fn coverage(store: &Store) -> Coverage {
+    store.coverage(time(AT)).await.unwrap()
+}
+
+/// `coverage` against the fold of `rows`: of each relay of the rows, and of one that has none, and the bytes served up
+/// to `at_ms` and to 2 s after it.
+fn agrees(coverage: &mut Coverage, rows: &[Row], at_ms: i64) {
+    let relays: BTreeSet<u32> = rows.iter().map(|r| r.relay).chain([9_999]).collect();
+    for relay in relays {
+        let got = Said::from(coverage.of(RelayId(relay), []));
+        assert_eq!(got, said(rows, relay), "relay {relay}");
+    }
+    for at in [at_ms, at_ms + 2_000] {
+        assert_eq!(coverage.served(time(at)), served(rows, at));
+    }
+}
+
+/// The coverage that `store` reads against the fold of `rows`.
 async fn check(store: &Store, rows: &[Row]) {
-    assert_eq!(store.covered().await.unwrap(), covered(rows));
-    assert_eq!(store.refused().await.unwrap(), refused(rows));
-    assert_eq!(store.recoveries().await.unwrap(), recoveries(rows));
-    let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(AT).unwrap());
-    assert_eq!(store.served(at).await.unwrap(), served(rows, AT));
+    agrees(&mut coverage(store).await, rows, AT);
 }
 
 /// The rows of the case table: the cases of each read, and rows that a relay or a stranger could leave with odd or
@@ -306,8 +371,9 @@ fn cases() -> Vec<Row> {
     rows
 }
 
-// Property: per relay, the written windows of the closed history sessions, the history sessions that ended
-// `refused_age`, `refused_auth` or `refused_size`, and the bytes of the sessions that ended in the 24 h up to the read,
+// Property: per relay, the union of the written windows of the closed history sessions, the tops that `refused_age`,
+// `refused_auth` or `refused_size` ended, each with its newest start, the top of the first history session with an
+// answer, and the bytes of the sessions that ended in the 24 h up to the read and to 2 s after it,
 // equal the fold of the same rows: with open, empty-window and replaced rows, a live session that ended and one that
 // runs, a `refused_auth` live recovery, a session that ended 24 h and 1 s before the read, and odd values (two sums
 // past `u64::MAX`, `t_from` above `t_to`, a `t_to` of `u64::MAX`, a start before 1970, an end after the read, relay
@@ -330,32 +396,28 @@ async fn reads_sessions() {
     check(&collect, &rows).await;
 
     // The fold names each case, so the reads cannot pass empty.
-    let windows = covered(&rows);
+    let first = said(&rows, 1);
     assert_eq!(
-        windows[&RelayId(1)],
+        first.covered,
         [
             (100, 200),
             (800, 900),
-            (4_000, 5_000),
-            (5_000, 5_500),
+            (4_000, 5_500),
             (6_000, 6_500),
             (7_000, 8_000)
         ]
         .map(|(t_from, t_to)| Window { t_from, t_to })
     );
-    let stops: Vec<(Status, u64)> = refused(&rows)[&RelayId(1)]
-        .iter()
-        .map(|r| (r.status, r.t_to))
-        .collect();
+    let refused = [
+        ((Status::RefusedAuth, 1_000), AT - 7 * H),
+        ((Status::RefusedSize, 2_000), AT - 8 * H),
+        ((Status::RefusedAge, 3_000), AT - 9 * H),
+    ];
     assert_eq!(
-        stops,
-        [
-            (Status::RefusedAuth, 1_000),
-            (Status::RefusedAuth, 1_000),
-            (Status::RefusedSize, 2_000),
-            (Status::RefusedAge, 3_000)
-        ]
+        first.refused,
+        BTreeMap::from(refused.map(|((s, top), at)| ((u8::from(s), top), at)))
     );
+    assert_eq!(first.top, Some(1_000));
     assert_eq!(served(&rows, AT)[&RelayId(2)], u64::MAX);
 
     // A merge changes no answer.
@@ -406,11 +468,11 @@ async fn reads_while_sessions_close() {
     let read = async {
         let mut seen = Vec::new();
         loop {
-            let got = collect.covered().await.unwrap();
-            let n = got.get(&RelayId(3)).map_or(0, Vec::len);
+            let mut got = coverage(&collect).await;
+            let n = got.of(RelayId(3), []).covered.len();
             let mut rows = opens.clone();
             rows.extend_from_slice(&finals[..n]);
-            assert_eq!(got, covered(&rows));
+            agrees(&mut got, &rows, AT);
             seen.push(n);
             if n == finals.len() {
                 return seen;
@@ -421,7 +483,7 @@ async fn reads_while_sessions_close() {
     assert!(seen.windows(2).all(|w| w[0] <= w[1]), "{seen:?}");
 
     // Dropped after its first poll: the request may be on the wire.
-    let dropped = collect.covered();
+    let dropped = collect.coverage(time(AT));
     tokio::pin!(dropped);
     tokio::select! {
         biased;
@@ -431,6 +493,327 @@ async fn reads_while_sessions_close() {
     let mut rows = opens.clone();
     rows.extend_from_slice(&finals);
     check(&collect, &rows).await;
+}
+
+/// The rows of `sessions`, as the engine holds them before a merge.
+async fn stored(db: &TempDb) -> Vec<Row> {
+    #[derive(clickhouse::Row, serde::Deserialize)]
+    struct Stored {
+        id: u64,
+        relay: u32,
+        method_word: String,
+        filter: String,
+        t_from: u64,
+        t_to: u64,
+        started_ms: i64,
+        ended_ms: i64,
+        bytes: u64,
+        status_word: String,
+    }
+    /// The word of `Row` with the text `word`.
+    fn of(word: &str) -> &'static str {
+        let words = [
+            "live",
+            "req",
+            "neg",
+            "open",
+            "ok",
+            "interrupted",
+            "inconsistent",
+            "violation",
+            "refused_age",
+            "refused_auth",
+            "refused_size",
+        ];
+        words.into_iter().find(|w| *w == word).unwrap()
+    }
+    db.clickhouse()
+        .query(
+            "SELECT id, relay, toString(method) AS method_word, filter, t_from, t_to, \
+               toUnixTimestamp64Milli(started) AS started_ms, toUnixTimestamp64Milli(ended) AS ended_ms, bytes, \
+               toString(status) AS status_word FROM sessions",
+        )
+        .fetch_all::<Stored>()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| Row {
+            id: r.id,
+            relay: r.relay,
+            method: of(&r.method_word),
+            filter: r.filter,
+            t_from: r.t_from,
+            t_to: r.t_to,
+            started_ms: r.started_ms,
+            ended_ms: r.ended_ms,
+            found: 0,
+            bytes: r.bytes,
+            pages: 0,
+            status: of(&r.status_word),
+        })
+        .collect()
+}
+
+mod ram {
+    use bigbrotr_core::RelayId;
+    use bigbrotr_core::session::Status;
+    use bigbrotr_replay::fixtures::synthetic;
+    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Item};
+    use bigbrotr_store::dedupe::Seen;
+    use bigbrotr_store::ops::prune::{self, History, Month};
+    use bigbrotr_store::testkit::TempDb;
+    use bigbrotr_store::writer::{Acked, Change, SessionMethod, SessionRow, Stream};
+    use proptest::prelude::*;
+    use proptest::strategy::ValueTree;
+    use proptest::test_runner::{Config, RngSeed, TestRunner};
+
+    use super::chain_common::{CLOCK0, Run, known_copy, month_event, month_starts, permit};
+    use super::{agrees, rounds, stored, time};
+
+    const RELAYS: usize = 3;
+    /// The months of the copies: one that is hot at `CLOCK0`, one that is cold and that the prunes remove.
+    const MONTHS: [u32; 2] = [202_612, 202_305];
+
+    /// A session: a window of hours before `CLOCK0`, or a recovery that asked it at its end.
+    #[derive(Clone, Debug)]
+    struct Draw {
+        relay: usize,
+        method: SessionMethod,
+        recovery: bool,
+        revisit: bool,
+        /// The hours of the asked window, and how many of them the session covers from the top.
+        top: u64,
+        hours: u64,
+        reached: u64,
+        status: Status,
+        bytes: u64,
+        /// Its relay sends a cold row while it is open: its final row waits for that row (docs/spec/flow.md#epoch).
+        cold: bool,
+    }
+
+    /// What stops a step of the run.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Stop {
+        /// The acknowledgement of its epoch.
+        Ack,
+        /// The end of the process while this step of the chain is refused, so with no acknowledgement.
+        Kill(&'static str),
+        Prune,
+    }
+
+    fn draw() -> impl Strategy<Value = Draw> {
+        let status = prop::sample::select(vec![
+            Status::Ok,
+            Status::Ok,
+            Status::Interrupted,
+            Status::Violation,
+            Status::Inconsistent,
+            Status::RefusedAge,
+            Status::RefusedAuth,
+            Status::RefusedSize,
+        ]);
+        let method = prop::sample::select(vec![
+            SessionMethod::Req,
+            SessionMethod::Req,
+            SessionMethod::Neg,
+            SessionMethod::Live,
+        ]);
+        (
+            (0..RELAYS, method, prop::bool::weighted(0.3), any::<bool>()),
+            (1..40_u64, 1..8_u64, 0..=8_u64),
+            (status, 0..1_000_u64, prop::bool::weighted(0.2)),
+        )
+            .prop_map(
+                |(
+                    (relay, method, recovery, revisit),
+                    (top, hours, reached),
+                    (status, bytes, cold),
+                )| {
+                    Draw {
+                        relay,
+                        method,
+                        recovery: recovery && method == SessionMethod::Req,
+                        revisit,
+                        top,
+                        hours,
+                        reached,
+                        status,
+                        bytes,
+                        cold,
+                    }
+                },
+            )
+    }
+
+    /// The sessions that a step opens, each with whether it closes in the same step; a later step closes the others.
+    fn step() -> impl Strategy<Value = (Vec<(Draw, bool)>, Stop)> {
+        let stop = prop_oneof![
+            6 => Just(Stop::Ack),
+            1 => Just(Stop::Kill("sessions")),
+            2 => Just(Stop::Kill("batch")),
+            1 => Just(Stop::Prune),
+        ];
+        (prop::collection::vec((draw(), any::<bool>()), 1..6), stop)
+    }
+
+    /// The final row of session `id`, as collect writes it (docs/spec/collect.md#sessions, #live).
+    fn final_row(d: &Draw, id: u64, relay: RelayId) -> SessionRow {
+        let hour = |h: u64| u64::try_from(CLOCK0 / 1_000).unwrap() - h * 3_600;
+        let (since, end) = (hour(d.top + d.hours), hour(d.top));
+        let started_ms = i64::try_from(end).unwrap() * 1_000 + 250;
+        let (t_from, t_to) = match (d.method, d.recovery) {
+            (SessionMethod::Live, _) => (0, 0),
+            (_, true) => (end + 1, end + 1),
+            _ => (hour(d.top + d.hours.min(d.reached)), end),
+        };
+        let until = if d.recovery { end } else { end - 1 };
+        let mark = if d.revisit { r#","revisit":true"# } else { "" };
+        SessionRow {
+            method: d.method,
+            filter: format!(r#"{{"since":{since},"until":{until}{mark}}}"#),
+            started_ms,
+            ended_ms: started_ms + 60_000,
+            bytes: d.bytes,
+            ..super::chain_common::session(id, relay, t_from, t_to, d.status)
+        }
+    }
+
+    /// `row` while its session runs.
+    fn open_row(row: &SessionRow) -> SessionRow {
+        SessionRow {
+            t_from: 0,
+            t_to: 0,
+            ended_ms: 0,
+            bytes: 0,
+            status: Status::Open,
+            ..row.clone()
+        }
+    }
+
+    // coverage::ram_equals_sessions. Property: the coverage in RAM, one read at the start and then the closed sessions
+    // that the chain gives with each acknowledgement, equals the read of `sessions FINAL` and the fold of its rows at
+    // each stop: random sessions of history, revisits, live recoveries and live sessions of three relays, which open
+    // and close in the same epoch or in a later one, some held in the chain by a cold row of their relay. A process
+    // that ends while the chain is refused at the `sessions` insert or at its transaction had in RAM what the last
+    // acknowledgement gave and nothing of the epoch in flight, also when its rows are in the record; the start repair
+    // and the read of the next process then give the record again. A prune of the month of the cold rows changes
+    // nothing. Source of truth: the rows of `sessions` read with SQL of this test and the fold of this file.
+    #[tokio::test]
+    async fn ram_equals_sessions() {
+        let db = TempDb::without_fsync().await;
+        let relays = super::chain_common::relays(&db, RELAYS + 1).await;
+        let starts = month_starts(&db, &MONTHS).await;
+        let base = synthetic(1).remove(0);
+        let mut draws = TestRunner::new(Config {
+            rng_seed: RngSeed::Fixed(rounds::seed()),
+            ..Config::default()
+        });
+        let steps = step();
+        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
+        let at = time(CLOCK0);
+        let mut ram = db.store().coverage(at).await.unwrap();
+        let mut open: Vec<SessionRow> = Vec::new();
+        let (mut events, mut kills, mut prunes, mut behind) = (0, 0, 0, 0);
+        let rounds = rounds::rounds(40);
+        for (n, id) in (0..rounds).zip((1_000_u64..).step_by(10)) {
+            let (draws, mut stop) = steps.new_tree(&mut draws).unwrap().current();
+            // A run can draw neither: one of each is sure.
+            if n == rounds / 3 && kills == 0 {
+                stop = Stop::Kill("batch");
+            } else if n == rounds / 2 && prunes == 0 {
+                stop = Stop::Prune;
+            }
+            let at_step = format!("step {n}: {draws:?} {stop:?}");
+            let before = stored(&db).await;
+            // The ids of the last table that an epoch refused there writes: a merge changes no count of ids.
+            let ids_of = async |refused: &str| {
+                let table = if refused == "batch" {
+                    "sessions"
+                } else {
+                    "sightings"
+                };
+                let sql = format!("SELECT uniqExact(id) FROM {table}");
+                super::chain_common::ch_count(&db, &sql).await
+            };
+
+            let mut copy = async |month: usize, relay: RelayId, recv: i64| {
+                events += 1;
+                let e = month_event(&base, starts[month], events, 10);
+                run.send(Item::Copy(known_copy(&e, relay, recv), Seen::New, permit()))
+                    .await;
+            };
+            // The sign that the epoch in flight has passed its `sightings` step.
+            copy(0, relays[RELAYS], CLOCK0).await;
+            let mut ends = std::mem::take(&mut open);
+            for (k, (d, closes)) in (0..).zip(&draws) {
+                let row = final_row(d, id + k, relays[d.relay]);
+                if d.cold {
+                    copy(1, row.relay, row.started_ms + 1).await;
+                }
+                let first = open_row(&row);
+                run.send(Item::Session(first, Stream::History, Change::Keep))
+                    .await;
+                (if *closes { &mut ends } else { &mut open }).push(row);
+            }
+            for row in ends {
+                run.send(Item::Session(row, Stream::History, Change::Keep))
+                    .await;
+            }
+            run.send(Item::Watermark(CLOCK0)).await;
+
+            if let Stop::Kill(refused) = stop {
+                kills += 1;
+                let written = ids_of(refused).await;
+                super::chain_common::refuse(&db, refused).await;
+                let due = run.deadline().await;
+                run.clock.set(due);
+                // The epoch is at the refused step.
+                while ids_of(refused).await == written {
+                    tokio::task::yield_now().await;
+                }
+                assert!(run.acked.try_recv().is_err(), "{at_step}");
+                agrees(&mut ram, &before, CLOCK0);
+                let now = run.clock.now();
+                run.crash().await;
+                super::chain_common::allow(&db, refused).await;
+                let mut w = db.writer().await;
+                w.complete_journal().await.unwrap();
+                w.close_open_sessions().await.unwrap();
+                open.clear();
+                run = Run::start(&db, now, COLD_QUOTA_MAX).await;
+                ram = db.store().coverage(at).await.unwrap();
+            } else {
+                // Some epochs come late enough for the cold rows of the ones before.
+                let due = run.deadline().await;
+                run.epoch_at(due + i64::from(n % 3) * 200_000).await;
+                while let Ok(Acked { closed, .. }) = run.acked.try_recv() {
+                    closed.iter().for_each(|s| ram.add(s));
+                }
+            }
+            if stop == Stop::Prune {
+                prunes += 1;
+                prune::before(
+                    db.store(),
+                    Month::parse("2023-06").unwrap(),
+                    History::LiveOnly,
+                    Some("2023-06"),
+                    false,
+                )
+                .await
+                .unwrap();
+            }
+            let rows = stored(&db).await;
+            behind += usize::from(!run.cold.borrow().relays.is_empty());
+            agrees(&mut ram, &rows, CLOCK0);
+            let mut read = db.store().coverage(at).await.unwrap();
+            // It drops the same sessions as `ram`: those that left the day at the second time it asks.
+            agrees(&mut read, &rows, CLOCK0);
+            assert!(ram == read, "{at_step}");
+        }
+        assert!(kills > 0 && prunes > 0);
+        assert!(behind > 0, "no final row waited for a cold row");
+        assert!(ram.of(relays[0], []).top().is_some());
+    }
 }
 
 /// 2026-12-09 00:00:00 UTC, in seconds.
@@ -560,7 +943,7 @@ async fn optimize(db: &TempDb) {
         .unwrap();
 }
 
-// Property: per relay, the asked windows `[since, t_to)` of the closed live recoveries, sorted by `t_to`, equal the
+// Property: per relay, the asked windows `[since, t_to)` of the closed live recoveries, each once, equal the
 // fold of the inserted rows: recoveries that ended `interrupted` and `refused_auth` are in; an open recovery, a history
 // `req` row with `t_from = t_to`, a `live` row and a `neg` row are out; a final row written twice gives one window;
 // the same id on two relays gives two; odd values (`t_to` at `u64::MAX`, a start at the first and at the last ms of
@@ -572,13 +955,12 @@ async fn reads_recoveries() {
     let db = TempDb::new().await;
     let rows = recovery_cases();
     insert_unmerged(&db, &rows).await;
-    assert_eq!(db.store().recoveries().await.unwrap(), recoveries(&rows));
+    check(db.store(), &rows).await;
 
     // The fold names each case, so the read cannot pass empty.
     let w = |t_from, t_to| Window { t_from, t_to };
-    let folded = recoveries(&rows);
     assert_eq!(
-        folded[&RelayId(1)],
+        said(&rows, 1).recovered,
         [
             w(AT_S - 7_200, AT_S - 3_599),
             w(AT_S - 900, AT_S - 299),
@@ -587,18 +969,18 @@ async fn reads_recoveries() {
         ]
     );
     assert_eq!(
-        folded[&RelayId(2)],
+        said(&rows, 2).recovered,
         [
             w(0, 1),
+            w(5, u64::MAX),
             w(1_795_999_000, 1_796_000_001),
             w(AT_S - 400, AT_S - 29),
-            w(5, u64::MAX),
         ]
     );
-    assert_eq!(folded[&RelayId(u32::MAX)], [w(AT_S - 60, AT_S)]);
+    assert_eq!(said(&rows, u32::MAX).recovered, [w(AT_S - 60, AT_S)]);
 
     optimize(&db).await;
-    assert_eq!(db.store().recoveries().await.unwrap(), recoveries(&rows));
+    check(db.store(), &rows).await;
 }
 
 // Property (race): the open row of a recovery gives no window; its final row, inserted later, gives one, also while
@@ -612,7 +994,8 @@ async fn recovery_final_replaces_open() {
     let last = rec(1, 1, AT_S - 600, AT_S - 10, "interrupted");
     let open = opened(&last);
     insert_unmerged(&db, std::slice::from_ref(&open)).await;
-    assert_eq!(collect.recoveries().await.unwrap(), BTreeMap::new());
+    let recovered = async |relay| coverage(&collect).await.of(RelayId(relay), []).recovered;
+    assert_eq!(recovered(1).await, []);
     insert(db.clickhouse(), &last).await;
     let parts: u64 = db
         .clickhouse()
@@ -621,14 +1004,11 @@ async fn recovery_final_replaces_open() {
         .await
         .unwrap();
     assert_eq!(parts, 2, "the open row is not merged away");
-    let one = BTreeMap::from([(
-        RelayId(1),
-        vec![Window {
-            t_from: AT_S - 600,
-            t_to: AT_S - 9,
-        }],
-    )]);
-    assert_eq!(collect.recoveries().await.unwrap(), one);
+    let one = Window {
+        t_from: AT_S - 600,
+        t_to: AT_S - 9,
+    };
+    assert_eq!(recovered(1).await, [one]);
 
     // Closed while read.
     let finals: Vec<Row> = (0..20)
@@ -647,11 +1027,11 @@ async fn recovery_final_replaces_open() {
     let read = async {
         let mut seen = Vec::new();
         loop {
-            let got = collect.recoveries().await.unwrap();
-            let n = got.get(&RelayId(3)).map_or(0, Vec::len);
+            let mut got = coverage(&collect).await;
+            let n = got.of(RelayId(3), []).recovered.len();
             let mut prefix = rows.clone();
             prefix.extend_from_slice(&finals[..n]);
-            assert_eq!(got, recoveries(&prefix));
+            agrees(&mut got, &prefix, AT);
             seen.push(n);
             if n == finals.len() {
                 return seen;
@@ -663,16 +1043,15 @@ async fn recovery_final_replaces_open() {
     rows.extend(finals);
 
     // Read while OPTIMIZE FINAL merges the open rows away.
-    let want = recoveries(&rows);
     let merge = optimize(&db);
     let read = async {
         for _ in 0..20 {
-            assert_eq!(collect.recoveries().await.unwrap(), want);
+            check(&collect, &rows).await;
             tokio::task::yield_now().await;
         }
     };
     tokio::join!(merge, read);
-    assert_eq!(collect.recoveries().await.unwrap(), want);
+    check(&collect, &rows).await;
 }
 
 // Property (hostile): a recovery row whose `filter` has no `since`, a `since` that is no JSON integer (`"x"`, `"123"`,
@@ -714,10 +1093,10 @@ async fn recovery_bad_filter() {
     rows.push(rec(101, 1, AT_S - 7_200, AT_S - 3_600, "refused_auth"));
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
-    let got = collect.recoveries().await.unwrap();
-    assert_eq!(got, recoveries(&rows));
+    check(&collect, &rows).await;
+    let got = coverage(&collect).await.of(RelayId(1), []).recovered;
     assert_eq!(
-        got[&RelayId(1)],
+        got,
         [
             Window {
                 t_from: AT_S - 7_200,
@@ -729,21 +1108,6 @@ async fn recovery_bad_filter() {
             }
         ]
     );
-    assert!(got.values().flatten().all(|w| w.t_from > 0), "{got:?}");
-}
-
-// Property (restricted): the read runs as the SQL user `collect`, with its grants of `migrations/`, and gives the
-// windows of the fold and of the admin user. Source of truth: the fold above.
-#[tokio::test]
-async fn recovery_read_as_collect() {
-    let db = TempDb::new().await;
-    let rows = recovery_cases();
-    insert_unmerged(&db, &rows).await;
-    let collect = db.store_as("collect").await;
-    let got = collect.recoveries().await.unwrap();
-    assert_eq!(got, recoveries(&rows));
-    assert_eq!(got, db.store().recoveries().await.unwrap());
-    assert!(!got.is_empty());
 }
 
 /// The id of test number `n`: its first byte, so ids sort by `n`.
@@ -1464,11 +1828,12 @@ async fn history_sums_while_sessions_close() {
 }
 
 // Property: a revisit, the row whose `filter` says `"revisit":true`, is told from a history session by that note alone.
-// Refused, it is no refused session, also when its top lies inside the window of a later live recovery; it counts in
-// no sum; what it covers is covered; it is an end of its relay with its mark. The last revisit of a relay is its newest
-// closed one by its start, with the asked window of its filter also when it covered a part; an open one, one that ended
-// before the instant and one whose filter names no window are not it. A note that is no `true` marks nothing. Read as the
-// user `collect`. Source of truth: the rows below, by hand from docs/spec/collect.md#sessions and #recent-walk.
+// Refused, it is no refused session and gives no top of the range, also when its top lies inside the window of a later
+// live recovery; it counts in no sum; what it covers is covered; it is an end of its relay with its mark. The last
+// revisit of a relay is its newest closed one by its start, with the asked window of its filter also when it covered a
+// part; an open one, one that ended before the instant and one whose filter names no window are not it. A note that is
+// no `true` marks nothing. Read as the user `collect`. Source of truth: the rows below, by hand from
+// docs/spec/collect.md#sessions and #recent-walk.
 #[tokio::test]
 async fn revisits_apart() {
     use bigbrotr_store::coverage::Revisited;
@@ -1520,17 +1885,37 @@ async fn revisits_apart() {
     insert_unmerged(&db, &rows).await;
     let collect = db.store_as("collect").await;
 
-    let tops = |r: Vec<Refused>| r.iter().map(|r| r.t_to).collect::<Vec<u64>>();
-    let refused: BTreeMap<RelayId, Vec<u64>> = (collect.refused().await.unwrap())
-        .into_iter()
-        .map(|(relay, r)| (relay, tops(r)))
-        .collect();
-    assert_eq!(
-        refused,
-        BTreeMap::from([(RelayId(1), vec![hour(90)]), (RelayId(3), vec![hour(12)])])
-    );
-    assert_eq!(collect.covered().await.unwrap(), covered(&rows));
-    assert_eq!(covered(&rows)[&RelayId(1)].len(), 2);
+    // Each relay: its refused tops, its covered windows, the top of its last revisit that covered one, and the top of
+    // its first history session. The windows of relay 1 do not touch: [100 h, 52 h) and [20 h, 4 h).
+    let window = |from, to| Window {
+        t_from: hour(from),
+        t_to: hour(to),
+    };
+    let coverage = coverage(&collect).await;
+    for (relay, refused, covered, revisited, top) in [
+        (
+            1,
+            vec![hour(90)],
+            vec![window(100, 52), window(20, 4)],
+            Some(hour(4)),
+            Some(hour(90)),
+        ),
+        (2, vec![], vec![], None, None),
+        (
+            3,
+            vec![hour(12)],
+            vec![window(120, 72)],
+            Some(hour(72)),
+            Some(hour(12)),
+        ),
+    ] {
+        let history = coverage.of(RelayId(relay), []);
+        let tops: Vec<u64> = history.refused.iter().map(|r| r.top).collect();
+        assert_eq!(tops, refused, "relay {relay}");
+        assert_eq!(history.covered, covered, "relay {relay}");
+        assert_eq!(history.revisited, revisited, "relay {relay}");
+        assert_eq!(history.top(), top, "relay {relay}");
+    }
     let sessions = |relay| {
         let of = |m: BTreeMap<u32, HistorySum>| m.values().map(|s| s.sessions).sum::<u64>();
         let sums = collect.history_sums();

@@ -3,9 +3,9 @@
 //! target, `bb.presence_of` of B and the invariants of its `doctor`.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::Event;
+use bigbrotr_core::{Event, RelayId, Window};
 use bigbrotr_replay::fixtures::synthetic_at;
 use bigbrotr_store::Error;
 use bigbrotr_store::ops::backup::manifest::Manifest;
@@ -251,23 +251,27 @@ async fn one_bad_partition() {
         assert_eq!(unsighted, bodies - sighted, "{what}");
 
         // No written window of a relay holds a second of the month, and history has the month to ask of each.
-        for (relay, windows) in b.store().covered().await.unwrap() {
+        let coverage = b.store().coverage(SystemTime::now()).await.unwrap();
+        let sql = "SELECT DISTINCT relay FROM sessions ORDER BY relay";
+        let relays: Vec<u32> = b.clickhouse().query(sql).fetch_all().await.unwrap();
+        assert_eq!(relays.len(), 2);
+        for relay in relays {
+            let of = coverage.of(RelayId(relay), []);
+            let covered = &of.covered;
             assert!(
-                windows.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
-                "{relay:?}"
+                covered.iter().all(|w| w.t_to <= NOV || w.t_from >= DEC),
+                "{relay}"
             );
             assert!(
-                windows.iter().any(|w| w.t_from == DEC),
-                "{what}: {relay:?} {windows:?}"
+                covered.iter().any(|w| w.t_from == DEC),
+                "{what}: {relay} {covered:?}"
             );
+            let lost = Window {
+                t_from: NOV,
+                t_to: DEC,
+            };
+            assert_eq!(of.recovered, [lost], "{what}: {relay}");
         }
-        let lost = b.store().recoveries().await.unwrap();
-        assert_eq!(lost.len(), 2, "{lost:?}");
-        assert!(
-            lost.values()
-                .flatten()
-                .all(|w| (w.t_from, w.t_to) == (NOV, DEC))
-        );
 
         let proof: (String, bool) = {
             let sql = "SELECT detail, chain_bad FROM backup_proof WHERE tbl = $1 AND partition = '202411'";

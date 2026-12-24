@@ -11,7 +11,6 @@ use super::super::super::spot::{AskedKinds, Named, Stretch};
 use super::super::Checker;
 use super::asks::{steps_on, write_class};
 use super::relays::live_sessions;
-use super::room::a_hold;
 use super::samples::{fronted, one_each, samples_of};
 use super::*;
 
@@ -322,61 +321,6 @@ async fn walk_missing_known_id_served_is_inconsistent() {
     let asked = asked_by_id(&net, 0);
     assert!(asked.contains(&missing), "{asked:?}");
     assert!(asked.iter().all(|r| r.is_subset(&missing)), "{asked:?}");
-}
-
-// spot::walk_check_after_its_window_closed. Property: a hold of the memory that closes the window of a walk before its spot
-// check changes nothing of the check: W of `walk_missing_known_id_served_is_inconsistent` ends `inconsistent` and covers
-// nothing, and all its missing known ids are asked, as with the window open. Hostile: W hides from broad filters and
-// serves by id. Race: the check of 2023-11 reaches the stage after the ids of the window left the map. Oracles: the
-// request log of W, `sessions FINAL`, read with SQL of this test; docs/spec/collect.md#spot-checks (the row "REQ walk")
-// and docs/spec/flow.md#history-memory ("The hold").
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn walk_check_after_its_window_closed() {
-    let db = TempDb::new().await;
-    let events = synthetic(20);
-    let net = bigbrotr_replay::Server::spawn(Config {
-        corpus: events.clone(),
-        relays: 0,
-        rate: Rate::off(),
-        hostile: vec![Hostile::HideFromSet { broad_req: true }],
-        classes: vec![ReplayClass::Paged],
-        served_log: None,
-    })
-    .await
-    .unwrap();
-    let relays = relays(&db, &net).await;
-    let w = relays[0].0;
-    let missing: Vec<&Event> = events.iter().filter(|e| hidden(e)).collect();
-    let on_w: Vec<(&Event, RelayId)> = missing.iter().map(|e| (*e, w)).collect();
-    sightings_by_writer_as(&db, &on_w, Method::Live).await;
-    let wiring = Wiring {
-        hold_from: vec![(w, Trigger::Check(NOV_1))],
-        ..Wiring::default()
-    };
-    let mut role = Role::start_with(&db, &relays, NOV_1, wiring).await;
-    let tapped = Arc::clone(&role.tapped);
-    role.until("the check of 2023-11 held", || {
-        let held = !tapped.lock().unwrap().held_from.is_empty();
-        async move { held }
-    })
-    .await;
-    a_hold(&mut role, "walk").await;
-    let missing = ids(&missing);
-    let in_map = |id: &EventId| admit::read_map(&role.map).known_id(id).is_some();
-    assert!(!missing.iter().any(in_map), "the ids left with the window");
-    role.credit.set(CREDIT);
-    role.release(w);
-    role.until("W's first walk of 2023-11 closed", || async {
-        !asked_november(&db, w, "req").await.is_empty()
-    })
-    .await;
-    role.stop().await;
-
-    let (status, t_from, t_to, ..) = asked_november(&db, w, "req").await.remove(0);
-    assert_eq!(status, "inconsistent");
-    assert_eq!(t_from, t_to, "covers nothing");
-    let asked = asked_by_id(&net, 0);
-    assert!(asked.contains(&missing), "{asked:?}");
 }
 
 // spot::walk_check_unread_covers_nothing. Property: a walk whose spot check could not read the known ids of its stretch
@@ -1409,7 +1353,8 @@ async fn depth_limit_keeps_class() {
 }
 
 // Property: a depth limit stays when another session fails, days after it: every failed session since the probe is
-// judged by the `ok` sessions of the 7 days before its own end. H (paged) was probed 6 d 22 h ago; the record holds an
+// judged by the `ok` sessions of the 7 days before its own end. H (paged) was probed 6 d 22 h ago; the record holds its
+// first session, a `violation` at the start of the plan, which gives the top of its range, an
 // `ok` `req` window that ended 3 h before that probe, a deeper `inconsistent` one of 5 min after it, and the depth
 // limit that this one gave. H hides events that it serves by id, so its windows fail now: 3 of them move it to `live`,
 // with the depth limit in place, and the deep one is not one of the 3. Hostile: H. Oracles: `sessions FINAL` with SQL
@@ -1455,6 +1400,11 @@ async fn depth_limit_outlives_a_later_failure() {
     let probed_ms = i64::try_from(unix_s(probed) * 1_000).unwrap();
     let ends = [
         (
+            Status::Violation,
+            (START_S, START_S),
+            probed_ms - 4 * 3_600_000,
+        ),
+        (
             Status::Ok,
             (NOV_1, NOV_1 + 3_600),
             probed_ms - 3 * 3_600_000,
@@ -1463,7 +1413,7 @@ async fn depth_limit_outlives_a_later_failure() {
     ];
     let mut epoch = testkit::epoch(2);
     for (n, (status, (from, to), ended_ms)) in (0..).zip(ends) {
-        let proved = status == Status::Ok;
+        let said = status != Status::Inconsistent;
         epoch.push_session(SessionRow {
             // Far from the ids that the writer gives the runner's sessions.
             id: SessionId(1 << 40 | n),
@@ -1471,8 +1421,8 @@ async fn depth_limit_outlives_a_later_failure() {
             access: bigbrotr_core::Access::Anon,
             method: SessionMethod::Req,
             filter: format!(r#"{{"since":{from},"until":{}}}"#, to - 1),
-            t_from: if proved { from } else { 0 },
-            t_to: if proved { to } else { 0 },
+            t_from: if said { from } else { 0 },
+            t_to: if said { to } else { 0 },
             started_ms: ended_ms - 1_000,
             ended_ms,
             found: 0,
@@ -1742,32 +1692,6 @@ async fn closed_window_kinds_of_the_record() {
     assert_eq!(end, (Status::Ok, NOV_1));
     let wraps = checked(only_wraps, HashMap::new()).await;
     assert_eq!(wraps, (Vec::new(), 0, (Status::Ok, NOV_1)));
-}
-
-// spot::cut_session_claims_no_absence. Property: a NIP-77 session that dropped need ids asks no id held elsewhere: the record
-// has the body of a dropped id from another relay, so it would look absent, and the relay that serves it would end
-// `inconsistent`. A session that dropped none asks the 5 of the record. Race: its window closed while its actor
-// reconciled, so the map knows none of the need ids that come after. Source of truth: docs/spec/collect.md#spot-checks
-// (the row "absence of ids held elsewhere": ids in no list of the session), docs/spec/flow.md#history-memory ("The
-// hold"); the 5 events, by hand.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cut_session_claims_no_absence() {
-    let db = TempDb::new().await;
-    let events = of_kinds(&[1; 5], NOV_1);
-    let r = registered(&db, "wss://r.example").await;
-    let x = elsewhere(&db).await;
-    let held: Vec<(&Event, RelayId)> = events.iter().map(|e| (e, x)).collect();
-    sightings_by_writer_as(&db, &held, Method::Live).await;
-    let c = checker(&db, 0).await;
-    c.hub.run(SessionId(7), r, Some(Sums::default()));
-    let of_neg = || {
-        let mut check = november(r, HashMap::new(), DEC_1 - 1);
-        check.of_neg = Some((spot::Sampled(Vec::new()), oneshot::channel().0));
-        check
-    };
-    assert_eq!(c.ids(&of_neg()).await.unwrap().1.len(), 5);
-    c.hub.unload(SessionId(7));
-    assert_eq!(c.ids(&of_neg()).await.unwrap(), (Vec::new(), Vec::new()));
 }
 
 /// The checks of a relay that leaves out of each list the first of the two events of each kind of `kinds`, an older and

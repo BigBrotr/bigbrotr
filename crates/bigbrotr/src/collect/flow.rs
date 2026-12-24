@@ -36,7 +36,7 @@ use bigbrotr_store::lookup::SEEN_ON_NO_OTHER_HIGH;
 use bigbrotr_store::migrations::{self, SchemaLock};
 use bigbrotr_store::ops::prune;
 use bigbrotr_store::transfer::Received;
-use bigbrotr_store::writer::{Ack, ColdBytes};
+use bigbrotr_store::writer::ColdBytes;
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
 use tokio::sync::{oneshot, watch};
@@ -48,7 +48,7 @@ use super::rows::{Seen, Writing};
 use super::stages::{self, Reading, Tally};
 use crate::alerts::{Starts, maintain_seen};
 use crate::config::{self, Derived};
-use crate::date::{now_ms, unix_ms};
+use crate::date::unix_ms;
 use crate::metrics::CollectMetrics;
 use crate::render::form::ratio;
 use crate::status::stages::{MaintainSeen, NoOther};
@@ -155,6 +155,16 @@ struct First {
     relay: RelayId,
     bucket: i64,
     alone: bool,
+    /// `New::unsure`, until the chain says it (`Shares::read`).
+    unsure: bool,
+}
+
+/// The body that a copy made new.
+#[derive(Clone, Copy)]
+pub(super) struct New {
+    pub(super) created_at: u64,
+    /// The dedupe map did not know the id and no read has looked it up yet: the event can be a stored one.
+    pub(super) unsure: bool,
 }
 
 /// One bucket: its number since 1970, the sampled ids made new in it, and those still alone, by relay.
@@ -182,7 +192,7 @@ impl Shares {
         }
     }
 
-    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: the `created_at` of the body that it made new.
+    /// A copy of `id` from `relay` at `now_ms`, by `method`; `new`: the body that it made new.
     /// Every copy that reaches admission comes here, whatever its method and its verdict. A body older than the week is
     /// not in the share of the week: a relay whose history is read first would get the first copy of every old event.
     pub(super) fn copy(
@@ -190,15 +200,29 @@ impl Shares {
         relay: RelayId,
         id: &EventId,
         method: Method,
-        new: Option<u64>,
+        new: Option<New>,
         now_ms: i64,
     ) {
-        let of_week = new.is_some_and(|created_at| {
-            let created_ms = i64::try_from(created_at).unwrap_or(0).saturating_mul(1_000);
+        let of_day = new.filter(|_| method == Method::Live);
+        let of_week = new.filter(|n| {
+            let created_ms = i64::try_from(n.created_at)
+                .unwrap_or(0)
+                .saturating_mul(1_000);
             created_ms > now_ms - WEEK.ms()
         });
-        lock(&self.day).copy(relay, id, new.is_some() && method == Method::Live, now_ms);
+        lock(&self.day).copy(relay, id, of_day, now_ms);
         lock(&self.week).copy(relay, id, of_week, now_ms);
+    }
+
+    /// What the chain read of the ids of an acknowledged epoch that came `New::unsure`, each with whether its body was
+    /// stored before.
+    pub(super) fn read(&self, ids: &[(EventId, bool)]) {
+        for sampled in [&self.day, &self.week] {
+            let mut s = lock(sampled);
+            for (id, stored) in ids {
+                s.read(id, *stored);
+            }
+        }
     }
 
     /// The relays whose share in the 24 h before `now_ms` is above `share`; none while the sample is under its floor.
@@ -239,8 +263,8 @@ fn lock(sampled: &Mutex<Sampled>) -> MutexGuard<'_, Sampled> {
 }
 
 impl Sampled {
-    /// A copy of `id` from `relay` at `now_ms`; `first`: it made new a body that the share counts.
-    fn copy(&mut self, relay: RelayId, id: &EventId, first: bool, now_ms: i64) {
+    /// A copy of `id` from `relay` at `now_ms`; `new`: the body that it made new, when the share counts it.
+    fn copy(&mut self, relay: RelayId, id: &EventId, new: Option<New>, now_ms: i64) {
         self.since_ms.get_or_insert(now_ms);
         if !self
             .key
@@ -249,10 +273,17 @@ impl Sampled {
         {
             return;
         }
-        if first {
-            self.first(relay, *id, now_ms.div_euclid(self.span.bucket_ms));
-        } else {
-            self.also(relay, id);
+        // An id can leave the dedupe map before the sample and come as new again: it keeps its first relay.
+        match new {
+            Some(new) if !self.ids.contains_key(id) => {
+                self.first(
+                    relay,
+                    *id,
+                    new.unsure,
+                    now_ms.div_euclid(self.span.bucket_ms),
+                );
+            }
+            _ => self.also(relay, id),
         }
     }
 
@@ -275,7 +306,7 @@ impl Sampled {
     }
 
     /// A sampled id that a copy of `relay` made new in `bucket`.
-    fn first(&mut self, relay: RelayId, id: EventId, bucket: i64) {
+    fn first(&mut self, relay: RelayId, id: EventId, unsure: bool, bucket: i64) {
         if self.buckets.back().is_none_or(|b| b.bucket < bucket) {
             self.buckets.push_back(Bucket {
                 bucket,
@@ -292,10 +323,6 @@ impl Sampled {
         let Some(b) = self.buckets.back_mut() else {
             return;
         };
-        // A body that the dedupe map made new twice (its id left the map) keeps its first relay.
-        if self.ids.contains_key(&id) {
-            return;
-        }
         b.new += 1;
         *b.alone.entry(relay).or_default() += 1;
         self.ids.insert(
@@ -304,8 +331,31 @@ impl Sampled {
                 relay,
                 bucket: b.bucket,
                 alone: true,
+                unsure,
             },
         );
+    }
+
+    /// The chain read the key of an id: one that waits for it stays when its body is new, and leaves the sample when it
+    /// was stored before. An id that a copy made new earlier stays: its body is the one that is stored.
+    fn read(&mut self, id: &EventId, stored: bool) {
+        let Some(f) = self.ids.get_mut(id).filter(|f| f.unsure) else {
+            return;
+        };
+        f.unsure = false;
+        if !stored {
+            return;
+        }
+        let f = *f;
+        self.ids.remove(id);
+        if let Some(b) = self.buckets.iter_mut().find(|b| b.bucket == f.bucket) {
+            b.new = b.new.saturating_sub(1);
+            if f.alone
+                && let Some(n) = b.alone.get_mut(&f.relay)
+            {
+                *n = n.saturating_sub(1);
+            }
+        }
     }
 
     /// A copy of a sampled id from `relay`: when another relay made it new, that relay is no longer alone on it.
@@ -411,8 +461,6 @@ pub(super) struct Steer {
     /// The cold bytes at which one relay stops its reads (`config::Collect::cold_per_relay`).
     cold_per_relay: u64,
     live: Live,
-    /// History gives its memory up (docs/spec/flow.md#history-memory).
-    memory: bool,
 }
 
 impl Steer {
@@ -432,20 +480,17 @@ impl Steer {
             shares,
             cold_per_relay,
             live: Live::Reading,
-            memory: false,
         }
     }
 
-    /// The history pool takes the governor's credit, or 0 while the cold total or the memory of history holds; then the
-    /// runner gets `neg`, when a tick gives one. The runner is woken once both are set, and only when it may start what
-    /// it could not before: the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
+    /// The history pool takes the governor's credit, or 0 while the cold total holds; then the runner gets `neg`, when
+    /// a tick gives one. The runner is woken once both are set, and only when it may start what it could not before:
+    /// the credit rises from 0, or `neg` goes to `may_start` (docs/spec/flow.md#history-start).
     pub(super) fn credit(&self, cold: &ColdBytes, neg: Option<Neg>) {
         let before = self.credit.get();
-        let credit = self.credit.set(if cold.hold || self.memory {
-            0
-        } else {
-            self.wanted.get()
-        });
+        let credit = self
+            .credit
+            .set(if cold.hold { 0 } else { self.wanted.get() });
         self.neg.send_if_modified(|now| {
             let held = *now == Neg::Hold;
             *now = neg.unwrap_or(*now);
@@ -493,12 +538,11 @@ impl Steer {
     }
 }
 
-/// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, the
-/// acknowledgements of its chain, and the two values of the governor's L: the times of the last chains
-/// (`Writer::chain_times`) and the time at which the chain took the epoch in flight (`Writer::chain_running`).
+/// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, and the two values
+/// of the governor's L: the times of the last chains (`Writer::chain_times`) and the time at which the chain took the
+/// epoch in flight (`Writer::chain_running`).
 pub(super) struct ChainOut {
     pub(super) cold: watch::Receiver<ColdBytes>,
-    pub(super) acks: watch::Receiver<Option<Ack>>,
     pub(super) times: watch::Receiver<governor::ChainTimes>,
     pub(super) running: watch::Receiver<Option<SystemTime>>,
     /// The most of these cold bytes that one relay may hold and still be read.
@@ -566,8 +610,6 @@ pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
     pub(super) cold: watch::Receiver<ColdBytes>,
-    /// The acknowledgements of the chain: each gives the tally its W and its slowest locator.
-    pub(super) acks: watch::Receiver<Option<Ack>>,
     /// The time at which the chain took the epoch in flight.
     pub(super) running: watch::Receiver<Option<SystemTime>>,
     pub(super) rows: Writing,
@@ -577,13 +619,11 @@ pub(super) struct Flow {
     pub(super) summary: Summary,
     /// The bytes of the sockets, given to the governor before its tick.
     pub(super) transfer: Transfer,
-    /// `bb_store_dedupe_entries`, set at each tick from `map_entries`.
+    /// `bb_store_dedupe_entries`, set at each tick.
     pub(super) dedupe_entries: Gauge,
-    /// The ids of the dedupe map at the last tick that found the map free; `None` before the first.
-    pub(super) map_entries: Option<u64>,
     /// The `collect` part of the governor row: the governor writes the last value at its tick.
     pub(super) collect: watch::Sender<serde_json::Value>,
-    /// Says when history gives its memory up (docs/spec/flow.md#history-memory).
+    /// Says when no session of history may start (docs/spec/flow.md#history-memory).
     pub(super) memory: Guard,
 }
 
@@ -866,7 +906,6 @@ impl Flow {
     ) -> (Writing, Result<Schema, Cow<'static, str>>) {
         let store = Arc::new(store);
         let mut cold_open = true;
-        let mut acks_open = true;
         let mut look = tokio::time::interval(memory::EVERY);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.on_cold();
@@ -886,15 +925,6 @@ impl Flow {
                     Ok(()) => self.on_cold(),
                     Err(_) => cold_open = false,
                 },
-                changed = self.acks.changed(), if acks_open => match changed {
-                    Ok(()) => {
-                        let ack = *self.acks.borrow_and_update();
-                        if let Some(a) = ack {
-                            self.summary.tally.ack(now_ms(), &a);
-                        }
-                    }
-                    Err(_) => acks_open = false,
-                },
             }
         }
     }
@@ -907,32 +937,16 @@ impl Flow {
 
     /// The hold of the memory of history (docs/spec/flow.md#history-memory). The governor reads no memory, so its own
     /// line stays `calm` meanwhile: this one names the memory.
-    fn on_memory(&mut self) {
-        let Some(reason) = self.memory.judge() else {
-            return;
-        };
-        self.steer.memory = self.memory.held();
-        self.steer.credit(&self.cold.borrow(), None);
-        tracing::info!(credit = self.steer.credit.get(), %reason, "governor");
-    }
-
-    /// Whether an import can write bodies that the map does not see goes to the map before this tick writes its row: an
-    /// import waits for two such rows (docs/spec/collect.md#proven-ranges, "An import beside collect"). Only a yes waits
-    /// for the lock of the map; a no that finds it held is told by a later tick.
-    async fn importing(&self, store: &Store) {
-        let map = &self.summary.map;
-        if import_can_write(store).await {
-            super::admit::write_map(map).importing(true);
-        } else if let Ok(mut map) = map.try_write() {
-            map.importing(false);
+    fn on_memory(&self) {
+        if let Some(reason) = self.memory.judge() {
+            tracing::info!(held = self.memory.held(), %reason, "memory of history");
         }
     }
 
-    /// One tick at `at`: the read of the imports, the relay status rows, the stage summary of the same instant, with
+    /// One tick at `at`: the relay status rows, the stage summary of the same instant, with
     /// `RoleDown` for maintain, so a dead evaluator shows in `status` (docs/spec/flow.md#alerts), then the governor row
     /// with it. That row is the heartbeat of collect: the write of the relay status rows only begins here (`Writing`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
-        self.importing(store).await;
         let mut seen = self.rows.tick(at);
         match store.roles_alive().await {
             Ok((rows, sessions)) => {
@@ -986,12 +1000,8 @@ impl Flow {
     /// What the stage summary reads at the tick beside the tally: `seen` of the rows, and the pools, the cold bytes,
     /// the chain, the sockets, the memory, the ids of the dedupe map and the verify pool now.
     fn reading(&mut self, seen: Seen) -> Reading {
-        // The read never waits for the map, as the actors' fingerprint lookup: a blocking read would hold the tick for
-        // as long as a window load holds the write lock. A tick that finds the map being written keeps the count of
-        // the tick before (docs/spec/flow.md#status).
-        if let Ok(map) = self.summary.map.try_read() {
-            self.map_entries = Some(u64::try_from(map.len()).unwrap_or(u64::MAX));
-        }
+        let entries = super::admit::read_map(&self.summary.map).len();
+        let entries = u64::try_from(entries).unwrap_or(u64::MAX);
         let cold = self.cold.borrow();
         let net = &self.summary.net;
         let (received_live, received_other) = Transfer::of(net);
@@ -1006,19 +1016,11 @@ impl Flow {
             received_other,
             read_pause_s: net.read_pause_seconds.get(),
             memory: stages::memory(self.summary.tally.share()),
-            memory_hold: self.steer.memory,
-            map_entries: self.map_entries,
+            memory_hold: self.memory.held(),
+            map_entries: Some(entries),
             verify: Some(stages::Worked::of(&self.summary.verify)),
         }
     }
-}
-
-/// Whether an import can write a body now; yes too when the read fails.
-pub(super) async fn import_can_write(store: &Store) -> bool {
-    store.import_can_write().await.unwrap_or_else(|e| {
-        tracing::warn!(error = %e, "the imports are not read: no range of the dedupe map is proven until they are");
-        true
-    })
 }
 
 #[cfg(test)]

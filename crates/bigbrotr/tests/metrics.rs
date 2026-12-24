@@ -152,7 +152,7 @@ fn schema_metrics() {
         [
             "admitted_total",
             "dedupe_hit_ratio",
-            "fallback_queue",
+            "known_queue",
             "live_lag_seconds",
             "relays_without_live",
             "spot_checks_total",

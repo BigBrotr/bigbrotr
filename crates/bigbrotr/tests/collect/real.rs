@@ -83,16 +83,13 @@ async fn days_of_last_month(db: &TempDb) -> (u64, String) {
         .unwrap()
 }
 
-/// The record of a collect that has asked both relays all above `top`: the cursor of each stands there, and an `ok`
-/// session holds the rest up to now, so history goes on below `top` and no revisit is due.
+/// The record of a collect that has asked both relays all above `top`: an `ok` session of each holds the rest up to
+/// now, so history goes on below `top` and no revisit is due.
 async fn read_down_to(db: &TempDb, relays: &[u32], top: u64) {
     for (&relay, method) in relays.iter().zip(["neg", "req"]) {
         let id: i64 = db
             .postgres()
-            .query_one(
-                "INSERT INTO cursor (relay, stream, pos) VALUES ($1, 'history', $2) RETURNING nextval('session_id')",
-                &[&i32::try_from(relay).unwrap(), &i64::try_from(top).unwrap()],
-            )
+            .query_one("SELECT nextval('session_id')", &[])
             .await
             .unwrap()
             .get(0);

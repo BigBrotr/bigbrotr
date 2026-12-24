@@ -23,6 +23,7 @@ async fn doctor_clean(here: &Here) {
     let doc = doctor::run_with(here.db.store(), args).await.unwrap();
     assert!(doc.findings.is_empty(), "{:?}", doc.findings);
     assert_eq!(OpsReport::Doctor(Box::new(doc)).exit_code(), 0);
+    here.db.known_by_the_rule().await;
 }
 
 // Property: an import that waits for the go-ahead under a disk guard does not hold up `prune --before`, the way out of a
@@ -87,6 +88,7 @@ async fn passes_an_import_that_waits() {
     );
     let log = "SELECT concat(what, ' ', state) FROM prune_log FINAL";
     assert_eq!(here.ch(log).await, ["months done"]);
+    here.db.known_by_the_rule().await;
 }
 
 // Property: once `prune --import 2` has removed an import, the same command imports the same file again, as a new run that
@@ -132,6 +134,7 @@ async fn import_again_after_its_prune() {
         ["(1,'jsonl:first')", "(3,'jsonl:second')"]
     );
     assert!(here.file("imports/2.json").exists());
+    here.db.known_by_the_rule().await;
 }
 
 // Property (race): a `prune --before` that takes its pause when a folder import has written its events takes those of

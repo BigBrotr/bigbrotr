@@ -14,7 +14,7 @@ use super::*;
 
 const LONG: u16 = 30_023;
 /// History asks nothing of its own: it goes back to a second after the plan's clock.
-const NO_HISTORY: u64 = START_S + 200 * 86_400;
+pub(super) const NO_HISTORY: u64 = START_S + 200 * 86_400;
 const DAY_MS: i64 = 86_400_000;
 
 /// Writes the bodies of `copies` at `level` with a `req` sighting each, five days ago: one acknowledged epoch.

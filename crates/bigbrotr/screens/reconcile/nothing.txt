@@ -1,5 +1,5 @@
 $ bigbrotr reconcile
 ✓ Nothing to repair: PostgreSQL and the record agree
-cursors     0 of 3,604 moved back to what the sessions prove
+cursors     0 of 3,604 moved back to the last live moment that is stored
 relays      0 copied to clickhouse · 0 copied to postgres
 numbers     each next number is above the record
