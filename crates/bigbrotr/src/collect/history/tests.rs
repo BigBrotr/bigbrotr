@@ -45,6 +45,7 @@ use super::super::admit::{self, Admission, Hub, Inbox, one_sink};
 use super::super::flow::{self, Acting, Actors, Shares, Steer};
 use super::super::memory::{Account, Lists};
 use super::super::metrics;
+use super::super::neg_tests::Brisk;
 use super::super::relays::Sockets;
 use super::super::rows::Rows;
 use super::*;
@@ -615,14 +616,15 @@ impl Role {
             .map(|p| p.relay)
             .collect();
         let (told, acked) = mpsc::unbounded_channel();
-        let mut inputs = chain::Inputs {
-            ..chain::Inputs::default()
-        };
+        let mut clock: Arc<dyn chain::Clock> = Arc::new(Brisk);
         if let Some(keys) = wiring.wanted_limit {
             writer = writer.with_wanted_limit(keys);
-            inputs.clock = Arc::new(OneStatement::default());
+            clock = Arc::new(OneStatement::default());
         }
-        let writer = writer.with_inputs(inputs);
+        let writer = writer.with_inputs(chain::Inputs {
+            clock,
+            ..chain::Inputs::default()
+        });
         let keys = writer.wanted_keys();
         let waiting = keys.clone();
         let pg = wiring.runner_pg.unwrap_or_else(|| db.postgres_url());

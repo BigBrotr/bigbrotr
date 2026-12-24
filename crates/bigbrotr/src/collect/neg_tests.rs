@@ -8,6 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr};
+use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 use std::time::SystemTime;
@@ -126,6 +127,21 @@ fn copy(e: &Event, relay: RelayId, session: SessionId, pool: &Pool) -> Report {
     }
 }
 
+/// The wall clock, on which an epoch ends after 500 ms and not after the 2 s of `EPOCH_MIN`: a test that takes each step
+/// after the rows of the one before waits for tens of them. 500 ms is the pace of W (`admit::WATERMARK_EVERY`), so
+/// each epoch still has a W of its own, and the plan takes a step or two while an epoch is open.
+pub(super) struct Brisk;
+
+impl chain::Clock for Brisk {
+    fn now_ms(&self) -> i64 {
+        chain::Wall.now_ms()
+    }
+
+    fn until(&self, at_ms: i64) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        chain::Wall.until(at_ms - 1_500)
+    }
+}
+
 /// The history of collect as the role wires it, with the steps that the test names: the chain of the writer, the
 /// admission stage and its metrics as the SQL user `collect`, the actors of the test on one report channel, and the
 /// body fetch of the NIP-77 sessions.
@@ -151,7 +167,10 @@ pub(super) struct Harness<'a> {
 
 impl<'a> Harness<'a> {
     pub(super) async fn new(db: &'a TempDb) -> Harness<'a> {
-        let writer = db.writer().await;
+        let writer = db.writer().await.with_inputs(chain::Inputs {
+            clock: Arc::new(Brisk),
+            ..chain::Inputs::default()
+        });
         let ids = Arc::new(StoreIds {
             block: Mutex::new(writer.session_ids()),
         });
