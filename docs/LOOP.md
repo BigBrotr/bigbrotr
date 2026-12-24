@@ -2,16 +2,11 @@
 
 The coordinator is one session inside the repository. Its only input is
 `tools/status`. It never edits code, merges by hand or does an issue. A
-**turn** is one pass over the screen. Its form follows the worker ceiling
-`C` of `tools/profile`:
-
-- **C = 1:** the owner's interactive session, no `/loop`. Agents run in the
-  foreground, one at a time.
-- **C ≥ 2:** `tools/tick --supervise`, under tmux or a user service, runs one
-  interactive session whose first prompt is a self-paced `/loop` of turns.
-  Agents run in the background: reviews never wait for a long agent.
-  When the session ends, or runs no turn for 75 minutes, the supervisor
-  starts a fresh one.
+**turn** is one pass over the screen. `tools/tick --supervise`, under tmux or
+a user service, runs one interactive session whose first prompt is a
+self-paced `/loop` of turns. Agents run in the background: reviews never wait
+for a long agent. When the session ends, or runs no turn for 75 minutes, the
+supervisor starts a fresh one.
 
 ## Order of work
 
@@ -40,7 +35,7 @@ A `model=` on a line is the model and effort to pass to that agent
 |---|---|
 | PR, step `review` | Start the `reviewer` in the `mode=` of the line (`plan` only for a plan PR). Post its report as one PR comment (`gh pr comment N --body-file`) |
 | PR, step `fix` | Start the `agent=` of the line with the PR number and the reason: the last comment of the merge train, the "Review:" comment, or the open box |
-| `join #A #B` | One `implementer` joins them (`DECISIONS.md`); no other `fix` for them; an agent at work on one ends first |
+| `join #A #B` | One `implementer` joins them into one PR; no other `fix` for them; an agent at work on one ends first |
 | PR, step `train`, `wait`, `owner` or `blocked` | Nothing (`blocked` by "spec conflict": the `replan PR` line acts) |
 | `start` | For each item, an issue or a bundle `#N+#M` (one worker): `tools/tick --claim N M`; on a non-zero exit, do not start it. Then one `implementer` with the numbers and the `branch=` of the item |
 | `publish plan/wave` | `tools/publish-issues plan/wave`; refused at the cap `open_issues`: again later |
@@ -84,13 +79,14 @@ the phase `build` only (`AGENTS.md`, "Build phase"):
 - Queue no long job: `.git/longrun/stop` holds the queue of
   `tools/longrun`. No soak line.
 
-The owner sets the phase.
+The owner sets the phase. `AGENTS.md`, this file and the agent files hold the
+rules of the current phase only: the PR that sets `harden` brings its rules
+back from the commit `3d6ad9aa`, the last one with both.
 
 ## The session ends
 
 A **quiet point**: no subagent in flight and no train running. At the first
-quiet point after any of these, run `tools/tick --restart` (C ≥ 2) or end
-the session (C = 1):
+quiet point after any of these, run `tools/tick --restart`:
 
 - 6 hours, or 100 turns that started an agent or posted a comment, since the
   session started;
@@ -101,32 +97,10 @@ the session (C = 1):
 Never hold starts to reach one: free workers cost more than a late restart. With none 3 hours after the
 first reason, restart anyway at the end of a train: a worker in flight keeps its pushed branch.
 
-## Handoff
-
-The owner says, in a new session inside the repository: "Run the project REPO:
-milestones A, B. Follow AGENTS.md and docs/LOOP.md." The milestones are rows
-of the release train, in its order. That session does three things.
-
-1. Check. Each line must hold; if one does not, report it to the owner and stop.
-   - `ROADMAP.md` has the train and the lanes, `docs/EXIT.md` the exit table
-     of A; each named milestone is a train row. `tools/next` names A and shows a
-     `READY` or `OWNER` line.
-   - `tools/profile --check` passes, with no warning the owner did not accept.
-   - The checkout is on `dev` and clean, `git pull --ff-only` works, and
-     `tools/gate full` passes.
-   - `gh ruleset check dev` shows the required status `gate/full`;
-     `gh ruleset check main` shows no deletion and no force-push.
-   - `tools/promote` ran (`main` is the newest green commit of `dev`), and
-     `git config core.hooksPath` prints `tools/hooks` or its absolute path.
-2. `tools/tick --start A,B`. At C = 1 this session then runs the turns. At
-   C ≥ 2 it starts the supervisor in tmux, or prints the command to run in a
-   terminal that outlives this session.
-3. Report `tools/status` and how to stop. At C ≥ 2, end.
-
 ## Between two milestones
 
-A stage milestone (v0.2 to v0.10) has no close pass, exit exam or tag: the
-owner closes it when it has no open issue. The first tag, `0.1.0`, comes at the
+The milestone of a build stage has no close pass, exit exam or tag: the owner
+closes it when it has no open issue. The first tag, `0.1.0`, comes at the
 end of the harden phase, from the owner; the run never tags. The run is
 complete when the last named milestone is closed.
 
@@ -141,4 +115,9 @@ A red hosted run stops nothing: each failed job opens its reporter issue and
 `main` stays at the last green commit. Never wait: a denied action follows
 the hard rule of `AGENTS.md`, and the run goes on.
 
-Stop by hand: `tools/tick --stop "by hand"`. Resume: `tools/tick --start A,B`.
+Stop by hand: `tools/tick --stop "by hand"`. Start or resume:
+`tools/tick --start A,B`, the milestones in the order of the release train,
+in tmux or another terminal that outlives the session. Before a first start:
+`tools/profile --check` and `tools/gate full` pass, the checkout is on `dev`
+and clean, `git config core.hooksPath` prints `tools/hooks` or its absolute
+path, and `gh ruleset check dev` shows the required status `gate/full`.
