@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 
 use super::keys::{KEYS, Service};
 use super::seeds::Seeds;
-use super::{Config, Derived, File, Finding, NO_FILE};
+use super::{Config, Derived, File, Finding, FromKeys, NO_FILE};
 use crate::alerts::notify::{HEARTBEAT_FILE, NOTIFY_FILE};
 use crate::cli::{Failure, Out};
 use crate::date::Date;
@@ -24,7 +24,10 @@ pub(crate) const INSTANCE: &str = "BIGBROTR_INSTANCE";
 pub(crate) struct Start {
     /// The keys of its rows from the file, every other one at its default.
     pub(crate) config: Config,
-    /// `None` for a service that does not read both `relays` and `memory`: the census and `migrate`.
+    /// `None` for a service that does not read `memory`: the census.
+    pub(crate) keys: Option<FromKeys>,
+    /// `None` for a service that takes nothing of the seed list or only names relays by it (`migrate`, maintain, the
+    /// census), and for a serve with no list.
     pub(crate) derived: Option<Derived>,
     /// `role_hash` of what this process has: `config`, the lines of its environment and the alert targets that it was
     /// given. A role writes it into its status row at each tick (`bigbrotr_store::applied::LOADED`).
@@ -45,14 +48,17 @@ pub(crate) fn for_role(
     let mut file = File::read(path, today, Some(service));
     let start = file.config().map(|config| {
         let derived = file.derived(&config, seeds);
+        let keys = config.memory;
+        let keys = keys.map(|memory| FromKeys::of(&config, memory, today));
         let loaded = loaded(&config, service);
-        (config, derived, loaded)
+        (config, keys, derived, loaded)
     });
     // Serve reads the values that need a key, to show them, and signs with none.
     file.needs.all.retain(|need| need.role == service.name());
     match start {
-        Some((config, derived, loaded)) if file.errors.is_empty() => Ok(Start {
+        Some((config, keys, derived, loaded)) if file.errors.is_empty() => Ok(Start {
             config,
+            keys,
             derived,
             loaded,
             needs: file.needs,

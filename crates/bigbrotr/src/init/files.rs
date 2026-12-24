@@ -526,6 +526,8 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
          {}\
          {}\
          {}\
+         {}\
+         {}\
          BIGBROTR_BACKUP_URL={backup}\n\
          COMPOSE_PROFILES=\n\
          {}",
@@ -544,6 +546,14 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
         line(
             "BIGBROTR_SQL_PORT=8123",
             "SQL on 127.0.0.1 of this host; a second installation needs another"
+        ),
+        line(
+            "BIGBROTR_HTTP_PORT=7070",
+            "the pages and the API on 127.0.0.1; a second installation needs another"
+        ),
+        line(
+            "BIGBROTR_EDGE_SUBNET=172.31.255.0/28",
+            "the network of serve and its proxy; a second installation needs another"
         ),
         line(
             "# BIGBROTR_DOMAIN=bigbrotr.example.org",
@@ -588,6 +598,7 @@ place, the backup target, and the copies of the keys.
 
 First commands, in this folder:
   ./bigbrotr status        the verdict, what each role does, the alerts
+  ./bigbrotr open          the link that opens the pages in a browser
   ./bigbrotr doctor        the full check, with the fix of each finding
   ./bigbrotr key show      the keys, and where their copies must be
   ./bigbrotr config check  what bigbrotr.toml collects and stores
@@ -752,11 +763,7 @@ fn secret(name: &str) -> Result<Vec<u8>, Failure> {
         TOKENS => crate::key::random::<24>().map(|bytes| {
             tokens::line(tokens::OPS, &bytes, tokens::UNLIMITED, Scope::Ops).into_bytes()
         }),
-        _ => crate::key::random::<32>().map(|bytes| {
-            let mut line: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-            line.push('\n');
-            line.into_bytes()
-        }),
+        _ => crate::key::random_line().map(String::into_bytes),
     };
     made.map_err(|e| {
         Failure::internal(
