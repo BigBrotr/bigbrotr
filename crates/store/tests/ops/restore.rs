@@ -77,14 +77,14 @@ impl Drop for Folder {
 
 /// The SQL user of the user step of a test, `u_<B>`, with its secret file in `secrets`, dropped when the test ends: SQL
 /// users are global on the shared engine, so no test sets the password of `collect`, `census` or `reader`.
-struct User {
+pub(crate) struct User {
     name: String,
     password: String,
     ch: clickhouse::Client,
 }
 
 impl User {
-    fn new(b: &TempDb, secrets: &Folder) -> User {
+    pub(crate) fn new(b: &TempDb, secrets: &Folder) -> User {
         let name = format!("u_{}", b.name());
         let password = format!("pw{}", rand_hex());
         // The file rules of docs/spec/security.md#secrets: `write` leaves mode 0666 less the umask.
@@ -137,7 +137,7 @@ fn rand_hex() -> String {
 /// A, with a record of 20 signed events in each of 2024-11 and 2024-12, a `config_log` row with provenance `all`, a
 /// `prune_log` row `done`, an import with id 3, two `samples` rows, a run of the ranking and 3 random rows in each table
 /// of `RANDOM`: every record table holds rows.
-async fn seeded() -> TempDb {
+pub(crate) async fn seeded() -> TempDb {
     let a = TempDb::new().await;
     let mut events = synthetic_at(20, NOV + 1_000);
     events.extend(synthetic_at(20, DEC + 1_000));
@@ -167,6 +167,14 @@ async fn seeded() -> TempDb {
     }
     super::backup::ranking_run(&a, 1, true).await;
     a
+}
+
+/// The rows of `table` on `db`; 0 while it is not there yet.
+async fn rows_of(db: &TempDb, table: &str) -> u64 {
+    let sql = "SELECT toUInt64(coalesce(sum(total_rows), 0)) FROM system.tables \
+               WHERE database = currentDatabase() AND name = ?";
+    let rows = db.clickhouse().query(sql).bind(table).fetch_one();
+    rows.await.unwrap()
 }
 
 /// `count()` of each partition of each table that `m` names, on `db`.
@@ -429,6 +437,9 @@ async fn backup_verify_restores_counts() {
         .unwrap();
     let parts = bigbrotr_store::ops::compact::snapshot(a.store()).await;
     assert!(parts.unwrap() > 0);
+    // The daily backup ran on the old host: the one of the new host is due at once.
+    let daily = "INSERT INTO job (name, state) VALUES ('maintain:backup', 'running')";
+    a.postgres().execute(daily, &[]).await.unwrap();
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
     let named: Vec<&str> = m.tables.iter().map(|e| e.table.as_str()).collect();
@@ -499,8 +510,8 @@ async fn backup_verify_restores_counts() {
             ];
             assert_eq!(
                 (jobs, f.rows),
-                (want.to_vec(), 1),
-                "the row of the backup and two marks"
+                (want.to_vec(), 2),
+                "the row of the backup and two marks, and no daily backup"
             );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");
@@ -686,13 +697,12 @@ async fn refuses_non_empty() {
     // is not in the new form.
     t.case("the engines hold what migrate wrote");
     b.postgres().execute(heavy, &[&"done"]).await.unwrap();
-    // So does the row of a `backup run` that was refused on those engines, which `status backup` shows: it names no
-    // backup. A failed run that took the lock names one, and is a sign of a record.
+    // So does the row of a `backup run` that was refused on those engines, which `status backup` shows: it wrote
+    // nothing. A failed run is a sign of a record.
     let refused = Target::parse("file:///mnt/usb/bigbrotr-backups", || unreachable!()).unwrap();
     let e = run(b.store(), &refused, plan(start())).await.unwrap_err();
     assert!(e.to_string().starts_with("this is not a backup"), "{e}");
-    let of_backup =
-        "SELECT count(*) FROM job WHERE name = 'backup' AND state = 'failed' AND NOT args ? 'id'";
+    let of_backup = "SELECT count(*) FROM job WHERE name = 'backup' AND state = 'refused'";
     let rows: i64 = b.postgres().query_one(of_backup, &[]).await.unwrap().get(0);
     t.eq(rows, 1);
     let named = "INSERT INTO job (name, args, state) VALUES ('backup', '{\"by\": \"backup run\", \"id\": \"x\"}', 'failed')";
@@ -1124,7 +1134,7 @@ async fn unwritable_config_stops_before_the_engines() {
         let e = restore::run(b.store(), &target, &r).await.unwrap_err();
         assert_eq!(e.exit_code(), exit, "{toml:?}: {e}");
         assert!(e.to_string().contains(toml.to_str().unwrap()), "{e}");
-        let (Error::RestoreRefused { fix, .. } | Error::BackupFailed { fix, .. }) = &e else {
+        let (Error::RestoreRefused { fix, .. } | Error::RestoreFailed { fix, .. }) = &e else {
             panic!("{toml:?}: {e}")
         };
         assert!(fix.contains(says), "{toml:?}: {fix}");
@@ -1240,7 +1250,7 @@ struct Cli {
 /// The facts that the binary gives a command of an installation (`Facts`): the target of `BIGBROTR_BACKUP_URL`
 /// (`None`: `--from` names it) and its credentials file, the secret files and the SQL user of the test, and the path
 /// of `bigbrotr.toml.restored`.
-fn facts(url: Option<String>, out: &Folder, secrets: &Folder, user: &User) -> Facts {
+pub(crate) fn facts(url: Option<String>, out: &Folder, secrets: &Folder, user: &User) -> Facts {
     let credentials = out.0.join("backup_credentials");
     credentials_file(&credentials);
     Facts {
@@ -1278,7 +1288,7 @@ pub(crate) async fn command(
         Err(e) => {
             let fix = match &e {
                 Error::RestoreRefused { fix, .. }
-                | Error::BackupFailed { fix, .. }
+                | Error::RestoreFailed { fix, .. }
                 | Error::Interrupted { fix, .. }
                 | Error::BackupNotFound { fix, .. } => fix.clone(),
                 _ => String::new(),
@@ -1289,7 +1299,7 @@ pub(crate) async fn command(
 }
 
 /// The tables of `db` in each engine, ClickHouse and PostgreSQL: engines that nothing wrote into have none.
-async fn tables(db: &TempDb) -> (u64, i64) {
+pub(crate) async fn tables(db: &TempDb) -> (u64, i64) {
     let ch: u64 = db
         .clickhouse()
         .query("SELECT count() FROM system.tables WHERE database = currentDatabase()")
@@ -1331,9 +1341,7 @@ async fn restore_command_on_a_new_host() {
     let backup = run(a.store(), &target, tagged).await.unwrap();
     let id = backup.id.as_str();
     let m = manifest(&target, id).await;
-    let listed = list::page(a.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let listed = list::page(&target, usize::MAX, None).await.unwrap();
     assert_eq!(listed.items.len(), 1);
 
     let b = TempDb::unmigrated().await;
@@ -1579,9 +1587,7 @@ async fn from_another_target_leaves_a_running_backup() {
             "{table} {partition} is not in the manifest"
         );
     }
-    let listed = list::page(a.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let listed = list::page(&target, usize::MAX, None).await.unwrap();
     let ids: Vec<&str> = listed.items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, [second.id.as_str(), first.id.as_str()]);
     clean(&target).await;
@@ -1769,27 +1775,12 @@ async fn dry_run_writes_nothing() {
     clean(&target).await;
 }
 
-/// The pieces of `table` at `target` moved away, and the way back.
-async fn hide(target: &Target, m: &Manifest, table: &str) -> Vec<(String, Vec<u8>)> {
-    let mut hidden = Vec::new();
-    for e in m.tables.iter().filter(|e| e.table == table) {
-        for (path, bytes) in super::backup::files(target).await {
-            if path.starts_with(&e.piece) {
-                target.delete(&path).await.unwrap();
-                hidden.push((path, bytes));
-            }
-        }
-    }
-    assert!(!hidden.is_empty());
-    hidden
-}
-
-// Property: a restore that fails after its first table (the pieces of `events`, the last one, are gone) leaves a part
-// of the backup, and no command takes it for a record: the same restore, once the pieces are back, and its `--dry-run`
-// exit 2 with `a restore of <id> stopped here` and the steps to start again; `doctor` exits 3 with that problem, and
-// `backup run` and `whole`, the check of `migrate`, exit 2, and nothing is written at the target. While the job lock
-// `backup` is held, as by a restore that runs, the dry run says that it runs, and `doctor` gives a warning. A new pair
-// of engines restores the backup whole and leaves no mark: `doctor` there finds no problem. The state of each locator
+// Property: a restore that a person stops once `sightings` came back leaves a part of the backup, and no command takes it
+// for a record: the same restore and its `--dry-run` exit 2 with `a restore of <id> stopped here` and the steps to
+// start again; `doctor` exits 3 with that problem, and `backup run` and `whole`, the check of `migrate`, exit 2, and
+// nothing is written at the target. While the job lock `backup` is held, as by a restore that runs, the dry run says
+// that it runs, and `doctor` gives a warning. A new pair of engines restores the backup whole and leaves no mark:
+// `doctor` there finds no problem. The state of each locator
 // is `rebuilding` on both pairs: it is written with the first rows. Source of truth: docs/spec/cli.md#backup, the rows
 // of B by SQL, the files at the target, the lock taken here with the SQL of docs/spec/data.md#postgresql.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1798,7 +1789,6 @@ async fn stopped_restore_is_named() {
     let target = target(&a).await;
     let backup = run(a.store(), &target, plan(start())).await.unwrap();
     let m = manifest(&target, &backup.id).await;
-    let hidden = hide(&target, &m, "events").await;
     let b = TempDb::unmigrated().await;
     let (secrets, out) = (
         Folder::new(&format!("{}_secrets", b.name())),
@@ -1808,22 +1798,15 @@ async fn stopped_restore_is_named() {
     let users = [user.name.as_str()];
     let toml = out.0.join("bigbrotr.toml.restored");
     let r = plan_of(&backup.id, &secrets, &users, &toml);
-    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    assert!(!e.to_string().contains("stopped here"), "{e}");
-    let sightings: u64 = b
-        .clickhouse()
-        .query("SELECT toUInt64(coalesce(total_rows, 0)) FROM system.tables WHERE database = currentDatabase() AND name = 'sightings'")
-        .fetch_one()
+    let stop = async { while rows_of(&b, "sightings").await == 0 {} };
+    let e = restore::run_until(b.store(), &target, &r, &mut |_| {}, stop)
         .await
-        .unwrap();
-    assert!(sightings > 0, "no table was restored");
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 130, "{e}");
     for tbl in REBUILT {
         assert_eq!(states(&b, tbl).await, ok("rebuilding"), "{tbl:?}");
     }
 
-    for (path, bytes) in hidden {
-        target.put(&path, bytes).await.unwrap();
-    }
     let stopped = format!("a restore of {} stopped here", backup.id);
     for e in [
         restore::run(b.store(), &target, &r).await.unwrap_err(),
@@ -1919,7 +1902,7 @@ async fn old_and_new() -> (TempDb, Event, Event) {
 }
 
 /// A whole rebuild of `tbl` on `db`, beside a collect that stops cleanly after it.
-async fn rebuilt(db: &TempDb, tbl: Locator) {
+pub(crate) async fn rebuilt(db: &TempDb, tbl: Locator) {
     let collect = db.store().collect_lock().await.unwrap();
     let mut progress = |_: &rebuild::MonthDone| ();
     let run = rebuild::run(db.store(), tbl, ROOM, &mut progress);
@@ -2164,20 +2147,38 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 
 // Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
 // a locator (its state asks for the rebuild) or of the runs of the ranking and the log of the headline (no rebuild makes
-// them again); `statistics_queued` names the same tables. A name that the schema does not have as a table queues
-// nothing, and the document names it apart. Source of truth: the row "a restore" of the triggers in
-// docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
+// them again); `statistics_queued` names the same tables. Each of these is empty now, so its row says `rebuilding` and no
+// day in both engines, and the rows of the others stay as the backup has them. A name that the schema does not have as a
+// table queues nothing, and the document names it apart. Source of truth: the row "a restore" of the triggers in
+// docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and `derived_state` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
     let rows = ["relay_day", "id_index", "rank_runs", "current"];
     let more = ["rank", "headline_log", "kind_day", "gone_since"];
-    let (_b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
+    let (b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
     let queued = |tbl: &str| (format!("rebuild:{tbl}"), cause.clone(), "queued".to_owned());
     let statistics = ["current", "kind_day", "relay_day"];
     assert_eq!(jobs, statistics.map(queued));
     assert_eq!(doc.statistics_queued, statistics);
     assert_eq!(doc.statistics_unknown, ["gone_since"]);
+    let of = "tbl IN ('current', 'headline_log', 'kind_day', 'rank', 'relay_day') ORDER BY tbl";
+    let sql = format!("SELECT tbl, done_ins, state FROM derived WHERE {of}");
+    let held = b.postgres().query(&sql, &[]).await.unwrap();
+    let held: Vec<(String, i32, String)> = held
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let row = |tbl: &str, day, state: &str| (tbl.to_owned(), day, state.to_owned());
+    let lost = statistics.map(|tbl| row(tbl, 0, "rebuilding"));
+    let [current, kind_day, relay_day] = lost.clone();
+    let [log, rank] = ["headline_log", "rank"].map(|tbl| row(tbl, 20_000, "ok"));
+    assert_eq!(held, [current, log, kind_day, rank, relay_day]);
+    let sql = format!(
+        "SELECT toString(tbl), toInt32(done_ins), toString(state) FROM derived_state FINAL WHERE {of}"
+    );
+    let copied: Vec<(String, i32, String)> = b.clickhouse().query(&sql).fetch_all().await.unwrap();
+    assert_eq!(copied, lost);
 }
 
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
@@ -2258,20 +2259,8 @@ async fn interrupted_restore_says_what_it_left() {
     assert!(doc.ok, "{doc:?}");
     assert_eq!(counts(&b, &m).await, want(&m));
 
-    // The stop comes once PostgreSQL holds the mark, with rows of the backup in the same transaction.
-    let stop = async {
-        loop {
-            let there: bool = c
-                .postgres()
-                .query_one("SELECT to_regclass('restore_mark') IS NOT NULL", &[])
-                .await
-                .unwrap()
-                .get(0);
-            if there {
-                return;
-            }
-        }
-    };
+    // The stop comes once a table with no month is back: `relays` is restored before the PostgreSQL files.
+    let stop = async { while rows_of(&c, "relays").await == 0 {} };
     let e = restore::run_until(c.store(), &target, &r, &mut |_| {}, stop)
         .await
         .unwrap_err();
@@ -2288,9 +2277,12 @@ async fn interrupted_restore_says_what_it_left() {
 
 // Property (docs/spec/deploy.md#backup, "A target that does not answer"): a target that goes away during a restore ends
 // the restore, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the restore gets an
-// address that refuses the connection once the plan is there: exit 1, and the error names the partition, the answer, that
-// the restore does not continue, and the command that reads the target, with no byte of the secret. The next restore is
-// refused, as the engines hold a part of the backup. Source of truth: the address set here, where nothing listens.
+// address that refuses the connection once the plan is there: exit 1, and the error is one of the restore: it names the
+// partition, the answer, that nothing of the backup stays, the command that reads the target and the one that restores,
+// with no byte of the secret. It ends at the first table with no month, so the same command then restores all. A backup
+// that is gone from the target at a month (a disk that was taken away) is no damage: the restore ends, and says that it
+// starts from the beginning. Source of truth: the address set here, where nothing listens, the files removed here, the
+// rows of A, and the golden problem of the type.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_that_goes_away_ends_the_restore() {
     let a = TempDb::new().await;
@@ -2320,21 +2312,63 @@ async fn a_target_that_goes_away_ends_the_restore() {
         .await
         .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
-    let Error::BackupFailed { detail, fix } = &e else {
+    let Error::RestoreFailed { detail, fix } = &e else {
         panic!("{e:?}")
     };
-    let stopped = format!("a restore of {} stopped here", backup.id);
-    for part in ["the partition ", "Connection refused", &stopped] {
+    for part in [
+        "the restore of ",
+        "Connection refused",
+        "nothing of the backup stays in the engines",
+    ] {
         assert!(detail.contains(part), "{part}: {detail}");
     }
-    assert!(fix.contains("bigbrotr backup list"), "{fix}");
+    let again = format!("bigbrotr restore {}", backup.id);
+    assert!(
+        fix.contains("bigbrotr backup list") && fix.contains(&again),
+        "{fix}"
+    );
     assert!(!format!("{e:?}").contains(SECRET), "{e:?}");
 
-    let e = restore::run(b.store(), &target, &r).await.unwrap_err();
-    assert!(
-        e.exit_code() == 2 && e.to_string().starts_with(&stopped),
-        "{e}"
-    );
+    let doc = restore::run(b.store(), &target, &r).await.unwrap();
+    assert!(doc.ok, "{doc:?}");
+    let count = "SELECT count() FROM events";
+    let count = b.clickhouse().query(count).fetch_one::<u64>().await;
+    assert_eq!(count.unwrap(), 5);
+
+    // The backup is gone at a month: the tables with no month are in, so this record can only start again.
+    let m = manifest(&target, &backup.id).await;
+    let month = m.tables.iter().find(|e| e.table == "events").unwrap();
+    let gone = [
+        format!("{}/.backup", month.piece),
+        format!("backups/{}/BACKUP.json", m.id),
+    ];
+    let c = TempDb::unmigrated().await;
+    let user = User::new(&c, &secrets);
+    let users = [user.name.as_str()];
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let mut away = |_: &Plan| {
+        let delete = async {
+            for file in &gone {
+                target.delete(file).await.unwrap();
+            }
+        };
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(delete));
+    };
+    let e = restore::run_until(c.store(), &target, &r, &mut away, pending())
+        .await
+        .unwrap_err();
+    let Error::RestoreFailed { detail, fix } = &e else {
+        panic!("{e:?}")
+    };
+    // The golden problem of this type is this one.
+    let golden = include_str!("../../../core/tests/problems.jsonl").lines();
+    let mut golden = golden.map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let golden = golden
+        .find(|p| p["type"] == "/docs/problems#restore-failed")
+        .unwrap();
+    let of_golden = |text: &str| text.replace(&backup.id, "2027-05-16T0911Z");
+    assert_eq!(golden["detail"], of_golden(detail));
+    assert_eq!(golden["fix"], serde_json::json!([of_golden(fix)]));
     clean(&target).await;
 }
 

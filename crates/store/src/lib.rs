@@ -145,6 +145,8 @@ pub enum Error {
     RestoreRefused { reason: String, fix: String },
     /// A backup did not end: the job lock `backup` stayed held, or the target failed. `detail` says what was written.
     BackupFailed { detail: String, fix: String },
+    /// A restore did not end, for the same reasons: `detail` says what is left in the engines.
+    RestoreFailed { detail: String, fix: String },
     /// The id or tag that `restore` or `backup verify` names has no complete backup at the target: exit 4
     /// (docs/spec/cli.md#exit-codes). `detail` names both, `fix` the list of the backups.
     BackupNotFound { detail: String, fix: String },
@@ -257,7 +259,9 @@ impl fmt::Display for Error {
             Error::BackupRefused { reason, .. } | Error::RestoreRefused { reason, .. } => {
                 write!(f, "{reason}; nothing was written")
             }
-            Error::BackupFailed { detail, .. } => f.write_str(detail),
+            Error::BackupFailed { detail, .. } | Error::RestoreFailed { detail, .. } => {
+                f.write_str(detail)
+            }
             Error::BackupNotFound { detail, .. } => write!(f, "{detail}; nothing was changed"),
             Error::PruneRefused { reason, .. } => write!(f, "{reason}; nothing was changed"),
             Error::PruneRunning { detail } => write!(f, "{detail}; this prune changed nothing"),
@@ -327,6 +331,7 @@ impl std::error::Error for Error {
             | Error::BackupRefused { .. }
             | Error::RestoreRefused { .. }
             | Error::BackupFailed { .. }
+            | Error::RestoreFailed { .. }
             | Error::BackupNotFound { .. }
             | Error::PruneRefused { .. }
             | Error::PruneRunning { .. }

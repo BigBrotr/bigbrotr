@@ -1,5 +1,6 @@
 //! The fixtures of the process tests: the seed list (`seed_list`), the roles (`role`), the schemas (`schema`), a
-//! terminal (`terminal`), a proxy to an engine that a test turns off (`proxy`) and a real relay (`strfry`).
+//! terminal (`terminal`), a backup target (`s3`), a proxy to an engine that a test turns off (`proxy`) and a real relay
+//! (`strfry`).
 #![allow(dead_code, clippy::unwrap_used)]
 
 use std::collections::BTreeSet;
@@ -8,6 +9,7 @@ use std::sync::Mutex;
 
 pub(crate) mod proxy;
 pub(crate) mod role;
+pub(crate) mod s3;
 pub(crate) mod schema;
 pub(crate) mod seed_list;
 pub(crate) mod strfry;

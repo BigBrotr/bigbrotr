@@ -1,0 +1,76 @@
+{
+  "$id": "bigbrotr.backup.proof/1",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "ProofDoc",
+  "description": "`bigbrotr.backup.proof/1`, `PROOF.json`: what is known of the pieces and files that one backup names.",
+  "type": "object",
+  "properties": {
+    "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
+      "$ref": "#/$defs/ProofFormat"
+    },
+    "id": {
+      "title": "ID",
+      "description": "The id of the backup.",
+      "type": "string"
+    },
+    "proofs": {
+      "title": "Proofs",
+      "description": "The newest proof of each piece and PostgreSQL file of the backup that has one.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/PieceProof"
+      }
+    }
+  },
+  "required": [
+    "format",
+    "id",
+    "proofs"
+  ],
+  "$defs": {
+    "PieceProof": {
+      "description": "One proof: the piece was restored with its chain and read, or the PostgreSQL file was loaded.",
+      "type": "object",
+      "properties": {
+        "at_ms": {
+          "title": "At",
+          "description": "When it was proven, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        },
+        "detail": {
+          "title": "Detail",
+          "description": "The step that failed, with what the engine said; null when it passed.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ok": {
+          "title": "OK",
+          "description": "It came back as it was written.",
+          "type": "boolean"
+        },
+        "piece": {
+          "title": "Piece",
+          "description": "The piece, or the path of the PostgreSQL file, from the target.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "piece",
+        "at_ms",
+        "ok",
+        "detail"
+      ]
+    },
+    "ProofFormat": {
+      "type": "string",
+      "enum": [
+        "bigbrotr.backup.proof/1"
+      ]
+    }
+  }
+}
