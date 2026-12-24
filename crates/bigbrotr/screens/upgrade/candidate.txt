@@ -4,7 +4,7 @@ release   0.3.0 →
           candidate build, not a release ✓
 fetch     compose.yaml, SHA256SUMS · checksum ✓
           from
-          /bigbrotr/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+          /run/bigbrotr/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
 images    bigbrotr 1.5.0 · clickhouse 26.8.62.4 (was 26.8.59.11) · postgres 18.1
           ! no digest: bigbrotr, clickhouse, postgres
 backup    none, because no backup target is set !
