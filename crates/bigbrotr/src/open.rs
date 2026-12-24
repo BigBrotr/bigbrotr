@@ -187,7 +187,7 @@ async fn answers(address: &str) -> Result<(), Failure> {
         vec![
             "set BIGBROTR_HTTP_PORT in .env to a port that is free".into(),
             "bigbrotr config env".into(),
-            "docker compose up -d".into(),
+            APPLY.into(),
         ],
     ))
 }
@@ -309,6 +309,8 @@ pub(crate) fn unusable(what: &str, path: &Path, why: String, fix: Vec<String>) -
 
 #[cfg(test)]
 mod tests {
+    use std::time::UNIX_EPOCH;
+
     use serde_json::json;
 
     use super::*;
@@ -320,10 +322,10 @@ mod tests {
     fn the_link_has_the_port_that_answers() {
         let row = |state: State, fields: serde_json::Value| RoleStatus {
             role: Role::Serve,
-            at_ms: 0,
+            at: UNIX_EPOCH,
             state,
-            since_ms: 0,
-            fields,
+            since: UNIX_EPOCH,
+            fields: fields.as_object().unwrap().clone(),
         };
         let on = |listen: &str| json!({ "listen": listen });
         let old = Some("7070");
