@@ -6,7 +6,7 @@
 # cores are shared.
 #   STAGING, IMAGE  as deploy/staging/install
 set -eu
-STAGING=${STAGING:-/work/staging}
+STAGING=${STAGING:-/data/staging}
 fail() { echo "deploy/staging/restore-drill: $*" >&2; exit 1; }
 [ "$(id -u)" -ne 0 ] || fail "runs as root; run it as the user of deploy/staging/install"
 sha=$(readlink "$STAGING/current") || fail "no $STAGING/current: deploy/staging/install makes it"

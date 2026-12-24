@@ -5,6 +5,7 @@ verdict   fail {dim}·{/} CollectionPaused: 41 GB free, live stops below 41 GB
 collect   {err}○{/} paused    live subscriptions closed
                       what live misses now is fetched again when it goes on
 census    {ok}●{/} running   last check 4 min ago
+serve     {ok}●{/} running   127.0.0.1:7070 private {dim}·{/} 1,204 requests
 maintain  {ok}●{/} idle      next: backup in 12 min {dim}·{/} verify in 42 min
 stored    about 857 M events {dim}·{/} 8.30 billion sightings
           on 1,702 relays {dim}·{/} today 401,220 {dim}·{/} yesterday 1.1 M

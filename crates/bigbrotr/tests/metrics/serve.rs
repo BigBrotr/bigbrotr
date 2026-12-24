@@ -557,6 +557,7 @@ fn handles_reach_the_role() {
             ("bb_verdict{state=\"fail\"}", 1.0),
             ("bb_verdict{state=\"ok\"}", 0.0),
             ("bb_verdict{state=\"warn\"}", 0.0),
+            ("bb_verdict{state=\"starting\"}", 0.0),
             ("bb_verdict{state=\"unknown\"}", 0.0),
             (
                 "bb_jobs_backup_last_success_timestamp_seconds",

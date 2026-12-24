@@ -748,7 +748,7 @@ async fn every_json_document_starts_with_format_then_ok() {
         ("BIGBROTR_SECRETS_DIR", secrets.dir()),
     ];
     let bad = format!("{}/bad.toml", env!("CARGO_TARGET_TMPDIR"));
-    std::fs::write(&bad, "[collect]\nrelays = []\n").unwrap();
+    std::fs::write(&bad, "[collect]\nrelays = 5\n").unwrap();
     let example = example();
     let runs: Vec<(Vec<&str>, Env)> = vec![
         (vec!["config", "check", &example, "--json"], &[]),
@@ -1769,14 +1769,14 @@ fn refused_login_names_the_url() {
             wrong(&ch),
             pg.clone(),
             "BIGBROTR_CLICKHOUSE_URL",
-            "secrets/ch_",
+            "secrets/ch_<user>",
         ),
         (
             "PostgreSQL",
             ch.clone(),
             wrong(&pg),
             "BIGBROTR_POSTGRES_URL",
-            "secrets/pg_bigbrotr",
+            "secrets/pg_<user>",
         ),
     ] {
         let out = bigbrotr(

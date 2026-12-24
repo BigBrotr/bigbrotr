@@ -82,7 +82,7 @@ the phase `build` only (`AGENTS.md`, "Build phase"):
   `gh issue edit N --add-label harden --remove-label correctness`, and do
   not start its item this turn. In doubt it stays `correctness`.
 - Queue no long job: `.git/longrun/stop` holds the queue of
-  `tools/longrun`. The soak goes on.
+  `tools/longrun`. No soak line.
 
 The owner sets the phase.
 

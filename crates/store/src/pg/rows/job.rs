@@ -231,6 +231,51 @@ pub async fn import(c: &impl GenericClient, run: NonZeroU16) -> Result<Option<Im
     .transpose()
 }
 
+/// The import run whose reading of its source started last, from its job row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastImport {
+    pub run: u16,
+    pub source: String,
+    pub started_ms: i64,
+    /// `None` for a run that is not `done`.
+    pub ended: Option<SystemTime>,
+    /// The new events that it has stored.
+    pub events: u64,
+    /// The `ok` of its report.
+    pub ok: Option<bool>,
+}
+
+/// `None` before the first import. A row that this build cannot read is none.
+pub async fn last_import(c: &impl GenericClient) -> Result<Option<LastImport>, Error> {
+    let at = "read the last import";
+    let row = c
+        .query_opt(
+            "SELECT substring(name FROM '^import:([0-9]+)$')::integer, checkpoint -> 'source' ->> 'name', \
+               (checkpoint ->> 'started_ms')::bigint AS started_ms, CASE WHEN state = 'done' THEN ended END, \
+               (checkpoint -> 'events' ->> 'new')::bigint, \
+               CASE WHEN state = 'done' THEN (checkpoint -> 'report' ->> 'ok')::boolean END \
+             FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms' \
+             ORDER BY started_ms DESC, id DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| {
+        let run: i32 = get(&r, 0, at)?;
+        let (source, started_ms): (Option<String>, i64) = (get(&r, 1, at)?, get(&r, 2, at)?);
+        let events: Option<i64> = get(&r, 4, at)?;
+        Ok(LastImport {
+            run: u16::try_from(run).unwrap_or(0),
+            source: source.unwrap_or_default(),
+            started_ms,
+            ended: get(&r, 3, at)?,
+            events: u64::try_from(events.unwrap_or(0)).unwrap_or(0),
+            ok: get(&r, 5, at)?,
+        })
+    })
+    .transpose()
+}
+
 /// Deletes the job row of the import run `run`, by which `import` finds the run of a source again: the next import of
 /// the same source is then a new run (docs/spec/data.md#prune).
 pub async fn forget_import(c: &impl GenericClient, run: NonZeroU16) -> Result<(), Error> {
@@ -897,6 +942,14 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
 }
 
 impl Coordination {
+    pub async fn last_import(&self) -> Result<Option<LastImport>, Error> {
+        self.run(Again::Always, |c| async move {
+            let last = last_import(&c).await;
+            (c, last)
+        })
+        .await
+    }
+
     /// How far the jobs of maintain are at `now`; `tables`: those of the day job of this build. A row of another table
     /// does not count.
     pub async fn jobs_done(&self, tables: &[&str], now: SystemTime) -> Result<JobsDone, Error> {

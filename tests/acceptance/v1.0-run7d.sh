@@ -115,7 +115,7 @@ ACC_NAME=v1.0-run7d
 . tests/acceptance/lib.sh
 need "docker compose" jq python3 curl
 P=bigbrotr-staging
-RUN_LOG=/work/staging/run7d
+RUN_LOG=/data/staging/run7d
 export RUN_LOG
 ORACLE=tests/acceptance/oracle/oracle.py
 DAY=86400

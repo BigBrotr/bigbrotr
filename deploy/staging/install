@@ -26,14 +26,14 @@
 # a soak reads the lines since its last reading also across an install; a file goes after 7 days. When they cannot be
 # kept, the stack starts again and install ends.
 # It runs as the user that owns the checkout, never as root: the containers run as the uid that runs `init`.
-#   STAGING  the staging folder (default /work/staging)
+#   STAGING  the staging folder (default /data/staging)
 #   IMAGE    the repository of the images (default ghcr.io/bigbrotr/bigbrotr)
 #   BACKUP   the folder of the backups, on another file system than STAGING: a backup beside the data is refused
 #            (docs/spec/deploy.md#backup); default $STAGING/backup, where such a file system is mounted
 #   SEEDS    a file in place of the config/seeds.txt of the commit: the candidates of the first pass
 #            (docs/spec/census.md#seeds-first)
 set -eu
-STAGING=${STAGING:-/work/staging}
+STAGING=${STAGING:-/data/staging}
 image=${IMAGE:-ghcr.io/bigbrotr/bigbrotr}
 data=$STAGING/data
 backup=${BACKUP:-$STAGING/backup}

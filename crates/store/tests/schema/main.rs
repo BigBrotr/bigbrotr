@@ -11,6 +11,7 @@ mod names;
 mod no_trail;
 mod overflow;
 mod pg;
+mod postgres_reader;
 mod presence;
 mod public;
 mod question_views;

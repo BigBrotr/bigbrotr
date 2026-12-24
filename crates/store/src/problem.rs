@@ -252,7 +252,7 @@ impl Error {
                 ProblemType::StoreUnavailable,
                 "PostgreSQL refused the login".into(),
                 self.to_string(),
-                vec!["check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr".into()],
+                vec!["check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_<user>".into()],
             );
         }
         if postgres_unreadable(&source.to_string()) {
@@ -981,7 +981,7 @@ mod errors {
                 "store-unavailable",
                 "PostgreSQL refused the login",
                 2,
-                "check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_bigbrotr",
+                "check the user and password in BIGBROTR_POSTGRES_URL; when it has no password, the one in secrets/pg_<user>",
             ),
             (
                 denied.unwrap_err(),

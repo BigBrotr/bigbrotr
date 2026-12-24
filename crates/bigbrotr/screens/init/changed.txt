@@ -14,7 +14,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 10.9 GB
+  → 1,812 relays · memory need 11GB
     traffic: live about 2.2 TB a month
   ! 11 GB of memory does not fit in 6.9 GB available. With less memory live
     comes first: the relays beyond the live sockets get one revisit a day.
@@ -23,7 +23,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 2/4 What to store of each event?                   per event  a month
     1 full: every field (encrypted content not stored)   481 B    44 GB
     2 lean: no content; tags and signature stay          368 B    34 GB
-    3 meta: id, author, kind, time; tags d, expiration   204 B    19 GB
+    3 meta: id, author, kind, time; tags d, expiration   210 B    19 GB
     4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
@@ -40,7 +40,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     history stops at 68 GB free. --content-max 16KiB leaves out about 63 GB of
     it, large contents that people do not read. Narrower: 180d (about 306 GB).
 
-? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 11GB)                 [11GB]
   → live first: 1,812 live sockets, then 400 for history
 
 these answers do not fit this machine
@@ -50,7 +50,7 @@ these answers do not fit this machine
 ? Change the answers? [Y/n]
 ? 1/4 Which relays?  1 discovered · 2 the best N · 3 my own relays      [1] 2
 ? How many of the seed list?                                           [20]
-  → 20 relays, 64.8 % of events (seed list) · memory need 5.9 GB
+  → 20 relays, 64.8 % of events (seed list) · memory need 6GB
     traffic: live about 230 GB a month
 
 ? 2/4 What to store?  1 full · 2 lean · 3 meta · 4 nothing              [1]
@@ -66,7 +66,7 @@ these answers do not fit this machine
     (the largest hosts set the end)
     this disk reaches the history guard in about 8 months
 
-? 4/4 Memory for the whole installation (need: 5.9 GB)                [6GB]
+? 4/4 Memory for the whole installation (need: 6GB)                   [6GB]
   → live first: 20 live sockets, then 20 for history
 
 summary
@@ -88,7 +88,7 @@ summary
 ✓ wrote bigbrotr.toml   3 active lines (relays, since, memory) · hash 8031e256
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules

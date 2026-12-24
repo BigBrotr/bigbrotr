@@ -7,7 +7,7 @@
 #        `commit`, the commit under test (COMMIT, default origin/dev, as lib.sh), and removes the fio files from DIR.
 #        The longest fsync of fsync4k is the stall. Never run it on this VM.
 #   sh tests/acceptance/v1.0-disks-stall.sh                   here, after the owner copied the run into
-#        /work/staging/disks: stall.json is the fio JSON of the job fsync4k with a commit; prints the longest fsync
+#        /data/staging/disks: stall.json is the fio JSON of the job fsync4k with a commit; prints the longest fsync
 #        and the commit. The stall is reported, it has no pass value; v1.0-disks.sh judges the row and the commit.
 # Tools: jq, git; fio on the target-disk host.
 set -eu
@@ -31,11 +31,11 @@ if [ "${1:-}" = probe ]; then
   jq --arg c "$s" '. + {commit: $c}' "$out/stall.fio.json" > "$out/stall.json" || acc_fail "the fio output is not JSON"
   rm -f "$out/stall.fio.json"
   jq -r '.jobs[] | select(.jobname == "fsync4k") | "fsync4k: \(.sync.lat_ns.N) fsyncs, longest \(.sync.lat_ns.max / 1e9) s"' "$out/stall.json"
-  echo "$ACC_NAME: copy $out/stall.json into /work/staging/disks on the development VM"
+  echo "$ACC_NAME: copy $out/stall.json into /data/staging/disks on the development VM"
   exit 0
 fi
 
-f=/work/staging/disks/stall.json
+f=/data/staging/disks/stall.json
 test -s "$f" || acc_fail "no $f: run 'sh tests/acceptance/v1.0-disks-stall.sh probe <dir on the mirror>' on the target-disk host and copy stall.json here"
 s=$(jq -e -r '[.jobs[] | select(.jobname == "fsync4k") | .sync.lat_ns.max] | if length == 1 then .[0] / 1e9 else error("no job fsync4k") end' "$f") \
   || acc_fail "$f is not the fio JSON of the job fsync4k"

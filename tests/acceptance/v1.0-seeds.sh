@@ -1,7 +1,7 @@
 #!/bin/sh
 # v1.0 exit, row 10 of docs/EXIT.md#v1.0: the seed list validated over days (docs/spec/census.md#seeds). The files are
 # those of the commit under test (COMMIT, the tag; lib.sh), read with git show, not from the working tree. Run it
-# after the 7-day run of row 2 (v1.0-run7d.sh, run folder /work/staging/run7d), with the staging stack (project
+# after the 7-day run of row 2 (v1.0-run7d.sh, run folder /data/staging/run7d), with the staging stack (project
 # bigbrotr-staging), the source of the list, up. The files are read in the forms of census.md#seeds:
 # config/seeds.txt starts with comment lines "# date: <YYYY-MM-DD>" and "# window: <start>/<end>" (UTC, an ISO 8601
 # interval such as 2027-01-19T12:00Z/2027-01-19T18:30Z); config/cdn-ranges.txt has a first line "# date: <YYYY-MM-DD>",
@@ -35,7 +35,7 @@ P=bigbrotr-staging
 sdir() { docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' "$(docker compose -p "$P" ps -q collect | head -n 1)"; }
 sch() { CLICKHOUSE_PASSWORD=$(cat "$(sdir)/secrets/ch_admin") docker compose -p "$P" exec -T -e CLICKHOUSE_PASSWORD clickhouse clickhouse-client --user admin "$@"; }
 spg() { docker compose -p "$P" exec -T postgres psql -U bigbrotr -d bigbrotr -At -F ' ' "$@"; }
-RUN_LOG=/work/staging/run7d
+RUN_LOG=/data/staging/run7d
 fail() { acc_fail "$@"; }
 c=$(sha) || exit 1
 tmp=$(mktemp -d)

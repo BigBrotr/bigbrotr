@@ -68,6 +68,18 @@
   "left_out": {
     "secret_paths": 0
   },
+  "removed": [],
+  "evidence": {
+    "own": {
+      "events": 14,
+      "sightings": 23
+    },
+    "imported": {
+      "events": 0,
+      "sightings": 3
+    },
+    "sources": []
+  },
   "tables": {
     "checks": {
       "rows": 8,
@@ -414,6 +426,47 @@
           "name": "version",
           "type": "VARCHAR",
           "meaning": "The version that the same document states."
+        }
+      ]
+    },
+    "requests": {
+      "rows": 0,
+      "files": 1,
+      "columns": [
+        {
+          "name": "id",
+          "type": "VARCHAR",
+          "meaning": "Event id, lower-case hex."
+        },
+        {
+          "name": "pubkey",
+          "type": "VARCHAR",
+          "meaning": "Public key of the author, lower-case hex."
+        },
+        {
+          "name": "created_at",
+          "type": "UBIGINT",
+          "meaning": "The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1."
+        },
+        {
+          "name": "kind",
+          "type": "USMALLINT",
+          "meaning": "Event kind."
+        },
+        {
+          "name": "tags",
+          "type": "VARCHAR[][]",
+          "meaning": "The tags."
+        },
+        {
+          "name": "content",
+          "type": "VARCHAR",
+          "meaning": "The content."
+        },
+        {
+          "name": "sig",
+          "type": "VARCHAR",
+          "meaning": "Signature, lower-case hex."
         }
       ]
     },
@@ -1065,17 +1118,17 @@
   "files": [
     {
       "path": "README.md",
-      "bytes": 5988,
+      "bytes": 6645,
       "rows": null,
       "created_at": null,
-      "sha256": "6ec750b135f4f81d8b946964326df4bc33d536f31842070e0f028311221c4528"
+      "sha256": "3ed1f0f76249dbd6cc6b8c339c541be33ccff1800422755f65cc4801cb258234"
     },
     {
       "path": "SCHEMA.md",
-      "bytes": 18214,
+      "bytes": 18876,
       "rows": null,
       "created_at": null,
-      "sha256": "120cd840e138634e22f89efa14de770ed594bf0fe596ba7173ec33b3df3bc1ff"
+      "sha256": "ab7ad8440d16892319fc17ad6f8889217e6af44a6bdce8638d15eda271e5ce9d"
     },
     {
       "path": "checks/part-0000.parquet",
@@ -1100,6 +1153,13 @@
       "rows": 4,
       "created_at": null,
       "sha256": "187e3020dfe7e1ef6a7823cffa9eccf5349927880227d5dcaab639ce099f40a0"
+    },
+    {
+      "path": "requests/part-0000.jsonl.zst",
+      "bytes": 9,
+      "rows": 0,
+      "created_at": null,
+      "sha256": "6fb8543883dafcc2ed0934866b8b3f775231f5b0933add08bf502e9e84944cbd"
     },
     {
       "path": "retention/part-0000.parquet",
