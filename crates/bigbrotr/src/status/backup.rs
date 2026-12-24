@@ -41,7 +41,7 @@ pub(crate) struct BackupDoc {
     pub(crate) verify_run: Option<RunRow>,
     /// The verify cycle on the newest backup; null before a backup is complete.
     pub(crate) cycle: Option<Cycle>,
-    /// The time of the newest failed proof; null when the last proof of each partition and file passed.
+    /// The time of the newest failed proof, until the next backup starts that partition or file again; null with none.
     pub(crate) last_failure_ms: Option<i64>,
     /// How many partitions and files have a failed proof, and the newest of them.
     pub(crate) failures: u64,

@@ -1516,6 +1516,15 @@ async fn backup_facts_of_real_runs() {
     run(db.store(), &target, plan(t0 + 60)).await.unwrap();
     let second_end = ended_by(&db, "backup run").await;
     assert_eq!(read().await, facts(Some(second_end), 0));
+    // `status` ends the damage with the marks, as the alert does, and the month that left is not proven again.
+    let failures = async || {
+        let now = std::time::SystemTime::now();
+        let shown = c.backup_status(now).await.unwrap();
+        (shown.failures, shown.last_failure.is_some())
+    };
+    let of_run = failures().await;
+    assert!(done(&db, &collect, &target, None, Scope::All).await.ok);
+    assert_eq!([of_run, failures().await], [(0, false); 2]);
     clean(&target).await;
 }
 

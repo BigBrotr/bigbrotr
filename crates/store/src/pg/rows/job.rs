@@ -775,7 +775,8 @@ pub struct BackupRun {
     pub waits: Option<String>,
 }
 
-/// A partition or a PostgreSQL file whose last proof failed.
+/// A partition or a PostgreSQL file whose last proof failed, until the next backup starts it again (`chain_bad`): its
+/// new piece is not proven, and not damaged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailedProof {
     /// A ClickHouse table, or `pg:<table>`.
@@ -851,7 +852,7 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
     let failed = c
         .query(
             "SELECT tbl, partition, backup, proven_at, detail, count(*) OVER () FROM backup_proof \
-             WHERE result = 'fail' ORDER BY proven_at DESC, tbl, partition LIMIT $1",
+             WHERE result = 'fail' AND chain_bad ORDER BY proven_at DESC, tbl, partition LIMIT $1",
             &[&FAILED_SHOWN],
         )
         .await

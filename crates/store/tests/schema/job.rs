@@ -5,6 +5,7 @@ use std::pin::pin;
 use std::time::SystemTime;
 
 use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::pg::rows::backup_proof;
 use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus, Cycle, Holder, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
@@ -369,8 +370,8 @@ async fn backup_status_of_the_rows() {
     start("backup verify", "a", 16).await;
     for i in 0..12 {
         pg.execute(
-            "INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, result, detail, proven_at) \
-             VALUES ('events', $1, 'a', 'p', 2, $2, 'rows', $3)",
+            "INSERT INTO backup_proof (tbl, partition, backup, piece, cycle, result, detail, proven_at, chain_bad) \
+             VALUES ('events', $1, 'a', 'p', 2, $2, 'rows', $3, $2 = 'fail')",
             &[
                 &format!("2024{i:02}"),
                 &if i == 0 { "ok" } else { "fail" },
@@ -412,6 +413,11 @@ async fn backup_status_of_the_rows() {
     assert_eq!((got.last_failure, got.failures), (Some(s(31)), 11));
     let shown: Vec<&str> = got.failed.iter().map(|f| f.partition.as_str()).collect();
     assert_eq!((shown.len(), shown[0], shown[9]), (10, "202411", "202402"));
+    // The next backup ends the marks, and with them the damage.
+    backup_proof::end_marks(pg).await.unwrap();
+    let ended = c.backup_status(s(30)).await.unwrap();
+    assert_eq!((ended.last_failure, ended.failures), (None, 0));
+    assert_eq!(ended.failed, []);
 
     // The end counts and not the start: a run refused while the daily one ran does not hide the good end of that one.
     let daily = start("backup run", "d", 31).await;
