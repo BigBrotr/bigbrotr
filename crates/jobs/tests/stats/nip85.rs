@@ -12,7 +12,8 @@ use bigbrotr_core::url::canonical;
 use bigbrotr_core::{Event, PubKey, parse, verify};
 use bigbrotr_jobs::graph::View;
 use bigbrotr_jobs::nip85::{self, Publishing, Signed};
-use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_jobs::stats::run::{Job, Session};
+use bigbrotr_store::governor::Turns;
 use bigbrotr_store::pg::rows::own_events::{self, OwnEvent, Publication};
 
 use crate::rig::{D, DAY, Rig, T, after, hex32};
@@ -278,6 +279,64 @@ async fn what_waits_signs_nothing() {
     let said = events(&rig, service(&nine)).await;
     assert_eq!(said.keys().collect::<Vec<_>>(), ["0:"]);
     assert_eq!(sends(&rig, service(&nine)).await, []);
+}
+
+// Property: a signing is one step for the turns of the jobs. While it waits in the middle, here for `own_events`,
+// nobody else gets the turn; one that ends there, as at a stop of maintain, gives it back and leaves nothing written;
+// one that is done gives it back too. Source of truth: docs/spec/code.md#maintain-jobs ("a whole signing"), the lock
+// of the table that the test holds.
+#[tokio::test]
+async fn a_signing_holds_its_turn() {
+    let rig = Rig::new().await;
+    let view = view(&[1], 9, &RELAYS);
+    write(&rig, &view, 1, D, &keys(&[(0xa0, 100)])).await;
+    let turns = Turns::default();
+    let job = Job {
+        turns: Some(&turns),
+        ..rig.job()
+    };
+    let is_free = async || {
+        tokio::select! {
+            biased;
+            _ = turns.take() => true,
+            () = std::future::ready(()) => false,
+        }
+    };
+    let url = rig.db.postgres_url();
+    let (pg, connection) = tokio_postgres::connect(&url, tokio_postgres::NoTls)
+        .await
+        .unwrap();
+    tokio::spawn(connection);
+    pg.batch_execute("BEGIN; LOCK TABLE own_events IN ACCESS EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let in_the_middle = async {
+        let waits = "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE relation = 'own_events'::regclass AND NOT granted \
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()))";
+        while !pg.query_one(waits, &[]).await.unwrap().get::<_, bool>(0) {}
+        assert!(!is_free().await, "a signing in the middle holds no turn");
+    };
+    let mut session = Session::open(job).await.unwrap();
+    let sign = nip85::sign(job, &mut session, &view, after(D));
+    tokio::select! {
+        signed = rig.beside_collect(sign) => panic!("no signing passes the lock: {signed:?}"),
+        () = in_the_middle => {}
+    }
+    drop(session);
+    assert!(is_free().await, "a signing that ended keeps the turn");
+    pg.batch_execute("ROLLBACK").await.unwrap();
+    assert_eq!(events(&rig, service(&view)).await, BTreeMap::new());
+
+    // The job lock of the signing that ended goes with its session, some moments later.
+    let signed = loop {
+        let mut session = Session::open(job).await.unwrap();
+        let sign = nip85::sign(job, &mut session, &view, after(D));
+        if let Some(signed) = rig.beside_collect(sign).await.unwrap() {
+            break signed;
+        }
+    };
+    assert_eq!(signed.assertions, 1);
+    assert!(is_free().await, "a signing that is done keeps the turn");
 }
 
 /// A relay that keeps NIP-62: it drops each event of a key up to the date of a kind 62 that names it and takes no such
