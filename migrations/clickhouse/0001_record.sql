@@ -180,8 +180,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3)),
-  ins        UInt16         CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
@@ -208,7 +207,8 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ORDER BY (pk8, created_at, kind, id8)
 SETTINGS index_granularity = 1024, storage_policy = 'derived';
 
--- Body rows in acknowledged order: written in the step of events, so synced like a record table
+-- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
+-- of epoch numbers, which are milliseconds: maintain drops those that the window of the walk left behind.
 CREATE TABLE IF NOT EXISTS by_arrival (
   epoch      UInt64         COMMENT 'Number of the batch that acknowledges the row.' CODEC(Delta, ZSTD(3)),
   id8        FixedString(8) COMMENT 'First 8 bytes of the event id.' CODEC(ZSTD(3)),
@@ -216,6 +216,7 @@ CREATE TABLE IF NOT EXISTS by_arrival (
   created_at UInt64         COMMENT 'created_at of the event.' CODEC(ZSTD(3)),
   pk4        FixedString(4) COMMENT 'First 4 bytes of the author.' CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
+PARTITION BY intDiv(epoch, 604800000)
 ORDER BY (epoch, id8, kind, created_at, pk4)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          storage_policy = 'derived';
@@ -270,9 +271,12 @@ CREATE TABLE IF NOT EXISTS prune_log (
 ) ENGINE = ReplacingMergeTree(updated) ORDER BY id
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the events that one prune action removes, written before any delete
+-- The keys of the events that one prune action removes or lowers, written before any change: the key of events, so that a
+-- statement on it reads only their granules. An import names an event by its sightings: its rows have no kind and no pubkey
 CREATE TABLE IF NOT EXISTS prune_keys (
   run        UInt64,                       -- prune_log.id
+  kind       UInt16           CODEC(ZSTD(3)),
+  pubkey     FixedString(32)  CODEC(ZSTD(3)),
   created_at UInt64           CODEC(Delta, ZSTD(3)),
   id         FixedString(32)  CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree ORDER BY (run, created_at, id)
@@ -601,7 +605,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   created_at  UInt64                                       COMMENT 'created_at of the event.',
   id          FixedString(32)                              COMMENT 'Event id.',
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
-  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The richest level stored.',
+  level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row that counts, as events keeps it.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',

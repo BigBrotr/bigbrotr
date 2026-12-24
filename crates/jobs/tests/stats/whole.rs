@@ -1,6 +1,7 @@
 //! The tables of lists that a day changes for its authors alone (docs/spec/statistics.md#changed-authors).
 
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
+use bigbrotr_store::ops::prune::Poorer;
 
 use crate::graph::open;
 use crate::rebuild::{prune_before, rig as whole_rig, rows, trigger};
@@ -215,4 +216,38 @@ async fn a_prune_of_sightings_rebuilds_the_lists() {
     rig.run(D + 3).await;
     assert_eq!(rig.read(&open(3)).await, edge(3));
     follows_stand(&rig, D + 3).await;
+}
+
+// Property: a list that `prune --marked --to meta` lowered asks for a rebuild, after which its keys follow nobody, and
+// the next list of the author counts from there; at `lean`, where every tag stays, no rebuild is asked for and the keys
+// stand. Source of truth: the lists written here, docs/spec/data.md#marked-level, and a rebuild.
+#[tokio::test]
+async fn a_lowered_list_rebuilds_the_lists() {
+    let rig = whole_rig().await;
+    let author = hex32(0xa1, 1);
+    let list = |at: u64, n: u64, day: i32| {
+        Ev::new(3, &author, at, &hex32(1, n), day).tag(&["p", &hex32(0xb1, n)])
+    };
+    let edge = |n: u64| [format!("{author} {}", hex32(0xb1, n))];
+    let first = list(T, 1, D);
+    let id = hex::decode(&first.id).unwrap().try_into().unwrap();
+    rig.write(&[first]).await;
+    rig.run(D).await;
+    for (n, to, name) in [(7, Poorer::Lean, "lean"), (8, Poorer::Meta, "meta")] {
+        rig.db.lower_to(&[bigbrotr_core::EventId(id)], to).await;
+        rig.ch(&format!(
+            "INSERT INTO prune_log VALUES ({n}, now64(3), 'level', '{{\"marked\":true,\"to\":\"{name}\"}}', ['events'], \
+             'done', 3, 1, now64(3))"
+        ))
+        .await;
+        let ended = trigger(&rig, D).await.map(|run| run.ended);
+        let rebuilt = ended.is_some_and(|all| all.iter().any(|ended| ended.table == "list_span"));
+        assert_eq!(rebuilt, name == "meta");
+        let edges = rig.read(&open(3)).await;
+        assert_eq!(edges, if rebuilt { vec![] } else { edge(1).to_vec() });
+    }
+    rig.write(&[list(T + DAY, 2, D + 1)]).await;
+    rig.run(D + 1).await;
+    assert_eq!(rig.read(&open(3)).await, edge(2));
+    follows_stand(&rig, D + 1).await;
 }

@@ -264,7 +264,7 @@ async fn rebuild_day(
     // With no row, another process rebuilt the day and deleted the mark since the list was read.
     if deleted > 0 {
         ids.tag(
-            ch.query(&rows.insert("ins = ? AND NOT has(?, _part)")),
+            ch.query(&rows.insert_of_parts("ins = ? AND NOT has(?, _part)")),
             "repair",
         )
         .bind(ins)

@@ -89,7 +89,7 @@ comment: `Soak: none` or `Soak: <n> defects: #a, #b`.
 
 Run `tools/gate fast` and the tests of what you changed: `cargo nextest run
 --workspace --locked --test-threads "$RUST_TEST_THREADS" --test <name>`, never a
-whole crate (the hosted check `pr-tests` does) and never a plain `cargo test`.
+whole crate (the train does) and never a plain `cargo test`.
 Push once.
 End. Report in at most 8 lines: what changed (lines, tests, measured
 seconds), what you left, turns used.

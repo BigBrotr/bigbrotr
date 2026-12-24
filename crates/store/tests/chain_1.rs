@@ -1442,7 +1442,7 @@ mod writer {
         let mut w = db.writer().await;
         w.commit(&epoch).await.unwrap();
         w.commit(&walked).await.unwrap();
-        for table in ["events", "sightings", "tags"] {
+        for table in ["events", "sightings"] {
             let days: Vec<u16> = db
                 .clickhouse()
                 .query(&format!("SELECT DISTINCT ins FROM {table}"))
@@ -2082,7 +2082,7 @@ mod writer {
         ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
         for i in 0..2 {
             ch.query(&format!(
-                "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+                "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
             ))
             .execute()
             .await

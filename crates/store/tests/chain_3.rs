@@ -1017,7 +1017,7 @@ mod chain {
             .unwrap();
         let columns = match table {
             "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz', 1",
+            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
             "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
             _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
         };
@@ -1470,8 +1470,8 @@ mod chain {
         rows.fetch_all().await.unwrap()
     }
 
-    // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in each table that holds it,
-    // `events` and `tags`, at any level, also when the stored rows wait for a merge and when the id was made richer
+    // Property: an `Unsure` copy of a stored id keeps the first insert day of the id in `events`, and its rows in
+    // `tags`, at any level, also when the stored rows wait for a merge and when the id was made richer
     // before; at the stored level or below it, or of a lowered row, it changes no stored value. It adds 1 to `late` when
     // it is richer than the stored row, once with the other copies of the id in its epoch and over the attempts of that
     // epoch, which find the richer row that the first one left. A new id and one that a prune removed get the day of
@@ -1591,12 +1591,12 @@ mod chain {
             .into_iter()
             .enumerate()
             {
-                let days = "DISTINCT toString(ins) FROM";
-                let (events, tags) = (format!("{days} events"), format!("{days} tags"));
+                let days = "DISTINCT toString(ins) FROM events";
+                let tags = "DISTINCT concat(toString(name), ' ', value) FROM tags";
                 let day = day.to_string();
                 assert_eq!(
-                    body_rows(&db, &ev[i], &events, &tags).await,
-                    [day.as_str(), &day],
+                    body_rows(&db, &ev[i], days, tags).await,
+                    [&day, "e target"],
                     "id {i}, merged: {merged}"
                 );
                 let row = "concat(toString(level), ' ', toString(ins)) FROM events FINAL";

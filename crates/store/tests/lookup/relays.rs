@@ -2741,13 +2741,13 @@ async fn monitors_that_see_it_up() {
     ]
     .iter()
     .map(|(tag, value, at, kind, key)| {
-        format!("('{tag}', '{value}', {at}, {kind}, '{key}', 'id04', 1)")
+        format!("('{tag}', '{value}', {at}, {kind}, '{key}', 'id04')")
     })
     .collect();
     ch(
         &db,
         &format!(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES {}",
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES {}",
             tags.join(", ")
         ),
     )

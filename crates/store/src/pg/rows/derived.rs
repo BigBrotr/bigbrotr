@@ -31,7 +31,7 @@ pub struct Derived {
     pub canon_removed: Option<i32>,
     /// Months (YYYYMM) that a monthly job keeps because their source was removed.
     pub kept_months: Vec<i32>,
-    /// The insert day up to which rows are rolled up.
+    /// The insert day up to which rows are rolled up; of `by_arrival`, up to which they are gone.
     pub rolled: i32,
     pub state: State,
     pub updated: SystemTime,

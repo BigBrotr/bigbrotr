@@ -825,7 +825,7 @@ async fn tagged_reads_its_authors_only() {
         .await
         .unwrap();
         ch.query_raw(&format!(
-            "INSERT INTO tags SELECT 't', '{value}', created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins \
+            "INSERT INTO tags SELECT 't', '{value}', created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4) \
              FROM events WHERE has(tags, ['t', '{value}'])"
         ))
         .execute()
