@@ -334,6 +334,15 @@ fn pages_as_the_engine_goes() {
             Err(places),
         ),
         (
+            "a dictionary with no byte",
+            file(
+                &whole,
+                vec![group(vec![chunk(ZSTD, 0, data, Some(4), false)], 1)],
+                "",
+            ),
+            Err(places),
+        ),
+        (
             "an old DuckDB",
             with_dictionary(data - 1, false, "DuckDB"),
             Ok(()),

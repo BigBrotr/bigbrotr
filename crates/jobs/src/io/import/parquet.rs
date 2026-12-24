@@ -286,6 +286,10 @@ impl<F: BufRead + Seek> Walk<'_, F> {
                 return wrong(PLACES);
             }
         }
+        // A dictionary with no byte of its own: the engine would take its length from the two places.
+        if data.is_some() {
+            return wrong(PLACES);
+        }
         Ok(())
     }
 
@@ -427,6 +431,13 @@ impl<R: BufRead> Thrift<R> {
         Err(malformed())
     }
 
+    /// The bytes of a text, or the elements of a list. A reader with 32 bits for it would take a larger one as another.
+    fn size(&mut self) -> io::Result<u64> {
+        let size = self.varint()?;
+        let fits = i32::try_from(size).is_ok();
+        fits.then_some(size).ok_or_else(malformed)
+    }
+
     fn signed(&mut self) -> io::Result<i64> {
         let value = self.varint()?;
         Ok((value >> 1).cast_signed() ^ -(value & 1).cast_signed())
@@ -450,7 +461,7 @@ impl<R: BufRead> Thrift<R> {
         if kind != BINARY {
             return Err(malformed());
         }
-        let bytes = self.varint()?;
+        let bytes = self.size()?;
         let mut text = Vec::new();
         if bytes > TEXT {
             self.pass(bytes)?;
@@ -501,7 +512,7 @@ impl<R: BufRead> Thrift<R> {
     fn elements(&mut self) -> io::Result<(u8, u64)> {
         let byte = self.byte()?;
         let n = match byte >> 4 {
-            15 => self.varint()?,
+            15 => self.size()?,
             n => u64::from(n),
         };
         Ok((byte & 0x0f, n))
@@ -541,7 +552,7 @@ impl<R: BufRead> Thrift<R> {
             I16 | I32 | I64 => self.varint().map(drop),
             DOUBLE => self.pass(8),
             BINARY => {
-                let bytes = self.varint()?;
+                let bytes = self.size()?;
                 self.pass(bytes)
             }
             LIST | SET => {
