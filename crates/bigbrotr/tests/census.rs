@@ -794,7 +794,9 @@ mod status {
         dormant(&db, 10, now - 25 * DAY, "refused-30d").await;
         dormant(&db, 10, now - 2 * DAY, "down-7d").await;
 
-        let env = admin_env(&db);
+        let listed: Vec<String> = (1..=11).map(url).collect();
+        let listed: Vec<&str> = listed.iter().map(String::as_str).collect();
+        let env = listed_env(&db, &listed);
         let doc = document(&["status", "census"], &env);
         let as_of = doc["as_of_ms"].as_i64().unwrap();
         let of = |words: &str| {

@@ -280,7 +280,7 @@ pub(crate) async fn relay_now(
     let rows = read(&mut c, instant(now_ms)).await?;
     let collect = rows.governor.as_ref().and_then(|g| {
         let part = collect_part(g).ok()??;
-        let roles = roles::roles(&rows, true, Some(&part), now_ms);
+        let roles = roles::roles(&rows, (true, true), Some(&part), now_ms);
         let role = roles.iter().find(|r| r.role == "collect");
         Some(collect_now(&part, role, g.live, now_ms))
     });

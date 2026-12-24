@@ -691,6 +691,17 @@ async fn reached(
     }
 }
 
+/// Whether the ClickHouse of `url` answers its user within `NOW`.
+pub async fn clickhouse_answers(url: &str) -> bool {
+    match clickhouse_at(url) {
+        Some(ch) => {
+            let answer = tokio::time::timeout(reach::NOW, answers(&ch)).await;
+            matches!(answer, Ok(Ok(())))
+        }
+        None => false,
+    }
+}
+
 /// The client of the user of `url`, which connects at its first request; `None` for a URL that is none.
 pub fn clickhouse_at(url: &str) -> Option<clickhouse::Client> {
     Some(clickhouse_client(&ClickHouseUrl::parse(url).ok()?))

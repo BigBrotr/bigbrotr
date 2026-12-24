@@ -52,6 +52,8 @@ async fn full_disk_is_one_message() {
         .join(db.name());
     let small = dir.join("small");
     std::fs::create_dir_all(&small).unwrap();
+    // With no link in it: `/proc/PID/root` follows an absolute one out of the namespace of the process.
+    let small = small.canonicalize().unwrap();
     let (port, posts) = receiver(200);
     let mut env = env(&db, &["wss://relay.example.org".to_owned()]);
     let hook = secret(&dir, "notify_url", &format!("http://127.0.0.1:{port}/hook"));

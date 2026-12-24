@@ -493,8 +493,8 @@ async fn clean_restarts_are_no_fault() {
             };
             for _ in 0..2 {
                 match name {
-                    "census" => role_status::start(pg, Role::Census, at(now), &[]).await,
-                    _ => row::start_collect(pg, now).await,
+                    "census" => role_status::start(pg, Role::Census, at(now), &[], true).await,
+                    _ => row::start_collect(pg, now, true).await,
                 }
                 .unwrap();
             }
@@ -540,8 +540,8 @@ async fn clean_restarts_are_no_fault() {
 
 // alerts::nothing_live_through_a_restart. Property: `NothingLive` fires 10 min after collect asks relays and none is
 // live, and a restart of collect neither ends it nor says that it ended while the new process asks none yet (`0 of 0`)
-// or gives no fresh part; it ends at the first tick with one live relay. A collect that has asked none for longer than
-// the 10 min fires nothing. Source of truth: docs/spec/flow.md#alerts (`NothingLive`: "collect asks relays and none has
+// or gives no fresh part; it ends at the first tick with one live relay, or once a collect that runs for longer than 10
+// min asks none. Such a collect fires nothing. Source of truth: docs/spec/flow.md#alerts (`NothingLive`: "collect asks relays and none has
 // a live subscription for 10 min"; a value that was not read ends no alert), the parts of collect written here.
 #[test]
 fn nothing_live_through_a_restart() {
@@ -555,8 +555,10 @@ fn nothing_live_through_a_restart() {
             _ => Some((1, 4)),
         }
     }
-    let of = |now: i64, relays: Option<(u64, u64)>| {
+    // `began`: the start of the run of collect.
+    let of = |now: i64, began: i64, relays: Option<(u64, u64)>| {
         let mut p = part(if relays.is_some() { now } else { now - 31_000 });
+        p["since_ms"] = began.into();
         let (live, connecting) = relays.unwrap_or((0, 0));
         for key in [
             "live",
@@ -580,7 +582,8 @@ fn nothing_live_through_a_restart() {
     let mut said = Vec::new();
     for k in 0..=95 {
         let now = NOW + k * 10_000;
-        let e = evaluate(&of(now, at_tick(k)), &prev, now);
+        let began = if k < 71 { NOW } else { NOW + 740_000 };
+        let e = evaluate(&of(now, began, at_tick(k)), &prev, now);
         said.extend(e.changes.iter().map(|c| (k, c.rule.name, c.row.state)));
         prev = e.next;
     }
@@ -594,8 +597,20 @@ fn nothing_live_through_a_restart() {
     let mut prev = Previous::default();
     for k in 0..=70 {
         let now = NOW + k * 10_000;
-        prev = evaluate(&of(now, Some((0, 0))), &prev, now).next;
+        prev = evaluate(&of(now, NOW, Some((0, 0))), &prev, now).next;
         assert!(firing(&prev).is_empty(), "tick {k}");
+    }
+    // The person blocks the relays that do not answer: collect asks none from its restart on.
+    let mut prev = Previous::default();
+    for k in 0..=130 {
+        let now = NOW + k * 10_000;
+        let (began, relays) = match k {
+            0..=65 => (NOW, (0, 5)),
+            _ => (NOW + 660_000, (0, 0)),
+        };
+        prev = evaluate(&of(now, began, Some(relays)), &prev, now).next;
+        let fires = (60..=126).contains(&k);
+        assert_eq!(firing(&prev) == ["NothingLive"], fires, "tick {k}");
     }
 }
 

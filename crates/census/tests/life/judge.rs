@@ -206,3 +206,41 @@ async fn a_word_holds_three_intervals() {
     judged.write(held.lock(), decision).await.unwrap();
     assert_eq!(word(&up).await, ("unknown".to_owned(), down.1, down.2));
 }
+
+// judge::a_crowded_host_holds_longer. Property: the interval of a relay is that of its host, so with more `active`
+// relays there its word holds longer, as no relay of it is checked before; a relay of another state counts for nothing.
+// Source of truth: the table of docs/spec/census.md#host-part, with collect: 1 relay 30 min, 5 relays 60 min, 40 relays
+// 7.5 h; three times each, by hand.
+#[tokio::test]
+async fn a_crowded_host_holds_longer() {
+    let w = World::new().await;
+    let r = w.relay("wss://many.test/a", 0, T0 - HOUR).await;
+    let store = w.db.store_as("census").await;
+    let held = cycle::start(&store, &w.clock, w.of).await.unwrap();
+    let mut judged = Judge::new(bigbrotr_core::pace::host_part(true));
+    let id = i32::try_from(r.id.0).unwrap();
+    for (n, more, state, holds) in [
+        (0, 39, "dormant", 90 * MIN),
+        (1, 4, "active", 3 * HOUR),
+        (2, 35, "active", 1_350 * MIN),
+    ] {
+        let add = format!(
+            "INSERT INTO relay (url, norm_version, host, network, state, state_at, discovered_at, discovered_source) \
+             SELECT 'wss://many.test/{n}-' || i, 1, r.host, r.network, '{state}', r.state_at, r.discovered_at, 'seed' \
+             FROM relay r, generate_series(1, {more}) i WHERE r.id = {id}"
+        );
+        w.db.postgres().batch_execute(&add).await.unwrap();
+        let from_ms = T0 + n * SLICE_MS;
+        let span = Span {
+            round: u32::try_from(n + 1).unwrap(),
+            from_ms,
+            to_ms: from_ms + SLICE_MS,
+            unknown: false,
+        };
+        let rows = check(&r, from_ms + MIN, ReadEnd::Eose);
+        judge(&mut judged, &store, &held, span, &rows).await;
+        let sql = "SELECT (extract(epoch FROM health_until - evidence_at) * 1000)::bigint FROM relay WHERE id = $1";
+        let row = w.db.postgres().query_one(sql, &[&id]).await.unwrap();
+        assert_eq!(row.get::<_, i64>(0), holds, "{more} {state}");
+    }
+}

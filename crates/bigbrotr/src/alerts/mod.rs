@@ -47,6 +47,8 @@ const INSERT_REJECTED: &str = "InsertRejected";
 const REFUSED_MS: i64 = 600_000;
 /// The rule that is `warn` where collect asks one relay: one relay that is down is no fault of the installation.
 const NOTHING_LIVE: &str = "NothingLive";
+/// A collect that asks no relay for this long after its start has none to ask.
+const STARTS_MS: i64 = 10 * 60_000;
 /// The first words of a `DiskLow` value that the growth fired, for the same reason.
 const GROWTH: &str = "history guard in";
 /// `BackupLate`: the last good backup is older than this (start value).
@@ -127,7 +129,8 @@ pub(crate) struct Inputs {
     /// The time since the first of the last ticks of maintain that ClickHouse did not answer, ms; 0 when it answers.
     pub(crate) engine_silent_ms: i64,
     /// The relays with a live subscription, and all that collect asks; `None` without a fresh part of collect, while
-    /// the collection guard holds the subscriptions closed, and while collect asks none yet, as after its start.
+    /// the collection guard holds the subscriptions closed, and while collect asks none yet, in the first `STARTS_MS` of
+    /// its run.
     pub(crate) live: Option<(u64, u64)>,
     /// The role state of collect is `paused` by the collection guard, which holds its live subscriptions closed. `None`
     /// for a collect that does not tick: one that is late, that a prune has wait, or that is stopped.
@@ -298,7 +301,7 @@ pub(crate) const RULES: &[Rule] = &[
         severity: Severity::Critical,
         when: "collect asks relays and none has a live subscription for 10 min",
         condition: |i| {
-            let (_, asked) = i.live.filter(|(live, _)| *live == 0)?;
+            let (_, asked) = i.live.filter(|(live, asked)| *live == 0 && *asked > 0)?;
             Some(format!("0 of {asked} relays live"))
         },
         hold_s: 10 * 60,
@@ -758,7 +761,7 @@ pub(crate) fn inputs(
     // The limits move with the largest partition, not in a minute: those of an old row hold on a disk that takes no new
     // one.
     let guards = view.as_ref().map(|v| v.governor.guards());
-    let roles = roles(rows, keys.collects, part, now_ms);
+    let roles = roles(rows, keys.limits().runs(), part, now_ms);
     // The rows hold the shares of now only while the part says so: a collect that is down leaves its last ones, also
     // for a relay that is blocked and unblocked meanwhile, and the first tick of a new one writes the rows before its
     // part. A share that is not a number is not known.
@@ -812,7 +815,8 @@ pub(crate) fn inputs(
         ];
         let live = u64::from(r.live);
         let asked = others.iter().fold(live, |sum, n| sum + u64::from(*n));
-        (asked > 0).then_some((live, asked))
+        let starts = now_ms.saturating_sub(c.since_ms) <= STARTS_MS;
+        (asked > 0 || !starts).then_some((live, asked))
     });
     Ok(Inputs {
         rows: true,

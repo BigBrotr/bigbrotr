@@ -398,9 +398,15 @@ impl Coordination {
 
     /// The start of `role` at `at`, in a row that says `stopped` (`role_status::start`). The same call again finds the
     /// row `running` and changes nothing.
-    pub async fn start_role(&self, role: Role, at: SystemTime, past: &[&str]) -> Result<(), Error> {
+    pub async fn start_role(
+        &self,
+        role: Role,
+        at: SystemTime,
+        past: &[&str],
+        counts: bool,
+    ) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
-            let written = role_status::start(&c, role, at, past).await;
+            let written = role_status::start(&c, role, at, past, counts).await;
             (c, written)
         })
         .await
@@ -426,9 +432,9 @@ impl Coordination {
 
     /// The start of collect at `at_ms`, in a part that says `stopped` (`governor::start_collect`). The same call again
     /// finds no such part and changes nothing.
-    pub async fn start_collect(&self, at_ms: i64) -> Result<(), Error> {
+    pub async fn start_collect(&self, at_ms: i64, counts: bool) -> Result<(), Error> {
         self.run(Again::Always, |c| async move {
-            let written = governor::start_collect(&c, at_ms).await;
+            let written = governor::start_collect(&c, at_ms, counts).await;
             (c, written)
         })
         .await

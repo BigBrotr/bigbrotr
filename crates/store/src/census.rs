@@ -185,7 +185,7 @@ pub struct RelayCount {
     pub network: Network,
     pub relays: u64,
     /// Of `relays`, the `active` ones that have refused this installation for 7 days, and those that refuse it since a
-    /// shorter time.
+    /// shorter time; none outside the list that the census measures.
     pub refusing: u64,
     pub paused: u64,
 }
@@ -426,13 +426,14 @@ async fn registry(
     let relays = tx
         .query(
             &format!(
-                "SELECT r.state, {} AS word, r.network, count(*), \
-                   count(*) FILTER (WHERE r.state = 'active' AND {refuses}), \
-                   count(*) FILTER (WHERE r.state = 'active' AND s.refused_since IS NOT NULL AND NOT {refuses}) \
+                "SELECT r.state, {word} AS word, r.network, count(*), \
+                   count(*) FILTER (WHERE {measured} AND {refuses}), \
+                   count(*) FILTER (WHERE {measured} AND s.refused_since IS NOT NULL AND NOT {refuses}) \
                  FROM relay r {} WHERE r.network <> 'import' \
                  GROUP BY r.state, word, r.network ORDER BY r.state, word, r.network",
-                health::word(),
                 if itself { health::BESIDE_ITSELF } else { health::BESIDE },
+                word = health::word(),
+                measured = "r.state = 'active' AND (r.url <> ALL($2::text[])) IS NOT TRUE",
                 refuses = health::refuses(),
             ),
             &[&now, &relays.urls()],

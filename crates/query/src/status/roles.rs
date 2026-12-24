@@ -131,16 +131,28 @@ pub fn role_name(role: Role) -> &'static str {
 
 /// The `role_status` rows as the rules of the roles read them at `now_ms`, with the sessions of the roles that live. A
 /// role with no row counts from the start of collect, `started_ms`; with no start known it is left out.
-fn role_rows(rows: &Rows, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> {
+/// `measures`: the census has a relay to check.
+fn role_rows(rows: &Rows, measures: bool, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> {
     let sessions = &rows.sessions;
+    // A dead engine and a full disk hold the round of the census: its time counts from the end of both.
+    let held = rows
+        .alerts
+        .iter()
+        .filter(|a| [COLLECTION_PAUSED, ENGINE_DOWN].contains(&a.alert.as_str()));
+    let held_ms = held.map(|a| match a.state {
+        AlertState::Firing => now_ms,
+        AlertState::Resolved => a.resolved_at.map_or(0, unix_ms),
+    });
+    let held_ms = held_ms.max().unwrap_or(0);
     let of = |role: Role| {
         let name = role_name(role);
         let row = rows.roles.iter().find(|r| r.role == role);
         let at_ms = row.map(|r| unix_ms(r.at)).or(started_ms)?;
         let age_ms = last_sign(sessions, name, at_ms, now_ms);
         let alive = sessions.live.contains_key(name);
-        let still = row.filter(|_| alive && role == Role::Census).map(|r| {
-            let ended = field(r, LAST_ROUND).unwrap_or(0);
+        let rounds = measures && alive && role == Role::Census;
+        let still = row.filter(|_| rounds).map(|r| {
+            let ended = field(r, LAST_ROUND).unwrap_or(0).max(held_ms);
             last_sign(sessions, name, unix_ms(r.since).max(ended), now_ms)
         });
         let still = still.filter(|still_ms| *still_ms > STILL_MS);
@@ -164,7 +176,9 @@ fn role_rows(rows: &Rows, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> 
 
 /// The starts of `role` in the last 10 min after a run with no clean stop.
 fn restarts(sessions: &Sessions, role: &str, now_ms: i64) -> usize {
-    let recent = |t: &&SystemTime| now_ms.saturating_sub(unix_ms(**t)) <= RESTARTS_MS;
+    // A start of a time to come is of a clock that was set back since.
+    let recent =
+        |t: &&SystemTime| (-STALE_MS..=RESTARTS_MS).contains(&now_ms.saturating_sub(unix_ms(**t)));
     let starts = sessions.unclean.get(role);
     starts.map_or(0, |starts| starts.iter().filter(recent).count())
 }
@@ -185,7 +199,13 @@ fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> b
 
 /// Every role as the rules and `status` judge it at `now_ms`: collect, where the file runs it (`collects`), from its
 /// part of the `governor` row, the others from `role_status`. A collect with no part and no session never started.
-pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64) -> Vec<RoleRow> {
+/// `measures`: the file gives the census a relay to check.
+pub fn roles(
+    rows: &Rows,
+    (collects, measures): (bool, bool),
+    collect: Option<&Collect>,
+    now_ms: i64,
+) -> Vec<RoleRow> {
     // The number of an epoch is the ms of its seal.
     let held = rows
         .open_epoch
@@ -221,7 +241,7 @@ pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64
         Some(c) => Some(c.since_ms),
         None => maintain.map(|r| unix_ms(r.since)),
     };
-    roles.extend(role_rows(rows, started_ms, now_ms));
+    roles.extend(role_rows(rows, measures, started_ms, now_ms));
     roles
 }
 

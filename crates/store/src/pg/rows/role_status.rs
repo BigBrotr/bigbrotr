@@ -83,21 +83,24 @@ pub async fn upsert(c: &impl GenericClient, r: &RoleStatus) -> Result<(), Error>
 
 /// A start of `role` at `at`: a row that says `stopped` says `running` from here on, with the fields of the last run but
 /// `past`, which say what that run did, so the row of a start that fails grows old and `RoleDown` judges it. Any other
-/// row stays as it is, so it keeps its age, and the start is one after a run with no clean stop (`unclean`).
+/// row stays as it is, so it keeps its age, and the start is one after a run with no clean stop (`unclean`), when it
+/// `counts`.
 pub async fn start(
     c: &impl GenericClient,
     role: Role,
     at: SystemTime,
     past: &[&str],
+    counts: bool,
 ) -> Result<(), Error> {
     c.execute(
         &format!(
-            "WITH ended AS (SELECT state = 'stopped' OR since = $2 AS clean FROM role_status WHERE role = $1), \
+            "WITH ended AS (SELECT state = 'stopped' OR since = $2 OR NOT $4 AS clean \
+                            FROM role_status WHERE role = $1), \
                started AS (UPDATE role_status SET at = $2, state = 'running', since = $2, fields = fields - $3::text[] \
                            WHERE role = $1 AND state = 'stopped') \
              {UNCLEAN}"
         ),
-        &[&role.as_str(), &at, &past],
+        &[&role.as_str(), &at, &past, &counts],
     )
     .await
     .map_err(pg_error("write the start of a role into its status row"))?;

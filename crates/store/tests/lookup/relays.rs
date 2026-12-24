@@ -792,7 +792,9 @@ async fn the_word_holds_until_its_time() {
         };
         let sum = |word| of(word).map(|c| c.relays).sum::<u64>();
         assert_eq!([Up, Down, Unknown].map(sum), [up, down, unknown]);
-        assert_eq!(of(Unknown).map(|c| c.refusing).sum::<u64>(), refusing);
+        // Also with those that the census does not measure.
+        let refuse = found.relays.iter().map(|c| c.refusing).sum::<u64>();
+        assert_eq!(refuse, refusing);
     }
     // A census that is late has no current word, and one that stopped measures nothing.
     for (at, state, want) in [
