@@ -17,7 +17,7 @@ use super::doctor::doctor;
 use super::form::{Listing, bytes, count, counted, span, thousands};
 use super::inert::inert;
 use super::prune::prune;
-use super::screen::Screen;
+use super::screen::{Screen, WIDTH, words};
 use super::{backup, plan};
 use crate::cli::Style;
 
@@ -353,9 +353,16 @@ fn proofs(s: &mut Screen<'_>, all: &[PartitionProof], style: &Style) {
             Some(n) => format!("{} of {} rows", thousands(n), thousands(p.rows)),
         };
         lines.push(vec![inert(&p.partition), format!("{rows} {}", mark(false))]);
-        lines.extend(p.detail.as_deref().map(|d| vec![inert(d)]));
+        lines.extend(p.detail.iter().flat_map(|d| wrong(&inert(d), AT)));
     }
     s.row(&table, &lines);
+}
+
+/// What is wrong with a part, as lines from the column `at` on. The path of a file is wider than a line: it goes on in
+/// the next one, where a row would cut it before the name of the file.
+pub(super) fn wrong(detail: &str, at: usize) -> Vec<Vec<String>> {
+    let lines = words(detail, WIDTH - at);
+    lines.into_iter().map(|line| vec![line]).collect()
 }
 
 pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
@@ -537,10 +544,11 @@ fn damaged(all: &[Damaged], style: &Style) -> Vec<Vec<String>> {
             },
         ]);
         let detail = inert(&d.detail);
-        lines.push(vec![match style.tty {
-            true => detail,
-            false => format!("detail: {detail}"),
-        }]);
+        if style.tty {
+            lines.extend(wrong(&detail, AT));
+        } else {
+            lines.push(vec![format!("detail: {detail}")]);
+        }
     }
     if all
         .iter()

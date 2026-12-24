@@ -4,7 +4,9 @@ $ bigbrotr restore pre-0.5.0
     bigbrotr config env && docker compose up -d
     bigbrotr doctor
 damaged     events March 2026 · as in the backup 2027-05-15T0911Z
-            checksum: part 202603_1_9_2: Checksum doesn't match
+            file:
+            pieces/events/202603/2027-05-16T0911Z/data/bigbrotr/events/202603_1_
+            9_2/skp_idx.packed has other bytes than ClickHouse wrote
             an answer on such a month is "unknown", never "not seen"
             until collect has asked the relays for it again
 config      bigbrotr.toml.restored is the file of the backup: compare it first

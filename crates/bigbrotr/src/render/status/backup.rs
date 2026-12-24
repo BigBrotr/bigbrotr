@@ -2,8 +2,8 @@
 //! then the target, the last backup and its error, the verify cycle and its failures.
 
 use super::super::form::{age_between, count, counted, minute};
-use super::super::inert::{inert, inert_field, inert_line};
-use super::super::ops::room;
+use super::super::inert::{inert, inert_line};
+use super::super::ops::{room, wrong};
 use super::super::screen::Screen;
 use super::{LABEL, inert_all, proven};
 use bigbrotr_store::pg::rows::job::BACKUP_RUN;
@@ -104,10 +104,13 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             } else {
                 format!("{}/{}", inert_line(&f.table), inert_line(&f.partition))
             };
-            let mut facts = vec![name, inert_line(&f.backup)];
-            facts.extend(f.detail.as_deref().map(|d| inert_field(style, d)));
+            let mut lines = vec![vec![name, inert_line(&f.backup)]];
+            match f.detail.as_deref() {
+                Some(d) if style.tty => lines.extend(wrong(&inert_line(d), LABEL)),
+                d => lines.extend(d.map(|d| vec![inert(d)])),
+            }
             let label = if style.tty { "" } else { "failed" };
-            s.row(label, &[facts]);
+            s.row(label, &lines);
         }
     }
     s.end()
