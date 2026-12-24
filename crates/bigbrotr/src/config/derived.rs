@@ -350,8 +350,8 @@ impl Part {
     }
 }
 
-/// What serve needs beside its answers for the sets of the NIP-77 sessions of the archive relay: 40 B a record, twice that
-/// while a session opens, so one set at its cap of 1,000,000 records and room for smaller ones.
+/// What serve needs beside its answers for the sets of the NIP-77 sessions of the archive relay: 40 B a record, so two sets
+/// at their cap of 1,000,000 records and room for smaller ones.
 const SESSIONS: u64 = 128 * MIB;
 
 /// `[resources.memory_parts]` as written, in the order of `Part::ALL`; `None` is `"auto"`.

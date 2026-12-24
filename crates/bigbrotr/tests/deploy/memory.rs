@@ -11,7 +11,7 @@ use bigbrotr_replay::fixtures::synthetic_at;
 use serde_json::Value;
 
 use super::serve::{curl, published};
-use super::stack::{Release, recent, relays_of, replay_for_containers, text};
+use super::stack::{Hosts, Release, recent, replay_on, text};
 use super::{EXEC, until};
 
 /// Every service that runs on after `up`.
@@ -27,6 +27,12 @@ const SERVICES: [&str; 7] = [
 
 /// The events that every relay holds when the stack starts.
 const HISTORY: usize = 5_000;
+/// The relays of one address: below the 30 new live sockets that it has in an hour (docs/spec/collect.md#limits).
+const PER_ADDRESS: usize = 25;
+/// The most until every relay is live and the history is stored: a hosted run stops a test at 240 s, with no word.
+const READY: Duration = Duration::from_secs(150);
+/// How long the stack works after that.
+const STEADY: Duration = Duration::from_secs(30);
 
 /// The cgroup of the running container of `service`. The image of the roles has no shell, so it is read on the host.
 fn cgroup(release: &Release, service: &str) -> PathBuf {
@@ -36,23 +42,22 @@ fn cgroup(release: &Release, service: &str) -> PathBuf {
     PathBuf::from(format!("/sys/fs/cgroup{of}"))
 }
 
-/// How many processes of the cgroup the kernel ended because its memory ran out.
-fn oom_kills(cgroup: &Path) -> u64 {
-    let events = fs::read_to_string(cgroup.join("memory.events")).unwrap();
-    let kills = events.lines().find_map(|l| l.strip_prefix("oom_kill "));
-    kills.unwrap().parse().unwrap()
+/// How many processes of the cgroup the kernel ended because its memory ran out; `None`: the container has ended, and its
+/// cgroup with it.
+fn oom_kills(cgroup: &Path) -> Option<u64> {
+    let events = fs::read_to_string(cgroup.join("memory.events")).ok()?;
+    let kills = events.lines().find_map(|l| l.strip_prefix("oom_kill "))?;
+    kills.parse().ok()
 }
 
-/// The stack of `init --yes` for `urls`, with the memory `want` that it proposes, stores the history of its relays and
-/// the events that they publish meanwhile, until 3 minutes after its start; no service runs out of memory or starts
-/// again, and the reads answer.
-fn runs_in_what_init_proposes(net: &Handle, urls: &[String], want: &str) {
+/// The stack of `init --yes` for `urls`, with the memory `want` that it proposes, stores the history of its relays, and
+/// then for `STEADY` the events that every one of them publishes live, while a person reads; no service runs out of
+/// memory or starts again, and the commands of a person answer.
+fn runs_in_what_init_proposes(net: &Handle, relays: &[String], urls: &[String], want: &str) {
     let flags: Vec<&str> = urls.iter().flat_map(|url| ["--relay", url]).collect();
-    let release = Release::proposed(&flags, &relays_of(urls.len()));
+    let release = Release::proposed(&flags, relays);
     let file = fs::read_to_string(release.dir.join("bigbrotr.toml")).unwrap();
     assert!(file.contains(&format!("\nmemory = \"{want}\"")), "{file}");
-    // The time counts from here, not from the end of `up`: a hosted run stops a test at 240 s.
-    let first = Instant::now();
     release.up();
 
     let groups = SERVICES.map(|service| (service, cgroup(&release, service)));
@@ -69,42 +74,53 @@ fn runs_in_what_init_proposes(net: &Handle, urls: &[String], want: &str) {
         ));
         rows.trim().parse().unwrap()
     };
-    // One new event a pass on every relay. A pass runs a docker command, so the loop needs no pause.
-    let mut stored = 0;
-    while first.elapsed() < Duration::from_secs(180) {
-        for relay in 0..urls.len() {
-            net.publish(relay, synthetic_at(1, now()).remove(0));
-        }
-        stored = count(">=");
-        for (service, group) in &groups {
-            assert_eq!(oom_kills(group), 0, "{service} after {:?}", first.elapsed());
-        }
-    }
-    assert!(stored > 0, "no live event is stored");
-    assert_eq!(count("<"), HISTORY, "the history is stored");
-
     let tokens = fs::read_to_string(release.dir.join("secrets/serve_tokens")).unwrap();
     let bearer = format!(
         "authorization: Bearer {}",
         tokens.split(' ').nth(1).unwrap()
     );
     let address = published(&release, "serve", "7070");
-    for path in ["/v1/status", "/v1/relays"] {
+    let read = |path: &str| -> Value {
         let (status, body) = curl(&["-H", &bearer, &format!("http://{address}{path}")]);
         assert_eq!(status, "200", "{path}: {body}");
+        serde_json::from_str(&body).unwrap()
+    };
+    // One new event a pass on every relay. A pass runs a docker command, so the loop needs no pause. `steady`: since when
+    // every relay is live and the history is stored, with the live events of that moment.
+    let (first, mut steady) = (Instant::now(), None::<(Instant, usize)>);
+    while steady.is_none_or(|(since, _)| since.elapsed() < STEADY) {
+        for relay in 0..urls.len() {
+            net.publish(relay, synthetic_at(1, now()).remove(0));
+        }
+        for (service, group) in &groups {
+            assert_eq!(oom_kills(group), Some(0), "{service}, steady: {steady:?}");
+        }
+        let status = read("/v1/status");
+        read("/v1/relays");
+        if steady.is_none() {
+            let (of, stored) = (&status["roles"]["collect"]["relays"], count("<"));
+            if of["live"] == urls.len() && stored == HISTORY {
+                steady = Some((Instant::now(), count(">=")));
+            }
+            assert!(first.elapsed() < READY, "{of}, {stored} stored");
+        }
     }
+    let (_, before) = steady.unwrap();
+    assert!(count(">=") > before, "no live event is stored");
     let found = release.bigbrotr(&["query", "{\"limit\":5}"]);
     assert_eq!(found.lines().count(), 5, "{found}");
     release.bigbrotr(&["doctor"]);
     for (service, group) in &groups {
-        assert_eq!(oom_kills(group), 0, "{service} after the reads");
+        assert_eq!(oom_kills(group), Some(0), "{service} after the reads");
         assert_eq!(release.inspect(service)["RestartCount"], 0, "{service}");
     }
 }
 
 async fn beside(relays: usize, want: &'static str) {
-    let (net, urls) = replay_for_containers(relays, recent(HISTORY), Vec::new()).await;
-    tokio::task::spawn_blocking(move || runs_in_what_init_proposes(&net, &urls, want))
+    let hosts = Hosts::new(relays.div_ceil(PER_ADDRESS));
+    let (net, urls) = replay_on(&hosts.addresses, relays, recent(HISTORY), Vec::new()).await;
+    let names = hosts.relays(relays);
+    tokio::task::spawn_blocking(move || runs_in_what_init_proposes(&net, &names, &urls, want))
         .await
         .unwrap();
 }

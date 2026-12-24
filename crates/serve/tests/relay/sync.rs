@@ -275,6 +275,68 @@ async fn neg_memory() {
     tokio::time::timeout(super::COMES, opens).await.unwrap();
 }
 
+// Property: of 16 sessions that open at one moment from 16 addresses over a memory for a part of them, each ends its
+// reconciliation with the whole set or is refused `rate-limited:`, none waits for ever or ends in another way; at least
+// one of each comes. When all have ended, two at a time end whole. Source of truth: docs/spec/api.md#sync-memory and the
+// events of the fixture.
+#[tokio::test(flavor = "multi_thread")]
+async fn neg_sixteen_at_once() {
+    let db = fixture().await;
+    let whole = bodies().iter().filter(|e| e.kind == 7).count();
+    let limits = Limits {
+        sessions: Caps {
+            records: whole,
+            in_memory: 4 * whole,
+            ..Caps::START
+        },
+        ..Limits::START
+    };
+    let app = common::limited(&db, common::HOUR, trust()).await;
+    let app = Arc::into_inner(app).unwrap();
+    let addr = start(Arc::new(app.relaying(Settings::default(), limits))).await;
+    let filter = json!({ "kinds": [7] });
+    let at_once = async |n: usize| {
+        let started = Arc::new(tokio::sync::Barrier::new(n));
+        let opened = Arc::new(tokio::sync::Barrier::new(n));
+        let one = |i: usize| {
+            let (started, opened, filter) = (started.clone(), opened.clone(), filter.clone());
+            tokio::spawn(async move {
+                let address = format!("203.0.113.{}", i + 1);
+                let mut client = Client::with(addr, &[("x-forwarded-for", &address)])
+                    .await
+                    .unwrap();
+                started.wait().await;
+                let answer = refusal(&mut client, "s", filter).await;
+                // Each open session stays until all have an answer.
+                opened.wait().await;
+                answer
+            })
+        };
+        let sessions: Vec<_> = (0..n).map(one).collect();
+        let mut answers = Vec::new();
+        for session in sessions {
+            let answer = tokio::time::timeout(super::COMES, session).await;
+            answers.push(answer.unwrap().unwrap());
+        }
+        answers
+    };
+    let is_whole = |answer: &Value| {
+        // the version, the open end, the mode and the number of the ids, then the ids, in hex
+        answer[0] == "NEG-MSG" && answer[2].as_str().unwrap().len() == 10 + 64 * whole
+    };
+    let refused = "rate-limited: the sessions of this relay leave room for ";
+    let is_refused =
+        |answer: &Value| answer[0] == "NEG-ERR" && answer[2].as_str().unwrap().starts_with(refused);
+    let answers = at_once(16).await;
+    for answer in &answers {
+        assert!(is_whole(answer) || is_refused(answer), "{answer}");
+    }
+    assert!(answers.iter().any(&is_whole), "{answers:?}");
+    assert!(answers.iter().any(&is_refused), "{answers:?}");
+    let two = async { while !at_once(2).await.iter().all(&is_whole) {} };
+    tokio::time::timeout(super::COMES, two).await.unwrap();
+}
+
 // Property: a session that cannot be says why: kinds stored without their content, a filter over the budget, a message
 // for a session that is not open. Source of truth: docs/spec/api.md#archive-relay (the prefixes), NIP-77.
 #[tokio::test(flavor = "multi_thread")]

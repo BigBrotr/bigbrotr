@@ -54,6 +54,16 @@ there, and then history stops ([The disk](disk.md)). The table below has what ma
 No size has run for days at its smallest memory yet. When a service runs out, an alert names it and the key that gives it
 more.
 
+Your installation is also a relay that other programs can copy from. A program that uses NIP-77 for it first gets a list
+of ids, and the open lists share the memory of the service `serve`: two lists of 1,000,000 events at one time, or 16 of
+190,000. The next program gets the answer `rate-limited:` and has to ask again later. For 16 lists of 1,000,000, write
+this in `bigbrotr.toml` and raise `memory` by 1 GB:
+
+```toml
+[resources.memory_parts]
+serve = "850MB"
+```
+
 ## How to pay less
 
 | What is short | What to change | What you lose |

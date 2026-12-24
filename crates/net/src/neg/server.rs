@@ -16,8 +16,7 @@ use super::{FRAME_MAX, MESSAGE_MAX, NegError};
 pub struct Caps {
     /// Records in the set of one session.
     pub records: usize,
-    /// Records in memory for all sessions, `RECORD` bytes each: those of the sets, and while a session opens also those
-    /// of the list that its set is made of.
+    /// Records in memory for all sessions, `RECORD` bytes each.
     pub in_memory: usize,
     /// Open sessions of one connection.
     pub per_connection: usize,
@@ -33,7 +32,7 @@ impl Caps {
         per_instance: 16,
     };
 
-    /// The most records of one session: also one that is alone needs twice its records while it opens.
+    /// The most records of one session: also one that is alone leaves room for the next.
     pub fn of_one(&self) -> usize {
         self.records.min(self.in_memory / 2)
     }
@@ -41,6 +40,8 @@ impl Caps {
 
 /// The bytes of a record in a set and in the list of its session: the second and the id.
 pub const RECORD: usize = 40;
+/// The records that go from the list to the set before the list gives their memory back.
+const STEP: usize = 1 << 16;
 
 /// Why no session opened. `count` is what the asked session would make, so it is above `cap`. The text is the reason
 /// of the `NEG-ERR`: a client that reads `blocked` asks a smaller set, so a refusal that no smaller set helps is
@@ -137,7 +138,7 @@ impl ServerSet {
         conn: u64,
         records: impl IntoIterator<Item = (u64, EventId)>,
     ) -> Result<Session, Refused> {
-        self.seat(conn)?.open(records)
+        self.seat(conn)?.open(records.into_iter().collect())
     }
 
     /// The place of a session of the connection `conn`, before its records are read; free again when it drops.
@@ -186,7 +187,7 @@ pub struct Seat {
 
 impl Seat {
     /// The most records that may be read for this session now, whose memory it holds from here on: half of what is free,
-    /// for a session that opens needs twice its records, and never above the most of one.
+    /// so that a session that opens beside it has room too, and never above the most of one.
     pub fn room(&mut self) -> usize {
         let mut open = self
             .slot
@@ -202,29 +203,25 @@ impl Seat {
 
     /// The session over `records`, (`created_at`, id) in any order; a repeated record counts against the cap and enters
     /// the set once. A record at 2^64 − 1 is left out, the value the protocol keeps for its open bound
-    /// (docs/spec/collect.md#req-walk, rule 10). No more than the cap is held.
-    pub fn open(
-        self,
-        records: impl IntoIterator<Item = (u64, EventId)>,
-    ) -> Result<Session, Refused> {
+    /// (docs/spec/collect.md#req-walk, rule 10).
+    pub fn open(self, mut records: Vec<(u64, EventId)>) -> Result<Session, Refused> {
         let Seat { mut slot, caps } = self;
         let cap = caps.of_one();
-        let records = records.into_iter();
-        let listed = records.size_hint().0.min(cap);
-        slot.hold(2 * listed, caps.in_memory)?;
-        let mut set = NegentropyStorageVector::with_capacity(listed);
-        let mut count = 0;
-        for (at, id) in records.filter(|(at, _)| *at != u64::MAX) {
-            count += 1;
-            if count <= cap {
-                set.insert(at, Id::from_byte_array(id.0))?;
-            }
-        }
+        records.retain(|(at, _)| *at != u64::MAX);
+        let count = records.len();
         if count > cap {
             return Err(Refused::Records { count, cap });
         }
-        // The list is gone.
         slot.hold(count, caps.in_memory)?;
+        let mut set = NegentropyStorageVector::with_capacity(count);
+        // The list gives its memory back as the set takes it, so a session never holds its records twice.
+        while !records.is_empty() {
+            let step = records.len().saturating_sub(STEP);
+            for (at, id) in records.drain(step..) {
+                set.insert(at, Id::from_byte_array(id.0))?;
+            }
+            records.shrink_to_fit();
+        }
         set.seal()?;
         Ok(Session(Some((Negentropy::owned(set, FRAME_MAX)?, slot))))
     }
@@ -244,7 +241,7 @@ impl Slot {
         let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
         let room = most.saturating_sub(open.held - self.held);
         if records > room {
-            return Err(Refused::Memory { room: room / 2 });
+            return Err(Refused::Memory { room });
         }
         open.held = open.held - self.held + records;
         self.held = records;

@@ -588,7 +588,11 @@ fn sessions_have_the_rest_of_serve() {
     let mib = 1 << 20;
     let key = "[\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"]";
     let part = "resources.memory_parts.serve";
-    let cases: [(&[(&str, &str)], u64, u64); 6] = [
+    // 16 sessions at the cap: the last one opens when 15 hold theirs, and has half of what is free.
+    let full = 850_000_000 - 128 * mib;
+    assert!(full >= 17_000_000 * 40);
+    let cases: [(&[(&str, &str)], u64, u64); 7] = [
+        (&[(part, "\"850MB\"")], 850_000_000, full),
         (&[], 256 * mib, 128 * mib),
         (&[("rank.seeds", key)], 256 * mib + 1_000_000_000, 128 * mib),
         (&[("serve.surfaces", "[\"web\", \"api\"]")], 128 * mib, 0),
