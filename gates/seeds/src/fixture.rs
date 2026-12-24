@@ -870,6 +870,7 @@ impl Outside for Stage {
     }
 
     fn cdn(&self, out: &Path) -> Result<String, String> {
+        pass::ranges(out)?; // what a real pass gives to the command
         file::replace_text(out, "# date: 2027-01-19\n")?;
         Ok("cdn: the lists of the test".to_owned())
     }

@@ -59,8 +59,10 @@ pub async fn run(args: Args) -> Result<String, String> {
     }
     let installation = Installation::at(&args.installation)?;
     let ch = build::admin(installation.folder(), &args.clickhouse)?;
+    // One name for one folder, from wherever the command is given; `current` in it stays a name.
+    let folder = std::path::absolute(&args.installation).map_err(|e| e.to_string())?;
     let pass = Pass {
-        folder: args.installation,
+        folder: folder.components().collect(),
         ch: &ch,
         hours: args.hours,
         config: args.config,
@@ -91,14 +93,20 @@ impl Outside for Host {
     }
 
     fn cdn(&self, out: &Path) -> Result<String, String> {
-        #[derive(Parser)]
-        struct Cdn {
-            #[command(flatten)]
-            args: cdn::Args,
-        }
-        let words = ["cdn".as_ref(), "--out".as_ref(), out.as_os_str()];
-        cdn::run(Cdn::try_parse_from(words).map_err(|e| e.to_string())?.args)
+        cdn::run(ranges(out)?)
     }
+}
+
+/// The arguments of `cdn --out` for `out`.
+pub fn ranges(out: &Path) -> Result<cdn::Args, String> {
+    #[derive(Parser)]
+    struct Cdn {
+        #[command(flatten)]
+        args: cdn::Args,
+    }
+    let words = ["cdn".as_ref(), "--out".as_ref(), out.as_os_str()];
+    let parsed = Cdn::try_parse_from(words).map_err(|e| e.to_string())?;
+    Ok(parsed.args)
 }
 
 /// What the folder of the pass keeps, in `pass.json`.
@@ -260,6 +268,9 @@ impl Pass<'_> {
             .filter(|l| !l.is_empty() && !l.starts_with('#'))
             .map(str::to_owned)
             .collect();
+        if urls.is_empty() {
+            return Err(format!("{} holds no URL", path.display()));
+        }
         while let Some(batch) = urls.get(state.asked..).filter(|left| !left.is_empty()) {
             let batch = &batch[..batch.len().min(self.batch)];
             let got = installation.add(batch)?;

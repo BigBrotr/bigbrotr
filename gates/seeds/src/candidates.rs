@@ -140,15 +140,10 @@ fn canonical_set(raw: &[String]) -> (BTreeSet<String>, BTreeMap<String, usize>) 
     (urls, refused)
 }
 
-/// Writes the file and returns the summary line. The URLs are never printed: they are the texts of strangers.
+/// Writes the file and returns the summary line; with no URL that can be a candidate it writes nothing and says why. The
+/// URLs are never printed: they are the texts of strangers.
 pub fn write(out: &std::path::Path, raw: &[String], now: u64) -> Result<String, String> {
     let (urls, refused) = canonical_set(raw);
-    let mut text = format!("# date: {}\n", file::date(now));
-    for u in &urls {
-        text.push_str(u);
-        text.push('\n');
-    }
-    file::replace_text(out, &text)?;
     let reasons: Vec<String> = refused.iter().map(|(r, n)| format!("{r} {n}")).collect();
     let n = refused.values().sum::<usize>();
     let why = if n == 0 {
@@ -156,6 +151,18 @@ pub fn write(out: &std::path::Path, raw: &[String], now: u64) -> Result<String, 
     } else {
         format!(" ({})", reasons.join(" · "))
     };
+    if urls.is_empty() {
+        return Err(format!(
+            "no candidate, so nothing was written: {} read, {n} refused{why}",
+            raw.len()
+        ));
+    }
+    let mut text = format!("# date: {}\n", file::date(now));
+    for u in &urls {
+        text.push_str(u);
+        text.push('\n');
+    }
+    file::replace_text(out, &text)?;
     Ok(format!(
         "candidates: {} read, {} written, {n} refused{why}",
         raw.len(),
@@ -413,6 +420,15 @@ async fn self_test() -> Result<String, String> {
     let closed = server.await.map_err(|e| e.to_string())?;
     if closed != ["seeds-1", "seeds-2", "seeds-3", "seeds-4", "seeds-5"] {
         return Err(format!("candidates self-test: CLOSE for {closed:?}"));
+    }
+    // A feed with no event, and a list with no URL.
+    for raw in [Vec::new(), vec!["no url".to_owned()]] {
+        match write(&out, &raw, 1_800_000_000) {
+            Err(e) if e.contains("no candidate") => {}
+            other => {
+                return Err(format!("candidates self-test: {raw:?} gave {other:?}"));
+            }
+        }
     }
     let after = std::fs::read_to_string(&out).map_err(|e| e.to_string())?;
     if after != want {
