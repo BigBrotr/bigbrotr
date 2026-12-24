@@ -497,7 +497,7 @@ impl<'a> Harness<'a> {
 // older month (2023-10). Through `plan::next`, `Handle::history`, `Handle::fetch` with `fetch::Fetch`, the `Tally`
 // and the store writer, as the SQL user `collect` with its grants: the first session covers 2023-11 `ok` with
 // `missing` 1 and that id in `unserved`, the second covers 2023-10 `ok` with `missing` 0, and then the plan asks no
-// more history of the relay; `bb_bigbrotr_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest
+// more history of the relay; `bb_collect_unserved_ids_total` reads 1. The bodies of the 9,999 served ids of the newest
 // month are stored before, from another relay, so only the unserved id is wanted there; every id of the older month
 // is wanted and served.
 // The clock of the plan is 10 minutes past the end of 2023-11, the first second at which a NIP-77 session asks that
@@ -676,8 +676,7 @@ async fn unserved_id_covers_window() {
     let mut text = String::new();
     prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
     assert!(
-        text.lines()
-            .any(|l| l == "bb_bigbrotr_unserved_ids_total 1"),
+        text.lines().any(|l| l == "bb_collect_unserved_ids_total 1"),
         "{text}"
     );
 }

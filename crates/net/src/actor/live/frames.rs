@@ -9,7 +9,7 @@ use bigbrotr_core::refusal::Closed;
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Method, Received, SessionId};
+use bigbrotr_core::{Method, Received};
 use bytes::Bytes;
 use tokio::sync::mpsc::error::TrySendError;
 
@@ -413,8 +413,8 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             return None;
         }
         self.live_drops.push_back(now);
-        let live = c.live.session.take()?;
-        self.log_interrupted(live.id, Cause::MessageLimit);
+        let mut live = c.live.session.take()?;
+        self.interrupted(&mut live, Cause::MessageLimit);
         self.end(c, live, Status::Interrupted, at).await;
         self.open_live(c, "resume", at).await;
         None
@@ -677,12 +677,12 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             Some(Stop::Clean) => Status::Ok,
             Some(Stop::Removed) | None => Status::Interrupted,
         };
-        if let Some(live) = c.live.session.take() {
+        if let Some(mut live) = c.live.session.take() {
             // With no stop the handle dropped: collect ends with no clean stop (a lost schema lock, a lost engine)
             // and writes no row of this end, and the repair of the next start closes the session
             // (docs/spec/collect.md#start-stop-crash). A line would make it look closed.
             if stop == Some(Stop::Removed) {
-                self.log_interrupted(live.id, Cause::Stop);
+                self.interrupted(&mut live, Cause::Stop);
             }
             self.end(c, live, status, at).await;
         }
@@ -729,17 +729,18 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
             self.violations = 0;
         }
         if status == Status::Interrupted {
-            self.log_interrupted(s.id, cause);
+            self.interrupted(&mut s, cause);
         }
         self.end(c, s, status, at).await;
     }
 
-    /// The one line of a live session that ends `interrupted`. The relay is its id: its URL is relay bytes, which
-    /// never enter a log (docs/spec/code.md#logs).
-    pub(super) fn log_interrupted(&self, session: SessionId, cause: Cause) {
-        tracing::warn!(
-            relay = self.ctx.relay.0,
-            session = session.0,
+    /// The cause and the one line of a live session that ends `interrupted`. The relay is its id: its URL is relay
+    /// bytes, which never enter a log (docs/spec/code.md#logs).
+    pub(super) fn interrupted(&self, live: &mut Running, cause: Cause) {
+        live.cause = Some(cause.to_string());
+        tracing::debug!(
+            relay_id = self.ctx.relay.0,
+            session = live.id.0,
             cause = %cause,
             "live session interrupted"
         );
@@ -751,6 +752,6 @@ impl<R: Resolve + Send + Sync + 'static> Actor<R> {
         if !c.broken {
             let _ = tokio::time::timeout(GOODBYE_WAIT, c.socket.ws.close(None)).await;
         }
-        tracing::debug!(relay = self.ctx.relay.0, "socket closed");
+        tracing::debug!(relay_id = self.ctx.relay.0, "socket closed");
     }
 }

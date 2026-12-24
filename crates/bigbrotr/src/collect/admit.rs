@@ -4,7 +4,7 @@
 //! Each admitted copy is checked against the filter of its session (`out_of_filter`, docs/spec/code.md#admitted),
 //! then the dedupe map decides whether it brings its body (docs/spec/collect.md#dedupe-map): a known id is only a
 //! sighting; an id that the map does not know waits for one batched read of the `events` key, which calls it known
-//! when the body store holds it and new when not. Every verdict is counted once in `bb_bigbrotr_admitted_total`, and
+//! when the body store holds it and new when not. Every verdict is counted once in `bb_collect_admitted_total`, and
 //! each copy that goes to the chain once in the tally of the stage summary, with how the map decided it
 //! (`stages::Decided`).
 //!
@@ -72,7 +72,7 @@ const EXPIRE_EVERY_MS: i64 = 60_000;
 const READ_RETRY_FIRST: Duration = Duration::from_millis(100);
 const READ_RETRY_MAX: Duration = Duration::from_secs(5);
 /// The key of the copies that the filter of their session did not ask for: a count of the session rows and a result
-/// of `bb_bigbrotr_admitted_total` (docs/spec/collect.md#verification).
+/// of `bb_collect_admitted_total` (docs/spec/collect.md#verification).
 pub(super) const OUT_OF_FILTER: &str = "out_of_filter";
 
 /// One batched fallback read: the keys of `events` among the first list that the body store holds, and what it holds of
@@ -859,6 +859,9 @@ pub(super) async fn stage(
         // The rows of the last final rows.
         let _ = s.line_out().await;
     }
+    if let Some(sessions) = s.tally.sessions(s.clock.now_ms(), true) {
+        sessions.log();
+    }
 }
 
 /// A step of the line of the stage on PostgreSQL (`Stage::line`). The steps go in order, one statement at a time, so a
@@ -1302,6 +1305,7 @@ impl Stage {
             Report::SessionOpen(o) => {
                 // The runner names its sessions before their actor opens them.
                 let runner = self.hub.as_ref().is_some_and(|h| h.runs(o.session));
+                self.tally.opened();
                 let seed = self.seeds.hash_one(o.session.0);
                 let open = self
                     .sessions
@@ -1382,6 +1386,7 @@ impl Stage {
                     },
                     None => e,
                 };
+                self.tally.ended(e.status, e.cause.clone());
                 // It says nothing of its relay (docs/spec/collect.md#sessions). One of no history kind covers its window
                 // with no request: its row is the proof.
                 if !e.asked && e.window.is_empty() {
@@ -2531,7 +2536,7 @@ impl Stage {
     }
 
     /// The verdicts of an actor: every copy that it did not keep, by reason, one count each in
-    /// `bb_bigbrotr_admitted_total`, `too_large` without its kind.
+    /// `bb_collect_admitted_total`, `too_large` without its kind.
     fn count_rejects(&self, rejected: &BTreeMap<String, u32>) {
         for (reason, &n) in rejected {
             let result = reason.split_once(':').map_or(reason.as_str(), |(r, _)| r);

@@ -214,6 +214,10 @@ pub enum OpsCmd {
         // The binary makes it: the documents of the other commands are not of this crate.
         #[arg(long)]
         report: bool,
+        /// Measure the disk and the processor of this host too, in 2 to 10 seconds, against what the relays need
+        // The binary measures it after the checks: the need comes from its configuration file.
+        #[arg(long)]
+        probe: bool,
         #[arg(skip)]
         facts: Facts,
     },
@@ -340,6 +344,7 @@ impl OpsCmd {
                 full,
                 strict,
                 report: _,
+                probe: _,
                 facts,
             } => {
                 let stop = full.then(Stop::read_only);

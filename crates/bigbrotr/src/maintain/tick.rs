@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, Instant, SystemTime};
 
 use bigbrotr_core::RelayId;
-use bigbrotr_core::doc::RelayState;
+use bigbrotr_core::doc::{RelayState, VerdictState};
 use bigbrotr_jobs::io::keep;
 use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::applied::LOADED;
@@ -157,6 +157,8 @@ impl Maintain<'_> {
                 }
             }
         }
+        let verdict = self.verdict(now).await;
+        self.courier.metrics.verdict.set(verdict);
     }
 
     fn state(&self) -> State {
@@ -272,6 +274,13 @@ impl Maintain<'_> {
             tracing::warn!(error = %e, "how far the jobs are was not read; the next tick reads it");
         }
         engine.of(self.jobs.start(self.store, now)).await;
+    }
+
+    /// The verdict that `status` gives now, from the rows that this tick wrote; `unknown` when they give none.
+    async fn verdict(&mut self, now: SystemTime) -> VerdictState {
+        let rows = status::read(&mut self.coordination, now).await.ok();
+        rows.and_then(|rows| status::build(&rows, &self.keys.limits(), unix_ms(now)).ok())
+            .map_or(VerdictState::Unknown, |view| view.doc.verdict.state)
     }
 
     /// Holds the shared schema lock while no `migrate` is announced: on an announcement the jobs stop, and it lets go
@@ -392,6 +401,10 @@ impl Maintain<'_> {
         }
         let facts = self.coordination.backup_facts(now).await?;
         self.jobs.backed_up(facts.done_at);
+        if let Some(done_at) = facts.done_at {
+            let seconds = unix_ms(done_at).div_euclid(1_000);
+            self.courier.metrics.last_backup.set(seconds);
+        }
         Ok(Some(Backup {
             age_ms: facts
                 .done_at
