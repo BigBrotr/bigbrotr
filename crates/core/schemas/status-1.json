@@ -1235,6 +1235,18 @@
               "type": "null"
             }
           ]
+        },
+        "waits_for_space": {
+          "title": "Waits for space",
+          "description": "The statistics table whose run waits for free space; null when there is none.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SpaceWait"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -1246,7 +1258,8 @@
         "keep",
         "text_index",
         "rank",
-        "migration"
+        "migration",
+        "waits_for_space"
       ]
     },
     "Memory": {
@@ -1771,6 +1784,36 @@
       "enum": [
         "none",
         "off"
+      ]
+    },
+    "SpaceWait": {
+      "description": "A run of a statistics table that the disk has no room for: it did not start, and maintain tries it again each hour.",
+      "type": "object",
+      "properties": {
+        "missing_free_bytes": {
+          "title": "Missing free",
+          "description": "The free space that was missing at the last try.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "need_bytes": {
+          "title": "Need",
+          "description": "The most space that the run takes on the disk, and gives back at its end.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "table": {
+          "title": "Table",
+          "description": "The statistics table.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "need_bytes",
+        "missing_free_bytes"
       ]
     },
     "StatusFormat": {

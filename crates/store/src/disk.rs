@@ -52,6 +52,15 @@ pub struct PartitionSize {
     pub record: bool,
 }
 
+/// The bytes of the tables that stay: every one but those that a step of a statistics job fills and then drops or puts in
+/// place (docs/spec/statistics.md#in-place, #parts). These can be the largest for some minutes, and are no growth.
+pub fn table_bytes(parts: &[PartitionSize]) -> u64 {
+    const OF_A_STEP: [&str; 3] = ["_next", "_part", "_slice"];
+    let stays = |p: &&PartitionSize| !OF_A_STEP.iter().any(|end| p.table.ends_with(end));
+    let bytes = parts.iter().filter(stays).map(|p| p.bytes);
+    bytes.fold(0, u64::saturating_add)
+}
+
 /// `disk_free_min = "auto"`: max(10 GB, 1.2 × the largest partition of a record table) (docs/spec/flow.md#disk). What
 /// needs room is a merge, bounded by the largest partition, not by the size of the disk.
 pub fn auto_value(parts: &[PartitionSize]) -> u64 {
@@ -171,6 +180,15 @@ pub async fn volume(store: &Store) -> Result<Volume, Error> {
         .await
         .map_err(ch_error("read the disk volume"))?;
     Ok(Volume { free, total })
+}
+
+/// The free space that a job which writes `bytes` misses now, so that the disk stays above the history guard; `None` when
+/// there is room.
+pub async fn missing(store: &Store, min: DiskFreeMin, bytes: u64) -> Result<Option<u64>, Error> {
+    let volume = volume(store).await?;
+    let guard = thresholds(min.value(volume, &partitions(store).await?)).history;
+    let missing = guard.saturating_add(bytes).saturating_sub(volume.free);
+    Ok((missing > 0).then_some(missing))
 }
 
 /// The active partitions of every table of the database, from `system.parts`, with the parts and the bytes of each.
