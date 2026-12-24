@@ -465,13 +465,14 @@ fn kind_lines(answers: &Answers, draft: &Draft) -> String {
         ));
     }
     let rules = answers.rules();
+    let is_added = |left, level| !answers.kinds.contains(left) || level != answers.store;
     for (left, level) in &rules {
         let why = match left {
-            Left::Kind(5) if !answers.kinds.contains(left) => {
-                "deletion requests: keep current state honest".to_owned()
+            Left::Kind(5) if is_added(left, *level) => {
+                "deletion requests: kept whole, so each proves itself".to_owned()
             }
-            Left::Kind(62) if !answers.kinds.contains(left) => {
-                "vanish requests: keep current state honest".to_owned()
+            Left::Kind(62) if is_added(left, *level) => {
+                "vanish requests: kept whole, so each proves itself".to_owned()
             }
             Left::Range(a, b) => format!("kinds {a} to {b}"),
             Left::Kind(kind) if !Kind(*kind).name().is_empty() => Kind(*kind).name().to_owned(),

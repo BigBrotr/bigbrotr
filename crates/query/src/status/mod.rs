@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord, RoleState, Roles,
-    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings, StatusDoc,
-    StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    Imported, IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord,
+    RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, Sightings,
+    StatusDoc, StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
 use bigbrotr_core::service::{self, Service};
@@ -688,7 +688,7 @@ pub struct Limits {
     pub collect_memory: u64,
     pub clickhouse_memory: u64,
     pub postgres_memory: u64,
-    /// The file stores some kind, so a collect is to run.
+    /// The file names a relay and stores some kind, so a collect is to run.
     pub collects: bool,
     /// The relays that the census measures.
     pub relays: Relays,
@@ -827,6 +827,14 @@ pub async fn view(
         (of.up, of.down) = (whole(words.up), whole(words.down));
         (of.unknown, of.refusing) = (whole(words.unknown), whole(words.refusing));
     }
+    view.doc.imported = c.last_import().await?.map(|i| Imported {
+        import_id: i.run,
+        source: i.source,
+        started_ms: i.started_ms,
+        ended_ms: i.ended.map(unix_ms),
+        events: i.events,
+        ok: i.ok,
+    });
     Ok((view, rows))
 }
 
@@ -991,7 +999,16 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     });
     let own = |role: Role| rows.roles.iter().find(|r| r.role == role);
     let maintain_row = own(Role::Maintain);
-    let setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
+    let mut setup: Option<Vec<SetupGap>> = maintain_row.and_then(|r| field(r, SETUP));
+    let refused = rows.backup.refused.as_ref();
+    if let (Some(gaps), Some(refused)) = (&mut setup, refused.filter(|r| r.by == job::BACKUP_RUN))
+        && gaps.iter().all(|g| g.id != SetupId::Backup)
+    {
+        // Each daily backup is refused until a person acts, so this installation makes none.
+        let fix = refused.fix.clone();
+        let (id, state) = (SetupId::Backup, SetupState::Off);
+        gaps.insert(0, SetupGap { id, state, fix });
+    }
     let target = |id: SetupId| {
         let on = !setup.as_ref()?.iter().any(|g| g.id == id);
         let beat = id == SetupId::Heartbeat;
@@ -1055,6 +1072,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
         // It is in ClickHouse, which the rows are not: the surface that prints it reads it.
         sightings: Sightings::none(MissingWord::NotRead),
+        // `view` fills it: no rule judges it.
+        imported: None,
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),

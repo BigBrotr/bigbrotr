@@ -386,6 +386,10 @@ const EXAMPLES: &[(&str, &[(&str, &str)])] = &[
         &[
             ("backup run", ""),
             ("backup run --tag before-disk-swap", "kept beyond 35 days"),
+            (
+                "backup run --take-over",
+                "the target of a machine that is gone",
+            ),
         ],
     ),
     (

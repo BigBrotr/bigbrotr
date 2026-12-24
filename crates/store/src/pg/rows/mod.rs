@@ -19,6 +19,7 @@ pub mod endpoint;
 pub mod epoch_journal;
 pub mod governor;
 pub mod health;
+pub mod installation;
 pub mod invariant_day;
 pub mod job;
 pub mod level_raise;

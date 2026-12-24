@@ -255,7 +255,9 @@ fn run() -> Value {
             { "table": "samples", "partitions": 2, "bases": ["202705"], "increments": ["202704"] }
         ],
         "config": ["bigbrotr.toml", ".env"], "pieces": 31, "pieces_shared": 4,
-        "bytes_written": 612_004_118, "elapsed_s": 22
+        "bytes_written": 612_004_118, "elapsed_s": 22,
+        "room": { "used_bytes": 96_612_004_118_u64, "free_bytes": 903_387_995_882_u64,
+                  "in_30_days_bytes": 114_900_000_000_u64 }
     })
 }
 
@@ -266,7 +268,8 @@ fn first_run() -> Value {
         json!({
             "expiry_before": expired(0, 0, 0), "expiry_after": expired(0, 0, 0), "tag": "pre-0.5.0",
             "tables": [ { "table": "events", "partitions": 12, "bases": months, "increments": [] } ],
-            "config": [], "pieces": 12, "pieces_shared": 0, "bytes_written": 96_004_000_000_u64, "elapsed_s": 5_161
+            "config": [], "pieces": 12, "pieces_shared": 0, "bytes_written": 96_004_000_000_u64, "elapsed_s": 5_161,
+            "room": { "used_bytes": 96_004_000_000_u64, "free_bytes": null, "in_30_days_bytes": null }
         }),
     )
 }
@@ -282,7 +285,8 @@ fn largest_run() -> Value {
             "postgres": { "tables": MOST, "rows": MOST, "bytes": MOST },
             "tables": [ { "table": TABLE, "partitions": MOST, "bases": months, "increments": months } ],
             "config": ["c".repeat(100), "bigbrotr.toml", ".env", "more"], "pieces": MOST, "pieces_shared": MOST,
-            "bytes_written": MOST, "elapsed_s": 999_999
+            "bytes_written": MOST, "elapsed_s": 999_999,
+            "room": { "used_bytes": MOST, "free_bytes": 1, "in_30_days_bytes": u64::MAX }
         }),
     )
 }
@@ -294,7 +298,7 @@ fn verified() -> Value {
         "partitions": [ proof("events", "202611", 74_118_904, 10_000) ], "no_room": [],
         "postgres": [ { "table": "relay", "rows": 21_604, "loaded": 21_604, "ok": true, "detail": null },
                       { "table": "cursor", "rows": 3_604, "loaded": 3_604, "ok": true, "detail": null } ],
-        "config_missing": [], "cycle": 3, "cycle_done": 42, "cycle_total": 112
+        "config_missing": [], "unwritten": null, "cycle": 3, "cycle_done": 42, "cycle_total": 112
     })
 }
 
@@ -324,12 +328,21 @@ fn failed_proof() -> Value {
                 proof("events", "202612", 71_204_118, 10_000),
                 bad(proof("events", "202701", 80_410_771, 0), Some(80_410_769), "count: 2 rows are missing"),
                 bad(proof("sightings", "202611", 640_118_904, 0), None,
-                    "restore: the piece 2027-04-01T0910Z of sightings/202611 is not at the target"),
+                    "file: pieces/sightings/202611/2027-04-01T0910Z/data/bigbrotr/sightings/202611_1_9_2/data.bin is \
+                     not at the target"),
             ],
             "no_room": [ { "table": "sightings", "partition": "202612", "bytes": 96_000_000_000_u64 } ],
             "postgres": postgres,
             "config_missing": ["config/bigbrotr.toml"], "cycle_done": 44
         }),
+    )
+}
+
+/// A target that a person made read-only.
+fn unwritten_proof() -> Value {
+    with(
+        verified(),
+        json!({ "ok": false, "unwritten": "the backup target: PUT backups/2027-05-16T0911Z/PROOF.json: HTTP 403" }),
     )
 }
 
@@ -376,6 +389,7 @@ fn backups() -> Vec<Reference> {
         run_of("backup/run-largest", largest_run()),
         verify("backup/verify", step, verified()),
         verify("backup/verify-failed", all, failed_proof()),
+        verify("backup/verify-unwritten", step, unwritten_proof()),
         verify("backup/verify-largest", all, largest_proof()),
     ]
 }
@@ -427,6 +441,7 @@ fn restored() -> Value {
         "tables": [ { "table": "events", "partitions": 88, "rows": 857_204_118 },
                     { "table": "sightings", "partitions": 88, "rows": 8_301_557_004_u64 },
                     { "table": "sessions", "partitions": 1, "rows": 88_120_411 } ],
+        "damaged": [],
         "reconcile": reconciled(), "scrub": sample(100_000, &[], 0), "orphans_removed": 1_204, "days_marked": 2,
         "statistics_queued": ["kind_day", "relay_day", "author_day", "tag_day"], "statistics_unknown": [],
         "config": "bigbrotr.toml.restored",
@@ -446,12 +461,43 @@ fn badly_restored() -> Value {
     )
 }
 
+/// What a proof says of a file with a changed byte.
+const BAD_FILE: &str = "file: pieces/events/202603/2027-05-16T0911Z/data/bigbrotr/events/202603_1_9_2/skp_idx.packed has \
+                        other bytes than ClickHouse wrote";
+
+/// One month that comes from the backup of the day before.
+fn damaged_restore() -> Value {
+    with(
+        restored(),
+        json!({
+            "ok": false, "tag": null,
+            "damaged": [ { "table": "events", "partition": "202603", "name": "March 2026",
+                           "detail": BAD_FILE, "instead": "2027-05-15T0911Z" } ]
+        }),
+    )
+}
+
+/// Two months that no backup has whole, and events beside them that are bad.
+fn lost_restore() -> Value {
+    let damaged = |table: &str, partition: &str, name: &str| {
+        json!({ "table": table, "partition": partition, "name": name, "instead": null,
+                "detail": format!("pieces/{table}/{partition}/2027-04-01T0910Z is not at the target") })
+    };
+    with(
+        badly_restored(),
+        json!({ "damaged": [ damaged("sightings", "202603", "March 2026"), damaged("events", "202603", "March 2026"),
+                             damaged("events", "0", "before 2020") ] }),
+    )
+}
+
 fn largest_restore() -> Value {
     with(
         restored(),
         json!({
             "tag": "t".repeat(64), "schema_clickhouse": 9999, "schema_postgres": 9999, "postgres_tables": MOST,
             "postgres_rows": MOST, "tables": [ { "table": TABLE, "partitions": MOST, "rows": MOST } ],
+            "damaged": [ { "table": TABLE, "partition": "p".repeat(64), "name": "p".repeat(64),
+                           "detail": "e".repeat(200), "instead": "b".repeat(64) } ],
             "reconcile": largest_reconcile(), "scrub": sample(MOST, &[], MOST), "orphans_removed": MOST,
             "days_marked": MOST, "statistics_queued": [TABLE, TABLE, TABLE, TABLE],
             "statistics_unknown": [TABLE, TABLE, TABLE, TABLE], "config": "c".repeat(120)
@@ -487,6 +533,8 @@ fn repairs() -> Vec<Reference> {
     vec![
         back("restore/restore", restored()),
         back("restore/bad-events", badly_restored()),
+        back("restore/damaged", damaged_restore()),
+        back("restore/lost", lost_restore()),
         back("restore/largest", largest_restore()),
         of("reconcile/reconcile", reconciled()),
         of("reconcile/nothing", nothing_reconciled()),
@@ -505,6 +553,8 @@ fn before() -> Value {
     json!({
         "format": "bigbrotr.prune/1", "ok": true, "what": "months", "before": "2025-01", "since": "2025-01-01", "kinds": [], "to": null,
         "import": null, "author": null, "event": null, "dry_run": false, "months": months, "samples_months": [],
+        "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112, "unproven": 0,
+                  "damaged": 0 },
         "events": null, "rows": 3_120_904_771_u64, "bytes": 412_000_000_000_u64, "id": 8, "finished": [],
         "rebuilds": ["rebuild:id_index"], "free_bytes": 598_000_000_000_u64
     })
@@ -522,7 +572,9 @@ fn of_an_author() -> Value {
     let npub = "npub1sg6plzptd64u62a878hep2kev88swjh3tw00gjsfl8f237lmu63q0uf63m";
     with(
         before(),
-        json!({ "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
+        json!({ "held": { "id": "2027-05-16T0911Z", "until_ms": 1_813_655_460_000_i64, "partitions": 112,
+                            "unproven": 70, "damaged": 0 },
+                "what": "author", "before": null, "since": null, "author": npub, "months": [202_611, 202_612, 202_704],
                 "events": 1_204, "rows": 41_118, "bytes": 2_100_000 }),
     )
 }
@@ -550,6 +602,8 @@ fn prunes() -> Vec<Reference> {
     );
     let samples =
         json!({ "months": [], "samples_months": [202_412], "bytes": 41_000_000, "rows": 9_412 });
+    let mut bad = dry.clone();
+    bad["held"]["damaged"] = json!(1);
     vec![
         of(
             "prune/before",
@@ -557,6 +611,7 @@ fn prunes() -> Vec<Reference> {
             before(),
         ),
         of("prune/before-dry-run", &format!("{month} --dry-run"), dry),
+        of("prune/before-damaged", &format!("{month} --dry-run"), bad),
         of(
             "prune/before-none",
             &format!("{month} --confirm=2025-01"),
@@ -643,24 +698,39 @@ fn probe_warns() {
 }
 
 // restore::says_what_is_back. Property: a restore, whatever it repaired, ends with the line that what a later prune
-// took is back and that each must run again, `prune --marked` by its name. Source of truth: docs/spec/deploy.md#restore
+// took is back and that each must run again, `prune --marked` by its name. With a month of an older backup in place of a
+// damaged one, and only then, the prunes after that older one are named too. Source of truth: docs/spec/deploy.md#restore
 // ("A restore brings back what was removed after the backup").
 #[test]
 fn restore_says_what_is_back() {
     use crate::render::screens::TTY;
 
     for doc in [restored(), badly_restored(), largest_restore()] {
-        let text = restore(&read::<RestoreDoc>(doc), &TTY);
+        let doc = read::<RestoreDoc>(doc);
+        let text = restore(&doc, &TTY);
+        let with_older = doc.damaged.iter().any(|d| d.instead.is_some());
         let end: Vec<&str> = text
             .lines()
             .rev()
-            .take(2)
+            .take(2 + usize::from(with_older))
             .flat_map(str::split_whitespace)
             .collect();
         let said = |words: &str| words.split(' ').all(|word| end.contains(&word));
         assert!(said("pruned removed lowered after backup again"), "{text}");
         assert!(text.contains("bigbrotr prune --marked"), "{text}");
     }
+    let mut doc = read::<RestoreDoc>(restored());
+    let mut says = |instead: Option<&str>| {
+        doc.damaged = vec![bigbrotr_store::ops::restore::Damaged {
+            table: "events".to_owned(),
+            partition: "202603".to_owned(),
+            name: "March 2026".to_owned(),
+            detail: "checksum: part 202603_1_9_2: Checksum doesn't match".to_owned(),
+            instead: instead.map(str::to_owned),
+        }];
+        restore(&doc, &TTY).contains("each prune after that one too")
+    };
+    assert!(says(Some("2027-05-15T0911Z")) && !says(None));
 }
 
 // render::doctor_in_a_pipe. Property: in a pipe each check is one line that starts with `ok` or `error:`, a warning
@@ -791,5 +861,25 @@ fn scrub_in_a_pipe() {
         };
         let lines = |style| scrub(&bad, &style).replace("\n  ", "\n");
         assert_eq!(lines(quiet), lines(style));
+    }
+}
+
+// ops::a_damaged_file_is_named. Property: what a proof says of a damaged file is whole on a terminal of 80 columns, its
+// path to the end, in `restore` and in `backup verify`: the path is wider than a line. Source of truth:
+// docs/spec/deploy.md#files-first, "A failed proof names the file".
+#[test]
+fn a_damaged_file_is_named() {
+    let of_a_restore = restore(&read::<RestoreDoc>(damaged_restore()), &TTY);
+    let mut proof = failed_proof();
+    proof["partitions"][2]["detail"] = BAD_FILE.into();
+    let of_a_verify = backup_verify(&read::<VerifyDoc>(proof), &TTY);
+    for text in [of_a_restore, of_a_verify] {
+        assert!(
+            text.lines().all(|line| line.chars().count() <= 80),
+            "{text}"
+        );
+        let said: String = text.split_whitespace().collect();
+        let detail: String = BAD_FILE.split_whitespace().collect();
+        assert!(said.contains(&detail), "{text}");
     }
 }

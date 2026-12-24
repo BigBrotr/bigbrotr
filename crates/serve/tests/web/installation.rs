@@ -177,6 +177,14 @@ async fn about_page() {
     assert!(page.iter().any(|tag| tag.get("href") == Some(contact)));
     let operators = words(within(&page, "operators"));
     assert!(operators.contains(AGENT), "{operators}");
+    // no page of a relay is there yet, so none is said to say something
+    assert!(
+        operators.contains("gets one connection a day"),
+        "{operators}"
+    );
+    for absent in ["relay page", "refuses this installation"] {
+        assert!(!operators.contains(absent), "{absent}: {operators}");
+    }
 
     let operator = asked(addr, "/about", OPS).await;
     let state = state_of(operator.text());

@@ -2,9 +2,12 @@
 //! then the target, the last backup and its error, the verify cycle and its failures.
 
 use super::super::form::{age_between, count, counted, minute};
-use super::super::inert::{inert, inert_field, inert_line};
+use super::super::inert::{inert, inert_line};
+use super::super::ops::{room, wrong};
 use super::super::screen::Screen;
 use super::{LABEL, Next, inert_all, proven};
+use bigbrotr_store::pg::rows::job::BACKUP_RUN;
+
 use crate::cli::Style;
 use crate::status::backup::{BackupDoc, NO_TARGET, RunRow, RunState, late};
 
@@ -24,6 +27,9 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
         Some(kind) => inert_line(kind),
     };
     s.row("target", &[vec![target]]);
+    if let Some(of) = &doc.room {
+        s.row("room", &[room(of, style)]);
+    }
     let last = match doc.last_ok_ms {
         None => vec!["none yet".to_owned()],
         Some(at) => {
@@ -37,6 +43,10 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
     if let Some(proven) = proven(style, doc.last_proven_ms, unproven, total, doc.as_of_ms) {
         let at = doc.last_proven_ms.map(|at| format!("{} UTC", minute(at)));
         s.row("proven", &[[proven].into_iter().chain(at).collect()]);
+    }
+    if let Some(r) = &doc.refused {
+        let facts = vec![inert_line(&r.command), ago(r.at_ms)];
+        s.row("refused", &[facts, vec![inert(&r.error)]]);
     }
     if let Some(r) = &doc.running {
         s.row(
@@ -100,10 +110,13 @@ pub(crate) fn backup(doc: &BackupDoc, style: &Style) -> String {
             } else {
                 format!("{}/{}", inert_line(&f.table), inert_line(&f.partition))
             };
-            let mut facts = vec![name, inert_line(&f.backup)];
-            facts.extend(f.detail.as_deref().map(|d| inert_field(style, d)));
+            let mut lines = vec![vec![name, inert_line(&f.backup)]];
+            match f.detail.as_deref() {
+                Some(d) if style.tty => lines.extend(wrong(&inert_line(d), LABEL)),
+                d => lines.extend(d.map(|d| vec![inert(d)])),
+            }
             let label = if style.tty { "" } else { "failed" };
-            s.row(label, &[facts]);
+            s.row(label, &lines);
         }
     }
     s.end()
@@ -122,6 +135,11 @@ fn answer(doc: &BackupDoc, style: &Style) -> String {
     } else if doc.failures > 0 {
         let parts = counted(style, doc.failures, "part", "parts");
         format!("The backup is damaged: {parts} did not pass the check.")
+    } else if let Some(refused) = &doc.refused {
+        match refused.command == BACKUP_RUN {
+            true => format!("The last backup did not start: it was refused. {good}"),
+            false => format!("The last check of the backup did not start: it was refused. {good}"),
+        }
     } else if failed(&doc.run) {
         format!("The last backup failed. {good}")
     } else if failed(&doc.verify_run) {
@@ -134,8 +152,7 @@ fn answer(doc: &BackupDoc, style: &Style) -> String {
                 "The check of the backup is late: a part of it did not pass one for {}. {good}",
                 old(proof)
             ),
-            _ if waits => format!("The backup works, but a check of it waits. {good}"),
-            _ => format!("The backup works: the newest is {} old.", old(at)),
+            _ => known(doc, &old(at), waits, style),
         }
     } else if doc.target.is_none() {
         "Maintain has not started yet: no backup was made.".to_owned()
@@ -150,5 +167,28 @@ fn answer(doc: &BackupDoc, style: &Style) -> String {
             old(r.started_ms)
         ),
         None => text,
+    }
+}
+
+/// What is known of the newest backup, `old` old: that it works is said only of one whose every part passed a check.
+fn known(doc: &BackupDoc, old: &str, waits: bool, style: &Style) -> String {
+    let newest = format!("The newest backup is {old} old");
+    let text = match doc.cycle {
+        Some(c) if c.total > 0 && c.unproven == 0 => {
+            return match waits {
+                true => format!("The backup works, but a check of it waits. {newest}."),
+                false => format!("The backup works: the newest is {old} old."),
+            };
+        }
+        Some(c) if c.unproven < c.total => format!(
+            "{newest} and proven in part: {} of {} partitions.",
+            count(style, c.total - c.unproven),
+            count(style, c.total)
+        ),
+        _ => format!("{newest} and not proven yet."),
+    };
+    match waits {
+        true => format!("{text} A check of it waits."),
+        false => format!("{text} Each day proves a part of it."),
     }
 }

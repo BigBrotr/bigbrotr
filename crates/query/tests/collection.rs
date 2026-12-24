@@ -38,7 +38,7 @@ const DORMANT: &str = "wss://d.example.com";
 const OLD_C: &str = "wss://old.example.com";
 
 /// The word of each item of the list: the census of `installation` has ended no day yet.
-const NO_REACH: (&str, MissingWord) = ("reach", MissingWord::NotMeasured);
+const NO_REACH: (&str, MissingWord) = ("reach", MissingWord::NotYet);
 
 /// The seconds that the sessions of C covered: 20 days without one saturated second.
 const COVERED_C: u64 = 20 * DAY - 1;
@@ -582,14 +582,14 @@ async fn collection_not_there() {
     assert_eq!(words(&[]).await, (Some(9), Some(5)));
 
     // the job ran for the months before the last complete one, or on a day that is not closed for the other tables
-    let not_measured = ("seen_on_no_other", MissingWord::NotMeasured);
+    let not_yet = ("seen_on_no_other", MissingWord::NotYet);
     for runs in [
         json!({"202610": D}),
         json!({"202611": D + 1}),
         json!("no list"),
     ] {
         ran(&db, runs).await;
-        assert_eq!(words(&[not_measured]).await, (Some(9), None));
+        assert_eq!(words(&[not_yet]).await, (Some(9), None));
     }
     ran(&db, json!({"202611": 20795})).await;
 
@@ -627,8 +627,8 @@ async fn collection_not_there() {
     assert_eq!(words(&[events, alone]).await, (None, None));
 
     run(&db, "TRUNCATE TABLE derived_state").await;
-    let events = ("events_30d", MissingWord::NotMeasured);
-    assert_eq!(words(&[events, not_measured]).await, (None, None));
+    let events = ("events_30d", MissingWord::NotYet);
+    assert_eq!(words(&[events, not_yet]).await, (None, None));
 
     let q = query_of(&db, listed(&[C], false)).await;
     assert_eq!(relay(&q, C).await.collection, None);
@@ -739,7 +739,7 @@ async fn collection_of_an_old_record() {
 // Property: each item of the relay list has the reach that the relay has in `stats relay-reach`, with the measured time
 // as one number, of a relay that collect does not read too; one with no share has null and `not_measured`, never 0, and
 // comes last under `sort=reachable_share`, also behind one that was never reached, and by its URL. With no census
-// running every reach is `not_measured`. Source of truth: the document of `relay-reach`, and the order on paper.
+// running every reach is `not_measured`, and `not_yet` before it has ended a day. Source of truth: the document of `relay-reach`, and the order on paper.
 #[tokio::test]
 async fn reach_in_the_list() {
     let db = installation().await;
@@ -757,8 +757,11 @@ async fn reach_in_the_list() {
         ],
     )
     .await;
-    done(&db, "relay_reach", D, "ok").await;
     let q = query(&db).await;
+    for item in list(&q).await {
+        assert_eq!(value(&item.missing)["reach"], "not_yet");
+    }
+    done(&db, "relay_reach", D, "ok").await;
     let page = Paging {
         limit: 500,
         after: None,

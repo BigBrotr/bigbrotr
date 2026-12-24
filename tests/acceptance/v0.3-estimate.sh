@@ -7,7 +7,7 @@
 # The share is `estimate.event_share` (the row's words) or the share of the header line: a group over 1% in either is
 # compared, so a share that init reports wrongly cannot hide a group.
 # Reported, no pass value, but the row is not complete without it: the bytes per event of the row 1 run (RUN_START in
-# $RUN_LOG, default /work/staging/run-v0.3) by the definition of docs/spec/data.md#kind-group-ids, measured by the
+# $RUN_LOG, default /data/staging/run-v0.3) by the definition of docs/spec/data.md#kind-group-ids, measured by the
 # script's own SQL on the staging ClickHouse (STAGING: see v0.3-run.sh). When the run or its measure is absent, the
 # script fails with one line. The script only reads staging (SELECT): it writes nothing there.
 # For each group the events first stored on the UTC days of the run (`ins`) are read from staging (FORMAT Native) into
@@ -23,9 +23,9 @@ ACC_NAME=v0.3-estimate
 . tests/acceptance/lib.sh
 need docker jq awk df gh git sha256sum
 if [ -z "${STAGING:-}" ]; then
-  STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
+  STAGING=/data/staging; [ -e /data/staging/current/compose.yaml ] && STAGING=/data/staging/current
 fi
-RUN_LOG=${RUN_LOG:-/work/staging/run-v0.3}
+RUN_LOG=${RUN_LOG:-/data/staging/run-v0.3}
 c=$(sha) || exit 1
 seeds=$(git show "$c:config/seeds.txt" 2> /dev/null) || seeds=""
 [ -n "$seeds" ] || acc_fail "no config/seeds.txt in $c: the seed list is not shipped yet"
@@ -35,7 +35,7 @@ candidate ""
 dir="$ACC_WORK/estimate"
 rm -rf "$dir"; mkdir -p "$dir"
 cp "$CANDIDATE/compose.yaml" "$dir/compose.yaml"
-docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$IMAGE" init --yes --json > "$dir/init.json" 2> "$dir/init.err" \
+docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/run/bigbrotr" -w /run/bigbrotr "$IMAGE" init --yes --json > "$dir/init.json" 2> "$dir/init.err" \
   || acc_fail "init --yes --json exited $?"
 jq -e '.format == "bigbrotr.init/1" and .ok == true' "$dir/init.json" > /dev/null || acc_fail "init --yes --json printed no bigbrotr.init/1 document"
 n=0

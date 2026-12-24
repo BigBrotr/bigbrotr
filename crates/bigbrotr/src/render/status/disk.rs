@@ -44,10 +44,7 @@ pub(crate) fn disk(doc: &DiskDoc, style: &Style) -> String {
     }
     s.row("disk", &free);
     if !doc.collects {
-        s.row(
-            "collect",
-            &[vec!["does not run: every kind is skip".to_owned()]],
-        );
+        s.row("collect", &[vec!["does not run".to_owned()]]);
     } else if let Some(c) = doc.collect.as_ref().filter(|c| !runs(c.state)) {
         let tick = vec![last_tick(c.heartbeat_age_s)];
         s.state("collect", state_mark(c.state), &word(&c.state), &[tick]);

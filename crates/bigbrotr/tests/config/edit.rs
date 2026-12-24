@@ -90,11 +90,11 @@ fn document(new: Checked, install: Install) -> ConfigCheckDoc {
 fn changed() -> ConfigCheckDoc {
     let old = file(
         "",
-        "\"30023\" = \"lean\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
+        "\"30023\" = \"meta\"\n\"5\" = \"meta\"\nencrypted = \"full\"",
     );
     let comments = "#\n".repeat(15);
     let new = checked(&format!(
-        "[collect]\nrelays = [\"wss://relay.example.com\"]\n{comments}[resources]\nmemory = \"11GB\"\n[collect.kinds]\n\"30023\" = \"full\"\n\"5\" = \"lean\"\n\"7\" = \"skip\"\n"
+        "[collect]\nrelays = [\"wss://relay.example.com\"]\n{comments}[resources]\nmemory = \"11GB\"\n[collect.kinds]\n\"30023\" = \"lean\"\n\"5\" = \"full\"\n\"7\" = \"skip\"\n"
     ));
     let count = |of: &Lowered<'_>| {
         Some(match of.to {
@@ -450,7 +450,7 @@ fn commands_whole_and_collect_stops() {
     assert!(text.contains("it restarts collect and census: live sockets"));
 
     let (_, text) = shown("default = \"skip\"", "encrypted = \"skip\"");
-    let apply = "docker compose up -d\n            it stops collect: no kind is stored, so no relay is read\n            it restarts census\n";
+    let apply = "docker compose up -d\n            it stops collect, so no relay is read\n            it restarts census\n";
     assert!(text.contains(apply), "{text}");
     assert!(!text.contains("fetched again"), "{text}");
 }

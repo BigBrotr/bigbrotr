@@ -7,8 +7,9 @@ events      202611, 202612 · 145,323,022 rows as written ✓
             202701 · 80,410,769 of 80,410,771 rows ✗
             count: 2 rows are missing
 sightings   202611 · not restored: 640,118,904 rows were written ✗
-            restore: the piece 2027-04-01T0910Z of sightings/202611 is not at
-            the target
+            file:
+            pieces/sightings/202611/2027-04-01T0910Z/data/bigbrotr/sightings/202
+            611_1_9_2/data.bin is not at the target
 no room     sightings/202612 needs 96.00 GB above the history guard
 postgres    1 table · 21,604 rows as written ✓
             cursor · none of 3,604 rows loaded

@@ -1,6 +1,6 @@
 #!/bin/sh
 # v0.9 exit, row 5 of docs/EXIT.md#v0.9: the NIP-77 server memory of the archive relay (docs/spec/api.md#archive-relay),
-# on the stack bigbrotr-staging-2 (install folder /work/staging-2/current, docs/spec/deploy.md#staging) at
+# on the stack bigbrotr-staging-2 (install folder /data/staging-2/current, docs/spec/deploy.md#staging) at
 # memory = "6GB", collect stopped, with a record of more than the cap (docs/EXIT.md, Runs: a row that stops collect or
 # changes the memory runs on its own stack). Pass values, as the row gives them:
 # - the cap is read from the server: a NEG-OPEN over a bounded window of past created_at that holds more than the cap
@@ -38,7 +38,7 @@
 # (up to three staging stacks run at once): the NIP-11, NEG-OPEN and COUNT of this host go through a TCP relay to
 # serve:7070 (websocat in a container on that network, published on a free port of 127.0.0.1).
 # Before it changes anything: serve of bigbrotr-staging-2 runs the build of the commit under test (lib.sh same_build),
-# and no long run uses the stack (docs/EXIT.md, Runs: no run folder /work/staging-2/*/ with RUN_START has a file
+# and no long run uses the stack (docs/EXIT.md, Runs: no run folder /data/staging-2/*/ with RUN_START has a file
 # written in the last 10 minutes; a run's start mode writes a sample every minute).
 # The script always stops collect on bigbrotr-staging-2 (also one that restarts in a loop), and starts it again at the
 # end when it was running or restarting.
@@ -51,7 +51,7 @@ ACC_NAME=v0.9-neg-memory
 need "docker compose" websocat curl jq python3 git gh
 SHARE=269676144
 STRFRY=dockurr/strfry@sha256:599ab3500dbfbe6cb78c668e1892cd9802c192d066df4660e8e3175034a8344d
-ROOT=/work/staging-2
+ROOT=/data/staging-2
 STACK=$ROOT/current
 WEBSOCAT=$(command -v websocat)
 COMPOSE_PROJECT_NAME=bigbrotr-staging-2

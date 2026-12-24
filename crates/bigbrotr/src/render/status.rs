@@ -30,7 +30,7 @@ use super::form::{
     age, age_between, bytes, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute,
     or_dash, rounded, thousands, word,
 };
-use super::inert::{inert, inert_line};
+use super::inert::{inert, inert_cut, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
 use crate::alerts::{self, BACKUP_LATE_MS};
@@ -45,6 +45,7 @@ pub(crate) const LABEL: usize = 10;
 const FIRST_MS: i64 = 3_600_000;
 /// The screen that says what the disk stops and how to make room.
 const DISK: &str = "bigbrotr status disk";
+const DAY_MS: i64 = 86_400_000;
 /// The rule of an installation that asks relays and reads none.
 const NOTHING_LIVE: &str = "NothingLive";
 /// The target of the live lag, seconds (docs/spec/flow.md#alerts, `LiveLagHigh`).
@@ -86,6 +87,7 @@ fn screen<'a>(doc: &StatusDoc, style: &'a Style) -> Screen<'a> {
     }
     roles(&mut s, style, doc);
     stored(&mut s, style, doc, first);
+    imported(&mut s, style, doc);
     if let Some(c) = &doc.roles.collect {
         s.row("history", &[history_left(style, doc, c)]);
     }
@@ -195,7 +197,7 @@ fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
 }
 
 fn inert_all(texts: &[String]) -> Vec<String> {
-    texts.iter().map(|t| super::inert(t)).collect()
+    texts.iter().map(|t| inert(t)).collect()
 }
 
 fn setup(s: &mut Screen<'_>, doc: &StatusDoc) {
@@ -286,7 +288,7 @@ pub(super) fn runs(state: RoleState) -> bool {
 
 /// The answer of a part that is about collect, where the file runs none.
 pub(super) const NO_COLLECT: &str =
-    "This installation only measures relays: every kind is skip, so collect does not run.";
+    "Collect does not run: the file names no relay, or stores no kind.";
 
 /// The line of a role that never gave a tick, and the command that starts it, when a start mends it (`starts`).
 fn no_state(s: &mut Screen<'_>, role: Service, starts: bool) {
@@ -700,7 +702,8 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
         let why = doc.sightings.why(Sightings::COUNT);
         let some =
             doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
-        let nothing = doc.collects.then(|| vec!["nothing yet".to_owned()]);
+        let of = doc.imported.as_ref().map_or("", |_| " from relays");
+        let nothing = doc.collects.then(|| vec![format!("nothing{of} yet")]);
         let counted = (doc.collects || some).then_some(sightings);
         let lines: Vec<_> = nothing.into_iter().chain(counted).collect();
         if !lines.is_empty() {
@@ -738,6 +741,34 @@ pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String
         (None, at) => format!("so far, at {} UTC", hour_minute(at.unwrap_or_default())),
     };
     format!("{} {noun} {until}", number(count))
+}
+
+/// The longest name of a source that stands whole beside the number of its run in one line of 80 columns, also in ASCII.
+const SOURCE_CHARS: usize = 55;
+
+/// `run 3 of export:alice · 2.1 M new events · 2 h ago`: the last import. Where collect runs it stands until a day
+/// after its end.
+fn imported(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(i) = &doc.imported else { return };
+    let ago = |ms: i64| format!("{} ago", age_between(ms, doc.as_of_ms));
+    let when = match i.ended_ms {
+        Some(ms) if doc.collects && doc.as_of_ms.saturating_sub(ms) > DAY_MS => return,
+        Some(ms) => ago(ms),
+        None => format!("not ended, started {}", ago(i.started_ms)),
+    };
+    let source = if style.tty {
+        inert_cut(&i.source, SOURCE_CHARS)
+    } else {
+        inert(&i.source)
+    };
+    let mut run = vec![
+        format!("run {} of {source}", i.import_id),
+        format!("{} new events", count(style, i.events)),
+    ];
+    if i.ok == Some(false) {
+        run.push(format!("rows were left out {}", style.attention()));
+    }
+    s.row("import", &[run, vec![when]]);
 }
 
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.

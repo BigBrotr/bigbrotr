@@ -9,7 +9,7 @@ use crate::deploy::owner::Owner;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
 use crate::render::form::{
-    DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
+    DOT, about_bytes, backup_need, disk_size, gb1, millions, runway, text_index, thousands,
 };
 use crate::render::host as render;
 use crate::render::inert::inert;
@@ -138,11 +138,15 @@ fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
     let mut s = Screen::new(style, FACTS);
     let one = |text: &str| vec![text.to_owned()];
     let has = |name: &str| kept.iter().any(|k| k == name);
-    let url = "the target in BIGBROTR_BACKUP_URL of .env";
-    let mut backup = vec![one(url)];
+    let mut backup = vec![one(
+        "the target in BIGBROTR_BACKUP_URL of .env, to restore from",
+    )];
     if doc.backup.as_deref() == Some("s3") && !has("backup_credentials") {
         backup.push(one("first write secrets/backup_credentials, mode 0600"));
     }
+    backup.push(one(
+        "no backup of this host yet: the restore says the two ways",
+    ));
     s.row("backup", &backup);
     s.row(
         "keys",
@@ -357,6 +361,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     )];
     setup.extend(["notify off".to_owned(), "heartbeat off".to_owned()]);
     let mut setup = vec![setup];
+    setup.extend(backup_need(estimate).map(one));
     if doc.backup.as_deref() == Some("s3") {
         setup.push(one(
             "write secrets/backup_credentials before the first start".to_owned(),

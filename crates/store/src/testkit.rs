@@ -31,8 +31,11 @@ use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower, low
 use crate::{Engine, Store, clickhouse_client};
 
 pub mod ranking;
+mod server;
 #[cfg(test)]
 mod tests;
+
+pub use server::OwnClickHouse;
 
 /// The engines of `compose.yaml`, as `tools/gate` sets them.
 const CLICKHOUSE_URL: &str = "http://bigbrotr:bigbrotr@127.0.0.1:18123";
@@ -67,16 +70,23 @@ pub struct TempDb {
     reader: tokio::sync::OnceCell<String>,
     reader_public: tokio::sync::OnceCell<String>,
     holds: Holds,
-    /// Whether PostgreSQL is the server that all tests share. The databases of a server of the test's own go with it,
-    /// maybe before the end of the pair, so that end does nothing there; nor does it remove leftovers of killed tests:
-    /// such a server does not show whether an old pair is at work, and its lock holds back no other test.
-    shared: bool,
+    shares: Shares,
 }
 
 /// The inserts of `ch` build no text index, as in an installation with search off (docs/spec/config.md#search): it costs
 /// more than the insert. A test of the search inserts with a client that asks for it, or as `clickhouse_as("collect")`.
 fn without_text_index(ch: clickhouse::Client) -> clickhouse::Client {
     ch.with_setting(ON_INSERT, "search_text")
+}
+
+/// The servers of a pair that all tests share. A database of a server of the test's own goes with it, maybe before the end
+/// of the pair, so that end does nothing there; nor does it then remove leftovers of killed tests: such a server does not
+/// show whether an old pair is at work, and its lock holds back no other test.
+#[derive(Clone, Copy, PartialEq)]
+enum Shares {
+    Both,
+    ClickHouse,
+    Postgres,
 }
 
 /// What a `TempDb` has beside its empty databases.
@@ -100,10 +110,20 @@ impl TempDb {
     /// A pair with every migration of this binary applied, whose PostgreSQL database is on the server of `pg_url`, an
     /// admin URL with no database: a server of the test's own, with limits that the shared one has not.
     pub async fn on_postgres(pg_url: &str) -> TempDb {
-        TempDb::unmigrated_on(pg_url.to_owned())
+        TempDb::unmigrated_on(clickhouse_admin(), pg_url.to_owned())
             .await
             .migrate()
             .await
+    }
+
+    /// A pair with every migration of this binary applied, whose ClickHouse database is on the server of `ch_url`, the
+    /// address of a server of the test's own (`OwnClickHouse`): what a statement does to it reaches no other test.
+    pub async fn on_clickhouse(ch_url: &str) -> TempDb {
+        let own = ch_url.replacen("://", "://bigbrotr:bigbrotr@", 1);
+        let own = ClickHouseUrl::parse(&own).expect("the address of a ClickHouse");
+        let mut db = TempDb::unmigrated_on(own, postgres_url()).await;
+        db.shares = Shares::Postgres;
+        db.migrate().await
     }
 
     /// Applies every migration, then gives the pair its users.
@@ -175,7 +195,7 @@ impl TempDb {
     /// which does not exist, so the server refuses each one at once with that name (code 81, UNKNOWN_DATABASE): a test
     /// that uses ClickHouse after all takes `new`.
     pub async fn postgres_only() -> TempDb {
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
+        let pg_url = postgres_url();
         let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
         let ch_admin = clickhouse_admin();
         let name = fresh_name();
@@ -197,20 +217,18 @@ impl TempDb {
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::PostgresOnly,
-            shared: true,
+            shares: Shares::Both,
         }
     }
 
     /// An empty pair, for the tests of `migrate` itself.
     pub async fn unmigrated() -> TempDb {
-        let pg_url = std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned());
-        let mut db = TempDb::unmigrated_on(pg_url).await;
-        db.shared = true;
+        let mut db = TempDb::unmigrated_on(clickhouse_admin(), postgres_url()).await;
+        db.shares = Shares::Both;
         db
     }
 
-    async fn unmigrated_on(pg_url: String) -> TempDb {
-        let ch_admin = clickhouse_admin();
+    async fn unmigrated_on(ch_admin: ClickHouseUrl, pg_url: String) -> TempDb {
         let pg_admin: tokio_postgres::Config = pg_url.parse().expect("BB_TEST_POSTGRES");
 
         let admin = clickhouse_client(&ch_admin);
@@ -250,7 +268,7 @@ impl TempDb {
             reader: tokio::sync::OnceCell::new(),
             reader_public: tokio::sync::OnceCell::new(),
             holds: Holds::Nothing,
-            shared: false,
+            shares: Shares::ClickHouse,
         }
     }
 
@@ -632,6 +650,11 @@ impl TempDb {
     }
 }
 
+/// The admin URL of the PostgreSQL of the tests.
+fn postgres_url() -> String {
+    std::env::var("BB_TEST_POSTGRES").unwrap_or_else(|_| POSTGRES_URL.to_owned())
+}
+
 /// The admin URL of the ClickHouse of the tests, with no database.
 fn clickhouse_admin() -> ClickHouseUrl {
     let url = std::env::var("BB_TEST_CLICKHOUSE").unwrap_or_else(|_| CLICKHOUSE_URL.to_owned());
@@ -760,11 +783,9 @@ fn rename(text: &str, from: &str, to: &str) -> String {
 
 impl Drop for TempDb {
     fn drop(&mut self) {
-        let (name, ch, pg) = (
-            self.name.clone(),
-            self.ch_admin.clone(),
-            self.shared.then(|| self.pg_admin.clone()),
-        );
+        let name = self.name.clone();
+        let ch = (self.shares != Shares::Postgres).then(|| self.ch_admin.clone());
+        let pg = (self.shares != Shares::ClickHouse).then(|| self.pg_admin.clone());
         // Drop cannot await, and the runtime of a test is often single-threaded: the pair is removed on a thread with a
         // runtime of its own. A failure only leaves the pair for a later test, which removes it after 30 min.
         let removal = Removal {
@@ -774,7 +795,7 @@ impl Drop for TempDb {
                     .enable_all()
                     .build()
                     .map_err(|e| e.to_string())?;
-                rt.block_on(remove(&name, &ch, pg.as_ref()))
+                rt.block_on(remove(&name, ch.as_ref(), pg.as_ref()))
             })),
         };
         // Never wait on a thread of the runtime: PostgreSQL runs DROP DATABASE only once every backend of the server
@@ -808,17 +829,17 @@ impl Drop for Removal {
     }
 }
 
-/// Removes everything whose name starts with `name`, the name of a pair, in both engines. Then, on the connections and
-/// with the names that this took, it removes leftovers of killed tests. Without `pg`, the shared PostgreSQL server, it
-/// removes only what ClickHouse holds of the pair.
+/// Removes everything whose name starts with `name`, the name of a pair, from the shared servers `ch` and `pg`. Then, with
+/// both, on the connections and with the names that this took, it removes leftovers of killed tests.
 async fn remove(
     name: &str,
-    ch: &ClickHouseUrl,
+    ch: Option<&ClickHouseUrl>,
     pg: Option<&tokio_postgres::Config>,
 ) -> Result<(), String> {
-    let ch = clickhouse_client(ch);
+    let ch = ch.map(clickhouse_client);
     let own = |n: &str| n.starts_with(name);
     let Some(pg) = pg else {
+        let ch = ch.ok_or("a pair with no shared server")?;
         let there = Names::of_clickhouse(&ch).await?;
         return there.of(own, own).remove_clickhouse(&ch, Whose::Own).await;
     };
@@ -828,6 +849,13 @@ async fn remove(
         .map_err(|e| e.to_string())?;
     let connection = tokio::spawn(connection);
     let removed = async {
+        let Some(ch) = ch else {
+            let sql = format!("DROP DATABASE IF EXISTS \"{name}\" WITH (FORCE)");
+            return pg
+                .batch_execute(&sql)
+                .await
+                .map_err(|e| format!("{sql}: {e}"));
+        };
         let there = Names::read(&ch, &pg).await?;
         there.of(own, own).remove(&ch, &pg, Whose::Own).await?;
         if let Err(e) = leftovers(&there, &ch, &pg, unix_s()).await {

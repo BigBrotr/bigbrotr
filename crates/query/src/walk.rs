@@ -303,15 +303,17 @@ impl Version {
         (self.kind, self.pk.clone(), d)
     }
 
-    /// The future rule: a version competes when its `created_at` is at most a day after its arrival,
-    /// `min(first_seen)` of its sightings (`arrivals`, by id), or the end of its insert day when it has none.
+    /// `competes`, with the arrivals by id.
     fn competes(&self, arrivals: &HashMap<String, i64>) -> bool {
-        let arrival = arrivals
-            .get(&self.id)
-            .copied()
-            .unwrap_or((i64::from(self.ins) + 1) * DAY_MS);
-        i128::from(self.created_at) * 1000 <= i128::from(arrival) + FUTURE_MS
+        competes(self.created_at, self.ins, arrivals.get(&self.id).copied())
     }
+}
+
+/// The future rule: a version of the insert day `ins` competes when its `created_at` is at most a day after its arrival,
+/// `min(first_seen)` of its sightings in ms, or the end of its insert day when it has none.
+pub(crate) fn competes(created_at: u64, ins: u16, arrival: Option<i64>) -> bool {
+    let arrival = arrival.unwrap_or((i64::from(ins) + 1) * DAY_MS);
+    i128::from(created_at) * 1000 <= i128::from(arrival) + FUTURE_MS
 }
 
 /// A version whose `created_at` is more than this after its arrival does not compete (docs/spec/data.md#current-state).
@@ -481,7 +483,7 @@ impl Rows {
                 let tags = (!f.tags.is_empty()).then(|| tagged(f, "tags"));
                 // prefixes, as a locator holds them: with whole keys the text of the read of 500 bodies is near `FIELD_BYTES`
                 let (pk, id) = (Some("substring(pubkey, 1, 8)"), "substring(id, 1, 8)");
-                let key = Some(key.join(" AND "));
+                let key = (!key.is_empty()).then(|| key.join(" AND "));
                 ("events", key, tags, pk, id, 8, in_order, None)
             }
             Table::ByAuthor => {

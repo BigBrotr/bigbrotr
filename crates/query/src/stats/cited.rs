@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables};
 use crate::cursor::hex32;
-use crate::{Budget, Query, ReadError};
+use crate::{Budget, Newest, Query, ReadError};
 
 pub(super) const TABLES: Tables = Tables {
     needed: &["cited_day"],
@@ -164,7 +164,9 @@ async fn stored(
         ids,
         ..crate::filter::Filter::default()
     };
-    let page = r.q.events(&filter, None, r.rest.left()).await?;
+    let page =
+        r.q.events(&filter, Newest::OfAnyDate, None, r.rest.left())
+            .await?;
     if page.page.next.is_some() {
         return Ok(None);
     }

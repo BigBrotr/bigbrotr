@@ -7,8 +7,9 @@ speed          disk 1,000 synced writes a second (200 needed)
 carries        the best 20 relays of the seed list, with 6GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 
-backup         the target in BIGBROTR_BACKUP_URL of .env
+backup         the target in BIGBROTR_BACKUP_URL of .env, to restore from
                first write secrets/backup_credentials, mode 0600
+               no backup of this host yet: the restore says the two ways
 keys           that of the old host: secrets/identity_key was here
 bigbrotr.toml  a placeholder until the restore puts that of the backup here
 memory         6GB for the restore; after it the size in the file of the backup

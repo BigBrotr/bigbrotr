@@ -10,7 +10,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
+use bigbrotr_core::doc::every_key_required;
 use bigbrotr_core::unix_ms;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use tokio_postgres::GenericClient;
 
@@ -53,6 +55,8 @@ text_enum! {
         Running = "running",
         Done = "done",
         Failed = "failed",
+        // A run that a check ended before its first write: nothing failed.
+        Refused = "refused",
     }
 }
 
@@ -231,6 +235,51 @@ pub async fn import(c: &impl GenericClient, run: NonZeroU16) -> Result<Option<Im
     .transpose()
 }
 
+/// The import run whose reading of its source started last, from its job row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastImport {
+    pub run: u16,
+    pub source: String,
+    pub started_ms: i64,
+    /// `None` for a run that is not `done`.
+    pub ended: Option<SystemTime>,
+    /// The new events that it has stored.
+    pub events: u64,
+    /// The `ok` of its report.
+    pub ok: Option<bool>,
+}
+
+/// `None` before the first import. A row that this build cannot read is none.
+pub async fn last_import(c: &impl GenericClient) -> Result<Option<LastImport>, Error> {
+    let at = "read the last import";
+    let row = c
+        .query_opt(
+            "SELECT substring(name FROM '^import:([0-9]+)$')::integer, checkpoint -> 'source' ->> 'name', \
+               (checkpoint ->> 'started_ms')::bigint AS started_ms, CASE WHEN state = 'done' THEN ended END, \
+               (checkpoint -> 'events' ->> 'new')::bigint, \
+               CASE WHEN state = 'done' THEN (checkpoint -> 'report' ->> 'ok')::boolean END \
+             FROM job WHERE name ~ '^import:[0-9]+$' AND checkpoint ? 'started_ms' \
+             ORDER BY started_ms DESC, id DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    row.map(|r| {
+        let run: i32 = get(&r, 0, at)?;
+        let (source, started_ms): (Option<String>, i64) = (get(&r, 1, at)?, get(&r, 2, at)?);
+        let events: Option<i64> = get(&r, 4, at)?;
+        Ok(LastImport {
+            run: u16::try_from(run).unwrap_or(0),
+            source: source.unwrap_or_default(),
+            started_ms,
+            ended: get(&r, 3, at)?,
+            events: u64::try_from(events.unwrap_or(0)).unwrap_or(0),
+            ok: get(&r, 5, at)?,
+        })
+    })
+    .transpose()
+}
+
 /// Deletes the job row of the import run `run`, by which `import` finds the run of a source again: the next import of
 /// the same source is then a new run (docs/spec/data.md#prune).
 pub async fn forget_import(c: &impl GenericClient, run: NonZeroU16) -> Result<(), Error> {
@@ -315,6 +364,17 @@ pub async fn start(
         .await
         .map_err(pg_error(step.clone()))?;
     get(&row, 0, &step)
+}
+
+/// `args.id` of the row `id` becomes `backup`: the backup that its run makes.
+pub async fn backup_of(c: &impl GenericClient, id: i64, backup: &str) -> Result<(), Error> {
+    c.execute(
+        "UPDATE job SET args = jsonb_set(args, '{id}', to_jsonb($2::text)) WHERE id = $1",
+        &[&id, &backup],
+    )
+    .await
+    .map_err(pg_error("name the backup of a job row"))?;
+    Ok(())
 }
 
 /// The rows of `name` that a run starting at `at` answers: each `queued` one, and each `running` one, whose process is
@@ -504,24 +564,76 @@ impl Cycle {
     }
 }
 
-/// The row `id` of a `backup run` or a `backup verify` ended at `at`: `failed` with its `error`, else `done`. `cycle` is
-/// the verify cycle after it; `None` when the run knows no newest backup. `waits`: what a verify waits for with proofs left.
+// docs/spec/cli.md#status, "Parts".
+/// What the target holds and has room for, as a backup run left it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct TargetRoom {
+    /// The bytes of every file at the target.
+    pub used_bytes: u64,
+    /// Null for a target that gives no such figure: an object store.
+    pub free_bytes: Option<u64>,
+    /// About the bytes in 30 days, when each day writes as much as the days since the oldest backup; null before the
+    /// backups span a day.
+    pub in_30_days_bytes: Option<u64>,
+}
+
+/// How a `backup run` or a `backup verify` ended, for its row.
+#[derive(Clone, Debug, Default)]
+pub struct BackupEnd<'a> {
+    /// The verify cycle after the run; `None` when the run knows no newest backup.
+    pub cycle: Option<Cycle>,
+    /// What a verify waits for with proofs left.
+    pub waits: Option<&'a str>,
+    pub room: Option<TargetRoom>,
+    /// `None`: the run is `done`.
+    pub error: Option<BackupError<'a>>,
+}
+
+/// Why a run is not `done`.
+#[derive(Clone, Copy, Debug)]
+pub struct BackupError<'a> {
+    pub text: &'a str,
+    /// The ways on, for a person.
+    pub fix: &'a [String],
+    /// A check ended the run before its first write: it is `refused`, not `failed`.
+    pub refused: bool,
+}
+
+impl BackupEnd<'_> {
+    fn state(&self) -> State {
+        match self.error {
+            None => State::Done,
+            Some(BackupError { refused: true, .. }) => State::Refused,
+            Some(_) => State::Failed,
+        }
+    }
+
+    /// The checkpoint of the row. A text of PostgreSQL holds no NUL, and an engine error can hold a whole statement.
+    fn checkpoint(&self) -> String {
+        let text =
+            |t: &str| -> String { t.chars().filter(|c| *c != '\0').take(ERROR_CHARS).collect() };
+        serde_json::json!({
+            "cycle": self.cycle,
+            "waits": self.waits,
+            "room": self.room,
+            "error": self.error.map(|e| text(e.text)),
+            "fix": self.error.map(|e| e.fix.iter().map(|f| text(f)).collect::<Vec<_>>()),
+        })
+        .to_string()
+    }
+}
+
+/// The row `id` of a `backup run` or a `backup verify` ended at `at` as `end` says.
 pub async fn end_backup(
     c: &impl GenericClient,
     id: i64,
     at: SystemTime,
-    cycle: Option<Cycle>,
-    waits: Option<&str>,
-    error: Option<&str>,
+    end: &BackupEnd<'_>,
 ) -> Result<(), Error> {
-    let state = if error.is_none() {
-        State::Done
-    } else {
-        State::Failed
-    };
     c.execute(
         "UPDATE job SET state = $2, ended = $3, checkpoint = $4::text::jsonb WHERE id = $1",
-        &[&id, &state.as_str(), &at, &backup_end(cycle, waits, error)],
+        &[&id, &end.state().as_str(), &at, &end.checkpoint()],
     )
     .await
     .map_err(pg_error("end the job row of a backup"))?;
@@ -529,26 +641,36 @@ pub async fn end_backup(
 }
 
 /// The SQL condition of a row that engines with no record hold too, so a restore takes them as empty: the `done` row of
-/// a rewrite, which `migrate` writes on tables with no part (`migrations::rewrite`), and a refused `backup run`
-/// (`backup_refused`), which names no backup. Never NULL.
-pub(crate) const OF_NO_RECORD: &str = "(state = 'done' AND starts_with(name, 'migrate:') OR name = 'backup' \
-    AND state = 'failed' AND args ->> 'by' IS NOT DISTINCT FROM 'backup run' AND args ->> 'id' IS NULL)";
+/// a rewrite, which `migrate` writes on tables with no part (`migrations::rewrite`), and a refused run, which wrote
+/// nothing. Never NULL.
+pub(crate) const OF_NO_RECORD: &str =
+    "(state = 'done' AND starts_with(name, 'migrate:') OR state = 'refused')";
 
-/// A `backup run` refused at `at` before it took the job lock: a row that is `failed` with its `error` and names no
+/// A `backup run` refused at `at` before it took the job lock, for `error` with the ways on `fix`: a row that names no
 /// backup.
 pub async fn backup_refused(
     c: &impl GenericClient,
     at: SystemTime,
     error: &str,
+    fix: &[String],
 ) -> Result<(), Error> {
+    let end = BackupEnd {
+        error: Some(BackupError {
+            text: error,
+            fix,
+            refused: true,
+        }),
+        ..BackupEnd::default()
+    };
     c.execute(
         "INSERT INTO job (name, args, state, started, ended, checkpoint) \
-         VALUES ($1, jsonb_build_object('by', $2::text), 'failed', $3, $3, $4::text::jsonb)",
+         VALUES ($1, jsonb_build_object('by', $2::text), $3, $4, $4, $5::text::jsonb)",
         &[
             &BACKUP,
             &BACKUP_RUN,
+            &end.state().as_str(),
             &at,
-            &backup_end(None, None, Some(error)),
+            &end.checkpoint(),
         ],
     )
     .await
@@ -556,12 +678,13 @@ pub async fn backup_refused(
     Ok(())
 }
 
-/// The checkpoint of a row `backup` at its end. A text of PostgreSQL holds no NUL, and an engine error can hold a whole
-/// statement.
-fn backup_end(cycle: Option<Cycle>, waits: Option<&str>, error: Option<&str>) -> String {
-    let error: Option<String> =
-        error.map(|e| e.chars().filter(|c| *c != '\0').take(ERROR_CHARS).collect());
-    serde_json::json!({ "cycle": cycle, "waits": waits, "error": error }).to_string()
+/// Forgets when the daily backup of maintain ran last, so the next one is due at once. After a restore that time is of the
+/// old installation, and only the first backup of the new one shows whether the target is its own.
+pub(crate) async fn backup_is_due(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute("DELETE FROM job WHERE name = 'maintain:backup'", &[])
+        .await
+        .map_err(pg_error("forget the daily backup of the old installation"))?;
+    Ok(())
 }
 
 /// Whether the shipped list of `release` was seeded.
@@ -768,7 +891,7 @@ async fn jobs_done(
 pub struct BackupRun {
     /// `args.by`: `backup run` or `backup verify`.
     pub by: String,
-    /// The backup that it worked on; `None` for a run refused before it had one.
+    /// The backup that it worked on.
     pub id: Option<String>,
     pub started: SystemTime,
     /// `None`: it runs, or its process died and no later run has ended its row.
@@ -778,6 +901,17 @@ pub struct BackupRun {
     pub error: Option<String>,
     /// What a verify waits for with proofs left: the partition with no room, or the governor.
     pub waits: Option<String>,
+}
+
+/// A command of the backups that a check ended before its first write.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refusal {
+    /// `backup run` or `backup verify`.
+    pub by: String,
+    pub at: SystemTime,
+    pub error: String,
+    /// The ways on.
+    pub fix: Vec<String>,
 }
 
 /// A partition or a PostgreSQL file whose last proof failed, until the next backup starts it again (`chain_bad`): its
@@ -798,7 +932,12 @@ pub struct BackupStatus {
     /// The end of the newest `backup run` that is `done`, by the rule of `BackupFacts::done_at`, and its backup.
     pub last_ok: Option<(SystemTime, Option<String>)>,
     /// The row of each of the two commands that ended last, by the clock of the read, and that of a run with no end yet.
+    /// A refused run is none of them: it did not start.
     pub runs: Vec<BackupRun>,
+    /// The last command, when it was refused and no run of the same command ended after it.
+    pub refused: Option<Refusal>,
+    /// The room of the target after the last run that read it.
+    pub room: Option<TargetRoom>,
     /// The verify cycle as the last run that knew the newest backup left it; `None` before one.
     pub cycle: Option<Cycle>,
     /// The time of the newest failed proof, and how many partitions and files have one.
@@ -806,6 +945,24 @@ pub struct BackupStatus {
     pub failures: u64,
     /// The newest of them.
     pub failed: Vec<FailedProof>,
+}
+
+/// The object `key` of the checkpoint of the last command of the backups that wrote one.
+async fn left_by_a_run<T: serde::de::DeserializeOwned>(
+    c: &impl GenericClient,
+    key: &str,
+    at: &str,
+) -> Result<Option<T>, Error> {
+    let row = c
+        .query_opt(
+            "SELECT checkpoint -> $2 FROM job WHERE name = $1 \
+               AND jsonb_typeof(checkpoint -> $2) = 'object' ORDER BY id DESC LIMIT 1",
+            &[&BACKUP, &key],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    let value = row.map_or(Ok(None), |r| json(&r, 0, at))?;
+    Ok(value.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 /// The rows of `Coordination::backup_status`, on a transaction whose statements read one committed state.
@@ -825,7 +982,7 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
         .query(
             "SELECT DISTINCT ON (args ->> 'by', ended IS NULL) args ->> 'by', args ->> 'id', started, ended, state, \
                checkpoint ->> 'error', checkpoint ->> 'waits' \
-             FROM job WHERE name = $1 AND args ->> 'by' IS NOT NULL AND started IS NOT NULL \
+             FROM job WHERE name = $1 AND args ->> 'by' IS NOT NULL AND started IS NOT NULL AND state <> 'refused' \
              ORDER BY args ->> 'by', ended IS NULL, ended > $2, ended DESC, id DESC",
             &[&BACKUP, &now],
         )
@@ -844,16 +1001,30 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
             })
         })
         .collect::<Result<_, Error>>()?;
-    let cycle = c
+    let refused = c
         .query_opt(
-            "SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
-               AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1",
-            &[&BACKUP],
+            "SELECT args ->> 'by', ended, coalesce(checkpoint ->> 'error', ''), \
+               ARRAY(SELECT jsonb_array_elements_text(checkpoint -> 'fix')) \
+             FROM job AS r WHERE name = $1 AND state = 'refused' AND args ->> 'by' IS NOT NULL AND ended <= $2 \
+               AND jsonb_typeof(checkpoint -> 'fix') = 'array' \
+               AND NOT EXISTS (SELECT 1 FROM job AS later WHERE later.name = $1 AND later.state IN ('done', 'failed') \
+                 AND later.args ->> 'by' = r.args ->> 'by' AND later.ended > r.ended AND later.ended <= $2) \
+             ORDER BY ended DESC, id DESC LIMIT 1",
+            &[&BACKUP, &now],
         )
         .await
         .map_err(pg_error(at))?
-        .map_or(Ok(None), |r| json(&r, 0, at))?
-        .and_then(|v| serde_json::from_value(v).ok());
+        .map(|r| {
+            Ok::<_, Error>(Refusal {
+                by: get(&r, 0, at)?,
+                at: get(&r, 1, at)?,
+                error: get(&r, 2, at)?,
+                fix: get(&r, 3, at)?,
+            })
+        })
+        .transpose()?;
+    let cycle = left_by_a_run(c, "cycle", at).await?;
+    let room = left_by_a_run(c, "room", at).await?;
     let failed = c
         .query(
             "SELECT tbl, partition, backup, proven_at, detail, count(*) OVER () FROM backup_proof \
@@ -878,6 +1049,8 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
     Ok(BackupStatus {
         last_ok,
         runs,
+        refused,
+        room,
         cycle,
         last_failure: failed.first().map(|f| f.at),
         failures: u64::try_from(failures).unwrap_or(0),
@@ -886,6 +1059,14 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
 }
 
 impl Coordination {
+    pub async fn last_import(&self) -> Result<Option<LastImport>, Error> {
+        self.run(Again::Always, |c| async move {
+            let last = last_import(&c).await;
+            (c, last)
+        })
+        .await
+    }
+
     /// How far the jobs of maintain are at `now`; `tables`: those of the day job of this build. A row of another table
     /// does not count.
     pub async fn jobs_done(&self, tables: &[&str], now: SystemTime) -> Result<JobsDone, Error> {

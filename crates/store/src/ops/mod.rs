@@ -250,7 +250,7 @@ pub enum OpsReport {
     Restore(Box<restore::RestoreDoc>),
 }
 
-/// What a command that runs long says before its first step: its plan, whose last line is `stop`
+/// What a command says before its first step. One that runs long gives its plan, whose last line is `stop`
 /// (docs/spec/cli.md#output).
 #[derive(Debug)]
 pub enum Plan {
@@ -258,19 +258,31 @@ pub enum Plan {
     Restore(Box<restore::PlanDoc>),
     /// Of a command whose one choice is on its command line.
     Stop(Stop),
+    /// Of `backup run` that found a backup of this minute: its own starts at this time, unix seconds.
+    NextMinute(i64),
 }
 
 /// The caller of a command takes its plan here, to print it before the work starts.
 pub type Begin<'a> = &'a mut (dyn FnMut(&Plan) + Send);
 
 impl OpsCmd {
-    /// The document types of these commands, and `BACKUP.json` (`backup`), the manifest that `backup run` writes at the
-    /// target, for `bigbrotr schema json`.
+    /// The document types of these commands, and the files at a backup target, `BACKUP.json` (`backup`), `PROOF.json`
+    /// (`backup.proof`) and `INSTALLATION.json` (`backup.installation`), for `bigbrotr schema json`.
     pub const DOCUMENTS: &[Document] = &[
         Document {
             name: "backup",
             major: 1,
             schema: schema_of::<backup::manifest::Manifest>,
+        },
+        Document {
+            name: "backup.installation",
+            major: 1,
+            schema: schema_of::<backup::owner::OwnerDoc>,
+        },
+        Document {
+            name: "backup.proof",
+            major: 1,
+            schema: schema_of::<backup::proof::ProofDoc>,
         },
         Document {
             name: "backup.run",
@@ -418,7 +430,8 @@ impl OpsReport {
 /// steps. A release run passes `Hooks::default()`; only the testkit entries of the commands build another.
 pub struct Hooks<'a, P> {
     /// In place of the bound of the command's wait: doctor's wait for the epoch in flight, prune's wait for the writer
-    /// of collect to stop, compaction's wait for the parts that a rewrite replaced.
+    /// of collect to stop, compaction's wait for the parts that a rewrite replaced, the wait of a backup for the next
+    /// minute.
     pub bound: Option<Duration>,
     pub halt: Option<Halt<'a, P>>,
 }

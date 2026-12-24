@@ -48,9 +48,9 @@ pub use candidates::{Candidate, Candidates};
 pub use collection::Collections;
 pub use cursor::RelayPlace;
 pub use door::{Door, Limit, Limits};
-pub use event::{Found, Plan};
+pub use event::{Found, Head, Plan, Seen};
 pub use evidence::{LimitedCount, limited_rounds};
-pub use page::EventRelayFilter;
+pub use page::{EventRelayFilter, FirstRelays};
 pub use pages::{CheckFilter, SessionFilter};
 pub use registry::{Collect, Relays, silent};
 pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, silent_word};
@@ -172,13 +172,55 @@ pub async fn event_with(
     event_in(store.into(), input, at_ms, now_ms, hooks).await
 }
 
+/// `event` in two reads that a caller can put beside others: first this one, then `event_seen`.
+pub async fn event_head(
+    door: impl Into<Door<'_>>,
+    input: &Input,
+    at_ms: Option<i64>,
+    now_ms: i64,
+) -> Result<Head, LookupError> {
+    let door = door.into();
+    door.within(head_in(door, input, at_ms, now_ms, Hooks::default()))
+        .await
+}
+
+/// Where the event of `head` was seen, with its first `limit` relays, both from one read of each view.
+pub async fn event_seen(
+    door: impl Into<Door<'_>>,
+    head: &Head,
+    limit: usize,
+) -> Result<(Seen, FirstRelays), LookupError> {
+    let door = door.into();
+    let (seen, first) = door.within(seen_in(door, head, Some(limit))).await?;
+    let first = first.unwrap_or_else(|| FirstRelays {
+        items: Vec::new(),
+        has_more: false,
+        declared: Vec::new(),
+    });
+    Ok((seen, first))
+}
+
 async fn event_in(
     door: Door<'_>,
     input: &Input,
     at_ms: Option<i64>,
     now_ms: i64,
-    mut hooks: Hooks<'_, ()>,
+    hooks: Hooks<'_, ()>,
 ) -> Result<Found, LookupError> {
+    let head = head_in(door, input, at_ms, now_ms, hooks).await?;
+    let (seen, _) = seen_in(door, &head, None).await?;
+    let Head { mut doc, plan, .. } = head;
+    seen.fill(&mut doc);
+    Ok(Found { doc, plan })
+}
+
+async fn head_in(
+    door: Door<'_>,
+    input: &Input,
+    at_ms: Option<i64>,
+    now_ms: i64,
+    mut hooks: Hooks<'_, ()>,
+) -> Result<Head, LookupError> {
     let reads = Reads::of(door).await?;
     let (at_ms, before) = reads.start(at_ms, now_ms).await?;
     hooks.reached(|()| true).await;
@@ -190,34 +232,47 @@ async fn event_in(
         Input::Address(c) => (reads.current(c).await?, Plan::Address),
         Input::Author(_) => return Err(LookupError::NotAnEvent),
     };
-    let doc = reads.document(body, at_ms, true).await?;
+    Ok(Head {
+        doc: reads.bare(body).await?,
+        plan,
+        at_ms,
+        before,
+    })
+}
+
+async fn seen_in(
+    door: Door<'_>,
+    head: &Head,
+    limit: Option<usize>,
+) -> Result<(Seen, Option<FirstRelays>), LookupError> {
+    if head.doc.provenance == Provenance::Off {
+        return Ok((Seen::not_recorded(), None));
+    }
+    let reads = Reads::of(door).await?;
+    let (seen, first) = reads.seen(&head.doc.event, head.at_ms, limit).await?;
     // An address finds its body by the key of `events`, and the views its sightings and presence through `id_index`. An
     // event with no sighting can have none, or the index hides them: only the row of the event there tells.
-    if plan == Plan::Address && doc.provenance == Provenance::All && doc.sightings.is_none() {
-        match reads.by_id(&doc.event.id, &before).await {
+    if head.plan == Plan::Address && seen.sightings.is_none() {
+        match reads.by_id(&head.doc.event.id, &head.before).await {
             Ok(_) | Err(LookupError::NotFound) => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(Found { doc, plan })
+    Ok((seen, first))
 }
 
 /// The slow door of `event --scan --since D` (docs/spec/cli.md#event): reads `events` by `created_at` from `since`
 /// (Unix seconds), with no `id_index`, so it answers while the id index is rebuilt. The sightings, the presence and
 /// the write relays read through `id_index` (the lookup views), so they are `null` in its document. It reads whole
 /// months, so no request limits it: the profile of the ClickHouse user holds (docs/spec/api.md#budget).
-pub async fn event_scan(
-    store: &Store,
-    id: &EventId,
-    since: u64,
-    at_ms: Option<i64>,
-    now_ms: i64,
-) -> Result<Found, LookupError> {
+pub async fn event_scan(store: &Store, id: &EventId, since: u64) -> Result<Found, LookupError> {
     let reads = Reads::of(store.into()).await?;
-    let at_ms = reads.at(at_ms, now_ms).await?;
-    let body = reads.scan(id, since).await?;
+    let mut doc = reads.bare(reads.scan(id, since).await?).await?;
+    if doc.provenance == Provenance::Off {
+        Seen::not_recorded().fill(&mut doc);
+    }
     Ok(Found {
-        doc: reads.document(body, at_ms, false).await?,
+        doc,
         plan: Plan::Scan,
     })
 }

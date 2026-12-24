@@ -1,17 +1,19 @@
 //! A file of signed NIP-01 events, one per line, plain or `.zst`, as the source of an import (docs/spec/cli.md#import).
 
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read as _, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::RelayId;
 use bigbrotr_core::verify::Reject;
+use bigbrotr_core::{KindPolicy, RelayId};
 use bigbrotr_store::writer::Block;
+use serde::Deserialize;
 use serde::de::IgnoredAny;
 
 use super::admit::{self, Admission, Read, placeholder_sighting};
 use super::rejects::Rejects;
-use super::report::Tally;
+use super::report::{Levels, Tally};
 use crate::io::Stop;
 use crate::io::folder::sha256;
 
@@ -96,6 +98,35 @@ impl Dump {
             limit: limit.saturating_add(AROUND_EVENT),
             at,
         })
+    }
+
+    /// What the levels of `policy` do to the events of the file. A line that is no event is in no count.
+    pub(super) async fn levels(
+        &self,
+        policy: &KindPolicy,
+        max_event_size: u32,
+    ) -> Result<Levels, Stop> {
+        #[derive(Deserialize)]
+        struct Head<'a> {
+            kind: u16,
+            #[serde(borrow)]
+            content: Cow<'a, str>,
+        }
+        let mut levels = Levels::default();
+        let mut lines = self.lines(0, max_event_size).await.map_err(Stop::Disk)?;
+        let mut read = 0_u32;
+        while let Some(line) = lines.next().map_err(Stop::Disk)? {
+            if !line.over
+                && let Ok(head) = serde_json::from_slice::<Head<'_>>(&line.bytes)
+            {
+                levels.add(policy, head.kind, head.content.len(), 1);
+            }
+            read = read.wrapping_add(1);
+            if read.is_multiple_of(4096) {
+                tokio::task::yield_now().await;
+            }
+        }
+        Ok(levels)
     }
 
     /// Whether the file is a dump: its first line is a JSON object, or it has no line.
@@ -195,7 +226,7 @@ impl Lines {
                 Err((why, raw)) => {
                     tally.out(&why);
                     if !matches!(why, Reject::Skipped { .. }) {
-                        rejects.line(n, &why, raw.as_deref())?;
+                        rejects.line(n, why.reason(), raw.as_deref())?;
                     }
                 }
             }

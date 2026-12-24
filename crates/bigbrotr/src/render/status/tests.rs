@@ -4,11 +4,12 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, Missing, MissingWord, NextJob, Pending,
-    RoleState, Sightings, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, Imported, Missing, MissingWord, NextJob,
+    Pending, RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
+use bigbrotr_store::pg::rows::job::TargetRoom;
 use serde_json::{Value, json};
 
 use super::super::census::{self, tests::example as census_doc};
@@ -19,7 +20,7 @@ use super::super::screens::{PIPE, Reference, TTY};
 use super::*;
 use crate::cli::Style;
 use crate::config::DiskFreeMin;
-use crate::status::backup::{BackupDoc, FailedProof, Running};
+use crate::status::backup::{BackupDoc, FailedProof, RefusedRun, Running};
 use crate::status::parts::{
     CollectDoc, DayTransfer, DiskDoc, HistoryDoc, Input, Parts as _, StageLimits,
 };
@@ -540,7 +541,7 @@ fn good_backup(first: bool) -> BackupDoc {
     doc.fix.clear();
     if first {
         (doc.run, doc.verify_run, doc.last_ok, doc.last_ok_ms) = (None, None, None, None);
-        (doc.cycle, doc.last_proven_ms) = (None, None);
+        (doc.cycle, doc.last_proven_ms, doc.room) = (None, None, None);
     }
     doc
 }
@@ -552,6 +553,33 @@ fn late_backup() -> BackupDoc {
     verify.waits = None;
     doc.run = Some(verify.clone());
     doc.fix.truncate(1);
+    doc
+}
+
+/// The first days of an installation: no check has reached every partition.
+fn unproven_backup(left: u64) -> BackupDoc {
+    let mut doc = good_backup(false);
+    doc.last_proven_ms = None;
+    doc.cycle.as_mut().unwrap().unproven = left;
+    doc
+}
+
+/// A restored record beside the target of the old machine, on a disk that is full in a week.
+fn refused_backup() -> BackupDoc {
+    let mut doc = good_backup(false);
+    doc.target = Some("file".to_owned());
+    doc.room = Some(TargetRoom {
+        used_bytes: 1_204_000_000_000,
+        free_bytes: Some(12_000_000_000),
+        in_30_days_bytes: Some(1_310_000_000_000),
+    });
+    doc.refused = Some(RefusedRun {
+        command: "backup run".to_owned(),
+        at_ms: NOW - 3_600_000,
+        error: "the backup target holds the backups of another installation; nothing was written"
+            .to_owned(),
+    });
+    doc.fix = vec![bigbrotr_store::ops::backup::owner::ways()];
     doc
 }
 
@@ -634,6 +662,8 @@ pub(in crate::render) fn failed_backup() -> BackupDoc {
             "ended_ms": NOW - 30 * hour, "error": null,
             "waits": "events/202704 needs 26.0 GB above the history guard (100.0 GB free, history stops at 86.0 GB)"
         },
+        "refused": null,
+        "room": { "used_bytes": 1_204_000_000_000_u64, "free_bytes": null, "in_30_days_bytes": 1_310_000_000_000_u64 },
         "cycle": { "cycle": 3, "done": 41, "total": 112, "unproven": 0 }, "last_failure_ms": null, "failures": 0, "failed": [],
         "fix": ["bigbrotr backup run", "bigbrotr status disk"]
     }))
@@ -659,6 +689,7 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     ];
     let (screen, stopped, _, room_left, paused_hosts) = monitor(true);
     all.push(first("status/monitor", &screen));
+    all.push(first("status/imports", &only_imports()));
     let part = "bigbrotr status collect";
     all.push(Reference::new(
         "status/collect-monitor",
@@ -738,6 +769,9 @@ pub(in crate::render) fn references() -> Vec<Reference> {
     for (name, doc) in [
         ("status/backup", good_backup(false)),
         ("status/backup-first", good_backup(true)),
+        ("status/backup-unproven", unproven_backup(112)),
+        ("status/backup-in-part", unproven_backup(70)),
+        ("status/backup-refused", refused_backup()),
         ("status/backup-none", no_backup()),
         ("status/backup-late", late_backup()),
         ("status/backup-late-proof", late_proof()),
@@ -878,6 +912,14 @@ fn largest_first_screen() -> StatusDoc {
         alert("RecordPartBroken", "x"),
     ]);
     doc.verdict.value = Some("a value of many words ".repeat(12));
+    doc.imported = Some(Imported {
+        import_id: u16::MAX,
+        source: format!("export:{}", "wide".repeat(16)),
+        started_ms: 1,
+        ended_ms: None,
+        events: LARGEST,
+        ok: None,
+    });
     doc.warnings.clone_from(&doc.alerts);
     let ended = doc.alerts_ended.as_mut().unwrap();
     *ended = vec![ended[0].clone(); 5];
@@ -1369,6 +1411,58 @@ fn monitor(left: bool) -> (StatusDoc, CollectDoc, HistoryDoc, DiskDoc, RelaysDoc
     (first, v.collect_part(), v.history_part(), disk, relays)
 }
 
+/// The first screen of an installation that names no relay, an hour after its third import.
+fn only_imports() -> StatusDoc {
+    let (mut doc, ..) = monitor(false);
+    doc.imported = Some(Imported {
+        import_id: 3,
+        source: "export:Alice \u{202e}archive".to_owned(),
+        started_ms: NOW - 2 * 3_600_000,
+        ended_ms: Some(NOW - 3_600_000),
+        events: 2_143_008,
+        ok: Some(true),
+    });
+    doc
+}
+
+// Property: the first screen shows the last import: whether it ended, whether rows were left out, and its source with no
+// character that moves the text. Where collect runs, the line stands until a day after the end, and before the first
+// epoch `stored` says that nothing came from relays. Source of truth: docs/spec/cli.md#status, the row `import`.
+#[test]
+fn the_last_import() {
+    let line = |doc: &StatusDoc| -> Vec<String> {
+        let text = status(doc, &PIPE);
+        assert!(!text.contains('\u{202e}'), "{text}");
+        let of = |l: &str| Some(l.strip_prefix("import\t")?.to_owned());
+        text.lines().filter_map(of).collect()
+    };
+    let mut doc = only_imports();
+    let of = "run 3 of export:Alice \\u{202e}archive\t2143008 new events";
+    assert_eq!(line(&doc), [format!("{of}\t1 h ago")]);
+    let import = doc.imported.as_mut().unwrap();
+    import.ok = Some(false);
+    assert_eq!(
+        line(&doc),
+        [format!("{of}\trows were left out warning:\t1 h ago")]
+    );
+    let import = doc.imported.as_mut().unwrap();
+    (import.ended_ms, import.ok) = (None, None);
+    assert_eq!(line(&doc), [format!("{of}\tnot ended, started 2 h ago")]);
+
+    let mut first = first_start();
+    first.seen = None;
+    first.imported = only_imports().imported;
+    let text = status(&first, &PIPE);
+    assert!(
+        text.contains("\nstored\tnothing from relays yet\n"),
+        "{text}"
+    );
+    for (age_ms, shown) in [(86_400_000, 1), (86_400_001, 0)] {
+        first.imported.as_mut().unwrap().ended_ms = Some(first.as_of_ms - age_ms);
+        assert_eq!(line(&first).len(), shown, "{age_ms}");
+    }
+}
+
 // Property: while a prune has collect wait, each part that is about collect says that it waits and goes on by itself: it
 // gives no command, and none says that nothing was deleted, for the prune deletes. Source of truth:
 // docs/spec/collect.md#prune-pause.
@@ -1423,10 +1517,7 @@ fn no_collect_is_to_run() {
         assert_eq!(answer(&collect(&collects, &TTY)), nothing);
         assert_eq!(answer(&history(&histories, &TTY)), nothing);
         let disk = disk(&disks, &TTY);
-        assert!(
-            disk.contains("\ncollect   does not run: every kind is skip\n"),
-            "{disk}"
-        );
+        assert!(disk.contains("\ncollect   does not run\n"), "{disk}");
         let relays = relays_part(&relays, &TTY);
         assert!(answer(&relays).starts_with(NO_COLLECT), "{relays}");
         assert_eq!(lines_of(&relays, "waiting").len(), 1, "{relays}");

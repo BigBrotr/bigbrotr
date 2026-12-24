@@ -75,9 +75,14 @@ impl Cursor {
         })
     }
 
+    /// Whether the cursor was made for `filter`.
+    pub(crate) fn is_of(&self, filter: &Filter) -> bool {
+        self.hash == filter.hash()
+    }
+
     /// The position, when the cursor was made for `filter`; else `400 cursor-filter-mismatch`.
     pub(crate) fn key(&self, filter: &Filter) -> Result<Key, ReadError> {
-        if self.hash != filter.hash() {
+        if !self.is_of(filter) {
             Err(ReadError::CursorFilterMismatch)
         } else if self.bounds.len() != filter.written.len() {
             Err(not_one())

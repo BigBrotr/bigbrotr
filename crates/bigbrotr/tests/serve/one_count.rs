@@ -1,7 +1,9 @@
 //! One count of sightings on every surface (docs/spec/statistics.md#sighting-count).
 
 use std::net::SocketAddr;
+use std::time::SystemTime;
 
+use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
@@ -86,6 +88,16 @@ impl Surfaces {
         ] {
             assert!(text.contains(says), "{surface} does not say {says}: {text}");
         }
+        // The home has one line for it, of what is there.
+        let home = words(&self.served("/"));
+        let line = want["count"].as_u64().map(|count| {
+            let until = want["as_of"].as_str().map(|day| format!(" up to {day}"));
+            format!("on relays: {count} sightings{}", until.unwrap_or_default())
+        });
+        match line {
+            Some(line) => assert!(home.contains(&line), "/ does not say {line}: {home}"),
+            None => assert!(!home.contains("on relays:"), "{home}"),
+        }
     }
 }
 
@@ -94,6 +106,17 @@ fn words(html: &str) -> String {
     let parts = html.split('<');
     let text = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
     text.collect::<String>().replace("&nbsp;", " ")
+}
+
+/// collect has written, so the home has its tile of the stored events.
+async fn collected(db: &TempDb) {
+    let added = seen::Added {
+        events: 3,
+        relays: vec![1],
+        ins: u16::try_from(record::now_ms() / DAY).unwrap(),
+        at: SystemTime::now(),
+    };
+    seen::add(db.postgres(), &added).await.unwrap();
 }
 
 /// The UTC day of `ms`, by PostgreSQL.
@@ -110,7 +133,7 @@ fn none(word: &str) -> Value {
                                             "span_s": word } })
 }
 
-/// Property (#2735, row 12): `status`, `/v1/status`, its page and `doctor` give one number of sightings with one day,
+/// Property (#2735, row 12): `status`, `/v1/status`, its page, the home and `doctor` give one number of sightings with one day,
 /// and the relays, the first and the last arrival and the span of the same day, whatever rows the table `sightings`
 /// has: the numbers here are none of its counts. A later day replaces all of it together. An installation whose
 /// provenance was always off says `not_recorded`, never 0; an import has relays and no time. Race: while `relay_span`
@@ -132,6 +155,7 @@ async fn sightings_are_one_count() {
         ))
         .await;
     };
+    collected(&db).await;
     let surfaces = Surfaces::new(&db).await;
 
     ch("INSERT INTO seen_day VALUES (20501, '2026-02-01', 4, 40, 0)").await;
@@ -206,6 +230,7 @@ async fn first_day_so_far() {
     ];
     record::registry(&db, &relays, now).await;
     super::conformance::tick(&db).await;
+    collected(&db).await;
     let ch = async |sql: &str| record::ch(&db, sql).await;
     let surfaces = Surfaces::new(&db).await;
     let so_far = |count: u64, relays: u64, times: Value| {

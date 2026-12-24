@@ -6,6 +6,7 @@
 
 mod common;
 
+use bigbrotr_query::Newest;
 use bigbrotr_store::testkit::TempDb;
 use common::{
     A1, ALL, ANSWER, Reads, T0, bodies, budget, database, direct, filter, ids_of, merge, now,
@@ -52,7 +53,10 @@ async fn no_kind_condition() {
         ),
         r#"{"limit": 500}"#.to_owned(),
     ] {
-        let page = q.events(&filter(&json), None, ANSWER).await.unwrap();
+        let page = q
+            .events(&filter(&json), Newest::OfAnyDate, None, ANSWER)
+            .await
+            .unwrap();
         assert_eq!(page.page.plan, "by_time");
         assert_eq!(page.items.as_ref().unwrap()[0].event.kind, 54_321);
         assert_eq!(ids_of(&page), expected, "{json}");
@@ -73,7 +77,10 @@ async fn never_the_whole_table() {
     let db = fixture().await;
     let q = query(&db).await;
     let reads = Reads::from_now(&db).await;
-    let page = q.events(&filter("{}"), None, ANSWER).await.unwrap();
+    let page = q
+        .events(&filter("{}"), Newest::OfAnyDate, None, ANSWER)
+        .await
+        .unwrap();
     assert_eq!(page.page.plan, "by_time");
     assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let reads = reads.of(&db, "by_time").await;
@@ -88,7 +95,10 @@ async fn sliced_inside_budget() {
     let db = fixture().await;
     let q = query(&db).await;
     let reads = Reads::from_now(&db).await;
-    let page = q.events(&filter("{}"), None, budget(20_000)).await.unwrap();
+    let page = q
+        .events(&filter("{}"), Newest::OfAnyDate, None, budget(20_000))
+        .await
+        .unwrap();
     assert_eq!(ids_of(&page), direct(&db, "1").await[..100]);
     let reads = reads.so_far(&db).await;
     assert!(rows(&reads) <= 20_000, "{reads:?}");
@@ -99,7 +109,11 @@ async fn sliced_inside_budget() {
     rebuild(&db, &ALL).await;
     merge(&db, &["by_time"]).await;
     let f = filter(&format!(r#"{{"since": {}, "until": {T0}}}"#, T0 - 3_600));
-    let (estimate, fix) = too_broad(&q.events(&f, None, budget(1_000)).await.unwrap_err());
+    let (estimate, fix) = too_broad(
+        &q.events(&f, Newest::OfAnyDate, None, budget(1_000))
+            .await
+            .unwrap_err(),
+    );
     assert!(estimate.unwrap() >= 5_000, "{estimate:?}");
     assert!(fix.iter().any(|f| f == "add kinds"), "{fix:?}");
 }

@@ -164,6 +164,8 @@ pub enum ReadError {
     },
     /// `404 not-found`: the registry holds no relay of this URL.
     NoRelay { url: RelayUrl },
+    /// `404 not-found`: the URL waits for its first check, and is a relay of the registry only after it.
+    RelayWaits { url: RelayUrl },
     /// `503 no-status` or `500 status-row`: the `governor` row, which `writer` writes, gives no status.
     Status { why: Unread, writer: Service },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
@@ -381,6 +383,15 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
+            ReadError::RelayWaits { url } => {
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
+                ProblemDoc::not_found(
+                    Sought::Relay,
+                    "Not found: the census has not checked this URL yet".to_owned(),
+                    format!("{url} waits for its first check, and collect reads a relay after it"),
+                    vec!["ask again after its first check".to_owned()],
+                )
+            }
             ReadError::Status {
                 why: Unread::NoRow,
                 writer,
@@ -388,7 +399,7 @@ impl ReadError {
                 ProblemType::NoStatus,
                 format!("{} has written no status row yet", writer.name()),
                 format!(
-                    "the governor row appears at the first governor tick of {}, about 10 s after its start",
+                    "{} writes the first one about 10 s after its start",
                     writer.name()
                 ),
                 vec![writer.start(), writer.log()],
@@ -452,7 +463,8 @@ impl ReadError {
             | ReadError::QueryTooBroad { .. } => 2,
             ReadError::NotFound { .. }
             | ReadError::NotInTheGraph { .. }
-            | ReadError::NoRelay { .. } => 4,
+            | ReadError::NoRelay { .. }
+            | ReadError::RelayWaits { .. } => 4,
             ReadError::IndexIncomplete { .. }
             | ReadError::SearchBuilding { .. }
             | ReadError::NoStatistics { .. }

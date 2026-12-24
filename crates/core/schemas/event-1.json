@@ -513,6 +513,11 @@
           "const": "not_measured"
         },
         {
+          "description": "The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.",
+          "type": "string",
+          "const": "not_yet"
+        },
+        {
           "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
           "type": "string",
           "const": "not_kept_per_insert_day"
@@ -521,6 +526,11 @@
           "description": "The count does not fit the budget of the request.",
           "type": "string",
           "const": "over_budget"
+        },
+        {
+          "description": "The engine that holds it did not give it in the time that a screen waits.",
+          "type": "string",
+          "const": "not_read"
         }
       ]
     },

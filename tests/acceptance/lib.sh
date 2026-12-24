@@ -49,19 +49,6 @@ artefact() {
   echo "$d"
 }
 
-# release_build TAG: the compose.yaml and SHA256SUMS of the release TAG (for example v0.3.0) into
-# $ACC_WORK/releases/TAG (once); print that folder. The build of the tag before a stage (docs/spec/code.md#artefacts).
-release_build() {
-  need gh
-  d="$ACC_WORK/releases/$1"
-  if [ ! -e "$d/.done" ]; then
-    rm -rf "$d" && mkdir -p "$d"
-    gh release download "$1" -p compose.yaml -p SHA256SUMS -D "$d" > /dev/null 2>&1 || acc_fail "release $1 has no compose.yaml and SHA256SUMS"
-    : > "$d/.done"
-  fi
-  echo "$d"
-}
-
 # candidate [DIR]: use the build in DIR (default: the CI artefact `candidate` of the commit under test); check its
 # checksums; set CANDIDATE to DIR, IMAGE to the BigBrotr image that its compose.yaml pins and VERSION to the version of
 # its first line (docs/spec/cli.md#upgrade).
@@ -97,7 +84,7 @@ install() {
       echo "  edge: {ipam: {config: !override [{subnet: \"$sub\"}]}}"
     fi
   } > "$dir/compose.override.yaml"
-  docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work \
+  docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/run/bigbrotr" -w /run/bigbrotr \
     -v "$CANDIDATE/compose.yaml:/usr/share/bigbrotr/compose.yaml:ro" "$IMAGE" init --yes "$@" > "$dir/init.out" 2>&1 \
     || { tail -n 20 "$dir/init.out" >&2; acc_fail "init --yes in $dir failed"; }
   echo "COMPOSE_PROJECT_NAME=acc-$(basename "$dir" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9_\n-' '-')" >> "$dir/.env"
@@ -372,6 +359,19 @@ run_commit() {
   # shellcheck disable=SC2086 # the paths are words
   ch_paths=$(git diff --name-only "$rc" "$s" -- $ACC_RECORD_PATHS | head -n 3 | tr '\n' ' ')
   [ -z "$ch_paths" ] || acc_fail "the record path changed since RUN_COMMIT $rc ($ch_paths): the run starts again"
+}
+
+# run_build RUN: sets COMMIT to RUN_COMMIT, the commit whose artefacts RUN installed, when it counts for the commit under
+# test: an ancestor of it, with no change since in a build path or in the test migration.
+run_build() {
+  s=$(sha) || exit 1
+  rc=$(cat "$1/RUN_COMMIT" 2> /dev/null) || rc=""
+  echo "$rc" | grep -qxE '[0-9a-f]{40}' || acc_fail "no RUN_COMMIT in $1"
+  git merge-base --is-ancestor "$rc" "$s" 2> /dev/null || acc_fail "RUN_COMMIT $rc is not an ancestor of the commit under test $s"
+  # shellcheck disable=SC2086 # the paths are words
+  ch_paths=$(git diff --name-only "$rc" "$s" -- $ACC_BUILD_PATHS tests/upgrade | head -n 3 | tr '\n' ' ')
+  [ -z "$ch_paths" ] || acc_fail "the build changed since RUN_COMMIT $rc ($ch_paths): judge the run with COMMIT=$rc, or start it again"
+  COMMIT=$rc
 }
 
 # no_oom RUN DIR: oom_kill 0 for each service of RUN/restarts, by the marks of docs/EXIT.md#runs. First oom_kill 0 in

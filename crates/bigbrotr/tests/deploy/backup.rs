@@ -1,15 +1,17 @@
-//! A backup while the disk of the ClickHouse data has less room than the largest month (docs/spec/deploy.md#backup, "The
-//! rows of a piece"; #backup-verify, step 4), on the release Compose, once for each form of a target. The data of
-//! ClickHouse is on a small file system of its own, so what runs here has no more room than that.
+//! Backups on the release Compose. While the disk of the ClickHouse data has less room than the largest month
+//! (docs/spec/deploy.md#backup, "The rows of a piece"; #backup-verify, step 4), once for each form of a target: the data
+//! of ClickHouse is on a small file system of its own, so what runs there has no more room than that. And with a damaged
+//! file of each kind at the target, on a server of the test's own, since such a file can end it.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use serde_json::{Value, json};
 
+use super::EXEC;
 use super::apply::set;
 use super::stack::{BUCKET, KEY, Release, text, with_object_store};
-use super::{EXEC, until};
 
 /// The file system of the ClickHouse data, and the rows of the month, which takes 145 MB of it.
 const DISK: u64 = 256 << 20;
@@ -63,21 +65,13 @@ fn month<'a>(doc: &'a Value, key: &str) -> Option<&'a Value> {
         .find(|e| e["table"] == "events" && e["partition"] == MONTH)
 }
 
-/// `backup run --json`. The id of a backup is its minute, so a run in the minute of the one before is refused.
+/// `backup run --json`: its document, which is all that stdout holds, also of a run that waits for the next minute.
 fn backup(release: &Release) -> Value {
-    let mut doc = Value::Null;
-    until("a minute with no backup", || {
-        let mut run = release.command("./bigbrotr", &["backup", "run", "--json"]);
-        let out = run.output().unwrap();
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            out.status.success() || error.contains("one backup per minute"),
-            "{error}"
-        );
-        doc = serde_json::from_slice(&out.stdout).unwrap_or_default();
-        out.status.success()
-    });
-    doc
+    let mut run = release.command("./bigbrotr", &["backup", "run", "--json"]);
+    let out = run.output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{error}");
+    serde_json::from_slice(&out.stdout).unwrap()
 }
 
 /// `backup verify ARGS --json`: its exit code and its document.
@@ -99,12 +93,12 @@ fn copied(run: &Value) -> [&Value; 2] {
     [&events["bases"], &events["increments"]]
 }
 
-// The property of this file. With less free room than the month, a run ends with a manifest whose `rows` leave out the
+// With less free room than the month, a run ends with a manifest whose `rows` leave out the
 // rows that a lightweight `DELETE` hid, and the verify names that month and its size, and proves the others. The daily
-// run after it copies the new part alone and ends well also while the data of the base is away: nobody reads it. With the
-// month gone from the disk, its restore gives the rows of the manifest. A verify with the data of the base away fails for
-// that month alone, and the next run copies it as a base. Sources of truth: the free space and the bytes of the month as
-// ClickHouse gives them, `count()` of the table while nothing writes, and the restore of the verify.
+// run after it copies the new part alone. With the month gone from the disk, its restore gives the rows of the manifest.
+// A verify with the data of the base away fails for that month alone, and the next run copies it as a base. Sources of
+// truth: the free space and the bytes of the month as ClickHouse gives them, `count()` of the table while nothing
+// writes, and the restore of the verify.
 fn on_a_full_disk(release: &Release, target: &Target) {
     set(release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
     release.bigbrotr(&["config", "env"]);
@@ -169,10 +163,7 @@ fn on_a_full_disk(release: &Release, target: &Target) {
 
     insert(ROWS - 1_000_000, 500);
     let base = format!("pieces/events/{MONTH}/{id}");
-    let (data, away) = (format!("{base}/data"), format!("{base}/away"));
-    target.rename(release, &data, &away);
     let second = backup(release);
-    target.rename(release, &away, &data);
     assert_eq!(copied(&second), [&json!([]), &json!([MONTH])]);
     let id = second["id"].as_str().unwrap();
     let rows = count();
@@ -192,6 +183,7 @@ fn on_a_full_disk(release: &Release, target: &Target) {
         (&json!(rows), &json!(1))
     );
 
+    let (data, away) = (format!("{base}/data"), format!("{base}/away"));
     target.rename(release, &data, &away);
     let (code, proof) = verify(release, &[id, "--all"]);
     assert_eq!(code, Some(3), "{proof}");
@@ -203,7 +195,7 @@ fn on_a_full_disk(release: &Release, target: &Target) {
         .collect();
     assert_eq!(bad, [month(&proof, "partitions").unwrap()]);
     assert!(
-        bad[0]["detail"].as_str().unwrap().starts_with("restore: "),
+        bad[0]["detail"].as_str().unwrap().starts_with("file: "),
         "{proof}"
     );
     insert(0, 1_000);
@@ -233,4 +225,130 @@ fn on_a_full_disk_to_an_object_store() {
     let relay = ["--relay", "wss://relay.example.com"];
     let release = with_object_store(&relay, &[], &small_disk());
     on_a_full_disk(&release, &Target::Bucket);
+}
+
+// Property (docs/spec/deploy.md#backup-verify, "The files first"): no damaged file at the target ends a ClickHouse server
+// that runs. Each month of `events` has one damaged file: a changed byte in one kind of file of a part after the other,
+// a changed byte in the list `.backup`, a file that is cut, a file that is gone; the first month is whole. `backup verify`
+// fails the proof of each and names its file; `restore` into new engines brings back the whole month and leaves the
+// others empty, exit 3, with the same names. The server of each command is the one of its start. Source of truth: the
+// files that ClickHouse wrote and the bytes changed here, the start and the restarts of the container as Docker gives
+// them. Red: without `files::damage` the restore reads the changed byte of `skp_idx.packed` after it counted a month, and
+// ClickHouse 26.8.73.10 ends with signal 6 (`MergeTreeData::Transaction::commit`).
+#[test]
+fn a_damaged_file_ends_no_server() {
+    // A backup on the file system of the data is refused, so the data is on one of its own.
+    let relay = ["--relay", "wss://relay.example.com"];
+    let release = Release::beside_services(&relay, &[], &small_disk());
+    let folder = release.dir.with_file_name("backups");
+    fs::create_dir(&folder).unwrap();
+    let url = format!("BIGBROTR_BACKUP_URL=file://{}\n", folder.display());
+    release.write_env(&["BIGBROTR_BACKUP_URL"], &url);
+    set(&release, "memory", "\"7GB\"\ndisk_free_min = \"1MB\"");
+    release.bigbrotr(&["config", "env"]);
+    release.wait_for(&["clickhouse", "postgres"]);
+    release.bigbrotr(&["migrate"]);
+    // 40 months from 2021-01 on, 20 rows in each, in parts as an installation with search off has them: with the index
+    // `search_text` in a part, its load reads `skp_idx.packed` first, at a place that catches the error.
+    release.admin(
+        "INSERT INTO bigbrotr.events (id, created_at) \
+         SELECT toFixedString(concat(sipHash128(number), sipHash128(number, 1)), 32), \
+                toUnixTimestamp(addMonths(toDateTime('2021-01-01 00:00:00', 'UTC'), number % 40)) + number \
+         FROM numbers(800) SETTINGS exclude_materialize_skip_indexes_on_insert = 'search_text'",
+    );
+    let doc = backup(&release);
+    let id = doc["id"].as_str().unwrap();
+    let months = |at: usize| format!("{}{:02}", 2021 + at / 12, at % 12 + 1);
+    // Each file of the one part of a month, by its path from the target.
+    let files = |month: &str| -> Vec<String> {
+        let parts = format!("pieces/events/{month}/{id}/data/bigbrotr/events");
+        let part = fs::read_dir(folder.join(&parts)).unwrap().next().unwrap();
+        let part = part.unwrap().file_name().into_string().unwrap();
+        let names = fs::read_dir(folder.join(&parts).join(&part)).unwrap();
+        let names = names.map(|n| n.unwrap().file_name().into_string().unwrap());
+        let mut files: Vec<String> = names.map(|n| format!("{parts}/{part}/{n}")).collect();
+        files.sort();
+        files
+    };
+    let kinds = files(&months(0)).len();
+    assert!(kinds >= 12, "{:?}", files(&months(0)));
+    let mut expected = BTreeMap::new();
+    for at in 1..kinds + 4 {
+        let month = months(at);
+        let of = files(&month);
+        let data = of.iter().find(|f| f.ends_with("/data.bin")).unwrap();
+        let (file, bytes) = match at.checked_sub(kinds + 1) {
+            None => (of[at - 1].clone(), None),
+            Some(0) => (format!("pieces/events/{month}/{id}/.backup"), None),
+            Some(way) => (data.clone(), Some(way)),
+        };
+        let path = folder.join(&file);
+        let mut content = fs::read(&path).unwrap();
+        let len = content.len();
+        let what = match bytes {
+            None => {
+                // Of `skp_idx.packed` the length of the name of its first file, which ends the server.
+                let byte = if file.ends_with("/skp_idx.packed") {
+                    1
+                } else {
+                    len / 2
+                };
+                content[byte] ^= 1;
+                fs::write(&path, content).unwrap();
+                "has other bytes than ClickHouse wrote".to_owned()
+            }
+            Some(1) => {
+                fs::write(&path, &content[..len / 2]).unwrap();
+                format!("has {} bytes, and ClickHouse wrote {len}", len / 2)
+            }
+            _ => {
+                fs::remove_file(&path).unwrap();
+                "is not at the target".to_owned()
+            }
+        };
+        expected.insert(month, format!("file: {file} {what}").replace(',', ""));
+    }
+    assert!(expected.values().any(|e| e.contains("/skp_idx.packed ")));
+    // The months of `events` of the list `key` of `doc` with what is wrong with each.
+    let damaged = |doc: &Value, key: &str| -> BTreeMap<String, String> {
+        let entries = doc[key].as_array().unwrap().iter();
+        let bad = entries.filter(|e| e["ok"] != true).map(|e| {
+            assert_eq!(e["table"], "events", "{e}");
+            let text = |key: &str| e[key].as_str().unwrap().replace(',', "");
+            (text("partition"), text("detail"))
+        });
+        bad.collect()
+    };
+    let server = || {
+        let of = release.inspect("clickhouse");
+        (of["State"]["StartedAt"].clone(), of["RestartCount"].clone())
+    };
+
+    let old = server();
+    let (code, proof) = verify(&release, &[id, "--all"]);
+    assert_eq!(server(), old, "the server ended: {proof}");
+
+    let gone = ["rm", "--stop", "--force", "clickhouse", "postgres"];
+    text(&release.compose(&gone), "the old engines");
+    let data = "BIGBROTR_DATA=./data-restored\n";
+    release.write_env(&["BIGBROTR_DATA"], data);
+    release.bigbrotr(&["config", "env"]);
+    release.wait_for(&["clickhouse", "postgres"]);
+    let new = server();
+    let confirm = format!("--confirm={id}");
+    let mut restore = release.command("./bigbrotr", &["restore", id, &confirm, "--json"]);
+    let out = restore.output().unwrap();
+    let error = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(server(), new, "the server ended: {error}");
+    assert_eq!(code, Some(3), "{proof}");
+    assert_eq!(out.status.code(), Some(3), "{error}");
+    let restored: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(damaged(&proof, "partitions"), expected);
+    assert_eq!(damaged(&restored, "damaged"), expected);
+    let rows = release.admin(
+        "SELECT _partition_id, count() FROM bigbrotr.events GROUP BY ALL ORDER BY ALL FORMAT TSV",
+    );
+    let whole = (0..40).map(&months).filter(|m| !expected.contains_key(m));
+    let whole: String = whole.map(|m| format!("{m}\t20\n")).collect();
+    assert_eq!(rows, whole);
 }

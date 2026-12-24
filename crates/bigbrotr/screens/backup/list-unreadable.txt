@@ -1,0 +1,7 @@
+$ bigbrotr backup list
+backups at file:///mnt/usb/bigbrotr-backups
+BACKUP            TAG        WRITTEN  CHECK
+2027-05-16T0911Z  —                —  unreadable: damaged
+2027-05-15T0911Z  pre-0.5.0   604 MB  proven
+  take this one: bigbrotr restore 2027-05-15T0911Z --confirm=2027-05-15T0911Z
+2027-05-14T0911Z  —                —  unreadable: of bigbrotr 0.2.0, or changed

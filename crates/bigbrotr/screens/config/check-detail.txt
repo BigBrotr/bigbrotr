@@ -26,6 +26,7 @@ traffic     live about 2.2 TB a month (estimate)
             set by the largest hosts (estimate)
 estimate    about 436 to 481 B per event · history about 610 to 673 GB once
             then about 40 to 44 GB a month · history guard in about 4 years
+            a backup target needs about 730 GB, then about 44 GB a month
             (estimate; seeds.txt 2027-01-20)
 large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)

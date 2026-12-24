@@ -10,7 +10,7 @@ A BigBrotr installation
 {%- endmatch -%}
 {%- match data -%}
 {%- when Data::None -%}
-{%- when Data::NotYet -%}&nbsp;· no data yet
+{%- when Data::NotYet -%}&nbsp;· nothing collected yet
 {%- when Data::Of(at) -%}&nbsp;· data as of {{ at }}
 {%- endmatch -%}
 {%- if let Reader::Visitor = context.reader && context.leads("/about") %}&nbsp;· <a href="/about">About</a>{% endif -%}

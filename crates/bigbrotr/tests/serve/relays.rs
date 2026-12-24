@@ -121,10 +121,8 @@ async fn one_count_everywhere() {
     }
     record::pg(&db, beat).await;
     let text = home();
-    assert!(
-        text.contains("<span class=\"d\">3</span> not checked yet"),
-        "{text}"
-    );
+    let others = "not checked yet, or not sure: <span class=\"d\">3</span>";
+    assert!(text.contains(others), "{text}");
 
     record::pg(
         &db,

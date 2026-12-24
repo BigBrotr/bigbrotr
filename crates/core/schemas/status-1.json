@@ -52,7 +52,7 @@
     },
     "collects": {
       "title": "Collects",
-      "description": "The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is null because none is to run.",
+      "description": "The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and `roles.collect` is null.",
       "type": "boolean"
     },
     "config_applied": {
@@ -114,6 +114,18 @@
       "anyOf": [
         {
           "$ref": "#/$defs/Delivery"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "imported": {
+      "title": "Imported",
+      "description": "The import that started last; null with none.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Imported"
         },
         {
           "type": "null"
@@ -259,6 +271,7 @@
     "roles",
     "seen",
     "sightings",
+    "imported",
     "traffic",
     "lag",
     "disk",
@@ -481,6 +494,15 @@
           ],
           "format": "int64"
         },
+        "last_round_ms": {
+          "title": "Last round",
+          "description": "The end of its newest round of checks; null before the first.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
         "relays": {
           "title": "Relays",
           "description": "The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time of this answer, and null while the census is stopped.",
@@ -504,6 +526,7 @@
         "since_ms",
         "heartbeat_age_s",
         "last_check_ms",
+        "last_round_ms",
         "clock_offset_s",
         "relays"
       ]
@@ -952,6 +975,63 @@
       "required": [
         "days_left",
         "end"
+      ]
+    },
+    "Imported": {
+      "description": "The import that started last, from its job row.",
+      "type": "object",
+      "properties": {
+        "ended_ms": {
+          "title": "Ended",
+          "description": "null while it runs, and after a stop: the same command goes on.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "events": {
+          "title": "Events",
+          "description": "The new events that it has stored.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "import_id": {
+          "title": "Import ID",
+          "description": "The number of the import: each of its sightings has it.",
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "ok": {
+          "title": "OK",
+          "description": "Every row of the source was good; null before the end.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "source": {
+          "title": "Source",
+          "description": "The name of its source, as `imports.source` has it: a text that the source can give.",
+          "type": "string"
+        },
+        "started_ms": {
+          "title": "Started",
+          "description": "The time of the start, in Unix milliseconds.",
+          "type": "integer",
+          "format": "int64"
+        }
+      },
+      "required": [
+        "import_id",
+        "source",
+        "started_ms",
+        "ended_ms",
+        "events",
+        "ok"
       ]
     },
     "IndexStep": {
@@ -1745,7 +1825,7 @@
       "description": "A part of the installation that can be set up. An open list.",
       "oneOf": [
         {
-          "description": "No backup target.",
+          "description": "`none`: no backup target. `off`: a check refuses each backup before it starts, as after a restore.",
           "type": "string",
           "const": "backup"
         },

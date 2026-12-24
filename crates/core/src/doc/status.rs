@@ -65,14 +65,16 @@ pub struct StatusDoc {
     /// The one way to apply the files; `[]`: nothing to do.
     pub config_fix: Option<Vec<String>>,
     pub schema: SchemaVersions,
-    /// The configuration stores some kind, so a collect is to run; `false`: every kind is `skip`, and `roles.collect` is
-    /// null because none is to run.
+    /// The configuration names a relay and stores some kind, so a collect is to run; `false`: none is to run, and
+    /// `roles.collect` is null.
     pub collects: bool,
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
     /// The one count of sightings, which every surface prints.
     pub sightings: Sightings,
+    /// The import that started last; null with none.
+    pub imported: Option<Imported>,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     pub lag: Lag,
@@ -159,7 +161,7 @@ pub struct SetupGap {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SetupId {
-    /// No backup target.
+    /// `none`: no backup target. `off`: a check refuses each backup before it starts, as after a restore.
     Backup,
     /// No `notify_url`.
     Notify,
@@ -266,6 +268,24 @@ pub struct Seen {
     pub events_today: u64,
     /// The new events of the previous UTC day.
     pub events_yesterday: u64,
+}
+
+// docs/spec/data.md#import.
+/// The import that started last, from its job row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct Imported {
+    /// The number of the import: each of its sightings has it.
+    pub import_id: u16,
+    /// The name of its source, as `imports.source` has it: a text that the source can give.
+    pub source: String,
+    pub started_ms: i64,
+    /// null while it runs, and after a stop: the same command goes on.
+    pub ended_ms: Option<i64>,
+    /// The new events that it has stored.
+    pub events: u64,
+    /// Every row of the source was good; null before the end.
+    pub ok: Option<bool>,
 }
 
 // docs/spec/statistics.md#sighting-count.

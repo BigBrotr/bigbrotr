@@ -20,7 +20,7 @@
 # fixes them; the words of docs/EXIT.md "Runs"):
 # - the run: RUN_COMMIT is an ancestor of the commit under test and the record path is the same (run_commit);
 # - the setup: the `[collect] relays` list of the staging bigbrotr.toml (its install folder, the staging install
-#   /work/staging/current of docs/EXIT.md#runs) holds exactly 200 distinct URLs (compared lower case, with no trailing
+#   /data/staging/current of docs/EXIT.md#runs) holds exactly 200 distinct URLs (compared lower case, with no trailing
 #   slash); they hold at least 5 software families of tests/acceptance/data/families.tsv; at least 5 of them had an
 #   `ok` `neg` session since RUN_START (NIP-77 relays, from the run's own record), strfry and at least one other family
 #   among them;
@@ -60,7 +60,7 @@ ACC_NAME=v1.0-run72h
 . tests/acceptance/lib.sh
 need "docker compose" jq python3
 P=bigbrotr-staging
-RUN_LOG=/work/staging/run72h
+RUN_LOG=/data/staging/run72h
 RUN_S=$((72 * 3600))
 ORACLE=tests/acceptance/oracle/oracle.py
 fail() { acc_fail "$@"; }

@@ -75,8 +75,7 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
             ("the census has not come to it yet".to_owned(), None)
         }
         (MissingWord::NotMeasured, Part::Record) => (
-            "its job has not come to it yet, or a kind that it reads is stored at the level meta"
-                .to_owned(),
+            "a kind that it needs is stored without its tags, at the level meta".to_owned(),
             None,
         ),
         (MissingWord::NotYet, _) => (FIRST_COUNT.to_owned(), None),

@@ -18,6 +18,7 @@ use bigbrotr_store::ops::backup::{
     BackupCmd, ConfigFile, Point, Report, Run, RunDoc, run, run_with,
 };
 use bigbrotr_store::ops::page::Page;
+use bigbrotr_store::ops::restore;
 use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsReport};
 use bigbrotr_store::pg::rows::job::{self, State};
 use bigbrotr_store::pg::rows::repeats::{self, Table};
@@ -152,6 +153,7 @@ pub(crate) async fn clean(target: &Target) {
     for folder in ["backups", "pieces"] {
         target.remove(folder).await.unwrap();
     }
+    target.delete("INSTALLATION.json").await.unwrap();
     let left: Vec<String> = files(target).await.into_iter().map(|(p, _)| p).collect();
     assert!(left.is_empty(), "left at the target: {left:?}");
 }
@@ -338,6 +340,7 @@ pub(crate) fn plan(at: i64) -> Run {
             name: "bigbrotr.toml",
             bytes: b"[collect]\n".to_vec(),
         }],
+        take_over: false,
         lock_wait: Duration::from_secs(5),
         daily: false,
         // Half a minute at a target that is away, not the ten minutes of a command.
@@ -541,16 +544,26 @@ async fn chains_on_manifest() {
     assert!(!bad);
 
     // A chain of 29 under the piece: 30 pieces, so the next change starts a base. The manifest is the truth of the base
-    // choice, so the test writes that chain into the newest manifest.
+    // choice, so the test writes that chain into the newest manifest, with the files of the piece at the place of each.
     let mut m3 = m3;
     let at = m3
         .tables
         .iter()
         .position(|t| t.table == "events" && t.partition == "202412")
         .unwrap();
-    m3.tables[at].chain = (0..29)
-        .map(|i| format!("pieces/events/202412/old{i}"))
-        .collect();
+    let piece = m3.tables[at].piece.clone();
+    let listed = target.files(&piece).await.unwrap();
+    m3.tables[at].chain = Vec::new();
+    for day in 1..=29 {
+        let old = format!("pieces/events/202412/2026-01-{day:02}T0000Z");
+        for path in listed.keys() {
+            let bytes = target.get(path).await.unwrap().unwrap();
+            let to = path.replacen(&piece, &old, 1);
+            target.put(&to, bytes).await.unwrap();
+        }
+        m3.files.insert(old.clone(), m3.files[&piece].clone());
+        m3.tables[at].chain.push(old);
+    }
     target
         .put(
             &format!("backups/{}/BACKUP.json", m3.id),
@@ -667,7 +680,12 @@ async fn expiry_waits_for_a_running_backup() {
     let ch = db.clickhouse();
     let before: String = ch.query(status).bind(&name).fetch_one().await.unwrap();
     assert_eq!(before, "CREATING_BACKUP");
-    let next = run(db.store(), &target, plan(t0 + 60)).await.unwrap();
+    // The piece written here is at the target with no word of whose it is.
+    let over = Run {
+        take_over: true,
+        ..plan(t0 + 60)
+    };
+    let next = run(db.store(), &target, over).await.unwrap();
     let ended: String = ch.query(status).bind(&name).fetch_one().await.unwrap();
     assert_eq!(ended, "BACKUP_CREATED");
     assert_eq!(next.expiry_before.pieces, 1, "{next:?}");
@@ -906,6 +924,229 @@ async fn backup_lock_single_writer() {
     clean(&target).await;
 }
 
+/// The hooks of a run that waits for the next minute: the wait takes no time, after `then`.
+fn no_wait<'a>(then: impl Future<Output = ()> + Send + 'a) -> Hooks<'a, Point> {
+    Hooks {
+        bound: Some(Duration::ZERO),
+        ..Hooks::awaiting(Point::NextMinute, then)
+    }
+}
+
+/// The ids of the complete backups at the target, oldest first.
+async fn ids_at(target: &Target) -> Vec<String> {
+    all_manifests(target)
+        .await
+        .into_iter()
+        .map(|m| m.id)
+        .collect()
+}
+
+/// The `state` and the `id` of the `job` row of the last backup.
+async fn last_job(db: &TempDb) -> (String, Option<String>) {
+    let last =
+        "SELECT state, args ->> 'id' FROM job WHERE name = 'backup' ORDER BY id DESC LIMIT 1";
+    let row = db.postgres().query_one(last, &[]).await.unwrap();
+    (row.get(0), row.get(1))
+}
+
+// Property (docs/spec/cli.md#backup): a run that finds a backup of its minute at the target waits for the next minute
+// and makes its backup with that id and the dates of that minute: here the day after, so the backup of 35 days before
+// goes. While it waits it holds the job lock and has touched nothing at the target, and another run is told which
+// backup it waits for. The backup of the minute before stays as it was. Source of truth: the clock given here, one
+// minute before the end of a day, and the files of the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_second_backup_in_one_minute() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let midnight = (start() / 86_400 + 1) * 86_400;
+    let t0 = midnight - 60;
+    let old = run(db.store(), &target, plan(t0 - 35 * 86_400))
+        .await
+        .unwrap();
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    assert_eq!(ids_at(&target).await, [&*old.id, &*first.id]);
+    let before = files(&target).await;
+    let next = id_of(&db, midnight).await;
+
+    let other = super::another_store(&db).await;
+    let waits = async {
+        assert_eq!(files(&target).await, before);
+        assert_eq!(last_job(&db).await, ("running".into(), Some(next.clone())));
+        let mut short = plan(t0 + 41);
+        short.lock_wait = Duration::from_secs(1);
+        let busy = run(&other, &target, short).await.unwrap_err().to_string();
+        let holder = format!("backup run holds the job lock backup (backup {next}, started");
+        assert!(busy.contains(&holder), "{busy}");
+    };
+    let mut second = plan(t0 + 40);
+    second.tag = Some("before-change".into());
+    let second = run_with(db.store(), &target, second, no_wait(waits))
+        .await
+        .unwrap();
+    assert_eq!((&second.id, second.expiry_before.backups), (&next, 1));
+    assert_eq!(ids_at(&target).await, [&*first.id, &*next]);
+    let m = manifest(&target, &next).await;
+    assert_eq!(m.tag.as_deref(), Some("before-change"));
+    assert_eq!(last_job(&db).await, ("done".into(), Some(next.clone())));
+    let after: BTreeMap<String, Vec<u8>> = files(&target).await.into_iter().collect();
+    for (path, bytes) in before.iter().filter(|(p, _)| p.contains(&first.id)) {
+        assert!(after.get(path) == Some(bytes), "{path}: gone or changed");
+    }
+    clean(&target).await;
+}
+
+// Property: a run waits for one minute alone. When the target has a backup of that one too, which another installation
+// wrote there in the wait, the run ends with exit 1 and writes nothing. Source of truth: the manifest put here in the
+// wait, and the files of the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_next_minute_is_taken_too() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let next = id_of(&db, t0 + 60).await;
+    let mut theirs = manifest(&target, &first.id).await;
+    theirs.id.clone_from(&next);
+    let theirs = serde_json::to_vec(&theirs).unwrap();
+    let path = format!("backups/{next}/BACKUP.json");
+    let waits = async { target.put(&path, theirs.clone()).await.unwrap() };
+    let before = files(&target).await;
+    let e = run_with(db.store(), &target, plan(t0 + 40), no_wait(waits))
+        .await
+        .unwrap_err();
+    assert_eq!(e.exit_code(), 1, "{e}");
+    let says = format!("backup {next} exists at the target: one backup per minute");
+    assert!(e.to_string().contains(&says), "{e}");
+    assert_eq!(last_job(&db).await, ("failed".into(), Some(next)));
+    let after = files(&target).await.into_iter().filter(|f| f.0 != path);
+    assert_eq!(after.collect::<Vec<_>>(), before);
+    clean(&target).await;
+}
+
+// Property: a run that got the job lock after its minute, and finds a backup of that minute, starts at once with the
+// minute that the clock has then. Source of truth: the clock given here, one second before the next minute, and the
+// lock that the test holds until another run has waited one second for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lock_comes_after_the_minute() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let pg = db.postgres();
+    let lock = "SELECT pg_advisory_lock(hashtext('backup'))";
+    pg.execute(lock, &[]).await.unwrap();
+    let mut late = plan(t0 + 59);
+    late.lock_wait = Duration::from_secs(120);
+    let late = run_with(
+        db.store(),
+        &target,
+        late,
+        no_wait(async { panic!("the minute of now is free") }),
+    );
+    let other = super::another_store(&db).await;
+    let release = async {
+        let mut short = plan(t0 + 59);
+        short.lock_wait = Duration::from_millis(1_500);
+        run(&other, &target, short).await.unwrap_err();
+        let unlock = "SELECT pg_advisory_unlock(hashtext('backup'))";
+        pg.execute(unlock, &[]).await.unwrap();
+    };
+    let (late, ()) = tokio::join!(late, release);
+    let late = late.unwrap();
+    assert_eq!(ids_at(&target).await, [&*first.id, &*late.id]);
+    assert_eq!(last_job(&db).await, ("done".into(), Some(late.id)));
+    clean(&target).await;
+}
+
+// Property: a run whose target stops to answer before the first write says nothing of the backup of its minute, which
+// another run made whole. Source of truth: the answers given here, the owner of the target, the manifest of that backup
+// and then 503.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_target_lost_before_the_first_write() {
+    use std::io::Write as _;
+
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let path = format!("backups/{}/BACKUP.json", first.id);
+    let whole = target.get(&path).await.unwrap().unwrap();
+    let owner = target.get("INSTALLATION.json").await.unwrap().unwrap();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}", listener.local_addr().unwrap());
+    let answers = std::thread::spawn(move || {
+        for (status, body) in [
+            ("200 OK", owner),
+            ("200 OK", whole),
+            ("503 Service Unavailable", Vec::new()),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut asked = Vec::new();
+            while !asked.ends_with(b"\r\n\r\n") {
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                asked.push(byte[0]);
+            }
+            let length = body.len();
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n"
+            );
+            stream
+                .write_all(&[head.as_bytes(), &body].concat())
+                .unwrap();
+        }
+    });
+    let url = format!("s3://{BUCKET}/x?endpoint={endpoint}");
+    let lost = Target::parse(&url, || Ok(credentials())).unwrap();
+    let e = run(db.store(), &lost, plan(t0 + 20)).await.unwrap_err();
+    answers.join().unwrap();
+    let text = e.to_string();
+    assert!(text.contains(&format!("read {path}")), "{text}");
+    assert!(!text.contains("is not complete"), "{text}");
+    clean(&target).await;
+}
+
+// Property: a run that is dropped while it waits, as Ctrl-C drops it, leaves the target as it was and no lock: the next
+// run takes the lock, ends the row of the stopped one and makes its backup. Source of truth: the files of the target
+// and the `job` rows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_stopped_in_its_wait() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, DEC, 2, 0).await;
+    let t0 = start() / 60 * 60;
+    let first = run(db.store(), &target, plan(t0)).await.unwrap();
+    let before = files(&target).await;
+    let (at_wait, waits) = tokio::sync::oneshot::channel();
+    let hooks = no_wait(async {
+        at_wait.send(()).unwrap();
+        std::future::pending::<()>().await;
+    });
+    let stop = async { waits.await.unwrap() };
+    let work = run_with(db.store(), &target, plan(t0 + 40), hooks);
+    let ended = bigbrotr_store::interrupt::until(stop, Box::pin(work)).await;
+    assert!(ended.is_none(), "{ended:?}");
+    assert_eq!(files(&target).await, before);
+
+    let next = run(db.store(), &target, plan(t0 + 120)).await.unwrap();
+    assert_eq!(ids_at(&target).await, [&*first.id, &*next.id]);
+    let states = db
+        .postgres()
+        .query_one(
+            "SELECT array_agg(state ORDER BY id) FROM job WHERE name = 'backup'",
+            &[],
+        )
+        .await
+        .unwrap()
+        .get::<_, Vec<String>>(0);
+    assert_eq!(states, ["done", "failed", "done"]);
+    clean(&target).await;
+}
+
 // Property (test `backup::refuses_same_file_system`): a file:// target whose disk `backups` is on the file system of
 // the ClickHouse data exits 2 with "this is not a backup", before the lock and before any write, also while inserts
 // change the free bytes between the reads of the two disks; `status backup` reads the same text. Source of truth: the test ClickHouse of compose.yaml,
@@ -934,7 +1175,10 @@ async fn refuses_same_file_system() {
         assert!(e.to_string().starts_with("this is not a backup"), "{e}");
     }
     assert_eq!(backup_jobs(&db).await, 0);
-    assert_eq!(last_error(&db).await, refusals.last().map(Error::to_string));
+    assert_eq!(
+        last_refusal(&db).await,
+        refusals.last().map(Error::to_string)
+    );
 }
 
 // Property (`backup_has_no_keys`, docs/spec/security.md#secrets): no file at the target holds a byte of the S3 secret,
@@ -1072,6 +1316,101 @@ async fn damaged_target() {
     );
     let after: BTreeSet<String> = files(&target).await.into_iter().map(|(p, _)| p).collect();
     assert_eq!(before, after);
+    clean(&target).await;
+}
+
+/// The paths of the files of `piece` at the target.
+async fn files_of(target: &Target, piece: &str) -> Vec<String> {
+    let files = target.files(piece).await.unwrap();
+    files.into_keys().collect()
+}
+
+// Property (docs/spec/deploy.md#backup, "The files of a piece"): a month with no new row whose piece lost its folder, one
+// data file or the end of one is copied whole by the next backup, with a warning, and the backup after that copies
+// nothing of it; the listing alone finds it, so the plan of a restore of the backup before names the month and what its
+// piece lacks, with exit 3 and nothing written. Another program's file beside the piece says nothing. Source of truth:
+// what the test took away at the target, the rows inserted here, and ClickHouse's RESTORE of the new piece. Red: take
+// the entry of a quiet partition again without a look at the target.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn missing_piece_of_a_quiet_month() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    insert(&db, NOV, 40, 0).await;
+    insert(&db, DEC, 3, 0).await;
+    let mut at = start();
+    let mut last = run(db.store(), &target, plan(at)).await.unwrap().id;
+    let copied = |doc: &RunDoc| -> Vec<(String, Vec<String>, Vec<String>)> {
+        doc.tables
+            .iter()
+            .filter(|t| ["events", "sightings"].contains(&t.table.as_str()))
+            .filter(|t| !t.bases.is_empty() || !t.increments.is_empty())
+            .map(|t| (t.table.clone(), t.bases.clone(), t.increments.clone()))
+            .collect()
+    };
+    for (n, lost) in ["folder", "file", "end", "none"].into_iter().enumerate() {
+        let piece = entry(&manifest(&target, &last).await, "events", "202411")
+            .piece
+            .clone();
+        let sig = files_of(&target, &piece).await;
+        let sig = sig
+            .iter()
+            .find(|f| f.contains("/data/") && f.ends_with(".bin"))
+            .unwrap();
+        match lost {
+            "folder" => drop(target.remove(&piece).await.unwrap()),
+            "file" => target.delete(sig).await.unwrap(),
+            "end" => {
+                let mut bytes = target.get(sig).await.unwrap().unwrap();
+                bytes.truncate(bytes.len() - 7);
+                target.put(sig, bytes).await.unwrap();
+            }
+            _ => target
+                .put(&format!("{piece}/data/.DS_Store"), vec![1; 6_148])
+                .await
+                .unwrap(),
+        }
+        let new_host = TempDb::unmigrated().await;
+        let shown = restore::plan(new_host.store(), &target, &last, None)
+            .await
+            .unwrap();
+        let named: Vec<(&str, &str)> = shown
+            .damaged
+            .iter()
+            .map(|d| (d.table.as_str(), d.partition.as_str()))
+            .collect();
+        at += 60;
+        let doc = run(db.store(), &target, plan(at)).await.unwrap();
+        if lost == "none" {
+            assert_eq!((named, shown.ok), (vec![], true));
+            assert_eq!(copied(&doc), []);
+            break;
+        }
+        assert_eq!(
+            (named, shown.ok),
+            (vec![("events", "202411")], false),
+            "{lost}"
+        );
+        assert!(
+            shown.damaged[0].detail.contains(&piece),
+            "{lost}: {shown:?}"
+        );
+        assert_eq!(
+            copied(&doc),
+            [("events".to_owned(), vec!["202411".to_owned()], vec![])],
+            "{lost}"
+        );
+        let m = manifest(&target, &doc.id).await;
+        let new = entry(&m, "events", "202411");
+        assert!(
+            new.chain.is_empty() && new.piece != piece,
+            "{lost}: {new:?}"
+        );
+        assert_eq!(restored(&db, &new.piece, &format!("r_{n}")).await, 40);
+        at += 60;
+        let doc = run(db.store(), &target, plan(at)).await.unwrap();
+        assert_eq!(copied(&doc), [], "{lost}");
+        last = doc.id;
+    }
     clean(&target).await;
 }
 
@@ -1221,7 +1560,12 @@ async fn collection_follows_the_secret_file() {
 
     // g. `backup run` writes `bb_backup`, with the test values: its ALTER is in the query log of the test database.
     let shared = target(&db).await;
-    run(db.store(), &shared, plan(start())).await.unwrap();
+    // The probes of this test are at the target, with no word of whose they are.
+    let over = Run {
+        take_over: true,
+        ..plan(start())
+    };
+    run(db.store(), &shared, over).await.unwrap();
     let writes = logged(ch, 1, || {
         ch.query(
             "SELECT count() FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
@@ -2113,13 +2457,12 @@ async fn backup_jobs(db: &TempDb) -> i64 {
         .get(0)
 }
 
-/// The error of the last `backup run` that ended, as `status backup` reads it.
-async fn last_error(db: &TempDb) -> Option<String> {
+/// Why the last `backup run` was refused, as `status backup` reads it; a refusal is no run (docs/spec/deploy.md#backup).
+async fn last_refusal(db: &TempDb) -> Option<String> {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let b = c.backup_status(SystemTime::now()).await.unwrap();
-    let run = b.runs.iter().find(|r| r.by == job::BACKUP_RUN)?;
-    assert_eq!((run.state, &run.id), (State::Failed, &None));
-    run.error.clone()
+    assert!(b.runs.iter().all(|r| r.by != job::BACKUP_RUN), "{b:?}");
+    b.refused.map(|r| r.error)
 }
 
 /// Writes the credentials of the test S3 server as the file `path`, under the file rules of
@@ -2162,6 +2505,7 @@ fn binary_facts(db: &TempDb) -> (Facts, std::path::PathBuf) {
 /// `backup run` of the binary with `facts`.
 fn backup_run(facts: &Facts) -> BackupCmd {
     BackupCmd::Run {
+        take_over: false,
         tag: None,
         facts: facts.clone(),
     }
@@ -2369,7 +2713,7 @@ async fn credentials_refused(db: &TempDb, target: &Target, facts: &Facts, rule: 
         );
         assert!(e.to_string().starts_with(&head), "{name}: {e}");
         if name == "backup run" {
-            assert_eq!(last_error(db).await, Some(e.to_string()));
+            assert_eq!(last_refusal(db).await, Some(e.to_string()));
         }
     }
     assert!(
@@ -2608,9 +2952,7 @@ async fn json_matches_schema() {
     let target = target(&a).await;
     let done = run(a.store(), &target, plan(start())).await.unwrap();
     let id = done.id.clone();
-    let listed = list::page(a.store(), &target, usize::MAX, None)
-        .await
-        .unwrap();
+    let listed = list::page(&target, usize::MAX, None).await.unwrap();
     assert_eq!(listed.items.len(), 1);
     let manifest = target
         .get(&format!("backups/{id}/BACKUP.json"))
