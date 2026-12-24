@@ -267,6 +267,7 @@ fn target(property: &Map<String, Value>) -> Option<&str> {
 
 /// The label of each field (`items[].health`) of the document `name`: its `title` in the schema. A name of no document
 /// has none.
+// Not a parser: `name` is a key of the table.
 pub fn labels(name: &str) -> &'static BTreeMap<String, String> {
     static NONE: BTreeMap<String, String> = BTreeMap::new();
     static LABELS: LazyLock<BTreeMap<&str, BTreeMap<String, String>>> = LazyLock::new(|| {
