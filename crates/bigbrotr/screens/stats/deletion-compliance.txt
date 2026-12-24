@@ -1,6 +1,6 @@
 $ bigbrotr stats deletion-compliance --since 2026-10 --until 2026-11
-For each valid deletion request and each relay R that held a target, a published
-event, when the request reached R: what R did after it.
+What each relay did with the published events that a deletion request of their
+author names, when it held them as the request reached it.
 
 MONTH    KIND  TOLD   STILL SERVED  STILL ANNOUNCED  REMOVED  UNKNOWN
 2026-11     1  4,120            12              301    3,650      157

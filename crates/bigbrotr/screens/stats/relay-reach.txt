@@ -1,7 +1,7 @@
 $ bigbrotr stats relay-reach --network clearnet
-Two numbers per relay, each "from this installation", never combined into one
-score. Availability: reachable time over judged time. Latency: the median of the
-census open and read times of the window.
+Two numbers per relay, each from this installation and never combined into one
+score: the part of the measured time in which it could be reached, and the
+median time of its answers.
 
 RELAY                       NETWORK   REACHED       CHECKS  OPEN    READ
 wss://relay.example.org     clearnet       100.0 %   1,391   96 ms  140 ms

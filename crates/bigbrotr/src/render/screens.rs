@@ -532,13 +532,19 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.stats/1",
         "what a question takes: its `--help` says it, and the lines under the table which one has no answer",
-        "/items/*/as_of /items/*/available /items/*/counts /items/*/denominator /items/*/params /items/*/periods \
+        "/items/*/as_of /items/*/available /items/*/axis /items/*/counts /items/*/denominator /items/*/params /items/*/periods \
          /items/*/views",
     ),
     (
         "bigbrotr.stats/1",
         "the page draws the last periods, `stats summary` prints them",
         "/items/*/now/series",
+    ),
+    (
+        "bigbrotr.stats.arrival_spread/1",
+        "the parser takes only the edges of the buckets and of the numbers of relays, and the text has them in words",
+        "/items/*/buckets/*/from_ms /items/*/buckets/*/to_ms /items/*/k_band /items/*/max_ms /items/*/p50_ms \
+         /items/*/p95_ms",
     ),
     (
         "bigbrotr.stats.author_volume/1",
@@ -556,9 +562,19 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/buckets/*/from_s /items/*/buckets/*/to_s /items/*/p50_s /items/*/p95_s",
     ),
     (
+        "bigbrotr.stats.deletion_compliance/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
         "bigbrotr.stats.events/1",
         "a row has the group that `--by` asks for",
         "/items/*/family /items/*/nip",
+    ),
+    (
+        "bigbrotr.stats.no_holder_left/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
     ),
     (
         "bigbrotr.stats.overlap/1",
@@ -572,11 +588,21 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.stats.relay/1",
-        "the text is of this relay, and a pipe has what the share and the medians rest on",
-        "/reach/relay /reach/network /reach/reachable_s /reach/unreachable_s /reach/open_values /reach/read_values",
+        "the text is of this relay",
+        "/reach/relay /reach/network",
+    ),
+    (
+        "bigbrotr.stats.relay_reach/1",
+        "the line `window` has it once for every relay",
+        "/items/*/days",
     ),
     (
         "bigbrotr.stats.replication/1",
+        "the citation has the oldest day of the rows",
+        "/items/*/as_of",
+    ),
+    (
+        "bigbrotr.stats.selective_absence/1",
         "the citation has the oldest day of the rows",
         "/items/*/as_of",
     ),
@@ -941,6 +967,7 @@ fn stands_in(value: &Value, text: &str) -> bool {
         Value::String(s) => s.clone(),
         _ => return false,
     };
+    let bare = value.to_string();
     let ends = |c: char| !c.is_alphanumeric();
     if word.contains(' ') {
         // A sentence goes over lines.
@@ -948,7 +975,8 @@ fn stands_in(value: &Value, text: &str) -> bool {
         return joined.join(" ").contains(&word);
     }
     text.split_whitespace()
-        .any(|w| w.trim_matches(ends) == word)
+        .map(|w| w.trim_matches(ends))
+        .any(|w| w == word || w == bare)
 }
 
 // Property: another value of any key of a document gives another text, on a terminal of 80 or 120 columns or in a pipe, with `-v` or with none,

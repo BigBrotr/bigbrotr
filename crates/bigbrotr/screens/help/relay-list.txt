@@ -23,7 +23,7 @@ Options:
       --count-by <FIELD>     Count the relays per value of this field instead
                              [state, health, network, country]
       --sort <SORT>          The order [events_30d, url, open_p50_ms,
-                             reachable_share, last_check_ms]
+                             last_check_ms, reachable_share]
       --limit <LIMIT>        Rows of one page, 1 to 500 (default 100)
       --cursor <CURSOR>      The next value of the page before
       --all                  Every row, page after page; with --json one page

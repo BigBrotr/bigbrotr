@@ -1,7 +1,7 @@
 $ bigbrotr stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1
 "Arrival spread across relays": for one published event, the time between its
-first and its last local live arrival on distinct relays within H = 7 days of
-the first one, by the clock of this host, also while that clock was wrong.
+first and its last live arrival here from distinct relays, within 7 days of the
+first one, by the clock of this host.
 
 MONTH    KIND  RELAYS      EVENTS     HALF IN   95 % IN       ALL IN
 2026-10     —           —          —         —             —              —

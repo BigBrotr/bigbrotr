@@ -15,10 +15,10 @@
         "not_served_share": 0.04
       },
       "claimed_absent": {
-        "served": 3,
-        "not_served": 297,
+        "served": 30,
+        "not_served": 270,
         "not_checkable": 40,
-        "served_share": 0.01
+        "served_share": 0.1
       }
     },
     {

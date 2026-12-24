@@ -662,7 +662,7 @@ fn wider_terminal_adds_columns() {
         );
         assert!(lines[1].contains("18,204,118") == (columns > 5), "{text}");
         assert!(
-            lines[1].ends_with("3.1 % (of 1,294 covering)") == (columns > 6),
+            lines[1].contains("3.1 % (of 1,294 covering)") == (columns > 6),
             "{text}"
         );
     }

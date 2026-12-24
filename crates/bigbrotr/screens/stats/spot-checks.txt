@@ -1,6 +1,6 @@
 $ bigbrotr stats spot-checks --month 2026-11
-"Answers to id checks": what a relay did when a spot check asked it for an id by
-id.
+"Answers to id checks": what a relay did when this installation asked it for one
+event by its id.
 
 MONTH    RELAY
 2026-11  wss://relay.example.com

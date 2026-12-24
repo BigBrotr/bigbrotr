@@ -13,8 +13,8 @@
       "kind": 1,
       "expected": 40,
       "days": 9,
-      "refused_or_never": 38,
-      "removed": 0,
+      "refused_or_never": 26,
+      "removed": 12,
       "audited": 31,
       "missing_share": 0.95
     }
@@ -39,7 +39,7 @@
       "stated_limit": {
         "payment_required": true,
         "restricted_writes": false,
-        "min_pow_difficulty": 0
+        "min_pow_difficulty": 20
       },
       "missing": {}
     },

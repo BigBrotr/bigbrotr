@@ -1,10 +1,9 @@
 $ bigbrotr stats selective-absence --month 2026-11
-"Author-selective absence": standing events that relay R was expected to hold
-and does not, counted per (relay, kind) and per (relay, author, kind), so that
-an author whose events are missing on R while R keeps the events of others
-stands out.
+"Author-selective absence": standing events that a relay was expected to hold
+and does not, by relay and kind, and the authors whose events are missing on a
+relay that keeps those of others.
 
-a missing event can have other causes:
+Other causes of a missing event:
 - the author's client may not have sent the events to the relay
 - the relay may admit writes per author (payment, allow lists, proof of work,
   NIP-70 protected events, size, rate or clock limits)

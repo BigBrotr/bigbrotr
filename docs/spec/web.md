@@ -509,7 +509,7 @@ Release: v0.6.
 | Relays | `relays` | relay reach (`/stats/relay-reach`, v0.10); the relay census over time (q-120); measured retention (q-119); relays by country and network ([#map](#map)) |
 | Spread and dependence | `spread` | relays seen holding each event (`/stats/replication`); relays needed to see the events (q-112); overlap between relays (`/stats/overlap`); events seen only inside one group (q-114); relays per author (q-113); concentration (q-115) |
 | Speed | `speed` | delay of the first live arrival (`/stats/delay`); which relays deliver first (q-117); arrival spread (`/stats/arrival-spread`, v0.8) |
-| Removal and deletion | `removal` | deletion and vanish requests (`/stats/deletions`); events gone by cause (q-118); deletion compliance, no audited holder left, author-selective absence, spot checks (v0.8) |
+| Removal and deletion | `removal` | deletion and vanish requests (`/stats/deletions`); events gone by cause (q-118); what relays did with a deletion request (`/stats/deletion-compliance`, v0.8); no audited holder left (`/stats/no-holder-left`, v0.8); author-selective absence (`/stats/selective-absence`, v0.8); answers to id checks (`/stats/spot-checks`, v0.8) |
 | The outbox model | `outbox` | relay lists (q-116) |
 | Protocol | `protocol` | the kinds ([#kinds](#kinds)); clients and bridges (q-124) |
 | Money and graph | `money` | receipt amounts (unverified) (`/stats/zaps`, v0.10); the ranking ([#rank](#rank)) |

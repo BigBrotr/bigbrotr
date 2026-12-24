@@ -237,6 +237,13 @@ pub(crate) fn references() -> Vec<Reference> {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
     });
+    let one_spread: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["k_band"] == 50);
+        let cite = doc["cite"].as_str().unwrap();
+        let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
+        doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
+    });
     // an installation that runs no census
     let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {
         (doc["items"], doc["next"]) = (Value::Null, Value::Null);
@@ -352,6 +359,12 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1",
             "stats.arrival_spread",
         ),
+        Reference::new(
+            "stats/arrival-spread-one",
+            "bigbrotr stats arrival-spread --month 2026-11 --kinds 1",
+            &one_spread,
+            page,
+        ),
         of::<SpotChecksDoc>(
             "stats/spot-checks",
             "stats spot-checks --month 2026-11",
@@ -359,12 +372,12 @@ pub(crate) fn references() -> Vec<Reference> {
         ),
         of::<DeletionComplianceDoc>(
             "stats/deletion-compliance",
-            "stats deletion-compliance --since 2026-10 --until 2026-11",
+            "stats deletion-compliance --month 2026-11",
             "stats.deletion_compliance",
         ),
         of::<NoHolderLeftDoc>(
             "stats/no-holder-left",
-            "stats no-holder-left --since 2026-10 --until 2026-11",
+            "stats no-holder-left --since 2026-09 --until 2026-11",
             "stats.no_holder_left",
         ),
         of::<SelectiveAbsenceDoc>(
@@ -738,7 +751,11 @@ fn first_screen_fits() {
 
     let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
         let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
+        let bucket = item["max_ms"].clone();
         (item["kind"], item["events"]) = (65_535.into(), large.into());
+        (item["p50_ms"], item["p95_ms"]) = (bucket.clone(), bucket.clone());
+        item["buckets"] = json!([bucket]);
+        item["buckets"][0]["events"] = large.into();
     });
     fits("stats arrival-spread", &page(&doc, &TTY));
     let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
@@ -748,35 +765,37 @@ fn first_screen_fits() {
                 doc["items"][0][claim][field] = large.into();
             }
         }
+        doc["items"][0]["announced"]["not_served_share"] = json!(0.5);
+        doc["items"][0]["claimed_absent"]["served_share"] = json!(0.5);
     });
     fits("stats spot-checks", &page(&doc, &TTY));
     let doc: DeletionComplianceDoc = changed("stats.deletion_compliance", |doc| {
         let item = &mut doc["items"][0];
         (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
-        for field in [
-            "told",
-            "still_served",
-            "still_announced",
-            "removed",
-            "unknown",
-        ] {
+        item["told"] = 399_960_000_u64.into();
+        for field in ["still_served", "still_announced", "removed", "unknown"] {
             item[field] = 99_990_000_u64.into();
         }
     });
     fits("stats deletion-compliance", &page(&doc, &TTY));
     let doc: NoHolderLeftDoc = changed("stats.no_holder_left", |doc| {
         let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
-        for field in ["events", "none_left", "caused", "not_audited"] {
-            item[field] = 99_990_000_000_u64.into();
+        item["events"] = 99_990_000_000_u64.into();
+        for field in ["none_left", "caused", "not_audited"] {
+            item[field] = 33_330_000_000_u64.into();
         }
     });
     fits("stats no-holder-left", &page(&doc, &TTY));
     let doc: SelectiveAbsenceDoc = changed("stats.selective_absence", |doc| {
         let item = &mut doc["items"][0];
         (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
-        for field in ["expected", "refused_or_never", "removed", "audited"] {
+        for field in ["expected", "audited"] {
             item[field] = 99_990_000_u64.into();
         }
+        for field in ["refused_or_never", "removed"] {
+            item[field] = 49_995_000_u64.into();
+        }
+        item["missing_share"] = json!(1.0);
     });
     fits("stats selective-absence", &page(&doc, &TTY));
     let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
@@ -941,7 +960,8 @@ fn rows_of_a_pipe() {
             "seen on no other",
             "arrival delay",
             "removals",
-            "overlap"
+            "overlap",
+            "reach"
         ]
     );
 }
