@@ -2,9 +2,10 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc, DeletionsDoc, EventsDoc,
-    KindsDoc, OverlapDoc, ReplicationDoc, StatsDelayDoc, StatsEventsDoc, StatsIndexDoc,
-    StatsRelayDoc, StatsSummaryDoc,
+    ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc,
+    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
+    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -123,6 +124,36 @@ fn text_renders_from_document() {
         &golden::<StatsSummaryDoc>("stats.summary"),
         page,
     );
+    same(
+        "stats arrival-spread",
+        &golden::<ArrivalSpreadDoc>("stats.arrival_spread"),
+        page,
+    );
+    same(
+        "stats spot-checks",
+        &golden::<SpotChecksDoc>("stats.spot_checks"),
+        page,
+    );
+    same(
+        "stats deletion-compliance",
+        &golden::<DeletionComplianceDoc>("stats.deletion_compliance"),
+        page,
+    );
+    same(
+        "stats no-holder-left",
+        &golden::<NoHolderLeftDoc>("stats.no_holder_left"),
+        page,
+    );
+    same(
+        "stats selective-absence",
+        &golden::<SelectiveAbsenceDoc>("stats.selective_absence"),
+        page,
+    );
+    same(
+        "stats relay-reach",
+        &golden::<RelayReachDoc>("stats.relay_reach"),
+        page,
+    );
 }
 
 fn by_relay() -> CoverageDoc {
@@ -206,6 +237,18 @@ pub(crate) fn references() -> Vec<Reference> {
     let not_stored: OverlapDoc = changed("stats.overlap", |doc| {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
+    });
+    let one_spread: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        let items = doc["items"].as_array_mut().unwrap();
+        items.retain(|item| item["k_band"] == 50);
+        let cite = doc["cite"].as_str().unwrap();
+        let cite = cite.replace("--since 2026-10 --until 2026-11", "--month 2026-11");
+        doc["cite"] = cite.replace("2026-10..2026-11", "2026-11").into();
+    });
+    // an installation that runs no census
+    let no_census: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        (doc["items"], doc["next"]) = (Value::Null, Value::Null);
+        doc["missing"] = json!({ "items": "not_measured" });
     });
     vec![
         Reference::new(
@@ -313,6 +356,48 @@ pub(crate) fn references() -> Vec<Reference> {
             "stats summary --name events_total,events_month,one_relay_share",
             "stats.summary",
         ),
+        of::<ArrivalSpreadDoc>(
+            "stats/arrival-spread",
+            "stats arrival-spread --since 2026-10 --until 2026-11 --kinds 1",
+            "stats.arrival_spread",
+        ),
+        Reference::new(
+            "stats/arrival-spread-one",
+            "bigbrotr stats arrival-spread --month 2026-11 --kinds 1",
+            &one_spread,
+            page,
+        ),
+        of::<SpotChecksDoc>(
+            "stats/spot-checks",
+            "stats spot-checks --month 2026-11",
+            "stats.spot_checks",
+        ),
+        of::<DeletionComplianceDoc>(
+            "stats/deletion-compliance",
+            "stats deletion-compliance --month 2026-11",
+            "stats.deletion_compliance",
+        ),
+        of::<NoHolderLeftDoc>(
+            "stats/no-holder-left",
+            "stats no-holder-left --since 2026-09 --until 2026-11",
+            "stats.no_holder_left",
+        ),
+        of::<SelectiveAbsenceDoc>(
+            "stats/selective-absence",
+            "stats selective-absence --month 2026-11",
+            "stats.selective_absence",
+        ),
+        of::<RelayReachDoc>(
+            "stats/relay-reach",
+            "stats relay-reach --network clearnet",
+            "stats.relay_reach",
+        ),
+        Reference::new(
+            "stats/reach-not-measured",
+            "bigbrotr stats relay-reach --network clearnet",
+            &no_census,
+            page,
+        ),
     ]
 }
 
@@ -386,6 +471,126 @@ fn a_row_has_the_cells_of_its_group() {
     }
 }
 
+// Property: the two shares of a spot check stand apart, each with what it is of; one of too few answers says how many it
+// needs, on a terminal and in a pipe, and is never a 0, nor is the zero that was measured called too few. Source of
+// truth: the documents written here by hand, and docs/spec/cli.md#stats.
+#[test]
+fn a_share_of_few_answers_says_so() {
+    let text = |least: u64, announced: Value, absent: Value, style: &Style| {
+        let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
+            doc["params"]["min_answers"] = least.into();
+            doc["items"] = json!([{ "relay": "wss://a.example", "month": "2026-11",
+                                    "announced": announced, "claimed_absent": absent }]);
+        });
+        page(&doc, style)
+    };
+    let counts = |served: u64, not_served: u64, name: &str, share: Value| {
+        let mut counts = json!({ "served": served, "not_served": not_served, "not_checkable": 3 });
+        counts[name] = share;
+        counts
+    };
+    let few = counts(10, 9, "not_served_share", Value::Null);
+    let none = counts(0, 40, "served_share", json!(0.0));
+    let shown = text(20, few.clone(), none.clone(), &TTY);
+    for line in [
+        "announced: fewer than 20 answers: 10 served, 9 not served; 3 not checkable",
+        "said to be absent: 0 of 40 served (0.0 %); 3 not checkable",
+    ] {
+        assert!(shown.contains(line), "{shown}");
+    }
+    assert_eq!(
+        text(20, few, none.clone(), &PIPE),
+        "2026-11\twss://a.example\t10\t9\t3\tfewer than 20 answers\t0\t40\t3\t0\n"
+    );
+    let nothing =
+        json!({ "served": 0, "not_served": 0, "not_checkable": 3, "not_served_share": null });
+    assert!(text(0, nothing, none, &TTY).contains("announced: no answer: 0 served, 0 not served"));
+}
+
+// Property: the other explanations of a missing event stand before the first number, on a terminal and among the lines
+// of a pipe on stderr, whole; the authors stand under their relay and kind, and those that are left out are counted; a
+// pipe names the list of each row. Source of truth:
+// docs/spec/statistics.md#selective-absence and docs/spec/cli.md#stats.
+#[test]
+fn absence_is_no_verdict() {
+    let doc: SelectiveAbsenceDoc = changed("stats.selective_absence", |doc| {
+        doc["items"][0]["authors_standing_out"] = 1_005.into();
+    });
+    let explanations = serde_json::to_value(doc.explanations).unwrap();
+    let explanations = explanations.as_array().unwrap();
+    assert_eq!(explanations.len(), 3);
+    let shown = page(&doc, &TTY);
+    let first_number = shown.find("MONTH").unwrap();
+    let before = shown[..first_number]
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for explanation in explanations {
+        assert!(before.contains(explanation.as_str().unwrap()), "{shown}");
+    }
+    assert!(shown.contains("more authors"), "{shown}");
+    let notes = stats::notes(&doc, &PIPE);
+    assert!(
+        notes[0].starts_with("Other causes of a missing event\t"),
+        "{notes:?}"
+    );
+    let pipe = page(&doc, &PIPE);
+    let lists = pipe.lines().map(|line| line.split('\t').next().unwrap());
+    let mut names: Vec<&str> = lists.collect();
+    names.dedup();
+    assert_eq!(names, ["relays", "authors"]);
+}
+
+// Property (`stats_words_v08`): no text of the questions on what relays give and keep has a word that claims more than
+// they measure: on a terminal of 80 and of 200 columns, in a pipe, and in the lines of a pipe on stderr. Source of truth:
+// the list of words of docs/spec/statistics.md#v08.
+#[test]
+fn stats_words_v08() {
+    fn every_text<D: Paged + DeserializeOwned>(name: &str) -> String {
+        let doc = golden::<D>(name);
+        let wide = Style { width: 200, ..TTY };
+        let notes = stats::notes(&doc, &PIPE).join("\n");
+        [
+            page(&doc, &TTY),
+            page(&doc, &wide),
+            page(&doc, &PIPE),
+            notes,
+        ]
+        .join("\n")
+    }
+    let of_reach: RelayReachDoc = golden("stats.relay_reach");
+    let texts = [
+        every_text::<ArrivalSpreadDoc>("stats.arrival_spread"),
+        every_text::<SpotChecksDoc>("stats.spot_checks"),
+        every_text::<DeletionComplianceDoc>("stats.deletion_compliance"),
+        every_text::<NoHolderLeftDoc>("stats.no_holder_left"),
+        every_text::<SelectiveAbsenceDoc>("stats.selective_absence"),
+        page(&of_reach, &TTY),
+    ];
+    for text in texts {
+        for word in ["propagat", "censor", "evidence", "lost", "availab"] {
+            assert!(!text.to_lowercase().contains(word), "{word}: {text}");
+        }
+    }
+}
+
+// Property (`render::v010_words`): with no census the reach of the relays has no share and no 0: the text says that this
+// installation does not measure it. Source of truth: docs/spec/web.md#states.
+#[test]
+fn reach_with_no_census() {
+    let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        (doc["items"], doc["missing"]) = (Value::Null, json!({ "items": "not_measured" }));
+    });
+    let shown = page(&doc, &TTY);
+    assert!(
+        shown.contains("items: not measured by this installation"),
+        "{shown}"
+    );
+    let rows = shown.split("cite\n").next().unwrap();
+    assert!(!rows.contains('%'), "{shown}");
+    assert_eq!(page(&doc, &PIPE), "");
+}
+
 /// The columns that a line may take: the citation keeps a longer word whole, and so does the cursor.
 fn fits(name: &str, text: &str) {
     let text = text.split("\ncite\n").next().unwrap();
@@ -394,9 +599,9 @@ fn fits(name: &str, text: &str) {
     }
 }
 
-// Property: no line of the five texts, and of the other answers, is wider than 80 columns, with a relay URL of 200
-// characters, an author with 30 write relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth: docs/spec/cli.md#first-screen,
-// rule 1.
+// Property: no line of a text is wider than 80 columns, with a relay URL of 200 characters, an author with 30 write
+// relays, counts of 13 digits, and a month of 49,995 relays and 99.99 billion events. Source of truth:
+// docs/spec/cli.md#first-screen, rule 1.
 #[test]
 fn first_screen_fits() {
     let far = format!("wss://{}.example.org/", "a".repeat(181));
@@ -559,6 +764,63 @@ fn first_screen_fits() {
         }
     });
     fits("stats summary", &page(&doc, &TTY));
+
+    let doc: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
+        let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
+        let bucket = item["max_ms"].clone();
+        let events = json!(99_990_000);
+        (item["kind"], item["events"]) = (65_535.into(), events.clone());
+        (item["p50_ms"], item["p95_ms"]) = (bucket.clone(), bucket.clone());
+        item["buckets"] = json!([bucket]);
+        item["buckets"][0]["events"] = events;
+    });
+    fits("stats arrival-spread", &page(&doc, &TTY));
+    let doc: SpotChecksDoc = changed("stats.spot_checks", |doc| {
+        doc["items"][0]["relay"] = far.clone().into();
+        for claim in ["announced", "claimed_absent"] {
+            for field in ["served", "not_served", "not_checkable"] {
+                doc["items"][0][claim][field] = large.into();
+            }
+        }
+        doc["items"][0]["announced"]["not_served_share"] = json!(0.5);
+        doc["items"][0]["claimed_absent"]["served_share"] = json!(0.5);
+    });
+    fits("stats spot-checks", &page(&doc, &TTY));
+    let doc: DeletionComplianceDoc = changed("stats.deletion_compliance", |doc| {
+        let item = &mut doc["items"][0];
+        (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
+        item["told"] = 39_996_000.into();
+        for field in ["still_served", "still_announced", "removed", "unknown"] {
+            item[field] = 9_999_000.into();
+        }
+    });
+    fits("stats deletion-compliance", &page(&doc, &TTY));
+    let doc: NoHolderLeftDoc = changed("stats.no_holder_left", |doc| {
+        let item = doc["items"].as_array_mut().unwrap().last_mut().unwrap();
+        item["events"] = 99_990_000_000_u64.into();
+        for field in ["none_left", "caused", "not_audited"] {
+            item[field] = 33_330_000_000_u64.into();
+        }
+    });
+    fits("stats no-holder-left", &page(&doc, &TTY));
+    let doc: SelectiveAbsenceDoc = changed("stats.selective_absence", |doc| {
+        let item = &mut doc["items"][0];
+        (item["relay"], item["kind"]) = (far.clone().into(), 65_535.into());
+        for field in ["expected", "audited"] {
+            item[field] = 99_990_000_u64.into();
+        }
+        for field in ["refused_or_never", "removed"] {
+            item[field] = 49_995_000_u64.into();
+        }
+        item["missing_share"] = json!(1.0);
+    });
+    fits("stats selective-absence", &page(&doc, &TTY));
+    let doc: RelayReachDoc = changed("stats.relay_reach", |doc| {
+        let item = &mut doc["items"][0];
+        (item["relay"], item["checks"]) = (far.clone().into(), 263_520.into());
+        (item["open_p50_ms"], item["read_p50_ms"]) = (59_000.into(), 59_000.into());
+    });
+    fits("stats relay-reach", &page(&doc, &TTY));
 }
 
 // Property: `stats` has a line for each question with its number now, the unit in words, and under it what it counts; a
@@ -719,7 +981,8 @@ fn rows_of_a_pipe() {
             "seen on no other",
             "arrival delay",
             "removals",
-            "overlap"
+            "overlap",
+            "reach"
         ]
     );
 }

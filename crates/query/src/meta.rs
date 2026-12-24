@@ -14,7 +14,7 @@ use bigbrotr_store::Engine;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{LookupError, Relays};
 use bigbrotr_store::migrations;
-use bigbrotr_store::pg::rows::role_status::{Role, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use serde::Deserialize;
 
 use crate::denominator::month_name;
@@ -171,17 +171,21 @@ impl Query {
         })
     }
 
+    /// Whether the census asks relays here: it was started, nobody stopped it, and the list of the relays is not empty.
+    pub(crate) async fn runs_census(&self) -> Result<bool, bigbrotr_store::Error> {
+        if matches!(&self.collect.relays, Relays::List(list) if list.is_empty()) {
+            return Ok(false);
+        }
+        let rows = self.coordination.lock().await.role_statuses().await?;
+        let runs = |r: &RoleStatus| r.role == Role::Census && r.state != State::Stopped;
+        Ok(rows.iter().any(runs))
+    }
+
     /// Which roles ask relays here, and which relays: none where the list is empty. It reads PostgreSQL alone.
     pub async fn collection(&self) -> Result<CollectionScope, ReadError> {
-        let rows = self.coordination.lock().await.role_statuses().await?;
-        let names_none = matches!(&self.collect.relays, Relays::List(list) if list.is_empty());
-        let has_census = !names_none
-            && rows
-                .iter()
-                .any(|r| r.role == Role::Census && r.state != State::Stopped);
         let roles = [
             (self.collect.runs, CollectionRole::Collect),
-            (has_census, CollectionRole::Census),
+            (self.runs_census().await?, CollectionRole::Census),
         ];
         let (scope, relays) = match &self.collect.relays {
             Relays::Discovered => (CollectionOf::Registry, None),
