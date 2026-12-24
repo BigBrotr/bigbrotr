@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 
-use bigbrotr_core::doc::{Collection, Missing, MissingWord, RelayItem};
+use bigbrotr_core::doc::{Collection, MissingWord, Reach, RelayItem};
 
 /// The values of every collected relay, or of the one that a document asks for.
 #[derive(Clone, Debug, Default)]
@@ -14,6 +14,8 @@ pub struct Collections {
     pub other: Collection,
     /// The fields that no relay has a value of, each with its word.
     pub missing: Vec<(&'static str, MissingWord)>,
+    /// The reach of every relay that has a share, collected or not: the census measures it, for the relay list alone.
+    pub reach: HashMap<u32, Reach>,
 }
 
 impl Collections {
@@ -47,11 +49,17 @@ impl Collections {
         item.removals.clone_from(&of.removals);
         item.history.clone_from(&of.history);
         let missing = self.missing.iter().filter(|(field, _)| *field != "days");
-        item.missing = Missing(
-            missing
-                .map(|(field, word)| ((*field).to_owned(), *word))
-                .collect(),
-        );
+        let missing = missing.map(|(field, word)| ((*field).to_owned(), *word));
+        item.missing.0.extend(missing);
+    }
+
+    /// Fills the reach of `item`, the item of the relay with the number `relay`.
+    pub(super) fn fill_reach(&self, item: &mut RelayItem, relay: u32) {
+        item.reach = self.reach.get(&relay).cloned();
+        if item.reach.is_none() {
+            let word = ("reach".to_owned(), MissingWord::NotMeasured);
+            item.missing.0.push(word);
+        }
     }
 
     fn of(&self, relay: u32) -> &Collection {

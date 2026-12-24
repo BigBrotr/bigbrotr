@@ -279,7 +279,7 @@ pub(super) struct Parts {
     /// The history credit of the pool: at 0 the plan starts no session, and the sweep reads no page.
     pub(super) credit: Credit,
     pub(super) table: Table,
-    /// `bb_bigbrotr_unserved_ids_total`.
+    /// `bb_collect_unserved_ids_total`.
     pub(super) unserved: Counter,
     /// The hot months of the chain: the months of the open windows.
     pub(super) hot: watch::Sender<Hot>,
@@ -805,7 +805,7 @@ impl Runner {
             };
             let n = u64::try_from(came.len()).unwrap_or(u64::MAX);
             tracing::debug!(
-                relay = asked.req.relay.0,
+                relay_id = asked.req.relay.0,
                 came = n,
                 left = asked.req.ids.len(),
                 "body request late"
@@ -896,7 +896,7 @@ impl Runner {
         let at = u64::try_from(at).unwrap_or(0);
         for stop in registry::stops(&running, &states, at) {
             tracing::debug!(
-                relay = stop.relay.0,
+                relay_id = stop.relay.0,
                 "relay not collected any more: its actor stops"
             );
             self.stop_relay(stop).await;
@@ -1108,7 +1108,7 @@ impl Runner {
                 None
             };
             if self.started {
-                tracing::debug!(relay = relay.0, live, "relay active: its actor starts");
+                tracing::debug!(relay_id = relay.0, live, "relay active: its actor starts");
             }
             let actor = (self.parts.spawn)(relay, url, stored);
             self.parts
@@ -1140,7 +1140,7 @@ impl Runner {
             return;
         };
         if let Err(e) = self.start_actors(vec![(relay, url, live)]).await {
-            tracing::warn!(error = %e, relay = relay.0, "actor not started; the next read of the registry starts it");
+            tracing::warn!(error = %e, relay_id = relay.0, "actor not started; the next read of the registry starts it");
         }
     }
 
@@ -1314,7 +1314,7 @@ impl Runner {
             let ends = match self.parts.store.history_ends(relay, since).await {
                 Ok(ends) => ends,
                 Err(e) => {
-                    tracing::warn!(error = %e, relay = relay.0, "history ends not read; read again at the next step");
+                    tracing::warn!(error = %e, relay_id = relay.0, "history ends not read; read again at the next step");
                     continue;
                 }
             };
@@ -1332,7 +1332,7 @@ impl Runner {
             let after = samples::class_after(class, unix_s(probed_at), &ends);
             if after != before {
                 tracing::debug!(
-                    relay = relay.0,
+                    relay_id = relay.0,
                     class = ?after.class,
                     depth_limit = after.depth_limit,
                     "failed spot checks change what history asks until the next probe"
@@ -1405,7 +1405,7 @@ impl Runner {
                     }
                 }
                 Err(e) => {
-                    tracing::warn!(error = %e, relay = relay.0, "ids of the probe not read; probed at the next read");
+                    tracing::warn!(error = %e, relay_id = relay.0, "ids of the probe not read; probed at the next read");
                     None
                 }
             };
@@ -1460,10 +1460,10 @@ impl Runner {
             Ok(()) => {
                 self.failed.remove(&relay);
                 self.neg_errors.remove(&relay);
-                tracing::info!(relay = relay.0, class = ?p.probe.class, "relay probed");
+                tracing::debug!(relay_id = relay.0, class = ?p.probe.class, "relay probed");
             }
             Err(e) => {
-                tracing::warn!(error = %e, relay = relay.0, "probe not written; probed again")
+                tracing::warn!(error = %e, relay_id = relay.0, "probe not written; probed again")
             }
         }
     }
@@ -2224,7 +2224,7 @@ impl Runner {
             match self.above(relay, window.t_to).await {
                 Ok(above) => Some(above),
                 Err(e) => {
-                    tracing::warn!(error = %e, relay = relay.0, "cut sessions not read; the session waits for the next step");
+                    tracing::warn!(error = %e, relay_id = relay.0, "cut sessions not read; the session waits for the next step");
                     return false;
                 }
             }
@@ -2435,7 +2435,7 @@ impl Runner {
                 Ok(Some((part, set))) => Ready::Set(part, set),
                 Ok(None) => Ready::Nothing,
                 Err(e) => {
-                    tracing::warn!(error = %e, relay = relay.0, "local set not read; the revisit waits for the next step");
+                    tracing::warn!(error = %e, relay_id = relay.0, "local set not read; the revisit waits for the next step");
                     Ready::Nothing
                 }
             };
@@ -2587,7 +2587,7 @@ impl Runner {
         let wanted = match session_wanted(&parts.store, &parts.hub, &parts.map, relay, &ids).await {
             Ok(w) => w,
             Err(err) => {
-                tracing::warn!(error = %err, relay = relay.0, "wanted rows not read; the session ends interrupted");
+                tracing::warn!(error = %err, relay_id = relay.0, "wanted rows not read; the session ends interrupted");
                 self.end_wait(session, Status::Interrupted, now_ms()).await;
                 return;
             }
@@ -3156,10 +3156,10 @@ impl Runner {
             for (relay, ids) in unread {
                 match store.unwant(relay, &ids).await {
                     Ok(rows) => {
-                        tracing::info!(relay = relay.0, rows, "wanted rows of a relay not collected deleted");
+                        tracing::info!(relay_id = relay.0, rows, "wanted rows of a relay not collected deleted");
                     }
                     Err(e) => {
-                        tracing::warn!(error = %e, relay = relay.0, "wanted rows of a relay not collected stay for the next pass");
+                        tracing::warn!(error = %e, relay_id = relay.0, "wanted rows of a relay not collected stay for the next pass");
                     }
                 }
             }

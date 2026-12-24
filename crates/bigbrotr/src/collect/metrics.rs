@@ -1,4 +1,4 @@
-//! The metrics of the admission stage, prefix `bb_bigbrotr_`, on the registry of the process
+//! The metrics of the admission stage, prefix `bb_collect_`, on the registry of the process
 //! (docs/spec/flow.md#metrics; docs/spec/code.md#metrics). No metric has a relay label: the per-relay counts are in the
 //! session rows.
 
@@ -11,7 +11,7 @@ use prometheus_client::registry::Registry;
 
 use super::admit::OUT_OF_FILTER;
 
-/// The `result` of `bb_bigbrotr_admitted_total`: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a
+/// The `result` of `bb_collect_admitted_total`: `new`, `known`, `skipped`, `out_of_filter`, `extra_key`, or a
 /// reject reason of docs/spec/collect.md#verification (`too_large` without its kind).
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 pub(crate) struct Verdict {
@@ -59,7 +59,7 @@ impl AdmitMetrics {
     }
 }
 
-/// Registers the metrics of collect under `bb_bigbrotr_` and returns the handles. One call per registry.
+/// Registers the metrics of collect under `bb_collect_` and returns the handles. One call per registry.
 pub(crate) fn register(r: &mut Registry) -> AdmitMetrics {
     let m = AdmitMetrics::default();
     for result in RESULTS {
@@ -67,7 +67,7 @@ pub(crate) fn register(r: &mut Registry) -> AdmitMetrics {
             result: result.to_owned(),
         });
     }
-    let r = r.sub_registry_with_prefix("bb_bigbrotr");
+    let r = r.sub_registry_with_prefix("bb_collect");
     // The text encoder adds `_total` to a counter name.
     r.register(
         "admitted",
@@ -95,7 +95,7 @@ mod tests {
 
     use super::*;
 
-    // Property: a scrape before the first copy has one `bb_bigbrotr_admitted_total` series at 0 per verdict, and no
+    // Property: a scrape before the first copy has one `bb_collect_admitted_total` series at 0 per verdict, and no
     // reject reason comes as a new series later. Source of truth: docs/spec/collect.md#verification ("Where counters
     // go"), its five words written here by hand, and the reason of each variant of `Reject`; a new variant stops the
     // build of the match.
@@ -132,13 +132,13 @@ mod tests {
         prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
         let mut got: Vec<&str> = text
             .lines()
-            .filter(|l| l.starts_with("bb_bigbrotr_admitted_total"))
+            .filter(|l| l.starts_with("bb_collect_admitted_total"))
             .collect();
         got.sort_unstable();
         let mut want: Vec<String> = ["new", "known", "skipped", "out_of_filter", "extra_key"]
             .into_iter()
             .chain(rejects.iter().map(Reject::reason))
-            .map(|r| format!("bb_bigbrotr_admitted_total{{result=\"{r}\"}} 0"))
+            .map(|r| format!("bb_collect_admitted_total{{result=\"{r}\"}} 0"))
             .collect();
         want.sort_unstable();
         assert_eq!(got, want);

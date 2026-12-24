@@ -13,7 +13,7 @@ use serde::Deserialize;
 
 use super::ask::{Filter, Paging, Range, kinds};
 use super::events::{Which, of_kinds};
-use super::frame::{Frame, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
+use super::frame::{Frame, Origin, Reads, Start, Tables, bad, kept_months, of_months_and_kinds};
 use crate::denominator::month_name;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
@@ -23,14 +23,14 @@ pub(super) const SEEN: Tables = Tables {
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
     by_run: None,
-    sightings: true,
+    origin: Origin::Sightings,
 };
 const GROUPS: Tables = Tables {
     needed: &["replication_month"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
     by_run: Some("month"),
-    sightings: true,
+    origin: Origin::Sightings,
 };
 
 #[derive(Clone, Debug)]

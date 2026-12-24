@@ -10,7 +10,7 @@ use super::{
     AnalyticsError, DeletionComplianceMeaning, Items, MonthRow, NoParams, NotRecorded, PageItem,
     sum,
 };
-use crate::doc::{Citation, Complete, KeptMonth, Missing, StatsPage};
+use crate::doc::{Citation, Complete, KeptMonth, Missing, MissingWord, StatsPage};
 
 format_word!(
     DeletionComplianceFormat,
@@ -25,7 +25,8 @@ pub struct DeletionComplianceDoc {
     pub meaning: DeletionComplianceMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
-    pub items: Items<DeletionComplianceItem>,
+    /// The oldest month first, then by relay and kind. Null with its word in `missing` when none is known.
+    pub items: Option<Items<DeletionComplianceItem>>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
@@ -51,14 +52,18 @@ pub enum DeletionComplianceItem {
 pub struct DeletionComplianceFields {
     /// `YYYY-MM` of `created_at` of the target.
     pub month: String,
+    /// The last insert day in the numbers of the month, `YYYY-MM-DD`: that of the run that counted it.
+    pub as_of: String,
     /// Canonical.
     pub relay: String,
     /// The kind of the target.
     pub kind: u16,
     /// The targets that the relay held when the request reached it, with a sighting of the request on it.
     pub told: u64,
-    /// A spot check of claim `deleted_target` served the target.
-    pub still_served: u64,
+    /// The relay gave the target again after the request: to a spot check that asked for it, or to a walk of its pages.
+    /// Null with `not_measured` in `missing` when neither gave one and no spot check had asked the relay for a deleted
+    /// target by `as_of`.
+    pub still_served: Option<u64>,
     /// An `ok` audit of the relay held the target in its NIP-77 set (no loss, or a `back` row).
     pub still_announced: u64,
     /// Not served to the check, or a `gone` row or a horizon of the relay covers the target.
@@ -66,9 +71,12 @@ pub struct DeletionComplianceFields {
     /// No id check, audit or removal row of the relay speaks of the target after the request; also every target of a
     /// restricted kind.
     pub unknown: u64,
+    /// `{"still_served": "not_measured"}` when it is null; else empty.
+    pub missing: Missing,
 }
 
-/// The targets of one month, relay and kind: `still_served + still_announced + removed + unknown = told`.
+/// The targets of one month, relay and kind: `still_served + still_announced + removed + unknown = told`, a null
+/// `still_served` as none.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     try_from = "DeletionComplianceFields",
@@ -94,14 +102,37 @@ impl TryFrom<DeletionComplianceFields> for DeletionCompliance {
     type Error = AnalyticsError;
 
     fn try_from(f: DeletionComplianceFields) -> Result<DeletionCompliance, AnalyticsError> {
-        let classes = [f.still_served, f.still_announced, f.removed, f.unknown];
-        if sum(&classes) != Some(f.told) {
-            return Err(AnalyticsError {
+        let served = f.still_served.unwrap_or_default();
+        let classes = [served, f.still_announced, f.removed, f.unknown];
+        let word = f.still_served.is_none().then_some(MissingWord::NotMeasured);
+        let missing: Vec<(String, MissingWord)> = word
+            .map(|word| ("still_served".to_owned(), word))
+            .into_iter()
+            .collect();
+        let rule = if sum(&classes) != Some(f.told) {
+            Some("still_served + still_announced + removed + unknown = told")
+        } else {
+            (f.missing.0 != missing)
+                .then_some("missing names a null still_served not measured, and nothing else")
+        };
+        match rule {
+            Some(rule) => Err(AnalyticsError {
                 row: format!("{} {} kind {}", f.month, f.relay, f.kind),
-                rule: "still_served + still_announced + removed + unknown = told",
-            });
+                rule,
+            }),
+            None => Ok(DeletionCompliance(f)),
         }
-        Ok(DeletionCompliance(f))
+    }
+}
+
+impl DeletionComplianceDoc {
+    /// The relay of each item that was counted.
+    pub(in crate::doc) fn relays_mut(&mut self) -> impl Iterator<Item = &mut String> {
+        let items = self.items.iter_mut().flat_map(Items::iter_mut);
+        items.filter_map(|item| match item {
+            DeletionComplianceItem::Counted(row) => Some(&mut row.0.relay),
+            DeletionComplianceItem::NotRecorded(_) => None,
+        })
     }
 }
 
@@ -119,6 +150,7 @@ impl PageItem for DeletionComplianceItem {
 impl MonthRow for DeletionCompliance {
     const NAME: &'static str = "DeletionCompliance";
     const COLUMNS: &'static [&'static str] = &[
+        "as_of",
         "relay",
         "kind",
         "told",

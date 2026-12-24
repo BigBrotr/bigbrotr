@@ -29,7 +29,7 @@ To **apply** is always the same line, `./bigbrotr config env && docker compose u
 | `generated files stale`, or `not applied` | `bigbrotr.toml`, `.env` or a secret file changed after the last start | apply |
 | `not applied` stays after that | a file in `deploy/` was edited by hand | `docker compose restart` with the name of the role |
 | a role restarts again and again | mostly too little memory for the relays | `./bigbrotr config check` names the need; raise `memory`, or take fewer relays |
-| live is more than 5 seconds behind | a slow disk | move the data to an SSD: [The disk](disk.md#move) |
+| live is more than 5 seconds behind | a slow disk, or one that other programs use | `./bigbrotr doctor --probe` measures it and says which. A disk that is too slow: move the data to an SSD, [The disk](disk.md#move) |
 | history stands still for hours | the database is busy with its own work, or the disk is almost full | `./bigbrotr status history` says which; the first ends by itself |
 | the disk is almost full, or live is paused | the data grew | [The disk](disk.md) |
 | `./bigbrotr open` says `serve does not run` | it has just started, or it ended | type it again after some seconds; else `docker compose up -d serve`, and `docker compose logs serve` has the reason |

@@ -1,10 +1,13 @@
 //! The facts of this machine that `init` and `config check` compare the answers with (docs/spec/config.md#detection):
 //! the cores, the memory, and the disk of a folder. They choose nothing. A test reads them under another root than `/`.
+//! How fast the disk and the processor are is measured in `probe`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use crate::deploy::env::{free, mount_of, nearest, seen};
+
+pub(crate) mod probe;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Memory {
@@ -75,8 +78,7 @@ pub(crate) fn disk(folder: &Path) -> Option<Disk> {
     if !seen(folder) {
         return None;
     }
-    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let mount = Mount::find(&mounts, mount_of(nearest(folder)?)?)?;
+    let mount = Mount::of(nearest(folder)?)?;
     Some(Disk {
         kind: kind(Path::new("/"), &mount),
         device: mount.source,
@@ -89,8 +91,7 @@ pub(crate) fn disk(folder: &Path) -> Option<Disk> {
 /// when the mount does not say it.
 pub(crate) fn folder_name() -> Option<String> {
     let here = std::env::current_dir().ok()?;
-    let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
-    let mount = Mount::find(&mounts, mount_of(&here)?)?;
+    let mount = Mount::of(&here)?;
     // Below its mount point the folder has its own name here too.
     let of = if Path::new(&mount.point) == here {
         Path::new(&mount.root)
@@ -113,6 +114,12 @@ struct Mount {
 }
 
 impl Mount {
+    /// The mount on which `folder` is.
+    fn of(folder: &Path) -> Option<Mount> {
+        let mounts = fs::read_to_string("/proc/self/mountinfo").ok()?;
+        Mount::find(&mounts, mount_of(folder)?)
+    }
+
     fn find(mounts: &str, id: u64) -> Option<Mount> {
         mounts.lines().find_map(|line| {
             let (mount, of) = line.split_once(" - ")?;
@@ -152,13 +159,17 @@ fn kind(root: &Path, mount: &Mount) -> Option<&'static str> {
     if name.starts_with("nvme") {
         return Some("NVMe");
     }
-    let block = fs::canonicalize(root.join("sys/dev/block").join(&mount.number)).ok()?;
-    // A partition has no queue of its own: it is a folder in that of its disk.
-    let flag = [Some(block.as_path()), block.parent()]
-        .into_iter()
-        .flatten()
-        .find_map(|disk| fs::read_to_string(disk.join("queue/rotational")).ok())?;
+    let flag = fs::read_to_string(whole_disk(root, mount)?.join("queue/rotational")).ok()?;
     (flag.trim() == "0").then_some("SSD")
+}
+
+/// The folder of the disk of `mount` in `/sys`. A partition has no queue of its own: it is a folder in that of its disk.
+/// `None`: a file system with no disk of this machine, as one of the network.
+fn whole_disk(root: &Path, mount: &Mount) -> Option<PathBuf> {
+    let block = fs::canonicalize(root.join("sys/dev/block").join(&mount.number)).ok()?;
+    let mut of = block.ancestors().take(2);
+    of.find(|disk| disk.join("queue").is_dir())
+        .map(Path::to_owned)
 }
 
 #[cfg(test)]

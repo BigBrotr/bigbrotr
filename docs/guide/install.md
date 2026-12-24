@@ -21,8 +21,11 @@ docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/wor
   ghcr.io/bigbrotr/bigbrotr:0.1.0 init
 ```
 
-`init` asks which relays, what to store, how far back, and how much memory. Enter keeps the default. After each answer it
-says what the answer costs in disk, traffic and memory, and it writes no file before the last one.
+`init` first measures the disk, the processor and the memory of this host, for 2 to 10 seconds, with one small file that it
+removes. It says how many relays this host carries, and warns about a disk that is too slow.
+
+Then it asks which relays, what to store, how far back, and how much memory. Enter keeps the default. After each answer it
+says what the answer costs in disk, traffic and memory, and it writes no file of the installation before the last one.
 
 - To answer with flags in place of questions: `init --yes`, and for example `--relays seeds:100 --since 180d`. The end of
   the session prints the line for your answers.
