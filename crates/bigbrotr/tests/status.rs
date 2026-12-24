@@ -1650,7 +1650,7 @@ async fn publish(
     common::role::wait_until("the epochs of the copies are acknowledged", c, || async {
         db.postgres()
             .query_one(
-                "SELECT count(*) = 1 FROM seen WHERE events >= $1 AND sightings >= $2",
+                "SELECT coalesce(sum(events) >= $1::bigint AND sum(sightings) >= $2::bigint, false) FROM seen",
                 &[&all, &sightings],
             )
             .await
@@ -1784,7 +1784,7 @@ async fn seen_nothing_yet_and_no_import() {
         let want: (i64, i64) = if n == 0 { (0, 0) } else { (1, 7) };
         assert_eq!((row.get(0), row.get(1)), want);
         if n == 0 {
-            let one = "INSERT INTO seen VALUES (1, 7, 8, '{1}', now(), 20000, 7, 0)";
+            let one = "INSERT INTO seen VALUES ('live', 7, 8, '{1}', now(), 20000, 7, 0)";
             db.postgres().batch_execute(one).await.unwrap();
         }
     }

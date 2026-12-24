@@ -97,6 +97,7 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = store
         .chain_seconds
         .get_or_create(&bigbrotr_store::metrics::StepLabel {
+            lane: "live".into(),
             step: "events".into(),
         });
     let _ = census

@@ -348,7 +348,7 @@ pub(crate) async fn count(db: &TempDb, sql: &str) -> u64 {
 
 pub(crate) async fn epochs(db: &TempDb) -> i64 {
     db.postgres()
-        .query_one("SELECT count(*) FROM batch WHERE writer = 'collect'", &[])
+        .query_one("SELECT count(*) FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap()
         .get(0)

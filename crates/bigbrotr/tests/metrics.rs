@@ -61,7 +61,7 @@ async fn endpoints() {
     db.refuse_insert_postgres("batch").await;
     db.postgres()
         .execute(
-            "UPDATE batch SET w = now() - interval '31 s' WHERE writer = 'collect'",
+            "UPDATE batch SET w = now() - interval '31 s' WHERE writer = 'live'",
             &[],
         )
         .await

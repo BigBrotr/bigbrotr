@@ -173,11 +173,11 @@ fn json_lines(log: &str) -> Vec<Value> {
 /// The message of the line of an acknowledged epoch.
 const ACKNOWLEDGED: &str = "epoch acknowledged";
 
-/// The epoch numbers of the `batch` rows of writer `collect`.
+/// The epoch numbers of the `batch` rows of both lanes of collect.
 async fn collect_epochs(db: &TempDb) -> Vec<u64> {
     db.postgres()
         .query(
-            "SELECT epoch FROM batch WHERE writer = 'collect' ORDER BY epoch",
+            "SELECT epoch FROM batch WHERE writer IN ('live', 'bulk') ORDER BY epoch",
             &[],
         )
         .await

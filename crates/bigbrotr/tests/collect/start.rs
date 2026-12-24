@@ -92,7 +92,7 @@ async fn seed(db: &TempDb) -> Seeded {
     let w_ms = now_ms() - 600_000;
     pg.execute(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-         VALUES (1, 'collect', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', $2, 0, 0)",
+         VALUES (1, 'live', timestamptz 'epoch' + $1::bigint * interval '1 millisecond', $2, 0, 0)",
         &[&w_ms, &i32::try_from(w_ms / 86_400_000).unwrap()],
     )
     .await
@@ -1426,7 +1426,7 @@ async fn sigterm_closes_history_at_w() {
     let w: i64 = db
         .postgres()
         .query_one(
-            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'live'",
             &[],
         )
         .await
@@ -2090,7 +2090,7 @@ async fn exclusive_after_lost_hold(db: &TempDb) {
 /// The highest epoch of the `batch` rows of collect.
 async fn last_batch(db: &TempDb) -> Option<i64> {
     db.postgres()
-        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap()
         .get(0)

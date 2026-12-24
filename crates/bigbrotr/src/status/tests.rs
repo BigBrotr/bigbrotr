@@ -1050,7 +1050,7 @@ async fn one_tick_per_read() {
             row::upsert(pg, &write(v)).await.unwrap();
             let chain = i32::try_from(v).unwrap();
             pg.execute(
-                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), 0, 1, $2)",
+                "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'live', now(), 0, 1, $2)",
                 &[&v, &chain],
             )
             .await

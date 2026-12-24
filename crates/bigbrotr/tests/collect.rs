@@ -90,13 +90,13 @@ async fn lock_free(db: &TempDb, c: &Collect) {
     .await;
 }
 
-/// W: the highest `w` of the `batch` rows of collect, in Unix milliseconds; 0 before any. Not the `w` of the newest
+/// W: the highest `w` of the `batch` rows of the live lane, in Unix milliseconds; 0 before any. Not the `w` of the newest
 /// row: an epoch sealed before the first watermark of a process has `w` 0 and confirms no live row
 /// (docs/spec/collect.md#live, "a W of 0 writes nothing").
 async fn w_ms(db: &TempDb) -> i64 {
     db.postgres()
         .query_one(
-            "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'",
+            "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'live'",
             &[],
         )
         .await
@@ -935,7 +935,7 @@ async fn first_start_asks_no_gap() {
             db.postgres()
                 .batch_execute(
                     "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES \
-                     (1, 'collect', to_timestamp(0), 0, 0, 0), (2, 'collect', to_timestamp(0), 0, 0, 0), \
+                     (1, 'live', to_timestamp(0), 0, 0, 0), (2, 'live', to_timestamp(0), 0, 0, 0), \
                      (3, 'import:1', now(), 0, 0, 0)",
                 )
                 .await
@@ -2090,7 +2090,7 @@ async fn health_old_w_is_not_ready() {
     db.postgres()
         .execute(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-             VALUES (1, 'collect', now() - interval '31 s', 0, 0, 0)",
+             VALUES (1, 'live', now() - interval '31 s', 0, 0, 0)",
             &[],
         )
         .await

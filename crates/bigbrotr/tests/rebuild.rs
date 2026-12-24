@@ -457,7 +457,7 @@ async fn by_arrival_at_the_top_level() {
     // The record arrived on day 20797: its last epoch is 7.
     db.postgres()
         .batch_execute(
-            "INSERT INTO batch SELECT epoch, 'collect', now(), ins, 0, 0 \
+            "INSERT INTO batch SELECT epoch, 'live', now(), ins, 0, 0 \
              FROM (VALUES (3, 20796), (5, 20797), (7, 20797), (9, 20798)) AS b (epoch, ins); \
              SELECT pg_advisory_lock(hashtext('rebuild:by_arrival'))",
         )
