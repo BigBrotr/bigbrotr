@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::doc::{CoverageItems, DayEvents, RelayItem, Source, YesNoUnknown};
+use bigbrotr_core::doc::{CoverageItems, DayEvents, MissingWord, RelayItem, Source, YesNoUnknown};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{KindPolicy, Level};
@@ -212,7 +212,9 @@ async fn relay_collection() {
     let mut events = Vec::new();
     for (relay, url) in [(1, A), (2, B), (5, FIVE), (6, SIX), (7, NEVER)] {
         let doc = q.relay(&canonical(url).unwrap(), ANSWER).await.unwrap();
-        assert!(doc.missing.0.is_empty(), "{url}: {:?}", doc.missing);
+        // no census runs here, and nothing of the record is missing
+        let health = ("health".to_owned(), MissingWord::NotMeasured);
+        assert_eq!(doc.missing.0, [health], "{url}");
         let got = doc.collection.unwrap();
         let of_list = item(url);
         assert_eq!(of_list.events_30d, got.events_30d, "{url}");
