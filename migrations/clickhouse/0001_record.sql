@@ -3496,7 +3496,11 @@ CREATE OR REPLACE VIEW bb.relay_reach (
   read_values     UInt64           COMMENT 'The times that this median is of.',
   as_of           Nullable(Date)   COMMENT 'The last day of the window, UTC: the last day that the table holds.'
 ) AS
-WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_reach') AS done
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_reach') AS done,
+     toDate(greatest(toInt32(done) - {days:UInt16} + 1, 0)) AS first,
+     -- the relay map is asked once for each address: a call for each row is most of the cost of this read
+     addresses AS (SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical
+                   FROM (SELECT DISTINCT id FROM bigbrotr.relays))
 SELECT r.url AS relay, r.network AS network, sum(t.reachable_s) AS reachable_s, sum(t.unreachable_s) AS unreachable_s,
        sum(t.unknown_s) AS unknown_s, sum(t.refused_s) AS refused_s,
        if(checks < 5 OR reachable_s + unreachable_s = 0, NULL, reachable_s / (reachable_s + unreachable_s)) AS reachable_share,
@@ -3506,13 +3510,21 @@ SELECT r.url AS relay, r.network AS network, sum(t.reachable_s) AS reachable_s, 
        toDate(nullIf(done, 0)) AS as_of
 -- a relay and its aliases can each have a row of one day, of the same seconds: the row of the canonical address stands
 -- for the day, else the one of the alias with the most checks
-FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
-      FROM bigbrotr.relay_reach FINAL
-      WHERE day BETWEEN toDate(greatest(toInt32(done) - {days:UInt16} + 1, 0)) AND toDate(done)
-      ORDER BY relay != canonical, checks DESC, relay
-      LIMIT 1 BY canonical, day) AS t
-INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discovered_at) AS network
-            FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.canonical
+FROM (SELECT * FROM bigbrotr.relay_reach FINAL
+      WHERE day BETWEEN first AND toDate(done) AND (relay, day) NOT IN (
+        SELECT relay, day
+        FROM (SELECT w.relay AS relay, w.day AS day,
+                     row_number() OVER (PARTITION BY a.canonical, w.day
+                                        ORDER BY w.relay != a.canonical, w.checks DESC, w.relay) AS place
+              FROM (SELECT relay, day, checks FROM bigbrotr.relay_reach FINAL
+                    WHERE day BETWEEN first AND toDate(done)
+                      AND relay IN (SELECT arrayJoin([id, canonical]) FROM addresses WHERE id != canonical)) AS w
+              INNER JOIN addresses AS a ON a.id = w.relay)
+        WHERE place > 1)) AS t
+INNER JOIN (SELECT a.id AS id, c.url AS url, c.network AS network
+            FROM addresses AS a
+            INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discovered_at) AS network
+                        FROM bigbrotr.relays GROUP BY id) AS c ON c.id = a.canonical) AS r ON r.id = t.relay
 GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
 

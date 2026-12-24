@@ -17,7 +17,7 @@ use super::deletions::KINDS as REQUESTS;
 use super::events::of_kinds;
 use super::frame::{Frame, Origin, Reads, Start, Tables, canonical, kept_months};
 use super::months::{Row, broken, list, not_recorded};
-use super::place::{after_relay, urls};
+use super::place::{ADDRESSES, after_relay, urls};
 use super::relay::{and_relay, is_collected};
 use crate::denominator::month_name;
 use crate::error::date;
@@ -157,9 +157,10 @@ async fn targets(r: Reads<'_>, frame: &Frame<3>, of: &str) -> Result<Vec<Targets
                FROM bigbrotr.deletion_compliance WHERE month BETWEEN {from} AND {to}{recorded}{of} \
                GROUP BY month, relay, kind) AS t \
          INNER JOIN {urls} AS u ON u.id = t.relay \
-         LEFT JOIN (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canon, \
-                           min(ins) AS first \
-                    FROM bigbrotr.id_checks WHERE claim = 'deleted_target' GROUP BY canon) AS c ON c.canon = t.relay \
+         LEFT JOIN (SELECT a.canonical AS canonical, min(i.first) AS first \
+                    FROM (SELECT relay, min(ins) AS first FROM bigbrotr.id_checks WHERE claim = 'deleted_target' \
+                          GROUP BY relay) AS i \
+                    INNER JOIN {ADDRESSES} AS a ON a.id = i.relay GROUP BY a.canonical) AS c ON c.canonical = t.relay \
          {condition} ORDER BY t.month, u.place, t.kind LIMIT {limit} SETTINGS join_use_nulls = 0",
         recorded = frame.recorded("month"),
         urls = urls(),

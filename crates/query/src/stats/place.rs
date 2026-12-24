@@ -22,6 +22,19 @@ pub(super) fn urls() -> String {
     )
 }
 
+/// Each address of the registry by its number, with the number of the relay that it is of, as a table of a statement. The
+/// relay map is asked once for each address: a call for each row of a statistics table is most of the cost of its read
+/// (measured on 600,000 rows: 2 s of one thread beside 0.1 s).
+pub(super) const ADDRESSES: &str = "(SELECT id, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) AS canonical \
+      FROM (SELECT DISTINCT id FROM bigbrotr.relays))";
+
+/// The condition of the rows of the relays with the numbers `ids`, whatever address of them `relay` holds.
+pub(super) fn of_relays(ids: impl IntoIterator<Item = u32>) -> String {
+    let ids: Vec<String> = ids.into_iter().map(|id| id.to_string()).collect();
+    let ids = ids.join(", ");
+    format!(" AND relay IN (SELECT id FROM {ADDRESSES} WHERE canonical IN ({ids}))")
+}
+
 /// The places of the relays with these registry numbers.
 pub(super) async fn places(r: Reads<'_>, ids: &[u32]) -> Result<HashMap<u32, Place>, ReadError> {
     let ids: Vec<String> = ids.iter().map(u32::to_string).collect();

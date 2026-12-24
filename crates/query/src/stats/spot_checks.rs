@@ -14,7 +14,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Origin, Reads, Start, Tables, canonical};
 use super::months::{broken, list};
-use super::place::{Place, place_of, urls};
+use super::place::{ADDRESSES, Place, of_relays, place_of, urls};
 use super::relay::is_collected;
 use crate::denominator::month_name;
 use crate::{Budget, Query, ReadError};
@@ -169,7 +169,7 @@ async fn answers(
         SpotCheckSort::ServedShare => share("claimed_absent", "claimed_absent.1"),
         SpotCheckSort::Relay => "toUInt64(0)".to_owned(),
     };
-    let one = relay.map_or_else(String::new, |id| format!(" AND canon = {id}"));
+    let one = relay.map_or_else(String::new, |id| of_relays([id]));
     let (after, (text, number)): (String, Place) = match frame.key {
         Some([rank, relay, month]) => (
             format!(
@@ -181,17 +181,21 @@ async fn answers(
         None => (String::new(), Place::default()),
     };
     let sql = format!(
-        "SELECT t.canon AS relay, u.url AS url, t.month AS month, t.announced AS announced, \
+        "SELECT t.canonical AS relay, u.url AS url, t.month AS month, t.announced AS announced, \
                 t.claimed_absent AS claimed_absent, {rank} AS rank \
-         FROM (SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canon, month, \
-                      (sumIf(served, claim = 'announced'), sumIf(not_served, claim = 'announced'), \
-                       sumIf(not_checkable, claim = 'announced')) AS announced, \
-                      (sumIf(served, claim != 'announced'), sumIf(not_served, claim != 'announced'), \
-                       sumIf(not_checkable, claim != 'announced')) AS claimed_absent \
-               FROM bigbrotr.id_checks FINAL \
-               WHERE ins <= {cut} AND month BETWEEN {from} AND {to} AND claim != 'deleted_target'{one} \
-               GROUP BY canon, month) AS t \
-         INNER JOIN {urls} AS u ON u.id = t.canon {after} \
+         FROM (SELECT a.canonical AS canonical, c.month AS month, \
+                      (sum(c.told.1), sum(c.told.2), sum(c.told.3)) AS announced, \
+                      (sum(c.denied.1), sum(c.denied.2), sum(c.denied.3)) AS claimed_absent \
+               FROM (SELECT relay, month, \
+                            (sumIf(served, claim = 'announced'), sumIf(not_served, claim = 'announced'), \
+                             sumIf(not_checkable, claim = 'announced')) AS told, \
+                            (sumIf(served, claim != 'announced'), sumIf(not_served, claim != 'announced'), \
+                             sumIf(not_checkable, claim != 'announced')) AS denied \
+                     FROM bigbrotr.id_checks FINAL \
+                     WHERE ins <= {cut} AND month BETWEEN {from} AND {to} AND claim != 'deleted_target'{one} \
+                     GROUP BY relay, month) AS c \
+               INNER JOIN {ADDRESSES} AS a ON a.id = c.relay GROUP BY a.canonical, c.month) AS t \
+         INNER JOIN {urls} AS u ON u.id = t.canonical {after} \
          ORDER BY rank DESC, u.place, t.month LIMIT {limit}",
         cut = frame.day,
         urls = urls(),
