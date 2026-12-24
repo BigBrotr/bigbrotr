@@ -485,10 +485,10 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
             whole(&store).await.map_err(UserError::Engine)?;
         }
         let report = match cmd {
-            StoreCmd::Ops(cmd) => {
-                let begin = &mut |plan: &Plan| out.step(|style| render::plan::begin(plan, style));
-                cmd.run_with(&store, begin).await.map(Report::Ops)
-            }
+            StoreCmd::Ops(cmd) => cmd
+                .run_with(&store, &mut |plan| begins(plan, out))
+                .await
+                .map(Report::Ops),
             cmd => cmd.run(&store).await,
         }
         .map_err(UserError::Engine)?;
@@ -730,6 +730,16 @@ fn engines_and_runtime(
     Ok((urls, runtime(out)?))
 }
 
+/// Prints what a command says before its first step.
+fn begins(plan: &Plan, out: &Out) {
+    match plan {
+        // No part of the result: a pipe and `--json` have the rows and the document alone on stdout.
+        Plan::NextMinute(_) if out.style().quiet => {}
+        Plan::NextMinute(_) => out.line(render::plan::begin(plan, out.style()).trim_end()),
+        plan => out.step(|style| render::plan::begin(plan, style)),
+    }
+}
+
 /// Runs `work` on a store of the engines of the environment, as the ClickHouse user `user`; `Err` is the exit code after
 /// the problem.
 fn with_store<T>(
@@ -755,6 +765,30 @@ mod tests {
 
     use super::*;
     use clap::Parser as _;
+
+    // Property: `backup run` that waits for the next minute says so in one plain line with the time, the same on a
+    // terminal and in a pipe, and stdout does not get it: with `--json` it holds the document alone. Source of truth:
+    // docs/spec/cli.md#backup; 1798117260 is 2026-12-24 13:01 UTC.
+    #[test]
+    fn the_next_minute_is_no_result() {
+        let plan = Plan::NextMinute(1_798_117_260);
+        for tty in [true, false] {
+            let style = cli::Style {
+                tty,
+                color: tty,
+                quiet: false,
+                detail: false,
+                width: 80,
+            };
+            assert_eq!(
+                render::plan::begin(&plan, &style),
+                "a backup of this minute exists: the next one starts at 13:01 UTC\n"
+            );
+        }
+        let out = Out::kept();
+        begins(&plan, &out);
+        assert_eq!(out.taken(), "");
+    }
 
     // Property: each class of failure exits with its code, and "cannot answer" is never "not found": an
     // `index-incomplete` problem exits 1, a `not-found` problem 4. Source of truth: the table of
