@@ -760,7 +760,7 @@ const AS_OF: Column = col(
 );
 
 /// The statistics files: the statistics views of the tables per period, Parquet in either form.
-pub const STATS: [Table; 7] = [
+pub const STATS: [Table; 9] = [
     Table {
         name: "stats/delay_first",
         what: "The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.",
@@ -832,6 +832,36 @@ pub const STATS: [Table; 7] = [
             COUNTED_RELAY,
             col("day", "DATE", "Day of created_at, UTC."),
             col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_first",
+        what: "Events that each canonical relay delivered live on the day they were first seen, per month of `created_at` and by whether the author declares the relay, and those that came from it first, whatever the filter. Not the fastest relay: the times hold the network distance from the installation.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            col(
+                "declared",
+                "VARCHAR",
+                "Whether the author declares the relay as a write relay at created_at (NIP-65): yes, no or unknown.",
+            ),
+            col(
+                "arrived_first",
+                "UBIGINT",
+                "Events whose first live arrival came from the relay.",
+            ),
+            col(
+                "arrived_live",
+                "UBIGINT",
+                "Events that the relay delivered live on the day they were first seen: the denominator.",
+            ),
             AS_OF,
         ],
         jsonl: None,
@@ -970,6 +1000,27 @@ pub const STATS: [Table; 7] = [
                 "low_coverage",
                 "BOOLEAN",
                 "The share of the relays or the weighted share is below 0.8: do not compare this month with another.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/restricted_served",
+        what: "Events of the restricted kinds that each canonical relay gave the installation, never a party of them, with no AUTH, per month of `created_at` and kind, whatever the filter. It says nothing of a relay that the installation does not read live or with REQ.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col(
+                "events",
+                "UBIGINT",
+                "Events of the kind that the relay gave with no AUTH.",
             ),
             AS_OF,
         ],

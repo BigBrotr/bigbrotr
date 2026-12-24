@@ -1877,29 +1877,11 @@ CREATE TABLE bigbrotr.relay_first (
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, declared, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
-
-INSERT INTO bigbrotr.relay_first
-WITH e AS (        -- one row per event first seen on a relay on day x and each relay with a live arrival of it that day
-  SELECT created_at, id, pubkey, x, fl_relay, arrayJoin(lr) AS relay FROM bigbrotr.day_events
-  WHERE x BETWEEN {d1} AND {d2} AND k_before = 0 AND kind != 1059 AND fl IS NOT NULL),
-w AS (SELECT w.pubkey AS pubkey, w.url AS url, w.t_from AS t_from, w.t_to AS t_to, w.tags_known AS tags_known,
-             if(w.url = '', 0, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(r.id), r.id)) AS relay
-      FROM bigbrotr.write_relay_span AS w LEFT JOIN bigbrotr.relays AS r ON r.url = w.url
-      WHERE w.pubkey IN (SELECT pubkey FROM e))
-SELECT relay, month, declared, x, countIf(first), count() FROM (
-  SELECT e.relay AS relay, mon_date(e.created_at) AS month, e.x AS x,
-         any(e.fl_relay = e.relay) AS first,
-         multiIf(countIf(w.url = '') = 0 OR max(w.tags_known) = 0, 'unknown',
-                 countIf(w.relay = e.relay) > 0, 'yes', 'no') AS declared
-  FROM e LEFT JOIN w ON w.pubkey = e.pubkey AND w.t_from <= e.created_at AND e.created_at < w.t_to
-  GROUP BY e.relay, e.created_at, e.id, e.x)
-GROUP BY relay, month, declared, x
-SETTINGS join_use_nulls = 1;
 ```
 
 The statistic is named "first live arrival at this host came from R". Of the events that R delivered on a live socket on the day they were first seen (`arrived_live`), `arrived_first` counts those whose first local live arrival, in milliseconds, came from R; at equal milliseconds the lower relay id takes it, as in `day_events`. It is not "R is the fastest relay": the time holds the network distance from this host to each relay, and only relays with a live socket enter ([collect.md#relays](collect.md#relays)). The split by `declared` answers "does an event arrive first on a relay that its author declares".
 
-The step reads `day_events` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, kind 1059 is left out, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The value of an event is fixed on the day it is first seen. An event with `created_at` 2^64 − 1 has `declared` = `unknown`, here and in `seen_only_here` ([#seen-only-here](#seen-only-here)); measured on the fixture of the claims (22 cells, all in the month 2040-01-01). The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
+The step is the job file `crates/jobs/sql/relay_first.sql`, slice by slice ([#parts](#parts)): the events with no pair before the insert day (`k_before = 0`) and a live arrival, each joined with the version of its author's list that held at `created_at`, one row for each relay of `lr`. It reads `day_events` and `write_relay_span` only: the pass keeps there the author of each event and the relays with a live arrival on the day of the change (`pubkey`, `lr`, [#day-job](#day-job)). Only local live rows count, kind 1059 is left out, and an event with no live arrival is in no row, as in `delay_first` ([#delay-first](#delay-first)). The value of an event is fixed on the day it is first seen. **Limit: a version of a removed month declares nothing**, as in `relay_lag` ([#relay-lag](#relay-lag)): a rebuild after `prune --before` counts the events of that author in the months that stay by the version before it, and with none as `unknown`; the two counts summed over `declared` stay as they are. An event with `created_at` 2^64 − 1 has `declared` = `unknown`, here and in `seen_only_here` ([#seen-only-here](#seen-only-here)); measured on the fixture of the claims (22 cells, all in the month 2040-01-01). The table has no partition key, as every table of a day step ([#in-place](#in-place)): the answer over all relays for a month reads the table whole. Questions: q-117. Needs: provenance `all`, live collection, `lean` or `full` for kind 10002 (else `declared` is `unknown`). Not measured: the test corpus has no live arrival times.
 
 Release: v0.5
 
@@ -1914,13 +1896,9 @@ CREATE TABLE bigbrotr.restricted_served (
 ) ENGINE = ReplacingMergeTree ORDER BY (relay, month, kind, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
-
-INSERT INTO bigbrotr.restricted_served
-SELECT relay, mon_date(created_at) AS month, kind, la, count()
-FROM bigbrotr.day_pairs
-WHERE la > 0 AND la BETWEEN {d1} AND {d2} AND readded = 0 AND kind IN ({restricted})   -- la = 0: never served with no AUTH
-GROUP BY relay, month, kind, la;
 ```
+
+The step is the job file `crates/jobs/sql/restricted_served.sql`: a count of the rows of `day_pairs` whose `la` is one of the insert days.
 
 "Restricted kinds served with no AUTH": the events of the restricted kinds ([collect.md#restricted](collect.md#restricted)) that a relay returned to this installation on a `live` or `req` request with no NIP-42 AUTH. The installation is never a party of such an event, so a relay that follows NIP-17 and NIP-42 returns none. `la` of `day_pairs` is the insert day of the first such row of the pair (`src = 0`, method `live` or `req`); a `neg` row announces an id and gives no event, and a `live_auth` or `req_auth` row was served after AUTH, so neither counts. It is read beside the events of the kind on the relay (`relay_kind_month`), and it says nothing about a relay that this installation does not read by `live` or `req`. Questions: q-144. Needs: provenance `all`; the kind stored at any level. Not measured.
 

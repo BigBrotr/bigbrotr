@@ -120,10 +120,10 @@ impl Step {
     }
 
     /// What a row of one month needs of events that can lie in another month of the record: once a prune has removed that
-    /// month, a rebuild counts the row otherwise, or not at all (docs/spec/statistics.md#relay-lag, #delay-first).
+    /// month, a rebuild counts the row otherwise, or not at all (docs/spec/statistics.md#relay-lag, #relay-first, #delay-first).
     pub(in crate::stats) fn depends_on(&self) -> Option<&'static str> {
         match self.table {
-            "relay_lag" => Some("the relay list of its author"),
+            "relay_lag" | "relay_first" => Some("the relay list of its author"),
             "delay_first" => Some("the other events of its burst"),
             _ => None,
         }
@@ -169,6 +169,9 @@ impl Step {
                 "AS relay_removal_month ENGINE = MergeTree ORDER BY (relay, month, w_month, ins)",
             ),
             "relay_lag" => Some("AS relay_lag ENGINE = MergeTree ORDER BY (relay, month, b, ins)"),
+            "relay_first" => {
+                Some("AS relay_first ENGINE = MergeTree ORDER BY (relay, month, declared, ins)")
+            }
             _ => None,
         }
     }
@@ -419,6 +422,24 @@ pub(in crate::stats) const STEPS: &[Step] = &[
         fill: Fill::Slices("relay_lag"),
     },
     Step {
+        table: "relay_first",
+        pass: &[PAIRS, EVENTS],
+        relays: true,
+        month: Some(OF_DATE),
+        after: &["write_relay_span"],
+        place: Place::Attach,
+        fill: Fill::Slices("relay_first"),
+    },
+    Step {
+        table: "restricted_served",
+        pass: &[PAIRS],
+        relays: true,
+        month: Some(OF_DATE),
+        after: &[],
+        place: Place::Attach,
+        fill: Fill::File("restricted_served"),
+    },
+    Step {
         table: "seen_day",
         pass: &[PAIRS, NEW],
         relays: true,
@@ -603,8 +624,11 @@ pub(in crate::stats) async fn fill(
     let days = [("d1", d1.into()), ("d2", d2.into())];
     match step.fill {
         Fill::File(file) => {
-            let params = [&days[..], &[("into", rows.into.into())]].concat();
-            send(job, session, file, &params).await
+            let own = [
+                ("into", rows.into.into()),
+                ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
+            ];
+            send(job, session, file, &[&days[..], &own].concat()).await
         }
         Fill::Range {
             file,
@@ -809,6 +833,7 @@ mod tests {
             ("relay_removal_month", "current"),
             ("relay_removal_month", "deletion"),
             ("relay_lag", "write_relay_span"),
+            ("relay_first", "write_relay_span"),
         ] {
             let step = STEPS.iter().find(|s| s.table == table);
             assert!(step.is_some_and(|s| s.after.contains(&after)), "{table}");
@@ -841,7 +866,7 @@ mod tests {
             let read: Vec<&str> = TABLES.into_iter().filter(reads).collect();
             let expected: &[&str] = match step.table {
                 "current" => &[PAIRS, EVENTS, NEW],
-                "replication" => &[PAIRS, EVENTS],
+                "replication" | "relay_first" => &[PAIRS, EVENTS],
                 "facet_month" | "facet_day" => &[NEW, FACETS, TAGS],
                 "author_counts" => &[NEW, FACETS],
                 "delay_first" => &[PAIRS, EVENTS, NEW],

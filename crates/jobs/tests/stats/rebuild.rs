@@ -33,7 +33,7 @@ const MONTHLY: [&str; 8] = [
 const OF_AUTHORS: [&str; 3] = ["author_volume_month", "author_cohort", "author_dist"];
 
 /// The tables whose rows count canonical relays (docs/spec/statistics.md#rebuild, "a relay map reload").
-const OF_RELAYS: [&str; 24] = [
+const OF_RELAYS: [&str; 26] = [
     "arrival_spread",
     "author_dist",
     "author_relay",
@@ -47,6 +47,7 @@ const OF_RELAYS: [&str; 24] = [
     "overlap",
     "relay_day",
     "relay_declared",
+    "relay_first",
     "relay_kind_month",
     "relay_lag",
     "relay_list_stats",
@@ -54,6 +55,7 @@ const OF_RELAYS: [&str; 24] = [
     "relay_span",
     "replication",
     "replication_month",
+    "restricted_served",
     "seen_day",
     "seen_only_here",
     "selective_absence",
@@ -390,6 +392,8 @@ async fn of_month(rig: &Rig, month: u32) -> Vec<String> {
         ("replication", "month"),
         ("delay_first", "month"),
         ("relay_lag", "month"),
+        ("relay_first", "toYYYYMM(month)"),
+        ("restricted_served", "toYYYYMM(month)"),
         ("seen_day", "toYYYYMM(month)"),
         ("facet_month", "toYYYYMM(month)"),
         ("facet_day", "toYYYYMM(day)"),
@@ -433,16 +437,20 @@ async fn removed_months() {
         Ev::new(10_002, &old, october_at, &hex32(2, 1), D)
             .unseen()
             .tag(&["r", A]),
+        Ev::new(1_059, &old, october_at, &hex32(3, 1), D),
     ])
     .await;
     rig.run(D).await;
     months(&rig).await;
     rig.pg("UPDATE derived SET canon = 7").await;
     let before = of_month(&rig, 202_610).await;
+    let served = format!("restricted_served (1,'2026-10-01',1059,{D},1)");
+    assert!(before.contains(&served), "{before:#?}");
     // Fourteen of them are those of `author_volume_month`: two rows for each of the seven groups of the two kinds. Three
     // are of the tags: the notes in `facet_month` and in `facet_day`, and the tag name of the list, which one key used. One
-    // is that of `no_holder_left`: no audit covers the events of kind 1.
-    assert_eq!(before.len(), 50, "{before:#?}");
+    // is that of `no_holder_left`: no audit covers the events of kind 1. Nine are of the gift wrap: one of each table that
+    // counts by kind and of `restricted_served`, three of `facet_month` and two of `replication_month`.
+    assert_eq!(before.len(), 60, "{before:#?}");
 
     let month = Month::parse("2026-11").unwrap();
     prune::before(
@@ -657,7 +665,7 @@ async fn leaving_is_what_goes() {
         .await;
     assert!(ticks.unwrap().is_empty());
     of_months.sort_unstable();
-    // Those with rows here: `arrival_spread` and `relay_removal_month` have none.
+    // Those with rows here: `arrival_spread`, `relay_removal_month` and `restricted_served` have none.
     let with_a_month = [
         "active_authors",
         "author_cohort",
@@ -671,6 +679,7 @@ async fn leaving_is_what_goes() {
         "no_holder_left",
         "overlap",
         "relay_day",
+        "relay_first",
         "relay_kind_month",
         "replication",
         "replication_month",
@@ -960,13 +969,14 @@ fn on_three_and_one(at: u64, n: u64) -> [Ev; 3] {
 }
 
 /// The tables with a month whose rows count canonical relays, so they read `sightings`.
-/// `arrival_spread` and `relay_removal_month` have a month too, and no row here.
-const MONTHS_OF_RELAYS: [&str; 11] = [
+/// `arrival_spread`, `relay_removal_month` and `restricted_served` have a month too, and no row here.
+const MONTHS_OF_RELAYS: [&str; 12] = [
     "delay_first",
     "holder_month",
     "no_holder_left",
     "overlap",
     "relay_day",
+    "relay_first",
     "relay_kind_month",
     "relay_lag",
     "replication",

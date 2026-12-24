@@ -138,10 +138,12 @@ WHERE folder.path(s.filename, 'stats.' || of) = (SELECT c.newest FROM folder.cut
 CREATE OR REPLACE VIEW bb.delay_first AS SELECT * FROM folder.stats('delay_first');
 CREATE OR REPLACE VIEW bb.kind_day AS SELECT * FROM folder.stats('kind_day');
 CREATE OR REPLACE VIEW bb.relay_day AS SELECT * FROM folder.stats('relay_day');
+CREATE OR REPLACE VIEW bb.relay_first AS SELECT * FROM folder.stats('relay_first');
 CREATE OR REPLACE VIEW bb.relay_kind_month AS SELECT * FROM folder.stats('relay_kind_month');
 CREATE OR REPLACE VIEW bb.relay_lag AS SELECT * FROM folder.stats('relay_lag');
 CREATE OR REPLACE VIEW bb.relay_removal_month AS SELECT * FROM folder.stats('relay_removal_month');
 CREATE OR REPLACE VIEW bb.replication AS SELECT * FROM folder.stats('replication');
+CREATE OR REPLACE VIEW bb.restricted_served AS SELECT * FROM folder.stats('restricted_served');
 
 -- The lookup views, each a macro with the parameters of the view: FROM bb.event_by_id(id := '...'). They read every
 -- file of the table: a folder has no index.
