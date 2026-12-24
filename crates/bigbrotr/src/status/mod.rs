@@ -250,7 +250,7 @@ pub(crate) async fn relay_now(
     now_ms: i64,
 ) -> Result<(Option<CollectNow>, Option<RelayNow>), Error> {
     let mut c = Coordination::connect(postgres_url).await?;
-    let rows = read(&mut c, None, instant(now_ms)).await?;
+    let rows = read(&mut c, instant(now_ms)).await?;
     let collect = rows.governor.as_ref().and_then(|g| {
         let part = collect_part(g).ok()??;
         let roles = roles::roles(&rows, true, Some(&part), now_ms);
@@ -332,7 +332,7 @@ pub(crate) async fn judged(global: &Global, postgres: String) -> (Option<Verdict
     let verdict = view(&engines, &limits, &global.config, now_ms).await;
     let rows = async {
         let mut c = Coordination::connect_now(&engines.postgres).await.ok()?;
-        read(&mut c, None, instant(now_ms)).await.ok()
+        read(&mut c, instant(now_ms)).await.ok()
     };
     let stopped = rows.await.map(|rows| not_running(&rows, limits.collects));
     (

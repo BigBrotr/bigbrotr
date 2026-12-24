@@ -1,6 +1,6 @@
 //! The status of the installation (docs/spec/flow.md#status, docs/spec/api.md#res-status): what the roles do now, read
 //! from the status rows in PostgreSQL alone, so it answers with ClickHouse down and shows the last state after collect
-//! stops. `read` takes the rows, `build` is pure over them, and the `View` holds the document `bigbrotr.status/1` and
+//! stops. `read` takes the rows, `build` judges them with the free space of now, and the `View` holds the document `bigbrotr.status/1` and
 //! what the parts of `bigbrotr status` and the alert rules read beside it.
 
 pub mod roles;
@@ -30,7 +30,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, State as AlertState};
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{Governor, Live};
 use bigbrotr_store::pg::rows::job::{self, BackupStatus};
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State, Unclean};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::transfer::MonthCount;
 use schemars::JsonSchema;
@@ -46,7 +46,7 @@ use stages::{Collect, Inputs};
 /// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions of
 /// one read. While a `migrate` lives they wait for it.
 pub fn not_running(rows: &Rows, collects: bool) -> Vec<Service> {
-    let lives = |name: &str| rows.sessions.contains_key(name);
+    let lives = |name: &str| rows.sessions.live.contains_key(name);
     let roles = [
         Service::Collect,
         Service::Census,
@@ -77,8 +77,6 @@ pub struct Rows {
     pub roles: Vec<RoleStatus>,
     /// The roles whose process lives.
     pub sessions: Sessions,
-    /// The starts of each role after a run that did not stop cleanly.
-    pub unclean: Unclean,
     /// The oldest epoch of collect that is not acknowledged: its number is the ms of its seal.
     pub open_epoch: Option<i64>,
     /// The `alert_state` rows of the last tick of maintain.
@@ -88,8 +86,6 @@ pub struct Rows {
     pub backup: BackupStatus,
     /// What collect has written since its first epoch.
     pub seen: Option<seen::Seen>,
-    /// The file system of the data folder as this process reads it: a row on a full disk is of the time before.
-    pub disk: Option<Volume>,
 }
 
 /// SQLSTATE `insufficient_privilege`.
@@ -97,12 +93,8 @@ const NO_GRANT: &str = "42501";
 
 /// Reads the rows from one committed state, so a document never mixes two ticks of collect. The ledger is read
 /// apart: only `migrate` changes it, never a tick. `now` bounds the readings of the growth and the ends of the backups:
-/// a later one comes from a clock that was ahead. `disk`: the reading of this process (`Limits::disk`).
-pub async fn read(
-    c: &mut Coordination,
-    disk: Option<Volume>,
-    now: SystemTime,
-) -> Result<Rows, Error> {
+/// a later one comes from a clock that was ahead.
+pub async fn read(c: &mut Coordination, now: SystemTime) -> Result<Rows, Error> {
     let s = c.snapshot(CHAIN_EPOCHS).await?;
     let postgres_schema = match c.postgres_schema().await {
         Ok(v) => v,
@@ -123,13 +115,11 @@ pub async fn read(
         postgres_schema,
         roles: s.roles,
         sessions: s.sessions,
-        unclean: s.unclean,
         open_epoch: s.open_epoch,
         alerts: c.alerts().await?,
         growth_per_day: c.growth_per_day(now).await?,
         backup: c.backup_status(now).await?,
         seen: s.seen,
-        disk,
     })
 }
 
@@ -689,7 +679,8 @@ pub struct Limits {
     pub postgres_memory: u64,
     /// The file stores some kind, so a collect is to run.
     pub collects: bool,
-    /// The file system of the data folder as this process reads it; `None` where the folder is not mounted.
+    /// Reads the file system of the data folder: a row on a full disk is of the time before. `None` in a process that does
+    /// not see it.
     pub disk: fn() -> Option<Volume>,
     /// The alert rules of maintain, in the order in which one of two firing rules is the reason of the verdict.
     pub rules: &'static [Rule],
@@ -815,7 +806,7 @@ pub async fn view(
     limits: &Limits,
     now_ms: i64,
 ) -> Result<(View, Rows), ReadError> {
-    let rows = read(c, (limits.disk)(), instant(now_ms)).await?;
+    let rows = read(c, instant(now_ms)).await?;
     let view = build(&rows, limits, now_ms).map_err(|why| ReadError::Status {
         why,
         writer: limits.writer(),
@@ -913,7 +904,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     let at_ms = unix_ms(g.at);
     let old = now_ms.saturating_sub(at_ms) > STALE_MS;
     // The row is of the disk of ClickHouse, which can be another one: the fuller of the two, but not one of an old row.
-    let (disk, disk_ms) = match rows.disk {
+    let (disk, disk_ms) = match (limits.disk)() {
         Some(own) if old || own.free <= row.free => (own, now_ms),
         _ => (row, at_ms),
     };
@@ -1004,7 +995,7 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
     // maintain writes the row of every rule at its first evaluation, so no row means that no rule was evaluated.
     let evaluated = rows.alerts.iter().any(|r| r.alert != HEARTBEAT);
     let (firing, warnings) = firing(limits.rules, &rows.alerts);
-    let migrates = rows.sessions.contains_key("migrate");
+    let migrates = rows.sessions.live.contains_key("migrate");
     let fired = (rows.alerts.as_slice(), migrates);
     let free = governor.free_now(now_ms).filter(|_| limits.collects);
     let guards = governor.guards();

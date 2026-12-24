@@ -9,7 +9,7 @@ use bigbrotr_core::unix_ms;
 use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::role_status::{
-    PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State, Unclean,
+    PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State,
 };
 
 use super::Rows;
@@ -134,13 +134,13 @@ fn role_rows(rows: &Rows, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> 
         let at_ms = row.map(|r| unix_ms(r.at)).or(started_ms)?;
         Some(RoleRow {
             age_ms: last_sign(sessions, name, at_ms, now_ms),
-            alive: sessions.contains_key(name),
+            alive: sessions.live.contains_key(name),
             no_row: row.is_none(),
             starts: starts(sessions, name, row.map(|r| unix_ms(r.at)), now_ms),
             held_by: None,
             engine_down: false,
             stopped: row.is_some_and(|r| r.state == State::Stopped),
-            restarts: restarts(&rows.unclean, name, now_ms),
+            restarts: restarts(sessions, name, now_ms),
             role: name,
         })
     };
@@ -151,23 +151,23 @@ fn role_rows(rows: &Rows, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> 
 }
 
 /// The starts of `role` in the last 10 min after a run with no clean stop.
-fn restarts(unclean: &Unclean, role: &str, now_ms: i64) -> usize {
+fn restarts(sessions: &Sessions, role: &str, now_ms: i64) -> usize {
     let recent = |t: &&SystemTime| now_ms.saturating_sub(unix_ms(**t)) <= RESTARTS_MS;
-    unclean
-        .get(role)
+    let starts = sessions.unclean.get(role);
+    starts
         .map_or(0, |starts| starts.iter().filter(recent).count())
 }
 
 /// The age of the last sign of life of `role`: its tick `at_ms`, or the start of its session when that is newer, so a
 /// role that has just started is not late for the time that it was off.
 fn last_sign(sessions: &Sessions, role: &str, at_ms: i64, now_ms: i64) -> i64 {
-    let session = sessions.get(role).copied().flatten().map(unix_ms);
+    let session = sessions.live.get(role).copied().flatten().map(unix_ms);
     now_ms.saturating_sub(session.map_or(at_ms, |s| s.max(at_ms)))
 }
 
 /// `RoleRow::starts` of `role`, whose last tick is `at_ms`.
 fn starts(sessions: &Sessions, role: &str, at_ms: Option<i64>, now_ms: i64) -> bool {
-    let session = sessions.get(role).copied().flatten().map(unix_ms);
+    let session = sessions.live.get(role).copied().flatten().map(unix_ms);
     let recent = |at: i64| now_ms.saturating_sub(at) <= STALE_MS;
     session.is_some_and(recent) && !at_ms.is_some_and(recent)
 }
@@ -183,8 +183,8 @@ pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64
     let age_ms = last_sign(&rows.sessions, COLLECT, at_ms, now_ms);
     // A collect that waits holds a session of its own, a new one at each look, and one that died in the wait has none
     // (docs/spec/collect.md#prune-pause). With an old one it hangs, and the prune is no excuse for it.
-    let alive = rows.sessions.contains_key(COLLECT);
-    let prunes = alive && age_ms <= LATE_MS && rows.sessions.contains_key(PRUNE_PAUSE);
+    let alive = rows.sessions.live.contains_key(COLLECT);
+    let prunes = alive && age_ms <= LATE_MS && rows.sessions.live.contains_key(PRUNE_PAUSE);
     let fires = |a: &Alert| a.alert == ENGINE_DOWN && a.state == AlertState::Firing;
     let mut roles: Vec<RoleRow> = collects
         .then(|| RoleRow {
@@ -201,7 +201,7 @@ pub fn roles(rows: &Rows, collects: bool, collect: Option<&Collect>, now_ms: i64
             },
             engine_down: rows.alerts.iter().any(fires),
             stopped: collect.is_some_and(|c| c.stopped),
-            restarts: restarts(&rows.unclean, COLLECT, now_ms),
+            restarts: restarts(&rows.sessions, COLLECT, now_ms),
         })
         .into_iter()
         .collect();

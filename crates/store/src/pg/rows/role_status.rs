@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use serde_json::{Map, Value};
-use tokio_postgres::GenericClient;
+use tokio_postgres::{GenericClient, Row};
 use tokio_postgres::types::{FromSql, Type};
 
 use super::{BoxError, Json, get, text_enum};
@@ -114,20 +114,6 @@ pub(super) const UNCLEAN: &str = "INSERT INTO role_start (role, unclean) SELECT 
        ARRAY(SELECT t FROM unnest(role_start.unclean) t WHERE t > $2 - interval '10 min' AND t <> $2 ORDER BY t) \
          || EXCLUDED.unclean";
 
-/// The starts of each role after a run that did not stop cleanly, the oldest first: a crash, a kill, an error. A start
-/// after a clean stop, that of a person or of Compose, is none.
-pub type Unclean = BTreeMap<String, Vec<SystemTime>>;
-
-pub async fn unclean(c: &impl GenericClient) -> Result<Unclean, Error> {
-    let at = "read the starts of the roles";
-    c.query("SELECT role, unclean FROM role_start", &[])
-        .await
-        .map_err(pg_error(at))?
-        .iter()
-        .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
-        .collect()
-}
-
 /// Takes `field` out of the `fields` of the row of `role`, and leaves its heartbeat as it is.
 pub async fn forget(c: &impl GenericClient, role: Role, field: &str) -> Result<(), Error> {
     c.execute(
@@ -163,13 +149,28 @@ pub async fn list(c: &impl GenericClient) -> Result<Vec<RoleStatus>, Error> {
     .collect()
 }
 
+/// The processes of the roles as PostgreSQL knows them.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sessions {
+    pub live: Live,
+    /// By role, its starts after a run that did not stop cleanly, the oldest first: a crash, a kill, an error. A start
+    /// after a clean stop, that of a person or of Compose, is none.
+    pub unclean: BTreeMap<String, Vec<SystemTime>>,
+}
+
+impl Sessions {
+    pub fn new() -> Sessions {
+        Sessions::default()
+    }
+}
+
 /// The roles whose process lives, by name: each holds the schema lock while it runs (`migrations::SchemaLock`), on a
 /// session that PostgreSQL ends with the process. The value is the start of the session; `None` when the user of the
 /// reader may not see it. A `migrate` that lives is one of them, by the lock that it holds from its start to its end; so
 /// are a collect that waits for a prune, by its lock `prune_waits`, and that prune itself, as [`PRUNE_PAUSE`].
-pub type Sessions = BTreeMap<String, Option<SystemTime>>;
+pub type Live = BTreeMap<String, Option<SystemTime>>;
 
-/// The name in [`Sessions`] of a prune that has collect wait (docs/spec/collect.md#prune-pause).
+/// The name in [`Live`] of a prune that has collect wait (docs/spec/collect.md#prune-pause).
 pub const PRUNE_PAUSE: &str = "prune_pause";
 
 pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> {
@@ -178,7 +179,11 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
     let waits = holders_sql(Key::PRUNE_WAITS.sql());
     let migrate = holders_sql(&LOCK.to_string());
     let prune = holders_sql(Key::PRUNE_PAUSE.sql());
-    c.query(
+    let unclean = c
+        .query("SELECT role, unclean FROM role_start", &[])
+        .await
+        .map_err(pg_error(at))?;
+    let live = c.query(
         &format!(
             "SELECT substr(a.application_name, 10), max(a.backend_start) FROM pg_stat_activity a \
              WHERE a.application_name LIKE 'bigbrotr %' AND (EXISTS (SELECT 1 FROM {holders} AND l.pid = a.pid) \
@@ -194,10 +199,13 @@ pub(crate) async fn sessions(c: &impl GenericClient) -> Result<Sessions, Error> 
         &[],
     )
     .await
-    .map_err(pg_error(at))?
-    .iter()
-    .map(|r| Ok((get(r, 0, at)?, get(r, 1, at)?)))
-    .collect()
+    .map_err(pg_error(at))?;
+    let of = |r: &Row| Ok((get(r, 0, at)?, get(r, 1, at)?));
+    let starts = |r: &Row| Ok((get(r, 0, at)?, get(r, 1, at)?));
+    Ok(Sessions {
+        live: live.iter().map(of).collect::<Result<_, Error>>()?,
+        unclean: unclean.iter().map(starts).collect::<Result<_, Error>>()?,
+    })
 }
 
 impl Store {
