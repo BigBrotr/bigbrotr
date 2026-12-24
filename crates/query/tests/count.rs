@@ -12,7 +12,7 @@ use bigbrotr_core::doc::{CountBasis, CountGroup, GroupBy};
 use bigbrotr_query::{KindsSoFar, ReadError};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
-use common::fixture::{A2, A4, fixture};
+use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, bodies, budget, by, counted, database, direct, done, filter,
     query, rebuild, run, too_broad,
@@ -377,6 +377,31 @@ async fn a_bounded_count_equals_the_count() {
         whole = whole.max(n);
     }
     assert!(whole > 10, "{whole}");
+    // a caller without a token: the number of the events that it gets, and none for kinds of which it gets no event
+    let hidden = Ev {
+        id: "4e".repeat(32),
+        pubkey: A1,
+        kind: 1059,
+        created_at: T0 + 1,
+        level: "full",
+        tags: vec![],
+    };
+    run(&db, &insert_events(&[hidden])).await;
+    rebuild(&db, &ALL).await;
+    let visitor = common::anonymous(&db).await;
+    for (json, less) in [
+        ("{}", 1),
+        (r#"{"kinds": [1, 1059]}"#, 1),
+        (r#"{"kinds": [1]}"#, 0),
+    ] {
+        let f = filter(json);
+        let n = q.count(&f, None, ANSWER).await.unwrap().count.unwrap();
+        let seen = visitor.count_to(&f, n, ANSWER).await.unwrap();
+        assert_eq!(seen, Some(n - less), "{json}");
+    }
+    let of_hidden = filter(r#"{"kinds": [1059, 4]}"#);
+    let seen = visitor.count_to(&of_hidden, 9, ANSWER).await.unwrap();
+    assert_eq!(seen, None);
 }
 
 // Property (`largest_kinds`): the largest kinds of a small record are its counts; those of a large one come from the
@@ -431,4 +456,13 @@ async fn the_largest_kinds() {
     let kinds = |k: &KindsSoFar| k.kinds.iter().map(|k| k.kind).collect::<Vec<_>>();
     assert!(seen.is_about, "{seen:?}");
     assert_eq!(kinds(&seen), kinds(&many));
+    // it hears of no hidden kind, by the count and by the index, also when most events are of one
+    run(&db, &insert(200_000, 100_000, "1059")).await;
+    rebuild(&db, &ALL).await;
+    for budget in [ANSWER, budget(10_000)] {
+        let seen = visitor.largest_kinds(3, budget).await.unwrap();
+        assert_eq!(kinds(&seen), [1, 7, 0], "{seen:?}");
+        let all = q.largest_kinds(1, budget).await.unwrap();
+        assert_eq!(kinds(&all), [1059], "{all:?}");
+    }
 }

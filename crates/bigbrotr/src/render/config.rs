@@ -15,7 +15,7 @@ use super::inert::{inert, wide};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH, words};
 use crate::cli::Style;
-use crate::config::exposed::{ExposedDoc, MARKED};
+use crate::config::exposed::{ExposedDoc, MARKED, restricted_events};
 use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
@@ -352,16 +352,49 @@ fn exposed(s: &mut String, x: &ExposedDoc, style: &Style) {
     }
 }
 
+/// Who reads what from the archive relay.
+fn relay_readers(x: &ExposedDoc) -> Vec<String> {
+    let has_url = x.relay_url.is_some();
+    let is_public = x.anonymous.is_some();
+    let mut lines = match (is_public, has_url) {
+        (true, _) => vec![
+            "to anyone, read-only:".to_owned(),
+            "only events that are stored full, each as its author signed it".to_owned(),
+        ],
+        (false, true) => vec![
+            "with a token, or after a login with a key of the tokens file".to_owned(),
+            "(NIP-42)".to_owned(),
+        ],
+        (false, false) => vec!["with a token only".to_owned()],
+    };
+    let of_a_party = restricted_events();
+    lines.push(if has_url {
+        format!("{of_a_party}: only to their author and to the keys that they name, after a login with that key")
+    } else {
+        let keys = match is_public {
+            true => "",
+            false => "no key of the tokens file opens the relay, and ",
+        };
+        format!("no url in [serve]: a Nostr client cannot log in with its key, so {keys}nobody gets {of_a_party}")
+    });
+    lines
+}
+
 fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String>)> {
     let on = |surface: &str| x.surfaces.iter().any(|s| s == surface);
-    let (surfaces, operators) = match (on("web"), on("api")) {
-        (true, true) => ("pages, api", "the status and configuration pages,"),
-        (true, false) => ("pages", "the status and configuration pages,"),
-        (false, _) => ("api", "the status and the configuration,"),
+    let surfaces = match (on("web"), on("api")) {
+        (true, true) => Some(("pages, api", "the status and configuration pages,")),
+        (true, false) => Some(("pages", "the status and configuration pages,")),
+        (false, true) => Some(("api", "the status and the configuration,")),
+        (false, false) => None,
     };
     let published = [("NIP-66", x.publishes_nip66), ("NIP-85", x.publishes_nip85)];
     let (Some(limits), Some(proxy)) = (&x.anonymous, &x.proxy) else {
-        let mut lines = vec![(surfaces, vec!["with a token only".to_owned()])];
+        let with = surfaces.map(|(label, _)| (label, vec!["with a token only".to_owned()]));
+        let mut lines = Vec::from_iter(with);
+        if on("relay") {
+            lines.push(("relay", relay_readers(x)));
+        }
         let on = published.iter().filter(|(_, on)| *on);
         let on: Vec<String> = on.map(|(name, _)| format!("{name} on")).collect();
         if !on.is_empty() {
@@ -387,16 +420,18 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
         ),
     };
     let published = published.map(|(name, on)| format!("{name} {}", if on { "on" } else { "off" }));
-    let mut lines = vec![
-        (
-            surfaces,
-            vec![
-                "to anyone, read-only: the record as it is stored".to_owned(),
-                format!("with a token only: {operators}"),
-                "the path of a relay with a secret path".to_owned(),
-                "never on this port: SQL, /metrics".to_owned(),
-            ],
-        ),
+    let pages = surfaces.map(|(label, operators)| {
+        let lines = vec![
+            "to anyone, read-only: the record as it is stored".to_owned(),
+            format!("with a token only: {operators}"),
+            "the path of a relay with a secret path,".to_owned(),
+            restricted_events(),
+            "never on this port: SQL, /metrics".to_owned(),
+        ];
+        (label, lines)
+    });
+    let mut lines = Vec::from_iter(pages);
+    lines.extend([
         (
             "one request",
             vec![format!(
@@ -427,14 +462,17 @@ fn exposed_lines(x: &ExposedDoc, style: &Style) -> Vec<(&'static str, Vec<String
                 ),
             ],
         ),
-    ];
+    ]);
     if x.events.is_some() {
         lines.push(("events", MARKED.map(str::to_owned).to_vec()));
     }
     lines.extend([
         (
             "relay",
-            vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+            match on("relay") {
+                true => relay_readers(x),
+                false => vec!["off: \"relay\" is not in [serve] surfaces".to_owned()],
+            },
         ),
         ("published", vec![published.join(DOT)]),
         ("proxy", vec![format!("{} {proxy}", mark.show(style))]),
@@ -888,6 +926,7 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
             "key",
             vec![format!("{file}{DOT}mode {mode}"), p.key.clone()],
         ),
+        ("served", served(p.served.as_deref())),
         ("relays", publish_relays(p)),
         (
             "30166",
@@ -907,6 +946,9 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
 
 /// The relays of the publication, the limits of the strictest one that gets the 30166, and each one that does not.
 fn publish_relays(p: &PublishPlan) -> Vec<String> {
+    if p.relays.is_empty() {
+        return vec!["none ([census.publish] relays is empty)".to_owned()];
+    }
     let urls: Vec<&str> = p.relays.iter().map(|r| r.url.as_str()).collect();
     let mut lines = vec![first_items("relay", &urls)];
     let to = || p.relays.iter().filter(|r| r.gets_30166);
@@ -1024,12 +1066,25 @@ fn published(publish: &RankPublishPlan) -> [(&'static str, Vec<String>); 3] {
             }
         }
     }
-    let served = "no: the relay interface comes with v0.9".to_owned();
+    let served = "no: the relay interface does not serve them yet".to_owned();
     [
         ("service", service),
         ("served", vec![served]),
         ("pushed", pushed),
     ]
+}
+
+/// Whether the relay interface answers with the events of the monitor, and to whom.
+fn served(access: Option<&str>) -> Vec<String> {
+    let by_key = "the relay interface answers REQ by the signing key";
+    match access {
+        None => vec!["no ([serve] surfaces has no \"relay\")".to_owned()],
+        Some("private") => vec![
+            format!("{by_key} (access private:"),
+            "a token, or NIP-42 with a key of the tokens file and [serve] url)".to_owned(),
+        ],
+        Some(access) => vec![format!("{by_key} (access {access})")],
+    }
 }
 
 /// The bytes of an event, what the record takes on the disk and when history stops, by the header of the seed list;

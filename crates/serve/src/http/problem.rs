@@ -29,6 +29,11 @@ pub struct Problem {
 }
 
 impl Problem {
+    /// What went wrong, in words of serve alone.
+    pub(crate) fn title(&self) -> &str {
+        &self.doc.title
+    }
+
     fn new(kind: ProblemType, title: &str, detail: &str, fix: &[&str]) -> Problem {
         Problem {
             doc: Box::new(ProblemDoc::new(
@@ -103,7 +108,7 @@ impl Problem {
             Quota::Address if standing.is_some_and(|s| s.unit == "logins") => {
                 "this address has tried to log in too often in this minute"
             }
-            Quota::Address if standing.is_some_and(|s| s.left > 0) => {
+            Quota::Address if standing.is_some_and(|s| s.left.is_none()) => {
                 "this address has as many requests open as one may have at once"
             }
             Quota::Address => "this address has used its rows of this minute",
@@ -120,6 +125,22 @@ impl Problem {
             .again_in(retry_after_s);
         problem.doc.quota = Some(quota);
         problem.standing = standing;
+        problem
+    }
+
+    /// `429` for one more connection to the archive relay than the `most` of an address.
+    pub(crate) fn connections_of_address(most: usize, retry_after_s: u32) -> Problem {
+        let detail =
+            format!("this address has {most} connections to the relay, the most of one address");
+        let fix = &["close a connection", "wait for Retry-After"];
+        let mut problem = Problem::new(
+            ProblemType::RateLimited,
+            "Too many connections",
+            &detail,
+            fix,
+        )
+        .again_in(retry_after_s);
+        problem.doc.quota = Some(Quota::Address);
         problem
     }
 
@@ -167,7 +188,7 @@ impl Problem {
 
     /// An error of HTTP itself, which no type of docs/spec/api.md#errors names: RFC 9457 gives it `about:blank`, a type
     /// that says no more than the status.
-    pub(super) fn http(status: StatusCode, detail: &str) -> Problem {
+    pub(crate) fn http(status: StatusCode, detail: &str) -> Problem {
         let mut problem = Problem::new(
             ProblemType::Internal,
             status.canonical_reason().unwrap_or_default(),
@@ -197,7 +218,7 @@ impl Problem {
     }
 
     /// The document of this problem as the answer to the request `request_id`.
-    pub(super) fn doc(&self, request_id: &str) -> ProblemDoc {
+    pub(crate) fn doc(&self, request_id: &str) -> ProblemDoc {
         ProblemDoc {
             request_id: Some(request_id.to_owned()),
             ..(*self.doc).clone()

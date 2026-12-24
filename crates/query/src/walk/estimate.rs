@@ -90,7 +90,8 @@ impl Reads<'_> {
     /// The rows that the search of `f` matches in its whole range, a phrase and the other fields included: no fewer than
     /// its events, for a row that a merge has not replaced yet is one of them. `None` when the read of them costs more
     /// than the page did or has no time, and for the fields that are in no row of `events`. For words alone the engine
-    /// counts them from the index, with no row read, but only with no cached condition.
+    /// counts them from the index, with no row read, but only with no cached condition, and only with a token: the row
+    /// policy of a visitor reads the kind of each match.
     pub(super) async fn matching_at_most(&self, f: &Filter) -> Result<Option<u64>, ReadError> {
         let is_in_row = f.ids.is_empty() && f.coordinates.is_empty() && f.relay.is_none();
         let Some(question) = self.question.as_ref().filter(|_| is_in_row) else {
