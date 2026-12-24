@@ -330,11 +330,6 @@
       "description": "The status row of the census: its last check and the health of the active relays.",
       "type": "object",
       "properties": {
-        "heartbeat_age_s": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
         "clock_offset_s": {
           "description": "How far the clock of the host is ahead of the hosts that answer the census, in seconds\n(docs/spec/census.md#clock). Null while it is not known.",
           "type": [
@@ -342,6 +337,11 @@
             "null"
           ],
           "format": "int64"
+        },
+        "heartbeat_age_s": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "last_check_ms": {
           "description": "Null before the first check.",
@@ -685,21 +685,21 @@
     "HeavyState": {
       "oneOf": [
         {
+          "type": "string",
           "enum": [
             "queued",
             "running"
-          ],
-          "type": "string"
+          ]
         },
         {
           "description": "It asks for `bigbrotr migrate --confirm`.",
-          "const": "waiting",
-          "type": "string"
+          "type": "string",
+          "const": "waiting"
         },
         {
           "description": "The engine refused a statement: the same command queues it again.",
-          "const": "failed",
-          "type": "string"
+          "type": "string",
+          "const": "failed"
         }
       ]
     },
@@ -894,10 +894,10 @@
           }
         },
         "rank": {
-          "description": "Null with no seeds, and before v0.10.",
+          "description": "Null with no `[rank] seeds`, and before maintain has read its runs.",
           "anyOf": [
             {
-              "$ref": "#/$defs/RankRun"
+              "$ref": "#/$defs/RankStatus"
             },
             {
               "type": "null"
@@ -990,35 +990,109 @@
         "at_ms"
       ]
     },
-    "RankRun": {
-      "description": "The last run of `rank_runs` (docs/spec/statistics.md#rank).",
+    "RankOver": {
+      "description": "A graph over the memory bound of the ranking: nothing was computed.",
       "type": "object",
       "properties": {
         "as_of": {
-          "description": "A day, `YYYY-MM-DD`.",
+          "description": "Its cut: an insert day, `YYYY-MM-DD`.",
+          "type": "string"
+        },
+        "bound_bytes": {
+          "description": "`memory` / 16.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "edges": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "need_bytes": {
+          "description": "The memory that the graph needs, 4 bytes an edge and 24 a node.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "nodes": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "as_of",
+        "nodes",
+        "edges",
+        "need_bytes",
+        "bound_bytes"
+      ]
+    },
+    "RankRun": {
+      "description": "A run of `rank_runs`.",
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "description": "The cut of its graph: an insert day, `YYYY-MM-DD`.",
           "type": "string"
         },
         "converged": {
           "type": "boolean"
         },
-        "in_force": {
-          "description": "The newest converged run; null when there is none.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
-        },
         "passes": {
           "type": "integer",
-          "format": "uint32",
+          "format": "uint16",
+          "maximum": 65535,
           "minimum": 0
         },
         "run": {
           "type": "integer",
-          "format": "uint64",
+          "format": "uint32",
           "minimum": 0
+        }
+      },
+      "required": [
+        "run",
+        "as_of",
+        "passes",
+        "converged"
+      ]
+    },
+    "RankStatus": {
+      "description": "Where the ranking stands (docs/spec/statistics.md#rank).",
+      "type": "object",
+      "properties": {
+        "in_force": {
+          "description": "The newest converged run, whose keys every surface shows; null when there is none.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 0
+        },
+        "last": {
+          "description": "The newest run, converged or not; null before the first.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankRun"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "over": {
+          "description": "The graph that did not fit in the memory bound, when no run came after it; else null.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/RankOver"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "state": {
           "description": "The word of `surfaces.rank` of `bigbrotr.meta/1`.",
@@ -1026,10 +1100,6 @@
         }
       },
       "required": [
-        "run",
-        "as_of",
-        "passes",
-        "converged",
         "state"
       ]
     },

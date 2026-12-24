@@ -4976,14 +4976,19 @@ fn rank_state_words() {
     let back = round_trip("author", &golden("author")).unwrap();
     assert!(!back.contains("rank_state"), "{back}");
 
-    // The last run in the status document says the same word.
-    let run = json!({ "run": 413, "as_of": "2026-12-09", "passes": 256, "converged": false, "in_force": 412,
-                      "state": "ready" });
-    let (doc, back) = golden_with("status", |d| d["roles"]["maintain"]["rank"] = run.clone());
+    // The ranking in the status document says the same word.
+    let rank = json!({
+        "state": "ready",
+        "in_force": 412,
+        "last": { "run": 413, "as_of": "2026-12-09", "passes": 256, "converged": false },
+        "over": { "as_of": "2026-12-10", "nodes": 6_728_225, "edges": 50_676_898, "need_bytes": 364_184_992,
+                  "bound_bytes": 250_000_000 }
+    });
+    let (doc, back) = golden_with("status", |d| d["roles"]["maintain"]["rank"] = rank.clone());
     assert_eq!(back, Ok(doc.clone()));
     assert_eq!(schema_errors("status", &doc), Vec::<String>::new());
     let (_, back) = golden_with("status", |d| {
-        d["roles"]["maintain"]["rank"] = run.clone();
+        d["roles"]["maintain"]["rank"] = rank.clone();
         d["roles"]["maintain"]["rank"]["state"] = json!("not_in_graph");
     });
     assert!(back.is_err());

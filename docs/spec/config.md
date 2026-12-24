@@ -823,7 +823,7 @@ It prints:
 - an estimate of bytes per event, disk for history and disk per month, from the header of the seed list ([What init writes](#init-files)), and the download of history: the most bytes (the mixed row of [deploy.md#sizing](deploy.md#sizing)) and the days to finish with their cause, the request budget of the largest hosts ([deploy.md#history-days](deploy.md#history-days)), marked "estimate"; a header that does not give the bytes prints `not read` with its line; from v0.9 the `search` line ([What the index costs](#search-cost));
 - with `keep` as a size: the free space when the ClickHouse data reaches that size, against the history guard at the steady partition size, and a warning when it is below ([keep](#keep));
 - which alert target is on, when one is: `alerts  notify on · heartbeat off`, never a URL; with both off, the `setup` line says it;
-- one `setup` line, the same as in `status`: it names only the gaps (`setup  backup none · notify off · heartbeat off` when all three are open; no line when none is), never a URL. A setup gap is neither a note nor a warning;
+- one `setup` line, the same as in `status`: it names only the gaps (`setup  backup none · notify off · heartbeat off · ranking off: set [rank] seeds, for example your own key` when all four are open; no line when none is), never a URL. A setup gap is neither a note nor a warning;
 - notes (encrypted content not stored, a registry or a machine memory that cannot be read), warnings and errors. Notes do not count as warnings, so `--strict` passes on every file that `init` writes, except a file with `provenance = "off"` ([How the answers are tested](#init-tests));
 - in an install folder, whether `deploy/` and the `.env` block that `config env` owns match the file, whether every bind source under `BIGBROTR_DATA` and the `file://` backup folder is owned by `BIGBROTR_UID` ([deploy.md#data-folder](deploy.md#data-folder)), and the free space of the data folder. An install folder is a working folder whose `.env` sets `BIGBROTR_DATA` and whose `bigbrotr.toml` is the file that is checked; elsewhere these lines are not printed and `files` of `--json` is `null`, as for a file with an error;
 - for each change against what runs: the key with its old and its new value, its true effect on rows already written ([Changing a level](#change-level)), rows that the new file no longer collects with the `prune` command that would delete them, the derived tables that a raise will rebuild with the estimated time of each ([statistics.md#level-raise](statistics.md#level-raise)), and which roles restart. The old value comes from the file that the role runs: `deploy/roles/<service>.<hash>.toml`, named by `config_loaded` of its status row, which no command deletes ([How a change is applied](#reload)); a key that the file does not hold had its default. Two roles that run different old values of one key get a line each. Where that file cannot be read (a role started outside the install folder) only the roles that differ are named; with no status row read (PostgreSQL down) no role is compared;
@@ -899,7 +899,8 @@ note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 exposed
   pages, api    with a token only
-setup       backup none · notify off · heartbeat off
+setup       backup none · notify off · heartbeat off · ranking off: set [rank]
+            seeds, for example your own key
             how: https://bigbrotr.com/docs/0.6/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000

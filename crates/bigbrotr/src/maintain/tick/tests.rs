@@ -75,6 +75,7 @@ pub(in crate::maintain) async fn maintain<'a>(
             checked(),
             Facts::default(),
             bigbrotr_jobs::io::keep::Keep::default(),
+            None,
         ),
     }
 }
@@ -1892,7 +1893,7 @@ async fn setup_gaps_do_not_set_verdict() {
         let doc = doctor::run(db.store(), false, &facts).await.unwrap();
         (doc.summary.warn, doc.summary.fail, doc)
     };
-    let (gaps, _) = crate::config::setup_gaps(|_| None);
+    let (gaps, _) = crate::config::setup_gaps(|_| None, false);
     let (warn, fail, with_gaps) = doctor(gaps).await;
     let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
     assert_eq!((warn, fail), (no_warn, no_fail));

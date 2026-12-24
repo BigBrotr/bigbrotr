@@ -7,8 +7,11 @@ mod jobs;
 pub(crate) mod lag;
 mod tick;
 
+use std::num::NonZeroUsize;
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::rank::Stop;
+use bigbrotr_jobs::graph::View;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::backup::target::Address;
 use bigbrotr_store::ops::{Checked, Facts, prune, repair};
@@ -21,6 +24,7 @@ use crate::cli::{Failure, Global, Out, Role as Served};
 use crate::config;
 use crate::host::{Signals, Stopped, starts};
 use crate::login::User;
+use crate::machine;
 use jobs::Jobs;
 use lag::Lag;
 use tick::Maintain;
@@ -143,6 +147,7 @@ async fn run(
         clickhouse_share: derived.split.clickhouse,
     };
     let own = Store::connect(ch, pg).await?;
+    let rank = ranking(config, &derived);
     let mut m = Maintain {
         store: &store,
         coordination: Coordination::connect(pg).await?,
@@ -172,6 +177,7 @@ async fn run(
             checked,
             facts,
             config.keep.clone(),
+            rank,
         ),
     };
     // With the last tick of a run before it, this one would be ready before its first.
@@ -194,6 +200,19 @@ async fn run(
     m.stop(SystemTime::now()).await;
     tracing::info!("maintain stopped");
     Ok(how)
+}
+
+/// Whose ranking maintain computes, and with how much: the bound that `memory` gives it
+/// (docs/spec/config.md#shares), and a quarter of the cores, as the statements of the jobs have. `None`: no seeds.
+fn ranking(config: &config::Config, derived: &config::Derived) -> Option<View> {
+    let seeds = config.rank.seeds.clone();
+    (!seeds.is_empty()).then(|| View {
+        seeds,
+        service_key: None,
+        bound: derived.split.maintain - config::MAINTAIN,
+        threads: NonZeroUsize::new(machine::cores() / 4).unwrap_or(NonZeroUsize::MIN),
+        stop: Stop::RUN,
+    })
 }
 
 /// The work before the first job: each `running` action of `prune_log` runs its next steps to `done`. An action that

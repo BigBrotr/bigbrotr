@@ -32,6 +32,7 @@ mod pass;
 mod prune;
 mod query;
 mod range;
+mod rank;
 mod rebuild;
 mod refetch;
 mod relay_list_stats;

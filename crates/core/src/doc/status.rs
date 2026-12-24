@@ -271,8 +271,8 @@ pub struct MaintainStatus {
     pub keep: Option<KeepNext>,
     /// Null while search is `disabled` with no stop recorded, and before v0.9.
     pub text_index: Option<TextIndex>,
-    /// Null with no seeds, and before v0.10.
-    pub rank: Option<RankRun>,
+    /// Null with no `[rank] seeds`, and before maintain has read its runs.
+    pub rank: Option<RankStatus>,
     /// The heavy migration whose rewrite has not ended, of several the one with the lowest number; null when there is
     /// none.
     pub migration: Option<HeavyMigration>,
@@ -348,18 +348,40 @@ pub struct LargestPart {
     pub text_bytes: u64,
 }
 
-/// The last run of `rank_runs` (docs/spec/statistics.md#rank).
+/// Where the ranking stands (docs/spec/statistics.md#rank).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct RankRun {
-    pub run: u64,
-    /// A day, `YYYY-MM-DD`.
-    pub as_of: String,
-    pub passes: u32,
-    pub converged: bool,
-    /// The newest converged run; null when there is none.
-    pub in_force: Option<u64>,
+pub struct RankStatus {
     /// The word of `surfaces.rank` of `bigbrotr.meta/1`.
     pub state: RankSurface,
+    /// The newest converged run, whose keys every surface shows; null when there is none.
+    pub in_force: Option<u32>,
+    /// The newest run, converged or not; null before the first.
+    pub last: Option<RankRun>,
+    /// The graph that did not fit in the memory bound, when no run came after it; else null.
+    pub over: Option<RankOver>,
+}
+
+/// A run of `rank_runs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RankRun {
+    pub run: u32,
+    /// The cut of its graph: an insert day, `YYYY-MM-DD`.
+    pub as_of: String,
+    pub passes: u16,
+    pub converged: bool,
+}
+
+/// A graph over the memory bound of the ranking: nothing was computed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RankOver {
+    /// Its cut: an insert day, `YYYY-MM-DD`.
+    pub as_of: String,
+    pub nodes: u64,
+    pub edges: u64,
+    /// The memory that the graph needs, 4 bytes an edge and 24 a node.
+    pub need_bytes: u64,
+    /// `memory` / 16.
+    pub bound_bytes: u64,
 }
 
 /// Relay counts by what collect does with them (docs/spec/api.md#res-status).

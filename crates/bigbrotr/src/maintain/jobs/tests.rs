@@ -1,15 +1,19 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs::Permissions;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::doc::HeavyState;
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::rank::Stop;
 use bigbrotr_core::url::canonical;
-use bigbrotr_core::{Access, Event, EventId, Kind, KindPolicy, Level, Method, RelayId, verify};
+use bigbrotr_core::{
+    Access, Event, EventId, Kind, KindPolicy, Level, Method, PubKey, RelayId, verify,
+};
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -21,7 +25,7 @@ use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::role_status::{RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 use prometheus_client::registry::Registry;
@@ -66,6 +70,7 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         checked(),
         facts,
         keep,
+        None,
     );
     m
 }
@@ -381,9 +386,11 @@ async fn answer(db: &TempDb, id: EventId) -> &'static str {
 /// The status row of maintain.
 async fn status(db: &TempDb) -> RoleStatus {
     let mut reader = Coordination::connect(&db.postgres_url()).await.unwrap();
-    let mut roles = reader.snapshot(0).await.unwrap().roles;
-    assert_eq!(roles.len(), 1);
-    roles.remove(0)
+    let roles = reader.snapshot(0).await.unwrap().roles;
+    roles
+        .into_iter()
+        .find(|row| row.role == Role::Maintain)
+        .unwrap()
 }
 
 /// The jobs in `next` of the status row, with their times.
@@ -642,7 +649,15 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), Keep::default());
+    m.jobs = Jobs::new(
+        &[],
+        store,
+        url,
+        checked(),
+        no_target(),
+        Keep::default(),
+        None,
+    );
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -1399,6 +1414,176 @@ async fn statistics_jobs() {
     }
 }
 
+/// A kind 3 list of the test key `author` that names the test keys `follows`.
+fn list(author: usize, created_at: u64, follows: &[usize]) -> Event {
+    let keys = keys();
+    let of = |key: usize| hex::encode(keys[key].x_only_public_key().0.to_byte_array());
+    let tags = follows
+        .iter()
+        .map(|&key| vec!["p".to_owned(), of(key)])
+        .collect();
+    signed(&keys[author], created_at, Kind(3), tags, String::new())
+}
+
+/// The ranking from the test key `seed`, with room for every graph of a test.
+fn seed(seed: usize) -> View {
+    View {
+        seeds: vec![PubKey(keys()[seed].x_only_public_key().0.to_byte_array())],
+        service_key: None,
+        bound: 1 << 30,
+        threads: NonZeroUsize::MIN,
+        stop: Stop::RUN,
+    }
+}
+
+/// `working` at `now` with the day job and the ranking alone, and with only the two tables that a run of the
+/// ranking reads, whole up to the last closed insert day: the other tables would cost the test most of its time.
+async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
+    let url = db.postgres_url();
+    let mut m = maintain(db, &url, courier(None, None)).await;
+    let jobs = TABLE
+        .into_iter()
+        .filter(|job| ["statistics", "rank"].contains(&job.name));
+    m.jobs = Jobs::new(
+        jobs.collect::<Vec<Job>>().leak(),
+        db.store_as(&name(db)).await,
+        url,
+        checked(),
+        no_target(),
+        Keep::default(),
+        None,
+    );
+    let with = &m.jobs.with;
+    let reads = ["list_span", "author_counts"];
+    let made = rebuild::run(
+        with.job(&with.store),
+        &reads,
+        Removed::Keep,
+        at(now),
+        with.k(),
+    );
+    let made = Box::pin(made).await.unwrap().unwrap();
+    assert!(made.failed.is_empty(), "{:?}", made.failed);
+    m
+}
+
+// maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, right after the
+// step of the day in `list_span`; no run starts while the governor says stop, and it starts when that ends. The status row says
+// which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has the nodes,
+// the edges, the need and the bound. Without seeds it is no job. Source of truth: docs/spec/statistics.md#rank ("The
+// job"), docs/spec/api.md#res-status (`maintain.rank`), docs/spec/cli.md#status; 4 bytes an edge and 24 a node.
+#[tokio::test]
+async fn rank_daily_after_follow_span() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let bring = async |event: Event, n: i64| {
+        Box::pin(import_at(
+            &db,
+            day(n) + 12 * HOUR_MS,
+            [seen(&[event], relay)],
+        ))
+        .await;
+    };
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    bring(list(0, second(-1), &[1, 2]), -1).await;
+
+    let mut m = ranking_alone(&db, day(0) + MINUTE_MS).await;
+    until_idle(&mut m, day(0) + MINUTE_MS).await;
+    assert!(next(&db).await.iter().all(|(job, _)| job != "rank"));
+    let with = Arc::get_mut(&mut m.jobs.with).unwrap();
+    with.rank = Some(seed(0));
+    let watch = async |m: &mut Maintain<'_>, from: i64| {
+        let mut starts = Vec::new();
+        for minute in [14, 15, 25, 1430] {
+            let (names, _) = until_idle(m, from + minute * MINUTE_MS).await;
+            starts.extend(names.into_iter().map(|name| (minute, name)));
+        }
+        starts
+    };
+    let runs = async || {
+        let sql = "SELECT toInt64(as_of), toUInt64(nodes), edges FROM rank_runs FINAL ORDER BY run";
+        let rows: Vec<(i64, u64, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+        rows
+    };
+    let once = [(15, "statistics"), (15, "rank")];
+    assert_eq!(watch(&mut m, day(0)).await, once);
+    let one = (day(-1) / DAY_MS, 3, 2);
+    assert_eq!(runs().await, [one]);
+
+    bring(list(1, second(0), &[0]), 0).await;
+    assert_eq!(watch(&mut m, day(1)).await, once);
+    let two = (day(0) / DAY_MS, 3, 3);
+    assert_eq!(runs().await, [one, two]);
+
+    // The third day: the governor stops the bulk work when the day job has ended.
+    bring(list(2, second(1), &[0]), 1).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let today = i32::try_from(day(2) / DAY_MS).unwrap();
+    db.postgres()
+        .execute(epoch, &[&(NOW + 400 * DAY_MS), &today])
+        .await
+        .unwrap();
+    let from = day(2) + 15 * MINUTE_MS;
+    let started = with_go_ahead(&db, step(&mut m, from)).await;
+    assert_eq!(started, Some("statistics"));
+    collect(&db, 0, Bulk::Stop, NOW).await;
+    assert_eq!(step(&mut m, from + TICK_MS).await, None);
+    assert_eq!(runs().await, [one, two]);
+    let started = with_go_ahead(&db, step(&mut m, from + 2 * TICK_MS)).await;
+    assert_eq!(started, Some("rank"));
+    let three = (day(1) / DAY_MS, 3, 4);
+    assert_eq!(runs().await, [one, two, three]);
+
+    let shown = async |m: &mut Maintain<'_>, now: i64| -> RankStatus {
+        ended(m).await;
+        m.tick(at(now)).await;
+        let fields = status(&db).await.fields;
+        serde_json::from_value(fields["rank"].clone()).unwrap()
+    };
+    let last = RankRun {
+        run: 3,
+        as_of: "2027-06-02".to_owned(),
+        passes: 0,
+        converged: true,
+    };
+    let now = from + 3 * TICK_MS;
+    let mut ready = shown(&mut m, now).await;
+    ready.last.as_mut().unwrap().passes = 0;
+    assert_eq!(
+        ready,
+        RankStatus {
+            state: RankSurface::Ready,
+            in_force: Some(3),
+            last: Some(last),
+            over: None
+        }
+    );
+
+    ended(&mut m).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(View {
+        bound: 87,
+        ..seed(1)
+    });
+    let started = with_go_ahead(&db, until_idle(&mut m, now + 5 * MINUTE_MS))
+        .await
+        .0;
+    assert_eq!(started, ["rank"]);
+    let over = shown(&mut m, now + 6 * MINUTE_MS).await;
+    assert_eq!(over.in_force, Some(3));
+    let need = RankOver {
+        as_of: "2027-06-02".to_owned(),
+        nodes: 3,
+        edges: 4,
+        need_bytes: 88,
+        bound_bytes: 87,
+    };
+    assert_eq!(over.over, Some(need));
+    assert_eq!(runs().await.len(), 3);
+}
+
 /// The rows of the statistics table `table` as a reader sees them, without the day of their last write.
 async fn table_rows(db: &TempDb, table: &str) -> Vec<String> {
     let read = async |sql: &str| -> Vec<String> {
@@ -1559,6 +1744,7 @@ async fn slice_size_from_shares() {
             config,
             no_target(),
             Keep::default(),
+            None,
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");

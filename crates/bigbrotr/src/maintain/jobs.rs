@@ -9,8 +9,9 @@ use std::num::NonZeroU64;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{HeavyMigration, NextJob};
+use bigbrotr_core::doc::{HeavyMigration, NextJob, RankOver, RankRun, RankStatus, RankSurface};
 use bigbrotr_jobs::Error;
+use bigbrotr_jobs::graph::{self, Outcome, Standing, View};
 use bigbrotr_jobs::io::keep::{self, Keep};
 use bigbrotr_jobs::io::refetch::{self, Step};
 use bigbrotr_jobs::stats::monthly::{self, whole};
@@ -28,7 +29,7 @@ use bigbrotr_store::ops::{Checked, Facts, Hooks, OpsCmd, bulk, compact, repair, 
 use serde_json::{Value, json};
 use tokio::task::JoinHandle;
 
-use crate::date::unix_ms;
+use crate::date::{Date, unix_ms};
 use crate::rebuild::slice_rows;
 
 const DAY_MS: i64 = 86_400_000;
@@ -77,6 +78,7 @@ enum Work {
     RelayMap,
     Keep,
     Statistics,
+    Rank,
     Backup,
     BackupVerify,
     Locators,
@@ -94,8 +96,8 @@ enum Work {
 enum Every {
     /// Once a day at the hour for heavy jobs; a day that maintain missed is due at once.
     Day,
-    /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables start then only when they have work
-    /// (`Jobs::wanted`).
+    /// From 00:15 UTC, then every 5 min. The two jobs of the statistics tables and the ranking start then only when they
+    /// have work (`Jobs::wanted`).
     Checks,
     /// At once, while there is work for it (`Jobs::exists`).
     Needed,
@@ -128,14 +130,14 @@ impl Job {
 }
 
 /// The jobs, the first one first when several are due. The days of the statistics tables are first, so they stay a day
-/// behind at most, one pass at a time, with the job that is due after them between two; then the backup, before the
-/// jobs that can run for hours, and its verify after it. The marked days, seconds each, are before the whole rebuilds,
+/// behind at most, one pass at a time, with the job that is due after them between two; then the ranking, minutes at
+/// most, which reads the last of these days; then the backup, before the jobs that can run for hours, and its verify after it. The marked days, seconds each, are before the whole rebuilds,
 /// so the marks of a whole locator wait for no more than the run of `locators` that goes on. `keep` waits for the
 /// go-ahead itself, but not under a disk guard, which only a removal ends: so it never waits behind a heavy job that
 /// the guard holds. The rewrite of a heavy migration is the last heavy one: it runs one partition at a time for hours
 /// or days, and each other job that is due goes before the next one. `refetch` is last, as it is due again at the tick
 /// after each step: before the others it would take the start of every tick from them.
-pub(crate) const TABLE: [Job; 13] = [
+pub(crate) const TABLE: [Job; 14] = [
     Job {
         heavy: false,
         go_ahead: false,
@@ -149,6 +151,10 @@ pub(crate) const TABLE: [Job; 13] = [
     Job {
         every: Every::Checks,
         ..daily("statistics", Work::Statistics)
+    },
+    Job {
+        every: Every::Checks,
+        ..daily("rank", Work::Rank)
     },
     daily("backup", Work::Backup),
     daily("backup_verify", Work::BackupVerify),
@@ -272,6 +278,8 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    /// `None` with no `[rank] seeds`.
+    rank: Option<View>,
     /// The migrations of this binary, or in a test those and a heavy file after them.
     files: Files<'static>,
 }
@@ -288,6 +296,12 @@ impl With {
 
     async fn session(&self) -> Result<Session, Error> {
         Session::open(self.job(&self.store)).await
+    }
+
+    /// Where the ranking stands, read on `store`.
+    async fn standing(&self, store: &Store) -> Result<Standing, Error> {
+        let job = self.job(store);
+        graph::standing(job, &Session::open(job).await?).await
     }
 
     /// K, the rows of one slice of a statistics job.
@@ -323,6 +337,8 @@ pub(crate) struct Jobs {
     rewrites: Option<rewrite::Open>,
     /// A refetch waited or ran at the last `start`.
     refetch: bool,
+    /// Where the ranking stood at the last `start` that read it; `None`: the next one reads it.
+    ranking: Option<Standing>,
     /// The cancel that `give_way` or `stop` started: until it ends the engine can work for a stopped job.
     cancel: Option<JoinHandle<()>>,
 }
@@ -336,6 +352,7 @@ impl Jobs {
         config: Checked,
         facts: Facts,
         keep: Keep,
+        rank: Option<View>,
     ) -> Jobs {
         let facts = Facts {
             config: Some(config.clone()),
@@ -350,6 +367,7 @@ impl Jobs {
                 config,
                 facts,
                 keep,
+                rank,
                 files: Files::BINARY,
             }),
             loaded: false,
@@ -359,6 +377,7 @@ impl Jobs {
             lacking: Lacking::default(),
             rewrites: None,
             refetch: false,
+            ranking: None,
             cancel: None,
         }
     }
@@ -401,14 +420,24 @@ impl Jobs {
         self.rewrites.as_ref().map(|r| r.first.as_ref())
     }
 
+    /// Whether the file has `[rank] seeds`.
+    pub(crate) fn ranks(&self) -> bool {
+        self.with.rank.is_some()
+    }
+
+    /// `maintain.rank` of `bigbrotr.status/1`; `None` with no seeds, and before the first read of the runs.
+    pub(crate) fn ranking(&self) -> Option<RankStatus> {
+        self.ranking.as_ref().map(ranking)
+    }
+
     /// Takes `migration` of the last row of maintain, which stands until ClickHouse answers.
     pub(crate) fn restore_migration(&mut self, first: Option<HeavyMigration>) {
         self.rewrites = Some(rewrite::Open { first, due: false });
     }
 
     /// Whether the job exists on this installation now: a backup only with a target, its verify only with a backup, the
-    /// two of the locators only while these lack rows, the rewrite of a heavy migration only while one is queued, and
-    /// `refetch` only while a kind waits for it.
+    /// two of the locators only while these lack rows, the rewrite of a heavy migration only while one is queued,
+    /// `refetch` only while a kind waits for it, and the ranking only with seeds.
     fn exists(&self, job: &Job) -> bool {
         let target = self.with.facts.backup_url.is_some();
         match job.work {
@@ -418,6 +447,7 @@ impl Jobs {
             Work::MarkedDays => self.lacking.days,
             Work::Migration => self.rewrites.as_ref().is_some_and(|r| r.due),
             Work::Refetch => self.refetch,
+            Work::Rank => self.with.rank.is_some(),
             _ => true,
         }
     }
@@ -475,6 +505,9 @@ impl Jobs {
     /// Waits for the task of `r` and keeps how it ended. A stopped one leaves its job due.
     async fn take(&mut self, r: Running, now_ms: i64) {
         let job = r.job.name;
+        if r.job.work == Work::Rank {
+            self.ranking = None;
+        }
         let ran = match r.task.await {
             Ok(ran) => ran,
             Err(stopped) if stopped.is_cancelled() => {
@@ -525,6 +558,15 @@ impl Jobs {
             tracing::warn!(error = %e, "the refetches were not read; the next tick reads them");
             false
         });
+        if self.with.rank.is_some() && self.ranking.is_none() {
+            self.ranking = self.with.standing(store).await.map_or_else(
+                |e| {
+                    tracing::warn!(error = %e, "the runs of the ranking were not read; the next tick reads them");
+                    None
+                },
+                Some,
+            );
+        }
         let mut bulk = None;
         for job in self.table {
             let busy = self.running.iter().any(|r| r.job.heavy == job.heavy);
@@ -552,7 +594,7 @@ impl Jobs {
     }
 
     /// Whether a job that is due has work: a job of the statistics tables runs only while a day, or a rebuild, waits for
-    /// it. With none, and after a read that failed, it is asked again at its next check. The reads are on `store`, the
+    /// it, and the ranking only while the last day has no run. With none, and after a read that failed, it is asked again at its next check. The reads are on `store`, the
     /// one of the tick.
     async fn wanted(&mut self, job: &Job, store: &Store, now: SystemTime) -> bool {
         let of = self.with.job(store);
@@ -562,6 +604,7 @@ impl Jobs {
                 due => due,
             },
             Work::Rebuilds => tables::due(of, now).await,
+            Work::Rank => ranking_due(of, self.with.rank.as_ref()).await,
             _ => return true,
         };
         let wanted = asked.unwrap_or_else(|e| {
@@ -733,6 +776,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         }
         Work::Keep => removal(with, now).await,
         Work::Statistics => statistics(with, now).await,
+        Work::Rank => rank(with).await,
         Work::Rebuilds => rebuilds(with, now).await,
         Work::Monthly => months(with).await,
         Work::Backup => {
@@ -941,6 +985,70 @@ async fn statistics(with: &With, now: SystemTime) -> Result<End, Error> {
     } else {
         End::Again(CHECKS_EVERY_MS)
     })
+}
+
+async fn ranking_due(job: block::Job<'_>, view: Option<&View>) -> Result<bool, Error> {
+    let Some(view) = view else {
+        return Ok(false);
+    };
+    let session = Session::open(job).await?;
+    Ok(graph::due(job, &session, view).await?.is_some())
+}
+
+/// The ranking of the last insert day that its tables hold (docs/spec/statistics.md#rank, "The job").
+async fn rank(with: &With) -> Result<End, Error> {
+    let Some(view) = &with.rank else {
+        return Ok(End::Done);
+    };
+    let (job, session) = (with.job(&with.store), with.session().await?);
+    let Some(cut) = graph::due(job, &session, view).await? else {
+        return Ok(End::Done);
+    };
+    let day = Date::from_days(cut.into());
+    match Box::pin(graph::run(job, &session, view, cut, with.k())).await? {
+        None => return Ok(End::Again(TAKEN_MS)),
+        Some(Outcome::Converged(run)) => tracing::info!(run, %day, "the ranking is computed"),
+        Some(Outcome::NotConverged(run)) => {
+            tracing::warn!(run, %day, "a run of the ranking did not converge: the one before stays in force");
+        }
+        Some(Outcome::OverBound(need)) => tracing::warn!(
+            %day,
+            nodes = need.nodes,
+            edges = need.edges,
+            need = need.need,
+            bound = need.bound,
+            "the graph of the ranking needs more memory than its bound: nothing is computed"
+        ),
+    }
+    Ok(End::Done)
+}
+
+/// The words of `standing` in the status document. A run in force stays so while a later graph is over the bound.
+fn ranking(standing: &Standing) -> RankStatus {
+    let day = |cut: u16| Date::from_days(cut.into()).to_string();
+    RankStatus {
+        state: match standing {
+            Standing {
+                in_force: Some(_), ..
+            } => RankSurface::Ready,
+            Standing { over: Some(_), .. } => RankSurface::OverTheMemoryBound,
+            Standing { .. } => RankSurface::NoConvergedRun,
+        },
+        in_force: standing.in_force.as_ref().map(|run| run.run),
+        last: standing.last.as_ref().map(|run| RankRun {
+            run: run.run,
+            as_of: day(run.as_of),
+            passes: run.passes,
+            converged: run.converged == 1,
+        }),
+        over: standing.over.as_ref().map(|over| RankOver {
+            as_of: day(over.cut),
+            nodes: over.need.nodes,
+            edges: over.need.edges,
+            need_bytes: over.need.need,
+            bound_bytes: over.need.bound,
+        }),
+    }
 }
 
 /// The rebuilds of the statistics tables that wait (docs/spec/statistics.md#rebuild).

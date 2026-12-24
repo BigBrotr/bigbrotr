@@ -143,6 +143,8 @@ pub(crate) const SETUP: &str = "setup";
 pub(crate) const BACKUP_TARGET: &str = "backup_target";
 /// The key of the heavy migration whose rewrite has not ended, in the same `fields`.
 pub(crate) const MIGRATION: &str = "migration";
+/// The key of the state of the ranking, in the same `fields`: null with no seeds.
+pub(crate) const RANK: &str = "rank";
 /// The key of the removal that `keep` has announced, in the same `fields`.
 pub(crate) const KEEP: &str = "keep";
 /// The `alert_state` row of the last heartbeat request.
@@ -150,7 +152,12 @@ pub(crate) const HEARTBEAT: &str = "heartbeat";
 
 /// The parts of the installation that are not set up, from those that are (docs/spec/deploy.md#setup-gaps): the one
 /// list of `config check`, of the status row of maintain and of `status`. A gap never sets the verdict.
-pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<SetupGap> {
+pub(crate) fn setup_gaps(
+    backup: bool,
+    notify: bool,
+    heartbeat: bool,
+    ranking: bool,
+) -> Vec<SetupGap> {
     let secret = |file: &str| {
         vec![
             format!("write the URL into the secret file secrets/{file}"),
@@ -174,6 +181,18 @@ pub(crate) fn setup_gaps(backup: bool, notify: bool, heartbeat: bool) -> Vec<Set
         }),
         (!notify).then(|| gap(SetupId::Notify, SetupState::Off, secret("notify_url"))),
         (!heartbeat).then(|| gap(SetupId::Heartbeat, SetupState::Off, secret("heartbeat_url"))),
+        (!ranking).then(|| {
+            let fix = [
+                "set [rank] seeds in bigbrotr.toml, for example your own key",
+                "bigbrotr config env",
+                "docker compose up -d",
+            ];
+            gap(
+                SetupId::Ranking,
+                SetupState::Off,
+                fix.map(str::to_owned).to_vec(),
+            )
+        }),
     ]
     .into_iter()
     .flatten()
@@ -219,7 +238,7 @@ fn maintain(row: &RoleStatus, now_ms: i64) -> MaintainStatus {
         next: field(row, "next").unwrap_or_default(),
         keep: field(row, KEEP),
         text_index: None,
-        rank: None,
+        rank: field(row, RANK),
         migration: field(row, MIGRATION),
     }
 }

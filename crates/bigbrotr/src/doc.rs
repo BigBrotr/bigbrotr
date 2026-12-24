@@ -223,7 +223,8 @@ pub(crate) struct ConfigCheckDoc {
     pub(crate) kinds: Vec<KindLine>,
     /// The `User-Agent` that relays see, and whether it names an operator contact.
     pub(crate) relays_see: String,
-    /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`); empty when none is open. Never a warning.
+    /// The open setup gaps (`backup none`, `notify off`, `heartbeat off`, `ranking off: …`); empty when none is open. Never
+    /// a warning.
     pub(crate) setup: Vec<String>,
     /// The install folder around the file; `null` when the working folder is not the one of this file, or when the file
     /// or the folder has an error.

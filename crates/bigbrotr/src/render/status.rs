@@ -24,8 +24,8 @@ use bigbrotr_core::doc::{
 use bigbrotr_core::sign::may_sign;
 
 use super::form::{
-    age, age_between, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute, or_dash,
-    rounded, thousands, word,
+    age, age_between, bytes, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute,
+    or_dash, rounded, thousands, word,
 };
 use super::inert::inert_line;
 use super::mark::Mark;
@@ -61,6 +61,7 @@ pub(crate) fn status(doc: &StatusDoc, style: &Style) -> String {
     disk_room(&mut s, style, doc);
     backup(&mut s, style, doc);
     migration(&mut s, style, doc);
+    ranking(&mut s, style, doc);
     memory(&mut s, style, doc);
     alerts(&mut s, style, doc);
     notify(&mut s, style, doc);
@@ -432,6 +433,41 @@ fn migration(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
     if matches!(m.state, HeavyState::Waiting | HeavyState::Failed) {
         s.fix(LABEL, &[format!("bigbrotr migrate --confirm={name}")]);
     }
+}
+
+/// `run 412 of 2026-12-09 · 84 passes`: the last run of the ranking. Behind one that did not converge, and behind a graph
+/// over the memory bound, stands the run whose keys the surfaces still show.
+fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
+    let Some(r) = doc.roles.maintain.as_ref().and_then(|m| m.rank.as_ref()) else {
+        return;
+    };
+    let mut facts = Vec::new();
+    if let Some(over) = &r.over {
+        facts.push(format!(
+            "not computed: the graph of {} needs {} ({} nodes, {} edges), more than the bound of {}",
+            inert_line(&over.as_of),
+            bytes(over.need_bytes),
+            count(style, over.nodes),
+            count(style, over.edges),
+            bytes(over.bound_bytes),
+        ));
+    } else if let Some(run) = &r.last {
+        facts.push(format!("run {} of {}", run.run, inert_line(&run.as_of)));
+        facts.push(format!("{} passes", run.passes));
+        if !run.converged {
+            facts.push("converged: false".to_owned());
+        }
+    } else {
+        facts.push("no run yet".to_owned());
+    }
+    let shown = r.last.as_ref().filter(|_| r.over.is_none());
+    if shown.map(|run| run.run) != r.in_force {
+        facts.push(r.in_force.map_or_else(
+            || "no run in force".to_owned(),
+            |run| format!("run {run} in force"),
+        ));
+    }
+    s.row("rank", &[facts]);
 }
 
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.

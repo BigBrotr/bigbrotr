@@ -123,6 +123,23 @@ pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
     run(store, &drop, table, "drop_part").await
 }
 
+/// Drops the partitions `partitions`, values of a number, of `table`; with none it sends nothing.
+pub(crate) async fn drop_partitions(
+    store: &Store,
+    table: &str,
+    partitions: &[u32],
+) -> Result<(), Error> {
+    if partitions.is_empty() {
+        return Ok(());
+    }
+    let drops: Vec<String> = partitions
+        .iter()
+        .map(|partition| format!("DROP PARTITION ID '{partition}'"))
+        .collect();
+    let sql = format!("ALTER TABLE {table} {} {NO_DROP_LIMIT}", drops.join(", "));
+    run(store, &sql, table, "drop_partitions").await
+}
+
 /// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose
 /// client is gone runs on in the engine, and its late blocks follow the old table, which is dropped
 /// (docs/spec/statistics.md#working-new).

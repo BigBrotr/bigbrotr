@@ -386,7 +386,8 @@ fn config_env_runs_in_the_cli() {
         .secret("notify_url", "https://chat.example/hook");
     let (code, doc) = stack.cli(&["config", "check"]);
     assert_eq!(code, 0, "{doc}");
-    let gaps = serde_json::json!(["backup none", "heartbeat off"]);
+    let ranking = "ranking off: set [rank] seeds, for example your own key";
+    let gaps = serde_json::json!(["backup none", "heartbeat off", ranking]);
     assert_eq!(doc["setup"], gaps, "{doc}");
     fs::remove_file(dir.join("secrets/notify_url")).unwrap();
 

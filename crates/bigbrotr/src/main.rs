@@ -274,7 +274,7 @@ fn config_check(
     let mut checked = config::check(path, date::today(), seeds);
     checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
-    let (setup, secret_files) = config::setup_gaps(env);
+    let (setup, secret_files) = config::setup_gaps(env, config::rank::ranks(&checked));
     let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
@@ -371,9 +371,7 @@ fn with_file(
 ) -> StoreCmd {
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
-    if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
-        facts.setup = Some(config::setup_gaps(|name| std::env::var(name).ok()).0);
-    }
+    let doctor = matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }));
     let (StoreCmd::Ops(OpsCmd::Doctor { facts, .. })
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Run { facts, .. }))
     | StoreCmd::Ops(OpsCmd::Backup(BackupCmd::Verify { facts, .. }))) = &mut cmd
@@ -381,6 +379,10 @@ fn with_file(
         return cmd;
     };
     let checked = config::check(&global.config, date::today(), seeds());
+    if doctor {
+        let env = |name: &str| std::env::var(name).ok();
+        facts.setup = Some(config::setup_gaps(env, config::rank::ranks(&checked)).0);
+    }
     facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });

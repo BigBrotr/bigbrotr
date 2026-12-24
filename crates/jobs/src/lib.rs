@@ -1,8 +1,9 @@
-//! The jobs (docs/spec/code.md#workspace): `stats` (lane data) and `io` (lane data-io). Each lane adds its tables and
-//! commands in its own module, so the two never meet in this file.
+//! The jobs (docs/spec/code.md#workspace): `stats` and `graph` (lane data) and `io` (lane data-io). Each lane adds its
+//! tables and commands in its own module, so the two never meet in this file.
 
 use bigbrotr_core::doc::Document;
 
+pub mod graph;
 pub mod io;
 pub mod stats;
 
@@ -80,6 +81,10 @@ pub enum Error {
     LostLock {
         name: String,
     },
+    /// The pairs of the engine are no graph: a bug of the numbering.
+    Graph(bigbrotr_core::rank::GraphError),
+    /// Two reads of the graph at one cut gave two counts of its follows.
+    GraphChanged,
     Store(bigbrotr_store::Error),
 }
 
@@ -105,6 +110,8 @@ impl std::fmt::Display for Error {
             }
             Error::NoTable { name } => write!(f, "no statistics table is named {name:?}"),
             Error::LostLock { name } => write!(f, "this session did not hold the job lock {name}"),
+            Error::Graph(e) => write!(f, "the graph of the ranking: {e}"),
+            Error::GraphChanged => f.write_str("the follows of the ranking changed during its run"),
             Error::Store(e) => std::fmt::Display::fmt(e, f),
         }
     }
@@ -115,6 +122,7 @@ impl std::error::Error for Error {
         match self {
             Error::Store(e) => Some(e),
             Error::Json(e) => Some(e),
+            Error::Graph(e) => Some(e),
             Error::NoCheckpoint { .. }
             | Error::NoInsertDay { .. }
             | Error::NoClosedDay
@@ -125,6 +133,7 @@ impl std::error::Error for Error {
             | Error::NotBuilt { .. }
             | Error::Waits { .. }
             | Error::NoTable { .. }
+            | Error::GraphChanged
             | Error::LostLock { .. } => None,
         }
     }

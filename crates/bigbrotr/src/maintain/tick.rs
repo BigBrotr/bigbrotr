@@ -28,7 +28,7 @@ use crate::date::unix_ms;
 use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
-use crate::status::{self, BACKUP_TARGET, KEEP, MIGRATION, SETUP, STALE_MS, setup_gaps};
+use crate::status::{self, BACKUP_TARGET, KEEP, MIGRATION, RANK, SETUP, STALE_MS, setup_gaps};
 
 /// The name of maintain on the connection of its schema lock.
 const ROLE: &str = "maintain";
@@ -432,8 +432,8 @@ impl Maintain<'_> {
         }
     }
 
-    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced and the
-    /// heavy migration that is not done. A write that fails is written at the next tick.
+    /// The status row of maintain at `now`: its heartbeat, its next jobs, the removal that `keep` has announced, the
+    /// heavy migration that is not done and the last runs of the ranking. A write that fails is written at the next tick.
     pub(crate) async fn status(&self, now: SystemTime, state: State) {
         if let Err(e) = self.write_status(now, state).await {
             tracing::warn!(error = %e, "the status row of maintain was not written; the next tick writes it");
@@ -445,11 +445,12 @@ impl Maintain<'_> {
         let next = self.jobs.next(unix_ms(now));
         fields.insert("next".into(), serde_json::json!(next));
         let (notify, heartbeat) = self.courier.on();
-        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat);
+        let gaps = setup_gaps(self.target.is_some(), notify, heartbeat, self.jobs.ranks());
         fields.insert(SETUP.into(), serde_json::json!(gaps));
         fields.insert(BACKUP_TARGET.into(), serde_json::json!(self.target));
         let migration = self.jobs.migration().flatten();
         fields.insert(MIGRATION.into(), serde_json::json!(migration));
+        fields.insert(RANK.into(), serde_json::json!(self.jobs.ranking()));
         let keep = self.coordination.queued_args(keep::JOB).await?;
         fields.insert(KEEP.into(), serde_json::json!(keep));
         fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
