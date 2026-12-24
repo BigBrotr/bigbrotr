@@ -63,7 +63,7 @@ pub(crate) fn events() -> Vec<Ev> {
         on_b(ev(1, &a, u64::MAX, 11)),
         // no author, a restricted kind, an event with no sighting, and the second insert day
         ev(1059, &gift, NOV + 6 * DAY, 12).seen(2, "req", T, D),
-        ev(445, &gift, NOV + 7 * DAY, 13).seen(2, "req", T, D),
+        ev(445, &gift, NOV + 7 * DAY, 17).seen(2, "req", T, D),
         on_b(ev(4, &b, NOV + 9 * DAY, 13)),
         ev(1, &b, NOV + 9 * DAY, 14).unseen(),
         Ev::new(7, &a, NEXT + 60, &id(15), LAST),
@@ -1039,11 +1039,12 @@ fn spread(n: u64) -> String {
     format!("{:016x}{n:048x}", n.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 }
 
-// Property: each of the five lookup views gives the same rows on the instance and as a macro of `views.sql` over the
+// Property: each of the seven lookup views gives the same rows on the instance and as a macro of `views.sql` over the
 // export of the same record. `bb.events_of` and `bb.feed` are newest first, by id inside a second; when the page of
 // `bb.feed` ends inside a second, it holds the highest ids of it. `bb.tagged` knows the tags of NIP-01, a name of one
 // letter with a value: not `["-"]`, not a digit, and `["d"]` is not `["d", ""]`. An id or an author in upper case is
-// the same one, and an unknown one has no row. Source of truth: the events written here.
+// the same one, and an unknown one has no row. `bb.relay_day` and `bb.relay_kind_month` take any address of a relay,
+// and every relay with an empty one. Source of truth: the events written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn lookup_views_same_on_both() {
     let rig = Rig::new().await;
@@ -1186,6 +1187,32 @@ async fn lookup_views_same_on_both() {
         });
         let call = format!("tagged(name = '{name}', value = '{value}')");
         calls.push((call, columns, columns, sorted(want.collect())));
+    }
+    // the address of a relay, an alias of it, an unknown one, and every relay
+    let on = |relay: &str, rows: &[&str]| -> Vec<String> {
+        rows.iter()
+            .map(|r| format!("{relay} {r} 2026-12-09"))
+            .collect()
+    };
+    let days = on(A, &["2026-11-30 1", "2026-12-01 159"]);
+    let months = on(A, &["2026-11-01 1 1", "2026-12-01 1 151", "2026-12-01 7 8"]);
+    let every = |of_a: &[String], on_b: &str| [of_a, &on(B, &[on_b])].concat();
+    for (of, days, months) in [
+        (A, days.clone(), months.clone()),
+        (ALIAS, days.clone(), months.clone()),
+        ("wss://no.example", vec![], vec![]),
+        (
+            "",
+            every(&days, "2026-12-01 1"),
+            every(&months, "2026-12-01 1 1"),
+        ),
+    ] {
+        let columns = "relay, day, events, as_of";
+        let call = format!("relay_day(relay = '{of}')");
+        calls.push((call, columns, columns, sorted(days)));
+        let columns = "relay, month, kind, events, as_of";
+        let call = format!("relay_kind_month(relay = '{of}')");
+        calls.push((call, columns, columns, sorted(months)));
     }
     for (call, columns, cells, want) in calls {
         let got = read(&rig, &format!("SELECT {columns} FROM bb.{call}")).await;

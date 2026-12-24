@@ -613,7 +613,7 @@ async fn a_filter_of_the_help_reads_its_key() {
         run(&format!("INSERT INTO {insert} FROM numbers({ROWS})")).await;
         run(&format!(
             "INSERT INTO derived_state (tbl, done_ins, epoch, canon, canon_removed, kept_months, state, updated) \
-             VALUES ('{table}', 1, 1, 0, NULL, [], 'ok', now64(3))"
+             VALUES ('{table}', 30000, 1, 0, NULL, [], 'ok', now64(3))"
         ))
         .await;
         let count = |of: &str| format!("SELECT toString(count()) FROM (SELECT * FROM {of})");
@@ -1386,7 +1386,7 @@ async fn relay_health_day_canonical() {
     let reader = db.clickhouse_as(&db.reader().await);
     for sql in [
         "INSERT INTO bigbrotr.relay_health_day (relay, day) VALUES (1, '2026-12-05')",
-        "INSERT INTO bb.relay_health_day (relay, day) VALUES ('x', '2026-12-05')",
+        "INSERT INTO bb.relay_health_day SELECT 1",
     ] {
         let e = reader
             .query_raw(&fixture::views(&db, sql))
