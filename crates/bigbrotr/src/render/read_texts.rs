@@ -493,8 +493,8 @@ fn a_share_of_few_answers_says_so() {
     let none = counts(0, 40, "served_share", json!(0.0));
     let shown = text(20, few.clone(), none.clone(), &TTY);
     for line in [
-        "announced: fewer than 20 answers: 10 served, 9 not served; 3 with no answer",
-        "said to be absent: 0 of 40 served (0.0 %); 3 with no answer",
+        "announced: fewer than 20 answers: 10 served, 9 not served; 3 not checkable",
+        "said to be absent: 0 of 40 served (0.0 %); 3 not checkable",
     ] {
         assert!(shown.contains(line), "{shown}");
     }

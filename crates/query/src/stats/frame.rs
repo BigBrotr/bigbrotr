@@ -161,7 +161,7 @@ pub(super) struct State {
 }
 
 impl State {
-    /// The state of `table` at the end of yesterday in a record that holds nothing.
+    /// The state of `table` at the end of yesterday when no role gives it a row.
     fn of_nothing(table: &str) -> State {
         let today = unix_ms(SystemTime::now()) / 86_400_000;
         State {
@@ -182,6 +182,8 @@ struct Installation {
     /// The import runs that began up to that day.
     imports: Vec<u16>,
     config_hash: String,
+    /// The newest version of the relay map.
+    map: u32,
 }
 
 /// Where an answer starts.
@@ -206,7 +208,7 @@ pub(super) struct Frame<const N: usize> {
     pub(super) is_collected: bool,
     origin: Origin,
     /// The role that gives the numbers does not run. Those that the census left are then of days gone by.
-    is_off: bool,
+    pub(super) is_off: bool,
     /// The key that the page starts after.
     pub(super) key: Option<[u64; N]>,
     /// The items of a page at most.
@@ -214,7 +216,7 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
-    /// The installation is to store no event and never stored one: it has no number at all.
+    /// The role that gives the numbers is off and never gave one: there is no number at all.
     holds_nothing: bool,
     cut: Cut,
 }
@@ -575,17 +577,21 @@ pub(super) async fn cut(
     let end = format!("toDateTime64({}, 3, 'UTC')", (u32::from(day) + 1) * 86_400);
     let sql = format!(
         "SELECT (SELECT arraySort(groupArray(id)) FROM bigbrotr.imports FINAL WHERE started < {end}) AS imports, \
-         substring(argMax(lower(hex(c.config_hash)), at), 1, 12) AS config_hash \
+         substring(argMax(lower(hex(c.config_hash)), at), 1, 12) AS config_hash, \
+         assumeNotNull((SELECT max(version) FROM bigbrotr.relay_canon)) AS map \
          FROM bigbrotr.config_log AS c WHERE at < {end}"
     );
     let found: Vec<Installation> = r.rows("cut of the answer", &sql, &[]).await?;
     let Installation {
         imports,
         config_hash,
+        map,
     } = found.into_iter().next().unwrap_or_default();
     let done = || states.values().filter(|s| s.done_ins > 0);
     let of_relays = || done().filter(|s| !NO_RELAY.contains(&s.tbl.as_str()));
-    let canon = of_relays().map(|s| s.canon).min();
+    // the rows of `relay_reach` hold addresses, and its read puts them through the map of now
+    let version = |s: &State| if s.tbl == "relay_reach" { map } else { s.canon };
+    let canon = of_relays().map(version).min();
     let schema = migrations::list(Engine::ClickHouse).last();
     Ok(Cut {
         as_of: date(day.into()),

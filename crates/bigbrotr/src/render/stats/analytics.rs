@@ -153,8 +153,8 @@ fn answers(
             thousands(not_served)
         ),
     };
-    let no_answer = thousands(counts.not_checkable);
-    format!("{of}: {text}; {no_answer} with no answer")
+    let not_checkable = thousands(counts.not_checkable);
+    format!("{of}: {text}; {not_checkable} not checkable")
 }
 
 impl Paged for SpotChecksDoc {

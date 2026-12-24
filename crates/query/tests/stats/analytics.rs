@@ -645,3 +645,60 @@ async fn analytics_empty_says_why() {
     let kept = whole(&db, &q, "deletion-compliance --month 2026-11").await;
     assert_eq!(kept["items"].as_array().unwrap().len(), 4);
 }
+
+// Property: the part of a relay URL that can be a token is in no answer to a reader who may not see it: neither in an
+// item, in an author cell, in `reach`, nor in a page of one item each, which has the relays in the same order. Two such
+// relays of one host stay two items. Source of truth: docs/spec/api.md#access; the relays written here.
+#[tokio::test]
+async fn secret_paths_are_hidden() {
+    let db = world().await;
+    let keys = [
+        "0123456789abcdef0123456789abcdef",
+        "fedcba9876543210fedcba9876543210",
+    ];
+    for (id, key) in (8..).zip(keys) {
+        let relay =
+            format!("{id}, 'wss://paid.example.com/{key}', 'clearnet', 1, 1, now64(3), 'test'");
+        let columns = "id, url, network, host, secret_path, discovered_at, discovered_source";
+        insert(&db, "relays", columns, &[&relay]).await;
+        for sql in [
+            format!("id_checks VALUES ({id}, 202611, 'announced', {D}, 18, 2, 1)"),
+            format!("deletion_compliance VALUES (202611, {id}, 1, 5, 0, 1, 2, {D})"),
+            format!("selective_absence VALUES (202611, {id}, 1, 1000, 20, 0, 900, {D})"),
+            format!(
+                "selective_absence_author VALUES (202611, {id}, unhex(repeat('dd', 32)), 1, 20, 5, 20, 0, 20, {D})"
+            ),
+            format!("relay_reach VALUES ({id}, {D}, 86000, 400, 0, 0, 6, [80, 90], [120])"),
+        ] {
+            run(&db, &format!("INSERT INTO {sql}")).await;
+        }
+    }
+    let q = query(&db).await;
+    let reader = q.hiding_paths();
+    for command in [
+        "spot-checks",
+        "deletion-compliance",
+        "selective-absence",
+        "relay-reach",
+    ] {
+        let all = whole(&db, &q, command).await.to_string();
+        assert!(keys.iter().all(|key| all.contains(key)), "{command}: {all}");
+        let shown = whole(&db, &reader, command).await;
+        let text = shown.to_string();
+        assert!(
+            !keys.iter().any(|key| text.contains(key)),
+            "{command}: {text}"
+        );
+        let hidden = |i: &&Value| i["relay"] == "wss://paid.example.com/…";
+        let items = shown["items"].as_array().unwrap();
+        assert_eq!(items.iter().filter(hidden).count(), 2, "{command}: {text}");
+        let pages = walk(&db, &reader, command, 1).await;
+        let list = |p: &Value| p["items"].as_array().unwrap().clone();
+        let walked: Vec<Value> = pages.iter().flat_map(list).collect();
+        assert_eq!(&walked, items, "{command}");
+        assert!(
+            !json!(pages).to_string().contains(&keys[0][..12]),
+            "{command}"
+        );
+    }
+}

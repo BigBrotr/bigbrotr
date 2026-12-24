@@ -146,12 +146,10 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
     });
 
     // the days of the census are not insert days: its window ends at its own last day
-    let reach = if frame.day == frame.newest {
-        relay_reach::of_relay(r, *id).await?
-    } else {
-        Err(MissingWord::NotKeptPerInsertDay)
-    };
-    let word = reach.as_ref().err().copied();
+    let word = (frame.day != frame.newest).then_some(MissingWord::NotKeptPerInsertDay);
+    let (reach, word) = within_budget(word, Box::pin(relay_reach::of_relay(r, *id))).await?;
+    let reach = reach.flatten();
+    let word = word.or_else(|| reach.is_none().then_some(MissingWord::NotMeasured));
     missing
         .0
         .extend(word.map(|word| ("reach".to_owned(), word)));
@@ -169,7 +167,7 @@ pub async fn relay(q: &Query, ask: &RelayAsk, budget: Budget) -> Result<StatsRel
         removals: None,
         overlap,
         not_stored,
-        reach: reach.ok(),
+        reach,
         not_recorded: frame.months_not_recorded(),
         missing,
         complete: frame.complete(),

@@ -322,9 +322,16 @@ async fn available_as_the_documents() {
     let nothing = self::index(&census).await;
     let missing = as_the_documents(&db, &census, &nothing).await;
     assert_eq!(nothing["missing"], missing);
-    let words = missing.as_object().unwrap();
-    assert_eq!(words.len(), 9, "{missing}");
+    // its census runs, and waits for its first ended day
+    let mut words = missing.as_object().unwrap().clone();
+    assert_eq!(words.remove("relay-reach"), Some(json!("not_measured")));
+    assert_eq!(words.len(), 14, "{missing}");
     assert!(words.values().all(|word| word == never), "{missing}");
+    // that day is an answer of the reach, and says nothing of the events
+    done(&db, "relay_reach", D, "ok").await;
+    let ended = self::index(&census).await;
+    let missing = as_the_documents(&db, &census, &ended).await;
+    assert_eq!(missing, Value::Object(words));
     let summary = stats::summary(&census, &SummaryAsk::default(), WHOLE, ANSWER).await;
     let summary = doc_of(summary);
     assert_eq!(
