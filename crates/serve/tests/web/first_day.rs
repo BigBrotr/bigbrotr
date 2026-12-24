@@ -202,7 +202,7 @@ async fn author_of_today_has_a_name() {
         // r3 is a read relay
         "Declares 2 write relays r1.example · waits.example How many",
         "7 events seen",
-        "Not counted yet: the kinds of its events, the relays that had its events.",
+        "Not here: the kinds of its events, the relays that had its events (not yet: after the next closed day). They",
     ] {
         assert!(text.contains(wanted), "{wanted}: {text}");
     }

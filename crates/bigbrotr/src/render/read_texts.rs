@@ -600,14 +600,14 @@ fn headlines_in_words() {
             .skip_while(|l| !l.starts_with("missing"))
             .collect::<Vec<_>>(),
         [
-            "missing    authors.now: not counted yet",
+            "missing    authors.now: not yet: after the next closed day",
             "           delay: not recorded"
         ]
     );
     assert_eq!(
         stats::no_answer(&index),
         [
-            "missing\tauthors.now: not counted yet",
+            "missing\tauthors.now: not yet: after the next closed day",
             "missing\tdelay: not recorded"
         ]
     );

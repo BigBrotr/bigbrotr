@@ -396,7 +396,7 @@ fn reason(why: Option<OutboxReason>) -> &'static str {
         Some(OutboxReason::Removed) => "removed",
         Some(OutboxReason::NotCovered) => "not covered",
         Some(OutboxReason::BelowRetention) => "below retention",
-        Some(OutboxReason::NotYet) => "not counted yet",
+        Some(OutboxReason::NotYet) => missing::label(MissingWord::NotYet),
         None => "",
     }
 }
@@ -514,12 +514,7 @@ fn absent(doc: &AuthorDoc, has_months: bool) -> Vec<String> {
                 MissingWord::NotYet => format!(" They are {}.", missing::FIRST_COUNT),
                 _ => String::new(),
             };
-            format!(
-                "{}{}: {}.{why}",
-                label[..1].to_uppercase(),
-                &label[1..],
-                names.join(", ")
-            )
+            format!("Not here: {} ({label}).{why}", names.join(", "))
         })
         .collect();
     if doc.profile.is_none() && state::word("profile", &doc.missing).is_none() {

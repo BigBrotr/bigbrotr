@@ -22,7 +22,7 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotCollected => "not collected",
         MissingWord::NotAudited => "not audited",
         MissingWord::NotMeasured => "not measured by this installation",
-        MissingWord::NotYet => "not counted yet",
+        MissingWord::NotYet => "not yet: after the next closed day",
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over budget",
     }
