@@ -6,6 +6,7 @@ mod author;
 mod complete;
 pub mod config;
 mod cost;
+mod count;
 mod coverage;
 pub mod cursor;
 pub mod denominator;
@@ -39,11 +40,10 @@ use std::time::Duration;
 
 use crate::cost::costed;
 use bigbrotr_core::doc::{
-    Cost, CountBasis, CountDoc, CountFormat, Denominator, EventsDoc, EventsFormat, GroupBy,
-    Missing, MissingWord, NamesRelays, Page, ProblemField, Sought, Source,
+    Cost, EventsDoc, EventsFormat, Missing, MissingWord, NamesRelays, Page, ProblemField, Sought,
+    Source,
 };
 use bigbrotr_core::policy::KindPolicy;
-use bigbrotr_core::time::at_second;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
 use bigbrotr_store::Store;
@@ -62,6 +62,7 @@ pub use bigbrotr_store::lookup::{
     SessionFilter, Sort,
 };
 pub use bigbrotr_store::reading::{RowCount, in_a_slot};
+pub use count::Number;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
@@ -336,18 +337,6 @@ impl Query {
         .await
     }
 
-    /// The exact count of the distinct events of `f`, and of each group of `by` (docs/spec/api.md#counts); refused with
-    /// `422 query-too-broad` when it cannot be exact inside `budget`. A count has no order: `sort` and `limit` say
-    /// nothing here, and the bounds of a walk by arrival are refused.
-    pub async fn count(
-        &self,
-        f: &Filter,
-        by: Option<GroupBy>,
-        budget: Budget,
-    ) -> Result<CountDoc, ReadError> {
-        self.count_by(f, by, None, budget).await
-    }
-
     /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
     /// beside its rows, with what stands behind it (`behind`), where the exact number (`count`) would read every row of
     /// the filter. `None`: this caller gets no kind of `f`.
@@ -368,83 +357,6 @@ impl Query {
         }
         let reads = walk::Reads::new(self, first_plan(fixed, f), budget, question);
         reads.count_to(&self.open_part(f), most).await.map(Some)
-    }
-
-    /// `count` by one of `plan::paths`, or by the cheapest: the number is the same on each.
-    pub async fn count_by(
-        &self,
-        f: &Filter,
-        by: Option<GroupBy>,
-        path: Option<Path>,
-        budget: Budget,
-    ) -> Result<CountDoc, ReadError> {
-        costed(self, budget, async {
-            if f.with_relays {
-                let reason = "a count has no items".to_owned();
-                return Err(invalid(vec![ProblemField::new("with", reason)]));
-            }
-            let f = &Filter {
-                sort: EventSort::CreatedAt,
-                ..f.clone()
-            };
-            let (fixed, _, _) = self.admit(f, None)?;
-            let question = self.question(f).await?;
-            let plan = first_plan(fixed, f);
-            let mut doc = CountDoc {
-                format: CountFormat::V1,
-                count: None,
-                basis: CountBasis::DistinctIds,
-                by,
-                items: None,
-                coverage: None,
-                complete_to: None,
-                cut: None,
-                cite: None,
-                skipped_kinds: self.skipped(f),
-                restricted_kinds: self.left_out(&f.kinds),
-                missing: Missing::default(),
-                plan: plan.as_str().to_owned(),
-                cost: Cost::default(),
-                as_of_ms: self.as_of().await?,
-            };
-            if let Some(word) = no_kind_left(f, &doc.skipped_kinds, &doc.restricted_kinds) {
-                doc.missing = Missing(vec![("count".to_owned(), word)]);
-            } else {
-                // the number and all that is said of it are of the kinds that this caller gets
-                let f = &self.open_part(f);
-                let reads = walk::Reads::new(self, plan, budget, question);
-                let rest = Rest::of(budget);
-                // In turn, as a request has one slot. The cut costs a few milliseconds, and how complete the count is has
-                // the time that the count leaves, so no number is refused for what stands beside it.
-                let now = self.cut_of_now(doc.as_of_ms, rest).await?;
-                let counted = reads.count(f, by, path).await?;
-                let behind = self.behind_in(f, rest).await?;
-                doc.count = Some(counted.count);
-                doc.basis = counted.basis;
-                doc.items = counted.items;
-                doc.plan = counted.plan.as_str().to_owned();
-                doc.coverage = behind.0.ok();
-                if let Err(Some(word)) = behind.0 {
-                    doc.missing.0.push(("coverage".to_owned(), word));
-                }
-                let denominator =
-                    doc.coverage
-                        .map_or(Denominator::None, |c| Denominator::Covered {
-                            covered: c.relays_covered,
-                            collected: c.relays_collected,
-                        });
-                let (at, cut) = match &counted.cut {
-                    Some((day, cut)) => (format!("insert day {day}"), cut),
-                    // no epoch is acknowledged
-                    None if doc.as_of_ms == 0 => ("the start of this record".to_owned(), &now),
-                    None => (at_second(doc.as_of_ms), &now),
-                };
-                doc.cite = Some(cut.cite_count(&f.words(), &at, denominator, &f.command(by)));
-                (doc.complete_to, doc.cut) = counted.cut.unzip();
-            }
-            Ok(doc)
-        })
-        .await
     }
 
     /// The events of `f` that a relay serves to `party`, after the cursor `after`, newest first: those stored `full` that no

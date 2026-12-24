@@ -76,6 +76,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1,
          min_free_disk_bytes_to_perform_insert = 0,  -- maintain sets it each day from disk_free_min
          storage_policy = 'record';
 
+-- A session has a row at its open and one at its end, which replaces it: only when both have the same `started`, as the
+-- month of it is in the key (docs/spec/data.md#sessions-key).
 CREATE TABLE IF NOT EXISTS sessions (
   id      UInt64 CODEC(LZ4),                        -- PostgreSQL sequence session_id, never reused
   relay   UInt32 CODEC(LZ4),
@@ -106,8 +108,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   INDEX ended_mm ended TYPE minmax GRANULARITY 1,
   PROJECTION of_relay (SELECT relay, min(started) GROUP BY relay)   -- since when collect reads each relay (the presence)
 ) ENGINE = ReplacingMergeTree(ended)
-ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)   -- each row of a session has its start
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record',
+ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record',
          deduplicate_merge_projection_mode = 'rebuild';
 
 -- One row per ok audit session (neg, anonymous or auth) that found a horizon; empty until the audit

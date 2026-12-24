@@ -8,8 +8,10 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::SystemTime;
 
-use bigbrotr_core::doc::{CountBasis, CountCoverage, CountGroup, GroupBy, MissingWord};
-use bigbrotr_query::{KindsSoFar, ReadError};
+use bigbrotr_core::doc::{
+    Behind, Cost, CountBasis, CountCoverage, CountDoc, CountGroup, GroupBy, MissingWord,
+};
+use bigbrotr_query::{KindsSoFar, ReadError, in_a_slot};
 use bigbrotr_store::pg::rows::marked_day;
 use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
@@ -429,6 +431,16 @@ async fn says_how_complete() {
     let of = async |json: &str, by| {
         let f = filter(json);
         let doc = q.count(&f, by, ANSWER).await.unwrap();
+        // the two reads side by side say what they say in turn
+        let (number, behind) = q.count_parts(&f, by, ANSWER);
+        let parts = async { tokio::join!(number, in_a_slot(behind)) };
+        let beside = q.counted(ANSWER, parts).await.unwrap();
+        let said = |doc: &CountDoc| {
+            let mut doc = doc.clone();
+            doc.cost = Cost::default();
+            doc
+        };
+        assert_eq!(said(&beside), said(&doc));
         let shown = shown(json, by).await;
         assert_eq!(
             (shown.coverage, &shown.missing),
@@ -560,6 +572,28 @@ async fn says_how_complete() {
         (doc.count, doc.coverage, doc.missing.0),
         (Some(3), None, word(MissingWord::OverBudget))
     );
+}
+
+// Property: nobody waits for how complete a number is that is not given: one that is refused, one of a kind that the
+// caller does not get. In one slot the second read then does not start, with a budget that would leave its own word.
+// Source of truth: docs/spec/api.md#counts.
+#[tokio::test]
+async fn no_number_no_coverage() {
+    let db = fixture().await;
+    let kinds = |kinds: &str| filter(&format!(r#"{{"kinds": {kinds}, "since": 1}}"#));
+    let (q, visitor) = (query(&db).await, anonymous(&db).await);
+    let few = kinds("[1]");
+    let (number, behind) = q.count_parts(&few, None, budget(1));
+    assert!(number.await.is_err());
+    assert_eq!(behind.await.unwrap(), Behind(Err(None)));
+    let hidden = kinds("[4]");
+    let (number, behind) = visitor.count_parts(&hidden, None, ANSWER);
+    assert!(number.await.is_ok());
+    assert_eq!(behind.await.unwrap(), Behind(Err(None)));
+    // of a number that is there
+    let (number, behind) = q.count_parts(&hidden, None, ANSWER);
+    assert!(number.await.is_ok());
+    assert_ne!(behind.await.unwrap(), Behind(Err(None)));
 }
 
 // Property: a count of a tag among so many authors that no second of their rows fits the memory of one query is still

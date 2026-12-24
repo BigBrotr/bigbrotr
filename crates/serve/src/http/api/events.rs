@@ -85,7 +85,9 @@ async fn query(caller: Caller, asked: Asked) -> Answer<EventsDoc> {
 )]
 async fn count(caller: Caller, asked: Counted) -> Answer<CountDoc> {
     let Counted { filter, by } = asked;
-    let doc = caller.query().count(&filter, by, caller.budget()).await?;
+    let (q, budget) = (caller.query(), caller.budget());
+    let (number, behind) = q.count_parts(&filter, by, budget);
+    let doc = q.counted(budget, caller.both(number, behind)).await?;
     Ok(Document(doc))
 }
 

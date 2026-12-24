@@ -17,7 +17,8 @@ use bigbrotr_query::stats::{
     SummaryAsk, When,
 };
 use bigbrotr_query::{
-    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Query, RankAsk, ReadError, walk,
+    Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Newest, Query, RankAsk, ReadError,
+    in_a_slot, walk,
 };
 use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
@@ -245,8 +246,10 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     let later = newest.end(&filter).map(|end| (end, filter.after(end)));
     on_core("query", global, out, async |core| {
         if args.count {
-            let doc = core.count(&filter, args.by.map(Into::into), Budget::OPERATOR);
-            let doc = doc.await;
+            let budget = Budget::OPERATOR;
+            let (number, behind) = core.count_parts(&filter, args.by.map(Into::into), budget);
+            let parts = async { tokio::join!(number, in_a_slot(behind)) };
+            let doc = core.counted(budget, parts).await;
             let doc = doc.map_err(|e| Failure::read(&e))?;
             let style = out.style();
             // a pipe has the number alone
