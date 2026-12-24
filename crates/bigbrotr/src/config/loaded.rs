@@ -13,8 +13,9 @@ use super::{
     Relays, SOCKET, TOR, WORKING_MEMORY,
 };
 
-/// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names a secret file gives its path, and
-/// `[census] directories` the name and the host of each entry, because a query can hold a token.
+/// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names
+/// a secret file gives its path, and `[census] directories` the name and the host of each entry, because a query can hold
+/// a token.
 pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>) -> Loaded {
     Loaded {
         values: KEYS

@@ -588,8 +588,10 @@ async fn each_route_has_its_mark() {
 }
 
 // Property (`http::status_without_clickhouse`): once ClickHouse refuses every connection, `/v1/status` still answers
-// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document with the hash of each role that runs, and `/v1/meta` all
-// but its parts of the record, which are null; a data route answers `503 store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role: `query::status_without_clickhouse`).
+// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document with the hash of
+// each role that runs, and `/v1/meta` all but its parts of the record, which are null; a data route answers `503
+// store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role:
+// `query::status_without_clickhouse`).
 #[tokio::test]
 async fn status_without_clickhouse() {
     let db = TempDb::new().await;

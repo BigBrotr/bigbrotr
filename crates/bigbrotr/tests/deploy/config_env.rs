@@ -1165,9 +1165,9 @@ fn proxy_needs_domain() {
     }
 }
 
-// Property: the site block of Caddy stands in `deploy/caddy/Caddyfile` with the public name while the profile `proxy` is on;
-// another name changes it, and with the profile off a run writes none. Your files of `local/caddy/` stay as they are.
-// Source of truth: the block of docs/spec/deploy.md#public, read from the spec text.
+// Property: the site block of Caddy stands in `deploy/caddy/Caddyfile` with the public name while the profile `proxy`
+// is on; another name changes it, and with the profile off a run writes none. Your files of `local/caddy/` stay as they
+// are. Source of truth: the block of docs/spec/deploy.md#public, read from the spec text.
 #[test]
 fn proxy_files() {
     let install = Install::new();
@@ -1241,10 +1241,11 @@ fn upgrade_writes_serve_secrets() {
 
 // Property: every bind folder that is missing is made with the owner of `.env`, mode 0700: the data folders, that of
 // Prometheus and of Caddy with their profiles on, and the folder of a `file://` target; the folders of your own rules
-// and directives too, so that Docker does not make them as root. A bind folder of another uid ends config env, config check and a doctor whose
-// ClickHouse does not answer with exit 2; each asks first whether the disk of that folder of root is mounted, then gives
-// the `chown` command, and nothing is written. Source of truth: docs/spec/deploy.md#data-folder; the owner and the mode
-// of each folder as the kernel gives them; /usr, a folder of root on every host; a port where nothing listens.
+// and directives too, so that Docker does not make them as root. A bind folder of another uid ends config env, config
+// check and a doctor whose ClickHouse does not answer with exit 2; each asks first whether the disk of that folder of
+// root is mounted, then gives the `chown` command, and nothing is written. Source of truth:
+// docs/spec/deploy.md#data-folder; the owner and the mode of each folder as the kernel gives them; /usr, a folder of
+// root on every host; a port where nothing listens.
 #[test]
 fn config_env_bind_folders() {
     let install = Install::new();

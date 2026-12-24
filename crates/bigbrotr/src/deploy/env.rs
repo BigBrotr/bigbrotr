@@ -567,7 +567,8 @@ fn read(toml: Toml) -> Result<Input, Refusal> {
             "bigbrotr init --secrets",
         ));
     }
-    crate::open::read(&Path::new("secrets").join(crate::open::FILE)).map_err(|failure| {
+    let tokens = Path::new("secrets").join(crate::open::FILE);
+    crate::open::read_of(&tokens, owner).map_err(|failure| {
         Refusal {
             what: format!("{}: {}", failure.problem.title, failure.problem.detail),
             fix: failure.problem.fix,

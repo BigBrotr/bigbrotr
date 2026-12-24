@@ -9,7 +9,7 @@ use bigbrotr_core::doc::{ProblemType, Sought};
 use bigbrotr_core::shell_word;
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_serve::tokens::{self, OPS, Token};
-use bigbrotr_store::migrations::secret::{Refused, read_secret};
+use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
 use http_body_util::{BodyExt, Full, Limited};
 use hyper::Request;
 use hyper::header::USER_AGENT;
@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::cli::{Failure, Out};
 use crate::deploy::env;
+use crate::deploy::owner::Owner;
 use crate::https;
 
 /// The variable that names the tokens file (docs/spec/config.md#serve).
@@ -175,7 +176,15 @@ pub(crate) fn secret(env: impl Fn(&str) -> Option<String>, name: &str) -> PathBu
 
 /// The tokens of the file at `path`, at least one. A refusal holds no byte of the file.
 pub(crate) fn read(path: &Path) -> Result<Vec<Token>, Failure> {
-    let (_, tokens) = text_of(path)?;
+    some(path, text_of(path)?.1)
+}
+
+/// `read` for a command that root runs for the `owner` of an installation.
+pub(crate) fn read_of(path: &Path, owner: Owner) -> Result<Vec<Token>, Failure> {
+    some(path, parsed(path, owner.read(path))?.1)
+}
+
+fn some(path: &Path, tokens: Vec<Token>) -> Result<Vec<Token>, Failure> {
     if tokens.is_empty() {
         return Err(none(path));
     }
@@ -184,8 +193,12 @@ pub(crate) fn read(path: &Path) -> Result<Vec<Token>, Failure> {
 
 /// The text of the tokens file at `path` and its tokens. A refusal holds no byte of the file.
 pub(crate) fn text_of(path: &Path) -> Result<(String, Vec<Token>), Failure> {
+    parsed(path, read_secret(path))
+}
+
+fn parsed(path: &Path, secret: Result<Secret, Refused>) -> Result<(String, Vec<Token>), Failure> {
     let what = "the tokens file";
-    let secret = read_secret(path).map_err(|why| match why {
+    let secret = secret.map_err(|why| match why {
         Refused::Missing => none(path),
         _ => refused(what, path, &why),
     })?;
