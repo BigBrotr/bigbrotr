@@ -70,9 +70,9 @@ async fn next_of(client: &mut Client, sub: &str, n: usize) -> Vec<String> {
 // Property (`relay::live_tail_by_arrival`): after its `EOSE` a subscription gets each event of a later epoch that its
 // filter holds, once, also one that is a year old and whatever its `limit`; one that history gave does not come again
 // when its epoch is acknowledged; an epoch that an import or history holds open delays nothing, and its events are not
-// sent; the words of a search count for the kinds of the text index; an event without its content and one of another filter are
-// not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the order in which
-// this test acknowledges the epochs.
+// sent; the words of a search count for the kinds of the text index; an event without its content and one of another
+// filter are not sent; a closed subscription gets nothing. Source of truth: docs/spec/api.md#archive-relay, and the
+// order in which this test acknowledges the epochs.
 #[tokio::test(flavor = "multi_thread")]
 async fn live_tail_by_arrival() {
     let db = database().await;

@@ -194,9 +194,10 @@ mod chain {
     // Property: a chain of the bulk lane that is held, first in ClickHouse before its bodies and then in PostgreSQL
     // inside its transaction, holds no epoch of the live lane: for 30 s on the clock of the live lane each of its
     // epochs is acknowledged with its rows, under a number above the held one, and the walk by arrival ends below the
-    // held number; a row that both transactions write, the mark of a skipped locator, is no wait either. The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both
-    // lanes no live epoch is acknowledged before the first hold ends. Source of truth: the locks that this test holds,
-    // the rows of both engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
+    // held number; a row that both transactions write, the mark of a skipped locator, is no wait either. The bulk epoch
+    // is acknowledged when the holds end, and the walk goes on. With one chain for both lanes no live epoch is
+    // acknowledged before the first hold ends. Source of truth: the locks that this test holds, the rows of both
+    // engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
     #[tokio::test]
     async fn live_does_not_wait_for_bulk() {
         let db = TempDb::without_fsync().await;

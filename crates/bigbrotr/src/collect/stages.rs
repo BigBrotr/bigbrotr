@@ -478,9 +478,9 @@ impl Tally {
         self.inner().run.queue = q;
     }
 
-    /// An epoch of `lane` acknowledged at `at_ms`: each live copy that the W of the live lane covers is acknowledged now
-    /// (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the copies whose keys the chain of the lane
-    /// read since its last one were known, and how many new. An epoch told twice counts once.
+    /// An epoch of `lane` acknowledged at `at_ms`: each live copy that the W of the live lane covers is acknowledged
+    /// now (docs/spec/flow.md#metrics, the stage `record`). Returns how many of the copies whose keys the chain of the
+    /// lane read since its last one were known, and how many new. An epoch told twice counts once.
     pub(super) fn ack(&self, at_ms: i64, lane: Lane, ack: &Ack) -> (u64, u64) {
         let mut t = self.inner();
         if t.run.acked.of_mut(lane).replace(ack.epoch) == Some(ack.epoch) {

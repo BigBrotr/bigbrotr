@@ -176,14 +176,14 @@ pub async fn run(
 /// producer waits only at the bound of one epoch. The end does not wait for the `wanted` keys that the writer holds for
 /// later epochs: their rows stay (docs/spec/flow.md#wanted-delete). The writer publishes the seal time of the epoch in
 /// flight from its take to its acknowledgement (`Writer::chain_running`). `told` gets what each epoch tells once it is
-/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says where
-/// it goes. `Err(CollectLocked)` at once when another
-/// process holds the collect lock, and `Err(CollectFenced)` when a take of the lock again finds another fence token:
-/// collect exits 1 (docs/spec/collect.md#role, #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`,
-/// `Item::Sample`, `Item::Transition` or `Item::Retention` to a writer with provenance `off`, a bug of the producer,
-/// ends the run at once, as a kill would: the rows of the open epoch are not written, and an epoch in flight is cut off
-/// and recovered after the restart. A transition or a horizon of another relay than its session's ends the run at the
-/// commit of its epoch, with `Err(NoOkFinalRow)`.
+/// acknowledged, before its `Ack`: with no reader of it history would not see its own sessions, so every chain says
+/// where it goes. `Err(CollectLocked)` at once when another process holds the collect lock, and `Err(CollectFenced)`
+/// when a take of the lock again finds another fence token: collect exits 1 (docs/spec/collect.md#role,
+/// #collect-fence). So does `Err(ProvenanceOffRow)`: an `Item::Announced`, `Item::Sample`, `Item::Transition` or
+/// `Item::Retention` to a writer with provenance `off`, a bug of the producer, ends the run at once, as a kill would:
+/// the rows of the open epoch are not written, and an epoch in flight is cut off and recovered after the restart. A
+/// transition or a horizon of another relay than its session's ends the run at the commit of its epoch, with
+/// `Err(NoOkFinalRow)`.
 pub async fn lane(
     mut items: impl futures_util::Stream<Item = Item> + Unpin,
     writer: Writer,

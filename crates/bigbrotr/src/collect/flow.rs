@@ -541,8 +541,8 @@ impl Steer {
 }
 
 /// What the writers of the two lanes give the governor: their cold bytes with the part of them that one relay may hold,
-/// the times at which each chain took the epoch in flight (`Writer::chain_running`), and the times of the last chains of
-/// history (`Writer::chain_times`), of which the governor makes L.
+/// the times at which each chain took the epoch in flight (`Writer::chain_running`), and the times of the last chains
+/// of history (`Writer::chain_times`), of which the governor makes L.
 pub(super) struct ChainOut {
     pub(super) cold: Lanes<watch::Receiver<ColdBytes>>,
     pub(super) times: watch::Receiver<governor::ChainTimes>,

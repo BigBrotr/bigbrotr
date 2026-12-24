@@ -17,8 +17,8 @@ use super::{EPOCH_BYTES, EPOCH_ROWS, Stream};
 /// recoveries of a long gap go out in more epochs.
 const LIVE_PART: u64 = 8;
 
-/// A lane of the writer of collect. The lane of a row is that of its session (`Stream::lane`). Only live has a cursor, so
-/// one lane moves it, and the order of its moves holds (docs/spec/flow.md#move-order).
+/// A lane of the writer of collect. The lane of a row is that of its session (`Stream::lane`). Only live has a cursor,
+/// so one lane moves it, and the order of its moves holds (docs/spec/flow.md#move-order).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Lane {
     /// The live subscriptions and the recoveries of their gaps.
