@@ -401,13 +401,15 @@ async fn backup_of_other_schema_files_is_refused() {
 }
 
 // Property (test `backup_verify_restores_counts`, docs/spec/deploy.md#restore): a backup of A with rows in every record
-// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them, restored
-// into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds the rows of the manifest, each PostgreSQL table the rows of its file, `doctor` of B exits 0 with
-// every invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no
-// backup before the next migration, the user logs in with the new password only, and neither the document, its text nor
-// the query log of the server holds the password. The log is read once it holds the two statements that set the
-// password: ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth: the rows written into A, the manifest, count() on B, the login and the
-// query log of the server.
+// table, whose settings are no more those of the schema files because maintain wrote `disk_free_min` into them,
+// restored into an empty B whose SQL user takes a new password from its secret file: each partition of each table holds
+// the rows of the manifest, each PostgreSQL table the rows of its file, `job` beside them the mark of the restore and
+// the time that the next NIP-85 signing comes after (docs/spec/nip85.md#signing), `doctor` of B exits 0 with every
+// invariant 0 and no snapshot of the parts of A, whose block numbers are not those of B, `migrate` needs no backup
+// before the next migration, the user logs in with the new password only, and neither the document, its text nor the
+// query log of the server holds the password. The log is read once it holds the two statements that set the password:
+// ClickHouse adds the row of a statement after its answer, so a missing row would pass unseen (#1935). Source of truth:
+// the rows written into A, the manifest, count() on B, the login and the query log of the server.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_verify_restores_counts() {
     let a = seeded().await;
@@ -481,7 +483,20 @@ async fn backup_verify_restores_counts() {
                 f.rows
             );
         } else if f.table == "job" {
-            assert_eq!(u64::try_from(n).unwrap(), f.rows + 1, "its own mark");
+            let sql = "SELECT concat_ws(' ', name, state, args ->> 'id') FROM job ORDER BY name";
+            let jobs = b.postgres().query(sql, &[]).await.unwrap();
+            let jobs: Vec<String> = jobs.iter().map(|r| r.get(0)).collect();
+            let id = &backup.id;
+            let want = [
+                format!("backup running {id}"),
+                "nip85 done".to_owned(),
+                format!("restore done {id}"),
+            ];
+            assert_eq!(
+                (jobs, f.rows),
+                (want.to_vec(), 1),
+                "the row of the backup and two marks"
+            );
         } else if f.table == "derived" {
             assert_eq!((n, f.rows), (5, 0), "one row per locator");
         } else {
