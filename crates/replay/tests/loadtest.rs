@@ -500,10 +500,11 @@ fn row0_finds_a_missing_copy() {
     }
 }
 
-// Property: a join of row 0 that needs more buckets than ClickHouse allows (1,024) under its bound fails the check;
-// no count comes from a join past its bound. 3,000 served lines and 1,500 sightings need more than 1,024 buckets of
-// 1 byte. Source of truth: the grace hash join's own limit, `LIMIT_EXCEEDED` (290), read from the error text, and the
-// 1,500 lines planted with no sighting.
+// Property: a join of row 0 that needs more buckets than its bound allows fails the check; no count comes from a join
+// past its bound. 3,000 served lines and 1,500 sightings need more than 16 buckets of 1 byte. A bucket holds 4 MiB, and
+// the data of the other tests lowers the memory of the server, so 1,024 buckets reach the memory bound of the query
+// first on some hosts; 16 take 60 MiB. Source of truth: the grace hash join's own limit, `LIMIT_EXCEEDED` (290), read
+// from the error text, and the 1,500 lines planted with no sighting.
 #[test]
 fn row0_fails_past_its_join_bound() {
     let db = TempCh::new();
@@ -521,8 +522,11 @@ fn row0_fails_past_its_join_bound() {
         T0 + 20
     ))
     .unwrap();
-    let err =
-        row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", joins_of(ch, 1)).unwrap_err();
+    let past = row0::Bound {
+        buckets: 16,
+        ..joins_of(ch, 1)
+    };
+    let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", past).unwrap_err();
     assert!(err.to_string().contains("Code: 290."), "{err}");
     let c = row0::check(ch, name, name, 1, T0, T0 + 60_000).unwrap();
     assert_eq!((c.missing, c.extra), (1_500, 0));
@@ -538,8 +542,11 @@ fn row0_bound_follows_the_server_memory() {
     let small = row0::Bound::of(3_038_000_000);
     assert_eq!((small.query, small.join), (1_519_000_000, 506_333_333));
     assert_eq!(row0::Bound::of(9_588_433_305).join, row0::JOIN_BYTES);
-    assert_eq!(row0::Bound::of(1), row0::Bound { query: 1, join: 1 });
-    assert_eq!(row0::Bound::of(5), row0::Bound { query: 2, join: 1 });
+    let least = |server| {
+        let of = row0::Bound::of(server);
+        (of.query, of.join, of.buckets)
+    };
+    assert_eq!((least(1), least(5)), ((1, 1, 1_024), (2, 1, 1_024)));
     assert_eq!(row0::bound_of("3038000000\n").unwrap(), small);
     for hostile in [
         "0",
@@ -650,6 +657,7 @@ fn row0_fails_past_its_query_bound() {
     let small = row0::Bound {
         query: 4 << 20,
         join: row0::JOIN_BYTES,
+        buckets: row0::JOIN_BUCKETS,
     };
     let err = row0::check_bounded(ch, name, name, 1, T0, T0 + 60_000, "1", small)
         .unwrap_err()
