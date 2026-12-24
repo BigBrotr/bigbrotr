@@ -508,8 +508,10 @@ async fn history_goes_on_beside_a_failed_revisit() {
     assert!(months(&rows[at[0]..at[1]]) > 0, "none between: {rows:?}");
     let [first, second] = [&rows[at[0]], &rows[at[1]]];
     assert_eq!(first.status, "interrupted");
-    // The window of the next one goes up to its own clock.
-    assert_eq!(second.asked.0, first.asked.0);
+    // The window of the next one goes up to its own clock, from the same start, but never from more than 48 h back: a
+    // slow machine comes to it that late.
+    let oldest = second.asked.1 - 48 * HOUR_S;
+    assert_eq!(second.asked.0, first.asked.0.max(oldest));
     assert!(second.asked.1 >= first.asked.1 + HOUR_S, "{rows:?}");
 
     let rows = ended(&db, refuses).await;

@@ -391,18 +391,25 @@ async fn relay_events_are_debug() {
     };
     let (opens, ends) = (ids("session open"), ids("session end"));
     assert_eq!(started, u64::try_from(opens.len()).unwrap());
+    assert!(ends.keys().eq(opens.keys()), "{opens:?} {ends:?}");
     let rows = "SELECT id, toString(status) FROM sessions FINAL";
     let rows: Vec<(u64, String)> = db.clickhouse().query(rows).fetch_all().await.unwrap();
     let rows = BTreeMap::from_iter(rows);
     assert!(rows.keys().all(|id| opens.contains_key(id)), "{rows:?}");
     let mut statuses = BTreeMap::new();
     for id in opens.keys() {
+        let end = ends[id];
+        let line = text(end, "status");
         let status = rows.get(id).cloned().unwrap_or_else(|| {
             // The stop comes while history runs: a session that it ends before its first request says nothing of its
             // relay.
-            assert_eq!(ends[id]["messages"], 0, "{}", ends[id]);
+            assert_eq!(end["messages"], 0, "{end}");
             "interrupted".to_owned()
         });
+        // The line says how the relay answered. The row of a history session that the relay answered whole can say
+        // less: one that waited for its bodies at the stop covers nothing.
+        let less = line == "ok" && end["session.method"] != "live";
+        assert!(status == line || less, "row {status}: {end}");
         *statuses.entry(status).or_default() += 1;
     }
     assert_eq!(told("ended"), statuses);

@@ -942,8 +942,12 @@ mod tests {
         let base = 1_700_000_100_000;
         let live = |now| t.collect(now, &Reading::default()).lag.live_p95_s;
         t.live(base);
-        for s in (10..=300).step_by(10) {
-            t.ack(base + s * 1_000, Lane::Live, &acked(base - 1));
+        for s in (10..=300_i64).step_by(10) {
+            let epoch = Ack {
+                epoch: s.unsigned_abs(),
+                ..acked(base - 1)
+            };
+            t.ack(base + s * 1_000, Lane::Live, &epoch);
             assert_eq!(live(base + s * 1_000), float(s.unsigned_abs()));
         }
         t.ack(base + 301_000, Lane::Live, &acked(base));
@@ -988,13 +992,12 @@ mod tests {
     }
 
     // Property: a run of the role after a pause starts with none of what the parts of the run before told of their
-    // own state, on the one tally of the process: the live copies of the last epochs of the clean stop, whose
-    // acknowledgement came after the flow ended, count in no lag of the next run; the open windows, the copies that
-    // waited in the stage, the plan counts and the wait of the wanted ids are gone. What is since the start of the
-    // process stays: its start and its copies. Source of truth: the receive times and the acknowledgement of the
-    // second run written here, each lag by hand (the acknowledgement at 191 s less the receipt), rank 95 of 100; a
-    // tally that no run told anything, for the values of no state. Race: the acknowledgement of the tail never comes
-    // here, as in the clean stop of a pause. Hostile: the pause of 120 s is 60 times the real lag; with the tail
+    // own state, on the one tally of the process: the live copies that no acknowledgement of that run covered count in
+    // no lag of the next one; the open windows, the copies that waited in the stage, the plan counts and the wait of the
+    // wanted ids are gone. What is since the start of the process stays: its start and its copies. Source of truth: the
+    // receive times and the acknowledgement of the second run written here, each lag by hand (the acknowledgement at
+    // 191 s less the receipt), rank 95 of 100; a tally that no run told anything, for the values of no state. Race: the
+    // acknowledgement of the tail never comes here. Hostile: the pause of 120 s is 60 times the real lag; with the tail
     // counted, 20 of 120 copies have a lag of 132 s and the p95 is 131.994 s.
     #[test]
     fn next_run_forgets_the_run_before() {

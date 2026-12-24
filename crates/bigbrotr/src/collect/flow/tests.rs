@@ -1150,7 +1150,7 @@ impl Role {
             (shared.table, shared.clock) = (table, clock);
         }
         let (want, announcers) = admit::wanted_of(db.store_on("collect", pg).await);
-        let (read, listed) = admit::reads_at_start(db.store_as("collect").await);
+        let (read, listed) = admit::reads_at_start(db.store_on("collect", pg).await);
         let admission = Admission {
             read,
             listed,
