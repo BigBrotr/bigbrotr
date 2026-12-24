@@ -8,8 +8,8 @@ use bigbrotr_query::config::{CollectPlan, FilterPlan, MemorySplit, Threshold, Tr
 use serde_json::Value;
 
 use super::form::{
-    Columns, DOT, about, about_bytes, count, counted, disk_size, first_items, gb, gb_short, gb1,
-    minute, runway, table, text_index, thousands,
+    Columns, DOT, about, about_bytes, backup_need, count, counted, disk_size, first_items, gb,
+    gb_short, gb1, minute, runway, table, text_index, thousands,
 };
 use super::inert::{inert, wide};
 use super::mark::Mark;
@@ -1106,19 +1106,20 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         (Some(_), Some(month)) => then.push(format!("{month} a month")),
         _ => then.push("size unknown until 24 h of collection".to_owned()),
     }
+    let target = backup_need(e);
     if let Some(months) = e.months_to_history_guard {
         then.push(format!("history guard {}", runway(months)));
     } else if free_known && e.history_guard_bytes.is_some() {
         then.push("less free space than history needs".to_owned());
     }
-    vec![
-        first,
-        then.join(DOT),
-        match &e.seeds_date {
-            Some(date) => format!("(estimate; seeds.txt {date})"),
-            None => "(this build has no seed list)".to_owned(),
-        },
-    ]
+    let seeds = match &e.seeds_date {
+        Some(date) => format!("(estimate; seeds.txt {date})"),
+        None => "(this build has no seed list)".to_owned(),
+    };
+    [Some(first), Some(then.join(DOT)), target, Some(seeds)]
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// What `content_max` saves (docs/spec/config.md#content-max).

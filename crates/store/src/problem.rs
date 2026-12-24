@@ -37,6 +37,7 @@ impl Error {
             | Error::Timeout { .. }
             | Error::EpochInFlight { .. }
             | Error::BackupFailed { .. }
+            | Error::RestoreFailed { .. }
             | Error::PruneRunning { .. }
             | Error::PruneNoRoom { .. }
             | Error::PruneIndexIncomplete { .. }
@@ -161,6 +162,9 @@ impl Error {
             }
             Error::BackupFailed { fix, .. } => {
                 (ProblemType::BackupFailed, "the backup did not end", fix)
+            }
+            Error::RestoreFailed { fix, .. } => {
+                (ProblemType::RestoreFailed, "the restore did not end", fix)
             }
             Error::BackupNotFound { fix, .. } => {
                 return ProblemDoc::not_found(
@@ -804,6 +808,16 @@ mod errors {
                 },
                 ("backup-failed", 503, 1),
                 "the backup did not end",
+                own,
+                &["do this"],
+            ),
+            (
+                Error::RestoreFailed {
+                    detail: text(),
+                    fix: fix(),
+                },
+                ("restore-failed", 503, 1),
+                "the restore did not end",
                 own,
                 &["do this"],
             ),

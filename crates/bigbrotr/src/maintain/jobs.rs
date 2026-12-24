@@ -932,6 +932,7 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         Work::Monthly => months(with).await,
         Work::Backup => {
             let cmd = OpsCmd::Backup(BackupCmd::Run {
+                take_over: false,
                 // The expiry keeps one backup with a tag of the user at any age: a tag here would take its place.
                 tag: None,
                 facts: with.facts.clone(),

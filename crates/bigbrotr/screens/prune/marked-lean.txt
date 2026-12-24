@@ -15,6 +15,9 @@ gone     from every page, route and export now
          bigbrotr backup list
 after    an event that becomes marked later stays whole until this
          command runs again
+backup   2027-05-16T0911Z holds it until 2027-06-20, but nothing that came after
+         it
+         that backup is proven in part: 12 of 126 partitions !
 Type the word marked to confirm: marked
 ✓ lowered 1,204,772 events to lean
 later    maintain compacts 61 partitions

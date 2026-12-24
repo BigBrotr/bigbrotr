@@ -4,6 +4,7 @@ $ bigbrotr backup run
 target      file:///mnt/usb/bigbrotr-backups
 events      12 of 12 partitions copied
             whole 202612, 202611, 202610 … 9 more
+room        96.00 GB used
 postgres    14 tables · 41,204 rows · 1.2 MB
 config      no file found
 manifest    12 pieces · 0 of them from earlier backups

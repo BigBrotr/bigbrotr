@@ -233,6 +233,13 @@ pub(crate) struct Disk {
 }
 
 impl Disk {
+    // docs/spec/deploy.md#target-room.
+    /// What a backup target holds once history ended: the record, and the versions that the month in hand had in the 35
+    /// days that a backup is kept.
+    pub(crate) fn backup_target(&self) -> u64 {
+        self.history.saturating_add(mul_div(self.month, 13, 10))
+    }
+
     fn of(
         per: &PerEvent,
         seeds: &Seeds,

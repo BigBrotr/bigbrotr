@@ -259,6 +259,27 @@ fn the_pages_name_the_screens() {
     assert_eq!(named, folders);
 }
 
+// Property: the guide pages of the backup and the restore say the words of the screens: each line of their text blocks is a
+// line of a reference screen. Source of truth: the files under `screens/`.
+#[test]
+fn the_guide_quotes_the_screens() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let files = stored(&root.join("screens"));
+    let lines: BTreeSet<&str> = files.values().flat_map(|text| text.lines()).collect();
+    let page =
+        |name: &str| std::fs::read_to_string(root.join("../../docs/guide").join(name)).unwrap();
+    let pages = page("backup.md") + &page("restore.md");
+    let quoted: Vec<&str> = pages
+        .split("```text\n")
+        .skip(1)
+        .flat_map(|block| block.split("```").next().unwrap().lines())
+        .collect();
+    assert!(!quoted.is_empty());
+    for line in quoted {
+        assert!(lines.contains(line), "no screen has the line: {line}");
+    }
+}
+
 // Property: a changed word, a screen with no file and a file with no screen are each found, with the old and the new
 // text; one write mends the three, and the next one changes nothing. Source of truth: the files that this test writes.
 #[test]
@@ -905,6 +926,16 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status.census/1",
         "the lines of v0.5",
         "/networks /last_24h /no_relay_30d /probe /publish",
+    ),
+    (
+        "bigbrotr.backups/1",
+        "the name of the part says both in words",
+        "/items/*/damaged/*/partition /items/*/damaged/*/table",
+    ),
+    (
+        "bigbrotr.restore/1",
+        "the name of the part says it in words",
+        "/damaged/*/partition",
     ),
     (
         "bigbrotr.status.relays/1",
