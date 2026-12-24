@@ -13,7 +13,6 @@ const REPLY: usize = 0;
 const QUOTE: usize = 1;
 const REACTION: usize = 2;
 const REPOST: usize = 3;
-const ZAP: usize = 4;
 
 /// The same numbers on each run (SplitMix64).
 struct Numbers(u64);

@@ -1000,7 +1000,10 @@ fn views(form: Form) -> String {
         computed,
     ]
     .concat()
-    .replace("{one_time}", &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "))
+    .replace(
+        "{one_time}",
+        &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "),
+    )
 }
 
 /// `SCHEMA.md`: every column of the files of a folder.

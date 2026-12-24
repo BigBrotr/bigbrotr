@@ -16,7 +16,7 @@ use clap::error::{ContextKind, ContextValue, ErrorKind};
 use crate::cli::read::{AuthorArgs, CoverageArgs, QueryArgs, Range, StatsCmd};
 use crate::cli::{Class, Failure, Global, Out, relay_url};
 use crate::config::Config;
-use crate::date::now_ms;
+use crate::date::{Date, now_ms};
 use crate::login::User;
 use crate::render;
 

@@ -19,10 +19,7 @@ const VIEWS: [(&str, &str); 15] = [
         "author_volume_month",
         "month, scope, kind, nip, family, events_min NULLS FIRST",
     ),
-    (
-        "cited_day",
-        "insert_day, reference, authors DESC, id",
-    ),
+    ("cited_day", "insert_day, reference, authors DESC, id"),
     ("facet_day", "facet, day, value"),
     ("facet_month", "facet, month, kind, value"),
     ("headline_log", "name, start, insert_day"),

@@ -13,8 +13,8 @@ use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, CitedAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
-    When,
+    self, AuthorsAsk, CitedAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk,
+    ReplicationAsk, When,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::ops::prune::{self, Action};
@@ -2031,10 +2031,7 @@ async fn cited_events_of_a_day() {
         assert_eq!(any["items"][0][field], Value::Null, "{field}");
     }
     let replies = whole(&db, &q, "cited --reference reply").await;
-    let want = json!([
-        [id("c1"), 5, 5, 1, 0, 0, 0],
-        [id("c2"), 2, 2, 0, 8, 1, 0]
-    ]);
+    let want = json!([[id("c1"), 5, 5, 1, 0, 0, 0], [id("c2"), 2, 2, 0, 8, 1, 0]]);
     assert_eq!(items(&replies, &counts), want);
     let before = whole(&db, &q, "cited --as-of 2026-12-08").await;
     assert_eq!(items(&before, &["id", "authors"]), json!([[id("c1"), 1]]));

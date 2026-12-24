@@ -19,16 +19,16 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorsDoc,
-    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc, ClaimedAbsentAnswers, Complete,
-    CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
-    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS, MonthRelayCounts,
-    MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams,
-    NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc,
-    ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc, RelayReachDoc,
-    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc,
-    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
-    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc, ClaimedAbsentAnswers,
+    Complete, CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket,
+    DeletionCompliance, DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay,
+    EventRelaysDoc, EventsDoc, GoneByCause, KBand, Late, Limited, LimitedRounds, MEANINGS,
+    MonthRelayCounts, MonthRelays, MonthRow, Network, Nip85Surface, NoHolderLeft, NoHolderLeftDoc,
+    NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts,
+    ProblemDoc, ProblemType, Proof, Question, RankDoc, RankState, RankSurface, RelayDoc,
+    RelayReachDoc, RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication,
+    ReplicationDoc, SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams,
+    SessionsDoc, Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
     StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts,
     WriteRelays, ZapsDoc, keys, params_slot,
 };
@@ -1064,7 +1064,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 8] = [
+    let cases: [(&str, &[&str]); 9] = [
         (
             "status",
             &[
@@ -1144,7 +1144,13 @@ fn value_without_source_is_null() {
         ("stats.authors", &["/one_time_keys", "/items/0/two_days"]),
         (
             "stats.cited",
-            &["/items/0/replies", "/items/0/quotes", "/items/0/reactions", "/items/0/reposts", "/items/0/zaps"],
+            &[
+                "/items/0/replies",
+                "/items/0/quotes",
+                "/items/0/reactions",
+                "/items/0/reposts",
+                "/items/0/zaps",
+            ],
         ),
     ];
     for (name, paths) in cases {

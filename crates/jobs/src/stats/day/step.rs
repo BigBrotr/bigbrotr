@@ -697,10 +697,7 @@ pub(in crate::stats) async fn sum(
     let file = format!("{}_sum", step.table);
     let sql = sql::load(&file)?;
     let param = match step.table {
-        "delay_first" => (
-            "restricted",
-            RESTRICTED.map(|kind| kind.0).to_vec().into(),
-        ),
+        "delay_first" => ("restricted", RESTRICTED.map(|kind| kind.0).to_vec().into()),
         "cited_day" => ("places", limits.most_cited.into()),
         _ => return run::statement(job, session, sql, &[], &file).await,
     };
