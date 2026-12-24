@@ -32,9 +32,9 @@ The first start downloads the two databases, about 0.5 GB, which take 2 GB on th
 ```
 
 The first line is the answer: `ok` with `first start`. The lines below say how many relays answer, how many events are
-stored, and how far history is. In the first seconds it can end with `collect has written no status row yet`, or every
-number is 0: look again after a minute. [First answers](answers.md) has the commands to try next. When a step ends with an
-error: [When something goes wrong](problems.md).
+stored, and how far history is. In the first seconds it says `unknown`, or ends with `collect has written no status row
+yet`, and every number is 0: look again after a minute. [First answers](answers.md) has the commands to try next. When a
+step ends with an error: [When something goes wrong](problems.md).
 
 ## Let it grow
 
@@ -54,7 +54,7 @@ since = "all"
 ./bigbrotr config env && docker compose up -d
 ```
 
-What was collected stays. More memory is a third line, `memory` in the table `[resources]`: `config check` names the
+What was collected stays. For more memory, change the line `memory` under `[resources]`: `config check` names the
 need.
 
 ## Leave

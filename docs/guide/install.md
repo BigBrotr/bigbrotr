@@ -49,9 +49,9 @@ docker compose up -d
 ./bigbrotr status
 ```
 
-In the first seconds it can end with `collect has written no status row yet`: type it again. The first line is the verdict.
-`ok · first start` is right for the first hour. Any other verdict has its reason, and under it the command that repairs it.
-When a step before this one ends with an error: [When something goes wrong](problems.md).
+In the first seconds it can say `unknown`, or end with `collect has written no status row yet`: type it again. The first
+line is the verdict. `ok · first start` is right for the first hour. Any other verdict has its reason, and under it the
+command that repairs it. When a step before this one ends with an error: [When something goes wrong](problems.md).
 
 The commands of this guide start with `./bigbrotr`, in this folder. To type `bigbrotr` in any folder, make a link:
 `sudo ln -s "$PWD/bigbrotr" /usr/local/bin/bigbrotr`.
@@ -68,7 +68,7 @@ A file is generated or yours, never both.
 | `compose.yaml` | the services of this release | never |
 | `deploy/` | written by `config env` | never |
 | `data/` | the two databases | never |
-| `local/` | rules and settings of your own for Prometheus and the proxy; no command writes here | yes |
+| `local/` | your own alert rules for Prometheus, in `local/observe/rules/`; no command writes here | yes |
 | `compose.override.yaml` | your own changes of a service, when you make them | yes |
 | `README` | what this folder is, for the next person | no |
 

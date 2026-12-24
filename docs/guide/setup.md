@@ -106,12 +106,14 @@ so a good test is not enough: after it, `docker compose up -d --force-recreate m
 ## A ranking of the authors { #rank }
 
 BigBrotr can order the keys of the network by who follows whom, seen from keys that you choose: your own, for example. It is
-the view of those keys, no truth. In `bigbrotr.toml`:
+the view of those keys, no truth. In `bigbrotr.toml`, the line `# seeds = []` is there under `[rank]`: take the `#` away and
+write the keys:
 
 ```toml
-[rank]
 seeds = ["npub1…"]
 ```
+
+The ranking takes a sixteenth of `memory`: with `memory = "6GB"`, the smallest, write `"7GB"` too.
 
 Apply it as [every change of the file](operate.md#change-what-is-collected). The ranking is made once a day, after midnight
 UTC, from the follow lists that you have by then. The first 20 of it, and no row before the first run:

@@ -21,16 +21,16 @@ want to change something.
 Each first line is the answer. When something is wrong, the command to type stands under it. `status` has parts for more:
 `./bigbrotr status collect`, `history`, `relays`, `census`, `disk` and `backup`. `-v` shows the numbers behind an answer.
 
-For a script or a monitor of your own, `./bigbrotr health` ends with 0 while the verdict is `ok` or `warn`, and with another
-number when it is not.
+For a script or a monitor of your own, `./bigbrotr status --json` has the verdict in `verdict.state`: `ok`, `warn`,
+`fail` or `unknown`.
 
 Three roles do the work: `collect` reads the relays, `census` checks them, and `maintain` has the backup, the alerts and the
 repairs. If one ends, Docker starts it again, and the others go on.
 
 ## Change what is collected
 
-Edit `bigbrotr.toml`. Each line that starts with `#` shows a default and says what the key does;
-[Configuration keys](reference/configuration.md) lists them all. Then always the same two lines:
+Edit `bigbrotr.toml`. Each line that starts with `#` shows a default and says what the key does: to set the key, take the `#`
+away and change the value. [Configuration keys](reference/configuration.md) lists them all. Then always the same two lines:
 
 <!-- test: run:install -->
 ```sh
@@ -93,4 +93,4 @@ services:
   maintain: {ports: ["127.0.0.1:9467:9467"]}
 ```
 
-`bb_verdict` is the first line of `status`, and `bb_jobs_alerts_firing` has each alert, so no rules file is needed there.
+`bb_jobs_alerts_firing` has each alert, so no rules file is needed there.

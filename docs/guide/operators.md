@@ -109,6 +109,4 @@ It never pays, mines proof of work, publishes without its user's setting, change
 
 ## Changes of this behaviour
 
-- 2026-12-24: fewer checks: every 2 hours beside a live subscription that delivers, the document every 6 hours, the test
-  event once a day.
-- 2026-12-23: the first version of this page.
+- 2026-12-24: the first version of this page.
