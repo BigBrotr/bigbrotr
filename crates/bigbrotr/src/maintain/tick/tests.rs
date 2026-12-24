@@ -1037,7 +1037,7 @@ async fn warnings_wake_nobody() {
         severity: alert_state::Severity::Warn,
         state: alert_state::State::Firing,
         since: Some(at(NOW - 60_000)),
-        value: Some("chain 60% of the epoch".to_owned()),
+        value: Some("chain of history 60% of its epoch".to_owned()),
         resolved_at: None,
         notified_at: None,
         notify_error: None,
