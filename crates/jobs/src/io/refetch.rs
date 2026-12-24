@@ -75,7 +75,7 @@ pub enum RefetchFormat {
     V1,
 }
 
-/// What the command did.
+/// What the command did. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Action {
@@ -101,6 +101,7 @@ pub struct RefetchDoc {
 /// One kind of a refetch.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 pub struct KindPlan {
+    /// The kind number.
     pub kind: u16,
     /// The level of the kind in the file, to which its rows go: `full`, `lean` or `meta`.
     pub level: &'static str,
@@ -148,7 +149,39 @@ impl fmt::Display for RefetchDoc {
 struct Args {
     /// The level that the rows go to: its name in the file.
     level: String,
+    /// The `content_max` of the file, for a kind that it limits.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    content_max: Option<u32>,
     since: u64,
+}
+
+/// A kind and what the file stores of its events: those below it are asked again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Target {
+    kind: Kind,
+    level: Level,
+    /// An event with more bytes of content goes to `lean` and no higher (docs/spec/config.md#content-max).
+    content_max: Option<u32>,
+}
+
+impl Target {
+    fn of(policy: &KindPolicy, kind: Kind) -> Target {
+        Target {
+            kind,
+            level: policy.level(kind),
+            content_max: policy.content_max(kind),
+        }
+    }
+
+    /// The parameters of `refetch_*.sql` that choose the events below it.
+    fn params(&self, since: u64) -> [(&'static str, Value); 4] {
+        [
+            ("kind", self.kind.0.into()),
+            ("level", value(self.level)),
+            ("content_max", self.content_max.unwrap_or(u32::MAX).into()),
+            ("since", since.into()),
+        ]
+    }
 }
 
 /// The `checkpoint` of the job row while the job runs, and at its end.
@@ -201,29 +234,29 @@ impl RefetchCmd {
                 first
             }
         };
-        let kinds = self.stored(run).await?;
+        let targets = self.stored(run).await?;
         if !self.dry_run {
-            self.applied(run, &kinds).await?;
+            self.applied(run, &targets).await?;
         }
         let session = Session::open(run.job).await?;
         let relays = active(&session).await?;
-        let mut plans = Vec::with_capacity(kinds.len());
-        for (kind, level) in kinds {
-            let months = months(run.job, kind, level, since).await?;
+        let mut plans = Vec::with_capacity(targets.len());
+        for target in &targets {
+            let months = months(run.job, target, since).await?;
             let events = months.iter().map(|(_, n)| n).sum();
             let mut held = 0;
             for (part, n) in &months {
-                held += held_in(run.job, kind, level, since, (part, *n), &relays).await?;
+                held += held_in(run.job, target, since, (part, *n), &relays).await?;
             }
             plans.push(KindPlan {
-                kind: kind.0,
-                level: name(level),
+                kind: target.kind.0,
+                level: name(target.level),
                 events: Some(events),
                 no_holder: Some(events.saturating_sub(held)),
             });
         }
         if !self.dry_run {
-            queue(&session, &plans, since).await?;
+            queue(&session, &targets, since).await?;
         }
         Ok(RefetchDoc {
             format: RefetchFormat::V1,
@@ -240,7 +273,7 @@ impl RefetchCmd {
 
     /// The kinds of the list, each with its level in the file: a kind that the list names alone always, one of a range
     /// only when the record holds an event of it and the file stores it.
-    async fn stored(&self, run: Run<'_>) -> Result<Vec<(Kind, Level)>, Error> {
+    async fn stored(&self, run: Run<'_>) -> Result<Vec<Target>, Error> {
         const FILE: &str = "refetch_kinds";
         let Some(list) = &self.kinds else {
             return Ok(Vec::new());
@@ -262,25 +295,29 @@ impl RefetchCmd {
                 ));
             }
             if alone.contains(&kind) || (held.contains(&kind) && level != Level::Skip) {
-                kinds.push((Kind(kind), level));
+                kinds.push(Target::of(run.policy, Kind(kind)));
             }
         }
         Ok(kinds)
     }
 
-    /// Refuses a kind that collect stores at another level than the file: its bodies would come at that one.
-    async fn applied(&self, run: Run<'_>, kinds: &[(Kind, Level)]) -> Result<(), Error> {
+    /// Refuses a kind that collect stores at another level than the file, or with another limit: its bodies would come
+    /// by that one.
+    async fn applied(&self, run: Run<'_>, targets: &[Target]) -> Result<(), Error> {
         const FILE: &str = "config_levels";
         let starts: Vec<(i64, String)> = run::read(run.job, sql::load(FILE)?, &[], FILE).await?;
         let runs = starts.last().and_then(|(_, levels)| policy(levels));
-        let other =
-            |(kind, level): &&(Kind, Level)| runs.as_ref().is_none_or(|p| p.level(*kind) != *level);
-        match kinds.iter().find(other) {
-            Some((kind, level)) => Err(refused(
+        let other = |t: &&Target| runs.as_ref().is_none_or(|p| Target::of(p, t.kind) != **t);
+        match targets.iter().find(other) {
+            Some(target) => Err(refused(
                 format!(
-                    "collect does not run with kind {} at {} yet",
-                    kind.0,
-                    name(*level)
+                    "collect does not run with kind {} at {}{} yet",
+                    target.kind.0,
+                    name(target.level),
+                    match target.content_max {
+                        Some(most) => format!(" up to {} bytes of content", thousands(most.into())),
+                        None => String::new(),
+                    }
                 ),
                 format!("apply the file first: {APPLY}"),
             )),
@@ -313,10 +350,10 @@ impl RefetchCmd {
         for row in &rows {
             let (id, job, args): (i64, String, String) = (row.get(0), row.get(1), row.get(2));
             wanted::delete_refetch(&tx, id).await?;
-            let (kind, args) = read_job(&job, &args)?;
+            let target = read_job(&job, &args)?.0;
             let plan = KindPlan {
-                kind: kind.0,
-                level: name(args.level()?),
+                kind: target.kind.0,
+                level: name(target.level),
                 events: None,
                 no_holder: None,
             };
@@ -345,16 +382,19 @@ impl Args {
     }
 }
 
-/// The kind and the `args` of the job row `job`.
-fn read_job(job: &str, args: &str) -> Result<(Kind, Args), crate::Error> {
+/// The target and the `since` of the job row `job` with its `args`.
+fn read_job(job: &str, args: &str) -> Result<(Target, u64), crate::Error> {
     let kind = job.strip_prefix(PREFIX).and_then(|k| k.parse().ok());
     let kind = kind.ok_or_else(|| {
         crate::Error::Json(serde::de::Error::custom(format!("{job} names no kind")))
     })?;
-    Ok((
-        Kind(kind),
-        serde_json::from_str(args).map_err(crate::Error::Json)?,
-    ))
+    let args: Args = serde_json::from_str(args).map_err(crate::Error::Json)?;
+    let target = Target {
+        kind: Kind(kind),
+        level: args.level()?,
+        content_max: args.content_max,
+    };
+    Ok((target, args.since))
 }
 
 fn refused(reason: String, fix: impl Into<String>) -> Error {
@@ -384,27 +424,20 @@ fn value(level: Level) -> Value {
     }
 }
 
-/// The partitions with an event of `kind` below `level`, each with their number.
+/// The partitions with an event below `target`, each with their number.
 async fn months(
     job: Job<'_>,
-    kind: Kind,
-    level: Level,
+    target: &Target,
     since: u64,
 ) -> Result<Vec<(String, u64)>, crate::Error> {
     const FILE: &str = "refetch_months";
-    let params = [
-        ("kind", kind.0.into()),
-        ("level", value(level)),
-        ("since", since.into()),
-    ];
-    run::read(job, sql::load(FILE)?, &params, FILE).await
+    run::read(job, sql::load(FILE)?, &target.params(since), FILE).await
 }
 
 /// How many of the `n` events of `months` in `part` a relay of `relays` holds.
 async fn held_in(
     job: Job<'_>,
-    kind: Kind,
-    level: Level,
+    target: &Target,
     since: u64,
     (part, n): (&str, u64),
     relays: &[u32],
@@ -415,13 +448,11 @@ async fn held_in(
     for slice in 0..slices {
         let params = [
             ("part", part.into()),
-            ("kind", kind.0.into()),
-            ("level", value(level)),
-            ("since", since.into()),
             ("relays", relays.into()),
             ("slices", slices.into()),
             ("slice", slice.into()),
         ];
+        let params = [&target.params(since)[..], &params].concat();
         let rows: Vec<u64> = run::read(job, sql::load(FILE)?, &params, FILE).await?;
         held += rows.first().copied().unwrap_or(0);
     }
@@ -447,17 +478,20 @@ async fn active(session: &Session) -> Result<Vec<u32>, crate::Error> {
 
 /// Queues one job for each of `plans`, in their order, or none: a kind with a refetch that waits or runs refuses them
 /// all.
-async fn queue(session: &Session, plans: &[KindPlan], since: u64) -> Result<(), Error> {
+async fn queue(session: &Session, targets: &[Target], since: u64) -> Result<(), Error> {
     session.lock(LOCK).await?;
-    let names: Vec<String> = plans
+    let names: Vec<String> = targets
         .iter()
-        .map(|p| format!("{PREFIX}{}", p.kind))
+        .map(|t| format!("{PREFIX}{}", t.kind.0))
         .collect();
-    let args: Vec<String> = plans
+    let args: Vec<String> = targets
         .iter()
-        .map(|p| {
-            let level = p.level.to_owned();
-            serde_json::to_string(&Args { level, since })
+        .map(|t| {
+            serde_json::to_string(&Args {
+                level: name(t.level).to_owned(),
+                content_max: t.content_max,
+                since,
+            })
         })
         .collect::<Result<_, _>>()
         .map_err(crate::Error::Json)?;
@@ -545,12 +579,12 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
         return Ok(Step::Idle);
     };
     let (id, name, args): (i64, String, String) = (row.get(0), row.get(1), row.get(2));
-    let (kind, args) = read_job(&name, &args)?;
-    let level = args.level()?;
+    let (target, since) = read_job(&name, &args)?;
+    let kind = target.kind;
     let mut progress: Progress = match row.get::<_, Option<String>>(3) {
         Some(text) => serde_json::from_str(&text).map_err(crate::Error::Json)?,
         None => {
-            let months = months(job, kind, level, args.since).await?;
+            let months = months(job, &target, since).await?;
             let first = Progress {
                 events: months.iter().map(|(_, n)| n).sum(),
                 parts: months.into_iter().map(|(part, _)| part).collect(),
@@ -570,7 +604,7 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
         if wanted::count_refetch(&session.pg, id).await? > ROOM {
             return Ok(Step::Runs(kind));
         }
-        let page = page(job, kind, level, args.since, &part, progress.after.as_ref()).await?;
+        let page = page(job, &target, since, &part, progress.after.as_ref()).await?;
         let keys = holders(job, &page, &relays).await?;
         let asked = keys.chunk_by(|a, b| a.id == b.id).count();
         progress.asked += count(asked);
@@ -592,7 +626,7 @@ pub async fn step(job: Job<'_>, now: SystemTime) -> Result<Step, crate::Error> {
     if !progress.parts.is_empty() || wanted::count_refetch(&session.pg, id).await? > 0 {
         return Ok(Step::Runs(kind));
     }
-    let end = end(job, kind, level, args.since, &progress).await?;
+    let end = end(job, &target, since, &progress).await?;
     progress.end = Some(end.clone());
     if !write(&mut session, id, &progress, State::Done, now, &[]).await? {
         return Ok(Step::Runs(kind));
@@ -643,8 +677,7 @@ async fn write(
 /// The next events of `months` in `part` after the key `after`, at most `PAGE`.
 async fn page(
     job: Job<'_>,
-    kind: Kind,
-    level: Level,
+    target: &Target,
     since: u64,
     part: &str,
     after: Option<&(String, u64, String)>,
@@ -654,14 +687,12 @@ async fn page(
     let (pubkey, at, id) = after.unwrap_or(&first);
     let params = [
         ("part", part.into()),
-        ("kind", kind.0.into()),
-        ("level", value(level)),
-        ("since", since.into()),
         ("pubkey", pubkey.as_str().into()),
         ("at", (*at).into()),
         ("id", id.as_str().into()),
         ("rows", PAGE.into()),
     ];
+    let params = [&target.params(since)[..], &params].concat();
     run::read(job, sql::load(FILE)?, &params, FILE).await
 }
 
@@ -694,18 +725,13 @@ async fn holders(
 /// What the refetch left, once collect has asked every row of it.
 async fn end(
     job: Job<'_>,
-    kind: Kind,
-    level: Level,
+    target: &Target,
     since: u64,
     progress: &Progress,
 ) -> Result<End, crate::Error> {
     const FILE: &str = "refetch_left";
-    let params = [
-        ("kind", kind.0.into()),
-        ("level", value(level)),
-        ("since", since.into()),
-    ];
-    let rows: Vec<(i8, u64, u64)> = run::read(job, sql::load(FILE)?, &params, FILE).await?;
+    let rows: Vec<(i8, u64, u64)> =
+        run::read(job, sql::load(FILE)?, &target.params(since), FILE).await?;
     let scope: u64 = rows.iter().map(|(_, _, scope)| scope).sum();
     // The events with no holder are still below the level.
     let not_served = scope.saturating_sub(progress.no_holder).min(progress.asked);

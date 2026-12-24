@@ -41,7 +41,9 @@ mod coverage;
 mod cut;
 mod event;
 mod events;
+mod fields;
 mod hidden;
+mod index;
 mod meta;
 mod page;
 mod presence;
@@ -56,7 +58,7 @@ pub use author::{
     DeclaredRelayFields, FollowsChange, FoundOn, KindEvents, Marker, MonthEvents, OutboxError,
     OutboxReason, Profile, RankState,
 };
-pub use count::{CountBasis, CountDoc, CountFormat};
+pub use count::{CountBasis, CountDoc, CountFormat, CountGroup, DayCount, GroupBy, KindCount};
 pub use coverage::{
     CoverageDoc, CoverageFormat, CoverageItems, MonthRelayCounts, MonthRelays, RelayCoverage,
     Window,
@@ -73,8 +75,18 @@ pub use event::{
     Stored, Transition, TransitionState, UnknownReason, Verified, VerifiedAt,
 };
 pub use events::{EventItem, EventsDoc, EventsFormat};
+pub use fields::labels;
 pub use hidden::NamesRelays;
-pub use meta::{Nip85Surface, RankSurface};
+pub use index::{
+    IndexDoc, IndexFormat, IndexLinks, IndexRoute, ResolveDoc, ResolveFormat, Resolved,
+    ResolvedType, RouteAccess,
+};
+pub use meta::{
+    BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf, CollectionRole,
+    CollectionScope, EngineSchemas, IdentityWords, ImportRun, LevelRule, MetaDoc, MetaFormat,
+    Nip85Surface, PageLimits, QuotaLimits, QuotaUnit, RankSurface, RecordSpan, SearchAnalyzer,
+    SearchSurface, Software, StatisticsState, Surfaces,
+};
 pub use page::{Page, StatsPage};
 pub use presence::{
     CountError, GoneByCause, Presence, PresenceCounts, UnknownByReason, WriteRelayCounts,
@@ -82,41 +94,44 @@ pub use presence::{
 };
 use presence::{add_up, sum};
 pub use problem::{
-    AvailableDays, Budget, Estimate, Instead, ProblemDoc, ProblemField, ProblemFormat, ProblemType,
-    Quota, Sought,
+    AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
+    ProblemType, Quota, Sought,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
     RankFormat, RankedKey, RankedRun,
 };
 pub use relay::{
-    AddressCounts, Announced, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection, DayEvents,
-    Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency, Latest,
-    Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck, Nip11Check,
-    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, ProbeSlot, Reach, ReadCheck,
-    Received, Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayDoc, RelayFormat, RelayItem,
-    RelayLinks, RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError,
+    AddressCounts, Announced, Asked, CheckItem, CheckType, ChecksDoc, ChecksFormat, Collection,
+    DayEvents, Discovered, DnsCheck, GeoCheck, HealthDay, History, HttpCheck, KindRange, Latency,
+    Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck,
+    Nip11Check, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
+    OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, Reach, ReadCheck, Received,
+    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
+    RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
+    RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
     WriteProbe, YesNoUnknown,
 };
 pub use stats::{
     AnalyticsError, AnnouncedAnswers, ArrivalDelay, ArrivalSpread, ArrivalSpreadDoc,
     ArrivalSpreadFields, ArrivalSpreadFormat, ArrivalSpreadItem, ArrivalSpreadMeaning, AuthorCell,
-    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod,
-    ClaimedAbsentAnswers, ContentGroups, DelayBucket, DelayFields, DelayMeaning,
-    DeletionCompliance, DeletionComplianceDoc, DeletionComplianceFields, DeletionComplianceFormat,
-    DeletionComplianceItem, DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat,
-    DeletionsMeaning, EventsMeaning, EventsPerPeriod, Explanation, Explanations, Form, Items,
-    KBand, KindMonth, Late, MEANINGS, Marked, MonthCoverage, MonthGroups, MonthKindCoverage,
-    MonthRow, NoHolderLeft, NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat,
-    NoHolderLeftItem, NoHolderLeftMeaning, NoParams, NotRecorded, NotStored, OverlapDoc,
-    OverlapFormat, OverlapMeaning, OverlapPair, OverlapParams, PageItem, Period, PeriodParams,
-    RelayMeaning, RelayOverlap, RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat,
-    RelayReachMeaning, RelayReachParams, RelaysBucket, Replication, ReplicationDoc,
-    ReplicationFormat, ReplicationMeaning, SelectiveAbsence, SelectiveAbsenceDoc,
-    SelectiveAbsenceFields, SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning,
-    SelectiveAbsenceParams, SpotCheckCounts, SpotChecks, SpotChecksDoc, SpotChecksDocFields,
-    SpotChecksFormat, SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit,
+    AuthorCellFields, AuthorsDoc, AuthorsFormat, AuthorsMeaning, AuthorsPerPeriod, CitedDoc,
+    CitedEvent, CitedFormat, CitedMeaning, CitedParams, ClaimedAbsentAnswers, ContentGroups,
+    DelayBucket, DelayFields, DelayMeaning, DeletionCompliance, DeletionComplianceDoc,
+    DeletionComplianceFields, DeletionComplianceFormat, DeletionComplianceItem,
+    DeletionComplianceMeaning, Deletions, DeletionsDoc, DeletionsFormat, DeletionsMeaning,
+    EventsMeaning, EventsPerPeriod, Explanation, Explanations, Form, Items, KBand, KindMonth, Late,
+    MEANINGS, Marked, MonthCoverage, MonthGroups, MonthKindCoverage, MonthRow, NoHolderLeft,
+    NoHolderLeftDoc, NoHolderLeftFields, NoHolderLeftFormat, NoHolderLeftItem, NoHolderLeftMeaning,
+    NoParams, NotRecorded, NotStored, OverlapDoc, OverlapFormat, OverlapMeaning, OverlapPair,
+    OverlapParams, PageItem, Period, PeriodParams, Reference, RelayMeaning, RelayOverlap,
+    RelayReach, RelayReachDoc, RelayReachDocFields, RelayReachFormat, RelayReachMeaning,
+    RelayReachParams, RelaysBucket, Replication, ReplicationDoc, ReplicationFormat,
+    ReplicationMeaning, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceFields,
+    SelectiveAbsenceFormat, SelectiveAbsenceItem, SelectiveAbsenceMeaning, SelectiveAbsenceParams,
+    SpotCheckCounts, SpotChecks, SpotChecksDoc, SpotChecksDocFields, SpotChecksFormat,
+    SpotChecksMeaning, SpotChecksParams, SpreadBounds, SpreadBucket, StatedLimit,
     StatedLimitFields, StatsDelayDoc, StatsDelayFormat, StatsEventsDoc, StatsEventsFormat,
     StatsRelayDoc, StatsRelayFormat, Targets, Unverified, ZapClass, ZapTarget, Zaps, ZapsDoc,
     ZapsDocFields, ZapsFormat, ZapsMeaning, params_slot, share,
@@ -124,10 +139,10 @@ pub use stats::{
 pub use status::{
     AccessMode, Alert, AlertSeverity, BackupStatus, CensusRelays, CensusStatus, CollectRelays,
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
-    Ingest, KeepNext, Lag, LargestPart, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
-    Pending, RankRun, RoleState, Roles, SchemaVersions, Seen, ServeStatus, SetupGap, SetupId,
-    SetupState, StatusDoc, StatusFormat, TextIndex, TextIndexStop, Traffic, Verdict, VerdictState,
-    VerifyCycle, every_key_required,
+    IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
+    Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
+    SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop,
+    Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
@@ -145,7 +160,22 @@ pub const DOCUMENTS: &[Document] = &[
     Document {
         name: "status",
         major: 1,
-        schema: || schemars::schema_for!(StatusDoc),
+        schema: schema_of::<StatusDoc>,
+    },
+    Document {
+        name: "meta",
+        major: 1,
+        schema: schema_of::<MetaDoc>,
+    },
+    Document {
+        name: "index",
+        major: 1,
+        schema: schema_of::<IndexDoc>,
+    },
+    Document {
+        name: "resolve",
+        major: 1,
+        schema: schema_of::<ResolveDoc>,
     },
     Document {
         name: "event",
@@ -176,6 +206,21 @@ pub const DOCUMENTS: &[Document] = &[
         name: "checks",
         major: 1,
         schema: schema_of::<ChecksDoc>,
+    },
+    Document {
+        name: "relay_counts",
+        major: 1,
+        schema: schema_of::<RelayCountsDoc>,
+    },
+    Document {
+        name: "nip11",
+        major: 1,
+        schema: schema_of::<Nip11VersionsDoc>,
+    },
+    Document {
+        name: "nip11_doc",
+        major: 1,
+        schema: schema_of::<Nip11VersionDoc>,
     },
     Document {
         name: "problem",
@@ -216,6 +261,11 @@ pub const DOCUMENTS: &[Document] = &[
         name: "stats.authors",
         major: 1,
         schema: schema_of::<AuthorsDoc>,
+    },
+    Document {
+        name: "stats.cited",
+        major: 1,
+        schema: schema_of::<CitedDoc>,
     },
     Document {
         name: "stats.delay",
@@ -285,9 +335,40 @@ fn present<'de, D: Deserializer<'de>, T: Deserialize<'de>>(d: D) -> Result<Optio
     T::deserialize(d).map(Some)
 }
 
-/// The JSON Schema of a document as the binary writes it: `$id` is the name of its format, and every key that is always
-/// written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not zero").
-fn schema_of<T: JsonSchema>() -> Schema {
+/// The type of a document: it knows the `format` that the document begins with.
+pub trait Named {
+    /// `bigbrotr.<name>/<major>`, or an empty text for a type that is no document.
+    fn format() -> String;
+}
+
+impl<T: JsonSchema> Named for T {
+    fn format() -> String {
+        let schema = schema_of::<T>();
+        let format = schema.get("$id").and_then(Value::as_str);
+        format.unwrap_or_default().to_owned()
+    }
+}
+
+/// The words of a closed list, as the documents and the parameters write them.
+pub fn words<T: JsonSchema>() -> Vec<Value> {
+    let schema = schemars::schema_for!(T);
+    let list = |key: &str| schema.get(key).and_then(Value::as_array);
+    let plain = list("enum").into_iter().flatten().cloned();
+    // a word with a comment of its own is a branch
+    let told = list("oneOf")
+        .into_iter()
+        .flatten()
+        .flat_map(|branch| match branch.get("const") {
+            Some(word) => vec![word.clone()],
+            None => branch["enum"].as_array().cloned().unwrap_or_default(),
+        });
+    plain.chain(told).collect()
+}
+
+/// The JSON Schema of every document (`Document::schema`), as the binary writes it: `$id` is the name of its format, and
+/// every key that is always written is required, also one that can be null (docs/spec/api.md#conventions, "Unknown is not
+/// zero"), and each has its title and its description (docs/spec/api.md#openapi).
+pub fn schema_of<T: JsonSchema>() -> Schema {
     let mut schema = SchemaSettings::draft2020_12()
         .for_serialize()
         .into_generator()
@@ -301,10 +382,12 @@ fn schema_of<T: JsonSchema>() -> Schema {
     if let Some(format) = format {
         schema.insert("$id".to_owned(), format);
     }
+    fields::describe(&mut schema);
     schema
 }
 
-/// The tokens of docs/spec/api.md#conventions ("Missing words") for a `null` that is missing for a known cause.
+// docs/spec/api.md#conventions, "Missing words".
+/// Why a value is missing. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum MissingWord {
@@ -326,6 +409,10 @@ pub enum MissingWord {
 /// fields; an empty object when nothing is missing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Missing(pub Vec<(String, MissingWord)>);
+
+impl Missing {
+    const DESCRIPTION: &str = "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.";
+}
 
 impl Serialize for Missing {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -368,11 +455,14 @@ impl JsonSchema for Missing {
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
         // The schema of a map from path to word; the order is the serializer's.
-        <BTreeMap<String, MissingWord>>::json_schema(generator)
+        let mut schema = <BTreeMap<String, MissingWord>>::json_schema(generator);
+        schema.insert("description".to_owned(), Missing::DESCRIPTION.into());
+        schema
     }
 }
 
-/// `provenance` of the event's insert period (docs/spec/config.md#provenance).
+// docs/spec/config.md#provenance.
+/// `provenance` of the event's insert period. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Provenance {
@@ -380,7 +470,17 @@ pub enum Provenance {
     Off,
 }
 
-/// Who is contacted (docs/spec/api.md#conventions, "Relay words").
+impl Provenance {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Provenance::All => "all",
+            Provenance::Off => "off",
+        }
+    }
+}
+
+// docs/spec/api.md#conventions, "Relay words".
+/// Who is contacted. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum RelayState {
@@ -390,16 +490,26 @@ pub enum RelayState {
     Blocked,
 }
 
-/// How the last rounds went, from this installation; `down` reads "unreachable from this installation".
+/// How the last rounds went, from this installation; `down` reads "unreachable from this installation". A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Health {
     Up,
-    Flaky,
     Down,
     Unknown,
 }
 
+impl Health {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Health::Up => "up",
+            Health::Down => "down",
+            Health::Unknown => "unknown",
+        }
+    }
+}
+
+/// The network of a relay. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Network {
@@ -407,6 +517,17 @@ pub enum Network {
     Tor,
     I2p,
     Loki,
+}
+
+impl Network {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Network::Clearnet => "clearnet",
+            Network::Tor => "tor",
+            Network::I2p => "i2p",
+            Network::Loki => "loki",
+        }
+    }
 }
 
 impl From<crate::url::Network> for Network {
@@ -421,7 +542,8 @@ impl From<crate::url::Network> for Network {
     }
 }
 
-/// The status of a census check (docs/spec/census.md#check-result).
+// docs/spec/census.md#check-result.
+/// The status of a census check. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum CheckStatus {
@@ -435,29 +557,39 @@ pub enum CheckStatus {
 /// types joined by `|` (`integer|null`). A `$ref` is followed, so the names of the Rust types do not count.
 pub fn keys(schema: &Value) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
-    walk(schema, schema, "", &mut out);
+    visit(schema, &mut |path, _, node| {
+        let types: Vec<&str> = types(schema, node, 0).into_iter().collect();
+        out.insert(path.to_owned(), types.join("|"));
+    });
     out
 }
 
 // A path or a chain of variants this deep is a recursive type; the documents have none, and the walk must end.
 const MAX_DEPTH: usize = 32;
 
-fn walk(root: &Value, node: &Value, path: &str, out: &mut BTreeMap<String, String>) {
+/// What a walk does at a key: its path, its schema as the property has it, and the one that a `$ref` of it points to.
+type See<'a> = &'a mut dyn FnMut(&str, &Value, &Value);
+
+/// Shows every key of a schema to `see`.
+fn visit(schema: &Value, see: See<'_>) {
+    walk(schema, schema, "", see);
+}
+
+fn walk(root: &Value, property: &Value, path: &str, see: See<'_>) {
     if path.matches(['.', '[']).count() > MAX_DEPTH {
         return;
     }
-    let node = resolve(root, node);
+    let node = resolve(root, property);
     if !path.is_empty() {
-        let types: Vec<&str> = types(root, node, 0).into_iter().collect();
-        out.insert(path.to_string(), types.join("|"));
+        see(path, property, node);
     }
     for variant in variants(node) {
-        walk_children(root, resolve(root, variant), path, out);
+        walk_children(root, resolve(root, variant), path, see);
     }
-    walk_children(root, node, path, out);
+    walk_children(root, node, path, see);
 }
 
-fn walk_children(root: &Value, node: &Value, path: &str, out: &mut BTreeMap<String, String>) {
+fn walk_children(root: &Value, node: &Value, path: &str, see: See<'_>) {
     if let Some(properties) = node.get("properties").and_then(Value::as_object) {
         for (key, child) in properties {
             let child_path = if path.is_empty() {
@@ -465,11 +597,11 @@ fn walk_children(root: &Value, node: &Value, path: &str, out: &mut BTreeMap<Stri
             } else {
                 format!("{path}.{key}")
             };
-            walk(root, child, &child_path, out);
+            walk(root, child, &child_path, see);
         }
     }
     if let Some(items) = node.get("items") {
-        walk(root, items, &format!("{path}[]"), out);
+        walk(root, items, &format!("{path}[]"), see);
     }
 }
 

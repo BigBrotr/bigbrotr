@@ -11,8 +11,10 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
-use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::io::import::report::{
@@ -93,6 +95,7 @@ impl Here {
                 store: self.db.store(),
                 postgres_url: &self.db.postgres_url(),
                 disk_free_min: DiskFreeMin::Bytes(1),
+                turns: None,
             },
             policy,
             max_event_size: MAX_EVENT,
@@ -640,6 +643,53 @@ fn levels() -> KindPolicy {
     .unwrap()
 }
 
+// Property: with `content_max` an import gives each event the level that collect gives it: `full` up to the limit,
+// `lean` above it, and `full` at any size for a kind that people read. Source of truth: `verify::admit`, the admission
+// of collect, on the same lines, and the lengths written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_content_as_collect_stores_it() {
+    let here = Here::new().await;
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    let policy = policy.with_content_max(Some(1_024));
+    let of = |at, kind, len: usize| stored(1, NOV + at, kind, &[], &"a".repeat(len), CUT);
+    let events = [
+        of(0, 1, 1_025),
+        of(1, 30_078, 1_023),
+        of(2, 30_078, 1_024),
+        of(3, 30_078, 1_025),
+    ];
+    let dump = here.file("dump.jsonl");
+    write_dump(&dump, &events.each_ref().map(line));
+    here.run_as(here.cmd(&dump, Some("archive")), &policy, &mut |_| {})
+        .await
+        .unwrap();
+    let sql = "SELECT concat(toString(kind), ' ', level, ' ', toString(content_len), ' ', toString(length(content))) \
+               FROM events";
+    let want = [
+        "1 full 1025 1025",
+        "30078 full 1023 1023",
+        "30078 full 1024 1024",
+        "30078 lean 1025 0",
+    ];
+    assert_eq!(lines(&here.db, sql).await, want);
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    for (e, want) in events.iter().zip(want) {
+        let received = Received {
+            relay: RelayId(1),
+            session: SessionId(1),
+            method: Method::Live,
+            raw: line(e).into_bytes().into(),
+            recv_ms: 0,
+            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        };
+        let level = admit(&received, &policy, 1 << 19, |_| None)
+            .unwrap()
+            .level();
+        let level = format!(" {level:?} ").to_lowercase();
+        assert!(want.contains(&level), "{want}");
+    }
+}
+
 // Property: each line of a dump ends in one counter: new at the level of its kind here, known (in the record before, or
 // earlier in the file), of a skip kind, or rejected with its reason; exit 3. The rejected lines are in `rejects/<N>.jsonl`
 // with their number and as they were, a line over the limit or that is no UTF-8 without its text; one at the limit is
@@ -942,6 +992,7 @@ async fn never_local() {
         store: here.db.store(),
         postgres_url: &url,
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     };
     let closed = async |now: SystemTime| {
         let report = day::run(job, now, 1_000_000).await.unwrap().unwrap();
@@ -1261,6 +1312,365 @@ async fn rows_of_a_folder() {
     assert_eq!(here.ch(ROW).await, ["(1,7,7)"]);
 }
 
+/// The export of `db` in `dir` as JSON lines.
+async fn exported_lines(db: &TempDb, dir: &Dir) -> PathBuf {
+    let out = dir.join("lines");
+    let cmd = ExportCmd {
+        format: Form::Jsonl,
+        ..command(&out)
+    };
+    export(db, cmd).await.unwrap();
+    out
+}
+
+fn manifest_of(folder: &Path) -> Value {
+    serde_json::from_slice(&std::fs::read(folder.join("MANIFEST.json")).unwrap()).unwrap()
+}
+
+/// The event of each line of `EVENTS` or `SIGHTINGS`.
+fn id_of(line: &str) -> &str {
+    line.split('\'').nth(1).unwrap()
+}
+
+// Property: the import of a folder of JSON lines writes each sighting of its events as the import of the Parquet folder
+// of the same cut does: on its URL, an alias among them, with its method, its access, its first time and the second and
+// the kind of its event, those at both ends of `created_at` too. The events are the full ones, with no reject. With no
+// table of sightings each event gets that of the pseudo relay. A link in the folder is refused. Source of truth: the
+// import of the Parquet folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn jsonl_folder_keeps_sightings() {
+    let (there, dir) = origin().await;
+    let by_columns = Here::new().await;
+    by_columns
+        .import(&exported(&there, &dir).await, None)
+        .await
+        .unwrap();
+    let folder = exported_lines(&there, &dir).await;
+    let here = Here::new().await;
+    let (report, _) = here.import(&folder, None).await.unwrap();
+
+    let events = here.ch(EVENTS).await;
+    let full = by_columns
+        .ch(&format!("{EVENTS} WHERE level = 'full'"))
+        .await;
+    assert_eq!(events, full);
+    let ids: BTreeSet<&str> = events.iter().map(|e| id_of(e)).collect();
+    let mut sightings = by_columns.ch(SIGHTINGS).await;
+    let all = sightings.len();
+    sightings.retain(|s| ids.contains(id_of(s)));
+    for part in [
+        "'ws://a.example'",
+        "_auth'",
+        ",18446744073709551615,",
+        "'import:corpus'",
+    ] {
+        assert!(
+            sightings.iter().any(|s| s.contains(part)),
+            "{part}: {sightings:?}"
+        );
+    }
+    assert_eq!(here.ch(SIGHTINGS).await, sightings);
+    let manifest = manifest_of(&folder);
+    let stated = manifest["tables"]["sightings"]["rows"].as_u64().unwrap();
+    assert!(all > sightings.len() && stated >= n(sightings.len()));
+    assert_eq!(
+        (
+            report.exit_code(),
+            report.events.read,
+            report.events.not_verifiable
+        ),
+        (0, n(events.len()), 0)
+    );
+    assert_eq!(
+        report.sightings,
+        Sightings {
+            written: n(sightings.len()),
+            left_out: stated - n(sightings.len()),
+            ..Sightings::default()
+        }
+    );
+    assert_eq!(here.pg(REGISTRY).await, by_columns.pg(REGISTRY).await);
+
+    let mut alone = manifest.clone();
+    _ = alone["tables"].as_object_mut().unwrap().remove("sightings");
+    let is_kept = |f: &Value| !f["path"].as_str().unwrap().starts_with("sightings/");
+    alone["files"].as_array_mut().unwrap().retain(is_kept);
+    tell(&folder, &alone);
+    let here = Here::new().await;
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    assert_eq!(
+        report.sightings,
+        Sightings {
+            placeholder: n(events.len()),
+            ..Sightings::default()
+        }
+    );
+    assert_eq!(here.ch(EVENTS).await, events);
+
+    tell(&folder, &manifest);
+    let files = manifest["files"].as_array().unwrap();
+    let file = files.iter().find(|f| !is_kept(f)).unwrap();
+    let file = folder.join(file["path"].as_str().unwrap());
+    let moved = here.file("moved.jsonl.zst");
+    std::fs::rename(&file, &moved).unwrap();
+    std::os::unix::fs::symlink(&moved, &file).unwrap();
+    let message = refused(here.import(&folder, None).await);
+    assert!(
+        message.contains("is no file of the folder: a link"),
+        "{message}"
+    );
+}
+
+// Property: a small file of a folder of JSON lines that holds far more wrong lines than its manifest names ends the
+// import with a message, and writes nothing of them: no reject, no event. Source of truth: the files written here, of
+// which the folder says that it has one row, with the right checksum.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn more_lines_than_the_manifest_names() {
+    let event = (stored(1, NOV + 1, 1, &[], "text", CUT), 1);
+    let (dir, folder) = folder_of(std::slice::from_ref(&event)).await;
+    let mut manifest = manifest_of(&folder);
+    let files = manifest["files"].as_array().unwrap();
+    let path = "events/month=2026-11/part-0000";
+    let at = files
+        .iter()
+        .position(|f| f["path"] == format!("{path}.parquet"))
+        .unwrap();
+    let packed = {
+        write_dump(&dir.join("text"), &vec![String::new(); 3_000_000]);
+        std::fs::read(pack(&dir.join("text"))).unwrap()
+    };
+    assert!(packed.len() < 10_000, "{}", packed.len());
+    manifest["files"][at]["path"] = json!(format!("{path}.jsonl.zst"));
+    exchange(&folder, &mut manifest, at, &packed);
+    // the JSON lines form of the sightings of that month: none
+    let at = manifest["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|f| f["path"].as_str().unwrap().starts_with("sightings/"))
+        .unwrap();
+    manifest["files"].as_array_mut().unwrap().remove(at);
+    manifest["tables"]
+        .as_object_mut()
+        .unwrap()
+        .remove("sightings");
+    tell(&folder, &manifest);
+
+    let here = Here::new().await;
+    let e = here.import(&folder, None).await.unwrap_err();
+    assert_eq!(e.exit_code(), 1);
+    assert!(
+        e.to_string().contains(&format!(
+            "{path}.jsonl.zst has more rows than the MANIFEST.json names"
+        )),
+        "{e}"
+    );
+    assert!(!here.file("rejects").exists());
+    assert_eq!(here.ch("SELECT toString(count()) FROM events").await, ["0"]);
+}
+
+// Property: a line of a folder of JSON lines that is not as `export` writes it never ends the import and is never a
+// false row. A line of a sighting with a time that is no number, below zero or after the cut, of an unknown event, of
+// no method, on an address that the URL rules refuse or that is no JSON is left out and counted, and the good line
+// beside them is written. A line of an event that is no JSON or has a false signature goes to the rejects with its file
+// and its number. Source of truth: the lines written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn wrong_lines_of_a_folder() {
+    let of = |at: u64, relay| (stored(1, NOV + at, 1, &[], "text", CUT), relay);
+    let events = [of(1, 1), of(2, 1)];
+    let (dir, whole) = folder_of(&events).await;
+    let [one, two] = [&events[0].0, &events[1].0];
+    let folder = dir.join("lines");
+    let mut manifest = manifest_of(&whole);
+    for file in manifest["files"].as_array().unwrap() {
+        let path = file["path"].as_str().unwrap();
+        std::fs::create_dir_all(folder.join(path).parent().unwrap()).unwrap();
+        std::fs::copy(whole.join(path), folder.join(path)).unwrap();
+    }
+    let cut_end = (i64::from(CUT) + 1) * 86_400_000;
+    let good = json!({
+        "id": one.id(), "url": "wss://a.example", "relay": "wss://a.example", "method": "req", "access": "auth",
+        "import_id": null, "first_seen_ms": cut_end - 1
+    });
+    let but = |key: &str, to: Value| {
+        let mut line = good.clone();
+        line[key] = to;
+        line.to_string()
+    };
+    let wrong = [
+        but("first_seen_ms", json!("noon")),
+        but("first_seen_ms", json!(-1)),
+        but("first_seen_ms", json!(cut_end)),
+        but("first_seen_ms", Value::Null),
+        but("id", json!("ab".repeat(32))),
+        but("id", json!("no id")),
+        but("method", json!("guess")),
+        but("access", json!("root")),
+        but("url", json!("wss://user@h.example/")),
+        but("url", json!("wss://unknown.example")),
+        "{\"id\":".to_owned(),
+    ];
+    let mut sightings = wrong.to_vec();
+    sightings.insert(3, good.to_string());
+    let events = [
+        line(one),
+        "no event".to_owned(),
+        with(two, "sig", json!("00".repeat(64))),
+        line(two),
+    ];
+    for (table, lines) in [("events", &events[..]), ("sightings", &sightings[..])] {
+        let path = format!("{table}/month=2026-11/part-0000");
+        let packed = {
+            write_dump(&dir.join("text"), lines);
+            std::fs::read(pack(&dir.join("text"))).unwrap()
+        };
+        let files = manifest["files"].as_array().unwrap();
+        let at = files
+            .iter()
+            .position(|f| f["path"] == format!("{path}.parquet"));
+        let at = at.unwrap();
+        manifest["files"][at]["path"] = json!(format!("{path}.jsonl.zst"));
+        manifest["files"][at]["rows"] = json!(lines.len());
+        manifest["tables"][table]["rows"] = json!(lines.len());
+        exchange(&folder, &mut manifest, at, &packed);
+    }
+    tell(&folder, &manifest);
+
+    let here = Here::new().await;
+    let (report, _) = here.import(&folder, None).await.unwrap();
+    assert_eq!(report.exit_code(), 3);
+    assert_eq!((report.events.new, report.events.rejected), (2, 2));
+    assert_eq!(
+        report.sightings,
+        Sightings {
+            written: 1,
+            left_out: n(wrong.len()),
+            placeholder: 1,
+            ..Sightings::default()
+        }
+    );
+    let row = |e: &Stored, url: &str, method: &str, at: i64| {
+        format!(
+            "('{}',{},1,'{url}','{method}',{at})",
+            e.id(),
+            e.event.created_at
+        )
+    };
+    let mut rows = vec![
+        row(one, "wss://a.example", "req_auth", cut_end - 1),
+        row(two, "import:unnamed", "import", NOON),
+    ];
+    rows.sort();
+    assert_eq!(here.ch(SIGHTINGS).await, rows);
+    let rejects = here.rejects(1);
+    assert_eq!(
+        rejects
+            .iter()
+            .map(|(n, why, _)| (*n, why.as_str()))
+            .collect::<Vec<_>>(),
+        [(2, "bad_json"), (3, "bad_sig")]
+    );
+}
+
+/// The complete and the public folder of one cut of a record with two secret paths of `b.example` and one of
+/// `a.example`, and an event that only the first two have.
+async fn whole_and_public() -> (Dir, PathBuf, PathBuf, Stored) {
+    let there = crate::export::with_secret_paths().await;
+    name_placeholder(&there).await;
+    let only = stored(1, NOV + 90, 1, &[], "on a secret path alone", CUT);
+    put_events(&there, std::slice::from_ref(&only)).await;
+    put_sightings(
+        &there,
+        &[(&only, seen_on(3, "live")), (&only, seen_on(6, "req"))],
+    )
+    .await;
+    let dir = Dir::new(&there);
+    let whole = exported(&there, &dir).await;
+    let public = dir.join("public");
+    let cmd = ExportCmd {
+        public: true,
+        ..command(&public)
+    };
+    export(&there, cmd).await.unwrap();
+    (dir, whole, public, only)
+}
+
+// Property: a public folder is imported as the complete one of the same cut: with exit 0, no reject and the same events,
+// the marked ones with their content and the poorer ones at their level; every sighting on a URL with no secret path is
+// the same. Source of truth: the import of the complete folder.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn public_folder() {
+    let (_dir, whole, public, _) = Box::pin(whole_and_public()).await;
+    let (complete, here) = (Here::new().await, Here::new().await);
+    complete.import(&whole, None).await.unwrap();
+    let (report, _) = here.import(&public, None).await.unwrap();
+    assert_eq!((report.exit_code(), report.rejects), (0, None));
+    let events = here.ch(EVENTS).await;
+    assert_eq!(events, complete.ch(EVENTS).await);
+    let marked: Vec<Stored> = fixture::events()
+        .into_iter()
+        .filter(|e| e.deletion_requested && e.ins <= CUT)
+        .collect();
+    assert!(!marked.is_empty());
+    for e in marked {
+        let row = events.iter().find(|row| id_of(row) == e.id()).unwrap();
+        assert!(row.contains("'full'") && !e.event.content.is_empty());
+    }
+    let shown = |rows: Vec<String>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|row| !row.contains("example/") && !row.contains("'import:unnamed'"))
+            .collect()
+    };
+    let there = complete.ch(SIGHTINGS).await;
+    let got = here.ch(SIGHTINGS).await;
+    assert!(there.iter().any(|row| row.contains(SECRET)));
+    assert_eq!(shown(got), shown(there));
+}
+
+// Property: a URL whose secret path a public folder replaced is no relay: `relays` and the registry have no row that
+// ends in `/…` or on its host, the report counts the URLs and their sightings, and an event that had no other sighting
+// has that of the pseudo relay. In a folder of JSON lines too, whose plan says it. Source of truth: the rows written in
+// the other installation, and SQL.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn replaced_url_enters_no_registry() {
+    let (dir, _, public, only) = Box::pin(whole_and_public()).await;
+    let here = Here::new().await;
+    let (report, text) = here.import(&public, None).await.unwrap();
+    // two of `b.example` and one of `a.example`
+    assert_eq!(report.relays.replaced, 3);
+    assert!(
+        text.contains("3 URLs with a hidden path (/…): no relay"),
+        "{text}"
+    );
+    assert!(report.sightings.replaced >= 4, "{:?}", report.sightings);
+    if fixture::has_duckdb() {
+        let count =
+            "SELECT count(*) FROM read_parquet('sightings/*/*.parquet') WHERE url LIKE '%/…'";
+        let replaced: u64 = fixture::rows(&public, count)[0].parse().unwrap();
+        assert_eq!(report.sightings.replaced, replaced);
+    }
+    assert!(report.sightings.placeholder >= 1);
+    let of_only = |rows: Vec<String>| -> Vec<String> {
+        rows.into_iter()
+            .filter(|row| id_of(row) == only.id())
+            .collect()
+    };
+    let pseudo = format!(
+        "('{}',{},1,'import:unnamed','import',{NOON})",
+        only.id(),
+        only.event.created_at
+    );
+    assert_eq!(of_only(here.ch(SIGHTINGS).await), [pseudo]);
+    for urls in [
+        here.ch("SELECT DISTINCT url FROM relays").await,
+        here.pg("SELECT url FROM relay").await,
+    ] {
+        let is_hidden = |url: &String| url.contains("b.example") || url.contains("example/");
+        assert!(!urls.iter().any(is_hidden) && urls.len() > 1, "{urls:?}");
+    }
+    drop(dir);
+}
+
 /// Writes `manifest` over the one of `folder`.
 fn tell(folder: &Path, manifest: &Value) {
     let text = serde_json::to_vec_pretty(manifest).unwrap();
@@ -1277,10 +1687,11 @@ fn exchange(folder: &Path, manifest: &mut Value, n: usize, bytes: &[u8]) {
 
 // Property: a folder from a stranger that is not as its manifest says is refused before a number is taken: a path that
 // leaves the folder, a file named twice, a link in it, a file whose bytes or SHA-256 differ or that is not there, row
-// counts that do not add up, another format, a public folder, a folder of JSON lines, a manifest that is no JSON. No
-// message holds a text of the manifest that is no path of an export. A file that is no Parquet but has its SHA-256
-// ends the run with exit 1, and nothing of it is in the record. A state that is no word of the registry is none. Source
-// of truth: one change each to a folder that `export` wrote, and that is imported when it is whole.
+// counts that do not add up, another format, a mode of access that is no word of a manifest, a table in two forms or in
+// one that it does not have, a manifest that is no JSON. No message holds a text of the manifest that is no path of an
+// export. A file that is no Parquet but has its SHA-256 ends the run with exit 1, and nothing of it is in the record. A
+// state that is no word of the registry is none. Source of truth: one change each to a folder that `export` wrote, and
+// that is imported when it is whole.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_folder_from_a_stranger() {
     let (there, dir) = origin().await;
@@ -1295,6 +1706,7 @@ async fn a_folder_from_a_stranger() {
         .collect();
     let nth = |start: &str| paths.iter().position(|p| p.starts_with(start)).unwrap();
     let (events, sightings) = (nth("events/"), nth("sightings/"));
+    let relays = nth("relays/");
     let here = Here::new().await;
     let text = "\u{1b}[31mread me";
 
@@ -1342,8 +1754,16 @@ async fn a_folder_from_a_stranger() {
             "is no bigbrotr.export/1 manifest",
         ),
         (
-            set("/access_mode", json!("public")),
-            "it is a public folder",
+            set("/access_mode", json!("open")),
+            "an access_mode that is neither private nor public",
+        ),
+        (
+            path("events/part-0000.jsonl.zst"),
+            "a file of its events has another form",
+        ),
+        (
+            Box::new(|m| m["files"][relays]["path"] = json!("relays/part-0000.jsonl.zst")),
+            "a file of its relays has another form",
         ),
         (set("/cut/as_of", json!(text)), "has a cut that is no day"),
     ];
@@ -1384,14 +1804,6 @@ async fn a_folder_from_a_stranger() {
     std::fs::remove_file(month).unwrap();
     std::fs::rename(&other, month).unwrap();
 
-    let lines = dir.join("lines");
-    let jsonl = ExportCmd {
-        format: Form::Jsonl,
-        ..command(&lines)
-    };
-    export(&there, jsonl).await.unwrap();
-    let message = refused(here.import(&lines, None).await);
-    assert!(message.contains("its events are JSON lines"), "{message}");
     assert_eq!(here.numbers().await, 0);
     assert_eq!(here.pg("SELECT url FROM relay").await, [""; 0]);
 
@@ -1419,7 +1831,6 @@ async fn a_folder_from_a_stranger() {
     // another manifest, so another source
     assert_eq!((report.import_id, report.exit_code()), (2, 0));
 
-    let relays = nth("relays/");
     let row = "SELECT 'wss://known.example' AS url, 'clearnet' AS network, 'act\\0ive' AS state, \
                CAST(NULL, 'Nullable(String)') AS alias_of";
     let row = here.db.store().job_query(row, "test").unwrap();
@@ -1870,8 +2281,8 @@ async fn the_sightings_of_a_folder() {
     let of = |at: u64, relay| (stored(1, NOV + at, 1, &[], "text", CUT), relay);
     let counts = |written, placeholder| Sightings {
         written,
-        left_out: 0,
         placeholder,
+        ..Sightings::default()
     };
     let row = async |n: u16| {
         let sql = format!(
@@ -2051,7 +2462,7 @@ fn prints_the_examples() {
     let relays = Relays {
         new: 2_071,
         known: 239,
-        refused: 0,
+        ..Relays::default()
     };
     let folder = Plan {
         import_id: 1,
@@ -2095,6 +2506,7 @@ fn prints_the_examples() {
             sightings: 402_881_940,
         }),
         rejects: None,
+        rejects_full: false,
     };
     let file = Plan {
         import_id: 2,
@@ -2166,6 +2578,7 @@ fn prints_the_examples() {
                 new: 999_999,
                 known: 999_999,
                 refused: 999_999,
+                replaced: 999_999,
             },
             conflicts: 999_999,
         },
@@ -2201,6 +2614,7 @@ fn prints_the_examples() {
         sightings: Sightings {
             written: large,
             left_out: large,
+            replaced: large,
             placeholder: large,
         },
         manifest: of_folder.manifest,

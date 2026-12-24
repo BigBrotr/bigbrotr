@@ -39,6 +39,7 @@ use std::pin::Pin;
 use std::sync::{Arc, PoisonError, RwLock};
 use std::time::{Duration, SystemTime};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{ProblemType, Provenance};
 use bigbrotr_core::permit::Pool;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -49,7 +50,7 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_store::config_log::ConfigStart;
+use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{self, Map, fallback};
 use bigbrotr_store::governor::{self, Governor};
@@ -66,6 +67,7 @@ use tokio::sync::{Mutex, mpsc, oneshot, watch};
 use tokio::task::{JoinError, JoinHandle, JoinSet};
 use tokio::time::Instant;
 
+use crate::alerts::Starts;
 use crate::cli::{Failure, Out};
 use crate::config::kinds;
 use crate::config::{self, Config, Relays, Service, Start, seeds::Seeds};
@@ -74,6 +76,7 @@ use crate::host::{
 };
 use crate::login::User;
 use crate::metrics::Handles;
+use crate::status::stages::MaintainSeen;
 
 pub(crate) use health::readiness;
 pub(crate) use scheduler::samples;
@@ -437,6 +440,7 @@ impl Inputs<'_> {
         let chain_out = flow::ChainOut {
             cold: writer.cold(),
             acks: acks_rx.clone(),
+            times: writer.chain_times(),
             running: writer.chain_running(),
             cold_per_relay,
         };
@@ -483,7 +487,7 @@ impl Inputs<'_> {
         // Before any actor dials: a host that a refusal paused stays paused across the restart.
         let rows = rows::Rows::start(
             of_rows,
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -649,7 +653,7 @@ async fn stop_end(
     how: Result<Stopped, flow::Pause>,
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
-    rows: Option<rows::Rows>,
+    rows: Option<rows::Writing>,
     mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
     let mut stopped = std::pin::pin!(stopped);
@@ -677,7 +681,7 @@ async fn stop_end(
         }
     };
     // The row of each relay shows how its actor ended.
-    if let Some(rows) = &rows {
+    if let Some(rows) = rows {
         rows.last(std::time::SystemTime::now(), last).await;
     }
     // The chain has ended, and the writer with it. Its connection held the collect lock, and so did each clone of its
@@ -861,18 +865,19 @@ pub(super) fn shared<R>(
         verify: bigbrotr_net::verify::Verify::per_core(),
         samples,
         evidence: true,
+        asks: Asks::default(),
         auth: None,
     }
 }
 
 /// The governor of the role over the credit of the pool of `summary`, with its limits and the bound on `wanted`, and its
-/// inputs: the cold bytes, the acknowledgements and the chain in flight of the writer (`chain`). Its credit starts at 0
-/// (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at each tick
-/// (docs/spec/flow.md#neg).
-/// `rows` writes the relay status rows at its tick and the pause of each relay that `refused` names. It sends the epoch
-/// length on `epoch`, the input of the chain, and builds the `collect` part of the row at each tick from `summary`
-/// (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary` give them, go into its
-/// monthly transfer before each tick (docs/spec/flow.md#transfer).
+/// inputs: the cold bytes, the acknowledgements, the chain times and the chain in flight of the writer (`chain`). Its
+/// credit starts at 0 (docs/spec/flow.md#permits), and its `neg` goes to the history runner and the stage on `neg` at
+/// each tick (docs/spec/flow.md#neg).
+/// `rows` writes the relay status rows of its tick and the pause of each relay that `refused` names, in a task of its
+/// own. It sends the epoch length on `epoch`, the input of the chain, and builds the `collect` part of the row at each
+/// tick from `summary` (docs/spec/flow.md#status). The bytes that the sockets received, as the counters of `summary`
+/// give them, go into its monthly transfer before each tick (docs/spec/flow.md#transfer).
 fn governed_flow(
     (limits, wanted_max): (governor::Limits, u64),
     actors: flow::Actors,
@@ -887,7 +892,6 @@ fn governed_flow(
     summary: flow::Summary,
 ) -> flow::Flow {
     let wanted = Pool::new(0, limits.max, 0).credit();
-    let (chain_times, chain_times_rx) = flow::chain_times();
     // No value before the first tick of collect: the governor writes no `collect` key until then.
     let (collect, collect_rx) = watch::channel(serde_json::Value::Null);
     let received = Received::default();
@@ -896,7 +900,7 @@ fn governed_flow(
         wanted.clone(),
         limits,
         received,
-        chain_times_rx,
+        chain.times,
         chain.running.clone(),
         epoch,
         collect_rx,
@@ -917,9 +921,9 @@ fn governed_flow(
         cold: chain.cold,
         acks: chain.acks,
         running: chain.running,
-        chain_times,
-        rows,
-        refused,
+        rows: rows.begin(refused, summary.tally.clone()),
+        starts: Starts::default(),
+        maintain: MaintainSeen::default(),
         summary,
         transfer,
         dedupe_entries: metrics.dedupe_entries.clone(),
@@ -1205,10 +1209,11 @@ fn oldest_asked(since: config::Window) -> Option<u64> {
 
 /// The `config_log` row of `config`, with no time yet: each start writes it with its own
 /// (docs/spec/data.md#small-record). `levels` maps each kind rule, its left side as the file writes it without quotes
-/// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
-/// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
-/// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
-/// canonical. `since`: what [`oldest_asked`] gives.
+/// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level, and `content_max` to its bytes. `config_hash`
+/// is the sha256 of the JSON text, with no spaces and with sorted keys, of the `[collect]` table with each key at its
+/// value or its default: so two files that say the same give the same hash, whatever their order, comments or spelling.
+/// The relays of a list are canonical, a secret path as `/…`: the hash is public, and who knows the rest of the table
+/// can try the paths that are made of a public key. `since`: what [`oldest_asked`] gives.
 fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
@@ -1222,8 +1227,15 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
         .chain(&config.kinds.rules)
         .map(rule)
         .collect();
-    let mut levels = table.clone();
-    levels.extend([rule(&config.kinds.default)]);
+    let mut levels: BTreeMap<String, serde_json::Value> = table
+        .clone()
+        .into_iter()
+        .chain([rule(&config.kinds.default)])
+        .map(|(left, level)| (left, level.into()))
+        .collect();
+    if let Some(most) = config.kinds.content_max {
+        levels.insert(CONTENT_MAX.to_owned(), most.into());
+    }
     let provenance = if config.provenance {
         Provenance::All
     } else {
@@ -1232,11 +1244,12 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let relays = match &config.relays {
         Relays::Discovered => serde_json::json!("discovered"),
         Relays::Listed(list) => {
-            serde_json::json!(list.iter().map(RelayUrl::as_str).collect::<Vec<_>>())
+            serde_json::json!(list.iter().map(RelayUrl::shown).collect::<Vec<_>>())
         }
     };
     let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
     let collect: BTreeMap<&str, serde_json::Value> = [
+        (CONTENT_MAX, config.kinds.content_max.into()),
         (
             "default",
             kinds::level_name(config.kinds.default.level).into(),
@@ -1255,6 +1268,7 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
         provenance,
         levels: serde_json::json!(levels),
         since: since.unwrap_or(u64::MAX),
+        networks: config.networks.clone(),
     }
 }
 
@@ -1669,27 +1683,36 @@ mod tests {
     #[test]
     fn config_log_row_is_normalized() {
         let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\nprovenance = \"off\"\n\
-                     since = \"3 days\"\n\n[collect.kinds]\n\"30000-30099\" = \"meta\"\n\"7\" = \"full\"\n\
+                     since = \"3 days\"\ncontent_max = \"16KiB\"\n\n[collect.kinds]\n\"30000-30099\" = \"meta\"\n\"7\" = \"full\"\n\
                      regular = \"lean\"\n\n[resources]\nmemory = \"8GB\"\n";
-        let long = "# the same file\n[resources]\nmemory = \"8GB\"\n\n[collect]\nsince = \"3 days\"\n\
+        let long = "# the same file\n[resources]\nmemory = \"8GB\"\n\n[collect]\nsince = \"3 days\"\ncontent_max = \"16384B\"\n\
                     default = \"full\"\nnetworks = [\"clearnet\"]\nmax_event_size = \"512KiB\"\nprovenance = \"off\"\n\
                     relays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]  # two\n\n[collect.kinds]\n\
                     regular = \"lean\"\nencrypted = \"lean\"\n7 = \"full\"\n\"30000-30099\" = \"meta\"\n";
-        let text = "{\"default\":\"full\",\"kinds\":{\"30000-30099\":\"meta\",\"7\":\"full\",\"encrypted\":\"lean\",\
+        let text = "{\"content_max\":16384,\"default\":\"full\",\"kinds\":{\"30000-30099\":\"meta\",\"7\":\"full\",\"encrypted\":\"lean\",\
                     \"regular\":\"lean\"},\"max_event_size\":524288,\"networks\":[\"clearnet\"],\"provenance\":\"off\",\
                     \"relays\":[\"wss://relay.damus.io\",\"wss://nos.lol\"],\"since\":\"3 days\"}";
         let row = logged_of("short", short);
         assert_eq!(row.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
         assert_eq!(row.provenance, Provenance::Off);
+        assert_eq!(row.networks, [bigbrotr_core::url::Network::Clearnet]);
         assert_eq!(
             row.levels.to_string(),
-            "{\"30000-30099\":\"meta\",\"7\":\"full\",\"default\":\"full\",\"encrypted\":\"lean\",\"regular\":\"lean\"}"
+            "{\"30000-30099\":\"meta\",\"7\":\"full\",\"content_max\":16384,\"default\":\"full\",\"encrypted\":\"lean\",\
+             \"regular\":\"lean\"}"
         );
         assert_eq!(logged_of("long", long), row);
         let all = logged_of("all", &short.replace("\"off\"", "\"all\""));
         assert_eq!(all.provenance, Provenance::All);
         assert_eq!(all.levels, row.levels);
         assert_ne!(all.config_hash, row.config_hash);
+        // A path made of a public key is in the text as `/…`, so no list of keys finds it back from the hash.
+        for key in ["a1", "b2"] {
+            let path = format!("wss://nos.lol/{}", key.repeat(32));
+            let secret = logged_of("secret", &short.replace("wss://nos.lol", &path));
+            let text = text.replace("wss://nos.lol", "wss://nos.lol/…");
+            assert_eq!(secret.config_hash, <[u8; 32]>::from(Sha256::digest(text)));
+        }
 
         // 2027-01-18, three days before the day of `checked_of`.
         assert_eq!(row.since, 1_800_230_400);

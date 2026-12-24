@@ -237,7 +237,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
     let in_postgres: Vec<RelayCopy> = pg
         .query(
             "SELECT id, url, network, coalesce(host, 0), norm_version, secret_path, \
-             (extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source FROM relay ORDER BY id",
+             floor(extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source FROM relay ORDER BY id",
             &[],
         )
         .await
@@ -357,7 +357,9 @@ async fn host_row(store: &Store, c: &RelayCopy) -> Result<Option<i32>, Error> {
 pub struct SequenceMove {
     /// `relay`, `host`, `session`, `import` or `rank`.
     pub name: String,
+    /// The next value before.
     pub from: i64,
+    /// The next value after.
     pub to: i64,
 }
 
@@ -457,13 +459,15 @@ pub async fn sequences(store: &Store) -> Result<Vec<SequenceMove>, Error> {
     Ok(moved)
 }
 
-/// `bigbrotr.reconcile/1`: what one `reconcile` changed (docs/spec/cli.md#short-commands).
+// docs/spec/cli.md#short-commands.
+/// `bigbrotr.reconcile/1`: what one `reconcile` changed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ReconcileDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: ReconcileFormat,
     /// True when every step ran: reconcile repairs what the record proves and reports the rest.
     pub ok: bool,
+    /// What was done to the positions of collect.
     pub cursors: CursorsDone,
     pub relays: Copied,
     /// The sequences that moved; empty when each was above the record.

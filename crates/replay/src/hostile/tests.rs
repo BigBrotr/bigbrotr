@@ -597,7 +597,7 @@ fn refuse_answers() {
         upgrade(503, Some(120), false),
         upgrade(503, None, false),
         Hostile::Refuse(Refusal::RateLimited { per_minute: 20 }),
-        Hostile::Refuse(Refusal::Notice),
+        Hostile::Refuse(Refusal::Notice(RATE_NOTICE)),
     ];
     let handle = spawn(&rt, fixtures::synthetic(3), modes);
     let handle = std::sync::Arc::new(handle);
@@ -2200,6 +2200,43 @@ fn refused_old(ws: &mut Ws, sub: &str, filters: &[Value]) {
     assert_eq!((&closed[0], &closed[1]), (&json!("CLOSED"), &json!(sub)));
     assert!(closed[2].as_str().unwrap().starts_with("restricted:"));
     nothing_more(ws);
+}
+
+/// Property: `RefuseOpen` answers a `REQ` that has a filter with no kind, author, id or tag with one `CLOSED blocked:`,
+/// also with a time window and beside a filter that it takes; a filter that names one of them gets its events and
+/// `EOSE`. Source of truth: the policy `NoEmptyFilters` of khatru, the cases worked out by hand.
+#[test]
+fn refuse_open_wants_a_name() {
+    let rt = running();
+    let handle = spawn(&rt, fixtures::synthetic(3), vec![Hostile::RefuseOpen]);
+    let mut ws = connect(&handle, 0);
+    for (i, filters) in [
+        vec![json!({"limit": 1})],
+        vec![json!({"until": SYNTHETIC_BASE + 60, "limit": 50})],
+        vec![json!({"kinds": [1], "limit": 1}), json!({"limit": 1})],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let sub = format!("o{i}");
+        let mut msg = vec![json!("REQ"), json!(sub)];
+        msg.extend(filters);
+        send(&mut ws, &Value::Array(msg));
+        let closed = json(&mut ws);
+        assert_eq!((&closed[0], &closed[1]), (&json!("CLOSED"), &json!(sub)));
+        assert!(closed[2].as_str().unwrap().starts_with("blocked:"));
+    }
+    nothing_more(&mut ws);
+    let author = crate::wire::hex(&fixtures::synthetic(1)[0].pubkey.0);
+    for (i, filter) in [
+        json!({"kinds": [0, 1, 3, 10002], "limit": 1}),
+        json!({"authors": [author], "limit": 1}),
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(req(&mut ws, &format!("n{i}"), filter).len(), 1, "{filter}");
+    }
 }
 
 /// The corpus of the `RefuseOld` tests and its `before`: half of the events are older.

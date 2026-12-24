@@ -5,28 +5,34 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{PubKey, RelayId};
+use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
+use bigbrotr_store::ops::{large, text_index};
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
 use crate::config::edit::{Change, Lowered, Stored, changes};
-use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
+use crate::config::seeds::LARGE;
+use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size};
 use crate::date::now_ms;
-use crate::doc::{KeepPlan, RankPlan, RankPublishPlan};
-use crate::key::{identity, npub_text, secret_mode};
+use crate::doc::{KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, Source};
+use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
-use crate::render::form::{disk_size, gb1, thousands};
+use crate::render::form::{disk_size, gb, gb1, thousands};
+
+mod publication;
+
+/// The URLs of the engines, ClickHouse then PostgreSQL; `None`: one has none, `Err`: why one cannot be used.
+type Urls = Result<Option<(String, String)>, String>;
 
 /// What the engines say to a valid file.
 pub(crate) struct Around {
@@ -34,8 +40,14 @@ pub(crate) struct Around {
     pub(crate) relays: Option<u64>,
     /// `None`: `keep` is `"off"`, or the file has an error.
     pub(crate) keep: Option<KeepPlan>,
+    /// `None`: the publication is off, or the file has an error.
+    pub(crate) publish: Option<PublishPlan>,
     /// `None`: there is no seed, or the file has an error.
     pub(crate) rank: Option<RankPlan>,
+    /// The cost of the text index by the text of the archive; `None`: search is off, or no text was read.
+    pub(crate) search: Option<SearchPlan>,
+    /// The large contents of the archive; `None`: the file leaves them out, or none was read.
+    pub(crate) large: Option<LargePlan>,
 }
 
 /// The bytes of one assertion with its nine tags (docs/spec/nip85.md#signing, measured).
@@ -57,9 +69,101 @@ pub(crate) fn compare(
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let keep = keep(checked, urls.clone());
-    let rank = rank(checked, urls, env);
+    let search = search(checked, urls.clone());
+    let large = large_content(checked, urls.clone());
+    let publish = publication::publication(checked, &urls, &env);
+    let rank = rank(checked, &urls, env);
     memory(checked, root);
-    Around { relays, keep, rank }
+    Around {
+        relays,
+        keep,
+        publish,
+        rank,
+        search,
+        large,
+    }
+}
+
+/// What the archive in the engines at `urls` holds of the contents that `content_max = "16KiB"` leaves out.
+fn large_content(checked: &mut Checked, urls: Urls) -> Option<LargePlan> {
+    let (config, _) = checked.valid.as_ref()?;
+    let is_stored = (0..=u16::MAX).any(|k| config.kinds.level(k) == Level::Full);
+    let is_limited = config.kinds.content_max.is_some_and(|most| most <= LARGE);
+    // `search` says when the engines do not answer, or cannot be named.
+    let (clickhouse, postgres) = urls.ok().flatten().filter(|_| is_stored && !is_limited)?;
+    let read = read(async {
+        let read = async {
+            let store = Store::connect_once(&clickhouse, &postgres).await?;
+            large::read(&store.ending_dropped_reads(), LARGE).await
+        };
+        let late = |_| format!("no answer in {} s", COUNT.as_secs());
+        let read = tokio::time::timeout(COUNT, read).await.map_err(late)?;
+        read.map_err(|e| e.problem().title)
+    });
+    match read {
+        Ok(large) => large.filter(|l| l.events > 0).map(|l| LargePlan {
+            source: Source::Archive,
+            events: Some(l.events),
+            bytes: l.bytes,
+            month_bytes: None,
+        }),
+        Err(why) => {
+            checked.notes.push(format!(
+                "the large contents of the record are not read: {why}; what content_max saves is that of the seed list"
+            ));
+            None
+        }
+    }
+}
+
+/// The cost of the text index by the text of the archive in the engines at `urls`, ClickHouse then PostgreSQL, and a
+/// warning when `memory` is below the one that holds the index, by the archive or, before it has text, by the seed list.
+fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
+    let (config, derived) = checked.valid.as_ref()?;
+    let estimate = derived.text.as_ref()?.as_ref().ok().copied();
+    let kinds = config.search.kinds.runs();
+    let is_stored = |k: Kind| config.kinds.level(k.0) == Level::Full;
+    let memory = derived.memory;
+    let stored = urls.transpose().map(|urls| {
+        let (clickhouse, postgres) = urls?;
+        read(async {
+            let store = Store::connect_once(&clickhouse, &postgres).await;
+            let stored = async { text_index::content(&store?, &kinds, is_stored).await };
+            stored.await.map_err(|e| e.problem().title)
+        })
+    });
+    let content = match stored {
+        Some(Ok(content)) => content,
+        Some(Err(why)) => {
+            checked.notes.push(format!(
+                "the text of the record is not read: {why}; the cost of the text index is that of the seed list"
+            ));
+            None
+        }
+        None => None,
+    };
+    let plan = content.map(|c| SearchPlan::of(Source::Archive, c.compressed, None, c.largest));
+    let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
+    if let Some(row) = largest.map(IndexRow::of)
+        && row.memory > memory
+    {
+        let message = format!(
+            "the text index of the search can take {} GB of memory for {} of text in one part of events ({}), and \
+             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write memory = \
+             \"{}\", or enabled = false in [search]",
+            gb(row.index),
+            disk_size(largest.unwrap_or_default()),
+            if content.is_some() {
+                "the archive"
+            } else {
+                "estimate"
+            },
+            size::text(memory),
+            size::text(row.memory),
+        );
+        warn(checked, "resources.memory", "search-memory", message);
+    }
+    plan
 }
 
 /// The time in which `changed` counts the stored rows (start value): a large kind of the whole network takes minutes,
@@ -253,6 +357,7 @@ fn keep(checked: &mut Checked, urls: Result<Option<(String, String)>, String>) -
                 store: &store,
                 postgres_url: &postgres,
                 disk_free_min,
+                turns: None,
             };
             let plan = keep::plan(job, &config.keep, SystemTime::now()).await;
             let plan = plan.map_err(|e| match e {
@@ -343,25 +448,16 @@ impl KeepPlan {
 /// ClickHouse then PostgreSQL (docs/spec/nip85.md#enable). Runs that were not read are a note.
 fn rank(
     checked: &mut Checked,
-    urls: Result<Option<(String, String)>, String>,
+    urls: &Urls,
     env: impl Fn(&str) -> Option<String>,
 ) -> Option<RankPlan> {
     let (config, derived) = checked.valid.as_ref()?;
     let rank = &config.rank;
     let view = rank.view()?;
     let publish = &rank.publish;
-    let of_engines = urls.transpose().map(|urls| {
-        let (clickhouse, postgres) = urls?;
-        read(async {
-            let store = Store::connect(&clickhouse, &postgres).await;
-            let of_store = async {
-                let store = store?;
-                let owners = owners(&store, &publish.relays).await?;
-                Ok((store.last_rank_runs().await?, owners))
-            };
-            let title = |e: bigbrotr_store::Error| e.problem().title;
-            of_store.await.map_err(title)
-        })
+    let of_engines = ask(urls, async |store| {
+        let owners = owners(store, &publish.relays).await?;
+        Ok((store.last_rank_runs().await?, owners))
     });
     let (runs, owners, unread) = match of_engines {
         Some(Ok((runs, owners))) => (Some(runs), owners, None),
@@ -411,7 +507,7 @@ fn rank(
             }
             let pushed = floor.filter(|_| !publish.relays.is_empty());
             Some(RankPublishPlan {
-                secret_mode: secret_mode(&env),
+                secret_mode: file_mode(KeyFile::Nip85, None, &env),
                 service_key: npub_text(service),
                 service_key_new: new.map(|(why, _)| why),
                 relays: publish.relays.iter().map(RelayUrl::shown).collect(),
@@ -460,11 +556,45 @@ fn new_key(runs: &LastRuns, view: [u8; 32], service: PubKey) -> Option<(String, 
     Some((format!("{what} from run {}", run.run), Some(old)))
 }
 
+/// What `what` reads from the store of `urls`; `None`: an engine has no URL.
+fn ask<T>(
+    urls: &Urls,
+    what: impl AsyncFnOnce(&Store) -> Result<T, bigbrotr_store::Error>,
+) -> Option<Result<T, String>> {
+    let (clickhouse, postgres) = match urls {
+        Ok(urls) => urls.as_ref()?,
+        Err(why) => return Some(Err(why.clone())),
+    };
+    Some(read(async {
+        let of_store = async { what(&Store::connect_once(clickhouse, postgres).await?).await };
+        let title = |e: bigbrotr_store::Error| e.problem().title;
+        of_store.await.map_err(title)
+    }))
+}
+
 /// The NIP-11 `pubkey` of each of `relays`, as the census last read it; a relay with none is not here.
 async fn owners(
     store: &Store,
     relays: &[RelayUrl],
 ) -> Result<HashMap<RelayUrl, PubKey>, bigbrotr_store::Error> {
+    let owner = |facts: &str| {
+        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
+        match decode(facts.get("pubkey")?.as_str()?) {
+            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
+            _ => None,
+        }
+    };
+    let facts = nip11_of(store, relays).await?.into_iter();
+    Ok(facts
+        .filter_map(|(url, facts)| Some((url, owner(&facts)?)))
+        .collect())
+}
+
+/// The `facts` of the NIP-11 document of each of `relays` that the census last read; a relay with none is not here.
+async fn nip11_of(
+    store: &Store,
+    relays: &[RelayUrl],
+) -> Result<HashMap<RelayUrl, String>, bigbrotr_store::Error> {
     if relays.is_empty() {
         return Ok(HashMap::new());
     }
@@ -474,17 +604,9 @@ async fn owners(
         .filter_map(|r| Some((r.id, (relays.iter().find(|u| u.as_str() == r.url)?, r.host))))
         .collect();
     let keys: Vec<(RelayId, u32)> = listed.iter().map(|(id, (_, host))| (*id, *host)).collect();
-    let facts = store.nip11_facts(&keys).await?;
-    let owner = |facts: &str| {
-        let facts: serde_json::Value = serde_json::from_str(facts).ok()?;
-        match decode(facts.get("pubkey")?.as_str()?) {
-            Ok(Input::Hex(id)) => Some(PubKey(id.0)),
-            _ => None,
-        }
-    };
+    let facts = store.nip11_facts(&keys).await?.into_iter();
     Ok(facts
-        .iter()
-        .filter_map(|(relay, facts)| Some((listed.get(relay)?.0.clone(), owner(facts)?)))
+        .filter_map(|(relay, facts)| Some((listed.get(&relay)?.0.clone(), facts)))
         .collect())
 }
 

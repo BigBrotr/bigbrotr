@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use bigbrotr_core::doc::VerdictState;
+use bigbrotr_core::doc::{VerdictState, schema_of};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::role_status::Role;
@@ -216,7 +216,7 @@ async fn notify_delivers() {
         .unwrap(),
     )
     .unwrap();
-    let printed = serde_json::to_value(schemars::schema_for!(NotifyDoc)).unwrap();
+    let printed = serde_json::to_value(schema_of::<NotifyDoc>()).unwrap();
     assert_eq!(
         schema, printed,
         "schemas/notify-1.json is not the schema of the body"
@@ -536,6 +536,7 @@ async fn notify_text_for_chat() {
                 age_ms: Some(hours * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
             }),
             ..asked(&relays)
         };
@@ -568,7 +569,7 @@ fn a_long_value_fits_a_chat() {
             listed_down: (0..relays)
                 .map(|n| RelayDown {
                     relay: 10_000 + n,
-                    health: "down",
+                    word: "down",
                 })
                 .collect(),
             ..calm()
@@ -623,6 +624,7 @@ async fn notify_has_no_relay_bytes() {
             age_ms: Some(27 * 3_600_000),
             none_done: false,
             chain_bad: None,
+            late_proof: None,
         }),
         ..asked(&relays)
     };

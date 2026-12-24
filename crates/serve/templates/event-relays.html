@@ -1,0 +1,26 @@
+{% extends "base.html" %}
+{% block main %}
+<nav class="back" aria-label="Where this page is"><a href="/events/{{ event }}">Event <span class="d">{{ fmt::cut_id(event) }}</span></a> › relays</nav>
+{{ title }}
+<section class="block" id="list" aria-labelledby="h-list">
+  <div class="head"><h2 id="h-list">{% for (word, count) in heads %}{% if !loop.first %}&nbsp;· {% endif %}{{ word }} {{ fmt::number(count) }}{% endfor %}{% if heads.is_empty() %}Relays{% endif %}</h2></div>
+  {%- if let Some(p) = list.presence %}
+  <p class="lede">Of {{ fmt::number(p.relays) }} collected relays, at {{ self.at() }}, for an event of {{ self.created() }}.
+  {%- if !reasons.is_empty() %} Unknown: {% for (why, count) in reasons %}{% if !loop.first %}&nbsp;· {% endif %}{{ why }} {{ fmt::number(count) }}{% endfor %}. Unknown is not absent: the record cannot say whether these relays have the event.{% endif %}</p>
+  {%- else %}
+  <p class="lede">{{ self.unknown("not recorded") }}: provenance was off for this event.</p>
+  {%- endif %}
+  {%- if rows.is_empty() %}
+  <p class="say">No relay with {% if heads.len() == 1 %}this word{% else %}these words{% endif %}.</p>
+  {%- else %}
+  <table class="tbl rows wide"><thead><tr><th>Relay</th><th>Presence</th><th>As of <span class="unit">(UTC)</span></th><th>How it is known</th></tr></thead><tbody>
+  {%- for row in rows -%}
+  <tr><td class="lead">{{ row.relay }}</td><td class="r">{{ row.word }}</td><td class="br" data-k="as of (UTC)"><span class="d">{{ row.at }}</span></td><td class="w" data-k="known by"><span class="say">{{ row.why }}</span></td></tr>
+  {%- endfor -%}
+  </tbody></table>
+  {%- endif %}
+  <div class="pager"><span>{{ fmt::number(rows.len()) }} on this page</span><span class="pager-r"><span class="sizes">{% for (n, query) in sizes %}{% if !loop.first %}&nbsp;· {% endif %}<a href="{{ query }}"><span class="d">{{ n }}</span></a>{% endfor %} rows</span>
+  {%- if let Some(next) = next %}<a class="btn" href="{{ next }}">Next page</a>{% endif %}</span></div>
+  {{ source }}
+</section>
+{% endblock %}

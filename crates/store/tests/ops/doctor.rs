@@ -12,8 +12,8 @@ use std::time::{Duration, SystemTime};
 use bigbrotr_store::Store;
 use bigbrotr_store::chain::Inputs;
 use bigbrotr_store::ops::doctor::{
-    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, check_day, closed_days,
-    run_with,
+    Args, Day, DoctorDoc, Invariants, RECONCILE, Severity, broken_parts, closed_days, off_days,
+    put_checks, run_with,
 };
 use bigbrotr_store::ops::prune::{self, History};
 use bigbrotr_store::ops::{Hooks, OpsCmd, OpsReport, compact};
@@ -32,9 +32,10 @@ use super::{
     session,
 };
 
+/// `doctor --full`: no day job runs in these tests, so no closed day has a stored check, and a plain run does not count it.
 async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
     let report = OpsCmd::Doctor {
-        full: false,
+        full: true,
         strict: false,
         report: false,
         facts: Default::default(),
@@ -257,7 +258,7 @@ async fn epoch_during_the_run_is_no_fault() {
         .unwrap();
     let mut run = tokio::spawn(async move {
         OpsCmd::Doctor {
-            full: false,
+            full: true,
             strict: false,
             report: false,
             facts: Default::default(),
@@ -385,20 +386,25 @@ pub(crate) async fn within<T>(what: &str, wait: impl Future<Output = T>) -> T {
 
 type Run = tokio::task::JoinHandle<Result<OpsReport, bigbrotr_store::Error>>;
 
-/// Doctor with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
-/// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`.
+/// `doctor --full` with `wait` for the epoch in flight, in a task of its own, stopped at its first read of `batch`, which
+/// comes after its first read of the record: the test's connection holds the table until the test sends `COMMIT`. Without
+/// `--full` the closure of the days reads `batch` before the record, and the hold would come too early for the race.
 async fn doctor_at_batch(db: &TempDb, wait: Duration) -> Run {
-    doctor_at_batch_as(db, another_store(db).await, wait).await
+    let args = Args {
+        full: true,
+        ..Args::waiting(wait)
+    };
+    doctor_at_batch_as(db, another_store(db).await, args).await
 }
 
-/// `doctor_at_batch` with `store`, whose ClickHouse user can be another one.
-async fn doctor_at_batch_as(db: &TempDb, store: Store, wait: Duration) -> Run {
+/// `doctor_at_batch` with `args` and with `store`, whose ClickHouse user can be another one.
+async fn doctor_at_batch_as(db: &TempDb, store: Store, args: Args) -> Run {
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE batch IN ACCESS EXCLUSIVE MODE")
         .await
         .unwrap();
     let mut run = tokio::spawn(async move {
-        run_with(&store, Args::waiting(wait))
+        run_with(&store, args)
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
@@ -814,14 +820,49 @@ async fn stored_rows(db: &TempDb) -> Vec<(Day, String, i64)> {
         .collect()
 }
 
-/// Checks every day that `closed_days` gives at `today`, as maintain does at the smallest memory; returns those days.
+/// Stores the checks of the insert day `day` by a count of the tests, in the place of the day job.
+async fn check(db: &TempDb, day: Day) {
+    let of_day = u16::try_from(day).unwrap();
+    let off = off_days(db.store(), (of_day, of_day)).await.unwrap() == [of_day];
+    let mut found = Vec::new();
+    for (name, faults) in [
+        (
+            Invariant::SightingsWithoutEvent,
+            format!(
+                "SELECT count() FROM (SELECT created_at, id FROM sightings GROUP BY created_at, id HAVING min(ins) = {day}) \
+                 WHERE (created_at, id) NOT IN (SELECT created_at, id FROM events)"
+            ),
+        ),
+        (
+            Invariant::EventsWithoutSighting,
+            format!(
+                "SELECT uniqExact(created_at, id) FROM events WHERE ins = {day} AND NOT {off} \
+                   AND (created_at, id) NOT IN (SELECT created_at, id FROM sightings) \
+                   AND (ins, created_at, id) NOT IN (SELECT ins, created_at, id FROM prune_kept) \
+                   AND _partition_id NOT IN (SELECT toString(arrayJoin(JSONExtract(arg, 'Array(UInt32)'))) \
+                                             FROM prune_log FINAL WHERE what = 'provenance')"
+            ),
+        ),
+    ] {
+        let n: u64 = db.clickhouse().query(&faults).fetch_one().await.unwrap();
+        found.push((day, name, n));
+    }
+    put_checks(
+        db.store(),
+        day..=day,
+        &found,
+        SystemTime::now(),
+        Duration::ZERO,
+    )
+    .await
+    .unwrap();
+}
+
+/// Checks every day that `closed_days` gives at `today`; returns those days.
 pub(super) async fn check_closed(db: &TempDb, today: Day) -> Vec<Day> {
     let days = closed_days(db.store(), today).await.unwrap();
-    for d in &days {
-        let checks = check_day(db.store(), *d, SystemTime::now(), SHARE_6GB)
-            .await
-            .unwrap();
-        assert!(checks.is_some(), "no prune runs: day {d} is checked");
+    for &day in &days {
+        check(db, day).await;
     }
     days
 }
@@ -865,7 +906,8 @@ async fn clean_end_on(store: &Store, ins: Day) {
 // (a writer dropped without its clean end), also with no `batch` row of collect at all; it closes at such a row, and a
 // day that no row closes closes once a chain ends normally; the next take of the lock clears the mark, and the day is
 // open again. A day that has not ended is never closed. A running import keeps the day open the same way while it holds
-// its own job lock, and with that lock free while an insert with an id of its run still runs. The days come oldest
+// its own job lock, and with that lock free while its number is open, which no release takes before the engine has ended
+// the insert of the dead process; with neither, a run that nobody ended closes the day. The days come oldest
 // first, from the first insert day of the record, and a checked day is not given again. Source of truth: the rule of
 // docs/spec/statistics.md#day-job and #clean-stop, the `batch` rows written here on chosen insert days, the mark read
 // with `Store::collect_clean`, and the locks taken here.
@@ -953,7 +995,12 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1]
     );
-    // Its process dies in an insert: the lock is free, and D + 2 stays open until the engine has ended the insert.
+    // Its process dies in an insert under the number 101: the lock is free, and D + 2 stays open until the engine has
+    // ended the insert and the number is released.
+    db.postgres()
+        .batch_execute("INSERT INTO open_epoch (epoch, writer) VALUES (101, 'import:7')")
+        .await
+        .unwrap();
     let id = import_id(&db, 7, &token(&db).await);
     insert_of_a_dead_client(&db, db.clickhouse().clone(), &id, 1_800_000_000).await;
     drop(import);
@@ -974,7 +1021,18 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1]
     );
+    let released = async || {
+        let freed = db.store().free_stopped_writers(SystemTime::now()).await;
+        let numbers = freed.unwrap().into_iter().map(|(_, n)| n.unwrap());
+        numbers.sum::<u64>()
+    };
+    assert_eq!(released().await, 0);
     kill(&db, &id).await;
+    assert_eq!(
+        closed_days(db.store(), D + 4).await.unwrap(),
+        vec![D, D + 1]
+    );
+    assert_eq!(released().await, 1);
     assert_eq!(
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1, D + 2, D + 3]
@@ -994,12 +1052,7 @@ async fn day_closure() {
     );
 
     // Day D checked: the next call starts after it.
-    assert!(
-        check_day(db.store(), D, SystemTime::now(), SHARE_6GB)
-            .await
-            .unwrap()
-            .is_some()
-    );
+    check(&db, D).await;
     assert_eq!(
         closed_days(db.store(), D + 5).await.unwrap(),
         vec![D + 1, D + 2, D + 3]
@@ -1194,8 +1247,7 @@ async fn open_days_checked() {
     assert!(!finding.detail.contains("stored"), "{finding:?}");
 }
 
-// Property (restricted): with no import that stopped before its end, the day closure reads no system table of
-// ClickHouse. As the user `census`, which has no grant
+// Property (restricted): the day closure reads no system table of ClickHouse. As the user `census`, which has no grant
 // on `system.processes` (its read is ACCESS_DENIED), `closed_days` closes D and D + 1 where collect never ran, no day
 // after a collect that went with no clean end, and both again after a clean stop. Source of truth: the grants of
 // migrations/clickhouse, the lock taken and the mark set by a chain that ends normally here.
@@ -1432,6 +1484,39 @@ async fn stored_invariants() {
     assert_eq!(record_checks(&doctor_on(&db, today, true).await.1), (1, 1));
 }
 
+// Property: a closed day that no pass has checked is said and not read: a fault on it is in no count, the document
+// names the days, and from the second one on a warning does too, since one waits some minutes each night; `--full`
+// reads the days itself. Source of truth: docs/spec/cli.md#doctor, the fault seeded here with SQL.
+#[tokio::test]
+async fn closed_days_not_checked_are_said() {
+    let db = TempDb::new().await;
+    record(&db, &synthetic(5)).await;
+    lone_sighting(&db, D, 0xa1).await;
+    let left = |doc: &DoctorDoc| {
+        let days = doc.invariants_not_checked.as_ref();
+        days.map(|days| format!("{} {}", days.from, days.to))
+    };
+    let said = |doc: &DoctorDoc| -> Vec<bool> {
+        let of = doc.findings.iter();
+        of.filter(|f| f.key == "invariants_not_checked")
+            .map(|f| f.severity == Severity::Warning)
+            .collect()
+    };
+    let (exit, doc) = doctor_on(&db, D + 1, false).await;
+    assert_eq!((exit, record_checks(&doc)), (0, (0, 0)));
+    assert_eq!(left(&doc).as_deref(), Some("2026-12-09 2026-12-09"));
+    assert_eq!(said(&doc), Vec::<bool>::new());
+    let (exit, doc) = doctor_on(&db, D + 2, false).await;
+    assert_eq!((exit, record_checks(&doc)), (0, (0, 0)));
+    assert_eq!(left(&doc).as_deref(), Some("2026-12-09 2026-12-10"));
+    assert_eq!(said(&doc), [true]);
+    let (exit, full) = doctor_on(&db, D + 2, true).await;
+    assert_eq!((exit, record_checks(&full), left(&full)), (3, (1, 0), None));
+    check_closed(&db, D + 2).await;
+    let (exit, doc) = doctor_on(&db, D + 2, false).await;
+    assert_eq!((exit, record_checks(&doc), left(&doc)), (3, (1, 0), None));
+}
+
 /// The `config_log` row of a start of collect at `at_ms` with `provenance` (`all` or `off`).
 pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
     db.clickhouse()
@@ -1450,9 +1535,9 @@ pub(super) async fn config_start(db: &TempDb, at_ms: i64, provenance: &str) {
 // with no sighting on an insert day that had provenance `off` for any part of it is no fault; one on a day of
 // provenance `all` is. The periods: `all` from D 00:00, `off` from D + 1 01:00, `all` from D + 2 00:00, `off` from
 // D + 3 01:00 with no end; so D + 1 and D + 3 are `off`, and D + 2, whose day starts as the `off` period ends, is
-// `all`. One body with no sighting on each of D to D + 3: doctor counts the two of D and D + 2 on the open days and
-// with `--full`; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from them and the open
-// day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
+// `all`. One body with no sighting on each of D to D + 3: with D + 2 and D + 3 open doctor counts the one of D + 2, and
+// with `--full` the two of D and D + 2; the stored checks of the closed days hold 1, 0 and 1; doctor then counts 2 from
+// them and the open day D + 3. Before the fix every path counted 4. Source of truth: the periods and the bodies written here with SQL,
 // and the rule of the spec (provenance `all` on day d). A row of `prune_kept` (docs/spec/data.md#prune-kept)
 // takes its own body out of the count and names it: the body of D with the insert day D, and nothing with another day.
 #[tokio::test]
@@ -1472,9 +1557,13 @@ async fn provenance_off_days_left_out() {
         body(&db, day, byte).await;
     }
     let today = D + 3;
-    for full in [false, true] {
+    for (today, full, faults) in [(D + 2, false, 1), (today, true, 2)] {
         let (exit, doc) = doctor_on(&db, today, full).await;
-        assert_eq!((exit, record_checks(&doc)), (3, (0, 2)), "--full {full}");
+        assert_eq!(
+            (exit, record_checks(&doc)),
+            (3, (0, faults)),
+            "--full {full}"
+        );
     }
     assert_eq!(check_closed(&db, today).await, vec![D, D + 1, D + 2]);
     let stored: Vec<(Day, i64)> = stored_rows(&db)
@@ -1496,6 +1585,16 @@ async fn provenance_off_days_left_out() {
         assert_eq!((exit, record_checks(&doc)), (3, (0, faults)), "{day}");
         assert_eq!(doc.events_kept_by_prune, Some(kept));
     }
+    // Doctor is no job: its reads of `prune_kept` are in the CPU share of the reads too (docs/spec/flow.md#jobs-limits).
+    let shares: Vec<String> = db
+        .query_log(
+            "SELECT DISTINCT Settings['workload'] FROM system.query_log \
+             WHERE current_database = ? AND type = 'QueryFinish' AND query_kind = 'Select' \
+               AND has(tables, concat(current_database, '.prune_kept')) AND query LIKE '%FROM prune_kept FINAL%'",
+            1,
+        )
+        .await;
+    assert_eq!(shares, ["reads_operator"]);
 }
 
 /// Breaks the first active part of `table` on disk and loads the table again, as a server start after a lost write
@@ -1572,7 +1671,7 @@ async fn detached_record_part() {
         .unwrap();
     assert_eq!(doctor(&db).await.1.detached_parts, Some(0));
 
-    ch.query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+    ch.query("INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd')")
         .execute()
         .await
         .unwrap();
@@ -1607,7 +1706,7 @@ async fn detached_record_part() {
 async fn break_a_part_waits_for_a_detached_parts_read() {
     let db = TempDb::new().await;
     db.clickhouse()
-        .query("INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd', 20796)")
+        .query("INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('t', 'x', 1, 1, 'abcd', 'abcd')")
         .execute()
         .await
         .unwrap();
@@ -1940,40 +2039,9 @@ async fn detached_read_denied_is_an_error() {
     assert_eq!(e.exit_code(), 2);
 }
 
-// Property (race): while a prune action is `running` in `prune_log` (here one killed after its step 2: the sightings
-// of the months before M dropped, their events not yet), `check_day` stores no row, since its counts hold what the
-// action removed in part; after the action is finished, the same day is stored with 0. Source of truth: the `running`
-// row of the real prune, the record of `setup` (every body with its sightings, insert day D), and
-// docs/spec/data.md#prune-restart.
-#[tokio::test]
-async fn check_day_waits_for_a_running_prune() {
-    let (db, _, _) = super::prune::setup().await;
-    let m = super::prune::month(super::prune::M);
-    prune::before_with(
-        &another_store(&db).await,
-        m,
-        History::LiveOnly,
-        Hooks::killed(2),
-    )
-    .await
-    .unwrap();
-    assert_eq!(closed_days(db.store(), D + 1).await.unwrap(), vec![D]);
-    assert_eq!(
-        check_day(db.store(), D, SystemTime::now(), SHARE_6GB)
-            .await
-            .unwrap(),
-        None
-    );
-    assert_eq!(stored_rows(&db).await, Vec::new());
-
-    prune::finish_running(db.store()).await.unwrap();
-    assert_eq!(check_closed(&db, D + 1).await, vec![D]);
-    assert!(stored_rows(&db).await.iter().all(|(_, _, v)| *v == 0));
-}
-
 /// The memory limit of each read of a record check in the query log of `db`, in the order the reads started:
-/// `("parts", limit)` for the count of the rows of its parts, `("day", limit)` for a read of `check_day`,
-/// `("doctor", limit)` for one of doctor, the limit "" for a read that set none; once there are `n`.
+/// `("parts", limit)` for the count of the rows of its parts, `("doctor", limit)` for one of the faults, the limit ""
+/// for a read that set none; once there are `n`.
 async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
     db.query_log(
         &format!(
@@ -1986,20 +2054,17 @@ async fn check_limits(db: &TempDb, n: usize) -> Vec<(String, String)> {
     .await
 }
 
-/// A read of a record check in `system.query_log`: the count of the rows of its parts, a read of `check_day`, or a
-/// read of doctor.
+/// A read of a record check in `system.query_log`: the count of the rows of its parts, or a read of the faults.
 const CHECK_READ: &str = "(startsWith(query, 'SELECT toUInt16(bitAnd(') \
-     OR startsWith(query, 'SELECT count() FROM (SELECT') \
      OR startsWith(query, 'SELECT created_at, id FROM sightings WHERE') \
      OR startsWith(query, 'SELECT DISTINCT created_at, id FROM events WHERE'))";
-/// The kind of a `CHECK_READ`: "parts", "day" or "doctor".
-const READ_KIND: &str = "multiIf(startsWith(query, 'SELECT toUInt16'), 'parts', \
-     startsWith(query, 'SELECT count() FROM (SELECT'), 'day', 'doctor')";
+/// The kind of a `CHECK_READ`: "parts" or "doctor".
+const READ_KIND: &str = "if(startsWith(query, 'SELECT toUInt16'), 'parts', 'doctor')";
 
-// Property: each read of the two record checks, by `check_day` and by doctor on the open days, the count of the rows
-// of its parts included, carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"` (1.19 GB), 8 GB at
-// `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's own
-// `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
+// Property: each read of the two record checks by doctor on the open days, the count of the rows of its parts included,
+// carries the memory limit min(8 GB, ClickHouse share / 2) in its own settings: half the share at `memory = "6GB"`
+// (1.19 GB), 8 GB at `"32GB"`, and 8 GB for a doctor with no checked configuration file. Source of truth: ClickHouse's
+// own `system.query_log` (`Settings`), the shares of docs/spec/config.md#shares (2.39 GB and 18.51 GB in its table) and
 // the rule of docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_memory_follows_the_share() {
@@ -2021,14 +2086,6 @@ async fn check_memory_follows_the_share() {
         (None, 8_000_000_000),
     ] {
         let limit = limit.to_string();
-        if let Some(share) = share {
-            let values = check_day(db.store(), D, SystemTime::now(), share)
-                .await
-                .unwrap()
-                .map(|checks| checks.map(|c| c.value));
-            assert_eq!(values, Some([1, 1]));
-            want.extend(["parts", "day", "parts", "day"].map(|r| (r.to_owned(), limit.clone())));
-        }
         // Today is D: day D is open, so doctor reads it on the record.
         let doc = run_with(
             db.store(),
@@ -2050,26 +2107,13 @@ async fn check_memory_follows_the_share() {
 }
 
 // Property (restricted, hostile input): a check that needs more memory than its limit fails as its own query, with a
-// line that names the limit, and stores no row. The share 0, whose half ClickHouse would read as no limit, gives the
-// least limit, 1 B, over which every read goes. The same check at the share of `"6GB"` then stores its row. Source of
-// truth: the engine's own error (`MEMORY_LIMIT_EXCEEDED`, code 241), the fault seeded here with SQL on D, and
-// docs/spec/data.md#write-chain.
+// line that names the limit. The share 0, whose half ClickHouse would read as no limit, gives the least limit, 1 B,
+// over which every read goes. Source of truth: the engine's own error (`MEMORY_LIMIT_EXCEEDED`, code 241), the fault
+// seeded here with SQL on D, and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn check_over_its_memory_fails_alone() {
     let db = TempDb::new().await;
     lone_sighting(&db, D, 0xa1).await;
-    let e = check_day(db.store(), D, SystemTime::now(), 0)
-        .await
-        .unwrap_err();
-    let text = e.to_string();
-    assert!(
-        text.contains("check sightings_without_event of 2026-12-09 with a memory limit of 1 B")
-            && text.contains("MEMORY_LIMIT_EXCEEDED"),
-        "{text}"
-    );
-    assert_eq!(e.exit_code(), 1);
-    assert_eq!(stored_rows(&db).await, Vec::new());
-
     let e = run_with(
         db.store(),
         Args {
@@ -2084,18 +2128,6 @@ async fn check_over_its_memory_fails_alone() {
     assert!(
         text.contains("count the events") && text.contains("maximum: 1.00 B"),
         "{text}"
-    );
-
-    check_day(db.store(), D, SystemTime::now(), SHARE_6GB)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(
-        stored_rows(&db).await,
-        vec![
-            (D, "events_without_sighting".to_owned(), 0),
-            (D, "sightings_without_event".to_owned(), 1),
-        ]
     );
 }
 
@@ -2280,8 +2312,8 @@ async fn epochs_between_the_parts_are_no_fault() {
 // fault of each check counted once and each read under its limit. 500 k keys of one second that share their first 8
 // bytes are one bucket that no smaller bucket splits: at a share of 100 MB their read needs more than its limit of
 // 50 MB (173 MB measured) and fails as its own query (`MEMORY_LIMIT_EXCEEDED`, code 241) with a line that names the
-// check and the limit, and `check_day` stores no row. Source of truth: the faults seeded here with SQL, the engine's
-// own error and `system.query_log`, and docs/spec/data.md#write-chain.
+// check and the limit. Source of truth: the faults seeded here with SQL, the engine's own error and
+// `system.query_log`, and docs/spec/data.md#write-chain.
 #[tokio::test]
 async fn one_second_split_by_ids() {
     let db = TempDb::new().await;
@@ -2310,17 +2342,13 @@ async fn one_second_split_by_ids() {
         "eight",
     )
     .await;
-    let e = check_day(db.store(), D, SystemTime::now(), 100_000_000)
-        .await
-        .unwrap_err();
+    let e = doctor_at_share(db.store(), 100_000_000).await.unwrap_err();
     let text = e.to_string();
     assert!(
-        text.contains(
-            "check sightings_without_event of 2026-12-09 with a memory limit of 50000000 B"
-        ) && text.contains("MEMORY_LIMIT_EXCEEDED"),
+        text.contains("read the sightings without event with a memory limit of 50000000 B")
+            && text.contains("MEMORY_LIMIT_EXCEEDED"),
         "{text}"
     );
-    assert_eq!(stored_rows(&db).await, Vec::new());
 }
 
 /// A record of D written by collect with no closed day stored: `epochs` acknowledged epochs 2 s apart, each with `per`
@@ -2729,9 +2757,18 @@ async fn journal_rows(db: &TempDb) -> Vec<(i64, i32, i32, Vec<u8>)> {
 }
 
 /// Doctor as the ClickHouse user `user`, with no bound on its wait.
-async fn doctor_as(db: &TempDb, user: &str) -> Result<OpsReport, bigbrotr_store::Error> {
+/// Doctor as the ClickHouse user `user`, on the insert day `today`.
+async fn doctor_as(
+    db: &TempDb,
+    user: &str,
+    today: Day,
+) -> Result<OpsReport, bigbrotr_store::Error> {
     let store = db.store_as(user).await;
-    run_with(&store, Args::waiting(NO_BOUND))
+    let args = Args {
+        today,
+        ..Args::waiting(NO_BOUND)
+    };
+    run_with(&store, args)
         .await
         .map(|d| OpsReport::Doctor(Box::new(d)))
 }
@@ -2759,7 +2796,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     let (rows, data) = (journal_rows(&db).await, data_counts(&db).await);
     assert_eq!(rows.len(), 1);
 
-    let report = doctor_as(&db, "collect").await.unwrap();
+    let report = doctor_as(&db, "collect", D + 1).await.unwrap();
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     assert_eq!(truth(&db).await, (0, vec![cut_text(2, 5)]));
     assert_eq!(cut_warnings(&report), [cut_text(2, 5)]);
@@ -2793,7 +2830,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     let mut second = db.writer().await;
     half_written_at(&db, &mut second, &events[25..], relays[1], 3).await;
     release(&db).await;
-    let report = doctor_as(&db, "collect").await.unwrap();
+    let report = doctor_as(&db, "collect", D + 1).await.unwrap();
     assert_eq!(counts(&report), Invariants::default().list().to_vec());
     let want = vec![cut_text(2, 5), cut_text(3, 3)];
     assert_eq!(truth(&db).await, (0, want.clone()));
@@ -2874,7 +2911,7 @@ async fn journal_row_hides_only_its_cut_bodies() {
         .await
         .unwrap();
     let e = OpsCmd::Doctor {
-        full: false,
+        full: true,
         strict: false,
         report: false,
         facts: Default::default(),
@@ -3145,7 +3182,12 @@ async fn waits_for_a_running_chain_insert() {
     .await;
 
     let collect = db.store_as("collect").await;
-    let e = run_with(&collect, Args::waiting(Duration::ZERO))
+    // The insert day of these bodies is open, so doctor reads it.
+    let on_the_day = |wait| Args {
+        today: D,
+        ..Args::waiting(wait)
+    };
+    let e = run_with(&collect, on_the_day(Duration::ZERO))
         .await
         .unwrap_err();
     assert!(
@@ -3162,7 +3204,7 @@ async fn waits_for_a_running_chain_insert() {
     // and the run still going: the wait has seen the insert at a poll and goes on.
     let before = processes_reads(&db, "collect").await;
     let mut run = tokio::spawn(async move {
-        run_with(&collect, Args::waiting(NO_BOUND))
+        run_with(&collect, on_the_day(NO_BOUND))
             .await
             .map(|d| OpsReport::Doctor(Box::new(d)))
     });
@@ -3214,7 +3256,7 @@ async fn foreign_query_is_no_chain_insert() {
 
     let report = within(
         "doctor ends beside the queries of reader",
-        doctor_as(&db, "collect"),
+        doctor_as(&db, "collect", D),
     )
     .await
     .unwrap();
@@ -3250,13 +3292,14 @@ async fn no_processes_read_is_an_error() {
             if source.to_string().contains("(ACCESS_DENIED)") && source.to_string().contains(table))
     };
 
-    let e = doctor_as(&db, "census").await.unwrap_err();
+    let e = doctor_as(&db, "census", D).await.unwrap_err();
     assert!(denied(&e, "system.processes"), "{e}");
 
     let collect = another_store(&db).await;
     let collect = collect.collect_lock().await.unwrap();
     let mut writer = db.writer().await;
-    let run = doctor_at_batch_as(&db, db.store_as("census").await, NO_BOUND).await;
+    let census = db.store_as("census").await;
+    let run = doctor_at_batch_as(&db, census, Args::waiting(NO_BOUND)).await;
     db.postgres().batch_execute("COMMIT").await.unwrap();
     let e = within(
         "doctor ends beside a collect that acknowledges one epoch after the other",

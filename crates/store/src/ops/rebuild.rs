@@ -7,10 +7,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio_postgres::{Client, GenericClient};
 
-use super::bulk::Ids;
-use super::{Hooks, REBUILT, open_postgres};
+use super::bulk::{self, Ids};
+use super::{Hooks, PER_PARTITION, REBUILT, open_postgres};
 use crate::disk::DiskFreeMin;
-use crate::governor::{self, Bulk};
+use crate::governor::{self, Turns};
 use crate::pg::Again;
 use crate::pg::rows::derived::{self, Derived, State};
 use crate::pg::rows::marked_day::{self, Locator};
@@ -31,21 +31,29 @@ pub(super) struct Rows {
     tbl: Locator,
     /// The epoch of a row of `by_arrival` as an expression over `ins`; empty for the other locators, which have none.
     epoch: String,
+    /// The last insert day that `by_arrival` no longer holds; 0 for the other locators, which hold every day.
+    gone: i32,
 }
 
 impl Rows {
     pub(super) async fn of(pg: &impl GenericClient, tbl: Locator) -> Result<Rows, Error> {
-        let epoch = match tbl {
-            Locator::ByArrival => last_epochs(pg).await?,
-            Locator::IdIndex | Locator::Tags | Locator::ByTime | Locator::ByAuthor => String::new(),
+        let (epoch, gone) = match tbl {
+            Locator::ByArrival => {
+                let row = derived::get(pg, tbl.as_str()).await?;
+                (last_epochs(pg).await?, row.map_or(0, |row| row.rolled))
+            }
+            Locator::IdIndex | Locator::Tags | Locator::ByTime | Locator::ByAuthor => {
+                (String::new(), 0)
+            }
         };
-        Ok(Rows { tbl, epoch })
+        Ok(Rows { tbl, epoch, gone })
     }
 
     /// The statement that inserts the rows of the rows of `events` that `filter` keeps: those that the chain writes for
     /// these body rows, but the epoch of `by_arrival` (`last_epochs`). `tags` holds the single-letter tags with a value,
-    /// NIP-01's `[A-Za-z]`, that the row keeps at its level. The prefixes are the first bytes of the id and the pubkey. A
-    /// row already there has the same key, and the two merge (`ReplacingMergeTree`).
+    /// NIP-01's `[A-Za-z]`, that the row keeps at its level: of the row that wins (`FINAL`), as a lowered row beside
+    /// its old one has fewer tags (docs/spec/data.md#marked-gone). The prefixes are the first bytes of the id and the
+    /// pubkey. A row already there has the same key, and the two merge (`ReplacingMergeTree`).
     pub(super) fn insert(&self, filter: &str) -> String {
         let arrival = format!(
             "{}, substring(id, 1, 8), kind, created_at, substring(pubkey, 1, 4)",
@@ -59,9 +67,9 @@ impl Rows {
                 "events",
             ),
             Locator::Tags => (
-                "name, value, created_at, kind, pk4, id4, ins",
-                "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins",
-                "events ARRAY JOIN tags AS tag",
+                "name, value, created_at, kind, pk4, id4",
+                "tag[1], tag[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4)",
+                "events FINAL ARRAY JOIN tags AS tag",
             ),
             Locator::ByTime => (
                 "kind, created_at, id8, pk4",
@@ -79,15 +87,32 @@ impl Rows {
                 "events",
             ),
         };
-        let tags_only = if tbl == Locator::Tags {
-            " AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$')"
-        } else {
-            ""
+        let own = match tbl {
+            Locator::Tags => {
+                format!(" AND length(tag) >= 2 AND match(tag[1], '^[A-Za-z]$') {PER_PARTITION}")
+            }
+            // The bodies of one month can have arrived in any week.
+            Locator::ByArrival => format!(
+                " AND ins > {} SETTINGS max_partitions_per_insert_block = 0",
+                self.gone
+            ),
+            Locator::IdIndex | Locator::ByTime | Locator::ByAuthor => String::new(),
         };
         format!(
-            "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){tags_only}",
+            "INSERT INTO {} ({columns}) SELECT {select} FROM {from} WHERE ({filter}){own}",
             tbl.as_str()
         )
+    }
+
+    /// `insert` for the rows in some parts of `events` alone, which `filter` names. The row that wins can be in another
+    /// part, so `tags` reads every row of their keys.
+    pub(super) fn insert_of_parts(&self, filter: &str) -> String {
+        match self.tbl {
+            Locator::Tags => self.insert(&format!(
+                "(kind, pubkey, created_at, id) IN (SELECT kind, pubkey, created_at, id FROM events WHERE {filter})"
+            )),
+            _ => self.insert(filter),
+        }
     }
 }
 
@@ -179,12 +204,35 @@ pub async fn run(
     run_with(store, tbl, disk_free_min, progress, Hooks::default()).await
 }
 
+/// `run` that takes a turn of `turns` for each month, so a job of this process that waits for one goes between two.
+pub async fn run_in_turns(
+    store: &Store,
+    tbl: Locator,
+    disk_free_min: DiskFreeMin,
+    turns: &Turns,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+) -> Result<Rebuild, Error> {
+    let hooks = Hooks::default();
+    steps(store, tbl, disk_free_min, Some(turns), progress, hooks).await
+}
+
 /// `run` with the hooks of a test at its `Step`s. A `Kill` returns there as a kill of the role would: the lock goes
 /// with its session, `state` stays `rebuilding` and the `job` row `running`, and the next run starts again from step 1.
 pub async fn run_with(
     store: &Store,
     tbl: Locator,
     disk_free_min: DiskFreeMin,
+    progress: &mut (dyn FnMut(&MonthDone) + Send),
+    hooks: Hooks<'_, Step>,
+) -> Result<Rebuild, Error> {
+    steps(store, tbl, disk_free_min, None, progress, hooks).await
+}
+
+async fn steps(
+    store: &Store,
+    tbl: Locator,
+    disk_free_min: DiskFreeMin,
+    turns: Option<&Turns>,
     progress: &mut (dyn FnMut(&MonthDone) + Send),
     mut hooks: Hooks<'_, Step>,
 ) -> Result<Rebuild, Error> {
@@ -204,6 +252,7 @@ pub async fn run_with(
     lock.state(store, tbl, State::Rebuilding).await?;
     lock.prove().await?;
     let ch = store.clickhouse();
+    let limited = bulk::limited(ch);
     let ids = Ids::of(ch).await?;
     ch.query(&format!("TRUNCATE TABLE {} {NO_DROP_LIMIT}", tbl.as_str()))
         .execute()
@@ -230,16 +279,21 @@ pub async fn run_with(
         .map_err(ch_error("read the months of events"))?;
     // Step 4: one statement per month, every row of `events` in it, with no `ins` limit and no token.
     for (i, month) in months.iter().enumerate() {
-        while governor::go_ahead(store, disk_free_min).await != Bulk::MayStart {
-            hooks.reached(|s| *s == Step::Waiting).await;
-            tokio::time::sleep(GO_AHEAD_POLL).await;
-        }
+        let _turn = loop {
+            match governor::may_start(store, disk_free_min, turns).await {
+                Ok(turn) => break turn,
+                Err(_) => {
+                    hooks.reached(|s| *s == Step::Waiting).await;
+                    tokio::time::sleep(GO_AHEAD_POLL).await;
+                }
+            }
+        };
         if hooks.halted(|s| *s == Step::Month(i)).await {
             return Ok(Rebuild::Done(doc));
         }
         lock.prove().await?;
         let start = Instant::now();
-        ids.tag(ch.query(&rows.insert("_partition_id = ?")), "rebuild")
+        ids.tag(limited.query(&rows.insert("_partition_id = ?")), "rebuild")
             .bind(month)
             .execute()
             .await
@@ -262,8 +316,63 @@ pub async fn run_with(
     Ok(Rebuild::Done(doc))
 }
 
+/// The days of a partition of `by_arrival`, counted from 1970-01-01.
+const WEEK: i64 = 7;
+
+/// Removes from `by_arrival` the weeks that ended `days` days before `now` or earlier
+/// (docs/spec/data.md#arrival-window), and returns how many. The newest week that has rows stays at any age: the
+/// position at the end of the data is in it, and a client that waits there missed nothing. The day goes to `derived`
+/// first, so a walk that starts from now on refuses the positions that lose their rows; a run that stops after it
+/// leaves rows that no walk reads, for the next one. While a rebuild of the table runs nothing goes: it writes the rows
+/// after the day that it read at its start.
+pub async fn trim_arrivals(store: &Store, days: u32, now: SystemTime) -> Result<u64, Error> {
+    let tbl = Locator::ByArrival;
+    let ch = store.clickhouse();
+    let mut weeks: Vec<i64> = ch
+        .query(
+            "SELECT DISTINCT toInt64(partition) AS week FROM system.parts \
+             WHERE database = currentDatabase() AND table = ? AND active ORDER BY week",
+        )
+        .bind(tbl.as_str())
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the weeks of by_arrival"))?;
+    let today = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() / 86_400;
+    let first = i64::try_from(today).unwrap_or(0) - i64::from(days);
+    let kept = first.div_euclid(WEEK).min(weeks.pop().unwrap_or(0));
+    weeks.retain(|week| *week < kept);
+    if weeks.is_empty() {
+        return Ok(0);
+    }
+    let name = job_name(tbl);
+    let Some(lock) = Lock::take(store, &name).await? else {
+        return Ok(0);
+    };
+    let mut row = match derived::get(&lock.0, tbl.as_str()).await? {
+        Some(row) => row,
+        None => with_state(&lock.0, tbl, State::Ok).await?,
+    };
+    let gone = i32::try_from(kept * WEEK - 1).unwrap_or(i32::MAX);
+    if row.rolled < gone {
+        row.rolled = gone;
+        copy_state(store, &row).await?;
+        derived::put(&lock.0, &row).await?;
+    }
+    for week in &weeks {
+        lock.prove().await?;
+        ch.query(&format!(
+            "ALTER TABLE by_arrival DROP PARTITION ID '{week}' {NO_DROP_LIMIT}"
+        ))
+        .execute()
+        .await
+        .map_err(ch_error(format!("remove the week {week} of by_arrival")))?;
+    }
+    lock.release(&name).await?;
+    Ok(crate::count(weeks.len()))
+}
+
 /// The job lock and the `job` rows of the rebuild of `tbl`.
-pub(super) fn job_name(tbl: Locator) -> String {
+pub(crate) fn job_name(tbl: Locator) -> String {
     format!("rebuild:{}", tbl.as_str())
 }
 
@@ -335,8 +444,8 @@ pub(super) async fn lost(
 }
 
 /// The tables of `derived` that no rebuild of the record gives: they hold what a pass or a day printed
-/// (docs/spec/statistics.md#rebuild, "When a table is rebuilt"). `marked` is a step with no table.
-const NOT_REBUILT: [&str; 4] = ["rank", "rank_runs", "headline_log", "marked"];
+/// (docs/spec/statistics.md#rebuild, "When a table is rebuilt").
+const NOT_REBUILT: [&str; 3] = ["rank", "rank_runs", "headline_log"];
 
 /// The statistics tables that an event of the whole record makes due (`queue_statistics`), in the order of their names.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -492,19 +601,44 @@ impl Lock {
         tx.commit().await.map_err(at())
     }
 
-    /// Frees the lock before the session ends, so the next run of this process takes it at once.
+    /// Frees the lock before the session ends, so the next run of this process takes it at once. An error when this
+    /// session did not hold it: then another rebuild can have run beside this one.
     async fn release(self, name: &str) -> Result<(), Error> {
         self.0
-            .query_one("SELECT pg_advisory_unlock(hashtext($1))", &[&name])
+            .batch_execute(&format!(
+                "DO $$ BEGIN IF NOT pg_advisory_unlock(hashtext('{name}')) THEN \
+                 RAISE EXCEPTION 'this session did not hold {name}'; END IF; END $$"
+            ))
             .await
-            .map_err(pg_error(format!("free the job lock {name}")))?;
-        Ok(())
+            .map_err(pg_error(format!("free the job lock {name}")))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::shown;
+    #![allow(clippy::unwrap_used)]
+
+    use super::{Lock, shown};
+    use crate::testkit::TempDb;
+
+    // Property: the lock of a rebuild is freed once: the next take gets it, and a session that lost it gives an error
+    // at its release and not a clean end. Source of truth: the answer of `pg_advisory_unlock` on another session.
+    #[tokio::test]
+    async fn a_release_of_a_lost_lock_is_an_error() {
+        const NAME: &str = "rebuild:by_time";
+        let db = TempDb::new().await;
+        let lock = Lock::take(db.store(), NAME).await.unwrap().unwrap();
+        assert!(Lock::take(db.store(), NAME).await.unwrap().is_none());
+        lock.release(NAME).await.unwrap();
+        let lost = Lock::take(db.store(), NAME).await.unwrap().unwrap();
+        lost.0
+            .execute("SELECT pg_advisory_unlock_all()", &[])
+            .await
+            .unwrap();
+        let error = lost.release(NAME).await.unwrap_err();
+        assert!(error.to_string().contains(NAME), "{error}");
+        Lock::take(db.store(), NAME).await.unwrap().unwrap();
+    }
 
     // Property: a partition id reads as its month, and the overflow partitions by their range. Source of truth: the
     // partition expression of docs/spec/data.md#events (0 before 2020, 1 from 2040).

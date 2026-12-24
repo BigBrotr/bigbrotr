@@ -6,6 +6,7 @@ use std::ops::RangeInclusive;
 
 use bigbrotr_core::doc::Provenance;
 use bigbrotr_core::policy::{KindClass, Kinds, Selector};
+use bigbrotr_core::url::Network;
 use bigbrotr_core::{Kind, KindPolicy, Level};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -22,10 +23,11 @@ pub struct ConfigStart {
     /// The sha256 of the normalized `[collect]` table.
     pub config_hash: [u8; 32],
     pub provenance: Provenance,
-    /// The effective level per kind rule, kept as its JSON text.
+    /// The effective level per kind rule, and `content_max` in bytes when the file sets one, kept as its JSON text.
     pub levels: Value,
     /// The oldest `created_at` that history asks for; 0: all, `u64::MAX`: none.
     pub since: u64,
+    pub networks: Vec<Network>,
 }
 
 /// What history asks for with one configuration.
@@ -47,6 +49,7 @@ struct Row {
     provenance: i8,
     levels: String,
     since: u64,
+    networks: Vec<&'static str>,
 }
 
 impl Store {
@@ -64,6 +67,7 @@ impl Store {
             },
             levels: start.levels.to_string(),
             since: start.since,
+            networks: start.networks.iter().map(|n| n.as_str()).collect(),
         };
         let mut insert = self
             .clickhouse()
@@ -111,13 +115,17 @@ pub(crate) async fn asked_at(ch: &Reading, cut: u16) -> Result<Option<Asked>, Er
     }))
 }
 
-/// The level of each kind by `levels` of a `config_log` row (docs/spec/data.md#small-record). `None` for a text that
+/// The level of each event by `levels` of a `config_log` row (docs/spec/data.md#small-record). `None` for a text that
 /// gives no level to some kind.
 pub fn policy(levels: &str) -> Option<KindPolicy> {
     let levels: Map<String, Value> = serde_json::from_str(levels).ok()?;
-    let mut default = None;
+    let (mut default, mut content_max) = (None, None);
     let mut rules = Vec::new();
     for (left, right) in &levels {
+        if left == CONTENT_MAX {
+            content_max = Some(u32::try_from(right.as_u64()?).ok()?);
+            continue;
+        }
         let level = level(right.as_str()?)?;
         if left == "default" {
             default = Some(level);
@@ -125,8 +133,12 @@ pub fn policy(levels: &str) -> Option<KindPolicy> {
             rules.push((selector(left)?, level));
         }
     }
-    KindPolicy::new(&rules, default?).ok()
+    let policy = KindPolicy::new(&rules, default?).ok()?;
+    Some(policy.with_content_max(content_max))
 }
+
+/// The member of `levels` that is no level: the limit in bytes of docs/spec/config.md#content-max.
+pub const CONTENT_MAX: &str = "content_max";
 
 fn level(name: &str) -> Option<Level> {
     Some(match name {

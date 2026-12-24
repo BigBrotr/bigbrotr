@@ -49,16 +49,75 @@ fn events() -> Vec<(Ev, Vec<String>)> {
         ),
         (
             with(1, &[&["e", &id]]),
-            vec![own("note=reply"), own("tag=e")],
+            vec![format!("cited=r{id}"), own("note=reply"), own("tag=e")],
         ),
         (
             with(1, &[&["e", &id, "", "mention"], &["e", &id, "", "root"]]),
-            vec![own("note=reply"), own("tag=e")],
+            vec![format!("cited=r{id}"), own("note=reply"), own("tag=e")],
         ),
         (
             with(1, &[&["q", &id], &["e", &id, "", "mention"]]),
-            vec![own("note=quote"), own("tag=e"), own("tag=q")],
+            vec![
+                format!("cited=q{id}"),
+                own("note=quote"),
+                own("tag=e"),
+                own("tag=q"),
+            ],
         ),
+        // the event that an event refers to: the parent by its marker, each quote of an event, the last e tag of a
+        // reaction, the first one of a repost and of a zap receipt; a text that is no id names none, and other kinds none
+        (
+            with(
+                1,
+                &[
+                    &["e", &third, "", "reply"],
+                    &["e", &other, "", "root"],
+                    &["q", &id],
+                    &["q", &other],
+                    &["q", "30023:x:y"],
+                ],
+            ),
+            vec![
+                format!("cited=q{id}"),
+                format!("cited=q{other}"),
+                format!("cited=r{third}"),
+                own("note=reply"),
+                own("tag=e"),
+                own("tag=q"),
+            ],
+        ),
+        (
+            with(1111, &[&["E", &other], &["e", &id], &["q", &third]]),
+            vec![
+                format!("cited=q{third}"),
+                format!("cited=r{id}"),
+                own("tag=E"),
+                own("tag=e"),
+                own("tag=q"),
+            ],
+        ),
+        (
+            with(7, &[&["e", &other], &["e", &id], &["e", "note1x"], &["e"]]).text("+"),
+            vec![format!("cited=+{id}"), own("reaction=+"), own("tag=e")],
+        ),
+        (
+            with(6, &[&["e", &id], &["e", &other], &["q", &third]]),
+            vec![format!("cited=x{id}"), own("tag=e"), own("tag=q")],
+        ),
+        (
+            with(16, &[&["e", &id]]),
+            vec![format!("cited=x{id}"), own("tag=e")],
+        ),
+        (
+            with(9735, &[&["e", &id], &["e", &other]]),
+            vec![format!("cited=z{id}"), own("tag=e")],
+        ),
+        (
+            with(1111, &[&["e", &id.to_uppercase().replace('0', "A")]]),
+            vec![own("tag=e")],
+        ),
+        (with(30_023, &[&["e", &id]]), vec![own("tag=e")]),
+        (with(9735, &[&["e", &id]]).level("meta"), vec![]),
         // hashtags: in lower case, each once, cut at 64 characters, and only of a note; none of a tag with no value
         (
             with(
@@ -203,6 +262,7 @@ fn events() -> Vec<(Ev, Vec<String>)> {
         (ev(7).text("+").level("lean"), vec![]),
         (with(1, &[&["t", "x"]]).text(&nsec).level("meta"), vec![]),
         (with(1059, &[&["p", &other], &["client", "x"]]), vec![]),
+        (with(445, &[&["h", "x"], &["client", "x"]]), vec![]),
         // 5,000 tags
         (
             many.iter().fold(ev(1), |ev, word| ev.tag(&["t", word])),
@@ -224,10 +284,13 @@ fn events() -> Vec<(Ev, Vec<String>)> {
         .collect()
 }
 
-/// The facets that `day_new` holds: the id, then each value in the order of the text, a tab as `<tab>`.
+/// The facets that `day_new` holds: the id, then each value in the order of the text, a key and an id in hex and a tab as
+/// `<tab>`.
 async fn facets(rig: &Rig) -> Vec<String> {
-    let sql = "SELECT lower(hex(id)), arrayStringConcat(arraySort(arrayMap(f -> concat(f.1, '=', \
-                 if(f.1 IN ('reacted', 'reported'), lower(hex(f.2)), replaceAll(f.2, '\\t', '<tab>'))), facets)), '|') \
+    let sql = "SELECT lower(hex(id)), arrayStringConcat(arraySort(arrayMap(f -> concat(f.1, '=', multiIf( \
+                 f.1 IN ('reacted', 'reported'), lower(hex(f.2)), \
+                 f.1 = 'cited', concat(substring(f.2, 1, 1), lower(hex(substring(f.2, 2)))), \
+                 replaceAll(f.2, '\\t', '<tab>'))), facets)), '|') \
                FROM day_new ORDER BY id";
     rig.read(sql).await
 }
@@ -282,7 +345,42 @@ async fn facets_of_each_event() {
     assert_eq!(rig.read(left).await, [format!("{} 0 0", expected.len())]);
 }
 
-// Property: only the send for the content kinds reads the column `content`; the send for every other kind reads none, so
+// stats::day_new_reads_winner. Property: an event with a `full` row and a lowered `meta` row, which no merge has
+// joined, has in `day_new` the level and the tags of the lowered row and no facet, in the day job as in a rebuild; an
+// event with a
+// `meta` row that is not lowered has those of its `full` row. Source of truth: docs/spec/data.md#events (the version
+// rule), the rows written here.
+#[tokio::test]
+async fn day_new_reads_winner() {
+    let rig = Rig::new().await;
+    rig.ch("SYSTEM STOP MERGES events").await;
+    let of = |n: u64| Ev::new(30_023, &me(), T + n, &hex32(0xf0, n), D).tag(&["d", "a"]);
+    let full: Vec<Ev> = (1..=2)
+        .map(|n| of(n).tag(&["t", "x"]).text("text"))
+        .collect();
+    rig.write(&full).await;
+    for (e, lowered) in full.iter().zip([1, 0]) {
+        rig.ch(&format!(
+            "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins, lowered) \
+             SELECT kind, pubkey, created_at, id, [['d', 'a']], content_len, 'meta', ins, {lowered} \
+             FROM events WHERE id = unhex('{}')",
+            e.id
+        ))
+        .await;
+    }
+    let rows = "SELECT toString(level), length(tags), notEmpty(facets) FROM day_new ORDER BY id";
+    pass(&rig, ONE).await;
+    assert_eq!(
+        rig.read(rows).await,
+        ["meta 1 0", "full 2 1"],
+        "the day job"
+    );
+    let ran = rebuild::run(rig.job(), &["facet_month"], Removed::Keep, after(D), ONE).await;
+    assert!(ran.unwrap().unwrap().failed.is_empty());
+    assert_eq!(rig.read(rows).await, ["meta 1 0", "full 2 1"], "a rebuild");
+}
+
+// Property: the copy of the bodies takes two sends, and only the one for the content kinds reads the column `content`, so
 // the string of a private key in a kind 30078 is no facet, and neither is that of a note stored at `lean`. Source of
 // truth: the columns that `system.query_log` names, and the kinds written here.
 #[tokio::test]
@@ -302,7 +400,7 @@ async fn content_only_for_content_kinds() {
     let sends = "SELECT has(columns, concat(current_database, '.events.content')), \
                         has(columns, concat(current_database, '.events.tags')), written_rows FROM system.query_log \
                  WHERE type = 'QueryFinish' AND query_kind = 'Insert' AND current_database = ? \
-                   AND match(query_id, '^bulk:[^:]+:day_new[.]') \
+                   AND match(query_id, '^bulk:[^:]+:day_bodies[.]') \
                  ORDER BY query_start_time_microseconds";
     let sends: Vec<(u8, u8, u64)> = rig.db.query_log(sends, 2).await;
     assert_eq!(sends, [(1, 1, 7), (0, 1, 3)]);

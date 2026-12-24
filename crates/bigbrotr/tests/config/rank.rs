@@ -18,7 +18,7 @@ const OTHER: &str = "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbf
 const SERVICE_OF_BOTH: &str = "e9b568f65de3a3e34f688b6d5b349afd51b55dd69f29ef59fe7bc9f232a4ee6e";
 
 /// The file with `tables` below its `[resources]`, and its folder of secrets with `keys`.
-fn installation(case: &str, tables: &str, keys: &[(&str, &str)]) -> (PathBuf, PathBuf) {
+pub(super) fn installation(case: &str, tables: &str, keys: &[(&str, &str)]) -> (PathBuf, PathBuf) {
     let path = named(
         &format!("rank-{case}"),
         &format!(
@@ -44,7 +44,7 @@ fn publishing(seeds: &[&str], relays: &str) -> String {
 
 /// The document of `config check` with the secrets of `folder` and, when `db` is there, its engines, and its text on a
 /// terminal.
-fn checked(
+pub(super) fn checked(
     path: &Path,
     folder: &Path,
     db: Option<&bigbrotr_store::testkit::TempDb>,
@@ -68,9 +68,9 @@ fn checked(
     (doc, text)
 }
 
-/// The lines of the block `ranking`, the heading left out.
-fn block(text: &str) -> Vec<String> {
-    let lines = text.lines().skip_while(|l| *l != "ranking").skip(1);
+/// The lines of the block `of`, the heading left out.
+pub(super) fn block(text: &str, of: &str) -> Vec<String> {
+    let lines = text.lines().skip_while(|l| *l != of).skip(1);
     lines
         .take_while(|l| l.starts_with(' '))
         .map(|l| l.trim_end().to_owned())
@@ -229,7 +229,6 @@ fn rank_publish_errors() {
 /// this test writes, and by hand 81,855 × 604 B = 49 MB.
 #[test]
 fn rank_publish_check_block() {
-    use bigbrotr_core::url::canonical;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let identity = SECRET.replace('1', "7");
     let of_identity = crate::key::parse_key(identity.as_bytes())
@@ -238,31 +237,13 @@ fn rank_publish_check_block() {
         .public_key();
     let db = runtime.block_on(async {
         let db = bigbrotr_store::testkit::TempDb::new().await;
-        for (n, (host, owner)) in [
+        for (host, owner) in [
             ("mine", hex::encode(of_identity.0)),
             ("contact", SEED.to_owned()),
             ("theirs", OTHER.to_owned()),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let url = canonical(&format!("wss://{host}.example.org")).unwrap();
-            let id = db.store().relay_id(&url, "operator").await.unwrap();
-            let relay = db.store().relays().await.unwrap();
-            let relay = relay.into_iter().find(|r| r.id == id).unwrap();
-            for sql in [
-                format!(
-                    "INSERT INTO docs (sha256, body, first_at, facts) VALUES \
-                     (toFixedString('doc{n}', 32), '{{}}', now64(3), '{{\"pubkey\":\"{owner}\"}}')"
-                ),
-                format!(
-                    "INSERT INTO checks (type, host, relay, at, status, doc, doc_norm) VALUES \
-                     ('nip11', {}, {}, now64(3), 'ok', toFixedString('doc{n}', 32), toFixedString('doc{n}', 32))",
-                    relay.host, relay.id.0
-                ),
-            ] {
-                db.clickhouse().query(&sql).execute().await.unwrap();
-            }
+        ] {
+            let facts = format!("{{\"pubkey\":\"{owner}\"}}");
+            super::publish::stated(&db, &format!("wss://{host}.example.org"), &facts).await;
         }
         db
     });
@@ -288,6 +269,11 @@ fn rank_publish_check_block() {
 
     let (doc, text) = checked(&path, &folder, Some(&db));
     assert_eq!((doc.exit(), doc.warnings.len()), (0, 0), "{text}");
+    // maintain ranks and signs, and the census sends: the build applies each key of the two tables
+    for key in ["rank.seeds", "rank.publish.enabled", "rank.publish.relays"] {
+        let row = doc.values.iter().find(|v| v.key == key).unwrap();
+        assert_eq!((row.set, row.not_applied.as_deref()), (true, None), "{key}");
+    }
     let service = format!("  service   {SERVICE}");
     let lines = |new: &str, pushed: &[&str], floor: &str| {
         let mut lines = vec![
@@ -306,7 +292,7 @@ fn rank_publish_check_block() {
     let two = ["  pushed    2 relays: wss://mine.example.org, wss://contact.example.org"];
     let unknown = "  floor     not known: no run has converged, or the runs were not read";
     assert_eq!(
-        block(&text),
+        block(&text, "ranking"),
         lines("            (new: no run has one yet)", &two, unknown)
     );
 
@@ -324,7 +310,7 @@ fn rank_publish_check_block() {
     ];
     let floor = "  floor     81,855 keys above the uniform score in run 412";
     let new = "            (new: the seeds differ from run 412)";
-    assert_eq!(block(&text), lines(new, &pushed, floor));
+    assert_eq!(block(&text, "ranking"), lines(new, &pushed, floor));
     let mut rules: Vec<(&str, Option<u32>)> = doc
         .warnings
         .iter()

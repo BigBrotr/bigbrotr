@@ -1,8 +1,9 @@
 //! The block `exposed` of `config check` (docs/spec/config.md#config-check): what this installation serves and sends
 //! with the values of the file. The numbers and the paths are those of the code that enforces them.
 
+use bigbrotr_core::doc::RouteAccess;
 use bigbrotr_query::{ANONYMOUS_MEMORY, Budget};
-use bigbrotr_serve::http::{Limits, Mark};
+use bigbrotr_serve::http::Limits;
 use bigbrotr_serve::settings::Access;
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -31,17 +32,25 @@ pub(crate) struct ExposedDoc {
     pub(crate) proxy: Option<ProxyPlan>,
 }
 
-/// What a reader without a token can take (docs/spec/api.md#budget).
+// docs/spec/api.md#budget.
+/// What a reader without a token can take.
 #[derive(Debug, Serialize, JsonSchema)]
 pub(crate) struct AnonymousPlan {
+    /// The most rows of one request.
     pub(crate) request_rows: u64,
+    /// The longest time of one request, in seconds.
     pub(crate) request_s: u64,
+    /// The most memory of one request, in bytes.
     pub(crate) request_memory_bytes: u64,
+    /// The rows that one address may read in a minute.
     pub(crate) address_rows_per_minute: u64,
+    /// The requests at once of one address.
     pub(crate) address_requests: usize,
     /// Of all addresses together.
     pub(crate) rows_per_minute: u64,
+    /// The requests at once of all addresses together.
     pub(crate) requests: usize,
+    /// The requests that may wait for a place.
     pub(crate) waiting: usize,
 }
 
@@ -58,9 +67,11 @@ pub(crate) struct ProxyPlan {
 
 /// The line `events`, in its lines on a terminal. No key changes what is served of a marked event
 /// (docs/spec/config.md#marked).
-pub(crate) const MARKED: [&str; 2] = [
+pub(crate) const MARKED: [&str; 4] = [
     "marked deleted, vanished or expired: served as they are",
     "stored, with their marks",
+    "To take their content out:",
+    "bigbrotr prune --marked --to lean",
 ];
 
 impl ExposedDoc {
@@ -77,7 +88,7 @@ impl ExposedDoc {
                 .map(|s| s.as_str().to_owned())
                 .collect(),
             needs_ops: paths
-                .filter(|(_, mark)| *mark == Mark::Ops)
+                .filter(|(_, mark)| *mark == RouteAccess::Ops)
                 .map(|(path, _)| path)
                 .collect(),
             anonymous: is_public.then(AnonymousPlan::of_serve),

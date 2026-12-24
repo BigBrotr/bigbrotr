@@ -18,7 +18,7 @@ mod addr {
     use std::task::Poll;
     use std::time::Duration;
 
-    use bigbrotr_core::refusal::{Pause, Refusal};
+    use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_core::url::{RelayUrl, canonical};
     use bigbrotr_net::addr::{
         CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, CdnError, CdnRanges, Clock, Kind,
@@ -157,7 +157,7 @@ mod addr {
                 CONNECTIONS_PER_RELAY,
             ),
             (
-                "| new connections per host, all relays of the host | the rest | lengthens its interval for that host ([census.md#pace](census.md#pace)) | 60 an hour |",
+                "| new connections per host, all relays of the host | the rest | 10 an hour, 50 where collect does not run ([census.md#host-part](census.md#host-part)) | 60 an hour |",
                 60,
                 CONNECTIONS_PER_HOST,
             ),
@@ -1493,7 +1493,10 @@ mod addr {
                 wait_s: 60
             }
         );
-        assert_eq!(table.refused(&r, Refusal::Notice, None, 0), longer);
+        assert_eq!(
+            table.refused(&r, Refusal::Notice(RateWord::Rate), None, 0),
+            longer
+        );
         assert_eq!(table.paused(&other), Some(longer));
         assert_eq!(table.ceiling(&r), REQUESTS_PER_MINUTE / 2);
 
@@ -1521,7 +1524,7 @@ mod addr {
                 })
                 .get()
         };
-        let counts: Vec<u64> = ["429", "403", "503", "rate-limited", "notice"]
+        let counts: Vec<u64> = ["429", "403", "503", "rate-limited", "notice_rate"]
             .into_iter()
             .map(count)
             .collect();

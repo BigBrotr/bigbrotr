@@ -50,6 +50,7 @@ fn job<'a>(db: &'a TempDb, url: &'a str) -> Job<'a> {
         store: db.store(),
         postgres_url: url,
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     }
 }
 

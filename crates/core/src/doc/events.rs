@@ -8,12 +8,19 @@ use super::{EventBody, Marks, Missing, Page, Stored};
 
 format_word!(EventsFormat, "bigbrotr.events/1");
 
-/// A page of events. When every kind of the filter is stored at `skip`, `items` and `next` are null and `missing`
-/// is `{"items": "not_collected"}`: an empty list would read as "none exist".
+/// A page of events. It can have fewer items than `limit`, also none, where the request budget or the most bytes of a
+/// page ended the walk early: only a null `next` is the end. When every kind of the filter is stored at `skip`, `items`
+/// and `next` are null and `missing` is `{"items": "not_collected"}`: an empty list would read as "none exist".
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct EventsDoc {
     pub format: EventsFormat,
     pub items: Option<Vec<EventItem>>,
+    // docs/spec/api.md#search.
+    /// A search matches at most this many events in the whole range of its filter: a row that a merge has not replaced yet
+    /// counts too. Absent without `search`, and where the count costs more than the page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "u64")]
+    pub matching_at_most: Option<u64>,
     /// The kinds of the filter that `[collect.kinds]` stores at `skip`; `[]` when none, and for a filter with no
     /// `kinds`.
     pub skipped_kinds: Vec<u16>,
@@ -23,6 +30,9 @@ pub struct EventsDoc {
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
     pub missing: Missing,
+    /// Unix seconds: every event of the filter with a later `created_at` is on this page or on one before it. Null when
+    /// `next` is, and on a page by arrival.
+    pub read_to: Option<u64>,
     #[serde(flatten)]
     pub page: Page,
 }
@@ -35,8 +45,8 @@ pub struct EventItem {
     pub event: EventBody,
     pub level: Stored,
     pub marks: Marks,
-    /// The time `w` of the epoch of its `by_arrival` row; only on a page by arrival, absent on a page by
-    /// `created_at` (docs/spec/api.md#arrival).
+    // docs/spec/api.md#arrival.
+    /// The time `w` of the epoch of its `by_arrival` row; only on a page by arrival, absent on a page by `created_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "i64")]
     pub arrived_ms: Option<i64>,

@@ -39,7 +39,7 @@ ADDRESSES = 1103
 ADDRESSES_CDN = 58
 KNOWN_ADDRESSES = 11870
 KNOWN_ADDRESSES_CDN = 476
-HEALTH = {"up": 1301, "flaky": 61, "down": 120}              # of the collected relays; unknown below
+HEALTH = {"up": 1362, "down": 120}                          # of the collected relays; unknown below
 HEALTH_UNKNOWN = 0
 PAUSED = 9
 REFUSING = 3
@@ -136,7 +136,7 @@ EVENTS_MONTH = {"2025-12": 31_402_118, "2026-01": 44_120_337, "2026-02": 41_904_
 ACTIVE_MONTH = 431_877              # active authors of MONTH (the home shows it)
 ACTIVE_DAY = 61_204                 # active authors of DAY
 EVENTS_DAY = 1_993_155              # events of DAY (kind_day)
-GIFT_WRAP_KEYS = 2_940_117          # keys whose every stored event is a kind 1059 gift wrap
+ONE_TIME_KEYS = 2_940_117           # keys whose every stored event is of a kind that a fresh key signs (445, 1059)
 CITE_CUT = "cut ins ≤ 2026-12-08 · map 14 · imports 1 · config 3c1f9a02e7d4 · schema 9"
 # ---------------------------------------------------------------- relays, relay, coverage, map
 # The rows of the relay list (scope collected, sorted by seen 30 d). The relay page, the coverage page and the
@@ -153,7 +153,7 @@ RELAY_ROWS = [
     dict(url="wss://relay.primal.net", network="clearnet", health="up", rtt=71, cdn=None, software="strfry 1.0.2",
          declared=[11, 40, 50, 77], tested=[11, 77], events_30d=24_810_022, soh=(149_804, 0.006, (91_380, 52_432, 5_992)),
          removals=(0, 6_402_118), history=("2023-01", 0.99, "ok"), check="4 min", reason=None),
-    dict(url="wss://relay.nostr.band", network="clearnet", health="flaky", rtt=612, cdn=None, software="strfry 0.9.6",
+    dict(url="wss://relay.nostr.band", network="clearnet", health="up", failing=(2, 3), rtt=612, cdn=None, software="strfry 0.9.6",
          declared=[11, 45, 50, 77], tested=[11, 77], events_30d=18_604_221, soh=(37_208, 0.002, (22_697, 13_023, 1_488)),
          removals=(1_320, 4_402_117), history=("2023-05", 0.41, "interrupted"), check="3 min", reason="timeout 10:35Z"),
     dict(url="wss://nostr.wine", network="clearnet", health="up", rtt=142, cdn=None, software="nostr-rs-relay 0.9.0",

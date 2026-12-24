@@ -13,12 +13,15 @@ use serde::{Deserialize, Serialize};
 pub struct PresenceCounts {
     /// The collected relays at `at`.
     pub relays: u64,
+    /// The relays that sent the event.
     pub served: u64,
+    /// The relays that listed its id and never sent it.
     pub announced: u64,
+    /// The relays that are proven not to have it.
     pub absent: u64,
-    /// The relays among `absent` whose proof is a removal after they served the event; null before the audit
-    /// (v0.5).
+    /// The relays among `absent` whose proof is a removal after they served the event; null before the audit.
     pub gone: Option<u64>,
+    /// The relays of which nothing tells.
     pub unknown: u64,
     /// `gone` by removal cause; null with `gone`.
     pub gone_by_cause: Option<GoneByCause>,
@@ -81,7 +84,8 @@ impl TryFrom<PresenceCounts> for Presence {
     }
 }
 
-/// The five reasons of an `unknown` presence (docs/spec/api.md#presence).
+// docs/spec/api.md#presence.
+/// The five reasons of an `unknown` presence.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UnknownByReason {
     /// No closed history session covers that time.
@@ -96,13 +100,19 @@ pub struct UnknownByReason {
     pub removed: u64,
 }
 
-/// The removal causes of docs/spec/statistics.md#removal-causes.
+// docs/spec/statistics.md#removal-causes.
+/// The relays that dropped the event, by cause.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct GoneByCause {
+    /// The relays that dropped it with every older event: it was older than they keep.
     pub retention: u64,
+    /// The relays that dropped it after a newer version came.
     pub superseded: u64,
+    /// The relays that dropped it after a deletion or vanish request.
     pub deleted: u64,
+    /// The relays that dropped it after its expiration time.
     pub expired: u64,
+    /// The relays that dropped it for no cause that this installation can show.
     pub unexplained: u64,
 }
 
@@ -111,11 +121,15 @@ pub struct GoneByCause {
 pub struct WriteRelayCounts {
     /// The id of the kind 10002 version that held at `created_at`.
     pub relay_list: String,
+    /// The `created_at` of the relay list that names them, in Unix seconds.
     pub list_created_at: u64,
     /// The relays with no marker or the `write` marker.
     pub declared: u64,
+    /// The write relays that sent the event.
     pub served: u64,
+    /// The write relays that listed its id and never sent it.
     pub announced: u64,
+    /// The write relays that are proven not to have it.
     pub absent: u64,
     /// A declared relay that is not collected counts here.
     pub unknown: u64,

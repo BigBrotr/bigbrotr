@@ -6,6 +6,7 @@ pub mod backup;
 pub mod bulk;
 pub mod compact;
 pub mod doctor;
+pub mod large;
 pub mod page;
 pub mod progress;
 pub mod prune;
@@ -16,13 +17,14 @@ pub mod repair;
 pub mod restore;
 pub mod scrub;
 pub mod stop;
+pub mod text_index;
 
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{Document, SetupGap};
+use bigbrotr_core::doc::{Document, SetupGap, schema_of};
 use serde::Serialize;
 
 use self::backup::target::Target;
@@ -72,8 +74,7 @@ pub struct Checked {
 /// differs from the file collect runs with.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Facts {
-    /// `None`: the app did not read the file, or it did not pass the check. `backup run` and `backup verify` then
-    /// refuse; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
+    /// `None`: the app did not read the file, or it did not pass the check. `backup verify` then refuses; `doctor` shows no guards and reads the record checks with a memory limit of 8 GB.
     pub config: Option<Checked>,
     /// The file of `-c` for the `config` line of `doctor`; `None`: the app did not read it, or it is not there.
     pub file: Option<Box<applied::File>>,
@@ -265,52 +266,52 @@ impl OpsCmd {
         Document {
             name: "backup",
             major: 1,
-            schema: || schemars::schema_for!(backup::manifest::Manifest),
+            schema: schema_of::<backup::manifest::Manifest>,
         },
         Document {
             name: "backup.run",
             major: 1,
-            schema: || schemars::schema_for!(backup::RunDoc),
+            schema: schema_of::<backup::RunDoc>,
         },
         Document {
             name: "backup.verify",
             major: 1,
-            schema: || schemars::schema_for!(backup::verify::VerifyDoc),
+            schema: schema_of::<backup::verify::VerifyDoc>,
         },
         Document {
             name: "backups",
             major: 1,
-            schema: || schemars::schema_for!(backup::list::ListDoc),
+            schema: schema_of::<backup::list::ListDoc>,
         },
         Document {
             name: "doctor",
             major: 1,
-            schema: || schemars::schema_for!(doctor::DoctorDoc),
+            schema: schema_of::<doctor::DoctorDoc>,
         },
         Document {
             name: "reconcile",
             major: 1,
-            schema: || schemars::schema_for!(reconcile::ReconcileDoc),
+            schema: schema_of::<reconcile::ReconcileDoc>,
         },
         Document {
             name: "scrub",
             major: 1,
-            schema: || schemars::schema_for!(scrub::ScrubDoc),
+            schema: schema_of::<scrub::ScrubDoc>,
         },
         Document {
             name: "prune",
             major: 1,
-            schema: || schemars::schema_for!(prune::PruneDoc),
+            schema: schema_of::<prune::PruneDoc>,
         },
         Document {
             name: "restore",
             major: 1,
-            schema: || schemars::schema_for!(restore::RestoreDoc),
+            schema: schema_of::<restore::RestoreDoc>,
         },
         Document {
             name: "restore.plan",
             major: 1,
-            schema: || schemars::schema_for!(restore::PlanDoc),
+            schema: schema_of::<restore::PlanDoc>,
         },
     ];
 
@@ -346,6 +347,7 @@ impl OpsCmd {
                     if let Some(stop) = &stop {
                         begin(&Plan::Stop(stop.clone()));
                     }
+                    // Boxed: it alone makes the future of each command too large (`clippy::large_futures`).
                     Box::pin(doctor::run(store, full, &facts)).await
                 })
                 .await?;

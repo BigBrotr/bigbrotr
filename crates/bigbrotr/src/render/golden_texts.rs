@@ -9,13 +9,13 @@ use bigbrotr_core::doc::{
     ChecksDoc, EventDoc, EventRelaysDoc, Health, RelayDoc, RelayState, RelaysDoc, RoleState,
     SessionsDoc,
 };
-use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::relay_state::{Failing, Words};
 use bigbrotr_store::lookup::Candidates;
 use bigbrotr_store::ops::OpsReport;
 use bigbrotr_store::ops::backup::list::ListDoc;
 use bigbrotr_store::ops::doctor::{EngineState, Engines};
 use bigbrotr_store::ops::page::Page;
-use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, PruneDoc, PruneFormat};
+use bigbrotr_store::ops::prune::{ImportDoc, KindDoc, MarkedDoc, PruneDoc, PruneFormat};
 use bigbrotr_store::ops::restore::{PlanDoc, PlanFormat};
 use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde_json::{Value, json};
@@ -73,6 +73,11 @@ fn relay_references() -> Vec<Reference> {
     (largest_doc.received.last_24h, largest_doc.received.total) = (u64::MAX, u64::MAX);
     let open = largest_doc.latest.open.as_mut().unwrap();
     (open.reason_text, open.reason) = (Some(words.clone()), Some("timeout".to_owned()));
+    let asked = largest_doc.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (u64::MAX, u64::MAX, u64::MAX);
+    asked.refusals = ["429", "403", "503", "rate-limited", "notice_rate"]
+        .map(|answer| (answer.to_owned(), 1_000_000_000_000))
+        .into();
     let mut largest_sessions: SessionsDoc = golden("sessions");
     // A window to the second, and the longest status.
     largest_sessions.items[0].t_from += 1;
@@ -90,7 +95,7 @@ fn relay_references() -> Vec<Reference> {
         Reference::new("relay/list-largest", list, &largest_list, relays),
         Reference::new(
             "relay/list-empty",
-            format!("{list} --health flaky"),
+            format!("{list} --health unknown"),
             &empty_page(),
             relays,
         ),
@@ -212,6 +217,7 @@ fn refused_relay(words: &str) -> RelayShown {
                     "via": "1.1 proxy" }
     });
     relay["live"]["socket"] = "refused".into();
+    relay["asked"]["refusals"] = json!({ "429": 2, "notice_slow": 1 });
     shown(serde_json::from_value(relay).unwrap())
 }
 
@@ -229,7 +235,7 @@ fn shown(relay: RelayDoc) -> RelayShown {
 /// The first hour of a relay: no check, no session and no row of collect.
 fn new_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
-    doc.health = Health::Unknown;
+    doc.health = Some(Health::Unknown);
     doc.class = None;
     doc.aliases.clear();
     doc.twin = None;
@@ -241,6 +247,7 @@ fn new_relay() -> RelayShown {
     (r.last_24h, r.total) = (0, 0);
     (r.announced.last_24h, r.announced.total) = (0, 0);
     (doc.latest.open, doc.latest.read) = (None, None);
+    doc.asked = None;
     let l = &mut doc.latency;
     (l.checks, l.open_p50_ms, l.read_p50_ms) = (0, None, None);
     let o = &mut doc.open_success;
@@ -266,6 +273,8 @@ fn left_relay(state: RoleState, age_s: u64) -> RelayShown {
 fn down_relay() -> RelayShown {
     let mut relay: Value = golden("relay");
     relay["health"] = "down".into();
+    relay["down_since_ms"] = (READ_AT - 30 * MINUTE).into();
+    relay["seen_up_by"] = 3.into();
     relay["latest"]["open"]["status"] = "fail".into();
     relay["latest"]["open"]["reason"] = "timeout".into();
     relay["latest"]["open"]["reason_text"] = "no TCP connect in 10 s".into();
@@ -290,6 +299,7 @@ fn alias() -> RelayShown {
         Some("wss://relay.example.com".to_owned()),
     );
     (doc.class, doc.live, doc.pace) = (None, None, None);
+    doc.asked = None;
     doc.aliases.clear();
     shown(doc)
 }
@@ -304,9 +314,10 @@ fn limited_relay() -> RelayShown {
     relay["limited"] = json!({
         "last": "24h", "count": 12, "answer": { "reason": "http", "http_status": 503, "retry_after": "120" }
     });
+    relay["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": READ_AT - 90 * MINUTE });
     relay["pace"] = json!({
-        "interval_s": 3600, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
-        "host_active_relays": 40, "host_ceiling_per_h": 60
+        "interval_s": 27_000, "base_interval_s": 1800, "stretched": true, "host": "relay.example.com",
+        "host_active_relays": 40, "host_ceiling_per_h": 10
     });
     let mut doc = shown(serde_json::from_value(relay).unwrap());
     let now = doc.now.as_mut().unwrap();
@@ -319,7 +330,7 @@ fn limited_relay() -> RelayShown {
 fn dormant_relay() -> RelayShown {
     let mut doc: RelayDoc = golden("relay");
     doc.url = "wss://gone.example.com".to_owned();
-    (doc.health, doc.state) = (Health::Down, RelayState::Dormant);
+    (doc.health, doc.state) = (Some(Health::Down), RelayState::Dormant);
     doc.refused.words = Some(Words::Refuses);
     doc.state_reason = "refused-30d".to_owned();
     doc.refused.since_ms = Some(1_790_899_200_000);
@@ -435,6 +446,7 @@ fn ops_references() -> Vec<Reference> {
         )
     };
     let kinds = "Type the kinds to confirm: 4,1059\n";
+    let marked = "Type the word marked to confirm: marked\n";
     let mut all = vec![
         Reference::new("backup/list", list, &backups_doc, backups),
         Reference::new("backup/list-empty", list, &no_backup, backups),
@@ -454,6 +466,37 @@ fn ops_references() -> Vec<Reference> {
             "bigbrotr prune --kinds 4,1059 --to meta",
             kinds,
             pruned_kinds("meta"),
+        ),
+        prune(
+            "prune/marked-lean",
+            "bigbrotr prune --marked --to lean",
+            marked,
+            pruned_marked("lean"),
+        ),
+        prune(
+            "prune/marked-meta",
+            "bigbrotr prune --marked --to meta",
+            marked,
+            pruned_marked("meta"),
+        ),
+        Reference::new(
+            "prune/marked-confirmed",
+            "bigbrotr prune --marked --to lean --confirm=marked",
+            &pruned_marked("lean"),
+            prune_text,
+        ),
+        Reference::new(
+            "prune/marked-none",
+            "bigbrotr prune --marked --to lean --confirm=marked",
+            &PruneDoc {
+                marked: Some(MarkedDoc::default()),
+                months: Vec::new(),
+                events: Some(0),
+                rows: 0,
+                free_bytes: None,
+                ..pruned_marked("lean")
+            },
+            prune_text,
         ),
         prune(
             "prune/import",
@@ -509,7 +552,7 @@ fn relay_item(
     });
     json!({
         "url": url, "network": "clearnet", "state": "active", "state_reason": "validated", "health": health,
-        "down_since_ms": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
+        "down_since_ms": null, "failing": null, "collected": true, "live": null, "class": class, "software": null, "version": null, "declared_nips": null,
         "tested_nips": [], "open_p50_ms": rtt, "last_check_ms": 1_796_812_800_000_i64, "last_check_reason": null,
         "country": null, "cdn": null, "events_30d": seen.map(|(n, _)| n), "seen_on_no_other": no_other,
         "removals": null, "history": null, "reach": null, "missing": {},
@@ -527,6 +570,14 @@ fn relay_page(v04: bool) -> RelaysDoc {
         .unwrap();
     let excerpt: Value = serde_json::from_str(line).unwrap();
     let seen = |n: u64, share: Option<f64>| v04.then_some((n, share));
+    let mut failing = relay_item(
+        "wss://relay.nostr.bg",
+        "up",
+        Some("paged"),
+        Some(402),
+        seen(2_901_330, Some(0.008)),
+    );
+    failing["failing"] = json!({ "failed": 2, "checks": 3, "since_ms": 1_796_807_100_000_i64 });
     let items = vec![
         relay_item(
             "wss://relay.damus.io",
@@ -549,13 +600,7 @@ fn relay_page(v04: bool) -> RelaysDoc {
             Some(188),
             seen(14_880_417, Some(0.044)),
         ),
-        relay_item(
-            "wss://relay.nostr.bg",
-            "flaky",
-            Some("paged"),
-            Some(402),
-            seen(2_901_330, Some(0.008)),
-        ),
+        failing,
         relay_item(
             "wss://relay.noswhere.com",
             "up",
@@ -570,6 +615,33 @@ fn relay_page(v04: bool) -> RelaysDoc {
         "next": excerpt["next"], "plan": "relays", "as_of_ms": 1_796_812_937_104_i64
     }))
     .unwrap()
+}
+
+/// schema::labels_in_one_place. Property: a head of `relay list` is the title of its field in the schema, in capitals;
+/// that of the last column has its month too. Source of truth: the schema of `bigbrotr.relays/1`.
+#[test]
+fn labels_in_one_place() {
+    let schema = bigbrotr_core::doc::schema_of::<RelaysDoc>().to_value();
+    let title = |field: &str| {
+        let title = &schema["$defs"]["RelayItem"]["properties"][field]["title"];
+        title.as_str().unwrap().to_uppercase()
+    };
+    let fields = [
+        "url",
+        "state",
+        "health",
+        "class",
+        "open_p50_ms",
+        "events_30d",
+        "seen_on_no_other",
+    ];
+    let width = 200;
+    let text = relays(&relay_page(true), &Style { width, ..TTY });
+    let heads = text.lines().next().unwrap().split("  ");
+    let heads: Vec<&str> = heads.map(str::trim).filter(|t| !t.is_empty()).collect();
+    let mut want = fields.map(title);
+    want[6].push_str(" 2026-11");
+    assert_eq!(heads, want);
 }
 
 /// render::wider_terminal_adds_columns. Property: `relay list` prints 5, 6 and 7 columns on a terminal of 80, 100 and
@@ -908,9 +980,10 @@ fn relay_list_pipe_has_every_field() {
     }
 }
 
-/// Property: the state line of `relay show` has the mark of the relay and what the word means here: a relay that
-/// refuses this installation is no `down` one, and a dormant relay says since when. Source of truth: the states of
-/// docs/spec/cli.md#relay.
+/// Property: the state line of `relay show` has the mark of the relay and the sentence of what it is here: a relay with
+/// a failed check answers, a `down` one says since when it does not and who else sees it up, one that refuses this
+/// installation is no `down` one, and a dormant one says its reason. Source of truth: the sentences of
+/// docs/spec/census.md#sentence and #seen-by.
 #[test]
 fn state_line_of_a_relay() {
     let mut shown = shown(golden("relay"));
@@ -920,21 +993,102 @@ fn state_line_of_a_relay() {
         let end = text.find("\ndiscovered").unwrap();
         text[from..end].to_owned()
     };
-    shown.relay.health = Health::Down;
+    shown.relay.failing = Some(Failing {
+        failed: 2,
+        checks: 3,
+        since_ms: 1_796_807_100_000,
+    });
     assert_eq!(
         state(&shown),
-        "state       ○ active    unreachable from this installation"
+        "state       ◐ active    it answers, but 2 of 3 checks failed since 2026-12-09\n                        \
+         09:05 UTC"
     );
+    shown.relay.failing = None;
+    shown.relay.health = Some(Health::Down);
+    shown.relay.down_since_ms = Some(1_796_807_100_000);
+    for (monitors, says) in [
+        (0, "seen up by 0 other monitors in 24 h"),
+        (1, "seen up by 1 other monitor in 24 h"),
+        (3, "seen up by 3 other monitors in 24 h"),
+    ] {
+        shown.relay.seen_up_by = Some(monitors);
+        assert_eq!(
+            state(&shown),
+            format!(
+                "state       ○ active    it does not answer since 2026-12-09 09:05 UTC\n{:24}{says}",
+                ""
+            )
+        );
+    }
+    shown.relay.seen_up_by = None;
     shown.relay.refused.words = Some(Words::Refuses);
+    shown.relay.refused.since_ms = Some(1_790_899_200_000);
+    shown.relay.refused.answer =
+        Some(serde_json::from_value(json!({ "http_status": 403 })).unwrap());
     assert_eq!(
         state(&shown),
-        "state       ◌ active    refuses this installation"
+        "state       ◌ active    it refuses this installation since 2026-10-02 00:00 UTC\n                        \
+         (HTTP 403)"
     );
     assert_eq!(
         state(&dormant_relay()),
-        "state       ○ dormant   refused-30d · refused since 2026-10-02\n\
-         \x20                       re-checked daily"
+        "state       ○ dormant   it refuses this installation since 2026-10-02 00:00 UTC\n\
+         \x20                       (a rate-limited answer) · refused-30d · re-checked daily"
     );
+}
+
+// render::relay_asked_line. Property: `relay show` says what the installation asked of the relay today on one line
+// after `rounds`: the refusals with their answers, the most frequent first, and one of each in the singular; a document
+// whose `asked` is null has no such line and is else the same. Hostile: an answer with a control character is printed
+// inert. Source of truth: docs/spec/cli.md#relay (the row `asked` of the table of lines), the lines written here by
+// hand.
+#[test]
+fn relay_asked_line() {
+    let mut shown = shown(golden("relay"));
+    let text = |shown: &RelayShown| relay(shown, &TTY);
+    let line = |shown: &RelayShown| -> String {
+        let text = text(shown);
+        let mut lines = text.lines().skip_while(|l| !l.starts_with("rounds"));
+        lines.nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        line(&shown),
+        "asked       today: 31 connections · 412 requests · 17 MB of history · 0 refusals"
+    );
+    let with = text(&shown);
+    let asked = shown.relay.asked.as_mut().unwrap();
+    (asked.connections, asked.requests, asked.history_bytes) = (1, 1, 0);
+    asked.refusals = [("429", 2), ("a\u{1b}[31m", 1), ("notice_slow", 1)]
+        .map(|(answer, n)| (answer.to_owned(), n))
+        .into();
+    let said = text(&shown);
+    assert!(
+        said.contains("asked       today: 1 connection · 1 request · 0.0 MB of history"),
+        "{said}"
+    );
+    assert!(said.contains("4 refusals (429 × 2, a"), "{said}");
+    assert!(said.contains("notice_slow × 1)"), "{said}");
+    assert!(!said.contains('\u{1b}'), "{said:?}");
+    shown.relay.asked = None;
+    let without: String = with
+        .lines()
+        .filter(|l| !l.starts_with("asked"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    assert_eq!(text(&shown), without);
+}
+
+/// Property (`meta::provenance_off_not_recorded`): an event of a period without provenance has its text without one
+/// count of relays, and says that they were not recorded. Source of truth: docs/spec/api.md#res-event ("Provenance
+/// `off`"), docs/spec/web.md#states.
+#[test]
+fn provenance_off_not_recorded() {
+    let (mut doc, page) = attic_event();
+    doc.provenance = bigbrotr_core::doc::Provenance::Off;
+    (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
+    let text = event(&doc, &page, &TTY);
+    let (_, after) = text.split_once("client nostrudel").unwrap();
+    assert_eq!(after.trim(), "provenance not recorded in this period");
 }
 
 /// The documents behind the first `event` text of docs/spec/cli.md#event, built from its lines: the event, its
@@ -1094,11 +1248,13 @@ fn pages_of_one_table() {
     let (list, mut listing) = (relay_page(false), Listing::new(&every));
     listing.more = true;
     let first = super::relay::relays(&list, &TTY, &mut listing);
-    assert_eq!(first.lines().count(), 1 + list.items.len(), "{first}");
+    // A relay whose state needs a sentence has a second line.
+    let of_relays = list.items.len() + list.items.iter().filter(|r| r.failing.is_some()).count();
+    assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
     // The footer has four lines.
-    assert_eq!(last.lines().count(), list.items.len() + 4, "{last}");
+    assert_eq!(last.lines().count(), of_relays + 4, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"
@@ -1289,8 +1445,9 @@ fn drop_plan_names_its_months() {
     );
 }
 
-/// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of
-/// truth: the header of each table, whose words start the columns.
+/// Property: on a terminal each column of a table starts at the same place in every row and its header; a sentence under
+/// a row, which starts after two spaces, is in no column. Source of truth: the header of each table, whose words start
+/// the columns.
 #[test]
 fn table_columns() {
     let cases = [
@@ -1307,7 +1464,8 @@ fn table_columns() {
             .filter(|(i, c)| *c != ' ' && header[..*i].ends_with("  "))
             .map(|(i, _)| header[..i].chars().count())
             .collect();
-        for row in lines[1..].iter().filter(|l| l.contains("  ")) {
+        let row = |l: &&&str| l.contains("  ") && !l.starts_with("  ");
+        for row in lines[1..].iter().filter(row) {
             let chars: Vec<char> = row.chars().collect();
             for at in &starts {
                 if *at < chars.len() {
@@ -1347,6 +1505,7 @@ fn pruned_kinds(to: &str) -> PruneDoc {
             of(1059, 3_120_904, 2_500_000_000, &months[37..], 8),
         ],
         to: Some(to.to_owned()),
+        marked: None,
         import: None,
         author: None,
         event: None,
@@ -1363,6 +1522,25 @@ fn pruned_kinds(to: &str) -> PruneDoc {
     }
 }
 
+/// The document of `prune --marked`: the counts of docs/spec/cli.md#prune, in the months of `pruned_kinds`.
+fn pruned_marked(to: &str) -> PruneDoc {
+    let marked = MarkedDoc {
+        until: Some("2027-05-17".to_owned()),
+        deleted: 1_020_518,
+        expired: 181_240,
+        vanished: 3_014,
+        compaction_bytes: 1_900_000_000_000,
+    };
+    PruneDoc {
+        marked: Some(marked),
+        kinds: Vec::new(),
+        events: Some(1_204_772),
+        rows: 1_204_772,
+        id: Some(7),
+        ..pruned_kinds(to)
+    }
+}
+
 /// The document of `prune --import 2`, which counts all statistics again.
 fn pruned_import() -> PruneDoc {
     let locators = ["id_index", "tags", "by_time", "by_author"].map(str::to_owned);
@@ -1376,6 +1554,7 @@ fn pruned_import() -> PruneDoc {
         since: None,
         kinds: Vec::new(),
         to: None,
+        marked: None,
         import: Some(ImportDoc {
             import_id: 2,
             source: Some("jsonl:archive-2024".to_owned()),
@@ -1443,7 +1622,7 @@ fn restore_plan() -> PlanDoc {
 #[test]
 fn stop_line_of_each_long_command() {
     use bigbrotr_store::ops::Plan;
-    use bigbrotr_store::ops::backup::verify;
+    use bigbrotr_store::ops::backup::verify::{self, Scope};
     use bigbrotr_store::ops::stop::Stop;
 
     let writes_nothing = "it writes nothing";
@@ -1455,10 +1634,18 @@ fn stop_line_of_each_long_command() {
             "a restore starts again at zero: run it in tmux",
         ),
         (
-            Plan::Stop(verify::stop()),
+            Plan::Stop(verify::stop(Scope::All)),
             "safe",
             "safe",
             "the proofs of the partitions done stay; run again, it proves the others first",
+        ),
+        (
+            Plan::Stop(verify::stop(Scope::Next)),
+            "safe",
+            "safe",
+            "it proves the partitions whose turn it is today, then those with no passed proof on a \
+             backup of the last 30 days, for up to 1 h; the \
+             proofs done stay, and the next run goes on with the others",
         ),
         (
             Plan::Stop(Stop::read_only()),

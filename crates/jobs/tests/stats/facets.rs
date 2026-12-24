@@ -165,9 +165,9 @@ async fn again(rig: &Rig, day: i32, bound: (u64, u64)) {
 
 fn limits((least_keys, most_values): (u64, u64)) -> Limits {
     Limits {
-        k: ONE,
         least_keys,
         most_values,
+        ..ONE.into()
     }
 }
 
@@ -177,7 +177,7 @@ fn pairs(facet: &str, of: &str, values: &str) -> String {
     format!(
         "SELECT DISTINCT '{facet}' AS facet, arrayJoin({values}) AS value, id, substring(pubkey, 1, 8) AS key, kind, ins, \
                 created_at, toDate(toDateTime(least(created_at, 4294967295))) AS day \
-         FROM events FINAL WHERE level != 'meta' AND kind != 1059 AND {of}"
+         FROM events FINAL WHERE level != 'meta' AND kind NOT IN (445, 1059) AND {of}"
     )
 }
 
@@ -299,7 +299,7 @@ fn tagged() -> Vec<Ev> {
         .tag(&["q", &id])
         .tag(&["t", "One"])
         .tag(&["t", "two"]));
-    // a client of one key and one of three, and a gift wrap that names it too
+    // a client of one key and one of three, and a gift wrap and a group message that name it too
     add(ev(1, 1, T + 9, D).tag(&["client", "Rare"]));
     add(ev(7, 1, T + 9, D).tag(&["client", "Rare"]));
     for by in 1..=3 {
@@ -307,7 +307,9 @@ fn tagged() -> Vec<Ev> {
             .tag(&["client", "Kept"])
             .tag(&["t", &nine]));
         add(ev(30_023, by, T + 9, D).tag(&["client", "Kept"]));
-        add(ev(1059, by, T + 9, D).tag(&["client", "Kept"]));
+        for kind in [445, 1059] {
+            add(ev(kind, by, T + 9, D).tag(&["client", "Kept"]));
+        }
         add(ev(20, by, T + 9, D).tag(&[
             "imeta",
             "url https://media.example/a",
@@ -363,8 +365,8 @@ fn holds(rows: &[String], row: &str) {
 // Property: each row of the tag and content facets of `facet_month` holds the new events of the insert day, month and
 // kind with the value, or the uses of the values that the bound leaves out; the day job and a rebuild write the same
 // rows, with the start values of the bound and with 2 and 2. A note that only mentions is a note, a client of one key is
-// in the row of the empty value, an empty reaction is a `+`, a note stored at `lean` has no `nsec` and a gift wrap no
-// facet. Source of truth: the direct query over `events`, and the rows written here.
+// in the row of the empty value, an empty reaction is a `+`, a note stored at `lean` has no `nsec` and a gift wrap and a
+// group message no facet. Source of truth: the direct query over `events`, and the rows written here.
 #[tokio::test]
 async fn facets_say_what_was_tagged() {
     let rows = equal_direct(ROWS_OF_MONTH, direct_month).await;
@@ -379,7 +381,11 @@ async fn facets_say_what_was_tagged() {
     one("report_type 2026-12-01 1984 spam {D} 3");
     one("media_host 2026-12-01 20 media.example {D} 3");
     one("bridge 2026-12-01 20 web {D} 3");
-    assert!(rows.iter().all(|row| !row.contains(" 1059 ")), "{rows:#?}");
+    assert!(
+        rows.iter()
+            .all(|row| !row.contains(" 1059 ") && !row.contains(" 445 ")),
+        "{rows:#?}"
+    );
     assert!(rows.iter().all(|row| !row.contains(" 30078 ")), "{rows:#?}");
 }
 

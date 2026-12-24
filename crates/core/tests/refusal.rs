@@ -3,7 +3,7 @@
 //! pause starts at max(60 s, the relay's own value up to 24 h) and doubles up to 6 h, within ±20%.
 //! Source of truth: the rows and start values of that table, copied here by hand, one case each.
 
-use bigbrotr_core::refusal::{Closed, Pause, Refusal, SPREAD_PERMILLE};
+use bigbrotr_core::refusal::{Closed, Pause, RateWord, Refusal, SPREAD_PERMILLE};
 use bigbrotr_core::relay_state::CheckReason;
 use bigbrotr_core::session::Status;
 
@@ -11,24 +11,39 @@ use bigbrotr_core::session::Status;
 fn class_table() {
     // The refused row.
     assert_eq!(Refusal::from_upgrade(429, false), Some(Refusal::Http(429)));
-    assert_eq!(Refusal::from_upgrade(403, false), Some(Refusal::Http(403)));
+    // A login, a payment, a block and a legal reason are a flat no; a rate and a 503 say "later".
+    for (status, no) in [
+        (401, true),
+        (402, true),
+        (403, true),
+        (451, true),
+        (429, false),
+    ] {
+        let refusal = Refusal::from_upgrade(status, false).unwrap();
+        assert_eq!((refusal, refusal.is_no()), (Refusal::Http(status), no));
+    }
+    assert!(!Refusal::Http(503).is_no() && !Refusal::ClosedRateLimited.is_no());
     assert_eq!(Refusal::from_upgrade(503, true), Some(Refusal::Http(503)));
     assert_eq!(
         Refusal::from_closed("rate-limited: slow down"),
         Some(Refusal::ClosedRateLimited)
     );
-    for notice in ["you are rate limited", "Limit reached", "please SLOW down"] {
-        assert_eq!(
-            Refusal::from_notice(notice, false),
-            Some(Refusal::Notice),
-            "{notice}"
-        );
+    // Under the first word of `rate`, `limit`, `slow` that it contains, wherever that stands.
+    for (notice, word) in [
+        ("you are rate limited", RateWord::Rate),
+        ("slow down: over the limit of your Rate", RateWord::Rate),
+        ("Limit reached", RateWord::Limit),
+        ("slow down, limit reached", RateWord::Limit),
+        ("please SLOW down", RateWord::Slow),
+    ] {
+        let class = Refusal::from_notice(notice, false);
+        assert_eq!(class, Some(Refusal::Notice(word)), "{notice}");
     }
 
     // The failure row: the upgrade statuses and the `CLOSED` answers.
     assert_eq!(Refusal::from_upgrade(503, false), None);
     assert_eq!(Refusal::from_upgrade(502, true), None);
-    for status in [300, 301, 302, 307, 308] {
+    for status in [300, 301, 302, 307, 308, 400, 404, 410] {
         assert_eq!(Refusal::from_upgrade(status, true), None, "{status}");
     }
     for closed in [
@@ -132,7 +147,7 @@ fn check(refusal: Refusal, own: Option<u32>, prev: u32, expected_s: u32) {
     let now = 1_765_000_000_000_i64;
     let wait_ms = i64::from(expected_s) * 1000;
     let obeyed_ms = match refusal {
-        Refusal::Notice => 0,
+        Refusal::Notice(_) => 0,
         _ => i64::from(own.unwrap_or(0).min(86_400)) * 1000,
     };
     for (spread, tenths) in [
@@ -169,7 +184,7 @@ fn pause_ladder() {
     check(http, Some(86_400), 0, 86_400);
     check(http, Some(200_000), 0, 86_400);
     // A `NOTICE` carries no own value.
-    check(Refusal::Notice, Some(600), 0, 60);
+    check(Refusal::Notice(RateWord::Rate), Some(600), 0, 60);
     // Each further refusal in a row doubles the pause, up to 6 h.
     let mut prev = 0;
     for expected in [

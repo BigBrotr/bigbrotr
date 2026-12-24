@@ -21,6 +21,7 @@ mod rows;
 mod settled;
 mod statistics;
 mod statistics_views;
+mod text_index;
 mod users;
 mod views;
 
@@ -263,12 +264,13 @@ async fn rewriting_alter_is_declared_heavy() {
 }
 
 /// `table.column` of every column of a record table without an explicit codec. A record table is one on the storage
-/// policy `record` (docs/spec/data.md#engines); a derived table may leave the default (docs/spec/data.md#codec-rule).
+/// policy `record` (docs/spec/data.md#engines); a derived table may leave the default, and an alias is not stored
+/// (docs/spec/data.md#codec-rule).
 async fn columns_without_codec(db: &TempDb) -> Vec<String> {
     db.clickhouse()
         .query(
             "SELECT concat(table, '.', name) FROM system.columns \
-             WHERE database = currentDatabase() AND compression_codec = '' AND table IN \
+             WHERE database = currentDatabase() AND compression_codec = '' AND default_kind != 'ALIAS' AND table IN \
                (SELECT name FROM system.tables WHERE database = currentDatabase() AND storage_policy = 'record') \
              ORDER BY table, position",
         )
@@ -277,7 +279,7 @@ async fn columns_without_codec(db: &TempDb) -> Vec<String> {
         .unwrap()
 }
 
-// Property: every column of a record table names its codec, and the check sees every record table.
+// Property: every stored column of a record table names its codec, and the check sees every record table.
 // Source of truth: the record tables of v0.1, v0.3, v0.4, v0.5 and v0.10 in docs/spec/data.md#tables, and
 // system.columns of the migrated database.
 // A planted record table with one column without a codec is found by that column.
@@ -307,6 +309,7 @@ async fn every_column_names_a_codec() {
             "prune_kept",
             "prune_log",
             "rank",
+            "rank_edges",
             "rank_runs",
             "relay_canon",
             "relay_state_log",

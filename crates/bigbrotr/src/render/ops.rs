@@ -4,7 +4,7 @@
 
 use bigbrotr_core::shell_word;
 use bigbrotr_store::ops::OpsReport;
-use bigbrotr_store::ops::backup::verify::{PartitionProof, VerifyDoc};
+use bigbrotr_store::ops::backup::verify::{NoRoom, PartitionProof, VerifyDoc};
 use bigbrotr_store::ops::backup::{Expired, Report, RunDoc, TableDone};
 use bigbrotr_store::ops::reconcile::ReconcileDoc;
 use bigbrotr_store::ops::restore::{PublicationOff, RestoreDoc};
@@ -193,6 +193,18 @@ pub(crate) fn backup_verify(doc: &VerifyDoc, style: &Style) -> String {
     }
     for of_table in doc.partitions.chunk_by(|a, b| a.table == b.table) {
         proofs(&mut s, of_table, style);
+    }
+    let no_room = |e: &NoRoom| {
+        vec![format!(
+            "{}/{} needs {} above the history guard",
+            inert(&e.table),
+            inert(&e.partition),
+            bytes(e.bytes)
+        )]
+    };
+    if !doc.no_room.is_empty() {
+        let lines: Vec<_> = doc.no_room.iter().map(no_room).collect();
+        s.row("no room", &lines);
     }
     let mark = |good| if good { style.ok() } else { style.fail() };
     let (good, bad): (Vec<_>, Vec<_>) = doc.postgres.iter().partition(|p| p.ok);
@@ -430,6 +442,11 @@ pub(crate) fn restore(doc: &RestoreDoc, style: &Style) -> String {
         )]);
     }
     s.row("indexes", &index);
+    let later = [
+        "what a prune removed or lowered after this backup is back,",
+        "that of bigbrotr prune --marked too: run each of them again",
+    ];
+    s.row("pruned", &later.map(|line| vec![line.to_owned()]));
     s.end()
 }
 

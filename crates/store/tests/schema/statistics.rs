@@ -8,7 +8,7 @@ use bigbrotr_store::testkit::TempDb;
 /// The statistics tables of v0.4 and v0.5. Source of truth: the release lines of docs/spec/statistics.md, from
 /// `kind_day` to `coverage_month`, and the two sets of its section "The tables that read authors, the current state
 /// and time" without `expiration`.
-pub(crate) const STATISTICS: [&str; 23] = [
+pub(crate) const STATISTICS: [&str; 22] = [
     "active_authors",
     "author_day",
     "author_kind",
@@ -18,14 +18,13 @@ pub(crate) const STATISTICS: [&str; 23] = [
     "current",
     "delay_first",
     "deletion",
-    "follows",
     "kind_day",
+    "list_span",
     "overlap",
     "relay_day",
     "relay_declared",
     "relay_kind_month",
     "relay_lag",
-    "relay_list",
     "relay_removal_month",
     "relay_span",
     "replication",
@@ -45,40 +44,51 @@ pub(crate) const V08: [&str; 6] = [
 ];
 
 /// The tables of docs/spec/statistics.md#v010, without `relay_reach`, which is a table of v0.5.
-pub(crate) const V010: [&str; 8] = [
+pub(crate) const V010: [&str; 7] = [
     "author_counts",
-    "follow_span",
-    "mutes",
     "rank",
+    "rank_edges",
     "rank_runs",
     "zap_invoice",
     "zap_month",
     "zap_signer_month",
 ];
 
-/// The two of them that no rebuild gives again: tables of the record, each column with its codec
+/// The three of them that no rebuild gives again: tables of the record, each column with its codec
 /// (docs/spec/data.md#tables).
-const RANKING: [&str; 2] = ["rank", "rank_runs"];
+const RANKING: [&str; 3] = ["rank", "rank_edges", "rank_runs"];
 
 /// The table of docs/spec/statistics.md#relay-reach, which names one codec per column.
 pub(crate) const REACH: &str = "relay_reach";
 
-/// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags) and of the month step of
-/// `selective_absence`, which each run makes new.
-pub(crate) const WORKING: [&str; 5] = [
+/// The working tables of the day pass (docs/spec/statistics.md#day-job, #day-tags), of the month step of
+/// `selective_absence` and of the ranking (#rank-steps), which each run makes new.
+pub(crate) const WORKING: [&str; 16] = [
     "absence_pairs",
+    "day_bodies",
     "day_events",
+    "day_faults",
+    "day_known",
     "day_new",
     "day_pairs",
     "day_tags",
+    "list_versions",
+    "month_bodies",
+    "month_events",
+    "rank_follows",
+    "rank_nodes",
+    "rank_scores",
+    "rank_seeds",
+    "rank_targets",
 ];
 
 /// The statistics tables of the questions q-108 to q-145 at v0.4, v0.5 and v0.8. Source of truth: the release lines of
-/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, and `facet_day`.
-pub(crate) const QUESTIONS: [&str; 12] = [
+/// docs/spec/statistics.md, `seen_day` to `relay_census_day`, `facet_day` and `cited_day`.
+pub(crate) const QUESTIONS: [&str; 13] = [
     "author_cohort",
     "author_dist",
     "author_volume_month",
+    "cited_day",
     "facet_day",
     "facet_month",
     "holder_month",

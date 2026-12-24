@@ -23,13 +23,13 @@ const BLOCKS: [(&str, &str); 3] = [
 /// One fill of `target`, sent slice by slice.
 #[derive(Clone, Copy, Debug)]
 pub struct Sliced<'a> {
-    pub target: Target<'a>,
+    pub target: Target,
     /// The `INSERT INTO <table>_slice … SELECT` of one slice: each read of the record in it names
     /// `created_at BETWEEN {a} AND {b} AND id BETWEEN unhex({i}) AND unhex({j})`.
     pub sql: &'a str,
     /// The other parameters.
     pub params: Params<'a>,
-    /// The record tables and the insert days whose rows the slices count.
+    /// The tables, with `created_at`, `id` and `ins`, and the insert days whose rows the slices count.
     pub tables: &'a [&'a str],
     pub days: (u16, u16),
 }
@@ -71,15 +71,14 @@ pub async fn sliced(
 
 /// The statement of one part of a fill: an `INSERT INTO <table>_slice … SELECT`, with the parameters that every part has.
 #[derive(Clone, Copy, Debug)]
-pub(in crate::stats) struct Statement<'a> {
-    pub(in crate::stats) target: Target<'a>,
-    pub(in crate::stats) sql: &'a str,
-    pub(in crate::stats) params: Params<'a>,
+pub(crate) struct Statement<'a> {
+    pub(crate) target: Target,
+    pub(crate) sql: &'a str,
+    pub(crate) params: Params<'a>,
 }
 
 /// The smaller parts of a part. The type names `Send`, for maintain runs each job in a task of its own.
-pub(in crate::stats) type Cut<'a, P> =
-    Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> + Send + 'a>>;
+pub(crate) type Cut<'a, P> = Pin<Box<dyn Future<Output = Result<Vec<P>, Error>> + Send + 'a>>;
 
 /// Puts the rows of the part `whole` in the target of `statement`, each once. `bounds` gives the parameters that name a
 /// part. A part that finds too little memory goes in the parts that `cut` makes of it, in their order, which together hold
@@ -87,7 +86,7 @@ pub(in crate::stats) type Cut<'a, P> =
 ///
 /// The proof of the lock before `<table>_slice` is made new keeps a run that lost its lock from emptying the one that
 /// the run with the lock fills now; the one before the attach keeps its rows out of the tables of that run.
-pub(in crate::stats) async fn in_parts<'a, P: Copy>(
+pub(crate) async fn in_parts<'a, P: Copy>(
     job: Job<'_>,
     session: &Session,
     statement: Statement<'_>,
@@ -107,7 +106,7 @@ pub(in crate::stats) async fn in_parts<'a, P: Copy>(
             |query, (name, value)| query.with_setting(*name, *value),
         );
         if let Err(error) = send(job, session, query, kind).await {
-            let smaller = if over_memory(&error) {
+            let smaller = if is_over_memory(&error) {
                 cut(part).await?
             } else {
                 Vec::new()
@@ -140,14 +139,23 @@ async fn cut(job: Job<'_>, fill: Sliced<'_>, slice: Slice) -> Result<Vec<Slice>,
         return Ok(parts);
     }
     const FILE: &str = "id_ends";
-    let params = [
-        ("a", slice.a.into()),
-        ("i", hex::encode(slice.i).into()),
-        ("j", hex::encode(slice.j).into()),
-        ("d1", fill.days.0.into()),
-        ("d2", fill.days.1.into()),
-    ];
-    let halves = halves(job, FILE, &params).await?;
+    let mut found = Vec::new();
+    for &table in fill.tables {
+        let params = [
+            ("tbl", table.into()),
+            ("a", slice.a.into()),
+            ("i", hex::encode(slice.i).into()),
+            ("j", hex::encode(slice.j).into()),
+            ("d1", fill.days.0.into()),
+            ("d2", fill.days.1.into()),
+        ];
+        found.extend(rows::<Ends>(job, sql::load(FILE)?, &params, FILE).await?);
+    }
+    let least = found.iter().map(|ends| ends.least).min();
+    let most = found.iter().map(|ends| ends.most).max();
+    let halves = least
+        .zip(most)
+        .and_then(|(least, most)| between(least, most));
     Ok(halves.map_or_else(Vec::new, |(j, i)| {
         vec![Slice { j, ..slice }, Slice { i, ..slice }]
     }))
@@ -168,7 +176,7 @@ pub(in crate::stats) async fn halves(
 
 /// Two keys next to each other about halfway between `least` and `most`: the first is not below `least`, the second not
 /// above `most`, so there is a key on both sides. None when the two are equal.
-fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
+pub(crate) fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
     let at = (0..32).find(|&n| least[n] != most[n])?;
     let half = least[at].midpoint(most[at]);
     let (mut low, mut high) = (least, most);
@@ -183,7 +191,7 @@ fn between(least: [u8; 32], most: [u8; 32]) -> Option<([u8; 32], [u8; 32])> {
 /// with which the same refusal answers when another thread of the statement was writing at that moment
 /// (docs/spec/statistics.md#slice-cut). The text of the engine can quote the bytes of an id, and of a text that is not
 /// UTF-8 the client keeps the code alone, with no full stop after it.
-fn over_memory(error: &Error) -> bool {
+pub(in crate::stats) fn is_over_memory(error: &Error) -> bool {
     matches!(
         error,
         Error::Store(bigbrotr_store::Error::ClickHouse {
@@ -197,7 +205,7 @@ fn over_memory(error: &Error) -> bool {
 mod tests {
     use clickhouse::error::Error as Engine;
 
-    use super::{between, over_memory};
+    use super::{between, is_over_memory};
     use crate::Error;
 
     // Property: a refusal of memory is known by its two codes, with the text of the engine and without it, and no other
@@ -206,7 +214,7 @@ mod tests {
     #[test]
     fn over_memory_by_its_code() {
         let refused = |text: &str| {
-            over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
+            is_over_memory(&Error::Store(bigbrotr_store::Error::ClickHouse {
                 at: "a test".to_owned(),
                 source: Engine::BadResponse(text.to_owned()),
             }))

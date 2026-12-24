@@ -31,12 +31,16 @@ pub(crate) struct ReportDoc {
     /// `doctor` gave its document and found no problem.
     ok: bool,
     versions: Versions,
+    /// The document of `doctor`; null when it gave none.
     #[schemars(schema_with = "part::<DoctorDoc>")]
     doctor: Value,
+    /// The document of `status`; null when it gave none.
     #[schemars(schema_with = "part::<StatusDoc>")]
     status: Value,
+    /// The document of `status census`; null when it gave none.
     #[schemars(schema_with = "part::<CensusStatusDoc>")]
     status_census: Value,
+    /// The document of `config check`; null when it gave none.
     #[schemars(schema_with = "part::<ConfigCheckDoc>")]
     config_check: Value,
 }
@@ -59,10 +63,13 @@ fn part<T: JsonSchema>(schemas: &mut SchemaGenerator) -> Schema {
 struct Versions {
     /// The version of the binary, `+` and its commit when it is no release.
     bigbrotr: &'static str,
+    /// The version of ClickHouse; null when it was not read.
     clickhouse: Option<String>,
+    /// The version of PostgreSQL; null when it was not read.
     postgres: Option<String>,
     /// The last migration of each engine.
     clickhouse_schema: Option<u64>,
+    /// The last migration of PostgreSQL; null when it was not read.
     postgres_schema: Option<u64>,
 }
 
@@ -214,8 +221,9 @@ fn shown(value: Value) -> Value {
 /// `message` with `TEXT` in each pair of quotes that holds no word of the program and no relay URL: a finding quotes
 /// the value that it refuses. A value with no closing quote goes to its end.
 fn no_quoted(message: &str) -> String {
-    // A value with a user or a password comes without its start, so without its first quote.
-    let message = message.replace(" …@", " \"…@");
+    // A value with a user or a password comes without its start, so without its first quote. The quote that a shell takes
+    // inside a word of single quotes ends no value.
+    let message = message.replace(" …@", " \"…@").replace(r"'\''", "’");
     let mut out = String::with_capacity(message.len());
     let mut rest = message.as_str();
     while let Some(at) = rest.find(['"', '\'']) {
@@ -250,6 +258,7 @@ fn is_word(text: &str) -> bool {
         "",
         "discovered",
         "all",
+        "text",
         "none",
         "auto",
         "off",
@@ -678,6 +687,7 @@ mod tests {
             { "key": "identity.name", "value": "The MARK archive" },
             { "key": "collect.relays", "value": ["wss://a.example.com/MARK"] },
             { "key": "collect.keep", "value": "18 months" },
+            { "key": "search.kinds", "value": "text" },
             { "key": "serve.later", "value": { "page": "https://web.MARK.org/x", "on": true } },
         ] });
         let names = names(&settings, Path::new("./MARK.toml"), &config);
@@ -704,6 +714,7 @@ mod tests {
             "clickhouse",
             "pass",
             "18 months",
+            "text",
             "/usr/bin/other",
         ] {
             assert!(!names.iter().any(|n| n == other), "{other}");
@@ -786,6 +797,7 @@ mod tests {
                 { "key": "collect.relays", "value": ["wss://a.example.com/MARK", "wss://b.example.com"] },
                 { "key": "collect.networks", "value": ["clearnet", "tor"] },
                 { "key": "collect.keep", "value": "18 months" },
+                { "key": "search.kinds", "value": "text" },
                 { "key": "collect.since", "value": "2024-02-29" },
                 { "key": "resources.disk_free_min", "value": "5%" },
                 { "key": "resources.memory", "value": 12 },
@@ -812,6 +824,7 @@ mod tests {
                 { "message": "token = [\"a\\\"MARK\", \"MARK\"]: write 3" },
                 { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"b.example.com\" \"wss://c MARK\"" },
                 { "message": "nip05 = …@MARK\": write \"MARK" },
+                { "message": r"of uid 0: sudo chown -R 1:1 '/srv/MARK'\''s/data'" },
             ],
         });
         let expected = json!({
@@ -819,6 +832,7 @@ mod tests {
                 { "key": "collect.relays", "value": 2 },
                 { "key": "collect.networks", "value": ["clearnet", "tor"] },
                 { "key": "collect.keep", "value": "18 months" },
+                { "key": "search.kinds", "value": "text" },
                 { "key": "collect.since", "value": "2024-02-29" },
                 { "key": "resources.disk_free_min", "value": "5%" },
                 { "key": "resources.memory", "value": 12 },
@@ -845,6 +859,7 @@ mod tests {
                 { "message": "token = [\"(text)\", \"(text)\"]: write 3" },
                 { "message": "relays[0] = \"wss://a.example.com/…\": twice, \"(text)\" \"(text)\"" },
                 { "message": "nip05 = \"(text)\": write \"(text)" },
+                { "message": "of uid 0: sudo chown -R 1:1 '(text)'" },
             ],
         });
         assert_eq!(without_text(config), expected);

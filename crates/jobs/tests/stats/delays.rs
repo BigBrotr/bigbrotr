@@ -474,10 +474,11 @@ fn list(rows: &mut Rows, author: u8, at: u64, ins: i32, entries: &[(&str, &str)]
 // milliseconds after the first live arrival of the event anywhere, when the list that the author held at `created_at`
 // names the relay for writes: 0 for the first one and for one of the same millisecond, the powers of two and their
 // neighbours below 1 s and above it. A list that names two addresses of a relay counts it once. No row for a `read`
-// relay, a relay of a later list only, one that the list in force at `created_at` names no more, an author with no list
-// or a later one only, and for a pair that came by a request, an import or on a day before its live copy, whose times
-// are no arrival either. A live copy of a later day, with an earlier time too, changes no row of the day before. A
-// second run of the days and a rebuild write the same rows. Source of truth: the rows by hand, and the direct query.
+// relay, one with a marker that NIP-65 does not know, a relay of a later list only, one that the list in force at
+// `created_at` names no more, an author with no list or a later one only, and for a pair that came by a request, an
+// import or on a day before its live copy, whose times are no arrival either. A live copy of a later day, with an
+// earlier time too, changes no row of the day before. A second run of the days and a rebuild write the same rows.
+// Source of truth: the rows by hand, and the direct query.
 #[tokio::test]
 async fn relay_lag_declared_only() {
     let rig = rig(&LAG_STEPS, D + 1).await;
@@ -489,6 +490,7 @@ async fn relay_lag_declared_only() {
         (ALIAS, "write"),
         (C, "write"),
         (B, "read"),
+        (B, "both"),
         (nowhere, ""),
     ];
     list(&mut rows, 1, T - 10 * DAY, D, &first);
@@ -679,6 +681,7 @@ async fn a_removed_month() {
     prune::before(store, month, History::LiveOnly, Some("2026-11"), false)
         .await
         .unwrap();
+    rebuilt(&rig, &["write_relay_span"], D).await;
     let mut rows = Rows::default();
     list(&mut rows, 1, T - 30 * DAY, D + 1, &[(A, "")]);
     rows.event(1, 1, october, D + 1, &[]);
@@ -751,6 +754,7 @@ async fn the_list_before_a_removed_one_holds_again() {
         .unwrap();
     let months = "SELECT toYYYYMM(toDateTime(created_at)) FROM events WHERE kind = 10002";
     assert_eq!(rig.read(months).await, ["202606"]);
+    rebuilt(&rig, &["write_relay_span"], D).await;
     let mut next = Rows::default();
     let y = x + DAY * 1_000;
     next.event(1, 1, T + 1, D + 1, &[(1, "live", y), (5, "live", y + 64)]);

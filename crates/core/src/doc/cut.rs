@@ -20,13 +20,14 @@ pub struct Cut {
     /// The import runs whose rows are in the counts (the `src` values).
     pub imports: Vec<u16>,
     pub config_hash: String,
+    /// The last migration of the record that the answer was read from.
     pub schema: u32,
     /// The version of the binary that built the answer.
     pub software: String,
 }
 
 /// The installation that the numbers come from: two installations give two numbers for one question.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     /// `[identity] name`; null when the operator set none.
     pub name: Option<String>,
@@ -51,6 +52,7 @@ pub enum Question {
     Events,
     Replication(CountBy),
     Authors,
+    Cited,
     /// v0.5.
     Delay,
     Deletions,
@@ -73,6 +75,7 @@ impl Question {
             Question::Events => "events",
             Question::Replication(_) => "replication",
             Question::Authors => "authors",
+            Question::Cited => "cited",
             Question::Delay => "delay",
             Question::Deletions => "deletions",
             Question::Overlap => "overlap",
@@ -101,6 +104,7 @@ impl Question {
             | Question::SelectiveAbsence
             | Question::RelayReach => false,
             Question::Events
+            | Question::Cited
             | Question::Delay
             | Question::Deletions
             | Question::Relay
@@ -111,13 +115,14 @@ impl Question {
     }
 }
 
-/// What `replication` counts per event (docs/spec/statistics.md#replication-month).
+// docs/spec/statistics.md#replication-month.
+/// What `replication` counts per event. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CountBy {
     /// The relays seen holding it at any time, a relay that removed it later included.
     SeenAtAnyTime,
-    /// The same, less the relays whose latest removal has no `back` (v0.5).
+    /// The same, less the relays whose latest removal has no `back`.
     HeldAtLastAudit,
     /// Distinct content groups.
     ContentGroups,
@@ -237,11 +242,12 @@ pub struct Complete {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Citation {
     pub cut: Cut,
-    /// The line to cite the answer with: [`Cut::cite`].
+    /// The line to cite the answer with.
     pub cite: String,
 }
 
-/// A month that a removal of its source kept as it was computed before (docs/spec/statistics.md#month-kept).
+// docs/spec/statistics.md#month-kept.
+/// A month that a removal of its source kept as it was computed before.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KeptMonth {
     /// `YYYY-MM`.
@@ -262,7 +268,8 @@ impl KeptMonth {
     }
 }
 
-/// A table being rebuilt: the answer holds its last good state (docs/spec/statistics.md#rebuild).
+// docs/spec/statistics.md#rebuild.
+/// A table being rebuilt: the answer holds its last good state.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Rebuilding {
     /// The time the rebuild started.

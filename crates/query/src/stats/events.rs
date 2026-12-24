@@ -1,8 +1,8 @@
 //! `stats events`: events per day or month and kind, from `kind_day`.
 
 use bigbrotr_core::doc::{
-    EventsMeaning, EventsPerPeriod, Missing, Period, PeriodParams, Question, StatsEventsDoc,
-    StatsEventsFormat, StatsPage,
+    Cut, EventsMeaning, EventsPerPeriod, GroupBy, Missing, Period, PeriodParams, Question,
+    StatsEventsDoc, StatsEventsFormat, StatsPage,
 };
 
 use super::ask::{Filter, Paging, Range, kinds};
@@ -11,7 +11,7 @@ use crate::denominator::month_of;
 use crate::error::date;
 use crate::{Budget, Query, ReadError};
 
-const TABLES: Tables = Tables {
+pub(super) const TABLES: Tables = Tables {
     needed: &["kind_day"],
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
@@ -151,6 +151,83 @@ pub(super) async fn per_kind(
         bytes,
     };
     Ok(rows.into_iter().map(row).collect())
+}
+
+/// The last day of `kind_day`, 2106-02-07: it has every event with a later `created_at` too.
+const LAST_DAY: u64 = 49_710;
+
+/// Whole UTC days of `created_at` and their kinds.
+pub(crate) struct Whole {
+    kinds: Vec<u16>,
+    /// Days since 1970-01-01, both included; `None`: no end.
+    from: u64,
+    to: Option<u64>,
+}
+
+impl Whole {
+    /// The days of `f`; `None` when it asks for more than whole days of kinds, or for a part of `LAST_DAY`.
+    pub(crate) fn of(f: &crate::Filter) -> Option<Whole> {
+        let is_of_kinds =
+            f.authors.is_empty() && f.tags.is_empty() && f.relay.is_none() && f.search.is_none();
+        let since = f.since.unwrap_or(0);
+        let end = f.until.map(|until| until.saturating_add(1));
+        let is_whole =
+            since.is_multiple_of(86_400) && end.is_none_or(|end| end.is_multiple_of(86_400));
+        let (from, to) = (
+            since / 86_400,
+            end.map(|end| (end / 86_400).saturating_sub(1)),
+        );
+        let is_known = from <= LAST_DAY && to.is_none_or(|to| to < LAST_DAY);
+        (is_of_kinds && is_whole && is_known).then(|| Whole {
+            kinds: f.kinds.clone(),
+            from,
+            to,
+        })
+    }
+}
+
+/// The events of `whole` in each group of `by`, whose key is the SQL `key` over `day` and `kind`, at most `limit` groups;
+/// the last insert day of the table, and its cut. `None` when the table has no insert day yet, or when it has not the
+/// date of an event that `by` asks for.
+pub(crate) async fn whole_days(
+    q: &Query,
+    whole: &Whole,
+    (key, limit): (&str, usize),
+    by: Option<GroupBy>,
+    budget: Budget,
+) -> Result<Option<(Vec<(u64, u64)>, String, Cut)>, ReadError> {
+    const TABLES: Tables = Tables {
+        needed: &["kind_day"],
+        daily: &[],
+        monthly: &[],
+        by_run: false,
+        sightings: false,
+    };
+    let r = Reads::new(q, budget);
+    let asked = (Filter::default(), &Range::default());
+    let frame = Frame::<2>::open(r, Question::Events, asked, &TABLES, Start::Object(None)).await;
+    let frame = match frame {
+        Err(ReadError::NoStatistics { .. }) => return Ok(None),
+        frame => frame?,
+    };
+    let to = whole.to.map(|to| format!(" AND day <= toDate({to})"));
+    let sql = format!(
+        "SELECT {key} AS g, sum(n) AS events, toUInt64(max(toUInt16(day))) FROM bigbrotr.kind_day FINAL \
+         WHERE ins <= {cut} AND day >= toDate({from}){to}{of} \
+         GROUP BY g HAVING events > 0 ORDER BY g LIMIT {limit}",
+        cut = frame.day,
+        from = whole.from,
+        to = to.unwrap_or_default(),
+        of = of_kinds(&whole.kinds),
+    );
+    let rows: Vec<(u64, u64, u64)> = r.rows("events per group", &sql, &[]).await?;
+    let is_of_days = matches!(by, Some(GroupBy::Day | GroupBy::Month));
+    if is_of_days && rows.iter().any(|(_, _, day)| *day == LAST_DAY) {
+        return Ok(None);
+    }
+    let rows = rows.into_iter().map(|(key, n, _)| (key, n)).collect();
+    let complete_to = frame.complete().complete_to;
+    Ok(Some((rows, complete_to, frame.into_cut())))
 }
 
 /// ` AND kind IN (1, 7)`; nothing for every kind.

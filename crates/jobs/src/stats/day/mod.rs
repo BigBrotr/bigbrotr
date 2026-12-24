@@ -1,7 +1,9 @@
-//! The job per insert day (docs/spec/statistics.md#day-job): for each closed insert day that a statistics table lacks,
-//! the oldest first, it fills the working tables once and runs the step of each table, each followed by its
-//! checkpoint, and at its end writes the headline values of the day.
+//! The job per insert day (docs/spec/statistics.md#day-job): for the closed insert days that a statistics table lacks,
+//! the oldest first, it fills the working tables once and runs the step of each table, each followed by its checkpoint.
+//! A run makes one pass, for as many days as fit, so another heavy job can go between two, and at its end writes the
+//! headline values of the last day of the pass.
 
+mod lists;
 pub(super) mod pass;
 pub(super) mod step;
 
@@ -10,12 +12,16 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::Store;
 use bigbrotr_store::ops::doctor::{self, Day};
+use bigbrotr_store::pg::rows::batch;
 use bigbrotr_store::pg::rows::derived::{self, State};
+use bigbrotr_store::pg::rows::job;
+use serde_json::json;
 
 use crate::Error;
 use crate::stats::headline::{self, Mark};
 use crate::stats::level_raise;
-use crate::stats::run::{Job, Limits, Session, pg_failed};
+use crate::stats::rebuild::is_pruned;
+use crate::stats::run::{Job, Limits, Session, Slice, pg_failed};
 use step::{Place, STEPS, Step, census_days};
 
 pub use pass::pass;
@@ -36,15 +42,19 @@ pub fn tables_of_insert_days() -> Vec<&'static str> {
 pub struct Report {
     /// The last closed insert day; `None`: no day is closed.
     pub closed: Option<Day>,
-    /// The days that the run worked on, the oldest first.
+    /// The days that the run worked on: those of each pass, then the last closed one for the whole tables, which are
+    /// made once no day waits.
     pub days: Vec<Done>,
     pub failed: Vec<Failure>,
+    /// More days wait: the next run takes them.
+    pub waits: bool,
 }
 
-/// One insert day of a run.
+/// The insert days of one pass, or of the whole tables.
 #[derive(Debug)]
 pub struct Done {
-    pub day: Day,
+    /// The first and the last one.
+    pub days: (Day, Day),
     /// The time of the day pass; `None`: no table was due that reads the working tables.
     pub pass: Option<Duration>,
     /// Each step that ended, in the order they ran, with its time.
@@ -55,6 +65,7 @@ pub struct Done {
 #[derive(Debug)]
 pub struct Failure {
     pub table: &'static str,
+    /// The first insert day that the table lacks.
     pub day: Day,
     pub error: Error,
 }
@@ -86,19 +97,21 @@ pub(super) async fn last_closed(
     Ok(row.get(0))
 }
 
-/// Whether a table lacks a day at `now` that `run` can bring it, a closed insert day or one that ended for the census, or
-/// a day lacks its rows in `headline_log` because its job stopped before them. As a run does, it queues the rebuild of a
-/// failed `sum` table, which gets its days no other way.
+/// Whether a table or the checks lack a day at `now` that `run` can bring, a closed insert day or one that ended for
+/// the census, or a day lacks its rows in `headline_log` because its job stopped before them. As a run does, it queues
+/// the rebuild of a failed `sum` table, which gets its days no other way.
 pub async fn due(job: Job<'_>, now: SystemTime) -> Result<bool, Error> {
     let session = Session::open(job).await?;
-    let (_, tables) = tables(job, &session, now).await?;
-    Ok(tables.next_day().is_some() || Mark::read(&session).await?.open)
+    let tables = tables(job, &session, now).await?;
+    let waits = tables.next_day().is_some() || !tables.whole().is_empty();
+    Ok(waits || Mark::read(&session).await?.open)
 }
 
-/// Brings each statistics table to the last closed insert day at `now`, within `limits`. `None`:
-/// another run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the
-/// tables that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with
-/// every ended step kept.
+/// Brings the statistics tables and the checks forward by one pass, up to the last closed insert day at `now`, within
+/// `limits`, and by one more after a pass that left a table out; `Report::waits`: another run goes on. `None`: another
+/// run or a rebuild holds the working tables, and nothing changed. A step that fails is in the report, and the tables
+/// that do not wait for it go on; an error of the job itself, as a failed pass, is the error of the call, with every
+/// ended step kept.
 pub async fn run(
     job: Job<'_>,
     now: SystemTime,
@@ -116,15 +129,22 @@ pub async fn run(
     Ok(Some(report))
 }
 
-/// The last closed insert day at `now`, and where each table stands.
-async fn tables(
-    job: Job<'_>,
-    session: &Session,
-    now: SystemTime,
-) -> Result<(Option<Day>, Tables), Error> {
+/// Where each table and the checks stand at `now`.
+async fn tables(job: Job<'_>, session: &Session, now: SystemTime) -> Result<Tables, Error> {
     let closed = last_closed(job.store, session, now).await?;
+    let unchecked = closed_days(job.store, now).await?;
     let census = census_days(job).await?.map(|days| days.1.into());
-    Ok((closed, Tables::read(session, closed, census).await?))
+    let mut tables = Tables::read(job, session, closed, census).await?;
+    // Between the steps of a prune the checks can count what it removes in part: no day is checked meanwhile.
+    if let Some(first) = unchecked.first() {
+        tables.removal = doctor::last_removal(job.store).await?;
+        tables.checks = tables.removal.map(|_| At {
+            done: first - 1,
+            last: closed,
+            runs: true,
+        });
+    }
+    Ok(tables)
 }
 
 /// The work of `run`, under the job lock of the working tables.
@@ -135,74 +155,146 @@ async fn days(
     limits: Limits,
 ) -> Result<Report, Error> {
     level_raise::mark(job, session).await?;
-    let (closed, mut tables) = tables(job, session, now).await?;
+    let mut tables = tables(job, session, now).await?;
     let mut report = Report {
-        closed,
+        closed: tables.closed,
         ..Report::default()
     };
     let mut log = Mark::read(session).await?;
-    loop {
-        let next = tables.next_day();
-        // The last step of the job of a day, before any table starts the next one: also after a run that stopped here.
-        if log.open && next.is_none_or(|next| next > log.day) {
-            let day = log.day;
-            if let Err(error) = log.end(job, session).await {
-                report.failed.push(Failure {
-                    table: headline::TABLE,
-                    day,
-                    error,
-                });
-            }
-        }
-        let Some(day) = next else {
-            return Ok(report);
-        };
+    // The rows of a run that stopped before them, while no table is past their day.
+    end_log(job, session, &mut log, &tables, &mut report).await;
+    while let Some(first) = tables.next_day() {
+        let last = within(session, (first, tables.last_with(first)), limits.pass).await?;
+        let days = (insert_day(first)?, insert_day(last)?);
         // A day of `relay_reach` alone can be one that is not closed yet, which has its turn later.
-        if tables.starts_insert_day(day) {
-            log.begin(session, day).await?;
+        if tables.starts_insert_day(first) {
+            log.begin(session, last).await?;
         }
-        let ins = u16::try_from(day).map_err(|_| Error::NoInsertDay { day })?;
+        let checks = tables.checks.and_then(At::next) == Some(first);
         let mut done = Done {
-            day,
+            days: (first, last),
             pass: None,
             steps: Vec::new(),
         };
         let mut slices = Vec::new();
-        if tables.needs_pass(day) {
+        let steps = tables.needs_pass(first);
+        if steps || checks {
             let start = Instant::now();
-            slices = pass(job, session, (ins, ins), limits.k).await?;
+            slices = if steps {
+                pass(job, session, days, limits.k).await?
+            } else {
+                pass::fill(job, session, &[pass::FAULTS], days, 0..=u64::MAX, limits.k).await?
+            };
+            if checks {
+                let found = pass::faults(job, days, &slices).await?;
+                // With a prune that began since the start of the run, also one that has ended: left to the next run.
+                let holds = doctor::last_removal(job.store).await? == tables.removal;
+                if holds {
+                    session.prove().await?;
+                    let took = start.elapsed();
+                    doctor::put_checks(job.store, first..=last, &found, now, took).await?;
+                }
+                tables.checks = tables.checks.map(|at| At {
+                    done: last,
+                    runs: holds,
+                    ..at
+                });
+            }
             done.pass = Some(start.elapsed());
         }
-        for step in STEPS {
-            if !tables.is_due(step, day) {
-                continue;
+        let mut left_out = false;
+        for step in STEPS.iter().filter(|step| step.place != Place::Whole) {
+            if tables.is_due(step, (first, last)) {
+                let ran = one(job, session, step, days, &slices, limits).await?;
+                left_out |= !matches!(ran, Some(Ok(_)));
+                tables.took(step, last, ran, &mut done, &mut report);
             }
-            // The roll-up of a table takes the same lock.
-            let lock = format!("day:{}", step.table);
-            if !session.try_lock(&lock).await? {
-                tables.leave_out(step.table);
-                continue;
-            }
-            let start = Instant::now();
-            let holds = tables.holds_after(step, day);
-            match step::run(job, session, step, (ins, holds), &slices, limits).await {
-                Ok(()) => {
-                    done.steps.push((step.table, start.elapsed()));
-                    tables.done(step.table, holds);
-                }
-                Err(error) => {
-                    tables.leave_out(step.table);
-                    report.failed.push(Failure {
-                        table: step.table,
-                        day,
-                        error,
-                    });
-                }
-            }
-            session.unlock(&lock).await?;
+        }
+        report.days.push(done);
+        end_log(job, session, &mut log, &tables, &mut report).await;
+        // One pass, but for a table that is left out: it is the oldest one in the next run again, so the other tables
+        // get their next days in this one.
+        if !left_out {
+            break;
+        }
+    }
+    let whole = tables.whole();
+    if let Some(closed) = tables.closed.filter(|_| !whole.is_empty()) {
+        let mut done = Done {
+            days: (closed, closed),
+            pass: None,
+            steps: Vec::new(),
+        };
+        for step in whole {
+            let day = insert_day(closed)?;
+            let ran = one(job, session, step, (day, day), &[], limits).await?;
+            tables.took(step, closed, ran, &mut done, &mut report);
         }
         report.days.push(done);
     }
+    report.waits = tables.next_day().is_some();
+    Ok(report)
+}
+
+/// The last step of the job of a day: writes the rows of the open day of `log`, once no table lacks it and before one
+/// starts the next day. An error is in the report as that of any other step.
+async fn end_log(
+    job: Job<'_>,
+    session: &Session,
+    log: &mut Mark,
+    tables: &Tables,
+    report: &mut Report,
+) {
+    if !log.open || tables.next_day().is_some_and(|next| next <= log.day) {
+        return;
+    }
+    let day = log.day;
+    if let Err(error) = log.end(job, session).await {
+        report.failed.push(Failure {
+            table: headline::TABLE,
+            day,
+            error,
+        });
+    }
+}
+
+/// The step of one table with its checkpoint, and its time. `None`: another session holds the lock of the table, as the
+/// roll-up does.
+async fn one(
+    job: Job<'_>,
+    session: &Session,
+    step: &Step,
+    days: (u16, u16),
+    slices: &[Slice],
+    limits: Limits,
+) -> Result<Option<Result<Duration, Error>>, Error> {
+    let lock = format!("day:{}", step.table);
+    if !session.try_lock(&lock).await? {
+        return Ok(None);
+    }
+    let start = Instant::now();
+    let ran = step::run(job, session, step, days, slices, limits).await;
+    session.unlock(&lock).await?;
+    Ok(Some(ran.map(|()| start.elapsed())))
+}
+
+/// The last of the insert days `first` to `last` up to which they have at most `most` rows together; at least `first`.
+async fn within(session: &Session, (first, last): (Day, Day), most: u64) -> Result<Day, Error> {
+    if first == last {
+        return Ok(first);
+    }
+    let mut sum = 0_u64;
+    for (day, rows) in batch::rows_of_days(&session.pg, first, last).await? {
+        sum = sum.saturating_add(rows);
+        if sum > most {
+            return Ok(first.max(day - 1));
+        }
+    }
+    Ok(last)
+}
+
+fn insert_day(day: Day) -> Result<u16, Error> {
+    u16::try_from(day).map_err(|_| Error::NoInsertDay { day })
 }
 
 /// Where a table stands in this run.
@@ -215,15 +307,33 @@ struct At {
     runs: bool,
 }
 
+impl At {
+    /// The next day of the table, when this run can bring it.
+    fn next(self) -> Option<Day> {
+        let day = self.done + 1;
+        (self.runs && Some(day) <= self.last).then_some(day)
+    }
+}
+
 /// The tables with a checkpoint, by name. A table with none is new, and a rebuild makes it.
 #[derive(Debug)]
-struct Tables(BTreeMap<&'static str, At>);
+struct Tables {
+    at: BTreeMap<&'static str, At>,
+    /// The checks of the invariants; `None`: no day waits for them, or a prune runs.
+    checks: Option<At>,
+    /// The last prune action before the run; `None`: no day waits for the checks, or one runs.
+    removal: Option<u64>,
+    /// The last closed insert day.
+    closed: Option<Day>,
+}
 
 impl Tables {
-    /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, and a `failed`
-    /// `sum` table, which can hold its next day already: its rebuild is queued. `closed` is the last closed insert
-    /// day, and `census` the last day that has ended for the census, which needs no insert day.
+    /// Reads the checkpoints. The run leaves out a table in state `rebuilding` until its rebuild ends, a `failed` `sum`
+    /// table, which can hold its next day already: its rebuild is queued, and a table of lists of which a prune took
+    /// some, whose rebuild is due. `closed` is the last closed insert day, and `census` the last day that has ended for
+    /// the census, which needs no insert day.
     async fn read(
+        job: Job<'_>,
         session: &Session,
         closed: Option<Day>,
         census: Option<Day>,
@@ -235,86 +345,133 @@ impl Tables {
             };
             let rebuild = step.place == Place::Once && row.state == State::Failed;
             if rebuild {
-                session.queue(&format!("rebuild:{}", step.table)).await?;
+                let name = format!("rebuild:{}", step.table);
+                let cause = json!({ "cause": "a step of the day job stopped" });
+                job::queue(&session.pg, &[name], &cause).await?;
             }
+            let last = if step.of_census() { census } else { closed };
+            // A table that has its last day gets none in either case, so no prune is read for it.
+            let is_pruned = Some(row.done_ins) < last && is_pruned(job, session, step).await?;
             let at = At {
                 done: row.done_ins,
-                last: if step.of_census() { census } else { closed },
-                runs: !rebuild && row.state != State::Rebuilding,
+                last,
+                runs: !rebuild && row.state != State::Rebuilding && !is_pruned,
             };
             tables.insert(step.table, at);
         }
-        Ok(Tables(tables))
+        Ok(Tables {
+            at: tables,
+            checks: None,
+            removal: None,
+            closed,
+        })
+    }
+
+    /// The tables that a pass brings forward, with where they stand.
+    fn by_day(&self) -> impl Iterator<Item = (&'static Step, At)> {
+        STEPS
+            .iter()
+            .filter(|step| step.place != Place::Whole)
+            .filter_map(|step| Some((step, *self.at.get(step.table)?)))
     }
 
     /// Whether `table` holds `day`, or this run can bring it there.
     fn reaches(&self, table: &str, day: Day) -> bool {
-        self.0.get(table).is_some_and(|at| {
+        self.at.get(table).is_some_and(|at| {
             at.done >= day || (at.runs && after(table).all(|before| self.reaches(before, day)))
         })
     }
 
-    /// The oldest day that a table lacks and can get in this run.
+    /// The oldest day that a table or the checks lack and can get in this run. A whole table waits for the others.
     fn next_day(&self) -> Option<Day> {
-        STEPS
-            .iter()
-            .filter_map(|step| {
-                let at = self.0.get(step.table)?;
-                let day = at.done + 1;
-                (Some(day) <= at.last && at.runs && self.reaches(step.table, day)).then_some(day)
-            })
+        self.by_day()
+            .filter_map(|(step, at)| at.next().filter(|&day| self.reaches(step.table, day)))
+            .chain(self.checks.and_then(At::next))
             .min()
     }
 
-    /// Whether `day` is the next one of the table of `step`, which this run works on.
-    fn is_next(&self, step: &Step, day: Day) -> bool {
-        self.0
-            .get(step.table)
-            .is_some_and(|at| at.runs && at.done + 1 == day && Some(day) <= at.last)
+    /// The last day that one pass from the day `first` on can take: up to there the same tables lack every day. One that
+    /// this run does not work on counts too: a table that reads it gets no day after its last one.
+    fn last_with(&self, first: Day) -> Day {
+        let of = |at: At| match at.next() {
+            Some(day) if day == first => at.last,
+            _ => Some(at.done).filter(|&done| done >= first),
+        };
+        self.by_day()
+            .map(|(_, at)| at)
+            .chain(self.checks)
+            .filter_map(of)
+            .min()
+            .unwrap_or(first)
     }
 
-    /// Whether a table of insert days gets `day` in this run.
-    fn starts_insert_day(&self, day: Day) -> bool {
-        STEPS.iter().any(|step| {
-            !step.of_census() && self.is_next(step, day) && self.reaches(step.table, day)
+    /// Whether a table of insert days gets the day `first` in this run.
+    fn starts_insert_day(&self, first: Day) -> bool {
+        self.by_day().any(|(step, at)| {
+            !step.of_census() && at.next() == Some(first) && self.reaches(step.table, first)
         })
     }
 
-    /// Whether a step of `day` reads the working tables.
-    fn needs_pass(&self, day: Day) -> bool {
-        STEPS.iter().any(|step| {
-            step.reads_pass() && self.is_next(step, day) && self.reaches(step.table, day)
+    /// Whether a step of the days from `first` on reads the working tables.
+    fn needs_pass(&self, first: Day) -> bool {
+        self.by_day().any(|(step, at)| {
+            step.reads_pass() && at.next() == Some(first) && self.reaches(step.table, first)
         })
     }
 
-    /// Whether `step` runs now for `day`: each table that it reads holds the day.
-    fn is_due(&self, step: &Step, day: Day) -> bool {
-        self.is_next(step, day) && step.after.iter().all(|t| self.holds(t) >= Some(day))
+    /// Whether `step` runs now for the days `first` to `last`: each table that it reads holds them.
+    fn is_due(&self, step: &Step, (first, last): (Day, Day)) -> bool {
+        let next = self.at.get(step.table).and_then(|at| at.next());
+        next == Some(first) && step.after.iter().all(|t| self.holds(t) >= Some(last))
+    }
+
+    /// The whole tables that are made now: once no day waits, those whose input tables hold the last closed day.
+    fn whole(&self) -> Vec<&'static Step> {
+        if self.closed.is_none() || self.next_day().is_some() {
+            return Vec::new();
+        }
+        let lacks = |step: &&Step| {
+            let next = self.at.get(step.table).and_then(|at| at.next());
+            next.is_some() && step.after.iter().all(|t| self.holds(t) >= self.closed)
+        };
+        STEPS
+            .iter()
+            .filter(|step| step.place == Place::Whole)
+            .filter(lacks)
+            .collect()
     }
 
     fn holds(&self, table: &str) -> Option<Day> {
-        self.0.get(table).map(|at| at.done)
+        self.at.get(table).map(|at| at.done)
     }
 
-    /// The last insert day that the table of `step` holds after its step of `day`: for a table made whole, the last day
-    /// of the tables that it reads.
-    fn holds_after(&self, step: &Step, day: Day) -> Day {
-        if step.place != Place::Whole {
-            return day;
-        }
-        let read = step.after.iter().filter_map(|t| self.holds(t)).min();
-        read.map_or(day, |read| read.max(day))
-    }
-
-    fn done(&mut self, table: &str, day: Day) {
-        if let Some(at) = self.0.get_mut(table) {
-            at.done = day;
-        }
-    }
-
-    fn leave_out(&mut self, table: &str) {
-        if let Some(at) = self.0.get_mut(table) {
-            at.runs = false;
+    /// Writes how the step `ran` for the days up to `last` into the report. A table that failed, or whose lock another
+    /// session holds, is left out of the rest of the run.
+    fn took(
+        &mut self,
+        step: &Step,
+        last: Day,
+        ran: Option<Result<Duration, Error>>,
+        done: &mut Done,
+        report: &mut Report,
+    ) {
+        let Some(at) = self.at.get_mut(step.table) else {
+            return;
+        };
+        match ran {
+            Some(Ok(took)) => {
+                at.done = last;
+                done.steps.push((step.table, took));
+            }
+            Some(Err(error)) => {
+                at.runs = false;
+                report.failed.push(Failure {
+                    table: step.table,
+                    day: at.done + 1,
+                    error,
+                });
+            }
+            None => at.runs = false,
         }
     }
 }

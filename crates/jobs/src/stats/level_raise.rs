@@ -12,11 +12,14 @@ use super::sql;
 use crate::Error;
 
 /// The tables that a raise can mark.
-const TABLES: [Table; 4] = [
+const TABLES: [Table; 7] = [
     Table::AuthorCounts,
+    Table::CitedDay,
     Table::Deletion,
     Table::FacetDay,
     Table::FacetMonth,
+    Table::ListSpan,
+    Table::WriteRelaySpan,
 ];
 
 /// Whether a raise of `kind` from the level `from` to `to` changes rows of `table`. None changes `current`: `meta` keeps
@@ -36,6 +39,17 @@ fn changes(table: Table, kind: Kind, from: Level, to: Level) -> bool {
         Table::AuthorCounts => {
             matches!(kind, Kind(1 | 7 | 1984)) && from == Level::Meta && to != Level::Meta
         }
+        // It reads the references of these kinds.
+        Table::CitedDay => {
+            matches!(kind, Kind(1 | 6 | 7 | 16 | 1111 | 9735))
+                && from == Level::Meta
+                && to != Level::Meta
+        }
+        // They read the tags of the lists.
+        Table::ListSpan => {
+            matches!(kind, Kind(3 | 10_000)) && from == Level::Meta && to != Level::Meta
+        }
+        Table::WriteRelaySpan => kind == Kind(10_002) && from == Level::Meta && to != Level::Meta,
         Table::ZapInvoice | Table::ZapMonth | Table::ZapSignerMonth => {
             kind == Kind(9735) && from == Level::Meta && to != Level::Meta
         }
@@ -148,17 +162,26 @@ fn last_raise(
     table: Table,
     kind: Kind,
 ) -> Option<SystemTime> {
-    let mut stored = None;
+    // The most content that an event keeps at `full`: a higher limit brings back that of the events above the old one,
+    // which are at `lean`.
+    let most = |policy: &KindPolicy| policy.content_max(kind).unwrap_or(u32::MAX);
+    let mut stored: Option<&KindPolicy> = None;
     let mut raised = None;
     for (at, policy) in policies {
         let level = policy.level(kind);
         if level == Level::Skip {
             continue;
         }
-        if stored.is_some_and(|stored| changes(table, kind, stored, level)) {
+        if stored.is_some_and(|stored| {
+            let from = match stored.level(kind) {
+                Level::Full if most(policy) > most(stored) => Level::Lean,
+                level => level,
+            };
+            changes(table, kind, from, level)
+        }) {
             raised = Some(*at);
         }
-        stored = Some(level);
+        stored = Some(policy);
     }
     raised
 }

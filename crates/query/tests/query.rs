@@ -79,7 +79,7 @@ async fn six(db: &TempDb) -> (Vec<RelayUrl>, Collect) {
     let relays = [
         R::active(1, "wss://example.com/-/checks", 1, "up"),
         R::active(2, "wss://example.com/%2D", 1, "up").alias_of(1),
-        R::active(3, "ws://[2606:4700:4700::1111]:7777/nostr", 2, "flaky"),
+        R::active(3, "ws://[2606:4700:4700::1111]:7777/nostr", 2, "down"),
         R::active(4, "wss://b.example.com", 3, "up"),
         R::active(5, "wss://left.example.com", 4, "up"),
         R::active(6, "wss://idle.example.com", 5, "up").state("dormant"),
@@ -168,7 +168,7 @@ async fn relay_doors_equal_lookup() {
     };
     let mut filters = vec![
         of(|f| f.state = vec![RelayState::Alias, RelayState::Dormant]),
-        of(|f| f.health = vec![Health::Flaky]),
+        of(|f| f.health = vec![Health::Down]),
         of(|f| f.network = vec![Network::Tor]),
         of(|f| f.q = Some("B.EXAMPLE".to_owned())),
     ];
@@ -796,7 +796,7 @@ async fn relay_list_reads_a_window() {
         .relays(&RelayFilter::default(), 500, None, budget(40_000))
         .await
         .unwrap();
-    let got: Vec<(Health, Option<i64>)> = list
+    let got: Vec<(Option<Health>, Option<i64>)> = list
         .items
         .iter()
         .map(|i| (i.health, i.last_check_ms))
@@ -804,13 +804,13 @@ async fn relay_list_reads_a_window() {
     assert_eq!(
         got,
         [
-            (Health::Up, Some(now - HOUR)),
-            (Health::Up, Some(now - 3 * HOUR))
+            (Some(Health::Up), Some(now - HOUR)),
+            (Some(Health::Up), Some(now - 3 * HOUR))
         ]
     );
     let own = q
         .relay(&url("wss://delivers.example.com"), ANSWER)
         .await
         .unwrap();
-    assert_eq!(own.health, Health::Up);
+    assert_eq!(own.health, Some(Health::Up));
 }

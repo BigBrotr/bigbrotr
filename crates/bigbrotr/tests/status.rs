@@ -7,7 +7,10 @@ use std::io::{BufRead, BufReader};
 use std::process::{Command, Output, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_replay::Rate;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -16,9 +19,7 @@ use bigbrotr_store::pg::rows::alert_state::{self, Alert, Severity};
 use bigbrotr_store::pg::rows::collect_stop;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::job;
-use bigbrotr_store::pg::rows::relay_status::{
-    self, LiveFilter, Refusal, RevisitReason, Socket, Tick,
-};
+use bigbrotr_store::pg::rows::relay_status::{self, LiveFilter, RevisitReason, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
@@ -245,7 +246,7 @@ async fn document_from_rows() {
     assert_eq!(
         doc["verdict"],
         json!({ "state": "warn", "reason": "BackupLate", "value": "last backup 31 h ago",
-                "fix": ["bigbrotr backup run", "bigbrotr backup list"] })
+                "fix": ["bigbrotr backup run", "bigbrotr backup list", "bigbrotr status backup"] })
     );
     assert_eq!(doc["alerts"][0]["name"], "BackupLate");
     let ended = doc["alerts_ended"].as_array().unwrap();
@@ -330,14 +331,19 @@ async fn relays_and_backup_parts() {
     relay_status::upsert_changed(pg, now, &[late])
         .await
         .unwrap();
-    relay_status::count_refusal(pg, paused, now, Refusal::Http429, false)
+    let asks = Asks::default();
+    let paused = RelayId(u32::try_from(paused).unwrap());
+    asks.refusal(paused, unix_ms(now), Refusal::Http(429));
+    relay_status::add_asked(pg, now, &asks.take())
         .await
         .unwrap();
     let run = json!({ "by": job::BACKUP_RUN, "id": "2027-05-12T0140Z" });
     for (hours, error) in [(31, None), (7, Some("no room at the target"))] {
         let at = now - Duration::from_secs(hours * 3_600);
         let id = job::start(pg, job::BACKUP, &run, at).await.unwrap();
-        job::end_backup(pg, id, at, None, error).await.unwrap();
+        job::end_backup(pg, id, at, None, None, error)
+            .await
+            .unwrap();
     }
 
     let read_only = format!(
@@ -745,25 +751,33 @@ fn no_engine_address_text() {
     assert_eq!(out.status.code(), Some(2), "{text}");
 }
 
-// status::slow_is_not_down. Property: while PostgreSQL holds every write of a collect that lives, for longer than 60 s,
-// the verdict of `status` is never `RoleDown`: it is `RoleLate` with the stage that holds collect, and collect is `late`.
-// When the writes go on it goes away by itself. With collect killed, every reading of a last tick older than 30 s is
-// `RoleDown` with the command that starts it. No reading in all of this is `ok`: no maintain runs. Source of truth:
-// docs/spec/flow.md#late-role; the locks taken here on the two tables that collect writes, and the signal.
+// status::slow_is_not_down. Property: while a write of `relay_status` is held for longer than 30 s, a collect that
+// lives goes on with its heartbeat: every reading of `status` is `running`, with no reason in the verdict. While PostgreSQL holds every write
+// of collect, the verdict is never `RoleDown`: after 30 s it is `RoleLate`, with the stage that holds collect, and
+// collect is `late`; when the writes go on, it goes away by itself. With collect killed, the first reading of a last
+// tick older than 30 s is `RoleDown` with the command that starts it. No reading in all of this is `ok`: no maintain
+// runs. Source of truth: docs/spec/flow.md#late-role; the locks taken here on the tables that collect writes, and the
+// signal.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn slow_is_not_down() {
     let db = TempDb::new().await;
     let net = replay(1, Vec::new(), Rate::off()).await;
     let collect = Collect::start(&db, &urls(&net));
     let pg = db.postgres_url();
-    // The status document, with the age of the last tick, the reason and the value of the verdict.
+    // The status document, with the age of the last tick, the state of collect, and the reason and the value of the
+    // verdict.
     let read = || {
         let out = bigbrotr(&["status", "--json"], &[("BIGBROTR_POSTGRES_URL", &pg)]);
         let doc: Value = serde_json::from_str(&stdout(&out)).unwrap();
         assert_ne!(doc["verdict"]["state"], "ok", "{doc}");
-        let text = |key: &str| doc["verdict"][key].as_str().unwrap_or_default().to_owned();
-        let age = doc["roles"]["collect"]["heartbeat_age_s"].as_u64().unwrap();
-        (age, text("reason"), text("value"), doc)
+        let text = |v: &Value| v.as_str().unwrap_or_default().to_owned();
+        let c = &doc["roles"]["collect"];
+        let (age, state) = (c["heartbeat_age_s"].as_u64().unwrap(), text(&c["state"]));
+        let (reason, value) = (
+            text(&doc["verdict"]["reason"]),
+            text(&doc["verdict"]["value"]),
+        );
+        (age, state, reason, value, doc)
     };
     live_open(&db, &collect, 1).await;
     for role in [Role::Census, Role::Maintain] {
@@ -780,43 +794,66 @@ async fn slow_is_not_down() {
     }
 
     db.postgres()
+        .batch_execute("BEGIN; LOCK TABLE relay_status IN EXCLUSIVE MODE")
+        .await
+        .unwrap();
+    let sql = "SELECT at > now() + interval '31 s' FROM governor";
+    wait_until("ticks for 31 s beside the held rows", &collect, || async {
+        let (_, state, reason, _, doc) = read();
+        assert_eq!((state.as_str(), reason.as_str()), ("running", ""), "{doc}");
+        // `now()` of the transaction is the time of its start.
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    })
+    .await;
+    db.postgres().batch_execute("ROLLBACK").await.unwrap();
+
+    db.postgres()
         .batch_execute("BEGIN; LOCK TABLE governor, batch IN EXCLUSIVE MODE")
         .await
         .unwrap();
     net.publish(0, recent(1)[0].clone());
-    wait_until("a stall of 60 s", &collect, || async {
-        let (age, reason, value, doc) = read();
-        if age > 30 {
-            assert_eq!(reason, "RoleLate", "{doc}");
-            assert_eq!(doc["verdict"]["state"], "warn");
-            assert_eq!(doc["roles"]["collect"]["state"], "late");
-        } else {
-            assert_ne!(reason, "RoleDown", "{doc}");
+    wait_until("a stall of every write", &collect, || async {
+        let (age, state, reason, value, doc) = read();
+        // The age is in whole seconds: 30 is on either side of the bound.
+        if age <= 30 {
+            let well = (state.as_str(), reason.as_str()) == ("running", "");
+            assert!(well || age == 30, "{doc}");
+            return false;
         }
-        let held = age > 60 && doc["roles"]["collect"]["held_by"] == "chain";
-        assert!(!held || value.ends_with(": a write takes long"), "{doc}");
+        assert_eq!(
+            (state.as_str(), reason.as_str()),
+            ("late", "RoleLate"),
+            "{doc}"
+        );
+        assert_eq!(doc["verdict"]["state"], "warn");
+        let held = doc["roles"]["collect"]["held_by"] == "chain";
+        assert_eq!(held, value.ends_with(": a write takes long"), "{doc}");
         held
     })
     .await;
     db.postgres().batch_execute("ROLLBACK").await.unwrap();
     wait_until("collect ticks again", &collect, || async {
-        let (_, reason, _, doc) = read();
-        reason.is_empty() && doc["roles"]["collect"]["state"] == "running"
+        let (_, state, reason, _, _) = read();
+        reason.is_empty() && state == "running"
     })
     .await;
 
     collect.kill();
     let first = Instant::now();
     loop {
-        let (age, reason, value, doc) = read();
+        let (age, state, reason, value, doc) = read();
         if age > 30 {
-            assert_eq!(reason, "RoleDown", "{doc}");
+            assert_eq!(
+                (state.as_str(), reason.as_str()),
+                ("stale", "RoleDown"),
+                "{doc}"
+            );
             assert!(value.starts_with("collect status row "), "{doc}");
             assert_eq!(doc["verdict"]["state"], "fail");
             assert_eq!(doc["verdict"]["fix"][0], "docker compose up -d collect");
             break;
         }
-        assert_ne!(reason, "RoleLate", "{doc}");
+        assert!(reason.is_empty() || age == 30, "{doc}");
         assert!(first.elapsed() < DEADLINE, "{doc}");
         tokio::time::sleep(Duration::from_millis(500)).await;
     }

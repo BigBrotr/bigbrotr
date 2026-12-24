@@ -12,7 +12,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::permit::{Credit, Pool};
 use bigbrotr_core::unix_ms;
 use serde::Serialize;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Mutex, MutexGuard, mpsc, watch};
 
 use crate::disk::{self, DiskFreeMin, Guards, PartitionSize, Volume};
 use crate::metrics::{StoreMetrics, TableLabel};
@@ -42,12 +42,15 @@ const CHAIN_CALM: f64 = 0.25;
 /// (`Governor::with_wanted_max`).
 pub const WANTED_MAX: u64 = 5_000_000;
 /// A `governor` row older than this is no go-ahead: collect stopped or cannot write it.
-const ROW_FRESH: Duration = Duration::from_secs(30);
+pub(crate) const ROW_FRESH: Duration = Duration::from_secs(30);
 /// The chain floor reads the chain times of this many acknowledged epochs: 1 min at the 2 s epoch.
 const CHAIN_WINDOW: usize = 30;
 /// Below this many chain times there is no floor: their p95 would be their slowest, and one slow chain at a start (a
 /// cold cache) would hold a long epoch until 20 more came.
 const CHAIN_MIN: usize = 20;
+/// L reads the median of the chain times of this many epochs, the last ones: 12 s at the 2 s epoch, 1 min at the 10 s
+/// one. Fewer have no median: a slow chain alone, or two or three of them, is no signal.
+const CHAIN_RECENT: usize = 6;
 /// The epoch is at least this many times the p95 chain time: a chain at 1/5 of its epoch has L 0.2, under the calm 0.25.
 const CHAIN_FLOOR_FACTOR: u32 = 5;
 
@@ -58,8 +61,8 @@ pub struct Signals {
     pub parts: u64,
     /// M: the use of the merge pool, 0 to 1.
     pub merge_pool: f64,
-    /// L: the longer of the median chain time of the epochs acknowledged in the last tick and the age of the chain in
-    /// flight at the tick, as a part of the epoch length; 0 when neither is there.
+    /// L: the longer of the median chain time of the last 6 epochs and half the age of the chain in flight at the tick,
+    /// as a part of the epoch length; 0 when no epoch ended since the last tick and no chain is in flight.
     pub chain_ratio: f64,
     /// `DelayedInserts` since the last tick.
     pub delayed_inserts: u64,
@@ -407,28 +410,16 @@ struct Reading {
     marked: usize,
 }
 
+/// The longest wait for ClickHouse in one tick (start value). The row of the tick is the heartbeat of collect, so an
+/// engine that takes the read and never answers holds it no longer: half a tick, where the read takes some ms.
+const READ_MAX: Duration = Duration::from_secs(5);
+
 /// `recount`: `wanted` is counted by its rows, not by the counts beside it (the first read of collect's governor).
 async fn read(store: &Store, recount: bool) -> Result<Reading, Error> {
-    let ch = store.clickhouse();
     let at = "read the governor signals";
-    let partitions = disk::partitions(store).await?;
-    // One row of aggregates: a metric, an event or an error that has no row yet counts 0. A refusal for free disk
-    // (code 243) leaves `RejectedInserts` as it was; `system.errors` counts it once per refused insert, and `remote = 0`
-    // keeps the errors that this server raised (docs/spec/flow.md#governor, #1936).
-    let (merge_tasks, merge_size, uptime, delayed, rejected): (i64, i64, u64, u64, u64) = ch
-        .query(
-            "SELECT task, size, toUInt64(uptime()), delayed, parts + disk FROM \
-             (SELECT sumIf(value, metric = 'BackgroundMergesAndMutationsPoolTask') AS task, \
-                     sumIf(value, metric = 'BackgroundMergesAndMutationsPoolSize') AS size FROM system.metrics) AS m \
-             CROSS JOIN (SELECT sumIf(value, event = 'DelayedInserts') AS delayed, \
-                     sumIf(value, event = 'RejectedInserts') AS parts FROM system.events) AS e \
-             CROSS JOIN (SELECT sumIf(value, name = 'NOT_ENOUGH_SPACE' AND remote = 0) AS disk \
-                     FROM system.errors) AS r",
-        )
-        .fetch_one()
-        .await
-        .map_err(ch_error(at))?;
-    let volume = disk::volume(store).await?;
+    let engine = tokio::time::timeout(READ_MAX, read_engine(store, at)).await;
+    let (partitions, (merge_tasks, merge_size, uptime, delayed, rejected), volume) =
+        engine.unwrap_or_else(|_| Err(ch_error(at)(clickhouse::error::Error::TimedOut)))?;
     let wanted = store
         .postgres_run(Again::Always, |pg| async move {
             if recount {
@@ -454,6 +445,33 @@ async fn read(store: &Store, recount: bool) -> Result<Reading, Error> {
         wanted,
         marked,
     })
+}
+
+/// What `read` takes from ClickHouse: the partitions, (the merge tasks, the size of their pool, the uptime, the delayed
+/// and the rejected inserts), and the volume.
+async fn read_engine(
+    store: &Store,
+    at: &str,
+) -> Result<(Vec<PartitionSize>, (i64, i64, u64, u64, u64), Volume), Error> {
+    let partitions = disk::partitions(store).await?;
+    // One row of aggregates: a metric, an event or an error that has no row yet counts 0. A refusal for free disk
+    // (code 243) leaves `RejectedInserts` as it was; `system.errors` counts it once per refused insert, and `remote = 0`
+    // keeps the errors that this server raised (docs/spec/flow.md#governor, #1936).
+    let counters = store
+        .clickhouse()
+        .query(
+            "SELECT task, size, toUInt64(uptime()), delayed, parts + disk FROM \
+             (SELECT sumIf(value, metric = 'BackgroundMergesAndMutationsPoolTask') AS task, \
+                     sumIf(value, metric = 'BackgroundMergesAndMutationsPoolSize') AS size FROM system.metrics) AS m \
+             CROSS JOIN (SELECT sumIf(value, event = 'DelayedInserts') AS delayed, \
+                     sumIf(value, event = 'RejectedInserts') AS parts FROM system.events) AS e \
+             CROSS JOIN (SELECT sumIf(value, name = 'NOT_ENOUGH_SPACE' AND remote = 0) AS disk \
+                     FROM system.errors) AS r",
+        )
+        .fetch_one()
+        .await
+        .map_err(ch_error(at))?;
+    Ok((partitions, counters, disk::volume(store).await?))
 }
 
 // The lint guards against a silent cut. A ratio or a REAL column needs a float; the loss in the last bits of a
@@ -511,6 +529,48 @@ pub async fn go_ahead(store: &Store, disk_free_min: DiskFreeMin) -> Bulk {
     })
 }
 
+/// Whether a disk guard holds now: then no go-ahead comes until space is free. A job that needs no space, or that frees
+/// some, does not wait for it (docs/spec/flow.md#disk).
+pub async fn disk_guarded(store: &Store, disk_free_min: DiskFreeMin) -> Result<bool, Error> {
+    let volume = disk::volume(store).await?;
+    let partitions = disk::partitions(store).await?;
+    let guards = disk::thresholds(disk_free_min.value(volume, &partitions));
+    // With a guard as the last state, so that it ends where it ends for the governor.
+    Ok(guards.disk(volume.free, Disk::History) != Disk::None)
+}
+
+/// The turns of two jobs of one process (docs/spec/code.md#maintain-jobs): a long job takes one for each of its steps,
+/// so a job that waits for a turn goes between two of them. The first that asks goes first.
+#[derive(Debug, Default)]
+pub struct Turns(Mutex<()>);
+
+/// A turn, until its drop.
+pub type Turn<'t> = MutexGuard<'t, ()>;
+
+impl Turns {
+    pub async fn take(&self) -> Turn<'_> {
+        self.0.lock().await
+    }
+}
+
+/// The turn of one step of a bulk job that has the go-ahead; `None` with no `turns`, for a job that shares the engine
+/// with no other one of its process. The error is what the governor said: ask again later. The turn comes first, so the
+/// go-ahead is as new as the step, and a wait for the go-ahead holds no turn.
+pub async fn may_start<'t>(
+    store: &Store,
+    disk_free_min: DiskFreeMin,
+    turns: Option<&'t Turns>,
+) -> Result<Option<Turn<'t>>, Bulk> {
+    let turn = match turns {
+        Some(turns) => Some(turns.take().await),
+        None => None,
+    };
+    match go_ahead(store, disk_free_min).await {
+        Bulk::MayStart => Ok(turn),
+        bulk => Err(bulk),
+    }
+}
+
 /// One tick at `at` of a governor that no writer and no collect feed: that of a job, and that of maintain where the
 /// file runs no collect, so that `status` and the disk rules have a row to read (docs/spec/flow.md#governor).
 pub async fn tick_alone(
@@ -540,7 +600,8 @@ pub(crate) fn fresh(row: &row::Governor, now: SystemTime) -> bool {
     age <= ROW_FRESH
 }
 
-/// What the configuration sets for the governor (docs/spec/config.md#resources).
+// docs/spec/config.md#resources.
+/// What the configuration sets for the governor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     /// The history cap, bytes.
@@ -548,6 +609,27 @@ pub struct Limits {
     pub disk_free_min: DiskFreeMin,
     /// `transfer_per_month`, bytes; 0 is no limit.
     pub transfer_per_month: u64,
+}
+
+/// The chain times that a writer publishes (`Writer::chain_times`). A value and not a queue: a tick that comes late
+/// reads what one in time would have read, and a time needs nobody to pass it on.
+#[derive(Clone, Debug, Default)]
+pub struct ChainTimes {
+    /// Those of the last `CHAIN_WINDOW` acknowledged epochs, oldest first.
+    last: VecDeque<Duration>,
+    /// The acknowledged epochs of this writer: a tick that finds more than the one before knows that a chain ended.
+    ended: u64,
+}
+
+impl ChainTimes {
+    /// An epoch was acknowledged after a chain of `time`.
+    pub fn push(&mut self, time: Duration) {
+        if self.last.len() == CHAIN_WINDOW {
+            self.last.pop_front();
+        }
+        self.last.push_back(time);
+        self.ended += 1;
+    }
 }
 
 /// The state of the governor between ticks: its handles and the memory of the rule.
@@ -563,13 +645,12 @@ pub struct Governor {
     received: Received,
     /// The count of the month; `None` until the first tick reads it from the row.
     month: Option<MonthCount>,
-    /// The writer sends the chain time of each epoch at its acknowledgement (`try_send`: a full channel drops a time,
-    /// never blocks the chain).
-    chain_times: mpsc::Receiver<Duration>,
+    /// The chain times of the writer: L and the chain floor.
+    chain_times: watch::Receiver<ChainTimes>,
     /// The writer publishes the time at which the chain took the epoch in flight, and `None` at its acknowledgement.
     chain_running: watch::Receiver<Option<SystemTime>>,
-    /// The chain times of the last `CHAIN_WINDOW` acknowledged epochs, oldest first: the chain floor.
-    chains: VecDeque<Duration>,
+    /// `ChainTimes::ended` at the last tick.
+    chains_ended: u64,
     /// The epoch length the writer uses.
     epoch_tx: watch::Sender<Duration>,
     metrics: StoreMetrics,
@@ -581,7 +662,8 @@ pub struct Governor {
     /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
     /// read: no row is written then, as the row would give an unread disk and `wanted` as facts.
     last: Option<(Signals, Sizes)>,
-    /// The `collect` part of the row: the summary that collect builds at its own tick (docs/spec/flow.md#status).
+    // docs/spec/flow.md#status.
+    /// The `collect` part of the row: the summary that collect builds at its own tick.
     collect: watch::Receiver<serde_json::Value>,
     /// The engine counters at the last read; `None` before the first.
     counters: Option<Counters>,
@@ -599,7 +681,7 @@ impl Governor {
         credit: Credit,
         limits: Limits,
         received: Received,
-        chain_times: mpsc::Receiver<Duration>,
+        chain_times: watch::Receiver<ChainTimes>,
         chain_running: watch::Receiver<Option<SystemTime>>,
         epoch_tx: watch::Sender<Duration>,
         collect: watch::Receiver<serde_json::Value>,
@@ -616,7 +698,7 @@ impl Governor {
             month: None,
             chain_times,
             chain_running,
-            chains: VecDeque::with_capacity(CHAIN_WINDOW),
+            chains_ended: 0,
             epoch_tx,
             metrics,
             state: State::START,
@@ -643,7 +725,7 @@ impl Governor {
             Pool::new(0, 0, 0).credit(),
             limits,
             Received::default(),
-            mpsc::channel(1).1,
+            watch::channel(ChainTimes::default()).1,
             watch::channel(None).1,
             watch::channel(EPOCH_MIN).0,
             watch::channel(serde_json::Value::Null).1,
@@ -700,19 +782,17 @@ impl Governor {
         self.month = Some(month);
         let spent = month.spent(cap);
         let max = self.limits.max;
-        let mut ended = Vec::new();
-        while let Ok(t) = self.chain_times.try_recv() {
-            ended.push(t);
-        }
-        for &t in &ended {
-            if self.chains.len() == CHAIN_WINDOW {
-                self.chains.pop_front();
-            }
-            self.chains.push_back(t);
-        }
-        let floor = chain_floor(&self.chains);
+        // The chain in flight first: the writer publishes the time of a chain before it ends the flight, so a chain
+        // that ends between the two reads is in one of them.
         let running = *self.chain_running.borrow();
-        let chain = chain_ratio(ended, running, at, self.state.epoch);
+        let (floor, chain) = {
+            let ChainTimes { last, ended } = &*self.chain_times.borrow();
+            let since = std::mem::replace(&mut self.chains_ended, *ended) != *ended;
+            (
+                chain_floor(last),
+                chain_ratio(last, since, running, at, self.state.epoch),
+            )
+        };
         // The first read of the counters is only the base of the next difference.
         let based = self.counters.is_some();
         // The first read of collect's governor counts the rows of `wanted`: a restore leaves other counts beside them
@@ -903,22 +983,32 @@ impl Governor {
     }
 }
 
-/// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median of the chain times `ended` since the last
-/// tick and the age of the chain that took its epoch at `running`, / the epoch length. A chain stuck in a disk stall
-/// writes no part and delays no insert, so only its age shows it; with no chain in flight and none ended nothing waits
-/// on the disk, and L is 0. A wall clock set back gives an age of 0.
+/// L at the tick `at` (docs/spec/flow.md#governor): the longer of the median (the nearest rank) of the last
+/// `CHAIN_RECENT` of `chains` and half the age of the chain that took its epoch at `running`, / the epoch length. So L
+/// is above 0.5 with 4 slow chains of 6, or with one that is older than its epoch, never with one slow chain that
+/// ended. A chain stuck in a disk stall writes no part and delays no insert, so only its age shows it. With no chain in
+/// flight and none `ended` since the last tick nothing waits on the disk (a paused or closed writer keeps its old
+/// times), and L is 0. A wall clock set back gives an age of 0.
 fn chain_ratio(
-    mut ended: Vec<Duration>,
+    chains: &VecDeque<Duration>,
+    ended: bool,
     running: Option<SystemTime>,
     at: SystemTime,
     epoch: Duration,
 ) -> f64 {
-    ended.sort_unstable();
-    let median = ended.get(ended.len() / 2).copied().unwrap_or_default();
+    if !ended && running.is_none() {
+        return 0.0;
+    }
+    let recent: VecDeque<Duration> = chains.iter().rev().take(CHAIN_RECENT).copied().collect();
+    let median = if recent.len() == CHAIN_RECENT {
+        nearest_rank(&recent, 50)
+    } else {
+        Duration::ZERO
+    };
     let age = running
         .and_then(|taken| at.duration_since(taken).ok())
         .unwrap_or_default();
-    median.max(age).as_secs_f64() / epoch.as_secs_f64()
+    median.max(age / 2).as_secs_f64() / epoch.as_secs_f64()
 }
 
 /// The chain floor of the chain times `chains` (docs/spec/flow.md#chain-floor): 5 × their p95 (the nearest rank),
@@ -932,7 +1022,7 @@ fn chain_floor(chains: &VecDeque<Duration>) -> Duration {
 }
 
 /// The nearest-rank `percent` percentile of `times`: the smallest time with at least `percent`% of the times at or
-/// below it; 0 with no time. The chain floor and the limit of the epoch transaction (`writer::commit_limit`) use it.
+/// below it; 0 with no time. The chain floor, L and the limit of the epoch transaction (`writer::commit_limit`) use it.
 pub(crate) fn nearest_rank(times: &VecDeque<Duration>, percent: usize) -> Duration {
     let mut sorted: Vec<Duration> = times.iter().copied().collect();
     sorted.sort_unstable();
@@ -975,8 +1065,9 @@ struct MostParts {
     partition: String,
 }
 
+// docs/spec/flow.md#disk, "Freeing space under the guards".
 /// The whole `created_at` months of `events` and `sightings` before the current one, which `prune --before` drops at
-/// once under every guard (docs/spec/flow.md#disk, "Freeing space under the guards").
+/// once under every guard.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct Months {
     count: usize,
@@ -1088,9 +1179,8 @@ impl Counters {
 
 #[cfg(test)]
 mod tests {
-    use std::time::{Duration, UNIX_EPOCH};
-
     use std::collections::VecDeque;
+    use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
     use super::{Counters, DiskFreeMin, PartitionSize, Sizes, Volume, chain_floor, chain_ratio};
 
@@ -1201,39 +1291,47 @@ mod tests {
         }
     }
 
-    // Property: L is the longer of the median chain time of the tick and the age of the chain in flight, over the
-    // epoch length; 0 with no chain in flight and none ended (an idle writer, or no writer at all); a healthy chain
-    // at a long epoch is never hot because no epoch ended in the tick; a chain stuck past the tick is hot.
-    // Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor; the
-    // cases of PR #1103's review (a 10 s epoch whose 1.5 s chain ends 1 s after the tick; a governor with no writer).
+    // Property: L is the longer of the median of the last 6 chain times and half the age of the chain in flight, over
+    // the epoch length: one slow chain, or three of 6, are not hot, four are; a chain is hot once it is older than its
+    // epoch, and still calm at a third of it; fewer than 6 times have no median; older times than the last 6 do not
+    // count; 0 with no chain in flight and none ended (a paused writer, or no writer at all), whatever the old times
+    // are. Source of truth: the L row and the hot (0.5) and calm (0.25) thresholds of docs/spec/flow.md#governor, by
+    // hand per case.
     #[test]
     fn chain_ratio_cases() {
         let at = UNIX_EPOCH + Duration::from_secs(1_000);
         let ago = |ms| Some(at - Duration::from_millis(ms));
-        let ms = |v: &[u64]| {
-            v.iter()
-                .map(|m| Duration::from_millis(*m))
-                .collect::<Vec<_>>()
-        };
-        // (ended chain times, the chain in flight taken this long ago, epoch s, L)
-        let cases = [
-            (ms(&[]), None, 2, 0.0),
-            (ms(&[]), None, 10, 0.0),
-            (ms(&[200]), None, 2, 0.1),
-            (ms(&[900, 100, 200, 300, 250]), None, 2, 0.125),
-            (ms(&[100, 300]), None, 2, 0.15),
-            (ms(&[]), ago(500), 10, 0.05),
-            (ms(&[200]), ago(500), 2, 0.25),
-            (ms(&[1_500]), ago(100), 2, 0.75),
-            (ms(&[]), ago(9_000), 2, 4.5),
-            (ms(&[200]), ago(30_000), 10, 3.0),
-            (ms(&[]), Some(at + Duration::from_secs(1)), 2, 0.0),
+        // The chain times in ms, one ended in the tick, the chain in flight taken this long ago, epoch s, L.
+        type Case<'a> = (&'a [u64], bool, Option<SystemTime>, u64, f64);
+        let cases: [Case<'_>; 15] = [
+            (&[], false, None, 2, 0.0),
+            (&[], false, None, 10, 0.0),
+            (&[9_000; 6], false, None, 2, 0.0),
+            (&[9_000], true, None, 2, 0.0),
+            (&[9_000; 5], true, None, 2, 0.0),
+            (&[200; 6], true, None, 2, 0.1),
+            (&[200, 200, 200, 200, 200, 9_000], true, None, 2, 0.1),
+            (&[200, 9_000, 200, 9_000, 200, 9_000], true, None, 2, 0.1),
+            (&[200, 9_000, 9_000, 9_000, 200, 9_000], true, None, 2, 4.5),
+            (
+                &[9_000, 9_000, 9_000, 100, 200, 300, 400, 500, 600],
+                true,
+                None,
+                2,
+                0.15,
+            ),
+            (&[1_500; 6], false, ago(100), 10, 0.15),
+            (&[], false, ago(3_300), 10, 0.165),
+            (&[200; 6], true, ago(10_000), 10, 0.5),
+            (&[200; 6], false, ago(10_200), 10, 0.51),
+            (&[200; 6], true, Some(at + Duration::from_secs(1)), 2, 0.1),
         ];
-        for (ended, running, epoch, want) in cases {
-            let got = chain_ratio(ended.clone(), running, at, Duration::from_secs(epoch));
+        for (chains, ended, running, epoch, want) in cases {
+            let times = chains.iter().map(|m| Duration::from_millis(*m)).collect();
+            let got = chain_ratio(&times, ended, running, at, Duration::from_secs(epoch));
             assert!(
                 (got - want).abs() < 1e-9,
-                "{ended:?} {running:?} {epoch} s: {got}, want {want}"
+                "{chains:?} {ended} {running:?} {epoch} s: {got}, want {want}"
             );
         }
     }

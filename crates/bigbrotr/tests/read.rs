@@ -11,6 +11,8 @@ mod common;
 mod discover;
 #[path = "read/event.rs"]
 mod event;
+#[path = "read/meta.rs"]
+mod meta;
 #[path = "read/pages.rs"]
 mod pages;
 #[path = "read/query.rs"]
@@ -75,13 +77,25 @@ async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String
     ]
 }
 
-/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once).
+/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once). While the shared server
+/// stalls, a read of 10 s says nothing of its answer when its time ended, so it is asked again.
 fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     bigbrotr_in(Path::new("."), args, env, stdin)
 }
 
 /// `bigbrotr` in the folder `dir`.
 fn bigbrotr_in(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    let mut out = run(dir, args, env, stdin);
+    for _ in 0..30 {
+        if !text(&out.stderr).contains("the time of the request ended") {
+            break;
+        }
+        out = run(dir, args, env, stdin);
+    }
+    out
+}
+
+fn run(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
         .current_dir(dir)
@@ -343,8 +357,8 @@ async fn refusal_lines() {
         ),
         (
             "wss://big.example",
-            "pace\tchecked every 60 min, not 30: host big.example has 40 active relays (host ceiling 60 new \
-             connections an hour)"
+            "pace\tchecked every 7.5 h, not every 30 min: host big.example has 40 active relays (the census opens at \
+             most 10 new connections an hour to a host)"
                 .to_owned(),
         ),
     ];

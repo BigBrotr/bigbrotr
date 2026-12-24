@@ -15,7 +15,7 @@
 //! governor row that carries it: the summary counts the socket states that those rows hold.
 
 use std::borrow::Cow;
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fmt::Display;
 use std::hash::{BuildHasher, RandomState};
 use std::ops::Deref;
@@ -39,18 +39,19 @@ use bigbrotr_store::transfer::Received;
 use bigbrotr_store::writer::{Ack, ColdBytes};
 use bigbrotr_store::{Error, Store};
 use prometheus_client::metrics::gauge::Gauge;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, timeout_at};
 
 use super::admit::SharedMap;
 use super::memory::{self, Account, Guard};
-use super::rows::{Rows, Seen};
+use super::rows::{Seen, Writing};
 use super::stages::{self, Reading, Tally};
+use crate::alerts::{Starts, maintain_seen};
 use crate::config::{self, Derived};
 use crate::date::{now_ms, unix_ms};
 use crate::metrics::BigbrotrMetrics;
 use crate::render::form::ratio;
-use crate::status::stages::NoOther;
+use crate::status::stages::{MaintainSeen, NoOther};
 
 /// The spans over which `Shares` counts: 24 h in hours for the seen-on-no-other share, and 7 days in parts of 6 h for
 /// the order of the live budget (docs/spec/collect.md#relays, rule 2).
@@ -62,9 +63,6 @@ const WEEK: Span = Span {
     bucket_ms: 6 * 3_600_000,
     buckets: 28,
 };
-/// The chain times of acknowledged epochs that wait for the next governor tick; past it a time is dropped, never
-/// waited for (the governor takes the median of a tick).
-const CHAIN_TIMES: usize = 64;
 
 /// The three pools of collect: live and the message pool at their size, history at the cap, its credit 0 until the
 /// governor raises it (docs/spec/flow.md#permits). The gauges of `metrics` show them on `/metrics`: one call per
@@ -496,11 +494,12 @@ impl Steer {
 }
 
 /// What the writer gives the governor: its cold bytes with the part of them that one relay may hold, the
-/// acknowledgements of its chain, and the time at which the chain took the epoch in flight (`Writer::chain_running`),
-/// from which the governor reads a stalled chain.
+/// acknowledgements of its chain, and the two values of the governor's L: the times of the last chains
+/// (`Writer::chain_times`) and the time at which the chain took the epoch in flight (`Writer::chain_running`).
 pub(super) struct ChainOut {
     pub(super) cold: watch::Receiver<ColdBytes>,
     pub(super) acks: watch::Receiver<Option<Ack>>,
+    pub(super) times: watch::Receiver<governor::ChainTimes>,
     pub(super) running: watch::Receiver<Option<SystemTime>>,
     /// The most of these cold bytes that one relay may hold and still be read.
     pub(super) cold_per_relay: u64,
@@ -567,15 +566,14 @@ pub(super) struct Flow {
     pub(super) governor: Governor,
     pub(super) steer: Steer,
     pub(super) cold: watch::Receiver<ColdBytes>,
-    /// The acknowledgements of the chain: each gives the governor its chain time, and the tally its W and its slowest
-    /// locator.
+    /// The acknowledgements of the chain: each gives the tally its W and its slowest locator.
     pub(super) acks: watch::Receiver<Option<Ack>>,
     /// The time at which the chain took the epoch in flight.
     pub(super) running: watch::Receiver<Option<SystemTime>>,
-    pub(super) chain_times: mpsc::Sender<Duration>,
-    pub(super) rows: Rows,
-    /// The relays that the admission stage saw refused (`Report::Refused`).
-    pub(super) refused: mpsc::UnboundedReceiver<RelayId>,
+    pub(super) rows: Writing,
+    /// The starts of maintain that the ticks saw, and what the last tick that read its row said of it.
+    pub(super) starts: Starts,
+    pub(super) maintain: MaintainSeen,
     pub(super) summary: Summary,
     /// The bytes of the sockets, given to the governor before its tick.
     pub(super) transfer: Transfer,
@@ -858,19 +856,17 @@ impl Flow {
     /// The hold is proven once more at that end: a signal stops the role between two ticks, or while the lock is taken
     /// again. The end of the connection of the lock acts at once, also beside a tick that waits for PostgreSQL: the lock
     /// is taken again on a new connection (`Schema::again`), and the loop goes on meanwhile. The cold bytes act at once
-    /// too: the quota protects memory (docs/spec/flow.md#cold-quota); so does a refusal, whose host pause goes into the
-    /// rows at once (docs/spec/collect.md#backoff, rule 1). The store opens its PostgreSQL connection again after it
-    /// ended, so a tick whose row was not written is followed by one that writes it.
+    /// too: the quota protects memory (docs/spec/flow.md#cold-quota). The store opens its PostgreSQL connection again
+    /// after it ended, so a tick whose row was not written is followed by one that writes it.
     pub(super) async fn run(
         mut self,
         store: Store,
         mut schema: Schema,
         mut clock: impl Clock,
-    ) -> (Rows, Result<Schema, Cow<'static, str>>) {
+    ) -> (Writing, Result<Schema, Cow<'static, str>>) {
         let store = Arc::new(store);
         let mut cold_open = true;
         let mut acks_open = true;
-        let mut refused_open = true;
         let mut look = tokio::time::interval(memory::EVERY);
         look.set_missed_tick_behavior(MissedTickBehavior::Delay);
         self.on_cold();
@@ -894,27 +890,10 @@ impl Flow {
                     Ok(()) => {
                         let ack = *self.acks.borrow_and_update();
                         if let Some(a) = ack {
-                            // A full channel drops the time: the chain never waits for the governor.
-                            let _ = self.chain_times.try_send(Duration::from_millis(u64::from(a.chain_ms)));
                             self.summary.tally.ack(now_ms(), &a);
                         }
                     }
                     Err(_) => acks_open = false,
-                },
-                relay = self.refused.recv(), if refused_open => match relay {
-                    Some(relay) => {
-                        // The refusals that came meanwhile go with it: a host refused many times is written once.
-                        let mut relays = BTreeSet::from([relay]);
-                        while let Ok(r) = self.refused.try_recv() {
-                            relays.insert(r);
-                        }
-                        let refused = async {
-                            let hosts = self.rows.refused(relays).await;
-                            self.summary.tally.refused(now_ms(), hosts);
-                        };
-                        schema.beside(&store, refused).await;
-                    }
-                    None => refused_open = false,
                 },
             }
         }
@@ -949,11 +928,22 @@ impl Flow {
         }
     }
 
-    /// One tick at `at`: the read of the imports, the relay status rows, the stage summary of the same instant, then the
-    /// governor row with it.
+    /// One tick at `at`: the read of the imports, the relay status rows, the stage summary of the same instant, with
+    /// `RoleDown` for maintain, so a dead evaluator shows in `status` (docs/spec/flow.md#alerts), then the governor row
+    /// with it. That row is the heartbeat of collect: the write of the relay status rows only begins here (`Writing`).
     async fn tick(&mut self, store: &Store, at: SystemTime) {
         self.importing(store).await;
-        let seen = self.rows.tick(at).await;
+        let mut seen = self.rows.tick(at);
+        match store.roles_alive().await {
+            Ok((rows, sessions)) => {
+                self.maintain = maintain_seen(&rows, &sessions, &mut self.starts, unix_ms(at));
+            }
+            // This tick says what the last one said.
+            Err(e) => {
+                tracing::warn!(error = %e, "the status row of maintain was not read; the next tick reads it");
+            }
+        }
+        seen.maintain = self.maintain.clone();
         let reading = self.reading(seen);
         // The one set point of the gauge (docs/spec/flow.md#metrics): the part and the gauge come from the same read.
         if let Some(n) = reading.map_entries {
@@ -1026,11 +1016,6 @@ pub(super) async fn import_can_write(store: &Store) -> bool {
         tracing::warn!(error = %e, "the imports are not read: no range of the dedupe map is proven until they are");
         true
     })
-}
-
-/// The channel of the chain times, sized as the governor takes them.
-pub(super) fn chain_times() -> (mpsc::Sender<Duration>, mpsc::Receiver<Duration>) {
-    mpsc::channel(CHAIN_TIMES)
 }
 
 #[cfg(test)]

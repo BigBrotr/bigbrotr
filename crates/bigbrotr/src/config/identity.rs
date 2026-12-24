@@ -3,6 +3,7 @@
 use std::net::IpAddr;
 use std::path::Path;
 
+use bigbrotr_core::doc::Source;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_net::dial::Guard;
 use toml::de::DeValue;
@@ -17,6 +18,9 @@ const CONTACT_MAX: usize = 200;
 /// The identifiers of the SPDX licence list, one a line below the line of its version.
 const LICENCES: &str = include_str!("licences.txt");
 
+/// The variable of the public part of the identity key, in the marked block of `.env`.
+pub(crate) const IDENTITY_NPUB: &str = "BIGBROTR_IDENTITY_NPUB";
+
 /// An empty text is a key that is not set, as in the file of `init`.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Identity {
@@ -29,12 +33,21 @@ pub(crate) struct Identity {
 }
 
 impl Identity {
-    /// The `User-Agent` that relays see, in the words of `config check`.
-    pub(crate) fn relays_see(&self) -> String {
+    /// The `User-Agent` that relays see.
+    pub(crate) fn user_agent(&self) -> String {
         let agent = bigbrotr_net::user_agent(self.contact.as_deref());
-        match (&self.contact, agent.as_ref().map(|agent| agent.to_str())) {
-            (Some(_), Ok(Ok(agent))) => agent.to_owned(),
-            _ => format!("{}, no operator contact", bigbrotr_net::USER_AGENT),
+        match agent.as_ref().map(|agent| agent.to_str()) {
+            Ok(Ok(agent)) => agent.to_owned(),
+            // The parser took only a contact that the header can carry.
+            _ => bigbrotr_net::USER_AGENT.to_owned(),
+        }
+    }
+
+    /// The same in the words of `config check`.
+    pub(crate) fn relays_see(&self) -> String {
+        match self.contact {
+            Some(_) => self.user_agent(),
+            None => format!("{}, no operator contact", self.user_agent()),
         }
     }
 }
@@ -61,6 +74,22 @@ pub(crate) fn identity(path: &Path) -> Result<Identity, Vec<Finding>> {
         _ if file.errors.iter().all(|f| f.rule == NO_FILE) => Ok(Identity::default()),
         _ => Err(file.errors),
     }
+}
+
+/// The installation as an answer names it (docs/spec/api.md#cut, "The cut names its source"): `[identity] name`, and the
+/// npub that `config env` wrote into `.env`. The name of the install folder, `BIGBROTR_INSTANCE`, stays on the machine.
+pub(crate) fn source(identity: &Identity, env: impl Fn(&str) -> Option<String>) -> Source {
+    Source {
+        name: identity.name.clone(),
+        npub: env(IDENTITY_NPUB).and_then(|line| npub(&line)),
+    }
+}
+
+/// The key of a line that a person can edit: what is no npub, a secret key by mistake too, stands in no answer.
+fn npub(line: &str) -> Option<String> {
+    let npub = line.trim();
+    let is_one = npub.starts_with("npub1") && matches!(decode(npub), Ok(Input::Author(_)));
+    is_one.then(|| npub.to_owned())
 }
 
 /// The keys that the file at `path` needs, for the key commands; none with no file. `Err`: the errors of the file.
@@ -190,5 +219,41 @@ impl File {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Property: the source of an answer is `[identity] name` and the npub of `.env`; the name of the install folder is
+    // in neither, and a line that is no npub gives none. Source of truth: docs/spec/api.md#cut, "The cut names its source".
+    #[test]
+    fn source_of_the_installation() {
+        let env = |npub: Option<&'static str>| {
+            move |name: &str| match name {
+                "BIGBROTR_IDENTITY_NPUB" => npub.map(str::to_owned),
+                "BIGBROTR_INSTANCE" => Some("folder".to_owned()),
+                _ => None,
+            }
+        };
+        let named = Identity {
+            name: Some("observatory".to_owned()),
+            ..Identity::default()
+        };
+        let of = |name: Option<&str>, npub: Option<&str>| Source {
+            name: name.map(str::to_owned),
+            npub: npub.map(str::to_owned),
+        };
+        let npub = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
+        assert_eq!(
+            source(&named, env(Some(npub))),
+            of(Some("observatory"), Some(npub))
+        );
+        let none = Identity::default();
+        for no_npub in ["", "npub1x", "nsec1notapublickey"] {
+            assert_eq!(source(&none, env(Some(no_npub))), of(None, None));
+        }
+        assert_eq!(source(&none, env(None)), of(None, None));
     }
 }

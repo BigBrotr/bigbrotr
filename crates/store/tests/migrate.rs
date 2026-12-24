@@ -9,7 +9,6 @@ use std::time::Duration;
 
 use bigbrotr_core::Kind as EventKind;
 use bigbrotr_core::kinds::{Family, LINES, Line};
-use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::migrations::rewrite::PARTITION;
 use bigbrotr_store::migrations::{
     self, BackupResult, CLICKHOUSE, Files, Kind, MigrateCmd, MigrateDoc, Migration, Mode, Options,
@@ -372,9 +371,9 @@ async fn newer_schema_refused() {
     );
 }
 
-/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, and each grant
-/// on the database, sorted here: an `ORDER BY` after a `UNION ALL` sorts only its last `SELECT`, and the server
-/// returns the two parts in either order.
+/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, also where a view
+/// has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
+/// sorts only its last `SELECT`, and the server returns the two parts in either order.
 async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
@@ -388,7 +387,10 @@ async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
         .unwrap();
     let mut rows: Vec<_> = rows
         .into_iter()
-        .map(|(n, q)| (n, q.replace(&format!("{}.", db.name()), "")))
+        .map(|(n, q)| {
+            let q = q.replace(&format!("{}.", db.name()), "");
+            (n, q.replace(&format!("'{}'", db.name()), "''"))
+        })
         .collect();
     rows.sort();
     rows
@@ -954,9 +956,8 @@ async fn waits_for_shared_holders() {
     assert_eq!(seen.version, extra[0].full_name());
     assert!(!has_table(&db, "probe").await);
     // A reader sees both processes alive: the role that holds the lock, and the `migrate` that waits for it.
-    let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
     let alive = async || -> Vec<String> {
-        let (_, sessions) = reader.roles_alive().await.unwrap();
+        let (_, sessions) = db.store().roles_alive().await.unwrap();
         sessions.into_keys().collect()
     };
     assert_eq!(alive().await, ["collect", "migrate"]);
@@ -1560,7 +1561,7 @@ async fn pre_backup_required() {
 
     // b. Record rows and no backup with the tag: refused, also with the hostile neighbours of one.
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])")
         .execute()
         .await
         .unwrap();
@@ -1644,7 +1645,7 @@ async fn restored_installation_needs_no_pre_backup() {
         })
     };
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])")
         .execute()
         .await
         .unwrap();
@@ -1751,7 +1752,7 @@ async fn pre_backup_suffix() {
         )
     };
     db.clickhouse()
-        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)")
+        .query("INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])")
         .execute()
         .await
         .unwrap();
@@ -1964,7 +1965,7 @@ async fn heavy_waits_for_confirm() {
     for i in 0..3 {
         db.clickhouse()
             .query(
-                "INSERT INTO config_log VALUES (now64(3), repeat(toString(?), 32), 'all', '{}', 0)",
+                "INSERT INTO config_log VALUES (now64(3), repeat(toString(?), 32), 'all', '{}', 0, [])",
             )
             .bind(i)
             .execute()
@@ -2166,7 +2167,7 @@ async fn heavy_on_new_installation() {
     assert_eq!(state(&again), only("done"));
 
     let filled = TempDb::new().await;
-    let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0)";
+    let row = "INSERT INTO config_log VALUES (now64(3), repeat('0', 32), 'all', '{}', 0, [])";
     filled.clickhouse().query(row).execute().await.unwrap();
     for _ in 0..2 {
         assert_eq!(state(&run(&filled, None, false).await), only("waiting"));

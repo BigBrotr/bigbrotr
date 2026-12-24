@@ -21,12 +21,12 @@ fn registry() -> [R; 4] {
         R::active(17, "wss://nos.lol", 1, "up"),
         R::active(18, "wss://nos.lol:8080", 1, "up"),
         R::active(19, "wss://nos.lol/Inbox", 1, "up"),
-        R::active(20, "wss://relay.example.com", 2, "flaky"),
+        R::active(20, "wss://relay.example.com", 2, "up"),
     ]
 }
 
-/// A database with `registry` and rounds of the census, and the environment of a command on it. No census runs, so each
-/// active relay shows the health `unknown` (docs/spec/api.md#conventions, "Relay words").
+/// A database with `registry` and rounds of the census, and the environment of a command on it. No census runs, so no
+/// relay shows a health (docs/spec/api.md#conventions, "Relay words").
 async fn installed() -> (TempDb, Vec<(&'static str, String)>) {
     let db = record::database().await;
     let now = record::now_ms();
@@ -170,7 +170,7 @@ async fn header_names_url_and_number() {
         let show = run(&["relay", "show", name], &env);
         assert!(
             show.starts_with(
-                "answer\tThis relay was not checked yet. Collect has not started yet: it reads no relay.\n\
+                "answer\tThis relay is not checked by this installation. Collect has not started yet: it reads no relay.\n\
                  fix\tdocker compose up -d collect\n"
             ),
             "{show}"
@@ -186,7 +186,7 @@ async fn header_names_url_and_number() {
         assert_eq!(code, Some(2), "{question}");
         assert_eq!(
             first(question),
-            "Block wss://nos.lol:8080 (relay 18, active, unknown)?"
+            "Block wss://nos.lol:8080 (relay 18, active)?"
         );
     }
     let block = first(run(&["relay", "block", "18", "--confirm=nos.lol"], &env));
@@ -389,7 +389,7 @@ async fn block_refusal_and_dry_run() {
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     assert_eq!(
         text(&out.stdout),
-        "Block wss://nos.lol (relay 17, active, unknown)?\n\
+        "Block wss://nos.lol (relay 17, active)?\n\
          collect closes its 2 sockets at its next registry read.\n\
          census stops checking it; nothing new is stored from it.\n\
          Its 3 copies in all sessions stay in the record.\n\
@@ -400,7 +400,7 @@ async fn block_refusal_and_dry_run() {
         doc,
         serde_json::json!({
             "format": "bigbrotr.relay.block/1", "ok": true, "url": "wss://nos.lol", "relay_id": 17, "was": "active",
-            "changed": false, "dry_run": true, "plan": {"health": "unknown", "sockets": 2, "received": 3}
+            "changed": false, "dry_run": true, "plan": {"health": null, "sockets": 2, "received": 3}
         })
     );
     let out = bigbrotr(
@@ -921,6 +921,44 @@ async fn checks_since_a_span() {
     assert_eq!(problem(&out), "/docs/problems#cursor-filter-mismatch");
 }
 
+// Property (`meta::census_off_not_measured`): `/v1/meta` and the relay agree on a census that is off, before its first
+// start and after its stop: `surfaces.census` is `off`, `health` is null with `not_measured`, no value of `--health`
+// finds the relay, and the text says so with the command that starts the census. A census whose row is stale is not off:
+// the relay is `unknown`. Source of truth: docs/spec/web.md#states ("Census off", "Census dead or behind").
+#[tokio::test]
+async fn census_off_not_measured() {
+    let (db, env) = installed().await;
+    let census = |state: &str, age: &str| {
+        format!(
+            "INSERT INTO role_status VALUES ('census', now() - interval '{age}', '{state}', now(), '{{}}') \
+             ON CONFLICT (role) DO UPDATE SET at = EXCLUDED.at, state = EXCLUDED.state"
+        )
+    };
+    let show = ["relay", "show", "nos.lol"];
+    for (row, health, surface) in [
+        (None, Value::Null, "off"),
+        (Some(("running", "10 minutes")), "unknown".into(), "full"),
+        (Some(("stopped", "0")), Value::Null, "off"),
+    ] {
+        if let Some((state, age)) = row {
+            record::pg(&db, &census(state, age)).await;
+        }
+        let is_off = surface == "off";
+        let meta = document(&["meta"], &env);
+        assert_eq!(meta["surfaces"]["census"], surface, "{row:?}");
+        let doc = document(&show, &env);
+        assert_eq!(doc["health"], health, "{row:?}");
+        let word = is_off.then_some("not_measured");
+        assert_eq!(doc["missing"]["health"].as_str(), word, "{row:?}");
+        let found = document(&["relay", "list", "--health", "unknown"], &env);
+        assert_eq!(found["matching"] == 0, is_off, "{row:?}: {found}");
+        let said = text(&bigbrotr(&show, &env, "").stdout);
+        let why = "its health is not measured by this installation: docker compose up -d census";
+        assert_eq!(said.contains(why), is_off, "{row:?}: {said}");
+        assert_eq!(said.contains("not known yet"), !is_off, "{row:?}: {said}");
+    }
+}
+
 // Property: `relay show --json` prints the newest result of every census check type in `latest`, and `--checks --json`
 // one item per row with the same facts, also with a file in which every kind is `skip`, so that no collect runs; each document is valid under the schema that `schema json` prints, and control
 // characters of a relay reach the terminal only as JSON escapes. Source of truth: docs/spec/api.md#res-relay, and the
@@ -931,73 +969,73 @@ async fn show_every_check() {
     let at = record::now_ms() - HOUR;
     let probe = format!("unhex('{}')", "0b".repeat(32));
     let cert = format!("unhex('{}')", "aa".repeat(32));
-    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, slot, conformance
+    // type, relay, port, HTTP status, server, a, cert, verify, address and edition, event, conformance
     let rows = [
         (
             "open",
             17,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), NULL, NULL, []",
         ),
         (
             "read",
             17,
             0,
-            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', []",
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "write",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "stored",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'h', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "retained",
             17,
             0,
-            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, 'd', []"),
+            &format!("NULL, NULL, [], NULL, '', NULL, NULL, {probe}, []"),
         ),
         (
             "nip11",
             17,
             0,
-            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, '', ['cors']",
+            "NULL, NULL, [], NULL, '', NULL, NULL, NULL, ['cors']",
         ),
         (
             "http",
             17,
             0,
-            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, '', []",
+            "101, 'nginx\\x1b[31m', [], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "dns",
             0,
             0,
-            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, '', []",
+            "NULL, NULL, ['192.0.2.1'], NULL, '', NULL, NULL, NULL, []",
         ),
         (
             "ssl",
             0,
             443,
-            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, '', []"),
+            &format!("NULL, NULL, [], {cert}, 'ok', NULL, NULL, NULL, []"),
         ),
         (
             "net",
             0,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, []",
         ),
         (
             "geo",
             0,
             0,
-            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, '', []",
+            "NULL, NULL, [], NULL, '', toIPv6('192.0.2.1'), '2026-12', NULL, []",
         ),
     ]
     .map(|(kind, relay, port, facts)| {
@@ -1008,7 +1046,7 @@ async fn show_every_check() {
     for sql in [
         format!(
             "INSERT INTO checks (type, host, relay, at, port, round, monitor, method, status, http_status, server, a, \
-               cert, verify, ip, ip_edition, probe_event, probe_slot, conformance) VALUES {}",
+               cert, verify, ip, ip_edition, probe_event, conformance) VALUES {}",
             rows.join(", ")
         ),
         format!(

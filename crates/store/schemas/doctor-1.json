@@ -1,11 +1,13 @@
 {
+  "$id": "bigbrotr.doctor/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DoctorDoc",
-  "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
+  "description": "What `doctor` found. A section that was not checked is absent, never null.",
   "type": "object",
   "properties": {
     "backup": {
-      "description": "Absent with no backup target (v0.3).",
+      "title": "Backup",
+      "description": "Absent with no backup target.",
       "anyOf": [
         {
           "$ref": "#/$defs/BackupState"
@@ -16,6 +18,7 @@
       ]
     },
     "config": {
+      "title": "Config",
       "description": "Absent when the working folder is not the install folder of the file of `-c` (v0.3).",
       "anyOf": [
         {
@@ -27,6 +30,7 @@
       ]
     },
     "data": {
+      "title": "Data",
       "description": "`null` while a migration is pending: the record tables may not exist yet.",
       "anyOf": [
         {
@@ -38,7 +42,8 @@
       ]
     },
     "detached_parts": {
-      "description": "Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending\n(v0.3).",
+      "title": "Detached parts",
+      "description": "Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending.",
       "type": [
         "integer",
         "null"
@@ -47,13 +52,18 @@
       "minimum": 0
     },
     "disk": {
+      "title": "Disk",
+      "description": "The disk of the record, with the thresholds of `disk_free_min` (`Facts`) on the record now (`disk::thresholds`).",
       "$ref": "#/$defs/DiskFree"
     },
     "engines": {
+      "title": "Engines",
+      "description": "A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.",
       "$ref": "#/$defs/Engines"
     },
     "events_kept_by_prune": {
-      "description": "The events with no sighting that `prune --import` kept, as collect can have received them with no trace\n(docs/spec/data.md#prune-kept): `events_without_sighting` counts none of them. Absent when there is none, and\nwhile a migration is pending (v0.4).",
+      "title": "Events kept by prune",
+      "description": "The events with no sighting that `prune --import` kept, as collect can have received them with no trace: `events_without_sighting` counts none of them. Absent when there is none, and while a migration is pending.",
       "type": [
         "integer",
         "null"
@@ -62,6 +72,7 @@
       "minimum": 0
     },
     "findings": {
+      "title": "Findings",
       "description": "One finding per problem or warning, with the commands to go on.",
       "type": "array",
       "items": {
@@ -69,9 +80,12 @@
       }
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/DoctorFormat"
     },
     "invariants": {
+      "title": "Invariants",
       "description": "`null` while a migration is pending.",
       "anyOf": [
         {
@@ -83,14 +97,28 @@
       ]
     },
     "invariants_checked_to": {
-      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were\nread on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day\non the record (v0.3).",
+      "title": "Invariants checked to",
+      "description": "The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the record.",
       "type": [
         "string",
         "null"
       ]
     },
+    "invariants_not_checked": {
+      "title": "Invariants not checked",
+      "description": "The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent when there is none, and with `--full`.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/NotChecked"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "invariants_part": {
-      "description": "The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks\nall. Absent when it checked all of them (v0.3).",
+      "title": "Invariants part",
+      "description": "The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks all. Absent when it checked all of them.",
       "anyOf": [
         {
           "$ref": "#/$defs/InvariantsPart"
@@ -101,11 +129,13 @@
       ]
     },
     "ok": {
+      "title": "OK",
       "description": "No finding is a problem and, with `--strict`, none a warning.",
       "type": "boolean"
     },
     "parts": {
-      "description": "The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending\n(v0.3).",
+      "title": "Parts",
+      "description": "The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending.",
       "anyOf": [
         {
           "$ref": "#/$defs/Parts"
@@ -116,7 +146,8 @@
       ]
     },
     "prune": {
-      "description": "The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).",
+      "title": "Prune",
+      "description": "The `prune` or `keep` action that is `running` in `prune_log`; absent when none is.",
       "anyOf": [
         {
           "$ref": "#/$defs/PruneInProgress"
@@ -127,10 +158,13 @@
       ]
     },
     "schema": {
+      "title": "Schema",
+      "description": "The migrations of each engine.",
       "$ref": "#/$defs/Schemas"
     },
     "setup": {
-      "description": "The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem\n(v0.3).",
+      "title": "Setup",
+      "description": "The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem.",
       "type": [
         "array",
         "null"
@@ -140,7 +174,8 @@
       }
     },
     "stop": {
-      "description": "Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).",
+      "title": "Stop",
+      "description": "Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long.",
       "anyOf": [
         {
           "$ref": "#/$defs/Stop"
@@ -151,9 +186,12 @@
       ]
     },
     "summary": {
+      "title": "Summary",
+      "description": "The checks of this run: each engine, each schema and, when measured, each invariant.",
       "$ref": "#/$defs/Summary"
     },
     "wrong_folders": {
+      "title": "Wrong folders",
       "description": "The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.",
       "type": [
         "array",
@@ -169,16 +207,19 @@
     "ok",
     "engines",
     "schema",
+    "data",
+    "invariants",
     "disk",
     "findings",
     "summary"
   ],
   "$defs": {
     "BackupState": {
-      "description": "The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target\n(v0.3).",
+      "description": "The backup at its target and the `backup verify` cycle; absent with no target.",
       "type": "object",
       "properties": {
         "last_ok_ms": {
+          "title": "Last OK",
           "description": "The start of the newest complete backup, to the minute of its id; `null` with none.",
           "type": [
             "integer",
@@ -187,30 +228,36 @@
           "format": "int64"
         },
         "target": {
+          "title": "Target",
           "description": "The kind of the target, `file` or `s3`: never its path, bucket or credentials.",
           "type": "string"
         },
         "verify": {
+          "title": "Verify",
+          "description": "The daily proof of the newest backup.",
           "$ref": "#/$defs/VerifyState"
         }
       },
       "required": [
         "target",
+        "last_ok_ms",
         "verify"
       ]
     },
     "ConfigState": {
-      "description": "The file of `-c` and whether the roles run it (docs/spec/config.md#reload).",
+      "description": "The file of `-c` and whether the roles run it.",
       "type": "object",
       "properties": {
         "config_applied": {
-          "description": "Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding\n`config` names the roles that have not.",
+          "title": "Config applied",
+          "description": "Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding `config` names the roles that have not.",
           "type": [
             "boolean",
             "null"
           ]
         },
         "generated_current": {
+          "title": "Generated current",
           "description": "No input of `config env` changed after its last run; null with an error in the file or in the folder.",
           "type": [
             "boolean",
@@ -218,13 +265,17 @@
           ]
         },
         "hash": {
+          "title": "Hash",
           "description": "The first 8 hex digits of the SHA-256 of its bytes.",
           "type": "string"
         },
         "path": {
+          "title": "Path",
+          "description": "The path of the file, as `-c` names it.",
           "type": "string"
         },
         "valid": {
+          "title": "Valid",
           "description": "`config check` finds no error in it.",
           "type": "boolean"
         }
@@ -238,25 +289,31 @@
       ]
     },
     "Data": {
-      "description": "The counts of the record: exact (docs/spec/data.md#exact-counts), or, over the bound of a run without `--full`, the\nrows of the parts.",
+      "description": "The counts of the record: exact, or, over the bound of a run without `--full`, the rows of the parts.",
       "type": "object",
       "properties": {
         "events": {
+          "title": "Events",
+          "description": "The events of the record, each id once when `exact`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "exact": {
-          "description": "`false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there\nmore than once, and the keys after them are `null` (v0.3).",
+          "title": "Exact",
+          "description": "`false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there more than once, and the keys after them are `null`.",
           "type": "boolean"
         },
         "first_seen_max": {
+          "title": "First seen max",
+          "description": "The newest `first_seen` of a sighting; null with no sighting.",
           "type": [
             "string",
             "null"
           ]
         },
         "first_seen_min": {
+          "title": "First seen min",
           "description": "The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.",
           "type": [
             "string",
@@ -264,6 +321,8 @@
           ]
         },
         "relays_with_sightings": {
+          "title": "Relays with sightings",
+          "description": "The relays with a sighting; null when the counts are not exact.",
           "type": [
             "integer",
             "null"
@@ -272,12 +331,14 @@
           "minimum": 0
         },
         "sightings": {
+          "title": "Sightings",
           "description": "Sighting rows after the merge: one per event, relay, method and source.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "span_s": {
+          "title": "Span",
           "description": "`first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.",
           "type": [
             "integer",
@@ -290,15 +351,20 @@
       "required": [
         "exact",
         "events",
-        "sightings"
+        "sightings",
+        "relays_with_sightings",
+        "first_seen_min",
+        "first_seen_max",
+        "span_s"
       ]
     },
     "DiskFree": {
-      "description": "The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record\nnow (`disk::thresholds`).",
+      "description": "The disk of the record, with the thresholds of `disk_free_min` (`Facts`) on the record now (`disk::thresholds`).",
       "type": "object",
       "properties": {
         "collection_guard_bytes": {
-          "description": "Below it every live subscription closes (v0.3).",
+          "title": "Collection guard",
+          "description": "Below it every live subscription closes.",
           "type": [
             "integer",
             "null"
@@ -307,16 +373,21 @@
           "minimum": 0
         },
         "free_bytes": {
+          "title": "Free",
+          "description": "The free space of the file system, in bytes.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "free_ratio": {
+          "title": "Free ratio",
+          "description": "The free part of the file system, 0 to 1.",
           "type": "number",
           "format": "double"
         },
         "history_guard_bytes": {
-          "description": "Below it history, rebuilds, compaction and `backup verify` stop (v0.3).",
+          "title": "History guard",
+          "description": "Below it history, rebuilds, compaction and `backup verify` stop.",
           "type": [
             "integer",
             "null"
@@ -325,7 +396,8 @@
           "minimum": 0
         },
         "refuse_bytes": {
-          "description": "Below this free space ClickHouse refuses inserts (v0.3). The three guards are absent when the app read no\n`disk_free_min`.",
+          "title": "Refuse",
+          "description": "Below this free space ClickHouse refuses inserts. The three guards are absent when the app read no `disk_free_min`.",
           "type": [
             "integer",
             "null"
@@ -349,9 +421,12 @@
       "type": "object",
       "properties": {
         "reachable": {
+          "title": "Reachable",
+          "description": "The engine answered.",
           "type": "boolean"
         },
         "version": {
+          "title": "Version",
           "description": "The version that the server reports, `26.8.1.1` or `18.1`.",
           "type": "string"
         }
@@ -366,9 +441,13 @@
       "type": "object",
       "properties": {
         "clickhouse": {
+          "title": "ClickHouse",
+          "description": "What ClickHouse said.",
           "$ref": "#/$defs/EngineState"
         },
         "postgres": {
+          "title": "PostgreSQL",
+          "description": "What PostgreSQL said.",
           "$ref": "#/$defs/EngineState"
         }
       },
@@ -381,10 +460,12 @@
       "type": "object",
       "properties": {
         "detail": {
+          "title": "Detail",
           "description": "What was found, with the number.",
           "type": "string"
         },
         "fix": {
+          "title": "Fix",
           "description": "The ways forward, the most likely first. None deletes data.",
           "type": "array",
           "items": {
@@ -392,10 +473,13 @@
           }
         },
         "key": {
-          "description": "What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting\nof `bigbrotr.toml` (`serve.access`).",
+          "title": "Key",
+          "description": "What the finding is about, as a path: a key of this document (`invariants.sessions_beyond_data`), or a setting of `bigbrotr.toml` (`serve.access`).",
           "type": "string"
         },
         "severity": {
+          "title": "Severity",
+          "description": "How bad a finding is: a `warning` does not fail the command, but under `--strict`. An open list.",
           "$ref": "#/$defs/Severity"
         }
       },
@@ -407,40 +491,46 @@
       ]
     },
     "Invariants": {
-      "description": "The six invariants of docs/spec/data.md#write-chain; each counts the rows that break it and must be 0.",
+      "description": "Rules that the record holds to; each counts the rows that break it and must be 0.",
       "type": "object",
       "properties": {
         "cursors_beyond_acknowledged": {
-          "description": "Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a\nhistory cursor that the written window of no closed `req` or `neg` session of its relay holds\n(docs/spec/collect.md#start-stop-crash).",
+          "title": "Cursors beyond acknowledged",
+          "description": "Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a history cursor that the written window of no closed `req` or `neg` session of its relay holds.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "events_without_sighting": {
-          "description": "Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of\nthe day (`config_log`) are left out: collect writes no sighting then. So are the months that\n`prune --provenance` removed, and the events of `events_kept_by_prune`. From v0.2 a key that an `epoch_journal`\nrow holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).",
+          "title": "Events without sighting",
+          "description": "The events with no sighting, without those of the days and the months that keep no sighting. An event whose sighting the next start of collect writes is a warning, not counted here.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "identity_sequences_behind_data": {
-          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against\n`relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`,\n`sightings.src` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
+          "title": "Identity sequences behind data",
+          "description": "PostgreSQL sequences whose next value gives an id that ClickHouse already holds: `relay` against `relays.id`, `session_id` (blocks of 1,000) against `sessions.id`, `import_id` against `imports.id`, `sightings.src` and the runs that `prune --import` removed, `rank_run` against `rank_runs.run`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "relays_missing_in_clickhouse": {
+          "title": "Relays missing in ClickHouse",
           "description": "Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "sessions_beyond_data": {
-          "description": "Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of\ncoverage that no acknowledged epoch holds.",
+          "title": "Sessions beyond data",
+          "description": "Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of coverage that no acknowledged epoch holds.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "sightings_without_event": {
+          "title": "Sightings without event",
           "description": "Event keys `(created_at, id)` of `sightings` with no row in `events`.",
           "type": "integer",
           "format": "uint64",
@@ -461,17 +551,21 @@
       "type": "object",
       "properties": {
         "epochs": {
+          "title": "Epochs",
           "description": "The acknowledged epochs of the open insert days.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "epochs_checked": {
+          "title": "Epochs checked",
+          "description": "Those of them that were checked.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "events_checked": {
+          "title": "Events checked",
           "description": "The events of these epochs whose body and sightings were looked up.",
           "type": "integer",
           "format": "uint64",
@@ -484,17 +578,39 @@
         "events_checked"
       ]
     },
+    "NotChecked": {
+      "description": "Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.",
+      "type": "object",
+      "properties": {
+        "from": {
+          "title": "From",
+          "description": "The first of the days.",
+          "type": "string"
+        },
+        "to": {
+          "title": "To",
+          "description": "The last of the days.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ]
+    },
     "Parts": {
       "description": "The check of `part_snapshot` against the active parts.",
       "type": "object",
       "properties": {
         "snapshot_ms": {
+          "title": "Snapshot",
           "description": "The time of maintain's last daily snapshot.",
           "type": "integer",
           "format": "int64"
         },
         "uncovered": {
-          "description": "Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune` and\nno `keep` dropped since the snapshot: a part lost in a move.",
+          "title": "Uncovered",
+          "description": "Block ranges of the snapshot that lie in no active part of their partition, and whose partition no `prune` and no `keep` dropped since the snapshot: a part lost in a move.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -506,17 +622,19 @@
       ]
     },
     "PruneInProgress": {
-      "description": "An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is\nthere, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.",
+      "description": "An action of `prune_log` that stopped in the middle or runs now. While it is there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.",
       "type": "object",
       "properties": {
         "id": {
+          "title": "ID",
           "description": "The `prune_log` id.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "months": {
-          "description": "The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the\nother forms.",
+          "title": "Months",
+          "description": "The months of a drop (`months`, `provenance`), `YYYYMM`; 0 is every `created_at` before 2020. Empty for the other forms.",
           "type": "array",
           "items": {
             "type": "integer",
@@ -525,6 +643,7 @@
           }
         },
         "step": {
+          "title": "Step",
           "description": "The last step finished, 0 to 3.",
           "type": "integer",
           "format": "uint8",
@@ -532,7 +651,8 @@
           "minimum": 0
         },
         "what": {
-          "description": "The form: the `what` of its row, `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or\n`import`.",
+          "title": "What",
+          "description": "The form: the `what` of its row, `months` (`--before`), `keep`, `provenance`, `kind`, `level`, `author`, `id` or `import`.",
           "type": "string"
         }
       },
@@ -547,19 +667,22 @@
       "type": "object",
       "properties": {
         "applied": {
+          "title": "Applied",
           "description": "The last migration that the ledger holds; 0 for none.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "expected": {
+          "title": "Expected",
           "description": "The last migration that this binary knows.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "hashes_match": {
-          "description": "Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any\ndocument, as in every command (docs/spec/data.md#migrations).",
+          "title": "Hashes match",
+          "description": "Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any document, as in every command.",
           "type": "boolean"
         }
       },
@@ -573,9 +696,13 @@
       "type": "object",
       "properties": {
         "clickhouse": {
+          "title": "ClickHouse",
+          "description": "The migrations of ClickHouse.",
           "$ref": "#/$defs/SchemaState"
         },
         "postgres": {
+          "title": "PostgreSQL",
+          "description": "The migrations of PostgreSQL.",
           "$ref": "#/$defs/SchemaState"
         }
       },
@@ -589,15 +716,21 @@
       "type": "object",
       "properties": {
         "fix": {
+          "title": "Fix",
+          "description": "The commands or the steps that repair it, the most likely first.",
           "type": "array",
           "items": {
             "type": "string"
           }
         },
         "id": {
+          "title": "ID",
+          "description": "The part that is not set up.",
           "$ref": "#/$defs/SetupId"
         },
         "state": {
+          "title": "State",
+          "description": "How it stands: `none` for a part that was never set, `off` for one that is off.",
           "$ref": "#/$defs/SetupState"
         }
       },
@@ -608,6 +741,7 @@
       ]
     },
     "SetupId": {
+      "description": "A part of the installation that can be set up. An open list.",
       "oneOf": [
         {
           "description": "No backup target.",
@@ -625,13 +759,14 @@
           "const": "heartbeat"
         },
         {
-          "description": "No `[rank] seeds` (v0.10).",
+          "description": "No `[rank] seeds`.",
           "type": "string",
           "const": "ranking"
         }
       ]
     },
     "SetupState": {
+      "description": "How a part that is not set up stands. A closed list.",
       "type": "string",
       "enum": [
         "none",
@@ -639,7 +774,7 @@
       ]
     },
     "Severity": {
-      "description": "An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with\n`--strict`.",
+      "description": "How bad a finding is: a `warning` does not fail the command, but under `--strict`. An open list.",
       "type": "string",
       "enum": [
         "problem",
@@ -651,10 +786,13 @@
       "type": "object",
       "properties": {
         "detail": {
+          "title": "Detail",
           "description": "What a stop leaves and how to go on, one sentence.",
           "type": "string"
         },
         "state": {
+          "title": "State",
+          "description": "Whether a stop now is safe.",
           "$ref": "#/$defs/StopState"
         }
       },
@@ -664,6 +802,7 @@
       ]
     },
     "StopState": {
+      "description": "Whether a stop now is safe. A closed list.",
       "oneOf": [
         {
           "description": "Ctrl-C or a lost terminal loses no work that cannot go on.",
@@ -682,16 +821,22 @@
       "type": "object",
       "properties": {
         "fail": {
+          "title": "Fail",
+          "description": "The checks that failed.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "ok": {
+          "title": "OK",
+          "description": "The checks that passed.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
         },
         "warn": {
+          "title": "Warn",
+          "description": "The checks that gave a warning.",
           "type": "integer",
           "format": "uint32",
           "minimum": 0
@@ -707,28 +852,51 @@
       "type": "object",
       "properties": {
         "cycle_done": {
+          "title": "Cycle done",
           "description": "The partitions of the newest backup proven in the current cycle, and all its partitions.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "cycle_total": {
+          "title": "Cycle total",
+          "description": "The partitions of the newest backup.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "last_failure_ms": {
+          "title": "Last failure",
           "description": "The newest failed proof; `null` with none.",
           "type": [
             "integer",
             "null"
           ],
           "format": "int64"
+        },
+        "last_proven_ms": {
+          "title": "Last proven",
+          "description": "The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on a later one. `null` while a partition has no passed proof.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "unproven": {
+          "title": "Unproven",
+          "description": "The partitions of the newest backup with no passed proof.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         }
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms",
+        "last_proven_ms",
+        "unproven"
       ]
     }
   }

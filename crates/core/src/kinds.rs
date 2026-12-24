@@ -21,8 +21,17 @@ pub const ENCRYPTED: [Kind; count(Mark::Encrypted)] = set(Mark::Encrypted);
 /// (docs/spec/collect.md#restricted). Part of the logical model (docs/spec/data.md#freeze).
 pub const RESTRICTED: [Kind; count(Mark::Restricted)] = set(Mark::Restricted);
 
-/// Kinds with no mark that a relay can refuse to an anonymous reader as it refuses the marked ones: the direct and
-/// file messages of NIP-17, the MLS welcome, and two numbers beside the gift wrap (measured: `Kind::is_private`).
+/// The kinds whose content a person writes to be read (docs/spec/config.md#search-kinds): what the text index of the
+/// search holds by default.
+pub const READABLE: [Kind; count(Mark::Text)] = set(Mark::Text);
+
+/// The kinds whose events are each signed by a fresh key, by their NIP: such an event makes no author
+/// (docs/spec/statistics.md#author-kind).
+pub const ONE_TIME_KEY: [Kind; count(Mark::OneTimeKey)] = set(Mark::OneTimeKey);
+
+/// Kinds without the mark `encrypted` or `restricted` that a relay can refuse to an anonymous reader as it refuses the
+/// marked ones: the direct and file messages of NIP-17, the MLS welcome, and two numbers beside the gift wrap (measured:
+/// `Kind::is_private`).
 const UNMARKED_PRIVATE: [Kind; 5] = [Kind(14), Kind(15), Kind(444), Kind(1058), Kind(1060)];
 
 /// One line of the registry: one kind, or a closed range of kinds.
@@ -41,6 +50,8 @@ pub struct Line {
 pub enum Mark {
     Encrypted,
     Restricted,
+    Text,
+    OneTimeKey,
 }
 
 /// The group of a kind, for a readable picture of the traffic.
@@ -66,6 +77,8 @@ impl Mark {
         match self {
             Mark::Encrypted => "encrypted",
             Mark::Restricted => "restricted",
+            Mark::Text => "text",
+            Mark::OneTimeKey => "one_time_key",
         }
     }
 }
@@ -137,8 +150,12 @@ impl Kind {
         RESTRICTED.contains(&self)
     }
 
+    pub fn has_one_time_key(self) -> bool {
+        ONE_TIME_KEY.contains(&self)
+    }
+
     /// A relay can close a `REQ` that lists the kind with `auth-required:` and serve the same `REQ` without it: a kind
-    /// with a mark, or one of `UNMARKED_PRIVATE` (docs/spec/collect.md#live-filter).
+    /// with the mark `encrypted` or `restricted`, or one of `UNMARKED_PRIVATE` (docs/spec/collect.md#live-filter).
     pub fn is_private(self) -> bool {
         self.is_encrypted() || self.is_restricted() || UNMARKED_PRIVATE.contains(&self)
     }
@@ -245,6 +262,11 @@ impl Line {
             b"encrypted" => &[Mark::Encrypted],
             b"restricted" => &[Mark::Restricted],
             b"encrypted restricted" => &[Mark::Encrypted, Mark::Restricted],
+            b"text" => &[Mark::Text],
+            b"encrypted one_time_key" => &[Mark::Encrypted, Mark::OneTimeKey],
+            b"encrypted restricted one_time_key" => {
+                &[Mark::Encrypted, Mark::Restricted, Mark::OneTimeKey]
+            }
             _ => return None,
         };
         match (first, last, Family::read(family)) {
@@ -270,7 +292,10 @@ impl Line {
         while i < self.marks.len() {
             if matches!(
                 (self.marks[i], mark),
-                (Mark::Encrypted, Mark::Encrypted) | (Mark::Restricted, Mark::Restricted)
+                (Mark::Encrypted, Mark::Encrypted)
+                    | (Mark::Restricted, Mark::Restricted)
+                    | (Mark::Text, Mark::Text)
+                    | (Mark::OneTimeKey, Mark::OneTimeKey)
             ) {
                 return true;
             }
@@ -346,6 +371,7 @@ mod tests {
                 "3\tx\t02\tlist\trestricted encrypted",
             ),
             ("a mark on a range", "3-4\tx\t02\tlist\tencrypted"),
+            ("ciphertext to be read", "3\tx\t02\tlist\tencrypted text"),
             ("a carriage return", "3\tfollow list\t02\tlist\t\r"),
             ("the kind twice", "1\tnote\t10\tnote\t"),
             ("the kind twice, as a range", "1-1\tnote\t10\tnote\t"),

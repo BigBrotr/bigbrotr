@@ -29,7 +29,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::common::{
-    Answer, COOKIE_KEY, HOUR, OPS, READ, access, get, limited, query, send, send_from, start,
+    Answer, COOKIE_KEY, HOUR, OPS, READ, access, asked, get, installation, limited, query, send,
+    send_from, start, visitor,
 };
 use crate::record::{ALL, INS, database, done, rebuild, run};
 use crate::world::{self, Chk, NOW, R, Ses};
@@ -37,10 +38,6 @@ use crate::world::{self, Chk, NOW, R, Ses};
 /// The header of a token.
 fn bearer(secret: &str) -> String {
     format!("authorization: Bearer {secret}")
-}
-
-async fn asked(addr: SocketAddr, target: &str, token: &str) -> Answer {
-    send(addr, "GET", target, &[&bearer(token)], "").await
 }
 
 /// The type of the problem, and what it needs.
@@ -66,24 +63,24 @@ async fn config(_: Caller) -> Document<Value> {
     Document(json!({"config": 1}))
 }
 
-/// The API and the pages: public routes, and the operator resources with their pages.
+/// The API, and the pages of the product with one more for each class: the database of these tests has no table for a page
+/// to read.
 fn surfaces() -> (Routes, Pages) {
     let api = Routes::default()
         .public(__path_probe, probe)
         .ops(__path_status, status)
         .ops(__path_config, config);
     let pages = web::pages()
-        .public("/events", page(async |_: Caller| "a list"))
-        .ops("/status", page(async |_: Caller| "the status"))
-        .ops("/config", page(async |_: Caller| "the config"));
+        .public("/probe", page(async |_: Caller| "a list"))
+        .ops("/probe/ops", page(async |_: Caller| "the operator"));
     (api, pages)
 }
 
-/// The paths of the operator resources and of their pages.
-const OPERATOR: [&str; 4] = ["/v1/status", "/v1/config", "/status", "/config"];
+/// The paths of the operator resources and of an operator page.
+const OPERATOR: [&str; 3] = ["/v1/status", "/v1/config", "/probe/ops"];
 
 async fn private(db: &TempDb) -> Arc<App> {
-    Arc::new(App::private(access(), query(db, "bigbrotr").await))
+    crate::common::private(db, query(db, "bigbrotr").await).await
 }
 
 /// Every file that a page loads, as the login page and its style sheet name them.
@@ -142,7 +139,9 @@ async fn private_requires_token() {
         let addr = SocketAddr::new(client, port);
         for target in OPERATOR.into_iter().chain([
             "/",
+            "/status",
             "/events",
+            "/probe",
             "/v1/probe",
             "/openapi.json",
             "/v1",
@@ -177,11 +176,10 @@ async fn private_requires_token() {
         for file in &files {
             assert_eq!(get(addr, file).await.status, 200, "{client} {file}");
         }
-        // The surface has no such file yet: an answer, and no question for a token.
-        assert_ne!(get(addr, "/robots.txt").await.status, 401, "{client}");
+        assert_eq!(get(addr, "/robots.txt").await.status, 200, "{client}");
         for target in OPERATOR
             .into_iter()
-            .chain(["/events", "/v1/probe", "/openapi.json"])
+            .chain(["/probe", "/v1/probe", "/openapi.json"])
         {
             assert_eq!(asked(addr, target, OPS).await.status, 200, "{target}");
         }
@@ -198,7 +196,8 @@ async fn public_hides_operator_resources() {
     let (api, pages) = surfaces();
     let addr = start(crate::common::bare(&db).await, api, pages).await;
     assert_eq!(get(addr, "/v1/probe").await.ok(), json!({"ops": false}));
-    assert_eq!(get(addr, "/events").await.text(), "a list");
+    assert_eq!(get(addr, "/probe").await.text(), "a list");
+    assert_eq!(get(addr, "/status").await.status, 401);
     assert_eq!(get(addr, "/v1/none").await.status, 404);
     for target in OPERATOR {
         for method in ["GET", "HEAD", "POST", "DELETE"] {
@@ -223,7 +222,8 @@ async fn read_token_is_not_ops() {
         let addr = start(app, api, pages).await;
         assert_eq!(asked(addr, "/v1/probe", READ).await.ok()["ops"], false);
         assert_eq!(asked(addr, "/v1/probe", OPS).await.ok()["ops"], true);
-        assert_eq!(asked(addr, "/events", READ).await.status, 200);
+        assert_eq!(asked(addr, "/probe", READ).await.status, 200);
+        assert_eq!(asked(addr, "/status", READ).await.status, 403);
         for target in OPERATOR {
             let answer = asked(addr, target, READ).await;
             assert_eq!(answer.status, 403, "{target}");
@@ -252,14 +252,19 @@ async fn cookie_survives_restart() {
     let both = line("ops", OPS) + &line("other", "bbt_07");
     let serve = async |file: &str, key: [u8; 32]| {
         let access = Access::new(tokens::parse(file).unwrap(), key);
-        let app = Arc::new(App::private(access, query(&db, "bigbrotr").await));
+        let operator = query(&db, "bigbrotr").await;
+        let app = Arc::new(App::private(
+            access,
+            operator,
+            installation(&db.postgres_url()).await,
+        ));
         let (api, pages) = surfaces();
         (start(Arc::clone(&app), api, pages).await, app)
     };
     let (addr, app) = serve(&both, COOKIE_KEY).await;
     let with = async |addr, cookie: &str| {
         let api = send(addr, "GET", "/v1/status", &[cookie], "").await;
-        let page = send(addr, "GET", "/status", &[cookie], "").await;
+        let page = send(addr, "GET", "/probe/ops", &[cookie], "").await;
         assert_eq!(api.status, page.status);
         api.status
     };
@@ -383,11 +388,9 @@ async fn paid_relays() -> TempDb {
                     fromUnixTimestamp64Milli(toInt64({AT} * 1000 + r)), {INS}, 1"
         ),
         format!(
-            "INSERT INTO relay_list VALUES (unhex('{author}'), '{one}', ''), (unhex('{author}'), '{two}', 'read')"
-        ),
-        format!(
-            "INSERT INTO write_relay_span \
-             SELECT unhex('{author}'), arrayJoin(['', '{one}']), {AT}, 18446744073709551615, unhex('{list}'), 1"
+            "INSERT INTO write_relay_span (pubkey, url, marker, t_from, list, t_to, tags_known) \
+             SELECT unhex('{author}'), r.1, r.2, {AT}, unhex('{list}'), 18446744073709551615, 1 \
+             FROM (SELECT arrayJoin([('', ''), ('{one}', ''), ('{two}', 'read')]) AS r)"
         ),
         format!(
             "INSERT INTO author_relay VALUES (unhex('{keys}'), 1, {INS}, 1), (unhex('{keys}'), 2, {INS}, 5), \
@@ -435,7 +438,6 @@ async fn paid_relays() -> TempDb {
         "relay_day",
         "relay_declared",
         "relay_kind_month",
-        "relay_list",
         "relay_span",
         "replication",
         "replication_month",
@@ -450,18 +452,13 @@ async fn paid_relays() -> TempDb {
 
 /// Serves `api` over `db` in `public` mode: `reader` for a token, `reader_public` for a request without one.
 async fn public(db: &TempDb, api: Routes) -> SocketAddr {
-    let visitor = db.reader_public().await;
-    // The rest of the profile stays: the time of a statement on the shared server is no property of an answer.
-    run(
-        db,
-        &format!("ALTER USER {visitor} SETTINGS PROFILE 'bb_public', max_execution_time = 3600"),
-    )
-    .await;
+    let visitor = visitor(db).await;
     let (operator, anonymous) = (
         query(db, &db.reader().await).await,
         query(db, &visitor).await,
     );
-    let app = Arc::new(App::public(access(), operator, anonymous));
+    let installation = installation(&db.postgres_url()).await;
+    let app = Arc::new(App::public(access(), operator, anonymous, installation));
     start(app, api, Pages::default()).await
 }
 
@@ -513,7 +510,7 @@ async fn read(
     Ok(Document(doc))
 }
 
-/// The number of relays whose URL holds a text.
+/// The number of relays whose host holds a text.
 #[utoipa::path(get, path = "/v1/find/{q}")]
 async fn find(caller: Caller, Path(q): Path<String>) -> Result<Document<Value>, Problem> {
     let filter = RelayFilter {
@@ -788,7 +785,7 @@ async fn public_hides_secret_paths() {
         }
     }
     for (q, ops, others) in [
-        (&KEYS[0][..12], 1, 0),
+        (&KEYS[0][..12], 0, 0),
         ("paid.example", 3, 3),
         ("example", 6, 6),
     ] {
@@ -829,7 +826,8 @@ async fn public_serves_the_record() {
             rows.join(", ")
         ),
         format!(
-            "INSERT INTO deletion VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
+            "INSERT INTO deletion (tk, target, author, scope, del_ca) \
+             VALUES ('e', unhex(repeat('02', 32)), unhex('{author}'), '', {AT}), \
              ('v', unhex('{gone}'), unhex('{gone}'), '', {})",
             AT + 9
         ),
@@ -947,7 +945,8 @@ async fn xff_ignored_from_edge_gateway() {
 async fn gateway_address_is_not_trusted() {
     let db = TempDb::unmigrated().await;
     let (api, pages) = surfaces();
-    let app = App::private(access(), query(&db, "bigbrotr").await).trusting(Trust {
+    let about = installation(&db.postgres_url()).await;
+    let app = App::private(access(), query(&db, "bigbrotr").await, about).trusting(Trust {
         edge: Some(EDGE.parse().unwrap()),
         proxies: Vec::new(),
     });
@@ -1062,7 +1061,8 @@ async fn quota_counts_rows() {
     let reader = db.reader().await;
     let file = format!("ops {OPS} unlimited ops\nagent {READ} 1M read\n");
     let access = Access::new(tokens::parse(&file).unwrap(), COOKIE_KEY);
-    let app = App::private(access, query(&db, &reader).await).limited(HOUR);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::private(access, query(&db, &reader).await, about).limited(HOUR);
     let app = Arc::new(app);
     let api = Routes::default().public(__path_relays, relays);
     let addr = start(app, api, Pages::default()).await;
@@ -1199,7 +1199,8 @@ async fn global_cap() {
         proxies: Vec::new(),
     };
     let (operator, anonymous) = (query(&db, &reader).await, query(&db, &reader).await);
-    let app = App::public(access(), operator, anonymous);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access(), operator, anonymous, about);
     let app = Arc::new(app.limited(limits).trusting(trust));
     let addr = start(
         app,
@@ -1266,7 +1267,8 @@ async fn unanswered_reads_count() {
     };
     let reader = db.reader().await;
     let (operator, anonymous) = (query(&db, &reader).await, query(&db, &reader).await);
-    let app = App::public(access(), operator, anonymous).limited(limits);
+    let about = installation(&db.postgres_url()).await;
+    let app = App::public(access(), operator, anonymous, about).limited(limits);
     let api = Routes::default()
         .public(__path_probe, probe)
         .public(__path_begun, begun);
@@ -1298,8 +1300,8 @@ async fn unanswered_reads_count() {
 async fn an_unread_answer_is_open() {
     #[utoipa::path(get, path = "/v1/probe/large")]
     async fn large(_: Caller) -> Document<Value> {
-        // More than the buffers of the two sockets hold.
-        Document(json!({"x": "x".repeat(32 << 20)}))
+        // The size of a full page of events, which the buffers of the two sockets could hold.
+        Document(json!({"x": "x".repeat(1 << 20)}))
     }
     let db = TempDb::unmigrated().await;
     let limits = Limits {
@@ -1319,6 +1321,39 @@ async fn an_unread_answer_is_open() {
     assert!(refused.text().contains("at once"), "{}", refused.text());
     drop(client);
     while get(addr, "/v1/probe").await.status != 200 {}
+}
+
+// Property: the two large answers that read no table are among the requests at once of an address too: with all of them
+// open, `/openapi.json` and `/docs` are refused, also to a client that reads its answer, and a token gets them. Without
+// it one address stops serve with some hundred requests whose answers it does not read. Source of truth:
+// docs/spec/api.md#access (at most 4 requests at once), here with none, and the 64 KiB of an unread answer there.
+#[tokio::test]
+async fn the_reference_is_one_of_the_requests_at_once() {
+    let db = TempDb::unmigrated().await;
+    let limits = Limits {
+        address_open: 0,
+        ..HOUR
+    };
+    let app = limited(&db, limits, Trust::default()).await;
+    let pages = web::with_api(web::pages());
+    let paths: Vec<String> = pages.marks().iter().map(|(path, _)| path.clone()).collect();
+    let addr = start(app, http::api(), pages).await;
+    // Every other page of an anonymous reader is refused too, or it is small.
+    for target in paths.iter().filter(|path| !path.contains('{')) {
+        let page = get(addr, target).await;
+        let is_small = page.body.len() <= 64 * 1024;
+        assert!(
+            page.status == 429 || is_small,
+            "{target}: {}",
+            page.body.len()
+        );
+    }
+    for target in ["/openapi.json", "/docs"] {
+        let refused = get(addr, target).await;
+        assert_eq!(refused.status, 429, "{target}: {}", refused.text());
+        assert!(refused.text().contains("at once"), "{}", refused.text());
+        assert_eq!(asked(addr, target, OPS).await.status, 200, "{target}");
+    }
 }
 
 /// A listed origin and one that is not.
@@ -1361,10 +1396,11 @@ async fn both_modes(db: &TempDb) -> [SocketAddr; 2] {
             .public(__path_events, events)
             .public(__path_by_body, by_body);
         let operator = query(db, "bigbrotr").await;
+        let about = installation(&db.postgres_url()).await;
         let app = if is_public {
-            App::public(access(), operator, query(db, "bigbrotr").await)
+            App::public(access(), operator, query(db, "bigbrotr").await, about)
         } else {
-            App::private(access(), operator)
+            App::private(access(), operator, about)
         };
         let app = app.allowing(vec![FRIEND.parse().unwrap()]);
         addrs.push(start(Arc::new(app), api, pages).await);

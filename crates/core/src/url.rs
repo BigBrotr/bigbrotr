@@ -10,6 +10,17 @@ use idna::uts46::AsciiDenyList;
 /// R1: the longest URL, in characters, before and after the rules.
 pub const MAX_CHARS: usize = 2048;
 
+/// What stands for a secret path (R11) of a relay URL that is shown or leaves the machine. No canonical URL ends so.
+pub const HIDDEN_PATH: &str = "/…";
+
+/// `url` with `HIDDEN_PATH` in place of its path.
+pub fn hide_path(url: &str) -> String {
+    let host = url.find("://").map_or(0, |at| at + 3);
+    let path = url.get(host..).and_then(|rest| rest.find('/'));
+    let shown = path.and_then(|at| url.get(..host + at)).unwrap_or(url);
+    format!("{shown}{HIDDEN_PATH}")
+}
+
 /// A relay URL in canonical form. `canonical` is its only constructor, so every value passed the rules.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct RelayUrl {
@@ -40,11 +51,9 @@ impl RelayUrl {
 
     /// The URL as a text that others read: `/…` stands for a secret path (docs/spec/api.md#access).
     pub fn shown(&self) -> String {
-        // the host has its port behind it
-        let end = self.url.get(self.host.1..).and_then(|rest| rest.find('/'));
-        match end.and_then(|at| self.url.get(..self.host.1 + at)) {
-            Some(before) if self.secret_path => format!("{before}/…"),
-            _ => self.url.clone(),
+        match self.secret_path {
+            true => hide_path(&self.url),
+            false => self.url.clone(),
         }
     }
 
@@ -583,6 +592,38 @@ fn dots(segment: &str) -> u8 {
         ".." | ".%2e" | "%2e." | "%2e%2e" => 2,
         _ => 0,
     }
+}
+
+/// The canonical relay URL `url` inside the path of a route (docs/spec/api.md#relay-path): `wss/example.com/%2D/x` for
+/// `wss://example.com/-/x`. A `%` is written `%25`, the brackets of an IPv6 host `%5B` and `%5D`, and a segment that is
+/// exactly `-`, which separates a relay from its sub-resource, `%2D`.
+// Not a parser: it writes a URL that `canonical` gave.
+pub fn relay_path(url: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let rest = rest.replace('%', "%25");
+    let mut segments = rest.split('/');
+    let host = segments.next().unwrap_or_default();
+    let mut out = format!("{scheme}/{}", host.replace('[', "%5B").replace(']', "%5D"));
+    for segment in segments {
+        out.push('/');
+        out.push_str(if segment == "-" { "%2D" } else { segment });
+    }
+    out
+}
+
+/// `text` as one segment of a path or one value of a query string: every byte but a letter, a digit and `-._~:,` is
+/// written `%XX`.
+// Not a parser: it writes each byte, and reads nothing of the text.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for &b in text.as_bytes() {
+        if b.is_ascii_alphanumeric() || b"-._~:,".contains(&b) {
+            out.push(char::from(b));
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 /// The WHATWG path percent-encode set, so that a path has one form: controls, space, `"#<>?^`{}`, non-ASCII.

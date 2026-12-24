@@ -7,7 +7,7 @@ use bigbrotr_core::doc::{
     EventBody, EventDoc, EventItem, EventRelaysDoc, EventRequest, Missing, MissingWord, References,
     Sought,
 };
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::policy::KindClass;
 use bigbrotr_core::time::Time;
 use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
@@ -145,6 +145,28 @@ impl Query {
         let whole = self.complete(&mut doc, by_key, rest).await;
         whole.map_err(refused)?;
         Ok(doc)
+    }
+
+    /// The id of the event that `input` names: for a coordinate, that of its current version.
+    pub async fn id_of(&self, input: &Input, budget: Budget) -> Result<EventId, ReadError> {
+        match input {
+            Input::Event(id) | Input::Hex(id) => Ok(*id),
+            Input::Address(coordinate) => self.current(coordinate, Rest::of(budget)).await,
+            Input::Author(_) => Err(ReadError::NotFound {
+                what: Sought::Event,
+            }),
+        }
+    }
+
+    /// The id of the current version of `coordinate`.
+    pub(crate) async fn current(
+        &self,
+        coordinate: &Coordinate,
+        rest: Rest,
+    ) -> Result<EventId, ReadError> {
+        let found = lookup::current(self.door(rest), coordinate).await;
+        let fix = || vec![USE_SQL.to_owned()];
+        found.map_err(|e| refused(e, Sought::Coordinate, Some(rest.budget), fix()))
     }
 
     /// Fills what the lookup leaves out of its document: the marks, read by the key of `events` or by `id_index`, and the
@@ -485,7 +507,7 @@ mod tests {
         let id = "ab".repeat(32);
         db.clickhouse()
             .query(&format!(
-                "INSERT INTO tags SELECT 'e', '{id}', number, [1, 6, 7, 7, 16, 9735][1 + number % 6], 'aaaa', 'bbbb', 1 \
+                "INSERT INTO tags SELECT 'e', '{id}', number, [1, 6, 7, 7, 16, 9735][1 + number % 6], 'aaaa', 'bbbb' \
                  FROM numbers(12)"
             ))
             .execute()

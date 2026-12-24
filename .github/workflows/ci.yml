@@ -1,10 +1,12 @@
 # Tier 3: hosted CI, only for what the development host cannot do. The model: docs/7-speed.md
-# of the playbook, "Two branches". Linux amd64 is the only platform until v0.6 adds arm64, so this adds
-# a clean runner, a cold build, the release artefact, the image and the advisories.
+# of the playbook, "Two branches". Every test runs on Linux amd64; a push run
+# also builds and tries the image on Linux arm64. So this adds a clean runner, a cold build, the release artefact, the
+# image and the advisories.
 # - Push to dev: every job, but for the tests and the checks of a tree that a green train run proved: a merge makes
 #   the tree of the train, so its push run would repeat them (job "changed"). Never on a pull request: a merge needs
-#   the commit status "gate/full", which tools/merge-train writes after the gate of its train. The tests of the
-#   crates that a pull request touches run in pr-tests.yml: a green one merges nothing, a red one is a fix.
+#   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
+#   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
+#   the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train, and merges nothing.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of
@@ -23,7 +25,9 @@
 # - The runners (20 on the plan, one queue for the whole organization, in the order of the jobs) are the limit, not the
 #   seconds of a job: each new job costs about 130 s before its first test. Hence 6 shares (DECISIONS.md, Hosted CI).
 # - The time of a run is the time of its longest job, so no job waits where it can work: "release-build" runs what
-#   needs no image beside the image build (its job), and its two checks of the image at the same time.
+#   needs no image beside the image build (its job), and its two checks of the image at the same time. In a push run
+#   alone "candidate" waits for "release-build" and "arm64", because one image name holds both machines, and
+#   "release-compose" waits for it.
 # - The time of the tests (docs/spec/code.md#test-budget): on a runner tools/gate stops a test at 240 s, and that
 #   test has failed; each share prints its test seconds and its 10 slowest tests before its last line.
 # - A push run cancels the push run before it on dev (concurrency group, cancel-in-progress). The merge train
@@ -68,7 +72,7 @@ permissions:
   actions: read          # job changed reads the push runs
   contents: read
   issues: write
-  packages: write
+  packages: read         # most jobs run the code of every dependency: only a job that says so itself can write an image
 
 env:
   CARGO_TERM_COLOR: never
@@ -172,12 +176,12 @@ jobs:
         run: |
           { echo "failed_${{ matrix.part }}<<END_OF_FAILED"; [ ! -f .git/gate-tests.log ] || tools/gate failed || true; echo END_OF_FAILED; } >> "$GITHUB_OUTPUT"
       # A flaky test (failed, then passed on the one retry): on dev and on a branch train/*, also in a green run: the gates
-      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. Not for a run by hand on
-      # another branch: its tests may be flaky by its own change. In the share, not in a job of its own: about 1 train in
+      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. Not for a try
+      # (train/try-*) or a run by hand on another branch: its tests may be flaky by its own change. In the share, not in a job of its own: about 1 train in
       # 4 has a flaky test, and that job would wait for a runner before the train could merge. An outage of GitHub here
       # makes no share red. Also after a red share. No log: the gate ended before its tests.
       - name: One issue per flaky test
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) }}
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) && !startsWith(github.ref, 'refs/heads/train/try-') }}
         continue-on-error: true
         timeout-minutes: 2
         env:
@@ -261,7 +265,8 @@ jobs:
         run: ${{ matrix.build }}
 
   # One release build: the image, and in the same builder the target binary, the artefact (the release test
-  # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds. The
+  # static_binary holds the two the same bytes). No Docker cache: what this job builds is what a release builds, but
+  # in a train, whose image nobody installs: the profile "train" of Cargo.toml. The
   # cargo cache of the tests jobs serves only the test binary of the release tests (docs/spec/code.md#release-build-tests).
   # The job is the image build, and nothing waits for it that needs no image (docs/spec/code.md#release-build-time).
   # The build runs in the background from the first step. Its last part compiles one crate (the binary,
@@ -274,15 +279,19 @@ jobs:
     runs-on: ubuntu-latest
     # Above the sum of the limits of its steps, so that a step that hangs fails the job. The slowest run seen: 929 s.
     timeout-minutes: 83
+    permissions:
+      contents: read          # it runs the build scripts of every dependency, and publishes nothing: "candidate" does
     env:
-      IMAGE: ${{ github.event_name == 'push' && 'ghcr.io' || '127.0.0.1:5000' }}/bigbrotr/bigbrotr:dev-${{ github.sha }}
+      IMAGE: 127.0.0.1:5000/bigbrotr/bigbrotr:dev-${{ github.sha }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: 1     # as in release.yml
+      PROFILE: ${{ startsWith(github.ref, 'refs/heads/train/') && 'train' || 'release' }}  # Cargo.toml
     steps:
       - uses: actions/checkout@v7
       # A process that a step leaves in the background runs on while the next steps run; the runner stops it at the
       # end of the job. The exit status goes to a file: the step "The release image and its binary" reads it.
       - name: Start the build of the release image in the background, with no cache
         run: |
-          nohup sh -c 'docker build --progress=plain --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} -t "$IMAGE-runtime" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
+          nohup sh -c 'docker build --progress=plain --build-arg PROFILE --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} -t "$IMAGE-runtime" . > "$RUNNER_TEMP/image.log" 2>&1; echo $? > "$RUNNER_TEMP/image.rc"' > /dev/null 2>&1 &
           echo $! > "$RUNNER_TEMP/image.pid"
       # The crates before the last one compile on every core, so the steps below would only slow them. The line
       # "Compiling bigbrotr v" is the start of the last crate. If cargo no longer prints it, this step ends with the
@@ -314,24 +323,19 @@ jobs:
         run: |
           tail -n +1 -f --pid="$(cat "$RUNNER_TEMP/image.pid")" "$RUNNER_TEMP/image.log"
           [ "$(cat "$RUNNER_TEMP/image.rc")" = 0 ] || { echo "the build of the release image failed"; exit 1; }
-          docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} --target binary --output type=local,dest=release .
+          docker build --build-arg PROFILE --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} --target binary --output type=local,dest=release .
           release/bigbrotr --version
       - uses: actions/upload-artifact@v7
         if: ${{ !startsWith(github.ref, 'refs/heads/train/') }}  # the artefact of a train is never read: the push run of dev builds it again
         with:
           name: bigbrotr-linux-amd64
           path: release/bigbrotr
-      # A run that publishes nothing pushes to a registry of its own, on this runner: an image has its digest from a push.
+      # An image has its digest from a push, so the images of this job go to a registry on this runner.
       - name: The registry, and the image of the tag with its compose.yaml and SHA256SUMS
         timeout-minutes: 3
-        env:
-          GH_TOKEN: ${{ github.token }}
         run: |
-          case $IMAGE in
-            ghcr.io/*) echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin ;;
-            *) docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
-               until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done ;;  # it answers a moment later
-          esac
+          docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+          until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done  # it answers a moment later
           mkdir candidate
           crates/bigbrotr/src/deploy/release-images "${IMAGE%:*}" "${IMAGE##*:}" "$(docker run --rm "$IMAGE-runtime" --version | sed 's/^bigbrotr //; s/+.*//')" candidate
       # The release tests, against these images and this binary, run in the background of this step; the loopback check
@@ -351,14 +355,15 @@ jobs:
           cat "$RUNNER_TEMP/release-tests.log"
           [ "$tested" = 0 ] || { echo "the release tests failed"; exit 1; }
           [ "$checked" = 0 ] || { echo "the loopback check failed"; exit 1; }
-      - name: Push the image dev-SHA (never latest)
+      - name: The image that passed, for the job candidate
         if: github.event_name == 'push'
-        run: docker push "$IMAGE"
+        run: docker save --output image.tar "$IMAGE-runtime"
       - uses: actions/upload-artifact@v7
         if: github.event_name == 'push'
         with:
-          name: candidate
-          path: candidate
+          name: image-amd64
+          path: image.tar
+          retention-days: 1
       - uses: actions/upload-artifact@v7        # for release-compose, which then compiles nothing
         if: github.event_name == 'push'
         with:
@@ -366,10 +371,98 @@ jobs:
           path: deploy-tests
           retention-days: 1
 
+  # The image for aarch64 (docs/spec/deploy.md#platforms), built and tried on a machine of that kind, as a release builds
+  # it: the dial guard against the engines of compose.yaml, and an installation of the build with the release Compose
+  # (init, both engines, every role, doctor, /healthz of serve). In a push run alone: it takes as long as "release-build".
+  arm64:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-26.04-arm
+    timeout-minutes: 52
+    permissions:
+      contents: read
+    env:
+      IMAGE: 127.0.0.1:5000/bigbrotr/bigbrotr:dev-${{ github.sha }}
+      BUILDX_NO_DEFAULT_ATTESTATIONS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: The image and its binary; beside the build the images of the engines
+        timeout-minutes: 30
+        run: |
+          docker compose pull --quiet clickhouse postgres & engines=$!
+          build() { docker build --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} "$@" .; }
+          build --label org.opencontainers.image.revision=${{ github.sha }} -t "$IMAGE-runtime"
+          build --target binary --output type=local,dest=release
+          wait "$engines"
+          release/bigbrotr --version
+      - name: The registry, and the image of the tag with its compose.yaml and SHA256SUMS
+        timeout-minutes: 3
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+          until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done
+          mkdir candidate
+          crates/bigbrotr/src/deploy/release-images "${IMAGE%:*}" "${IMAGE##*:}" "$(docker run --rm "$IMAGE-runtime" --version | sed 's/^bigbrotr //; s/+.*//')" candidate
+      - name: The image refuses a relay that resolves to loopback, and a literal loopback URL
+        timeout-minutes: 5
+        run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE"
+      - name: A new installation starts and answers
+        timeout-minutes: 8
+        run: crates/bigbrotr/tests/deploy/install-check "$IMAGE" candidate release/bigbrotr
+      - name: The image that passed, for the job candidate
+        run: docker save --output image.tar "$IMAGE-runtime"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-arm64
+          path: image.tar
+          retention-days: 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bigbrotr-linux-arm64
+          path: release/bigbrotr
+
+  # The image dev-SHA (never latest) for both machines, out of the two that passed, by the scripts of release.yml: each
+  # push run proves how a release is put together. The one job that publishes it, and it compiles nothing.
+  candidate:
+    needs: [release-build, arm64]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    permissions:
+      contents: read
+      packages: write
+    env:
+      STORE: 127.0.0.1:5000/bigbrotr/bigbrotr
+      REPOSITORY: ghcr.io/bigbrotr/bigbrotr
+      TAG: dev-${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: image-*
+          path: images
+      - name: One image for both machines, with its compose.yaml and SHA256SUMS
+        timeout-minutes: 4
+        run: |
+          docker run -d -p 127.0.0.1:5000:5000 registry:3@sha256:5632e29d4a6e320ed59c1a137df0eb5180f5902d27f737f7ff0e337b5c4efa04
+          until curl -sf http://127.0.0.1:5000/v2/ > /dev/null; do sleep 0.2; done
+          mkdir candidate
+          version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          crates/bigbrotr/src/deploy/release-index "$STORE" "$REPOSITORY" "$TAG" "$version" candidate images/*/image.tar
+      - name: Publish the image dev-SHA
+        timeout-minutes: 4
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          crates/bigbrotr/src/deploy/release-publish "$STORE" "$REPOSITORY" "$TAG"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: candidate
+          path: candidate
+
   # The release Compose with the image of this push, from init to a restore, as the user of the runner, who is not root
   # (docs/spec/deploy.md#compose-yaml, #backup). "tests" runs the same two tests with a test build.
   release-compose:
-    needs: release-build
+    needs: candidate
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -399,6 +492,9 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 43
+    permissions:
+      contents: read
+      packages: write        # it compiles inside docker build, which does not get the token
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}-test-dial
     steps:
@@ -406,8 +502,10 @@ jobs:
       - name: The image with the feature test-dial
         timeout-minutes: 30
         run: |
+          docker compose pull --quiet clickhouse postgres & engines=$!     # of the next step, beside the build
           docker build --label org.opencontainers.image.revision=${{ github.sha }} --build-arg BIGBROTR_BUILD_COMMIT=${{ github.sha }} \
             --build-arg FEATURES=bigbrotr-net/test-dial -t "$IMAGE-runtime" .
+          wait "$engines"
       - name: It dials a relay that resolves to loopback, so the check of release-build tells the two builds apart
         timeout-minutes: 4
         run: crates/bigbrotr/tests/deploy/loopback-check "$IMAGE-runtime" test-dial
@@ -429,6 +527,9 @@ jobs:
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 43
+    permissions:
+      contents: read
+      packages: write        # as test-dial
     env:
       IMAGE: ghcr.io/bigbrotr/bigbrotr:dev-${{ github.sha }}-next
     steps:
@@ -525,7 +626,7 @@ jobs:
   # opened all the same. timeout-minutes: the checkout and up to a few gh calls (estimate; 1 before the checkout).
   report:
     if: failure() && github.ref == 'refs/heads/dev'
-    needs: [changed, tests, checks, caches, release-build, release-compose, test-dial, next, long, fuzz-targets, fuzz]
+    needs: [changed, tests, checks, caches, release-build, arm64, candidate, release-compose, test-dial, next, long, fuzz-targets, fuzz]
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:

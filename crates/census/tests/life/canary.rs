@@ -1,4 +1,5 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use bigbrotr_census::canary::{Canary, FIRST_SEEDS, POOL, PROBE};
@@ -7,7 +8,7 @@ use bigbrotr_census::installation::Installation;
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_replay::{Handle, Hostile, Over, Refusal, Server};
 use bigbrotr_store::writer::CheckRow;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpSocket, TcpStream};
 use tokio::task::{JoinHandle, JoinSet};
 
 use crate::cycle::{replay, rounds, url};
@@ -45,7 +46,7 @@ async fn probed(w: &mut World, nets: [(&Handle, usize); 2]) -> [BTreeSet<usize>;
 }
 
 // Property: until 7 days of rounds exist, three probes in a row ask 9 lines of the seed list. After them they
-// ask the 9 relays on 9 hosts with the most answered checks of the census: not one that only the sockets of collect
+// ask the 9 relays on 9 hosts with the largest share of answered checks of the census: not one that only the sockets of collect
 // answered for (it limits each fresh connection), not the second relay of a host, and not the relays that answered less.
 // Source of truth: docs/spec/census.md#canary ("Canary relays"); the connections that the replay relays counted, in
 // rounds with no check.
@@ -208,13 +209,16 @@ async fn pool_by_hand() {
 }
 
 /// A world whose `[census] canary` is `relays` relays of `net`, `list0.test` and so on, each with the addresses `ips`;
-/// the registry has them, each `active` and `unknown`.
+/// the registry has them, each `active` and `unknown`. Their check points are in slice 2 of each half hour, and the 6 h
+/// of their next NIP-11 document (docs/spec/census.md#cadence) begin in the second hour: the document of the first check
+/// and that one are not in the same hour, which has no room for both beside the probes of a short list.
 async fn listed(net: &Handle, relays: usize, ips: &[IpAddr]) -> (World, Vec<Relay>) {
     let mut w = World::new().await;
     let mut list = Vec::new();
     for i in 0..relays {
         let host = format!("list{i}.test");
-        list.push(w.relay(&url(net, i, &host), 2, T0 - MIN).await);
+        let point = (HOUR + 2 * SLICE_MS, 6 * HOUR);
+        list.push(w.relay_of(&url(net, i, &host), point, T0 - MIN).await);
         w.hosts.set(&host, ips.to_vec());
     }
     let urls: Vec<RelayUrl> = list.iter().map(|r| canonical(&r.url).unwrap()).collect();
@@ -238,13 +242,11 @@ async fn most_in_an_hour(w: &World) -> u64 {
 /// Runs a world of `listed` with `relays` relays, the first `dead` of them stopped, for two hours and a round: every
 /// round is judged and stored `ok`, with `families`, and no relay gets more than its 12 connections in an hour.
 async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
-    let net = Server::spawn(replay(relays, Vec::new())).await.unwrap();
+    let (net, mut v6, _closed) = beside_held(relays).await;
     let mut routes = Vec::new();
     if ips.iter().any(IpAddr::is_ipv6) {
         // A stopped relay answers over no family.
-        for i in dead..relays {
-            routes.push(Route6::open(net.addr(i).port()).await);
-        }
+        routes.extend(v6.drain(dead..).map(Route6::open));
     }
     for i in 0..dead {
         net.kill(i).await;
@@ -275,8 +277,36 @@ async fn two_hours(relays: usize, dead: usize, ips: &[IpAddr], families: &str) {
 const V4: IpAddr = IpAddr::V4(Ipv4Addr::LOCALHOST);
 const V6: IpAddr = IpAddr::V6(Ipv6Addr::LOCALHOST);
 const ONION: &str = "ws://2gzyxa5ihm7nsggfxnu52rck2vv4rvmdlkiu3zzui5du4xyclen53wid.onion";
-/// An address of this host where no relay listens.
+/// The address of a relay that does not answer over IPv4: `beside_held` holds its port there.
 const CLOSED: IpAddr = IpAddr::V4(Ipv4Addr::new(127, 0, 0, 2));
+
+/// A socket bound to `port` of `ip`, not listening: a connection to it is refused, and no other socket of the host takes
+/// the port.
+fn hold(ip: IpAddr, port: u16) -> io::Result<TcpSocket> {
+    let socket = match ip {
+        IpAddr::V4(_) => TcpSocket::new_v4()?,
+        IpAddr::V6(_) => TcpSocket::new_v6()?,
+    };
+    socket.bind((ip, port).into())?;
+    Ok(socket)
+}
+
+/// `relays` relays on 127.0.0.1, and the sockets that hold the port of each on `V6` and on `CLOSED`. A test beside this
+/// one can have a relay on any address of the host, those of collect are on 127.0.0.2: it would answer for a relay that
+/// has none there. A network with a port that another socket has there already goes for a new one.
+async fn beside_held(relays: usize) -> (Handle, Vec<TcpSocket>, Vec<TcpSocket>) {
+    for _ in 0..16 {
+        let net = Server::spawn(replay(relays, Vec::new())).await.unwrap();
+        let on = |ip| -> io::Result<Vec<TcpSocket>> {
+            (0..relays).map(|i| hold(ip, net.addr(i).port())).collect()
+        };
+        match on(V6).and_then(|v6| Ok((v6, on(CLOSED)?))) {
+            Ok((v6, closed)) => return (net, v6, closed),
+            Err(e) => assert_eq!(e.kind(), io::ErrorKind::AddrInUse, "{e}"),
+        }
+    }
+    panic!("another socket had a port of each of 16 networks");
+}
 
 // Property: a short `[census] canary` list gives each round a verdict, inside the 12 connections an hour of each relay:
 // over two hours of the clock every round is stored `ok`, with one relay, with three, and with two or three of which
@@ -331,14 +361,11 @@ async fn families_stored(w: &World) -> Vec<String> {
 // with SQL.
 #[tokio::test]
 async fn the_ipv4_of_the_canary() {
-    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
-    let mut routes = Vec::new();
-    for i in 0..3 {
-        routes.push(Route6::open(net.addr(i).port()).await);
-    }
+    let (net, v6, _closed) = beside_held(3).await;
+    let _routes: Vec<Route6> = v6.into_iter().map(Route6::open).collect();
     let (mut w, relays) = listed(&net, 3, &[V6, V4]).await;
     // Its check points: slices 1, 7 and 13.
-    let v4_only = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let (v4_only, _, _closed_too) = beside_held(1).await;
     let only = w.relay(&url(&v4_only, 0, "only.test"), 1, T0 - MIN).await;
     w.start().await;
     w.judge(T0 + SLICE_MS).await;
@@ -395,19 +422,19 @@ async fn the_ipv4_of_the_canary() {
     }
 }
 
-/// The day counters of `r`: (`conns_day`, `requests_day`, `refusals_day`, `refused_after_success`).
-async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>, i64) {
-    let row = w
-        .db
-        .postgres()
-        .query_one(
-            "SELECT conns_day::bigint, requests_day::bigint, refusals_day::text, refused_after_success::bigint \
+/// The day counters of `r` after a tick: (`conns_day`, `requests_day`, `refusals_day`).
+async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>) {
+    w.tick().await;
+    let row =
+        w.db.postgres()
+            .query_one(
+                "SELECT conns_day::bigint, requests_day::bigint, refusals_day::text \
              FROM relay_status WHERE relay = $1",
-            &[&r.id.0.cast_signed()],
-        )
-        .await
-        .unwrap();
-    (row.get(0), row.get(1), row.get(2), row.get(3))
+                &[&r.id.0.cast_signed()],
+            )
+            .await
+            .unwrap();
+    (row.get(0), row.get(1), row.get(2))
 }
 
 // Property: when the process has used the hour of the relays of a list that the registry does not have, no probe waits
@@ -419,18 +446,15 @@ async fn day(w: &World, r: &Relay) -> (i64, i64, Option<String>, i64) {
 #[tokio::test]
 async fn a_full_hour_holds_no_round() {
     let mut w = World::new().await;
-    let net = Server::spawn(replay(3, Vec::new())).await.unwrap();
+    let (net, mut v6, _closed) = beside_held(3).await;
     net.kill(0).await;
-    let mut routes = Vec::new();
+    let _routes: Vec<Route6> = v6.drain(1..).map(Route6::open).collect();
     let mut urls = Vec::new();
     for i in 0..3 {
         let host = format!("other{i}.test");
         let ips = if i == 0 { vec![V6] } else { vec![V6, CLOSED] };
         w.hosts.set(&host, ips);
         urls.push(canonical(&url(&net, i, &host)).unwrap());
-        if i > 0 {
-            routes.push(Route6::open(net.addr(i).port()).await);
-        }
     }
     let hosts = w.hosts.clone();
     w.canary = Some(Canary::new(&urls, &[], Box::new(move || Ok(hosts.clone()))));
@@ -518,7 +542,8 @@ async fn a_silent_canary_relay_is_judged() {
     w.judge_silent(T0 + 5 * SLICE_MS, silent).await;
     assert_eq!(w.health(silent).await.1, "up");
     w.judge(T0 + 6 * SLICE_MS).await;
-    assert_eq!(w.health(silent).await.1, "flaky");
+    assert_eq!(w.health(silent).await.1, "up");
+    assert_eq!(w.log(silent).await.pop().unwrap().3, "failed");
     w.stop().await;
     let of: Vec<String> = rounds(&w).await.into_iter().map(|r| r.2).collect();
     assert_eq!(of, ["ok", "ok", "ok", "unknown", "ok", "ok"]);
@@ -564,14 +589,14 @@ async fn relays_of_one_host() {
 }
 
 // Property: a canary relay that answers its check and then refuses the upgrade of a probe with 429 has that refusal in
-// its day counters as a check has it: one `429`, refused after a success, with the connection counted and no request.
+// its day counters as a check has it: one `429`, with the connection counted and no request.
 // Source of truth: docs/spec/collect.md#limits ("The refusal measure"); the row read with SQL.
 #[tokio::test]
 async fn a_refused_probe_is_counted() {
     let net = Server::spawn(replay(1, Vec::new())).await.unwrap();
     let (mut w, relays) = listed(&net, 1, &[V4]).await;
     w.start().await;
-    assert_eq!(day(&w, &relays[0]).await, (1, 1, None, 0));
+    assert_eq!(day(&w, &relays[0]).await, (1, 1, None));
     let refuse = Refusal::Upgrade {
         status: 429,
         retry_after_s: None,
@@ -580,7 +605,7 @@ async fn a_refused_probe_is_counted() {
     net.set_hostile(0, Some(Hostile::Refuse(refuse))).unwrap();
     w.judge(T0 + SLICE_MS).await;
     let refused = Some(r#"{"429": 1}"#.to_owned());
-    assert_eq!(day(&w, &relays[0]).await, (2, 1, refused, 1));
+    assert_eq!(day(&w, &relays[0]).await, (2, 1, refused));
     w.stop().await;
 }
 
@@ -677,10 +702,12 @@ struct Route6 {
 }
 
 impl Route6 {
-    async fn open(port: u16) -> Route6 {
-        let listener = TcpListener::bind((Ipv6Addr::LOCALHOST, port))
-            .await
-            .unwrap();
+    /// Opens the route on the port of `::1` that `held` holds.
+    fn open(held: TcpSocket) -> Route6 {
+        let port = held.local_addr().unwrap().port();
+        // The connections that this side closes first let `cut` take the port again.
+        held.set_reuseaddr(true).unwrap();
+        let listener = held.listen(1024).unwrap();
         let task = tokio::spawn(async move {
             // Its connections end with it.
             let mut open = JoinSet::new();
@@ -724,8 +751,8 @@ async fn families(w: &World, r: &Relay) -> Vec<(String, String, String, String)>
 // the round goes from `v4v6` to `v4` and the round counts: a relay with only an IPv6 address keeps its health, by its
 // check (`unknown` `monitor` with `tcp_v6 = monitor`) and by three failed connections of collect; a relay with both
 // addresses answers over IPv4, its IPv6 failure `monitor` too; and a relay with only an IPv4 address that stops in the
-// same round is `flaky`. A relay of the Tor network has no address family: three failed connections of collect make it
-// `flaky` too, though the resolver of the test would give its name an IPv6 address. Source of truth:
+// same round has a failed round. A relay of the Tor network has no address family: three failed connections of collect
+// are a failed round of it too, though the resolver of the test would give its name an IPv6 address. Source of truth:
 // docs/spec/census.md#canary ("Per family"), #dial-guard (rule 1: an overlay name is never resolved),
 // docs/spec/data.md#census-tables (`families`); the relays, reached over a proxy on `::1` that the test closes.
 #[tokio::test]
@@ -760,11 +787,11 @@ async fn ipv6_route_lost() {
         .unwrap();
     let mut routes = Vec::new();
     for i in 0..2 {
-        routes.push(Route6::open(net.addr(i).port()).await);
+        routes.push(Route6::open(hold(v6, net.addr(i).port()).unwrap()));
     }
     let mut canaries = w.canaries.clone();
     for (i, url) in canaries.urls.iter().enumerate() {
-        routes.push(Route6::open(canaries.net.addr(i).port()).await);
+        routes.push(Route6::open(hold(v6, canaries.net.addr(i).port()).unwrap()));
         canaries.hosts.insert(url.host().to_owned(), vec![v6, v4]);
     }
     w.canary = Some(canaries.canary(Hosts::of));
@@ -831,21 +858,12 @@ async fn ipv6_route_lost() {
             ("fail", "port-closed", "port-closed", "")
         ])
     );
-    let health: BTreeMap<&str, String> = BTreeMap::from([
-        ("six", w.health(six).await.1),
-        ("both", w.health(both).await.1),
-        ("four", w.health(four).await.1),
-        ("onion", w.health(&onion).await.1),
-    ]);
-    assert_eq!(
-        health,
-        BTreeMap::from([
-            ("six", "up".to_owned()),
-            ("both", "up".to_owned()),
-            ("four", "flaky".to_owned()),
-            ("onion", "flaky".to_owned()),
-        ])
-    );
+    let mut failed = Vec::new();
+    for r in [six, both, four, &onion] {
+        assert_eq!(w.health(r).await.1, "up", "{}", r.url);
+        failed.push(w.log(r).await.last().is_some_and(|l| l.3 == "failed"));
+    }
+    assert_eq!(failed, [false, false, true, true]);
     let log = w.log(six).await;
     assert!(
         log.iter().all(|l| l.2 == "up" && l.3 != "failed"),

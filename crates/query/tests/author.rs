@@ -27,13 +27,12 @@ use fixture::{Rec, Ss, instant};
 const D: u16 = 20_796;
 const DAY: u64 = 86_400;
 const A: [u8; 32] = [0xaa; 32];
-const TABLES: [&str; 7] = [
+const TABLES: [&str; 6] = [
     "author_kind",
     "author_relay",
     "current",
     "deletion",
     "relay_declared",
-    "relay_list",
     "write_relay_span",
 ];
 
@@ -114,32 +113,27 @@ async fn relays(db: &TempDb, ids: impl IntoIterator<Item = u32>) {
 }
 
 /// What the job of the day `day` writes of the relay lists: one version for each of `versions`, `(created_at, id, the
-/// addresses for writes)`, and the current list of the key.
+/// addresses for writes)`, the newest one with the addresses `reads` too.
 async fn lists(db: &TempDb, key: [u8; 32], versions: &[(u64, u8, &[u32])], reads: &[u32]) {
     let key = hex::encode(key);
     let mut rows = Vec::new();
     for (i, (from, n, writes)) in versions.iter().enumerate() {
         let to = versions.get(i + 1).map_or(u64::MAX, |next| next.0);
-        let urls = writes.iter().map(|id| format!("wss://r{id}.example"));
-        for url in urls.chain([String::new()]) {
+        let reads = if to == u64::MAX { reads } else { &[] };
+        let of = |ids: &[u32], marker: &'static str| -> Vec<_> {
+            let url = |id| (format!("wss://r{id}.example"), marker);
+            ids.iter().map(url).collect()
+        };
+        let itself = vec![(String::new(), "")];
+        for (url, marker) in [of(writes, "write"), of(reads, "read"), itself].concat() {
             rows.push(format!(
-                "(unhex('{key}'), '{url}', {from}, {to}, unhex(repeat('{n:02x}', 32)), 1)"
+                "(unhex('{key}'), '{url}', '{marker}', {from}, unhex(repeat('{n:02x}', 32)), {to}, 1)"
             ));
         }
     }
     run(
         db,
         &format!("INSERT INTO write_relay_span VALUES {}", rows.join(", ")),
-    )
-    .await;
-    let writes = versions.last().unwrap().2.iter().map(|id| (id, "write"));
-    let rows: Vec<String> = writes
-        .chain(reads.iter().map(|id| (id, "read")))
-        .map(|(id, marker)| format!("(unhex('{key}'), 'wss://r{id}.example', '{marker}')"))
-        .collect();
-    run(
-        db,
-        &format!("INSERT INTO relay_list VALUES {}", rows.join(", ")),
     )
     .await;
 }
@@ -1308,19 +1302,20 @@ async fn provenance_off_is_no_miss() {
     assert_eq!(missing(&doc), [("found_on", MissingWord::NotRecorded)]);
 }
 
-// Property: a key with only kind 1059 events is a gift-wrap key and still shows its kinds; any other key is counted
-// without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
+// Property: a key with only events of kinds 445 and 1059 is a one-time key and still shows its kinds; any other key is
+// counted without them. A key with no stored event is `404`, and `503` while `by_author` can lack rows, also when the key
 // shares its first 8 bytes with a stored author. `declared_since` is the version from which each list named the
 // relay, `first_insert_day` the first day of a sighting on it. Source of truth: the events written here, and a
 // direct query over the sightings.
 #[tokio::test]
-async fn gift_wrap_key() {
+async fn one_time_key() {
     let db = database().await;
     relays(&db, [1, 2]).await;
     let wraps = [0xbb; 32];
     for n in 1..=3 {
         event(&db, n, wraps, 1059, ago(n.into()), TAGS).await;
     }
+    event(&db, 4, wraps, 445, ago(2), TAGS).await;
     event(&db, 0x11, A, 10_002, ago(70), "[['r', 'wss://r1.example']]").await;
     event(&db, 0x12, A, 10_002, ago(40), "[['r', 'wss://r2.example']]").await;
     event(
@@ -1333,6 +1328,7 @@ async fn gift_wrap_key() {
     )
     .await;
     event(&db, 0x14, A, 1059, ago(9), TAGS).await;
+    event(&db, 0x16, A, 445, ago(8), TAGS).await;
     event(&db, 0x15, A, 1, ago(200), TAGS).await;
     // r1 left the list and came back
     let versions: &[(u64, u8, &[u32])] = &[
@@ -1360,20 +1356,21 @@ async fn gift_wrap_key() {
     let q = query(&db).await;
 
     let doc = author(&q, wraps).await;
-    assert!(doc.gift_wrap_key);
+    assert!(doc.one_time_key);
     let kinds = |doc: &AuthorDoc| -> Vec<(u16, u64, Option<Stored>)> {
         let kinds = doc.kinds.iter().flatten();
         kinds.map(|k| (k.kind, k.events, k.level)).collect()
     };
-    assert_eq!(kinds(&doc), [(1059, 3, Some(Stored::Full))]);
-    assert_eq!(doc.events.unwrap().total, 3);
-    assert_eq!(doc.months.as_ref().unwrap()[0].events, 3);
+    let full = Some(Stored::Full);
+    assert_eq!(kinds(&doc), [(1059, 3, full), (445, 1, full)]);
+    assert_eq!(doc.events.unwrap().total, 4);
+    assert_eq!(doc.months.as_ref().unwrap()[0].events, 4);
     // no statistic holds its relays, which is not "found nowhere"
     assert_eq!(doc.found_on, None);
     assert_eq!(missing(&doc), [("found_on", MissingWord::NotMeasured)]);
 
     let doc = author(&q, A).await;
-    assert!(!doc.gift_wrap_key);
+    assert!(!doc.one_time_key);
     assert_eq!(
         kinds(&doc),
         [(10_002, 3, Some(Stored::Full)), (1, 1, Some(Stored::Full))]

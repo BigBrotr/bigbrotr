@@ -103,7 +103,7 @@ async fn page(q: &Query, json: &str) -> Answer<Vec<String>> {
 }
 
 async fn count(q: &Query, json: &str) -> Answer<Option<u64>> {
-    Ok(answer(q.count(&filter(json), ANSWER).await)?.count)
+    Ok(answer(q.count(&filter(json), None, ANSWER).await)?.count)
 }
 
 /// The ids of the stored events with `cond`, sorted.
@@ -161,7 +161,7 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
             "1",
         ),
         (
-            Some(Locator::IdIndex),
+            None,
             format!(r#""relay": "{RELAY}", "sort": "arrived_ms""#),
             "1",
         ),
@@ -174,6 +174,11 @@ fn whole_pages(new: &str) -> [(Option<Locator>, String, String); 7] {
     .map(|(of, fields, cond)| (of, format!("{{{fields}}}"), cond.to_owned()))
 }
 
+/// The count of `json` needs no body, and so no `id_index`: the sightings hold the whole ids of a relay.
+fn counts_sightings(json: &str) -> bool {
+    json.contains(r#""relay""#)
+}
+
 /// The page of `json` walks `by_arrival`.
 fn walks_arrival(json: &str) -> bool {
     json.contains(r#""sort": "arrived_ms""#)
@@ -181,8 +186,9 @@ fn walks_arrival(json: &str) -> bool {
 
 // Property: after a rebuild of a locator that stopped behind its first month, each read that goes through it and can
 // miss an event of the second month is `503 index-incomplete` with no insert day: one event, by id and by address, a
-// list of ids, a walk over `tags`, `by_time`, `by_author` or the sightings of a relay, and the count of each. An id of
-// the month that is read is found, and the walks of the other locators give all their events. Once the rebuild has ended
+// list of ids, a walk over `tags`, `by_time`, `by_author` or the sightings of a relay, and the count of each but the
+// relay. An id of the month that is read is found, and the walks of the other locators, also of a filter that two of them
+// can read, give all their events. Once the rebuild has ended
 // an unknown id is `404`, and every read gives all its events. Source of truth: docs/spec/statistics.md#rebuild ("While
 // `state = 'rebuilding'`, a miss in the locator answers index incomplete"), a direct query over `events`, and
 // `ops::rebuild`, the code of `bigbrotr rebuild`.
@@ -206,6 +212,9 @@ async fn stopped_rebuild_is_not_absent() {
     for (of, json, cond) in walks() {
         reads.push((Some(of), json, stored(&db, cond).await));
     }
+    // by `tags`, or by `by_time` while that one is rebuilt
+    let either = r##"{"kinds": [1], "#t": ["nostr"]}"##.to_owned();
+    reads.push((None, either, stored(&db, "kind = 1").await));
     for rebuilt in ALL {
         rebuild_of(&db, rebuilt, Hooks::killed(Step::Month(1))).await;
         let gap = |of: Option<Locator>| match of {
@@ -215,7 +224,8 @@ async fn stopped_rebuild_is_not_absent() {
         for (of, json, ids) in &reads {
             let want = gap(*of).map(|()| ids.clone());
             assert_eq!(page(&q, json).await, want, "{rebuilt:?}: {json}");
-            let want = gap(*of).map(|()| u64::try_from(ids.len()).ok());
+            let want = gap(of.filter(|_| !counts_sightings(json)));
+            let want = want.map(|()| u64::try_from(ids.len()).ok());
             assert_eq!(count(&q, json).await, want, "{rebuilt:?}: {json}");
         }
         for (name, input, of) in [
@@ -332,7 +342,8 @@ async fn looks(db: &TempDb) -> i64 {
 
 // Property (race): a rebuild that begins after the first look of a request, and a whole one that runs between two looks,
 // give `503 index-incomplete` for a walk, its count and a miss, never a page that lacks events and never `404`. A walk
-// looks twice, a request that finds every asked id once, and one that reads no locator never. The document of an event
+// looks twice, a request that finds every asked id once, and one that reads no locator only once at each locator that
+// could have been its path. The document of an event
 // that is found looks twice more, at `tags`, and has no `references` then. A view in place of the table `derived` plays
 // the rebuild: it counts the looks, and the state or the time that a rebuild writes changes from one look to the next.
 // Source of truth: docs/spec/statistics.md#rebuild (the state is written before the table is emptied, and after its last
@@ -388,6 +399,7 @@ async fn rebuild_during_a_request() {
                 "{state}: {json}"
             );
             let got = count(&q, &json).await.map(|_| ());
+            let n = if counts_sightings(&json) { 0 } else { n };
             assert_eq!(
                 (got, looks(&db).await),
                 (want, n),
@@ -398,6 +410,8 @@ async fn rebuild_during_a_request() {
             let (want, n) = match walks_arrival(&json) {
                 true if is_rebuilt => (Err(("by_arrival".to_owned(), Vec::new())), 2),
                 true => (Ok(()), 2),
+                // `by_author` and `by_time`
+                false if json.contains("kinds") => (Ok(()), 2),
                 false => (Ok(()), 0),
             };
             let got = page(&q, &json).await.map(|_| ());

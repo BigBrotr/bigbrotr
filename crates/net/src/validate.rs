@@ -17,7 +17,7 @@ use tokio_tungstenite::tungstenite::Message;
 
 use crate::actor::{self, spread};
 use crate::addr::{Kind, Table};
-use crate::dial::{self, DialError, Guard, Resolve, Socket};
+use crate::dial::{self, DialError, Dns, Guard, Resolve, Socket};
 use crate::msg::{ClientMsg, Filter, RelayMsg, Reply};
 use crate::refused::{self, Answer};
 
@@ -49,7 +49,8 @@ pub enum Validation {
 
 /// Why an attempt failed: a reason of the closed list of docs/spec/census.md#check-result, with the status of an
 /// HTTP answer other than `101`. `not-applicable` (an overlay URL that the guard does not dial) and `monitor` (no
-/// route on this host, no proxy) are not relay evidence: the caller does not count them as a failed attempt.
+/// route on this host, no proxy, no answer of its resolver) are not relay evidence: the caller does not count them as a
+/// failed attempt.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Failure {
     pub reason: CheckReason,
@@ -68,7 +69,7 @@ impl Failure {
 /// Steps 1 to 3 on `url` (docs/spec/census.md#candidates):
 ///
 /// 1. the upgrade, through `dial::dial` with the guard and the per-address table, must answer `101`;
-/// 2. `["REQ", SUB, {"limit":1}]` must get `EOSE`, an `EVENT` of `SUB`, `CLOSED` of `SUB` with a message, or an
+/// 2. the `REQ` of `Filter::newest(1)` must get `EOSE`, an `EVENT` of `SUB`, `CLOSED` of `SUB` with a message, or an
 ///    `AUTH` challenge, within `READ_TIMEOUT`. A `NOTICE` alone fails `protocol`; silence fails `timeout`;
 ///    a socket that ends with no answer, or a frame that is no NIP-01 message, fails `protocol`;
 /// 3. every `EVENT` read, of any subscription, must have a valid id and signature (`core::verify`): one forged event
@@ -104,10 +105,7 @@ pub async fn attempt(
     };
     let req = ClientMsg::Req {
         sub: SUB.to_owned(),
-        filter: Filter {
-            limit: Some(1),
-            ..Filter::default()
-        },
+        filter: Filter::newest(1),
     };
     let got = if actor::request(&mut socket, slot, req.encode())
         .await
@@ -226,6 +224,7 @@ pub fn dial_failed(url: &RelayUrl, table: &Table, failed: &dial::Failed) -> Vali
     let status = match failed.reason {
         DialError::Http(status) => status,
         DialError::Paused(pause) => return Validation::Paused(pause),
+        DialError::Dns(Dns::Failed) => return Failure::of(CheckReason::Monitor),
         other => return Failure::of(other.reason()),
     };
     let answer = Answer::Upgrade {

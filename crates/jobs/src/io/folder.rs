@@ -7,7 +7,8 @@ use std::fs::{self, File};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-use bigbrotr_core::kinds::{LINES, Line};
+use bigbrotr_core::doc;
+use bigbrotr_core::kinds::ONE_TIME_KEY;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +16,19 @@ use sha2::{Digest, Sha256};
 
 pub const FORMAT: &str = "bigbrotr.export/1";
 pub const MANIFEST: &str = "MANIFEST.json";
+
+/// The months of the two partitions of `created_at` that are no month (docs/spec/data.md#conventions).
+pub(super) const BEFORE_2020: &str = "1970-01";
+pub(super) const FROM_2040: &str = "2040-01";
+
+/// The first and the last second of `created_at` in the folder `month=<month>`.
+pub(super) fn seconds_of(month: &str) -> Option<(u64, u64)> {
+    match month {
+        BEFORE_2020 => Some((0, 1_577_836_799)),
+        FROM_2040 => Some((2_208_988_800, u64::MAX)),
+        _ => super::time::month_ends(month),
+    }
+}
 
 /// The file of the rows of a table: Parquet with every table, or JSON lines of the signed events and the sightings.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
@@ -40,8 +54,8 @@ pub struct Manifest {
     pub format: String,
     pub created_ms: i64,
     pub software: Software,
-    pub source: Option<Value>,
-    pub coverage: Option<Value>,
+    pub source: Option<Source>,
+    pub coverage: Option<Coverage>,
     pub schema: u32,
     pub access_mode: String,
     pub licence: Option<String>,
@@ -62,6 +76,31 @@ pub struct Software {
     pub clickhouse: String,
 }
 
+/// The installation that made the folder, and from where it observed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Source {
+    #[serde(flatten)]
+    pub named: doc::Source,
+    /// The geohash of the newest census round of the cut; `None`: unknown or turned off.
+    pub vantage: Option<String>,
+    /// The networks that collect reads.
+    pub networks: Vec<String>,
+}
+
+/// The sessions of the folder by their end.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Coverage {
+    pub sessions: Sessions,
+    /// The first and the last month of `created_at` that an ok session covers, `YYYY-MM`; `None`: none covers one.
+    pub months: Option<[String; 2]>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Sessions {
+    pub ok: u64,
+    pub other: u64,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cut {
     /// The last insert day of the files, `YYYY-MM-DD`.
@@ -75,9 +114,13 @@ pub struct Cut {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Filter {
+    /// The kinds that were exported; null for all.
     pub kinds: Option<Vec<u16>>,
+    /// The oldest `created_at` that was exported, in Unix seconds; null for no bound.
     pub since: Option<u64>,
+    /// The newest `created_at` that was exported, in Unix seconds; null for no bound.
     pub until: Option<u64>,
+    /// The one relay whose events were exported; null for all.
     pub relay: Option<String>,
 }
 
@@ -100,7 +143,26 @@ pub struct LeftOut {
 pub struct TableFiles {
     pub rows: u64,
     pub files: u64,
-    pub columns: Option<Vec<Value>>,
+    pub columns: Option<Vec<ColumnEntry>>,
+}
+
+/// A column of the files of a table, as `SCHEMA.md` says it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ColumnEntry {
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    pub meaning: String,
+}
+
+impl From<&Column> for ColumnEntry {
+    fn from(of: &Column) -> ColumnEntry {
+        ColumnEntry {
+            name: of.name.to_owned(),
+            kind: of.kind.to_owned(),
+            meaning: of.meaning.to_owned(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -211,7 +273,7 @@ pub const TABLES: [Table; 8] = [
             col(
                 "health",
                 "VARCHAR",
-                "up, flaky, down or unknown; NULL when the URL has no state yet.",
+                "up, down or unknown; NULL when the URL has no state yet.",
             ),
             col(
                 "round_outcome",
@@ -572,11 +634,6 @@ pub const TABLES: [Table; 8] = [
                 "write, stored, retained: id of the probe event.",
             ),
             col(
-                "probe_slot",
-                "VARCHAR",
-                "h or d: the slot of the probe event.",
-            ),
-            col(
                 "probe_age_s",
                 "UINTEGER",
                 "retained: age of the previous probe event in seconds.",
@@ -699,39 +756,258 @@ pub const TABLES: [Table; 8] = [
     },
 ];
 
-/// The `bb.*` views over the files of a folder, in DuckDB form. The lines of a JSONL folder hold no insert day and only
-/// the events at `full`, so it has no statistics.
-fn views(form: Form) -> String {
-    match form {
-        Form::Parquet => concat!(
-            include_str!("views/parquet.sql"),
-            include_str!("views/tables.sql"),
-            include_str!("views/statistics.sql")
-        )
-        .replace("{kinds}", &kinds()),
-        Form::Jsonl => concat!(
-            include_str!("views/jsonl.sql"),
-            include_str!("views/tables.sql")
-        )
-        .to_owned(),
-    }
+/// Of a statistics file: the canonical relay of a count, and the cut.
+const COUNTED_RELAY: Column = col("relay", "VARCHAR", "The canonical relay (relay map).");
+const AS_OF: Column = col(
+    "as_of",
+    "DATE",
+    "The last insert day in the count: the cut of the folder, UTC.",
+);
+
+/// The statistics files: the statistics views of the tables per period, Parquet in either form.
+pub const STATS: [Table; 7] = [
+    Table {
+        name: "stats/delay_first",
+        what: "The first live arrival of the events of each month of `created_at` and kind at the installation less their `created_at`, in log2 buckets of seconds, by class of the late ones, whatever the filter.",
+        monthly: false,
+        parquet: &[
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col(
+                "from_s",
+                "UBIGINT",
+                "Start of the delay bucket, included, seconds; NULL: the event arrived before its created_at.",
+            ),
+            col("to_s", "UBIGINT", "End of the bucket, excluded, seconds."),
+            col(
+                "late",
+                "VARCHAR",
+                "Class of an arrival an hour late or more: sync in a burst of old events, backdated when another relay was asked before and had no such event, else unclassified; no for any other.",
+            ),
+            col(
+                "events",
+                "UBIGINT",
+                "Events whose first live arrival has this delay after created_at.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/kind_day",
+        what: "Distinct events seen per UTC day of `created_at` and kind, on the whole installation whatever the filter.",
+        monthly: false,
+        parquet: &[
+            col("day", "DATE", "Day of created_at, UTC."),
+            KIND,
+            col(
+                "name",
+                "VARCHAR",
+                "Name of the kind in its NIP; NULL for a kind that the registry does not name.",
+            ),
+            col(
+                "nip",
+                "VARCHAR",
+                "The NIP that defines the kind, such as 01 or B0; NULL: none.",
+            ),
+            col(
+                "family",
+                "VARCHAR",
+                "Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine, or other, also for a kind with no name.",
+            ),
+            col("events", "UBIGINT", "Distinct events seen."),
+            col(
+                "content_bytes",
+                "UBIGINT",
+                "Bytes of their content as received.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_day",
+        what: "Distinct events seen on each canonical relay per UTC day of `created_at`, whatever the filter. An event on two relays counts for both.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col("day", "DATE", "Day of created_at, UTC."),
+            col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_kind_month",
+        what: "Distinct events seen on each canonical relay per month of `created_at` and kind, whatever the filter.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col("events", "UBIGINT", "Distinct events seen on the relay."),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_lag",
+        what: "The first live arrival on each canonical relay less the first live arrival anywhere, in log2 buckets of milliseconds per month of `created_at`, whatever the filter. It holds the network distance from the installation.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            col(
+                "from_ms",
+                "UBIGINT",
+                "Start of the lag bucket, included, milliseconds.",
+            ),
+            col(
+                "to_ms",
+                "UBIGINT",
+                "End of the bucket, excluded, milliseconds.",
+            ),
+            col(
+                "events",
+                "UBIGINT",
+                "Live copies on the relay with this lag, whose author declares it as a write relay at created_at.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/relay_removal_month",
+        what: "Copies that each canonical relay stopped returning per month of the audits, by removal cause, whatever the filter. Only `unexplained` has no reason in the protocol: read it with `audited`.",
+        monthly: false,
+        parquet: &[
+            COUNTED_RELAY,
+            col(
+                "month",
+                "DATE",
+                "Month of the audits, UTC, as its first day.",
+            ),
+            col(
+                "retention",
+                "UBIGINT",
+                "Copies gone below the horizon of the relay.",
+            ),
+            col(
+                "superseded",
+                "UBIGINT",
+                "Copies gone with a newer version stored.",
+            ),
+            col(
+                "deleted",
+                "UBIGINT",
+                "Copies gone after a request of the author to delete or to vanish.",
+            ),
+            col("expired", "UBIGINT", "Copies gone after their expiration."),
+            col(
+                "unexplained",
+                "UBIGINT",
+                "Copies gone with no cause in the record.",
+            ),
+            col("back", "UBIGINT", "Copies that the relay gave again."),
+            col(
+                "audited",
+                "UBIGINT",
+                "Ids of one audit pass: per month of created_at the largest day of the month, summed. 0: not audited.",
+            ),
+            col(
+                "unexplained_share",
+                "DOUBLE",
+                "unexplained / audited; NULL when the relay was not audited.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+    Table {
+        name: "stats/replication",
+        what: "The events of each month of `created_at` and kind by the number of canonical relays seen holding them, with the coverage of the month for the kind, whatever the filter.",
+        monthly: false,
+        parquet: &[
+            col(
+                "month",
+                "DATE",
+                "Month of created_at, UTC, as its first day.",
+            ),
+            KIND,
+            col(
+                "relays",
+                "UINTEGER",
+                "Canonical relays that were seen holding the event at any time.",
+            ),
+            col(
+                "events",
+                "UBIGINT",
+                "Events seen on exactly that many relays.",
+            ),
+            col(
+                "relays_collected",
+                "UBIGINT",
+                "Denominator: relays that collect read since the start of the month; NULL for a month that history does not ask for.",
+            ),
+            col(
+                "relays_covered",
+                "UBIGINT",
+                "Those of them whose sessions covered the month for the kind.",
+            ),
+            col(
+                "weighted_share",
+                "DOUBLE",
+                "The share of the covered relays, each weighted by its events of the 3 months before; NULL when they had none.",
+            ),
+            col(
+                "low_coverage",
+                "BOOLEAN",
+                "The share of the relays or the weighted share is below 0.8: do not compare this month with another.",
+            ),
+            AS_OF,
+        ],
+        jsonl: None,
+    },
+];
+
+/// Every table of a folder, in the order of `SCHEMA.md`.
+pub(super) fn tables() -> impl Iterator<Item = &'static Table> {
+    TABLES.iter().chain(&STATS)
 }
 
-/// The lines of the kind registry as rows of a DuckDB `VALUES`; NULL for a kind that no NIP defines.
-fn kinds() -> String {
-    let quoted = |text: &str| match text {
-        "" => "NULL".to_owned(),
-        text => format!("'{}'", text.replace('\'', "''")),
+/// The `bb.*` views over the files of one or more folders, in DuckDB form. The lines of a JSONL folder hold no insert
+/// day and only the events at `full`, so the views that are computed from the events are not in it.
+fn views(form: Form) -> String {
+    let [rows, computed] = match form {
+        Form::Parquet => [
+            include_str!("views/parquet.sql"),
+            include_str!("views/computed.sql"),
+        ],
+        Form::Jsonl => [include_str!("views/jsonl.sql"), ""],
     };
-    let row = |line: &Line| {
-        let [name, nip] = [line.name, line.nip].map(quoted);
-        let (first, last) = (line.first.0, line.last.0);
-        format!(
-            "  ({first}, {last}, {name}, {nip}, '{}')",
-            line.family.as_str()
-        )
-    };
-    LINES.iter().map(row).collect::<Vec<_>>().join(",\n")
+    [
+        include_str!("views/folders.sql"),
+        rows,
+        include_str!("views/tables.sql"),
+        computed,
+    ]
+    .concat()
+    .replace(
+        "{one_time}",
+        &ONE_TIME_KEY.map(|k| k.0.to_string()).join(", "),
+    )
 }
 
 /// `SCHEMA.md`: every column of the files of a folder.
@@ -740,7 +1016,7 @@ fn dictionary(form: Form) -> String {
         "# The columns of this folder\n\n`MANIFEST.json` says what the folder holds. To read the files under the \
          names of the `bb.*` views, start DuckDB in this folder: `duckdb -init views.sql`.\n",
     );
-    for table in &TABLES {
+    for table in tables() {
         let (form, columns) = table.columns(form);
         let months = if table.monthly { "month=YYYY-MM/" } else { "" };
         let end = extension(form);
@@ -847,14 +1123,19 @@ impl Folder {
         Ok(())
     }
 
-    /// Writes the text files, `SHA256SUMS` and, last, the manifest that `manifest` makes of the list of the files.
-    /// Gives the files with their bytes.
+    /// Writes the text files, `SHA256SUMS` and, last, `manifest` with the list of the files. `readme` makes `README.md`
+    /// of the manifest.
     pub(super) fn finish(
         mut self,
         form: Form,
-        manifest: impl FnOnce(Vec<FileEntry>) -> Manifest,
+        mut manifest: Manifest,
+        readme: impl FnOnce(&Manifest) -> String,
     ) -> io::Result<Manifest> {
-        for (name, text) in [("SCHEMA.md", dictionary(form)), ("views.sql", views(form))] {
+        for (name, text) in [
+            ("README.md", readme(&manifest)),
+            ("SCHEMA.md", dictionary(form)),
+            ("views.sql", views(form)),
+        ] {
             let mut part = self.file(name.to_owned())?;
             part.write_all(text.as_bytes())?;
             self.end(part, None, None)?;
@@ -866,7 +1147,7 @@ impl Folder {
             .map(|f| format!("{}  {}\n", f.sha256, f.path))
             .collect();
         self.text("SHA256SUMS", &sums)?;
-        let manifest = manifest(self.files);
+        manifest.files = std::mem::take(&mut self.files);
         let mut text = serde_json::to_string_pretty(&manifest)?;
         text.push('\n');
         // Under another name until its last byte is on the disk: a manifest that is there is whole.

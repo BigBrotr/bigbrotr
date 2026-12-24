@@ -1,38 +1,18 @@
 //! Relay URLs inside the path of a route (docs/spec/api.md#relay-path). The path of a relay comes from strangers, so
-//! a sub-resource follows the reserved segment `-`. `path` writes the relay part, `split` reads it back from the raw
-//! path, before any percent-decoding.
+//! a sub-resource follows the reserved segment `-`. `url::relay_path` writes the relay part, `split` reads it back from
+//! the raw path, before any percent-decoding.
 
-use bigbrotr_core::url::{RelayUrl, canonical};
+use bigbrotr_core::url::{RelayUrl, canonical, relay_path};
 
 /// The segment between a relay and its sub-resource.
 const SEPARATOR: &str = "-";
 /// A segment of the relay itself that equals the separator.
 const ESCAPED_SEPARATOR: &str = "%2D";
 
-/// The relay part of a path: `wss/example.com/%2D/x` for `wss://example.com/-/x`.
-fn path(relay: &RelayUrl) -> String {
-    let (scheme, rest) = relay
-        .as_str()
-        .split_once("://")
-        .unwrap_or(("", relay.as_str()));
-    let rest = rest.replace('%', "%25");
-    let segments: Vec<String> = rest
-        .split('/')
-        .enumerate()
-        .map(|(i, segment)| match segment {
-            SEPARATOR => ESCAPED_SEPARATOR.to_owned(),
-            // The host: the only brackets that a substitution names are those of an IPv6 address.
-            host if i == 0 => host.replace('[', "%5B").replace(']', "%5D"),
-            other => other.to_owned(),
-        })
-        .collect();
-    format!("{scheme}/{}", segments.join("/"))
-}
-
 /// The link to a relay below `prefix` (`/v1/relays`, `/v1/stats/relays`, `/relays`), or to its sub-resource `sub`
 /// (`checks`). Every link to a relay is written here.
 pub fn link(prefix: &str, relay: &RelayUrl, sub: Option<&str>) -> String {
-    let relay = path(relay);
+    let relay = relay_path(relay.as_str());
     match sub {
         Some(sub) => format!("{prefix}/{relay}/{SEPARATOR}/{sub}"),
         None => format!("{prefix}/{relay}"),

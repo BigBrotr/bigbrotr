@@ -1,7 +1,8 @@
 //! The walk by arrival (docs/spec/api.md#arrival): the rows of `by_arrival` in the order (epoch, id), up to the end of
 //! the walk at its start, in slices of epochs. A row is decided when every read that follows it is made: its body, its
 //! sightings for a `relay` condition, the marks of its item. The position moves over decided rows and over read slices
-//! only, so a page that the budget ends early is short and never skips a row.
+//! only, so a page that the budget ends early is short and never skips a row. The table holds the arrivals of a window
+//! (docs/spec/data.md#arrival-window): a position before it is refused.
 
 use std::collections::{HashMap, HashSet};
 
@@ -11,8 +12,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    Absent, BATCH, Body, Group, IN_ORDER, Loc, Member, Read, Reads, body_reads, one_of, prefix,
-    sightings, unhex, window,
+    Absent, BATCH, Body, FINAL, Fetched, Group, IN_ORDER, Item, Loc, Member, Read, Reads,
+    body_reads, one_of, prefix, sightings, unhex, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -166,10 +167,10 @@ impl Conditions<'_> {
         )
     }
 
-    /// The oldest `n` of them, and the others of the last position.
-    fn oldest(&self, span: &Span, n: usize) -> String {
+    /// The oldest `n` of them, and the others of the last position, with the `settings` of a read in key order.
+    fn oldest(&self, span: &Span, n: usize, settings: &str) -> String {
         format!(
-            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {IN_ORDER}",
+            "{} ORDER BY epoch, id8 LIMIT {n} WITH TIES {settings}",
             self.range(span)
         )
     }
@@ -193,6 +194,13 @@ impl Reads<'_> {
     ) -> Result<Read, ReadError> {
         let before = self.q.look(Locator::ByArrival).await?;
         before.complete()?;
+        // An instant is a position; with neither, the walk starts at the first row that the table has.
+        let first_kept = before.first_kept().unwrap_or(0);
+        if let Some(asked) = page.map(|k| k.at).max(f.arrived_since)
+            && asked < first_kept
+        {
+            return Err(ReadError::ArrivalNotKept { from: first_kept });
+        }
         self.keep_for_marks();
         let mut out = Arrivals {
             items: Vec::new(),
@@ -201,7 +209,7 @@ impl Reads<'_> {
         let mut absent = None;
         let read = async {
             absent = self.looked_up(f).await?;
-            self.arrive(f, page, usize::from(f.limit), &mut out).await
+            self.arrive(f, page, first_kept, &mut out).await
         };
         match read.await {
             Err(ReadError::QueryTooBroad { .. }) if out.at != page => {}
@@ -210,6 +218,7 @@ impl Reads<'_> {
                     budget,
                     cause,
                     fix: fix(f, cause, page.is_some()),
+                    fits: None,
                 });
             }
             done => done?,
@@ -220,6 +229,8 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            matching_at_most: None,
+            plan: self.plan,
         })
     }
 
@@ -228,9 +239,9 @@ impl Reads<'_> {
     /// passes at the next one too.
     async fn looked_up(&mut self, f: &Filter) -> Result<Option<Absent>, ReadError> {
         let half = self.budget.max_rows_to_read / 2;
-        let kept = std::mem::replace(&mut self.kept, half);
+        let kept = std::mem::replace(&mut self.kept.0, half);
         let absent = self.absent(f, &HashSet::new()).await?;
-        self.kept = kept;
+        self.kept.0 = kept;
         Ok(absent)
     }
 
@@ -238,9 +249,10 @@ impl Reads<'_> {
         &mut self,
         f: &Filter,
         page: Option<Key>,
-        want: usize,
+        first_kept: u64,
         out: &mut Arrivals,
     ) -> Result<(), ReadError> {
+        let want = usize::from(f.limit);
         if f.relay.is_some() {
             self.relay = self.relay_addresses(f).await?;
         }
@@ -270,7 +282,7 @@ impl Reads<'_> {
             (None, Some(start)) => Some(start),
             (None, None) if f.is_from_now() => end.next(),
             (None, None) => Some(At {
-                epoch: self.first_epoch(f).await?,
+                epoch: self.first_epoch(f).await?.max(first_kept),
                 id8: 0,
             }),
         };
@@ -295,15 +307,22 @@ impl Reads<'_> {
             // with an estimate of 0 no granule can hold a row of the slice
             let mut left = (estimate > 0).then_some(span);
             while let Some(part) = left {
-                let rows: Vec<Arrival> = self.fetch(&c.oldest(&part, n), f).await?;
+                let rows: Vec<Arrival> = self
+                    .fetch(&c.oldest(&part, n, self.q.settings(IN_ORDER)), f)
+                    .await?;
                 let mut rest = rows.as_slice();
                 while !rest.is_empty() {
-                    let (now, later) = rest.split_at(whole_groups(rest, batch));
-                    if !self.decide_arrivals(&c, page, now, want, out).await? {
+                    let now = &rest[..whole_groups(rest, batch)];
+                    let n = self.decide_arrivals(&c, page, now, want, out).await?;
+                    if n == 0 {
                         return Ok(());
                     }
-                    rest = later;
-                    batch = batch.max((batch * 2).min(BATCH));
+                    rest = &rest[n..];
+                    batch = if n < now.len() {
+                        n * 2
+                    } else {
+                        batch.max((batch * 2).min(BATCH))
+                    };
                 }
                 left = rows
                     .last()
@@ -370,8 +389,8 @@ impl Reads<'_> {
         }
     }
 
-    /// Makes every read that follows `rows`, for as many of them as fit, and moves `out` over them. `false`: the page
-    /// ends here, because it is full or because the rest of the rows does not fit.
+    /// Makes every read that follows `rows`, for as many of them as fit, moves `out` over them and says how many they
+    /// were. 0: the page ends here, because it is full or because the rest of the rows does not fit.
     async fn decide_arrivals(
         &mut self,
         c: &Conditions<'_>,
@@ -379,20 +398,37 @@ impl Reads<'_> {
         rows: &[Arrival],
         want: usize,
         out: &mut Arrivals,
-    ) -> Result<bool, ReadError> {
-        let (f, plan, relay) = (c.f, self.plan, self.relay.clone());
+    ) -> Result<usize, ReadError> {
+        let (f, relay) = (c.f, self.relay.clone());
         let groups: Vec<Group> = rows.iter().map(|r| (r.epoch, r.idp.clone())).collect();
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
-        let bodies = |n: usize| body_reads::<Body>(plan, f, None, &locs[..n], &member);
+        let settings = self.q.settings(FINAL);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
-        let n = self
-            .fitting(f, &groups, 1, |n| {
-                bodies(n).into_iter().chain(seen(n)).collect()
-            })
-            .await?;
-        let found: Vec<Body> = self.fetch_bodies(f, &bodies(n)).await?;
+        let (mut asked, mut room) = (rows.len(), self.room());
+        let (n, found, is_all) = loop {
+            let bodies =
+                |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, (room, settings));
+            let n = self
+                .fitting(f, &groups[..asked], |n| {
+                    bodies(n).into_iter().chain(seen(n)).collect()
+                })
+                .await?;
+            let fetched: Fetched<Body> = self.fetch_bodies(f, &bodies(n), room).await?;
+            if !fetched.is_cut {
+                break (n, fetched.rows, n == asked);
+            }
+            // The bodies come by `created_at`, so those of a cut are not the first ones by arrival: read fewer rows.
+            let ends = |i: &usize| groups[*i] != groups[i - 1];
+            let fewer = (1..=fetched.rows.len().min(n / 2)).rev().find(ends);
+            match fewer.or_else(|| (1..n).find(ends)) {
+                Some(fewer) => asked = fewer,
+                None if self.held == 0 => room = u64::MAX,
+                // the next event is for the next page
+                None => return Ok(0),
+            }
+        };
         let found = self.seen_on_relay(f, found).await?;
 
         let mut of: HashMap<(String, u16, u64, String), Vec<&Body>> = HashMap::new();
@@ -419,20 +455,23 @@ impl Reads<'_> {
         items.sort_by_key(|(key, _)| *key);
         items.truncate(want - out.items.len());
         let of_items: Vec<&Body> = items.iter().map(|(_, b)| *b).collect();
-        let marks = self.marks(f, &of_items, 1).await?;
+        let marks = self.marks(f, &of_items).await?;
         let is_cut = marks.len() < items.len();
         items.truncate(marks.len());
         let last = items.last().map(|(key, _)| *key);
         for ((key, body), marks) in items.into_iter().zip(marks) {
+            self.held += body.bytes();
             let arrived_ms = i64::try_from(key.at).ok();
             out.items.push(body.clone().item(marks, arrived_ms)?);
         }
         // a full page ends at its last item, and so does one whose other marks do not fit
         let is_done = is_cut || out.items.len() == want;
+        // one with no room for all of its bodies ends once it has an item
+        let is_short = !is_all || (n < rows.len() && !out.items.is_empty());
         out.at = last
             .filter(|_| is_done)
             .or_else(|| Some(rows[n - 1].at().end()));
-        Ok(!is_done && n == rows.len())
+        Ok(if is_done || is_short { 0 } else { n })
     }
 }
 

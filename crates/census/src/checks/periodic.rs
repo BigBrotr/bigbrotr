@@ -1,11 +1,12 @@
-//! The checks of a 6 h cadence (docs/spec/census.md#cadence): `http` of a relay, which costs no connection, `dns` of a
+//! The checks of a 6 h cadence (docs/spec/census.md#cadence), beside the `GET`: `http` of a relay, which costs no
+//! connection, `dns` of a
 //! host, and `ssl` of a port of a host. Each subject has intervals of 6 h at an offset of its own
 //! (`Installation::interval`), and the first check of a relay of it in an interval makes its check. So the start of a
 //! census checks each subject once, and from then on the checks spread over the 6 h. A `skip` takes the turn of the
 //! interval too; an `unknown` one does not (`Periodic::of`), so it comes again with the next check of a relay.
 //!
-//! An `ssl` check is one connection to the relay: in the turn of the host, `GET_GAP` after the open before, with the
-//! shared budget of the relay that it is made for. A `dns` check is no connection to the relay.
+//! An `ssl` check is one connection to the relay: in the turn of the host, `HOST_GAP` after the open before, with the
+//! shared budget of the relay that it is made for and a unit of the rest of its host (`part`). A `dns` check is no connection to the relay.
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::url::Network;
@@ -17,9 +18,10 @@ use bigbrotr_store::writer::{CertRow, CheckKind, CheckRow};
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
 
-use super::{Checks, GET_GAP, Held, REDIRECT_MS};
+use super::{Checks, Held, REDIRECT_MS};
 use crate::certificates;
 use crate::monitor::{Check, Subject};
+use crate::part::{Share, Use};
 
 /// The interval of the `http`, `dns` and `ssl` checks (start value, docs/spec/census.md#cadence).
 pub(super) const PERIOD_MS: i64 = 21_600_000;
@@ -33,21 +35,21 @@ pub(super) struct OfHost {
 }
 
 impl<R: Resolve + Sync> Checks<'_, R> {
-    /// Whether no stored check of `what` took its turn in the interval that holds `at_ms`.
-    pub(super) fn turn(&self, what: Periodic, at_ms: i64) -> bool {
+    /// Whether no stored check of `what` took its turn in the interval of `period` that holds `at_ms`.
+    pub(super) fn turn(&self, what: Periodic, period: i64, at_ms: i64) -> bool {
         let id = match what {
-            Periodic::Http(relay) => relay,
+            Periodic::Open(relay) | Periodic::Http(relay) | Periodic::Nip11(relay) => relay,
             Periodic::Dns(host) | Periodic::Ssl(host, _) => host,
         };
-        let interval = |at| self.of.interval(id, PERIOD_MS, at);
+        let interval = |at| self.of.interval(id, period, at);
         let last = self.periodic.get(&what);
         last.is_none_or(|last| interval(*last) < interval(at_ms))
     }
 
     /// Whether a check of the host of `r` is due at `at_ms`.
     pub(super) fn host_due(&self, r: &CensusRelay, at_ms: i64) -> bool {
-        self.turn(Periodic::Dns(r.host), at_ms)
-            || self.turn(Periodic::Ssl(r.host, tls_port(r)), at_ms)
+        self.turn(Periodic::Dns(r.host), PERIOD_MS, at_ms)
+            || self.turn(Periodic::Ssl(r.host, tls_port(r)), PERIOD_MS, at_ms)
     }
 
     /// The `dns` check of the host of `r` when it is due and not in `made`. An overlay name has no records, and no
@@ -60,7 +62,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         made: &mut Vec<Periodic>,
     ) -> OfHost {
         let what = Periodic::Dns(r.host);
-        if made.contains(&what) || !self.turn(what, clock.now_ms()) {
+        if made.contains(&what) || !self.turn(what, PERIOD_MS, clock.now_ms()) {
             return OfHost::default();
         }
         made.push(what);
@@ -102,7 +104,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let port = tls_port(r);
         let what = Periodic::Ssl(r.host, port);
         let now = clock.now_ms();
-        if made.contains(&what) || !self.turn(what, now) {
+        if made.contains(&what) || !self.turn(what, PERIOD_MS, now) {
             return;
         }
         made.push(what);
@@ -114,14 +116,17 @@ impl<R: Resolve + Sync> Checks<'_, R> {
         let none = |why: &'static str| {
             tracing::debug!(host = r.host, why, "a host has no ssl row in this check");
         };
-        let turn = self.net.host_turn(&r.url, GET_GAP).await;
+        let turn = self.net.get_turn(&r.url).await;
         let _place = places[0].acquire().await;
         let s = of_host(r, clock.now_ms());
         if s.at_ms >= finished.saturating_add(REDIRECT_MS) {
             return none("its turn came too long after the round");
         }
+        let Some(_unit) = self.net.parts.unit(r.url.host(), Use::Ssl, s.at_ms) else {
+            return none("the rest of its host has no room");
+        };
         let kept = self.kept(r.url.as_str(), s.at_ms);
-        let mut row = match self.net.budget(r, s.at_ms, kept).await {
+        let mut row = match self.net.budget(r, s.at_ms, kept, Share::Unit).await {
             Ok(_) => {
                 let net = self.net;
                 let shaken = ssl::handshake(&r.url, &net.guard, &net.resolver, &net.table);
@@ -138,7 +143,7 @@ impl<R: Resolve + Sync> Checks<'_, R> {
                 Check::Ssl(shaken, cert).row(s)
             }
             Err(Held::Paused) => Check::Paused(CheckKind::Ssl).row(s),
-            Err(Held::Late) => return none("the shared budget let no connection of it go"),
+            Err(Held::Late) => return none("the budget let no connection of it go"),
             Err(Held::Left) => return none("its relay is an alias or blocked now"),
         };
         row.port = port;

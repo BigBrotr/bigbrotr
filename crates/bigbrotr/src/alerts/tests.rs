@@ -2,12 +2,13 @@
 
 use std::collections::BTreeSet;
 
-use bigbrotr_core::doc::{RoleState, VerdictState};
+use bigbrotr_core::doc::{IndexStep, RoleState, StopReason, VerdictState};
 use bigbrotr_core::url::canonical;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::relay_status::{self, Tick};
+use bigbrotr_store::pg::rows::role_status::State;
 use bigbrotr_store::testkit::TempDb;
 
 use super::*;
@@ -140,6 +141,7 @@ pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
         age_ms,
         alive: false,
         no_row: false,
+        starts: false,
         held_by: None,
         engine_down: false,
         stopped: false,
@@ -169,7 +171,9 @@ const PROBES: [(&str, usize, Set); 11] = [
     }),
     ("RepeatedBodies", 0, |i, v| i.repeated_bodies = Some(v)),
     ("DiskLow", 1, |i, v| i.disk_free = Some(v as u64)),
-    ("ClockOffset", 0, |i, v| i.clock_offset_s = Some(v)),
+    ("ClockOffset", 0, |i, v| {
+        i.clock_offset_s = Some(v.ceil() as i64)
+    }),
     ("SeenOnNoOtherHigh", 0, |i, v| {
         i.shares = BTreeMap::from([(7, Some(v))])
     }),
@@ -208,10 +212,11 @@ pub(super) fn calm() -> Inputs {
     .unwrap()
 }
 
-/// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
-/// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
+/// The rules of v0.3 and v0.4, and `TextIndexStopped`, whose condition cell names no single start value that the parser
+/// reads: the start value of each, written here by hand from the cell, as an input at it (`under`) and one past it
+/// (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 10] = [
+const BY_HAND: [(&str, Edit, Edit); 12] = [
     (
         "EngineDown",
         |i| i.engine_silent_ms = 60_000,
@@ -240,6 +245,7 @@ const BY_HAND: [(&str, Edit, Edit); 10] = [
                 age_ms: Some(26 * 3_600_000),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
             })
         },
         |i| {
@@ -247,6 +253,25 @@ const BY_HAND: [(&str, Edit, Edit); 10] = [
                 age_ms: Some(26 * 3_600_000 + 1),
                 none_done: false,
                 chain_bad: None,
+                late_proof: None,
+            })
+        },
+    ),
+    // The second clause, a proof, with the backup itself on time; `verify::late` holds its 33 days.
+    (
+        "BackupLate",
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                late_proof: None,
+                ..Backup::default()
+            })
+        },
+        |i| {
+            i.backup = Some(Backup {
+                age_ms: Some(0),
+                late_proof: Some("1 partition".to_owned()),
+                ..Backup::default()
             })
         },
     ),
@@ -256,7 +281,7 @@ const BY_HAND: [(&str, Edit, Edit); 10] = [
         |i| {
             i.listed_down = vec![RelayDown {
                 relay: 9,
-                health: "flaky",
+                word: "failing",
             }]
         },
     ),
@@ -267,6 +292,7 @@ const BY_HAND: [(&str, Edit, Edit); 10] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(0),
+                late_proof: None,
             })
         },
         |i| {
@@ -274,6 +300,7 @@ const BY_HAND: [(&str, Edit, Edit); 10] = [
                 age_ms: Some(0),
                 none_done: false,
                 chain_bad: Some(1),
+                late_proof: None,
             })
         },
     ),
@@ -292,6 +319,17 @@ const BY_HAND: [(&str, Edit, Edit); 10] = [
         |i| i.scrub_failed = Some(0),
         |i| i.scrub_failed = Some(1),
     ),
+    (
+        "TextIndexStopped",
+        |i| i.index_stop = None,
+        |i| {
+            i.index_stop = Some(TextIndexStop {
+                reason: StopReason::Memory,
+                step: IndexStep::Merge,
+                at_ms: NOW,
+            })
+        },
+    ),
 ];
 
 /// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `NothingLive` "for
@@ -309,9 +347,9 @@ fn hold_by_hand(name: &str) -> u64 {
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
 // `EngineDown`, `NothingLive`, `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says
 // and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does
-// not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped`
-// are rows of later releases. Source of truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read
-// from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
+// not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `TextIndexStopped` is of v0.9,
+// `DerivedLag` a row of a later release. Source of truth: the alerts table and the warnings table of
+// docs/spec/flow.md#alerts, read from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
@@ -355,7 +393,12 @@ fn rules_match_spec() {
     let base = calm();
     assert_eq!(holding(&base), Vec::<&str>::new());
     let disk_free_min = {
-        let view = status::build(&rows(governor(NOW, Some(part(NOW)))), &derived(), NOW).unwrap();
+        let view = status::build(
+            &rows(governor(NOW, Some(part(NOW)))),
+            &derived().limits(),
+            NOW,
+        )
+        .unwrap();
         view.governor.disk_free_min_bytes as f64
     };
     for (name, index, set) in PROBES {
@@ -487,15 +530,15 @@ fn conditions_at_start_values() {
         ),
         (
             "ClockOffset",
-            |i| i.clock_offset_s = Some(0.101),
-            |i| i.clock_offset_s = Some(0.1),
-            "clock offset 101 ms",
+            |i| i.clock_offset_s = Some(61),
+            |i| i.clock_offset_s = Some(60),
+            "clock offset 61 s",
         ),
         (
             "ClockOffset",
-            |i| i.clock_offset_s = Some(-0.101),
-            |i| i.clock_offset_s = Some(-0.1),
-            "clock offset -101 ms",
+            |i| i.clock_offset_s = Some(-61),
+            |i| i.clock_offset_s = Some(-60),
+            "clock offset -61 s",
         ),
         (
             "SeenOnNoOtherHigh",
@@ -753,7 +796,7 @@ async fn inputs_hostile_and_race() {
             .await
             .unwrap();
         let rows = read(&mut c, at(NOW)).await.unwrap();
-        let view = status::build(&rows, &d, NOW).unwrap();
+        let view = status::build(&rows, &d.limits(), NOW).unwrap();
         assert_eq!(
             view.doc.roles.collect.unwrap().state == RoleState::Stale,
             stale
@@ -827,7 +870,9 @@ async fn monitor_only_no_collect() {
             (VerdictState::Fail, Some(with_collect.to_owned()))
         );
         if governor_row.is_some() {
-            let doc = status::build(&rows, &monitor_only(), NOW).unwrap().doc;
+            let doc = status::build(&rows, &monitor_only().limits(), NOW)
+                .unwrap()
+                .doc;
             assert_eq!(doc.roles.collect, None);
             assert_eq!(doc.verdict.state, VerdictState::Ok);
         }
@@ -1087,7 +1132,10 @@ async fn commit_slow_reads_the_governor_row() {
     wrote.unwrap();
     for rows in [first.unwrap(), second.unwrap()] {
         let i = inputs(&rows, &[], &d, &Beside::default(), NOW).unwrap();
-        let at_ms = status::build(&rows, &d, NOW).unwrap().governor.at_ms;
+        let at_ms = status::build(&rows, &d.limits(), NOW)
+            .unwrap()
+            .governor
+            .at_ms;
         assert!(
             [(NOW - 10_000, Some(15_000)), (NOW, Some(5_000))]
                 .contains(&(at_ms, i.commit_limit_ms)),
@@ -1150,19 +1198,22 @@ fn rules_file_matches_code() {
     assert!(file.contains("(`timedatectl status`)"));
 }
 
-// Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
-// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte; an `up` or
-// `unknown` relay holds nothing. Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
+// Property: `ListedRelayDown` names each listed relay with no answer by its id and its word, and no input of the
+// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte.
+// Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
 // docs/spec/flow.md#alerts (`ListedRelayDown`).
 #[test]
 fn listed_relay_down_names_the_id() {
-    use bigbrotr_core::doc::Health;
     let beside = Beside {
         listed: vec![
-            (912, Health::Flaky),
-            (7, Health::Up),
-            (13, Health::Down),
-            (5, Health::Unknown),
+            RelayDown {
+                relay: 912,
+                word: "failing",
+            },
+            RelayDown {
+                relay: 13,
+                word: "down",
+            },
         ],
         ..Beside::default()
     };
@@ -1176,7 +1227,7 @@ fn listed_relay_down_names_the_id() {
     .unwrap();
     assert_eq!(
         (rule("ListedRelayDown").condition)(&i).as_deref(),
-        Some("relay 912 flaky, relay 13 down")
+        Some("relay 912 failing, relay 13 down")
     );
 }
 

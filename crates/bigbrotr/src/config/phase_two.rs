@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use crate::key::npub_text;
 use crate::render::form::{gb, gb_short, gb1, millions, thousands};
 
-use super::kinds::{Left, Rule};
+use super::kinds::{Left, Rule, SearchKinds};
 use super::{
     Collect, Config, Connections, Cores, Derived, DiskFreeMin, File, Finding, GB, HISTORY_FLOOR,
     Load, MESSAGE_POOL, POOL_FLOOR, Relays, SOCKET, Seeds, Setting, Split, WORKING_MEMORY, Window,
@@ -246,7 +246,7 @@ impl File {
             config.connections,
         )
         .live;
-        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.helpers());
+        let fits = derived::best_list(seeds, config.bandwidth, derived.memory, config.helpers(), 0);
         let mut fixes = vec![
             format!(
                 "memory >= \"{smallest}GB\" ({} of {} relays live)",
@@ -362,10 +362,47 @@ impl File {
             };
             self.warnings.push(f);
         }
+        self.bare_search_kinds(config);
         if kinds.encrypted.level != Level::Full {
             self.notes.push(
                 "encrypted content is not stored; to keep it: encrypted = \"full\" in [collect.kinds]".into(),
             );
+        }
+    }
+
+    /// The listed kinds of `[search]` that the record holds with no content: a search finds nothing in them.
+    fn bare_search_kinds(&mut self, config: &Config) {
+        const NAMED: usize = 8;
+        let SearchKinds::List(list) = &config.search.kinds else {
+            return;
+        };
+        if !config.search.enabled {
+            return;
+        }
+        for (a, b) in list.iter().filter_map(|left| left.span()) {
+            let level = |k: &u16| config.kinds.level(*k);
+            let bare: Vec<u16> = (a..=b).filter(|k| level(k) != Level::Full).collect();
+            let Some(first) = bare.first() else {
+                continue;
+            };
+            let what = match bare.len() {
+                1 => format!("kind {first} is"),
+                n if n <= NAMED => {
+                    let list: Vec<String> = bare.iter().map(u16::to_string).collect();
+                    format!("kinds {} are", list.join(", "))
+                }
+                n => format!(
+                    "{} of the kinds {a}-{b} are",
+                    thousands(u64::try_from(n).unwrap_or(u64::MAX))
+                ),
+            };
+            let message = format!(
+                "kinds = {}: {what} not stored with the content ({}), so a search finds nothing there; write level \
+                 \"full\" in [collect.kinds], or leave them out",
+                config.search.kinds,
+                config.kinds.decide(*first).rule,
+            );
+            self.warn("search.kinds", "search-kinds", message);
         }
     }
 
@@ -406,23 +443,25 @@ impl File {
             Relays::Listed(list) => (urls(list), "listed relays"),
         };
         let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
-        let since = match derived.since {
-            Window::All => "all".to_owned(),
-            Window::LiveOnly => "none".to_owned(),
-            Window::From(d) => d.to_string(),
-        };
         let kinds = &config.kinds;
         let level = |rule: &Rule| json!(kinds::level_name(rule.level));
         let mut values = vec![
             plain("collect.relays", relays),
             plain("collect.networks", json!(networks)),
-            plain("collect.since", json!(since)),
+            plain("collect.since", json!(derived.since.to_string())),
             plain("collect.keep", json!(config.keep.written)),
             plain(
                 "collect.provenance",
                 json!(if config.provenance { "all" } else { "off" }),
             ),
             plain("collect.default", level(&kinds.default)),
+            plain(
+                "collect.content_max",
+                match kinds.content_max {
+                    Some(most) => json!(most),
+                    None => json!("none"),
+                },
+            ),
             plain("collect.max_event_size", json!(config.max_event_size)),
             plain(
                 "collect.auth",
@@ -504,6 +543,8 @@ impl File {
             values.push(plain("rank.publish.relays", urls(&rank.publish.relays)));
         }
         values.extend([
+            plain("search.enabled", json!(config.search.enabled)),
+            plain("search.kinds", config.search.kinds.json()),
             plain("resources.memory", json!(derived.memory)),
             plain(
                 "resources.cores",
@@ -532,6 +573,10 @@ impl File {
                 }),
             ),
             plain("resources.quiet_hour", json!(config.quiet_hour.to_string())),
+            plain(
+                "resources.arrivals",
+                json!(format!("{} days", config.arrivals)),
+            ),
         ]);
         // The defaults of `[serve]` open nothing without a token, so a file that leaves them has no row of it.
         for (key, value) in serve::shown(&config.serve) {

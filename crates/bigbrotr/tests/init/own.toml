@@ -12,6 +12,7 @@ relays = ["wss://relay.example.org"] # your relay
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 7 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
+# content_max = "none"               # "16KiB": no larger content of a kind that people do not read; saves about 45 B per event
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 
@@ -45,6 +46,10 @@ relays = ["wss://relay.example.org"] # your relay
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
 # relays = []                        # push them here; empty: served only by the relay interface
 
+[search]
+# enabled = true                     # the text index of the search; false: no index, no search
+# kinds = "text"                     # the kinds that people write to be read; "all", or a list such as [1, "30000-30009"]
+
 [resources]
 memory = "6GB"                       # the whole installation; computed need for these answers: 5.1 GB; the smallest supported memory
 # cores = "auto"                     # ClickHouse and collect together: every core but one, or a number
@@ -61,9 +66,10 @@ memory = "6GB"                       # the whole installation; computed need for
 
 # advanced: rarely set; to set one, write its line in its table above
 # [census]
-# canary = []                        # empty: a pool of 9 relays with the most answered checks in 7 days
+# canary = []                        # empty: a pool of the 9 relays that answered best in 7 days
 # directories = []                   # external relay lists as a discovery source
 # geohash_precision = 4              # a cell of about 39 × 20 km
 # [resources]
 # connections = "auto"               # now 2: live first, one per active relay, then 1 for history
 # new_connections_per_second = 20    # the whole host: collect opens one every 67 ms, the census every 200 ms
+# arrivals = "35 days"               # how far back sort=arrived_ms goes; the events themselves stay

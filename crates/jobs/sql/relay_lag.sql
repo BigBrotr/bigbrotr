@@ -21,8 +21,8 @@ FROM (
 ASOF INNER JOIN (
   SELECT w.pubkey AS pubkey, dictGetOrDefault('canon', 'canonical', toUInt64(r.id), r.id) AS relay,
          w.t_from AS t_from, w.t_to AS t_to
-  FROM write_relay_span AS w INNER JOIN relays AS r ON r.url = w.url
-  WHERE w.t_from < w.t_to AND w.pubkey IN (
+  FROM write_relay_span AS w FINAL INNER JOIN relays AS r ON r.url = w.url
+  WHERE w.t_from < w.t_to AND w.marker IN ('', 'write') AND w.pubkey IN (
     SELECT pubkey FROM day_pairs
     WHERE created_at BETWEEN {a:UInt64} AND {b:UInt64} AND id BETWEEN unhex({i:String}) AND unhex({j:String})
       AND mi BETWEEN {d1:UInt16} AND {d2:UInt16} AND ll = mi)

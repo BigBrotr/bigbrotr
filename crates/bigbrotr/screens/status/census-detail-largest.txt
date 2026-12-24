@@ -6,10 +6,9 @@ census    ● running   since 2026-12-02 09:14 UTC · last check 1 min ago
                       the last round is unknown: it judged no relay !
 registry  9,999,999,999,999 relays · 9,999,999,999,999 candidates waiting
           9,999,999,999,999 expired · 9,999,999,999,999 aliases
-active    30,000,000,000,006 relays on 9,999,999,999,999 addresses and
+active    20,000,000,000,007 relays on 9,999,999,999,999 addresses and
           9,999,999,999,999 CDN addresses
-          up 9,999,999,999,999 · flaky 9,999,999,999,999
-          down 9,999,999,999,999 · unknown 0 · refuse 9
+          up 9,999,999,999,999 · down 9,999,999,999,999 · unknown 0 · refuse 9
           wait (rate limit) now 4
           limited rounds in 24 h: 9,999,999,999,999 on 9,999,999,999,999 relays
 dormant   9,999,999,999,999 relays on 9,999,999,999,999 addresses and

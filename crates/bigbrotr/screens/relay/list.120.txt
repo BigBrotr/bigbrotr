@@ -3,7 +3,8 @@ URL                       STATE     HEALTH  CLASS  OPEN P50  SEEN 30D    ON NO O
 wss://relay.damus.io      ● active  up      nip77  121 ms    18,204,118  3.1 % (of 1,294 covering)
 wss://nos.lol             ● active  up      nip77  143 ms    16,912,005  1.9 % (of 1,294 covering)
 wss://relay.primal.net    ● active  up      paged  188 ms    14,880,417  4.4 % (of 1,294 covering)
-wss://relay.nostr.bg      ◐ active  flaky   paged  402 ms     2,901,330  0.8 % (of 1,294 covering)
+wss://relay.nostr.bg      ◐ active  up      paged  402 ms     2,901,330  0.8 % (of 1,294 covering)
+  it answers, but 2 of 3 checks failed since 2026-12-09 09:05 UTC
 wss://relay.noswhere.com  ● active  up      live   347 ms       611,020  0.2 % (of 1,294 covering)
 wss://relay.example.net   ○ active  down    —      —                  0  —
 … 1,476 more

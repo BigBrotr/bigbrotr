@@ -218,13 +218,129 @@ async fn sample_counts_a_damaged_row() {
     assert!(part.bad <= 1, "{part:?}");
 }
 
+// Property: a sample reads the granules of its places and nothing else, so its cost does not grow with the record: 20
+// rows of 200,000 in 2 parts are 20 places, so at most 20 granules, where a read of all the ids is 200. The rows of two
+// samples are not the same ones. Source of truth: the rows that ClickHouse read (`system.query_log`), with the granule
+// of 1,024 rows of the DDL of `events`; the rows that this test wrote, each a bad id, so `bad_ids` names the sample.
+#[tokio::test]
+async fn sample_reads_its_places_only() {
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    let good = "'full'";
+    // In one month: a part holds one partition.
+    for from in [100_000, 200_000] {
+        db.clickhouse()
+            .query(
+                &insert_sql(from, 100_000, 10, good)
+                    .replace("max_block_size = 16", "max_block_size = 100000"),
+            )
+            .execute()
+            .await
+            .unwrap();
+    }
+    assert_eq!(active_parts(&db).await.len(), 2);
+    let n = NonZeroU64::new(20).unwrap();
+    let mut samples = Vec::new();
+    for _ in 0..2 {
+        let doc = scrub::sample(db.store(), n).await.unwrap();
+        assert_eq!((doc.checked, doc.bad_id), (20, 20));
+        let ids: BTreeSet<String> = doc.bad_ids.into_iter().collect();
+        assert_eq!(ids.len(), 20, "a row twice in one sample");
+        samples.push(ids);
+    }
+    assert_ne!(samples[0], samples[1]);
+    let of_places: Vec<u64> = db
+        .query_log(
+            "SELECT read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+             AND position(query, 'intDiv(_part_offset') > 0",
+            4,
+        )
+        .await;
+    assert_eq!(of_places.len(), 4, "one read for each part");
+    let read: u64 = of_places.iter().sum();
+    assert!(
+        read <= 2 * 20 * 1_024,
+        "two samples of 20 rows read {read} rows"
+    );
+}
+
+// Property: a sample of a record whose rows are nearly all `meta` (`init --store meta`), which have no signature, reads
+// as many places as it needs to check its rows, and all of them when there are too few: 100,000 `meta` rows with 10
+// `full` ones among them, each a bad id. Source of truth: the rows that this test wrote. Hostile: the numbers of the
+// places alone are more text than the 262,144 bytes that the engine takes (`max_query_size`).
+#[tokio::test]
+async fn sample_of_a_record_of_meta_rows() {
+    let db = TempDb::new().await;
+    let sql = insert_sql(
+        100_000,
+        100_000,
+        0,
+        "if(number % 10000 = 7, 'full', 'meta')",
+    );
+    let sql = sql.replace("max_block_size = 16", "max_block_size = 100000");
+    db.clickhouse().query(&sql).execute().await.unwrap();
+    for (n, checked) in [(10, 10), (11, 10)] {
+        let doc = scrub::sample(db.store(), NonZeroU64::new(n).unwrap());
+        let doc = doc.await.unwrap();
+        assert_eq!((doc.checked, doc.bad_id), (checked, checked), "{doc:?}");
+    }
+}
+
+// Property: a row of a sample is bad only when it is the copy that `FINAL` keeps: of 300 events, each with a `lean`
+// copy under a wrong signature that its good `full` row replaces, no sample has a bad row, and each event is checked at
+// most once; once the only copy of each event is bad, every row of a sample is. Source of truth: the rows planted here,
+// the order of the levels in docs/spec/config.md#levels, and the `nostr` crate on the rows of `events FINAL`.
+#[tokio::test]
+async fn sample_judges_the_kept_copy() {
+    let events = synthetic(300);
+    let db = TempDb::new().await;
+    db.clickhouse()
+        .query("SYSTEM STOP MERGES events")
+        .execute()
+        .await
+        .unwrap();
+    through_chain(&db, &events).await;
+    let copy = "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                SELECT kind, pubkey, created_at, id, toFixedString(repeat('\\0', 64), 64), [], '', content_len, 'lean', ins \
+                FROM events FINAL";
+    db.clickhouse().query(copy).execute().await.unwrap();
+    assert_eq!(nostr_rejects(&db).await, BTreeSet::new());
+    let n = NonZeroU64::new(300).unwrap();
+    let doc = scrub::sample(db.store(), n).await.unwrap();
+    assert_eq!((doc.checked, doc.bad), (300, 0), "{doc:?}");
+
+    // No merge ran, so the good rows are alone in their parts.
+    let good: Vec<String> = db
+        .clickhouse()
+        .query("SELECT DISTINCT _part FROM events WHERE level = 'full'")
+        .fetch_all()
+        .await
+        .unwrap();
+    for part in good {
+        db.clickhouse()
+            .query(&format!("ALTER TABLE events DROP PART '{part}'"))
+            .execute()
+            .await
+            .unwrap();
+    }
+    assert_eq!(nostr_rejects(&db).await.len(), 300);
+    let doc = scrub::sample(db.store(), NonZeroU64::new(40).unwrap())
+        .await
+        .unwrap();
+    assert_eq!((doc.checked, doc.bad_sig), (40, 40), "{doc:?}");
+}
+
 /// The count of the last frame that `bar` drew: the number after the cells of the bar.
 fn last_count(drawn: &[u8]) -> u64 {
     let text = String::from_utf8(drawn.to_vec()).unwrap();
     let last = text.rsplit('\r').next().unwrap();
     assert!(
-        last.ends_with('\n'),
-        "the last frame ends the line: {last:?}"
+        last.ends_with("\x1b[K\n\x1b[K"),
+        "the last frame ends its line and leaves the one under it empty: {last:?}"
     );
     let after = last.trim_start_matches(|c: char| c != '█' && c != '▁');
     let count = after
@@ -258,19 +374,15 @@ async fn bar_ends_at_checked() {
     }
 }
 
-/// The largest memory that ClickHouse counted for a read of scrub in `db`: the cut of a sample, a read of keys or
-/// of bodies. `reads` of them must be in the log: a row that the log adds after the read (`TempDb::query_log`) would
-/// else be left out of the peak.
-async fn read_peak(db: &TempDb, reads: usize) -> u64 {
-    let peaks: Vec<u64> = db
-        .query_log(
-            "SELECT memory_usage FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
-             AND (startsWith(query, 'SELECT kind, pubkey, created_at, id, ') OR startsWith(query, 'SELECT max(h)'))",
-            reads,
-        )
-        .await;
-    assert_eq!(peaks.len(), reads, "the scrub reads in the query log");
-    peaks.into_iter().max().unwrap()
+/// The memory that ClickHouse counted and the rows that it read, for each read of scrub in `db`, of keys, of bodies or
+/// of a sample: at least `reads` of them.
+async fn reads_of_scrub(db: &TempDb, reads: usize) -> Vec<(u64, u64)> {
+    db.query_log(
+        "SELECT memory_usage, read_rows FROM system.query_log WHERE current_database = ? AND type = 'QueryFinish' \
+         AND startsWith(query, 'SELECT kind, pubkey, created_at, id, ')",
+        reads,
+    )
+    .await
 }
 
 /// The events of `kind` 30023 with the ids `SHA256(toString(n))`, `n` in `from..from + count`, in one part each call:
@@ -350,8 +462,10 @@ async fn reads_in_bounded_memory() {
     assert_eq!(again.bad_ids, doc.bad_ids);
     let (_, doc) = scrub(&db, Some(150)).await;
     assert_eq!((doc.checked, doc.bad), (150, 150));
-    // Each whole read is one page of keys and its bodies; the sample is its cut, one page of keys and its bodies.
-    let peak = read_peak(&db, 7).await;
+    // Each whole read is one page of keys and its bodies; the sample is a read of a part and the page of its bad rows,
+    // in at least one part.
+    let peak = reads_of_scrub(&db, 7).await.iter().map(|r| r.0).max();
+    let peak = peak.unwrap();
     assert!(peak < 64 << 20, "a scrub read used {peak} B");
 }
 

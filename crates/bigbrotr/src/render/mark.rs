@@ -7,7 +7,7 @@ use crate::cli::Style;
 pub(crate) enum Mark {
     /// Before a state word: up, ok, running, idle.
     Full,
-    /// Before a state word: flaky, interrupted.
+    /// Before a state word: up with failed checks, interrupted.
     Half,
     /// Before a state word: down, paused, stopped, stale.
     Ring,

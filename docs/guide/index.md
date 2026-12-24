@@ -38,6 +38,8 @@ You run a relay, and BigBrotr is in its log: [For relay operators](https://bigbr
 - [Alerts](alerts.md): every alert, when it fires and what to do first.
 - [Metrics](reference/metrics.md): every metric that the roles export.
 - [JSON documents](reference/schemas.md): the JSON Schema of the `--json` output of each command.
+- [Data dictionary](reference/dictionary.md): the meaning of every field of these documents and of every column of the
+  SQL views.
 
 ## Which version you run
 

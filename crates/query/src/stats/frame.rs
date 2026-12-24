@@ -3,13 +3,14 @@
 //! days one after the other, so the cut is the earliest last day of all of them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
 
 use bigbrotr_core::doc::{
     AvailableDays, Citation, Cited, Complete, Cut, Denominator, Instead, KeptMonth, Missing,
     MissingWord, MonthCoverage, MonthKindCoverage, ProblemField, Question, Rebuilding, Sought,
 };
+use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
-use bigbrotr_core::{Kind, Level};
 use bigbrotr_store::Engine;
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::migrations;
@@ -26,9 +27,10 @@ use crate::provenance::{Days, is_in};
 use crate::{Budget, Query, ReadError, Rest};
 
 /// The tables that count no relay: the version of the relay map says nothing of them.
-const NO_RELAY: [&str; 6] = [
+const NO_RELAY: [&str; 7] = [
     "active_authors",
     "author_dist",
+    "cited_day",
     "current",
     "deletion",
     "kind_day",
@@ -112,6 +114,22 @@ struct State {
     updated_ms: i64,
 }
 
+impl State {
+    /// The state of `table` at the end of yesterday in a record that holds nothing.
+    fn of_nothing(table: &str) -> State {
+        let today = unix_ms(SystemTime::now()) / 86_400_000;
+        State {
+            tbl: table.to_owned(),
+            done_ins: u16::try_from(today - 1).unwrap_or_default(),
+            canon: 0,
+            canon_removed: None,
+            kept_months: Vec::new(),
+            is_rebuilding: false,
+            updated_ms: 0,
+        }
+    }
+}
+
 /// What the numbers of an answer rest on beside the tables, at the end of its insert day.
 #[derive(Default, Row, Deserialize)]
 struct Installation {
@@ -147,6 +165,8 @@ pub(super) struct Frame<const N: usize> {
     /// The last insert day that the tables have.
     pub(super) newest: u16,
     states: BTreeMap<String, State>,
+    /// The installation is to store no event and never stored one: it has no number at all.
+    holds_nothing: bool,
     cut: Cut,
 }
 
@@ -175,7 +195,14 @@ impl<const N: usize> Frame<N> {
             Vec::new()
         };
         let written = written(&off);
-        let states = states(r, &[tables.needed, tables.daily, tables.monthly, written]).await?;
+        let of = [tables.needed, tables.daily, tables.monthly, written];
+        let mut states = states(r, &of).await?;
+        let holds_nothing = !r.q.collect.runs && states.values().all(|s| s.done_ins == 0);
+        if holds_nothing {
+            // No role is to write an event: every day that ended is closed, and no job comes to say so.
+            let nothing = |table: &&str| ((*table).to_owned(), State::of_nothing(table));
+            states = of.concat().iter().map(nothing).collect();
+        }
         let done = |table: &&str| states.get(*table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
         if let Some(table) = needed.find(|t| done(t) == 0) {
@@ -244,6 +271,7 @@ impl<const N: usize> Frame<N> {
             limit,
             newest,
             states,
+            holds_nothing,
             cut,
         })
     }
@@ -260,6 +288,7 @@ impl<const N: usize> Frame<N> {
     /// cut, unless the table is a day ahead of the others.
     pub(super) fn left_out(&self, table: &str) -> Option<MissingWord> {
         match self.done(table) {
+            _ if self.holds_nothing => Some(MissingWord::NotCollected),
             None => Some(MissingWord::NotMeasured),
             Some(day) if day <= self.day && self.day == self.newest => None,
             Some(_) => Some(MissingWord::NotKeptPerInsertDay),
@@ -275,11 +304,9 @@ impl<const N: usize> Frame<N> {
         (field, kinds): (&str, &[u16]),
         missing: &mut Missing,
     ) -> Option<Vec<T>> {
-        let is_skipped = |k: &u16| q.kinds.level(Kind(*k)) == Level::Skip;
-        let is_never_stored = !kinds.is_empty() && kinds.iter().all(is_skipped);
         let word = if !items.is_empty() {
             None
-        } else if is_never_stored || !q.collect.runs || !self.is_collected {
+        } else if q.never_collects(kinds) || !self.is_collected {
             Some(MissingWord::NotCollected)
         } else {
             (!self.not_recorded.is_empty()).then_some(MissingWord::NotRecorded)
@@ -342,6 +369,10 @@ impl<const N: usize> Frame<N> {
             cut: self.cut,
             cite,
         }
+    }
+
+    pub(super) fn into_cut(self) -> Cut {
+        self.cut
     }
 
     /// The cursor after the item with the key `key`.

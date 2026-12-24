@@ -7,8 +7,11 @@ use std::fmt;
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+
 use crate::kinds::LINES;
-pub use crate::kinds::{ENCRYPTED, RESTRICTED};
+pub use crate::kinds::{ENCRYPTED, READABLE, RESTRICTED};
 use crate::{Digest, Kind, Level, Sha256};
 
 /// The ephemeral kinds of NIP-01.
@@ -108,6 +111,7 @@ pub enum PolicyError {
 #[derive(Clone, PartialEq, Eq)]
 pub struct KindPolicy {
     levels: Box<[Level; 1 << 16]>,
+    content_max: Option<u32>,
 }
 
 impl KindPolicy {
@@ -115,6 +119,15 @@ impl KindPolicy {
     pub fn all(level: Level) -> Self {
         Self {
             levels: Box::new([level; 1 << 16]),
+            content_max: None,
+        }
+    }
+
+    /// This policy with `[collect] content_max` (docs/spec/config.md#content-max), in bytes; `None`: no limit.
+    pub fn with_content_max(self, most: Option<u32>) -> Self {
+        Self {
+            content_max: most,
+            ..self
         }
     }
 
@@ -180,12 +193,29 @@ impl KindPolicy {
         Ok(policy)
     }
 
+    /// The level of the kind: the highest that an event of it can have.
     pub fn level(&self, kind: Kind) -> Level {
         self.levels[usize::from(kind.0)]
     }
+
+    /// The level of an event of `kind` with `content_len` bytes of content: that of its kind, but `lean` for one at
+    /// `full` that is larger than the limit of the kind.
+    pub fn level_of(&self, kind: Kind, content_len: usize) -> Level {
+        match self.content_max(kind) {
+            Some(most) if u32::try_from(content_len).map_or(true, |len| len > most) => Level::Lean,
+            _ => self.level(kind),
+        }
+    }
+
+    /// The most bytes of content that an event of `kind` is stored with; `None`: no limit, as for each kind that people
+    /// read and each that is stored without its content.
+    pub fn content_max(&self, kind: Kind) -> Option<u32> {
+        let has_limit = self.level(kind) == Level::Full && !READABLE.contains(&kind);
+        self.content_max.filter(|_| has_limit)
+    }
 }
 
-/// The runs of equal levels, as `"0-19999": Full`: 65,536 lines would hide the policy.
+/// The runs of equal levels, as `"0-19999": Full`: 65,536 lines would hide the policy. A `content_max` comes last.
 impl fmt::Debug for KindPolicy {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut runs = f.debug_map();
@@ -195,6 +225,9 @@ impl fmt::Debug for KindPolicy {
                 runs.entry(&format_args!("{start}-{}", k - 1), &self.levels[start]);
                 start = k;
             }
+        }
+        if let Some(most) = self.content_max {
+            runs.entry(&format_args!("content_max"), &most);
         }
         runs.finish()
     }
@@ -357,6 +390,52 @@ impl LiveLists {
             known: KindList::new(&known),
             public: KindList::new(&public),
         })
+    }
+}
+
+// The kinds that the text index of the search holds (docs/spec/config.md#search-kinds).
+/// A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct KindRuns(Vec<[u16; 2]>);
+
+impl KindRuns {
+    /// The kinds with the mark `text`.
+    pub fn readable() -> Self {
+        READABLE.into_iter().collect()
+    }
+
+    pub fn all() -> Self {
+        Self(vec![[0, u16::MAX]])
+    }
+
+    pub fn contains(&self, kind: Kind) -> bool {
+        self.0.iter().any(|[a, b]| (*a..=*b).contains(&kind.0))
+    }
+
+    pub fn runs(&self) -> &[[u16; 2]] {
+        &self.0
+    }
+}
+
+impl FromIterator<Kind> for KindRuns {
+    fn from_iter<T: IntoIterator<Item = Kind>>(kinds: T) -> Self {
+        let kinds: BTreeSet<u16> = kinds.into_iter().map(|k| k.0).collect();
+        let runs = runs(kinds.into_iter()).into_iter();
+        Self(runs.map(|r| [*r.start(), *r.end()]).collect())
+    }
+}
+
+/// `0-1, 9`.
+impl fmt::Display for KindRuns {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (i, [a, b]) in self.0.iter().enumerate() {
+            let sep = if i == 0 { "" } else { ", " };
+            match a == b {
+                true => write!(f, "{sep}{a}")?,
+                false => write!(f, "{sep}{a}-{b}")?,
+            }
+        }
+        Ok(())
     }
 }
 

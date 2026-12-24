@@ -15,8 +15,8 @@ use std::time::Duration;
 
 use bigbrotr_store::Store;
 use bigbrotr_store::disk::DiskFreeMin;
-use bigbrotr_store::governor::{self, Bulk};
-use clickhouse::query::Query;
+use bigbrotr_store::governor::{self, Turn, Turns};
+use clickhouse::query::{Query, RowCursor};
 use clickhouse::{RowOwned, RowRead};
 use serde_json::Value;
 
@@ -24,9 +24,10 @@ use crate::Error;
 use crate::stats::sql;
 
 pub use session::Session;
-pub(crate) use session::pg_failed;
-pub(in crate::stats) use sliced::{Cut, Statement, halves, in_parts};
+pub(crate) use session::{pg_failed, set_position};
+pub(crate) use sliced::{Cut, Statement, between, in_parts};
 pub use sliced::{Sliced, sliced};
+pub(in crate::stats) use sliced::{halves, is_over_memory};
 pub use slices::{Counts, Slice, count, slices};
 
 /// Short beside the 10 s between two `governor` rows, so a waiting job starts soon after the go-ahead.
@@ -41,17 +42,27 @@ pub struct Job<'s> {
     /// `[resources] disk_free_min` of the file that collect runs with, never a guessed value: the disk guard of a
     /// go-ahead while collect does not run (docs/spec/flow.md#governor).
     pub disk_free_min: DiskFreeMin,
+    /// The turns that each block takes one of, for a job that lets another one of its process go between two blocks.
+    pub turns: Option<&'s Turns>,
 }
 
 /// The bounds of a run of a job. A number alone is `k`, with the start values of the others.
 #[derive(Clone, Copy, Debug)]
 pub struct Limits {
-    /// The most rows of a slice (docs/spec/statistics.md#slices).
+    // docs/spec/statistics.md#slices.
+    /// The most rows of a slice.
     pub k: u64,
+    // docs/spec/statistics.md#day-tags.
     /// A facet keeps a value of free text that at least this many keys used, and of those the `most_values` with the
-    /// most keys; the uses of the others count together (docs/spec/statistics.md#day-tags).
+    /// most keys; the uses of the others count together.
     pub least_keys: u64,
     pub most_values: u64,
+    /// `cited_day` keeps so many events of an insert day for each kind of reference: ten times what a reader sees, so an
+    /// author more or less moves no event over the edge that is shown (docs/spec/statistics.md#cited-day).
+    pub most_cited: u64,
+    /// One pass of the day job takes the insert days that wait together, up to this many rows; at least one day
+    /// (docs/spec/statistics.md#day-job).
+    pub pass: u64,
 }
 
 impl From<u64> for Limits {
@@ -60,6 +71,8 @@ impl From<u64> for Limits {
             k,
             least_keys: 3,
             most_values: 1_000,
+            most_cited: 1_000,
+            pass: k.saturating_mul(32),
         }
     }
 }
@@ -90,7 +103,7 @@ pub async fn statement(
 
 /// Sends `query`, a block that fills a table (`statement`).
 async fn send(job: Job<'_>, session: &Session, query: Query, kind: &str) -> Result<(), Error> {
-    may_start(job).await;
+    let _turn = may_start(job).await;
     session.prove().await?;
     query.execute().await.map_err(failed(kind))
 }
@@ -102,8 +115,21 @@ pub async fn rows<T: RowOwned + RowRead>(
     params: Params<'_>,
     kind: &str,
 ) -> Result<Vec<T>, Error> {
-    may_start(job).await;
+    let _turn = may_start(job).await;
     read(job, sql, params, kind).await
+}
+
+/// The rows of `sql`, a `SELECT` sent as a block (`statement`), one after the other: for an answer that no memory holds
+/// whole. The block ends with the last row: the caller holds its turn up to there.
+pub(crate) async fn stream<'s, T: RowOwned + RowRead>(
+    job: Job<'s>,
+    sql: &str,
+    params: Params<'_>,
+    kind: &str,
+) -> Result<(Option<Turn<'s>>, RowCursor<T>), Error> {
+    let turn = may_start(job).await;
+    let rows = open(job.store, sql, params, kind)?.fetch();
+    Ok((turn, rows.map_err(failed(kind))?))
 }
 
 /// The rows of `sql`, a `SELECT` that waits for no go-ahead: a small table, or what a person reads before a question.
@@ -117,10 +143,14 @@ pub(crate) async fn read<T: RowOwned + RowRead>(
     query.fetch_all().await.map_err(failed(kind))
 }
 
-/// The wait before a block that is not one statement of this module: a file of `export`.
-pub async fn may_start(job: Job<'_>) {
-    while governor::go_ahead(job.store, job.disk_free_min).await != Bulk::MayStart {
-        tokio::time::sleep(GO_AHEAD_POLL).await;
+/// The wait before a block, and the turn that the block holds. A block that is not one statement of this module, a file
+/// of `export`, asks for it too.
+pub async fn may_start<'s>(job: Job<'s>) -> Option<Turn<'s>> {
+    loop {
+        match governor::may_start(job.store, job.disk_free_min, job.turns).await {
+            Ok(turn) => return turn,
+            Err(_) => tokio::time::sleep(GO_AHEAD_POLL).await,
+        }
     }
 }
 

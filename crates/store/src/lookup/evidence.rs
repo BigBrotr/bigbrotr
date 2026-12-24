@@ -5,13 +5,14 @@
 //! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
 //! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use bigbrotr_core::doc::{CheckStatus, LimitedAnswer, LimitedRounds, OpenSuccess, RefusedAnswer};
 use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::relay_state::{
-    self, Attempt, CheckReason, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice, Writer,
+    self, Attempt, CheckReason, Failing, LIMITED_503_MS, Open, Outcome, Read, Relay, Round, Slice,
+    Writer,
 };
 use bigbrotr_core::{Class, RelayId};
 use futures_util::{StreamExt, TryStreamExt, stream};
@@ -78,8 +79,8 @@ impl Line {
         census_reads::reason(&self.reason, AT)
     }
 
-    /// An answer of the `refused` class (docs/spec/census.md#refused): HTTP 429 or 403 on the upgrade, 503 with a
-    /// `Retry-After` header, or a `read` that failed with `rate-limited`.
+    /// An answer of the `refused` class (docs/spec/census.md#refused): a refused upgrade
+    /// (`Refusal::from_upgrade`), or a `read` that failed with `rate-limited`.
     fn refused(&self) -> bool {
         match (
             self.kind.as_str(),
@@ -123,6 +124,24 @@ pub(super) async fn lines(
         .fetch_all()
         .await
         .map_err(ch_error(AT))
+}
+
+/// Whether the socket of collect delivered in each of `rounds` since the last census check of `lines`, that of the check
+/// included (docs/spec/census.md#cadence).
+pub(super) fn delivers(rounds: &[census_reads::Round], lines: &[Line]) -> bool {
+    let made = |l: &&Line| l.kind == "open" && l.census() && l.status != "skip";
+    let Some(last) = lines.iter().rev().find(made) else {
+        return false;
+    };
+    let live = |r: &census_reads::Round| {
+        let mut rows = lines.iter().filter(|l| l.kind == "live");
+        rows.any(|l| l.at_ms < r.finished_ms && l.last_at_ms >= r.started_ms)
+    };
+    let mut since = rounds
+        .iter()
+        .filter(|r| r.finished_ms > last.at_ms)
+        .peekable();
+    since.peek().is_some() && since.all(live)
 }
 
 /// The rows of `checks` that `facts` reads.
@@ -192,6 +211,9 @@ pub(super) struct Facts {
     /// provider of the address (`""`: none).
     pub(super) open_ms: Option<i64>,
     pub(super) address: (Option<[u8; 16]>, String),
+    /// The census checks of 24 h that the relay answered or failed, in the order of time, each with whether it failed;
+    /// empty when none failed. A refused one is not among them.
+    pub(super) tried: Vec<(i64, bool)>,
 }
 
 impl Facts {
@@ -199,6 +221,10 @@ impl Facts {
         matches!(self.last.0.as_str(), "fail" | "unknown")
             .then(|| self.last.1.clone())
             .filter(|r| !r.is_empty())
+    }
+
+    pub(super) fn failing(&self) -> Option<Failing> {
+        Failing::of(&self.tried)
     }
 
     pub(super) fn open_p50_ms(&self) -> Option<u64> {
@@ -238,6 +264,9 @@ pub(super) async fn facts(
         format!("census AND type = 'open' AND status = 'ok' AND ms IS NOT NULL AND {day}");
     let ok_read =
         format!("census AND type = 'read' AND status = 'ok' AND ms IS NOT NULL AND {day}");
+    let failed = "status = 'fail' AND NOT refused AND NOT answers";
+    let tried =
+        format!("census AND {day} AND (type = 'read' AND status = 'ok' OR answers OR {failed})");
     reads
         .query(&format!(
             "SELECT relay, \
@@ -255,10 +284,13 @@ pub(super) async fn facts(
                countIf({ok_read}) AS reads, quantileExactLowIf(0.5)(assumeNotNull(ms), {ok_read}) AS read_p50, \
                maxIf(auth_challenge, type = 'read' AND at >= fromUnixTimestamp64Milli({month})) AS auth, \
                toUnixTimestamp64Milli(maxIfOrNull(at, {open})) AS open_ms, \
-               argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address \
+               argMaxIf(tuple(ip, CAST(cdn AS String)), at, {open}) AS address, \
+               if(countIf(census AND {day} AND {failed}) = 0, [], \
+                  arraySort(groupArrayIf(tuple(toUnixTimestamp64Milli(at), {failed}), {tried}))) AS tried \
              FROM (SELECT c.*, c.seen < r.finished AS in_round \
                    FROM (SELECT relay, type, at, status, reason, ms, auth_challenge, ip, cdn, 1 AS one, \
-                                coalesce(last_at, at) AS seen, \
+                                coalesce(last_at, at) AS seen, {refused} AS refused, \
+                                type = 'read' AND (auth_challenge OR reason IN ({answers})) AS answers, \
                                 method < {COLLECT_METHOD} AND type != 'live' AS census \
                          FROM checks WHERE {rows}) AS c \
                    ASOF LEFT JOIN (SELECT started, finished, 1 AS one FROM rounds WHERE status = 'ok') AS r \
@@ -266,10 +298,60 @@ pub(super) async fn facts(
              GROUP BY relay ORDER BY relay",
             month = now_ms - TESTED_42_MS,
             rows = rows.sql(now_ms),
+            refused = refused_sql(),
+            answers = CheckReason::ANSWERS
+                .map(|r| serde_json::to_string(&r).unwrap_or_default().replace('"', "'"))
+                .join(", "),
         ))
         .fetch_all()
         .await
         .map_err(ch_error("read the census facts of the relays"))
+}
+
+/// An address, and the country where the census placed it.
+#[derive(clickhouse::Row, Deserialize)]
+struct Placed {
+    address: [u8; 16],
+    country: String,
+}
+
+/// The country of each address that the census placed outside the CDN ranges, by its newest `geo` row that ran, of any
+/// age: an address is looked up when it is new and when the edition of the database changes, not in every round
+/// (docs/spec/census.md#checks).
+pub(super) async fn countries(reads: &Reads<'_>) -> Result<HashMap<[u8; 16], String>, Error> {
+    let rows: Vec<Placed> = reads
+        .query(&format!(
+            "SELECT g.address AS address, p.country AS country \
+             FROM (SELECT assumeNotNull(ip) AS address, CAST(argMax(ifNull(ip_edition, ''), at) AS String) AS edition \
+                   FROM checks WHERE type = 'geo' AND relay = 0 AND method < {COLLECT_METHOD} AND status != 'skip' \
+                     AND ip IS NOT NULL GROUP BY address) AS g \
+             INNER JOIN (SELECT ip, CAST(edition AS String) AS edition, toStringCutToZero(country) AS country \
+                         FROM ip_info FINAL WHERE cdn = '') AS p \
+               ON g.address = p.ip AND g.edition = p.edition \
+             WHERE p.country != ''"
+        ))
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the countries of the addresses"))?;
+    Ok(rows.into_iter().map(|r| (r.address, r.country)).collect())
+}
+
+/// `Line::refused` in SQL, from the same rule.
+fn refused_sql() -> String {
+    let with = |retry_after| {
+        let no = (100..600).filter(|s| Refusal::from_upgrade(*s, retry_after).is_some());
+        let no: Vec<String> = no.map(|s| s.to_string()).collect();
+        format!(
+            "retry_after IS {}NULL AND http_status IN ({})",
+            if retry_after { "NOT " } else { "" },
+            no.join(", ")
+        )
+    };
+    format!(
+        "(type = 'open' AND reason = 'http' AND ifNull({} OR {}, 0) OR type = 'read' AND reason = 'rate-limited')",
+        with(false),
+        with(true)
+    )
 }
 
 /// The `limited` rounds of 24 h of a set of relays, and the relays that had them.

@@ -30,6 +30,7 @@ pub(super) const TIME: Duration = Duration::from_secs(5);
 pub struct InvariantsPart {
     /// The acknowledged epochs of the open insert days.
     pub epochs: u64,
+    /// Those of them that were checked.
     pub epochs_checked: u64,
     /// The events of these epochs whose body and sightings were looked up.
     pub events_checked: u64,
@@ -75,19 +76,18 @@ impl Stored {
     }
 }
 
-/// Reads the sample of the insert days after `after` (every day when `None`). An acknowledged epoch has every row of
+/// Reads the sample of the insert days after `after`. An acknowledged epoch has every row of
 /// its bodies and sightings, so the sample waits for no epoch in flight. It starts at `by_arrival`, whose rows are
 /// written and synced before the bodies, so a body that was lost since is found by its sighting. A sighting whose body
 /// was never written has no row there: the check of the closed day and `--full` find it.
 pub(super) async fn sample(
     store: &Store,
-    after: Option<Day>,
+    after: Day,
     memory: u64,
     time: Duration,
 ) -> Result<Sample, Error> {
     let end = Instant::now() + time;
     let limits = Limits::bounded(memory, ROWS, time.as_secs());
-    let after = after.unwrap_or(-1);
     let (epochs, chosen) = epochs(store, after).await?;
     let mut sample = Sample::default();
     sample.part.epochs = epochs;

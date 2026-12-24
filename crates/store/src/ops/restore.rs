@@ -162,13 +162,17 @@ pub struct PlanDoc {
     pub stop: Stop,
     /// The id of the backup, which the confirmation takes.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The schema of the backup.
     pub schema_clickhouse: u32,
+    /// The number of the last migration of PostgreSQL in the backup.
     pub schema_postgres: u32,
     /// The partitions of the record tables, and the bytes that they take in ClickHouse.
     pub partitions: u64,
+    /// The bytes that the restore will write.
     pub bytes: u64,
+    /// The PostgreSQL tables that the restore will fill.
     pub postgres_tables: u64,
     /// The engines that the restore writes into.
     pub engines: doctor::Engines,
@@ -188,19 +192,24 @@ pub struct RestoreDoc {
     pub ok: bool,
     /// What the plan said of a stop.
     pub stop: Stop,
+    /// The id of the backup.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The schema of the backup, which the restored ledgers hold; `migrate` at the next start brings it to this binary.
     pub schema_clickhouse: u32,
+    /// The number of the last migration of PostgreSQL in the backup.
     pub schema_postgres: u32,
     /// The PostgreSQL tables loaded and their rows.
     pub postgres_tables: u64,
+    /// The rows of the PostgreSQL tables that were restored.
     pub postgres_rows: u64,
     /// Per record table, in the order of the restore: its partitions and the rows of the manifest.
     pub tables: Vec<TableRestored>,
     pub reconcile: ReconcileDoc,
     pub scrub: ScrubDoc,
-    /// The rows of `events` removed for want of a restored sighting (docs/spec/data.md#write-chain).
+    // docs/spec/data.md#write-chain.
+    /// The rows of `events` removed for want of a restored sighting.
     pub orphans_removed: u64,
     /// The insert days at and after the cut marked for the locators.
     pub days_marked: u64,
@@ -214,7 +223,8 @@ pub struct RestoreDoc {
     pub publication_off: Vec<PublicationOff>,
 }
 
-/// A publication that waits for the operator (docs/spec/deploy.md#restore).
+// docs/spec/deploy.md#restore.
+/// A publication that waits for the operator.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PublicationOff {
     /// `NIP-66` or `NIP-85`.
@@ -232,7 +242,9 @@ pub enum RestoreFormat {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TableRestored {
     pub table: String,
+    /// The partitions that were restored.
     pub partitions: u64,
+    /// The rows that were restored.
     pub rows: u64,
 }
 
@@ -691,6 +703,19 @@ BEGIN
   END LOOP;
 END $$";
 
+/// The host that made the backup can have published newer events of these addresses since: a publication that is turned
+/// on again signs them anew, and sends none of the backup.
+const NO_NIP66: &str = "DELETE FROM own_events WHERE publication = 'nip66'";
+
+/// The NIP-85 events of the backup stay, as the keys that a later run deletes. Their relays can hold newer ones, so the
+/// signing of maintain (`jobs::nip85`) dates every event after this time (docs/spec/nip85.md#signing).
+const NIP85_AFTER: &str = "\
+WITH said AS (SELECT jsonb_build_object('after', ceil(extract(epoch FROM now()))::bigint) AS after),
+up AS (UPDATE job SET checkpoint = coalesce(checkpoint, '{}') || said.after FROM said
+       WHERE id = (SELECT max(id) FROM job WHERE name = 'nip85') RETURNING id)
+INSERT INTO job (name, state, started, ended, checkpoint)
+SELECT 'nip85', 'done', now(), now(), said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
+
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the mark of the
 /// restore, the state of the locators (`rebuild::lost`) and the jobs of the statistics tables
 /// (`rebuild::queue_statistics`): a file that fails leaves no row of any.
@@ -702,10 +727,7 @@ async fn load_postgres(
 ) -> Result<Loaded, Error> {
     let mut files: Vec<PgFile<'_>> = Vec::new();
     for f in &m.postgres {
-        files.push((
-            f,
-            target.get(&format!("backups/{}/{}", m.id, f.file)).await?,
-        ));
+        files.push((f, target.get(&m.path_of(f)).await?));
     }
     pg.batch_execute("BEGIN")
         .await
@@ -721,6 +743,12 @@ async fn load_postgres(
         pg.batch_execute(IDS_ABOVE_ROWS)
             .await
             .map_err(pg_error("move the sequences above the loaded rows"))?;
+        pg.batch_execute(NO_NIP66)
+            .await
+            .map_err(pg_error("remove the NIP-66 events of the backup"))?;
+        pg.batch_execute(NIP85_AFTER)
+            .await
+            .map_err(pg_error("date the NIP-85 events after the restore"))?;
         let locators = rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;

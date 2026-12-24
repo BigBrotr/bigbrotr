@@ -479,22 +479,39 @@ pub async fn last_done(
         .transpose()
 }
 
-/// The verify cycle on the newest complete backup (docs/spec/deploy.md#backup-verify): its number, the partitions that
-/// it proved, and those that the backup names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// What the proofs say of the newest complete backup (docs/spec/deploy.md#backup-verify): the number of the verify
+/// cycle, the partitions that it proved, and those that the backup names.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Cycle {
     pub cycle: u32,
     pub done: u64,
     pub total: u64,
+    /// Its partitions with no passed proof.
+    pub unproven: u64,
+    /// Since when, Unix ms, each of its partitions and PostgreSQL files has a passed proof: the start of the oldest of
+    /// the backups that proved them last. A partition with none counts from the oldest backup that names it, or from
+    /// its failed proof.
+    pub oldest_ms: i64,
+    /// How many of the partitions were late then (`verify::late`).
+    pub late: u64,
+}
+
+impl Cycle {
+    /// The start of the last proven backup, Unix ms: every partition and file of the newest one was proven on it or on
+    /// a later one. `None` while a partition has no passed proof.
+    pub fn proven_ms(&self) -> Option<i64> {
+        (self.unproven == 0).then_some(self.oldest_ms)
+    }
 }
 
 /// The row `id` of a `backup run` or a `backup verify` ended at `at`: `failed` with its `error`, else `done`. `cycle` is
-/// the verify cycle after it; `None` when the run knows no newest backup.
+/// the verify cycle after it; `None` when the run knows no newest backup. `waits`: what a verify waits for with proofs left.
 pub async fn end_backup(
     c: &impl GenericClient,
     id: i64,
     at: SystemTime,
     cycle: Option<Cycle>,
+    waits: Option<&str>,
     error: Option<&str>,
 ) -> Result<(), Error> {
     let state = if error.is_none() {
@@ -504,7 +521,7 @@ pub async fn end_backup(
     };
     c.execute(
         "UPDATE job SET state = $2, ended = $3, checkpoint = $4::text::jsonb WHERE id = $1",
-        &[&id, &state.as_str(), &at, &backup_end(cycle, error)],
+        &[&id, &state.as_str(), &at, &backup_end(cycle, waits, error)],
     )
     .await
     .map_err(pg_error("end the job row of a backup"))?;
@@ -527,7 +544,12 @@ pub async fn backup_refused(
     c.execute(
         "INSERT INTO job (name, args, state, started, ended, checkpoint) \
          VALUES ($1, jsonb_build_object('by', $2::text), 'failed', $3, $3, $4::text::jsonb)",
-        &[&BACKUP, &BACKUP_RUN, &at, &backup_end(None, Some(error))],
+        &[
+            &BACKUP,
+            &BACKUP_RUN,
+            &at,
+            &backup_end(None, None, Some(error)),
+        ],
     )
     .await
     .map_err(pg_error("write the refusal of a backup"))?;
@@ -536,10 +558,10 @@ pub async fn backup_refused(
 
 /// The checkpoint of a row `backup` at its end. A text of PostgreSQL holds no NUL, and an engine error can hold a whole
 /// statement.
-fn backup_end(cycle: Option<Cycle>, error: Option<&str>) -> String {
+fn backup_end(cycle: Option<Cycle>, waits: Option<&str>, error: Option<&str>) -> String {
     let error: Option<String> =
         error.map(|e| e.chars().filter(|c| *c != '\0').take(ERROR_CHARS).collect());
-    serde_json::json!({ "cycle": cycle, "error": error }).to_string()
+    serde_json::json!({ "cycle": cycle, "waits": waits, "error": error }).to_string()
 }
 
 /// Whether the shipped list of `release` was seeded.
@@ -570,6 +592,8 @@ pub struct BackupFacts {
     pub target_at: Option<SystemTime>,
     /// The partitions and PostgreSQL files that a failed verify marked bad, until the next backup.
     pub bad_chains: u64,
+    /// What the proofs say of the newest backup, as the last run that knew it left it; `None` before one.
+    pub cycle: Option<Cycle>,
 }
 
 /// Writes the `queued` row of `Coordination::backup_target_seen`.
@@ -596,7 +620,9 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
         .query_one(
             "SELECT max(ended) FILTER (WHERE state = 'done' AND args ->> 'by' = $2 AND ended <= $3), \
                     max(started) FILTER (WHERE state = 'queued'), \
-                    (SELECT count(*) FROM backup_proof WHERE chain_bad) \
+                    (SELECT count(*) FROM backup_proof WHERE chain_bad), \
+                    (SELECT checkpoint -> 'cycle' FROM job WHERE name = $1 \
+                       AND jsonb_typeof(checkpoint -> 'cycle') = 'object' ORDER BY id DESC LIMIT 1) \
              FROM job WHERE name = $1",
             &[&BACKUP, &BACKUP_RUN, &now],
         )
@@ -607,6 +633,7 @@ pub async fn backup_facts(c: &impl GenericClient, now: SystemTime) -> Result<Bac
         target_at: get(&row, 1, at)?,
         // A count is never below 0.
         bad_chains: u64::try_from(get::<i64>(&row, 2, at)?).unwrap_or(0),
+        cycle: json(&row, 3, at)?.and_then(|v| serde_json::from_value(v).ok()),
     })
 }
 
@@ -626,16 +653,21 @@ pub struct Raises {
 
 const REBUILD_OF_DELETION: &str = "rebuild:deletion";
 
-/// Whether a refetch of a kind that `deletion` reads the tags of has ended since the last rebuild of that table began:
-/// the table can lack tags that it brought, so its kind is not in `Raises::in_deletion`
+/// Whether a refetch of one of `kinds`, whose tags `table` reads, has ended since the last rebuild of that table began:
+/// the table can lack tags that it brought. For `deletion` its kind is then not in `Raises::in_deletion`
 /// (docs/spec/statistics.md#level-raise, rule 5).
-pub async fn lacks_refetched(c: &impl GenericClient) -> Result<bool, Error> {
-    let at = "read the refetches that deletion lacks";
+pub async fn lacks_refetched(
+    c: &impl GenericClient,
+    table: &str,
+    kinds: &[u16],
+) -> Result<bool, Error> {
+    let at = "read the refetches that a table lacks";
+    let refetches: Vec<String> = kinds.iter().map(|kind| format!("refetch:{kind}")).collect();
     let row = c
         .query_one(
-            "SELECT EXISTS (SELECT 1 FROM job AS r WHERE name IN ('refetch:5', 'refetch:62') AND state = 'done' \
+            "SELECT EXISTS (SELECT 1 FROM job AS r WHERE name = ANY($2) AND state = 'done' \
                AND NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'done' AND started > r.ended))",
-            &[&REBUILD_OF_DELETION],
+            &[&format!("rebuild:{table}"), &refetches],
         )
         .await
         .map_err(pg_error(at))?;
@@ -744,9 +776,12 @@ pub struct BackupRun {
     pub state: State,
     /// Why it failed; `None` with no text: its process died.
     pub error: Option<String>,
+    /// What a verify waits for with proofs left: the partition with no room, or the governor.
+    pub waits: Option<String>,
 }
 
-/// A partition or a PostgreSQL file whose last proof failed.
+/// A partition or a PostgreSQL file whose last proof failed, until the next backup starts it again (`chain_bad`): its
+/// new piece is not proven, and not damaged.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FailedProof {
     /// A ClickHouse table, or `pg:<table>`.
@@ -789,7 +824,7 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
     let runs = c
         .query(
             "SELECT DISTINCT ON (args ->> 'by', ended IS NULL) args ->> 'by', args ->> 'id', started, ended, state, \
-               checkpoint ->> 'error' \
+               checkpoint ->> 'error', checkpoint ->> 'waits' \
              FROM job WHERE name = $1 AND args ->> 'by' IS NOT NULL AND started IS NOT NULL \
              ORDER BY args ->> 'by', ended IS NULL, ended > $2, ended DESC, id DESC",
             &[&BACKUP, &now],
@@ -805,6 +840,7 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
                 ended: get(r, 3, at)?,
                 state: get(r, 4, at)?,
                 error: get(r, 5, at)?,
+                waits: get(r, 6, at)?,
             })
         })
         .collect::<Result<_, Error>>()?;
@@ -821,7 +857,7 @@ pub async fn backup_status(c: &impl GenericClient, now: SystemTime) -> Result<Ba
     let failed = c
         .query(
             "SELECT tbl, partition, backup, proven_at, detail, count(*) OVER () FROM backup_proof \
-             WHERE result = 'fail' ORDER BY proven_at DESC, tbl, partition LIMIT $1",
+             WHERE result = 'fail' AND chain_bad ORDER BY proven_at DESC, tbl, partition LIMIT $1",
             &[&FAILED_SHOWN],
         )
         .await

@@ -3,8 +3,11 @@
 //! file and the hash of a role, `config check` and `schema config` take the keys from here, so a key without a row
 //! exists for none of them.
 
+use std::collections::HashMap;
+
 use bigbrotr_core::Level;
 use bigbrotr_core::url::RelayUrl;
+use serde_json::Value;
 
 use super::kinds::{self, Rule};
 use super::{
@@ -198,6 +201,20 @@ pub(crate) const KEYS: &[Key] = &[
             }
         },
         write: |c| Some(kind_rules(&c.kinds)),
+    },
+    Key {
+        table: "collect",
+        name: "content_max",
+        release: "v0.5",
+        takes: r#"`"none"`, or a size, `"1KiB"` to `"512KiB"`"#,
+        unit: Some("bytes"),
+        readers: &[Collect, Census, Maintain],
+        read: |file, item, config| {
+            if let Some(most) = file.content_max(item) {
+                config.kinds.content_max = most;
+            }
+        },
+        write: |c| Some(string(&kinds::content_max(c.kinds.content_max))),
     },
     Key {
         table: "collect",
@@ -402,10 +419,24 @@ pub(crate) const KEYS: &[Key] = &[
         write: |c| Some(string(&c.quiet_hour.to_string())),
     },
     Key {
+        table: "resources",
+        name: "arrivals",
+        release: "v0.5",
+        takes: r#"`"7 days"` to `"3650 days"`"#,
+        unit: Some("days"),
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(days) = file.arrivals(item) {
+                config.arrivals = days;
+            }
+        },
+        write: |c| Some(string(&format!("{} days", c.arrivals))),
+    },
+    Key {
         table: "census",
         name: "canary",
         release: "v0.3",
-        takes: "array of URLs",
+        takes: "array of URLs, clearnet",
         unit: None,
         readers: &[Census],
         read: |file, item, config| {
@@ -656,12 +687,40 @@ pub(crate) const KEYS: &[Key] = &[
         },
         write: |c| Some(list(c.serve.surfaces.iter().map(|s| s.as_str()))),
     },
+    Key {
+        table: "search",
+        name: "enabled",
+        release: "v0.9",
+        takes: "boolean",
+        unit: None,
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(flag) = file.flag("search.enabled", item) {
+                config.search.enabled = flag;
+            }
+        },
+        write: |c| Some(c.search.enabled.to_string()),
+    },
+    Key {
+        table: "search",
+        name: "kinds",
+        release: "v0.9",
+        takes: r#"`"text"`, `"all"`, or an array of kinds and ranges"#,
+        unit: None,
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(kinds) = file.search_kinds(item) {
+                config.search.kinds = kinds;
+            }
+        },
+        write: |c| Some(c.search.kinds.to_string()),
+    },
 ];
 
 /// The keys and the tables (`[name]`) of later releases, each with its release: an error that names the release, not an
 /// unknown key (docs/spec/config.md#errors). An empty table sets nothing, so it is no error: `init` of a later release
 /// writes it with commented keys only.
-pub(super) const LATER: &[(&str, &str)] = &[("serve.url", "v0.9"), ("[search]", "v0.9")];
+pub(super) const LATER: &[(&str, &str)] = &[("serve.url", "v0.9")];
 
 /// The tables that hold a key of this build, each once, in the order of `KEYS`.
 pub(super) fn tables() -> Vec<&'static str> {
@@ -691,7 +750,7 @@ pub(super) fn names(table: &str) -> Vec<&'static str> {
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
 /// and for `memory`, which has no default.
 pub(super) fn default_text(path: &str) -> Option<String> {
-    let text = value(path, &Config::default())?;
+    let text = value(path, super::defaults())?;
     Some(text.trim_matches('"').to_owned())
 }
 
@@ -699,6 +758,14 @@ pub(super) fn default_text(path: &str) -> Option<String> {
 pub(super) fn value(path: &str, config: &Config) -> Option<String> {
     let key = KEYS.iter().find(|k| k.path() == path)?;
     (key.write)(config)
+}
+
+/// The value of `key` in `config` as JSON, in the words of the file; `null` for a key that is not set.
+pub(super) fn json(key: &Key, config: &Config) -> Value {
+    let line = (key.write)(config).map(|text| format!("value = {text}"));
+    line.and_then(|line| toml::from_str::<HashMap<String, Value>>(&line).ok())
+        .and_then(|mut table| table.remove("value"))
+        .unwrap_or_default()
 }
 
 /// Whether the service `service` reads the key at `path`; the whole file (`None`) reads every key.
@@ -709,7 +776,7 @@ pub(super) fn reads(service: Option<Service>, path: &str) -> bool {
 /// A string of TOML. JSON writes a subset of its basic strings for every text without the character DEL, which no value
 /// of a checked file holds.
 fn string(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
+    Value::from(text).to_string()
 }
 
 fn list<'a>(items: impl Iterator<Item = &'a str>) -> String {

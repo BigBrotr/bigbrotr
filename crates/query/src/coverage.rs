@@ -12,6 +12,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::lookup::{LookupError, RelayPlace};
 use clickhouse::Row;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -28,7 +29,8 @@ const DAY_S: u64 = 86_400;
 const TABLES: [&str; 4] = ["coverage_month", "coverage_span", "kind_day", "relay_day"];
 
 /// What one item is about.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum By {
     /// A relay and a method, in the order of the URLs (`RelayPlace`).
     #[default]

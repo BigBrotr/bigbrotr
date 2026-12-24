@@ -14,6 +14,8 @@ pub(crate) mod cursor;
 mod door;
 mod event;
 mod evidence;
+mod nip11;
+mod others;
 mod page;
 mod pages;
 pub(crate) mod registry;
@@ -23,8 +25,12 @@ mod relays;
 use std::fmt;
 
 use bigbrotr_core::EventId;
-use bigbrotr_core::doc::{ChecksDoc, EventRelaysDoc, Provenance, RelayDoc, RelaysDoc, SessionsDoc};
-use bigbrotr_core::nip19::Input;
+pub use bigbrotr_core::doc::RelayScope as Scope;
+use bigbrotr_core::doc::{
+    ChecksDoc, EventRelaysDoc, Nip11VersionDoc, Nip11VersionsDoc, Provenance, RelayCountsDoc,
+    RelayDoc, RelaysBy, RelaysDoc, SessionsDoc,
+};
+use bigbrotr_core::nip19::{Coordinate, Input};
 use bigbrotr_core::time::Time;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
@@ -46,9 +52,9 @@ pub use event::{Found, Plan};
 pub use evidence::{LimitedCount, limited_rounds};
 pub use page::EventRelayFilter;
 pub use pages::{CheckFilter, SessionFilter};
-pub use registry::{Collect, Relays};
-pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
-pub use relays::{RelayFilter, Requires, Scope, Sort};
+pub use registry::{Collect, Relays, silent};
+pub use relay::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH, silent_word};
+pub use relays::{RelayFilter, Requires, Sort, collected_relays};
 
 /// Why a lookup gives no document. Exit codes of docs/spec/cli.md#exit-codes.
 #[derive(Debug)]
@@ -137,6 +143,21 @@ pub async fn event(
     let door = door.into();
     door.within(event_in(door, input, at_ms, now_ms, Hooks::default()))
         .await
+}
+
+/// The id of the current version of `coordinate`, without the document of `event`: `NotFound` when none is stored.
+pub async fn current(
+    door: impl Into<Door<'_>>,
+    coordinate: &Coordinate,
+) -> Result<EventId, LookupError> {
+    let door = door.into();
+    door.within(async {
+        let body = Reads::of(door).await?.current(coordinate).await?;
+        let mut id = EventId([0; 32]);
+        hex::decode_to_slice(&body.id, &mut id.0).map_err(|_| LookupError::NotFound)?;
+        Ok(id)
+    })
+    .await
 }
 
 /// `event` with the hook of a test, awaited once between the look at `id_index` and the first read through it.
@@ -321,6 +342,43 @@ pub async fn checks(
     let door = door.into();
     door.within(pages::checks(door, url, filter, limit, after, now_ms))
         .await
+}
+
+/// The number of relays of `filter` at `now_ms` per value of `by`, from the rows and by the rules of `relays`
+/// (docs/spec/api.md#res-relays).
+pub async fn relay_counts(
+    door: impl Into<Door<'_>>,
+    collect: &Collect,
+    filter: &RelayFilter,
+    by: RelaysBy,
+    now_ms: i64,
+) -> Result<RelayCountsDoc, LookupError> {
+    let door = door.into();
+    door.within(relays::relay_counts(door, collect, filter, by, now_ms))
+        .await
+}
+
+/// The page of the versions of the NIP-11 document of the relay of `url` (`-/nip11`), the one it gave last first.
+pub async fn nip11(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    limit: usize,
+    after: Option<&str>,
+    now_ms: i64,
+) -> Result<Nip11VersionsDoc, LookupError> {
+    let door = door.into();
+    door.within(nip11::page(door, url, limit, after, now_ms))
+        .await
+}
+
+/// The version `sha256` of the NIP-11 document of the relay of `url`; `NotFound` when this relay never gave it.
+pub async fn nip11_version(
+    door: impl Into<Door<'_>>,
+    url: &RelayUrl,
+    sha256: [u8; 32],
+) -> Result<Nip11VersionDoc, LookupError> {
+    let door = door.into();
+    door.within(nip11::one(door, url, sha256)).await
 }
 
 /// The page of the sessions of the address of `url` (`-/sessions`), newest first, with the window rule of `checks`.

@@ -274,7 +274,7 @@ async fn tick_names_the_lock_it_waits_for() {
             (value.is_some(), value.is_some())
         );
         let rows = crate::status::read(&mut reader, at(now)).await.unwrap();
-        let verdict = crate::status::build(&rows, &derived(), now)
+        let verdict = crate::status::build(&rows, &derived().limits(), now)
             .unwrap()
             .doc
             .verdict;
@@ -306,7 +306,7 @@ async fn governor_row_with_no_collect() {
         let g = rows.governor.as_ref().unwrap();
         assert_eq!((g.at, g.stages.get("collect")), (at(now), None));
         assert!(g.disk_free > 0, "{g:?}");
-        let doc = status::build(&rows, &m.derived, now).unwrap().doc;
+        let doc = status::build(&rows, &m.derived.limits(), now).unwrap().doc;
         assert_eq!(doc.roles.collect, None);
         assert_eq!(doc.verdict.state, bigbrotr_core::doc::VerdictState::Ok);
         assert_eq!(firing(&db).await, Vec::<String>::new());
@@ -383,7 +383,7 @@ async fn tick_writes_its_row() {
             .iter()
             .map(|g| g["id"].as_str().unwrap())
             .collect();
-        assert_eq!(gaps, ["backup", "notify", "heartbeat"]);
+        assert_eq!(gaps, ["backup", "notify", "heartbeat", "ranking"]);
         let r = stored_row(&db, "RoleDown").await;
         match down {
             None => assert_eq!((r.state, r.since), (alert_state::State::Resolved, None)),
@@ -573,7 +573,8 @@ async fn state_survives_a_restart() {
 // alerts::backup_rules_read_the_jobs. Property: with a backup target and no backup, maintain writes the first sight of
 // the target, and `BackupLate` counts 26 h from it, also after a restart; with a backup run that ended 27 h ago it
 // fires, with the value in hours, and the end of a later run resolves it. A chain that a failed verify marked bad fires
-// `BackupVerifyFailed` until the mark goes. Without a target neither rule has a row and no first sight is written.
+// `BackupVerifyFailed` until the mark goes; partitions that a verify leaves with no proof for 34 days fire `BackupLate`,
+// with their count, until a verify leaves none. Without a target neither rule has a row and no first sight is written.
 // Source of truth: docs/spec/flow.md#alerts (`BackupLate`, `BackupVerifyFailed`), docs/spec/data.md#postgresql ("Backup
 // runs"), the rows planted here by SQL.
 #[tokio::test]
@@ -657,6 +658,32 @@ async fn backup_rules_read_the_jobs() {
         .await
         .unwrap();
     run(&mut m, late + 40_000).await;
+    assert_eq!(firing(&db).await, Vec::<String>::new());
+
+    let verified = async |oldest_ms: i64, n: u64| {
+        let cycle = serde_json::json!({
+            "cycle": 1, "done": 3, "total": 5, "unproven": n, "oldest_ms": oldest_ms, "late": n,
+        });
+        let end = serde_json::json!({ "cycle": cycle, "waits": null, "error": null }).to_string();
+        pg.execute(
+            "INSERT INTO job (name, args, state, started, ended, checkpoint) \
+             VALUES ('backup', '{\"by\": \"backup verify\"}', 'done', $1, $1, $2::text::jsonb)",
+            &[&at(late), &end],
+        )
+        .await
+        .unwrap();
+    };
+    verified(late - 34 * 24 * HOUR, 2).await;
+    run(&mut m, late + 50_000).await;
+    assert_eq!(firing(&db).await, ["BackupLate"]);
+    assert_eq!(
+        stored_row(&db, "BackupLate").await.value.as_deref(),
+        Some(
+            "2 partitions of the backup have had no passed proof for 33 days, the first of them for 34"
+        )
+    );
+    verified(late, 0).await;
+    run(&mut m, late + 60_000).await;
     assert_eq!(firing(&db).await, Vec::<String>::new());
     unlock(m).await;
 }
@@ -1071,7 +1098,7 @@ async fn restarts_of_maintain_stop_the_heartbeat() {
     let rows = crate::status::read(&mut Coordination::connect(&url).await.unwrap(), at(NOW))
         .await
         .unwrap();
-    let view = crate::status::build(&rows, &derived(), NOW).unwrap();
+    let view = crate::status::build(&rows, &derived().limits(), NOW).unwrap();
     assert_eq!(view.doc.verdict.reason.as_deref(), Some("RoleDown"));
     let targets = || courier(Some(hook.clone()), Some(beats.clone()));
     let mut m = maintain(&db, &url, targets()).await;
@@ -1159,8 +1186,8 @@ async fn a_prune_is_no_alert() {
     assert!(idle(&m.courier) && got.try_recv().is_err());
 
     drop(life);
-    let reader = Coordination::connect(&db.postgres_url()).await.unwrap();
-    while reader
+    while db
+        .store()
         .roles_alive()
         .await
         .unwrap()
@@ -1726,7 +1753,7 @@ async fn no_actor_ends_the_alert() {
 
 /// The lines of the log that this thread wrote since the last call, at `info` and above; the first call sets the
 /// subscriber of the process. A test here runs on one thread, so they are the lines of its ticks.
-fn log_lines() -> Vec<String> {
+pub(in crate::maintain) fn log_lines() -> Vec<String> {
     use std::cell::RefCell;
     use std::io::Write;
     use std::sync::Once;
@@ -1919,7 +1946,7 @@ async fn keep_announcement() {
         m.status(at(NOW), State::Idle).await;
         let view = crate::status::view(
             &db.postgres_url(),
-            &derived(),
+            &derived().limits(),
             crate::status::tests::no_file(),
             NOW,
         )
@@ -1972,7 +1999,7 @@ async fn keep_announcement() {
 }
 
 // alerts::setup_gaps_do_not_set_verdict. Property: maintain on an installation with no backup target and no alert files
-// leaves the three gaps for `status`, whose verdict is `ok` and whose `setup` line names them; `BackupLate` is not
+// leaves the four gaps for `status`, whose verdict is `ok` and whose `setup` line names them; `BackupLate` is not
 // evaluated; and `doctor`, which reads the gaps from its own environment, prints the same line, with no warning and no
 // problem for them. With every part set neither prints a line. Source of truth: docs/spec/deploy.md#setup-gaps ("a gap
 // never sets the verdict") and docs/spec/cli.md#doctor (`setup`).
@@ -1986,16 +2013,25 @@ async fn setup_gaps_do_not_set_verdict() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     m.tick(at(NOW)).await;
     unlock(m).await;
-    let v = crate::status::view(&url, &derived(), crate::status::tests::no_file(), NOW)
-        .await
-        .ok()
-        .unwrap();
+    let v = crate::status::view(
+        &url,
+        &derived().limits(),
+        crate::status::tests::no_file(),
+        NOW,
+    )
+    .await
+    .ok()
+    .unwrap();
     assert_eq!(v.doc.verdict.state, VerdictState::Ok);
     assert_eq!(v.doc.alerts, Some(Vec::new()));
     assert!(stored(&db).await.iter().all(|r| r.alert != "BackupLate"));
+    // The gaps can take two lines of a terminal; the page that says how to close them comes last.
     let line = |text: String| {
-        let line = text.lines().find(|l| l.trim_start().starts_with("setup"));
-        line.map(str::to_owned)
+        let (_, setup) = text.split_once("setup")?;
+        let (gaps, page) = setup.split_once("how: ").unwrap();
+        let page = page.split_whitespace().next().unwrap();
+        let gaps = gaps.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some(format!("{gaps} how: {page}"))
     };
     let doctor = async |setup| {
         let facts = Facts {
@@ -2005,18 +2041,15 @@ async fn setup_gaps_do_not_set_verdict() {
         let doc = doctor::run(db.store(), false, &facts).await.unwrap();
         (doc.summary.warn, doc.summary.fail, doc)
     };
-    let (gaps, _) = crate::config::setup_gaps(|_| None);
+    let (gaps, _) = crate::config::setup_gaps(|_| None, false);
     let (warn, fail, with_gaps) = doctor(gaps).await;
     let (no_warn, no_fail, whole) = doctor(Vec::new()).await;
     assert_eq!((warn, fail), (no_warn, no_fail));
     for style in [&PIPE, &TTY] {
         let shown = line(render::doctor::doctor(&with_gaps, style)).unwrap();
         let status = line(render::status::status(&v.doc, style)).unwrap();
-        assert_eq!(
-            shown.split_whitespace().collect::<Vec<_>>(),
-            status.split_whitespace().collect::<Vec<_>>()
-        );
-        for gap in ["backup none", "notify off", "heartbeat off"] {
+        assert_eq!(shown, status);
+        for gap in ["backup none", "notify off", "heartbeat off", "ranking off"] {
             assert!(shown.contains(gap), "{shown}");
         }
         assert_eq!(line(render::doctor::doctor(&whole, style)), None);

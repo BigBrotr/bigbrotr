@@ -1,38 +1,31 @@
-//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here as a user whose statements may
+//! A slice that does not fit is cut (docs/spec/statistics.md#slice-cut): the jobs run here with statements that may
 //! take little memory, so the real engine refuses a real slice.
 
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::pin::{Pin, pin};
+use std::time::Duration;
 
+use bigbrotr_jobs::stats::day;
 use bigbrotr_jobs::stats::run::place::{self, Target};
 use bigbrotr_jobs::stats::run::{Session, Slice, Sliced, sliced};
-use bigbrotr_jobs::stats::{day, monthly};
 use bigbrotr_store::Store;
 use tokio_postgres::Client;
 
+use crate::authors::three_days;
 use crate::day_job::{all_at, bounds, session as pg, working};
 use crate::monthly::{self as months, TABLE};
-use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
+use crate::overlap::{REPLICATION, REPLICATION_DIRECT};
+use crate::rig::{self, D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const LOWEST: [u8; 32] = [0; 32];
 const HIGHEST: [u8; 32] = [0xff; 32];
 
-/// A store of `rig` as a user of this test with every right on its database and `settings`, two threads and an exact
-/// count of the memory: with the threads of the host a statement takes more, and by up to 4 MiB each unseen.
+/// A store of `rig` whose jobs run under `settings`, with two threads and an exact count of the memory: with the
+/// threads of the host a statement takes more, and by up to 4 MiB each unseen.
 pub(crate) async fn limited(rig: &Rig, settings: &str) -> Store {
-    let user = jobs(rig);
-    let db = rig.db.name();
-    let password = rig.db.clickhouse_password();
-    rig.ch(&format!(
-        "CREATE USER {user} IDENTIFIED BY '{password}' \
-         SETTINGS max_threads = 2, max_untracked_memory = 0, {settings}"
-    ))
-    .await;
-    rig.ch(&format!("GRANT ALL ON {db}.* TO {user}")).await;
-    // The tick of the governor reads the disks and the parts of the server.
-    rig.ch(&format!("GRANT SELECT ON system.* TO {user}")).await;
-    rig.db.store_as(&user).await
+    let settings = format!("max_threads = 2, max_untracked_memory = 0, {settings}");
+    rig.db.store_limited(&settings).await
 }
 
 /// The memory of one statement, with the spill at half of it (docs/spec/flow.md#jobs-limits).
@@ -44,7 +37,7 @@ pub(crate) fn memory(bytes: u64) -> String {
     )
 }
 
-/// The user of `limited`.
+/// The profile of `limited`.
 pub(crate) fn jobs(rig: &Rig) -> String {
     format!("{}_jobs", rig.db.name())
 }
@@ -126,13 +119,13 @@ async fn sums(rig: &Rig) -> Vec<String> {
     out
 }
 
-/// `n` events of the insert day `D` with `tags` tags each, the second and the author of each one by its `number`, seen
-/// on two relays. The ids end in zero bytes.
-async fn heavy(rig: &Rig, n: u64, tags: u64, second: &str, author: &str) {
+/// `n` events of the insert day `D` with a tag each, the second and the author of each one by its `number`, seen on two
+/// relays. The ids end in zero bytes.
+async fn heavy(rig: &Rig, n: u64, second: &str, author: &str) {
     rig.ch(&format!(
         "INSERT INTO events (kind, pubkey, created_at, id, tags, content_len, level, ins) \
          SELECT 1, toFixedString(char({author}), 32), {second}, toFixedString(unhex(hex(sipHash128(number))), 32), \
-                arrayMap(x -> ['p', hex(sipHash128(number, x))], range({tags})), 1, 'full', {D} FROM numbers({n})"
+                [['p', hex(sipHash128(number, 1))]], 1, 'full', {D} FROM numbers({n})"
     ))
     .await;
     rig.ch(&format!(
@@ -150,44 +143,38 @@ async fn pass(rig: &Rig, store: &Store) -> Result<(), bigbrotr_jobs::Error> {
         .map(|_| ())
 }
 
-// Property: a day whose bodies do not fit one statement gives the working tables of the pass with no limit, though each
+// Property: a day whose pairs do not fit one statement gives the working tables of the pass with no limit, though each
 // cut falls inside the events of one author and of both relays, and some inside one second: the whole slice fails with
-// code 241, and the statements that end well name parts that do not overlap and hold each event once. Source of truth:
-// the pass with no limit, the number of the events written here, and `system.query_log`.
+// code 241, and the statements that end well name parts that do not overlap and hold each pair once. Source of truth:
+// the pass with no limit, the number of the pairs written here, and `system.query_log`.
 #[tokio::test]
 async fn slice_over_the_limit_is_cut() {
     let rig = Rig::new().await;
     heavy(
         &rig,
-        6_000,
-        100,
+        60_000,
         &format!("{T} + 3600 * (number % 3)"),
         "number % 2 + 1",
     )
     .await;
     pass(&rig, rig.db.store()).await.unwrap();
     let whole = sums(&rig).await;
-    let uncut = sent(&rig, "day_new", 2).await.len();
-    assert_eq!(uncut, 2);
+    let uncut = sent(&rig, "day_pairs", 1).await.len();
+    assert_eq!(uncut, 1);
 
-    let store = limited(&rig, &memory(40_000_000)).await;
+    let store = limited(&rig, &memory(20_000_000)).await;
     pass(&rig, &store).await.unwrap();
     assert_eq!(sums(&rig).await, whole);
 
-    let sent = sent(&rig, "day_new", uncut + 5).await;
-    // The last send of a pass is that of the kinds whose content is not read, and no event here has one.
-    let ([.., others], [first, rest @ .., last]) = sent.split_at(uncut) else {
+    let sent = sent(&rig, "day_pairs", uncut + 5).await;
+    let [first, rest @ ..] = &sent[uncut..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(
-        [(others.code, others.rows), (last.code, last.rows)],
-        [(0, 0); 2]
-    );
     assert_eq!(first.code, 241);
     assert_eq!(slice(&first.query), Slice::new(T, T + 3 * 3_600 - 1));
     let done: Vec<&Sent> = rest.iter().filter(|s| s.code == 0).collect();
     assert!(rest.iter().all(Sent::whole_or_cut), "{rest:?}");
-    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 6_000);
+    assert_eq!(done.iter().map(|s| s.rows).sum::<u64>(), 120_000);
     let slices: Vec<Slice> = done.iter().map(|s| slice(&s.query)).collect();
     apart(&slices);
     assert!(
@@ -196,31 +183,27 @@ async fn slice_over_the_limit_is_cut() {
     );
 }
 
-// Property: 5,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
+// Property: 40,000 events with one `created_at`, the last one that a relay can send, give the rows of one slice when that
 // slice does not fit: its parts are ranges of the ids that leave none between them. Source of truth: the pass with no
 // limit, and `system.query_log`.
 #[tokio::test]
 async fn one_second_is_cut_by_id() {
     let rig = Rig::new().await;
-    heavy(&rig, 5_000, 100, "18446744073709551615", "1").await;
+    heavy(&rig, 40_000, "18446744073709551615", "1").await;
     pass(&rig, rig.db.store()).await.unwrap();
     let whole = sums(&rig).await;
 
-    let store = limited(&rig, &memory(40_000_000)).await;
+    let store = limited(&rig, &memory(20_000_000)).await;
     pass(&rig, &store).await.unwrap();
     assert_eq!(sums(&rig).await, whole);
 
-    let sent = sent(&rig, "day_new", 6).await;
-    let [_, others, first, rest @ .., last] = &sent[..] else {
+    let sent = sent(&rig, "day_pairs", 5).await;
+    let [_, first, rest @ ..] = &sent[..] else {
         panic!("{sent:?}");
     };
-    assert_eq!(
-        [(others.code, others.rows), (last.code, last.rows)],
-        [(0, 0); 2]
-    );
     assert_eq!(first.code, 241);
     let done = rest.iter().filter(|s| s.code == 0);
-    assert_eq!(done.clone().map(|s| s.rows).sum::<u64>(), 5_000);
+    assert_eq!(done.clone().map(|s| s.rows).sum::<u64>(), 80_000);
     let slices: Vec<Slice> = done.map(|s| slice(&s.query)).collect();
     apart(&slices);
     assert_eq!((slices[0].i, slices[slices.len() - 1].j), (LOWEST, HIGHEST));
@@ -256,9 +239,11 @@ async fn one_event_over_the_limit_fails_the_pass() {
     assert!(error.contains("Code: 241."), "{error}");
     assert_eq!(rig.checkpoints().await, all_at(D - 1));
 
-    let user = jobs(&rig);
-    rig.ch(&format!("ALTER USER {user} SETTINGS max_memory_usage = 0"))
-        .await;
+    rig.ch(&format!(
+        "ALTER SETTINGS PROFILE {} SETTINGS max_memory_usage = 0",
+        jobs(&rig)
+    ))
+    .await;
     let report = day::run(rig.job_on(&store), after(D), ONE).await;
     assert!(report.unwrap().unwrap().failed.is_empty());
     assert_eq!(rig.checkpoints().await, all_at(D));
@@ -388,7 +373,7 @@ async fn failed_slice_leaves_no_row() {
     // The last row takes 286 MB for the whole slice, and half of it for a half. One thread: the row is in the last block.
     let store = limited(&rig, "max_memory_usage = 250000000").await;
     rig.ch(&format!(
-        "ALTER USER {} MODIFY SETTINGS max_threads = 1",
+        "ALTER SETTINGS PROFILE {} MODIFY SETTINGS max_threads = 1",
         jobs(&rig)
     ))
     .await;
@@ -459,7 +444,7 @@ async fn other_error_is_sent_once() {
     rig.ch("ALTER TABLE relay_month ADD CONSTRAINT held CHECK relay > 100")
         .await;
     let session = Session::open(rig.job()).await.unwrap();
-    let refused = monthly::run(rig.job(), &session, TABLE, 202_611, 1).await;
+    let refused = rig::month(rig.job(), &session, TABLE, 202_611, 1).await;
     let refused = refused.unwrap_err().to_string();
     assert!(refused.contains("Code: 469."), "{refused}");
     assert_eq!(months::state(&rig).await.1, "failed");
@@ -481,4 +466,72 @@ async fn end_of(rig: &Rig, name: &str) {
         .await
         .unwrap();
     assert_eq!(ended.len(), 1);
+}
+
+/// The day job of one insert day on a workload of `slots` CPU slots, while a join of all sightings runs in the same
+/// workload again and again. Each statement of both ends, the job used the workload, and `replication` is the direct
+/// query.
+async fn day_job_in(slots: u8) {
+    let rig = Rig::new().await;
+    rig.write(&three_days()).await;
+    let workload = format!("{}_slots", rig.db.name());
+    rig.ch(&format!(
+        "CREATE WORKLOAD {workload} IN all SETTINGS max_concurrent_threads = {slots}"
+    ))
+    .await;
+    let settings = format!("max_threads = 8, workload = '{workload}'");
+    let store = rig.db.store_limited(&settings).await;
+    let (ended, end) = tokio::sync::watch::channel(false);
+    let job = async {
+        let report = day::run(rig.job_on(&store), after(D), ONE).await;
+        ended.send_replace(true);
+        report
+    };
+    let beside = async {
+        let pairs = "SELECT a.relay, b.relay, count() FROM sightings AS a INNER JOIN sightings AS b USING (id) \
+                     GROUP BY ALL ORDER BY ALL FORMAT Null";
+        let mut ran = 0;
+        while !*end.borrow() {
+            store.clickhouse().query_raw(pairs).execute().await.unwrap();
+            ran += 1;
+        }
+        ran
+    };
+    // Far above the time of the job: only a statement that stands gets there.
+    let both = async { tokio::join!(job, beside) };
+    let both = tokio::time::timeout(Duration::from_secs(300), Box::pin(both)).await;
+    rig.ch(&format!("DROP WORKLOAD {workload}")).await;
+    let (report, ran) = both.unwrap_or_else(|_| panic!("{slots} slots: a statement stands"));
+    let report = report.unwrap().unwrap();
+    assert!(report.failed.is_empty(), "{:?}", report.failed);
+    assert_eq!(rig.checkpoints().await, all_at(D));
+    assert!(ran > 0);
+    rig.ch("SYSTEM FLUSH LOGS").await;
+    let used = format!(
+        "SELECT uniqExact(Settings['workload']), any(Settings['workload']) FROM system.query_log \
+         WHERE current_database = '{}' AND type = 'QueryFinish' AND query_kind = 'Insert' \
+           AND has(tables, '{0}.day_new')",
+        rig.db.name()
+    );
+    assert_eq!(rig.read(&used).await, [format!("1 {workload}")]);
+    let at = |sql: &str| sql.replace("{x}", &D.to_string());
+    assert_eq!(
+        rig.read(&at(REPLICATION)).await,
+        rig.read(&at(REPLICATION_DIRECT)).await
+    );
+}
+
+// Property: every statement of the day job ends in a workload of one CPU slot, with another statement of the workload
+// beside it: one that waits for a slot that it holds itself would never end. Source of truth: the direct query over
+// `sightings`, the checkpoints of the job, and the workload of each statement in `system.query_log`;
+// docs/spec/flow.md#jobs-limits.
+#[tokio::test]
+async fn day_job_ends_in_one_slot() {
+    Box::pin(day_job_in(1)).await;
+}
+
+// Property: as `day_job_ends_in_one_slot`, with the two slots that `jobs` has on a host of 8 cores.
+#[tokio::test]
+async fn day_job_ends_in_two_slots() {
+    Box::pin(day_job_in(2)).await;
 }

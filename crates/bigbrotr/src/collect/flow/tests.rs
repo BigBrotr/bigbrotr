@@ -19,7 +19,7 @@ use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Dns, Guard, Resolve};
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_replay::fixtures::{SYNTHETIC_BASE, sized_at, synthetic, synthetic_at};
-use bigbrotr_replay::{Config, Hostile, Rate, Refusal};
+use bigbrotr_replay::{Config, Hostile, RATE_NOTICE, Rate, Refusal};
 use bigbrotr_store::chain as store_chain;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::fallback;
@@ -41,7 +41,7 @@ use super::super::StoreIds;
 use super::super::admit::{self, Admission};
 use super::super::evidence::Evidence;
 use super::super::metrics;
-use super::super::rows::Board;
+use super::super::rows::{Board, Rows};
 use super::*;
 use crate::config;
 use crate::date::now_ms;
@@ -964,7 +964,9 @@ struct Role {
     saw: mpsc::UnboundedReceiver<Saw>,
     times: mpsc::Sender<SystemTime>,
     ticked: mpsc::UnboundedReceiver<()>,
-    flow: tokio::task::JoinHandle<(Rows, Result<Schema, std::borrow::Cow<'static, str>>)>,
+    /// The end of the write of the relay rows of each tick.
+    wrote: watch::Receiver<Option<SystemTime>>,
+    flow: tokio::task::JoinHandle<(Writing, Result<Schema, std::borrow::Cow<'static, str>>)>,
     /// What the flow asks of the role at a read of the schema lock: the pause, or the end with no clean stop.
     asked: oneshot::Receiver<Asked>,
     /// The chain in flight, as the writer publishes it to the governor.
@@ -1056,6 +1058,7 @@ impl Role {
         let out = ChainOut {
             cold: writer.cold(),
             acks: acks.clone(),
+            times: writer.chain_times(),
             running: writer.chain_running(),
             cold_per_relay: wiring.cold_per_relay,
         };
@@ -1116,7 +1119,7 @@ impl Role {
         schema.away = away;
         let rows = Rows::start(
             Coordination::connect(pg).await.unwrap(),
-            shared.table.clone(),
+            (shared.table.clone(), shared.asks.clone()),
             board.clone(),
             Arc::clone(&actors),
             shares.clone(),
@@ -1145,6 +1148,7 @@ impl Role {
         );
         let (times, times_rx) = mpsc::channel(1);
         let (done, ticked) = mpsc::unbounded_channel();
+        let wrote = flow.rows.done();
         let flow = tokio::spawn(flow.run(
             db.store_on("collect", pg).await,
             schema,
@@ -1164,6 +1168,7 @@ impl Role {
             saw,
             times,
             ticked,
+            wrote,
             flow,
             asked,
             running,
@@ -1214,8 +1219,18 @@ impl Role {
             .collect()
     }
 
-    /// One tick at `at`, to its end.
+    /// One tick at `at`, to its end and that of the write of its relay rows.
     async fn tick(&mut self, at: SystemTime) {
+        self.wrote.mark_unchanged();
+        self.heartbeat(at).await;
+        tokio::time::timeout(DEADLINE, self.wrote.changed())
+            .await
+            .expect("the relay rows of the tick were not written in time")
+            .unwrap();
+    }
+
+    /// One tick at `at`, to its end: the write of its relay rows can go on.
+    async fn heartbeat(&mut self, at: SystemTime) {
         self.times.send(at).await.unwrap();
         tokio::time::timeout(DEADLINE, self.ticked.recv())
             .await
@@ -1529,16 +1544,24 @@ async fn announced(clock: &Manual) {
         .unwrap();
 }
 
-/// The sessions of the roles that hold an advisory lock in shared mode in this database, by pid with their application
-/// name: only the schema lock is taken in that mode (docs/spec/deploy.md#upgrade). An epoch transaction holds it too,
-/// for its `batch` row (trigger batch_fence), on the writer's connection, which has no name: it is no hold of a role.
+/// The condition that the row `l` of `pg_locks` is the schema lock of this database, whose key `SCHEMA_KEY` is `$1`, in
+/// shared mode, held or asked for (docs/spec/deploy.md#upgrade). The mode alone does not tell it: a collect that waits
+/// holds `prune_waits` in that mode too (docs/spec/flow.md#late-role).
+const SCHEMA_SHARED: &str = "l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.objsubid = 1 \
+     AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+     AND ((l.classid::bigint << 32) | l.objid::bigint) = $1";
+
+/// The sessions of the roles that hold the schema lock in shared mode, by pid with their application name. An epoch
+/// transaction holds it too, for its `batch` row (trigger batch_fence), on the writer's connection, which has no name:
+/// it is no hold of a role.
 async fn shared_holders(db: &TempDb) -> Vec<(i32, String)> {
     db.postgres()
         .query(
-            "SELECT l.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
-             WHERE l.locktype = 'advisory' AND l.mode = 'ShareLock' AND l.granted AND a.application_name <> '' \
-             AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) ORDER BY l.pid",
-            &[],
+            &format!(
+                "SELECT l.pid, a.application_name FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
+                 WHERE {SCHEMA_SHARED} AND l.granted AND a.application_name <> '' ORDER BY l.pid"
+            ),
+            &[&SCHEMA_KEY],
         )
         .await
         .unwrap()
@@ -1931,15 +1954,13 @@ async fn lost_schema_lock_taken_again() {
     assert_eq!(doc.applied.len(), 1, "migrate applied after the release");
 }
 
-/// The advisory locks in shared mode in this database, granted or asked for: only the schema lock is taken in that mode
-/// (docs/spec/deploy.md#upgrade).
+/// How many sessions hold the schema lock in shared mode or ask for it.
 async fn shared_requests(db: &TempDb) -> u64 {
     let n: i64 = db
         .postgres()
         .query_one(
-            "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND mode = 'ShareLock' \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
-            &[],
+            &format!("SELECT count(*) FROM pg_locks l WHERE {SCHEMA_SHARED}"),
+            &[&SCHEMA_KEY],
         )
         .await
         .unwrap()
@@ -1952,11 +1973,11 @@ async fn shared_requests(db: &TempDb) -> u64 {
 // among the holders (docs/spec/deploy.md#upgrade, step 4). A session holds the schema lock in exclusive mode, as
 // `migrate` does while it applies, and a `migrate` waits with its live announcement: each tick reads the row and the
 // next tick goes in; a role that asked for the lock at a tick would wait behind the exclusive hold, so the third tick
-// would never go in. Once that `migrate` gives up and deletes the row, the next tick ends the wait. Hostile: a row
-// that a killed `migrate` left (written by SQL) ends the wait at the first tick. Race: the ticks come while `migrate`
-// waits. Restricted: the stores of the wait are the ClickHouse user `collect`. Sources of truth: pg_locks; the
-// `migrate` of the store with one file more than this binary; the key of the schema lock as #624 names it,
-// 0x6262736368656d61 ("bbschema").
+// would never go in. Once that `migrate` gives up and deletes the row, the next tick ends the wait, and the sign of life
+// that it returns, a session of the role, is open while the locks are read. Hostile: a row that a killed `migrate` left
+// (written by SQL) ends the wait at the first tick. Race: the ticks come while `migrate` waits. Restricted: the stores
+// of the wait are the ClickHouse user `collect`. Sources of truth: pg_locks; the `migrate` of the store with one file
+// more than this binary; the key of the schema lock as #624 names it, 0x6262736368656d61 ("bbschema").
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn paused_role_waits_without_the_lock() {
     let db = TempDb::new().await;
@@ -2017,16 +2038,19 @@ async fn paused_role_waits_without_the_lock() {
         .unwrap()
         .unwrap_err();
     assert_eq!(e.exit_code(), 1, "{e}");
-    tokio::time::timeout(DEADLINE, async {
-        for n in 3.. {
+    let sign = tokio::time::timeout(DEADLINE, async {
+        let mut n = 3;
+        loop {
             tokio::select! {
-                _ = &mut wait => return,
+                sign = &mut wait => return sign,
                 sent = ticks.send(at(n)) => sent.unwrap(),
             }
+            n += 1;
         }
     })
     .await
     .expect("the wait ends at a tick after the announcement is gone");
+    let _sign = sign.expect("the wait ends with a sign of life");
     assert_eq!(shared_requests(&db).await, 0);
     db.postgres()
         .execute("SELECT pg_advisory_unlock($1)", &[&key])
@@ -2609,7 +2633,7 @@ async fn host_pause_shared() {
     // PostgreSQL refuses connections and ends collect's: the relay of the host c refuses a history request.
     role.spawn(later, &urls[3]);
     role.live(later, Status::Open).await;
-    net.set_hostile(2, Some(Hostile::Refuse(Refusal::Notice)))
+    net.set_hostile(2, Some(Hostile::Refuse(Refusal::Notice(RATE_NOTICE))))
         .unwrap();
     db.allow_connections(false).await;
     db.postgres()
@@ -2727,11 +2751,11 @@ async fn live_permits_wait_for_their_epoch() {
 }
 
 // Property: a chain that a lock holds shows in the governor by its age alone: with no epoch in flight a tick is calm; a
-// tick just before the epoch in flight is half an epoch old keeps the credit (the dead band), and the next one has L
+// tick just before the epoch in flight is an epoch old keeps the credit (the dead band), and the next one has L
 // above 0.5 in the `governor` row and the credit halved; after the lock the credit climbs again. Source of truth:
-// docs/spec/flow.md#governor (L: the longer of the median chain time of the epochs acknowledged since the tick before
-// and the age of the chain in flight at the tick, / the epoch length; above 0.5 is hot, and a hot tick halves the
-// credit; below 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1
+// docs/spec/flow.md#governor (L: the longer of the median chain time of the last 6 epochs acknowledged and half the age
+// of the chain in flight at the tick, / the epoch length; above 0.5 is hot, and a hot tick halves the credit; below
+// 0.25 is calm, and a calm tick adds 5% of the cap), the epoch of 2 s, the credit counted by hand from 1
 // MiB; the lock waiter in `pg_locks`, which says that the epoch in flight is held; the take of that epoch, which is the
 // instant of the chain clock that sealed it. Hostile: a second session holds `LOCK TABLE batch` while collect writes.
 // The chain clock is a `Manual` that the test moves, so no epoch ends before the lock: the chain time of an epoch is
@@ -2822,8 +2846,8 @@ async fn governor_sees_a_stalled_chain() {
             );
             credit = raised.credit;
         }
-        // Just before the chain is half an epoch old: the dead band, the credit stays.
-        let dead_band = taken + governor::EPOCH_MIN / 2 - Duration::from_millis(1);
+        // Just before the chain is an epoch old: the dead band, the credit stays.
+        let dead_band = taken + governor::EPOCH_MIN - Duration::from_millis(1);
         let Some((before, dead)) = role.try_alone(&db, dead_band).await else {
             continue;
         };
@@ -3122,6 +3146,7 @@ fn config_with(resources: &str) -> config::Derived {
 
 mod alerts;
 mod chain;
+mod counts;
 mod dedupe;
 mod evidence;
 mod hold;

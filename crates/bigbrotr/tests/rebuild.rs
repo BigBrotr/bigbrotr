@@ -814,18 +814,33 @@ async fn statistics_from_the_record() {
     assert!(lines[5].starts_with("relay_day\trebuilt\t3\t"), "{text}");
     assert!(lines[5].ends_with(&format!("\t1\t{day}\t8")), "{text}");
 
-    let out = with_go_ahead(&db, &collect, &["rebuild", "follows", "--json"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "active_authors", "--json"]).await;
     assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
-    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild current");
-    let out = with_go_ahead(&db, &collect, &["rebuild", "current", "-q"]).await;
+    assert_eq!(json(&out)["fix"][0], "bigbrotr rebuild author_day");
+    let out = with_go_ahead(&db, &collect, &["rebuild", "author_day", "-q"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    let out = with_go_ahead(&db, &collect, &["rebuild", "follows"]).await;
+    let out = with_go_ahead(&db, &collect, &["rebuild", "active_authors"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let text = String::from_utf8(out.stdout).unwrap();
     // The refused run began too.
     assert!(text.contains(" · in one step\n"), "{text}");
-    assert!(text.ends_with(&format!("\t{day}\t0\n")), "{text}");
+    let count = rows(&db, "SELECT toString(count()) FROM active_authors").await;
+    let end = format!("\t{day}\t{}\n", count.first().unwrap());
+    assert!(text.ends_with(&end), "{text}");
 
+    // The events of a month hold the causes of their removals, so a monthly table is made from three tables more.
+    const MADE_FROM: [&[&str]; 3] = [
+        &["rebuild", "current", "-q"],
+        &["rebuild", "deletion", "-q"],
+        &["rebuild", "write_relay_span", "-q"],
+    ];
+    for of in MADE_FROM {
+        let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
+        assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+        assert_eq!(json(&out)["fix"][0], format!("bigbrotr rebuild {}", of[1]));
+        let out = with_go_ahead(&db, &collect, of).await;
+        assert_eq!(out.status.code(), Some(0), "{of:?}: {}", stderr(&out));
+    }
     let out = with_go_ahead(&db, &collect, &["rebuild", "overlap", "--json"]).await;
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let doc = json(&out);
@@ -1684,6 +1699,7 @@ async fn maintained(db: &TempDb, now: SystemTime) {
         store: db.store(),
         postgres_url: &url,
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     };
     while let Some(report) = statistics::trigger(job, now, 1_000_000).await.unwrap() {
         assert!(report.failed.is_empty(), "{:?}", report.failed);
@@ -1740,10 +1756,7 @@ async fn relay_map_undo() {
     let folder = |name: &str| home.join(name).to_str().unwrap().to_owned();
     let (apart, alias) = (folder("apart"), folder("alias"));
     // An insert day can be exported when its statistics have ended.
-    let ended = format!(
-        "INSERT INTO derived_state VALUES ('relay_span', {INS}, 1, 1, NULL, [], 'ok', now64(3))"
-    );
-    record::ch(&source, &ended).await;
+    maintained(&source, now).await;
     exits_0(&source, &["export", "--out", &apart]).await;
     let confirm = format!("--confirm={B}");
     let registry = "SELECT concat(id, ' ', url, ' ', coalesce(alias_of, 0)) FROM relay ORDER BY id";
@@ -1805,7 +1818,10 @@ async fn relay_map_undo() {
         let before = rows(db, sums).await;
         let decide = [&["relay", "alias", B], args, &[&confirm]].concat();
         let said = exits_0(db, &decide).await;
-        let version = format!("relay map version {} at the next day pass", map.len());
+        let version = format!(
+            "\tthe counts say it from the next day pass\trelay map version {}\n",
+            map.len()
+        );
         assert!(said.contains(&version), "{said}");
         exits_0(db, &["rebuild", "relay_day"]).await;
         maintained(db, now).await;

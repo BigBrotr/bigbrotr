@@ -1,14 +1,16 @@
 //! The texts of `init` for people (docs/spec/cli.md#init): the facts of the machine, the summary, what was written and
 //! the commands to run next.
 
-use super::answers::Draft;
 use super::{Host, InitDoc, SecretsDoc, cores_text};
 use crate::cli::Style;
 use crate::config::HistoryDownload;
 use crate::config::size;
+use crate::deploy::owner::Owner;
 use crate::doc::EstimateDoc;
 use crate::machine::Disk;
-use crate::render::form::{DOT, about_bytes, disk_size, gb1, millions, runway, thousands};
+use crate::render::form::{
+    DOT, about_bytes, disk_size, gb1, millions, runway, text_index, thousands,
+};
 use crate::render::inert::inert;
 use crate::render::mark::Mark;
 use crate::render::screen::{Screen, WIDTH, width, words};
@@ -84,17 +86,6 @@ fn data(host: &Host<'_>) -> Vec<String> {
     ]
 }
 
-/// A size of the disk: `about 673 GB`, or an upper bound.
-pub(super) fn at_most(draft: &Draft, bytes: u64) -> String {
-    let bound = draft
-        .derived
-        .estimate
-        .as_ref()
-        .is_ok_and(|e| e.per_event.at_most);
-    let word = if bound { "at most" } else { "about" };
-    format!("{word} {}", disk_size(bytes))
-}
-
 /// What `init` did: with `yes` the facts first, as a session has shown them before its questions.
 pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, yes: bool, style: &Style) -> String {
     if style.quiet {
@@ -167,14 +158,22 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         "meta" => "encrypted kinds at meta".to_owned(),
         _ => "encrypted kinds not stored".to_owned(),
     });
-    if !collects {
-        store = vec!["nothing".to_owned(), "collect does not run".to_owned()];
+    let mut store = vec![store];
+    if let Some(most) = answers.content_max_bytes {
+        store.push(one(format!(
+            "no content above {} of a kind that people do not read",
+            size::text(most.into())
+        )));
     }
-    row("store", &[store]);
+    if !collects {
+        store = vec![vec![
+            "nothing".to_owned(),
+            "collect does not run".to_owned(),
+        ]];
+    }
+    row("store", &store);
 
-    let word = if estimate.at_most { "at most" } else { "about" };
-    let size = |bytes: Option<u64>| bytes.map(|b| format!("{word} {}", disk_size(b)));
-    let history = match (size(estimate.history_bytes), size(estimate.month_bytes)) {
+    let history = match (estimate.once(), estimate.monthly()) {
         _ if !collects => vec!["none".to_owned()],
         _ if answers.since == "none" && estimate.month_bytes.is_none() => {
             vec!["none: live only".to_owned()]
@@ -201,6 +200,15 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         _ => unknown(estimate),
     };
     let mut disk = vec![one(disk)];
+    if let Some(search) = &estimate.search
+        && let Some(once) = search.disk_bytes
+        && search.largest_text_bytes > Some(0)
+    {
+        disk.push(vec![
+            text_index(once, search.month_bytes, search.at_most),
+            "none with --search off".to_owned(),
+        ]);
+    }
     if let Some(size) = &doc.keep_proposed {
         disk.push(one(format!("proposed: keep = \"{size}\"")));
     }
@@ -234,8 +242,17 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     }
     row("traffic", &traffic);
     let need = estimate.memory_need_bytes;
+    let of_index = estimate.search.as_ref().and_then(|s| s.memory_bytes);
     let memory = if answers.memory_bytes == super::whole_need(need) {
-        format!("{}, the computed need", size::text(answers.memory_bytes))
+        let what = if of_index == Some(need) {
+            ", that of the text index"
+        } else {
+            ""
+        };
+        format!(
+            "{}, the computed need{what}",
+            size::text(answers.memory_bytes)
+        )
     } else {
         format!(
             "{}; the computed need is {} GB",
@@ -330,12 +347,20 @@ fn written(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
             one("the token and the cookie key of serve".to_owned()),
         ],
     );
-    let keep = "keep a copy of secrets/identity_key off this host: no backup holds it";
-    s.line(&if style.tty {
-        format!("  {keep}")
-    } else {
-        format!("note\t{keep}")
-    });
+    let mut note = |text: &str| {
+        s.line(&if style.tty {
+            format!("  {text}")
+        } else {
+            format!("note\t{text}")
+        });
+    };
+    note("keep a copy of secrets/identity_key off this host: no backup holds it");
+    if Owner::of(host.uid, host.gid).is_another() {
+        note(&format!(
+            "init ran as root: what it made belongs to uid {}, the user of the services",
+            host.uid
+        ));
+    }
     row(
         &mut s,
         "wrote",

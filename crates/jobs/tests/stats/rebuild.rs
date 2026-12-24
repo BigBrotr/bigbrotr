@@ -75,16 +75,18 @@ pub(crate) async fn rig() -> Rig {
     rig
 }
 
-/// Runs every month, and every whole table of the month end, that is due. Returns the name of the table of each run.
+/// Runs every month, and every whole table of the month end, that is due, as `maintain` does: one run of a month for
+/// all of its tables. Returns the name of the table of each run.
 pub(crate) async fn months(rig: &Rig) -> Vec<&'static str> {
     let session = Session::open(rig.job()).await.unwrap();
     let mut ran = Vec::new();
-    for table in monthly::tables().unwrap() {
-        for month in monthly::due(rig.job(), &session, table).await.unwrap() {
-            let run = Box::pin(monthly::run(rig.job(), &session, table, month, ONE));
-            rig.beside_collect(run).await.unwrap().unwrap();
-            ran.push(table.name);
-        }
+    for (month, tables) in monthly::waiting(rig.job(), &session).await.unwrap() {
+        let run = Box::pin(monthly::run(rig.job(), &session, &tables, month, ONE));
+        let run = rig.beside_collect(run).await.unwrap();
+        assert!(run.failed.is_empty(), "{:?}", run.failed);
+        // One step writes the two tables of the absences.
+        let names = run.done.into_iter().map(|(table, _)| table);
+        ran.extend(names.filter(|table| *table != "selective_absence_author"));
     }
     for table in whole::TABLES {
         if whole::due(&session, table).await.unwrap() {
@@ -109,12 +111,8 @@ async fn run(rig: &Rig, tables: &[&str], removed: Removed<'_>, day: i32, k: u64)
 /// and a rebuild writes every row on one.
 pub(crate) async fn rows(rig: &Rig, table: &str) -> Vec<String> {
     let from = match table {
-        "follows"
-        | "follow_span"
-        | "mutes"
-        | "relay_list"
-        | "write_relay_span"
-        | "relay_declared"
+        "list_span" => "SELECT * EXCEPT (written, gone) FROM list_span FINAL".to_owned(),
+        "relay_declared"
         | "relay_list_stats"
         | "author_volume_month"
         | "selective_absence"
@@ -238,7 +236,13 @@ async fn days_and_months() -> (Rig, BTreeMap<&'static str, Vec<String>>) {
         D - 6,
     );
     let mutes = Ev::new(10_000, &hex32(0xa3, 1), T, &hex32(0xb1, 2), D).tag(&["p", &hex32(1, 1)]);
-    rig.write(&[live, mutes]).await;
+    // It is cited on two days, by a reaction and by a reply that is dated in the month before.
+    let cites = |kind: u16, at: u64, n: u64, ins: i32| {
+        let ev = Ev::new(kind, &hex32(1, 1), at, &hex32(0xb1, n), ins);
+        ev.tag(&["e", &hex32(0xb1, 1)])
+    };
+    let cites = [cites(7, T, 3, D), cites(1, T - 40 * DAY, 4, D + 1)];
+    rig.write(&[&[live, mutes][..], &cites].concat()).await;
     // And an audit found a note of October gone.
     rig.ch(&format!(
         "INSERT INTO transitions (created_at, id, relay, at, state, session) VALUES \
@@ -281,7 +285,8 @@ async fn equals_day_job() {
     empty(&rig).await;
     let report = run(&rig, &all(), Removed::Keep, D + 2, ONE).await;
     let read: Vec<u32> = report.months.iter().map(|m| m.0).collect();
-    assert_eq!(read, [0, 202_609, 202_610, 202_611, 202_612, 1]);
+    // The group messages of `three_days` are of August.
+    assert_eq!(read, [0, 202_608, 202_609, 202_610, 202_611, 202_612, 1]);
     let after = every_row(&rig).await;
     for (table, rows) in &before {
         assert_eq!(&after[table], rows, "{table}");
@@ -368,7 +373,10 @@ async fn month_in_slices() {
     let one = every_row(&rig).await;
     let filled = async || crate::run::sent(&rig, "day_pairs", 1).await.len();
     let before = filled().await;
-    run(&rig, &all(), Removed::Keep, D, 1_000).await;
+    // A slice of a month has 8 times fewer events than K.
+    run(&rig, &TABLES, Removed::Keep, D, 1_000).await;
+    let of_months: Vec<_> = MONTHLY.into_iter().chain(OF_AUTHORS).collect();
+    run(&rig, &of_months, Removed::Keep, D, 8 * 1_000).await;
     assert_eq!(every_row(&rig).await, one);
     // 5,000 events and their sightings, with at most 1,000 rows of both in a slice.
     let slices = filled().await - before;
@@ -624,6 +632,7 @@ async fn leaving_is_what_goes() {
         "current",
         "deletion",
         "author_relay",
+        "cited_day",
         "author_counts",
     ];
     let mut of_months = Vec::new();
@@ -1028,6 +1037,8 @@ async fn kept_rows_name_their_relay_map() {
             let stands = match table.as_str() {
                 table if MONTHS_OF_RELAYS.contains(&table) => format!(" {version} 0 ok"),
                 table if OF_RELAYS.contains(&table) => format!(" {version} none ok"),
+                // The prune took lists, so these two are built again, with the loaded map.
+                "list_span" | "write_relay_span" => format!(" {version} none ok"),
                 _ => " 0 none ok".to_owned(),
             };
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
@@ -1241,7 +1252,7 @@ async fn triggers() {
     assert!(trigger(&rig, D + 1).await.is_none());
 
     let days = rig.run(D + 2).await.days;
-    assert_eq!(days.iter().map(|d| d.day).collect::<Vec<_>>(), [D + 2]);
+    assert!(days.iter().all(|d| d.days == (D + 2, D + 2)), "{days:?}");
     assert_eq!(rig.read(AUTHORS).await, rig.read(&direct(D + 2)).await);
 }
 
@@ -1306,32 +1317,42 @@ async fn a_failed_table_starts_again() {
         .await;
     }
     let good = ["kind_day", "relay_day"];
-    let bad = [
+    // A month reads `write_relay_span`, so `overlap` has its own failure only in a rebuild that leaves that table out.
+    let of_months = ["overlap", "replication_month"];
+    let others = [
         "write_relay_span",
         "relay_lag",
         "author_relay",
         "relay_declared",
-        "overlap",
-        "replication_month",
+        "seen_only_here",
         "author_cohort",
         "author_dist",
     ];
+    let mut failed = Vec::new();
+    for tables in [&of_months[..], &[&good[..], &others].concat()] {
+        let report = rebuild::run(rig.job(), tables, Removed::Keep, after(D + 2), ONE).await;
+        failed.extend(report.unwrap().unwrap().failed);
+    }
+    let bad = [&of_months[..], &others].concat();
     let tables = [&good[..], &bad].concat();
-    let report = rebuild::run(rig.job(), &tables, Removed::Keep, after(D + 2), ONE).await;
-    let failed = report.unwrap().unwrap().failed;
     let names: Vec<&str> = failed.iter().map(|f| f.table).collect();
     assert_eq!(names, bad);
-    for n in [0, 2, 4, 6] {
+    for n in [0, 2, 4, 7] {
         let cause = failed[n].error.to_string();
         assert!(cause.contains("held"), "{cause}");
     }
     for (n, read) in [
-        (1, "write_relay_span"),
-        (3, "author_relay"),
-        (5, "overlap"),
-        (7, "author_relay"),
+        (1, "overlap"),
+        (3, "write_relay_span"),
+        (5, "write_relay_span"),
+        (6, "write_relay_span"),
+        (8, "author_relay"),
     ] {
-        assert!(matches!(&failed[n].error, Error::NotBuilt { table } if table == read));
+        let error = &failed[n].error;
+        assert!(
+            matches!(error, Error::NotBuilt { table } if table == read),
+            "{n}: {error}"
+        );
     }
     let at = checkpoints(&rig).await;
     let mut jobs = Vec::new();

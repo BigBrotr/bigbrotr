@@ -858,8 +858,8 @@ def judge_relay(rounds, rows, start, want=None):
         if o == "answered":
             new, nf, rn, last, ref = "up", 0, 0, (at, at), None
         elif o == "failed":
-            nf = 1 if h in ("up", "unknown") else nf + 1
-            new = "flaky" if h in ("up", "unknown") else "down" if nf >= 3 else h
+            nf += 1
+            new = "down" if nf >= 3 else h
             ref = None
         elif o == "limited":
             nf, rn, ref = 0, 0, None
@@ -978,7 +978,10 @@ def life_cycle_before(entries, start, evidence):
     None when no evidence was read (a time inside the run): then the last answered round lies anywhere between the
     newest answered row and the row after it (or start)."""
     at, _, st, h, o, _, _ = entries[-1]
-    nfail = (1, 2) if h == "flaky" else (3,) if h == "down" else (0,)
+    # One or two failed rounds leave the health, and a refused round leaves their number; one unknown connection in a
+    # round stored ok does too. The log does not keep it.
+    nfail = ((3,) if h == "down" else (0,) if st != "active" else (1, 2) if o == "failed" else
+             (0, 1, 2) if o in ("refused", "unknown") else (0,))
     run = (0, 1, 2) if st == "active" else (0,)
     # The last answered round: after the newest log row with outcome answered, before the row after it (or RUN_START).
     last = None
@@ -1308,44 +1311,44 @@ def self_test():
         assert len(outs) == 1, outs
         return [(r[0], r[2], r[3]) for r in outs[0]]
     fail3 = [row("open", 10000 * i, status="fail", reason="timeout") for i in (1, 2, 3)]
-    assert jr(rds[:1], fail3, "up", "answered", 0, None) == [(1, "flaky", "failed")], "3 collect failures are one round"
+    assert jr(rds[:1], fail3, "up", "answered", 0, None) == [(1, "up", "failed")], "3 collect failures are one round"
     assert jr(rds[:1], fail3[:2], "up", "answered", 0, None) == [], "2 collect failures are no round"
     census = [row("open", 310000, 2, 1), row("read", 310500, 2, 1, status="fail", reason="auth-required")]
-    assert jr(rds[:2], fail3 + census, "up", "answered", 0, None) == [(1, "flaky", "failed"), (2, "up", "answered")]
+    assert jr(rds[:2], fail3 + census, "up", "answered", 0, None) == [(1, "up", "failed"), (2, "up", "answered")]
     unknown = [row("open", 610000 + 1000 * i, status="fail", reason="timeout") for i in range(9)]
     assert jr(rds[2:3], unknown, "up", "answered", 0, None) == [(3, "up", "unknown")], "an unknown slice judges nothing"
     refused = [row("open", 910000, 4, 1, status="fail", reason="http", http=429)]
     assert jr(rds[3:4], refused, "up", "answered", 0, None) == [(4, "up", "refused")], "a refusal moves no health"
     live = [row("live", 1000000, last=1100000)]
     assert jr(rds[3:4], refused + live, "up", "answered", 0, None) == [(4, "up", "limited")], "a live row makes it limited"
-    assert jr(rds[3:4], live, "flaky", "failed", 1, None) == [(4, "up", "answered")], "a live slice is answered"
+    assert jr(rds[3:4], live, "up", "failed", 1, None) == [(4, "up", "answered")], "a live slice is answered"
     lim_skip = [row("open", 910000, status="fail", reason="http", http=429), row("live", 910000, last=1300000),
                 row("open", 1210000, 5, 1, status="skip", reason="monitor")]
     assert jr(rds[3:5], lim_skip, "up", "answered", 0, None) == [(4, "up", "limited"), (5, "up", "answered")], \
         "a skip row is no fresh connection: the live slice is answered"
-    st0 = start_state("active", "flaky", "failed", (1,), (0,), None, (0, 0))
+    st0 = start_state("active", "up", "failed", (1,), (0,), None, (0, 0))
     assert judge_relay(rds[3:4], [row("open", 910000)] + live, st0) == [[(4, "active", "up", "answered", "")]], \
         "an open with no read row beside a live row is no round: the live row answers"
     unk_live = [row("open", 910000, 4, 1, status="unknown")] + live
-    assert judge_relay(rds[3:4], unk_live, st0) == [[(4, "active", "flaky", "unknown", "")],
-                                                   [(4, "active", "up", "answered", "")]], \
+    assert judge_relay(rds[3:4], unk_live, st0) == [[(4, "active", "up", "answered", "")],
+                                                   [(4, "active", "up", "unknown", "")]], \
         "an unknown census check beside a live row: the unknown round, or the live row answers"
     one_fail = [row("open", 910000, status="fail", reason="timeout")] + live
-    assert judge_relay(rds[3:4], one_fail, st0) == [[(4, "active", "flaky", "limited", "")]], \
+    assert judge_relay(rds[3:4], one_fail, st0) == [[(4, "active", "up", "limited", "")]], \
         "one failed collect connection beside a live row is limited at once"
     assert judge_relay(rds[3:4], [row("open", 910000 + i, status="fail", reason="timeout") for i in range(3)] + live,
-                       st0) == [[(4, "active", "flaky", "limited", "")]], "three failed beside a live row: limited"
+                       st0) == [[(4, "active", "up", "limited", "")]], "three failed beside a live row: limited"
     one_unk = [row("open", 10000, 1, 1, status="fail", reason="timeout"), row("open", 310000, 2, 1, status="unknown"),
                row("open", 910000, 4, 1, status="fail", reason="timeout"),
                row("open", 1210000, 5, 1, status="fail", reason="timeout")]
-    a = [(1, "active", "flaky", "failed", ""), (2, "active", "flaky", "unknown", ""), (4, "active", "flaky", "failed", "")]
+    a = [(1, "active", "up", "failed", ""), (2, "active", "up", "unknown", ""), (4, "active", "up", "failed", "")]
     assert judge_relay(rds[:2] + rds[3:5], one_unk, start_state("active", "up", "answered", (0,), (0,), None, (0, 0))) \
         == [a, a + [(5, "active", "down", "failed", "")]], "one relay's unknown in a round stored ok: the run ends or not"
     downs = [row("open", 1210000 + 1000 * i, status="fail", reason="port-closed") for i in range(6)]
-    assert jr(rds[4:5], downs, "flaky", "failed", 1, None) == [(5, "down", "failed")], "flaky to down at 3 rounds"
+    assert jr(rds[4:5], downs, "up", "failed", 1, None) == [(5, "down", "failed")], "down at 3 rounds"
     b503 = [row("open", 1210000, 5, 1, status="fail", reason="http", http=503, sockets=2)]
     assert jr(rds[4:5], b503, "up", "answered", 0, 1000000) == [(5, "up", "limited")], "503 with a socket: limited"
-    assert jr(rds[4:5], b503, "up", "answered", 0, None) == [(5, "flaky", "failed")], "503 after 7 days: failed"
+    assert jr(rds[4:5], b503, "up", "answered", 0, None) == [(5, "up", "failed")], "503 after 7 days: failed"
     # Rows with no round: only a user transition, a validation or an alias test leaves the relay out.
     assert no_round_row((0, "waiting", "active", "unknown", "", "validated", 0))
     assert no_round_row((0, "active", "blocked", "unknown", "", "relay-block", 0))
@@ -1355,17 +1358,17 @@ def self_test():
         assert not no_round_row((0, "active", "active", "unknown", "", why, 0)), why
     assert no_round_row((0, "alias", "active", "unknown", "", "alias-retest", 0))
     assert not no_round_row((0, "active", "dormant", "unknown", "", "down-7d", 0)), "a round rule with no round"
-    assert not no_round_row((0, "active", "active", "flaky", "failed", "round", 0)), "a round outcome with no round"
+    assert not no_round_row((0, "active", "active", "up", "failed", "round", 0)), "a round outcome with no round"
     assert not no_round_row((0, "active", "active", "up", "", "", 0)), "no reason"
     # In a row (docs/spec/census.md#life-cycle): a limited round ends the run toward down, a refused round does not.
     r3 = rds[3:5] + [(6, 1500000, 1800000, "ok")]
     c = lambda at, rnd, **k: row("open", at, rnd, 1, status="fail", **k)
     lim = [c(910000, 4, reason="timeout"), c(1210000, 5, reason="timeout"), row("live", 1250000, last=1260000),
            c(1510000, 6, reason="timeout")]
-    assert jr(r3, lim, "flaky", "failed", 1, None) == [(5, "flaky", "limited"), (6, "flaky", "failed")], \
+    assert jr(r3, lim, "up", "failed", 1, None) == [(5, "up", "limited"), (6, "up", "failed")], \
         "a limited round ends the run: no down"
     ref = [c(910000, 4, reason="timeout"), c(1210000, 5, reason="http", http=429), c(1510000, 6, reason="timeout")]
-    assert jr(r3, ref, "flaky", "failed", 1, None) == [(5, "flaky", "refused"), (6, "down", "failed")], \
+    assert jr(r3, ref, "up", "failed", 1, None) == [(5, "up", "refused"), (6, "down", "failed")], \
         "a refused round leaves the run"
     # State changes (docs/spec/census.md#life-cycle): down-7d, refused-30d, the return of a dormant relay.
     T = 40 * DAY_MS   # the rounds of these cases start 40 days after the epoch of the test
@@ -1382,14 +1385,14 @@ def self_test():
     assert [(7, "active", "down", "unknown", "")] in judge_relay(rd[:1], unk_c, st(last=None, valid=(T - 9 * DAY_MS,) * 2)), \
         "only an unknown round of its own in the slice: the change may wait"
     assert judge_relay(rd[:1], fail_c, st(last=(T - 7 * DAY_MS + 60000,) * 2)) == [[], d7], "inside the margin: either"
-    two = judge_relay(rd[:1], fail_c, st(health="flaky", nfail=(2,), last=(T - 8 * DAY_MS,) * 2))
+    two = judge_relay(rd[:1], fail_c, st(health="up", nfail=(2,), last=(T - 8 * DAY_MS,) * 2))
     assert two == [[(7, "active", "down", "failed", ""), d7[0]], d7], "one row for both changes, or two rows"
     r30 = [(7, "dormant", "unknown", "refused", "refused-30d")]
     ref_c = [c(T + 10000, 7, reason="http", http=429)]
     up = lambda **k: st(health="up", outcome="refused", nfail=(0,), **k)
     assert judge_relay(rd[:1], ref_c, up(refused=(T - 31 * DAY_MS,) * 2)) == [r30], "refused for 31 days: dormant"
     assert judge_relay(rd[:1], ref_c, up(refused=(T - DAY_MS,) * 2), want=r30) == [], "a refused-30d after one day is wrong"
-    assert judge_relay(rd[:1], fail_c, up(refused=(T - 31 * DAY_MS,) * 2)) == [[(7, "active", "flaky", "failed", "")]], \
+    assert judge_relay(rd[:1], fail_c, up(refused=(T - 31 * DAY_MS,) * 2)) == [[(7, "active", "up", "failed", "")]], \
         "a failed round ends the run of refusals"
     unk = [(7, T, T + 300000, "unknown"), (8, T + 300000, T + 600000, "ok")]
     assert judge_relay(unk, [c(T + 310000, 8, reason="http", http=429)], up(refused=(T - 31 * DAY_MS,) * 2)) \
@@ -1405,8 +1408,11 @@ def self_test():
     assert judge_relay(rd[:1], fail_c, dor()) == [[]], "a dormant relay that fails again writes nothing"
     assert judge_relay(rd[:1], ref_c, dor()) == [[(7, "dormant", "unknown", "refused", "")]], "a new outcome of a dormant relay"
     assert judge_relay(rd, ok_c + fail_c, start_state("alias", "unknown", "")) == [[]], "an alias is never judged by a round"
-    assert judge_relay(rd[:1], fail_c, st(health="flaky", nfail=(1, 2), last=(T - DAY_MS,) * 2)) == \
-        [[], [(7, "active", "down", "failed", "")]], "the failed rounds of a flaky relay: the log does not keep them"
+    assert judge_relay(rd[:1], fail_c, st(health="up", nfail=(1, 2), last=(T - DAY_MS,) * 2)) == \
+        [[], [(7, "active", "down", "failed", "")]], "one or two failed rounds: the log does not keep which"
+    before = lambda o: life_cycle_before([(0, None, "active", "up", o, "round", 1)], 1000, None)["nfail"]
+    assert [before(o) for o in ("answered", "limited", "failed", "refused", "unknown")] == \
+        [(0,), (0,), (1, 2), (0, 1, 2), (0, 1, 2)], "the failed rounds before the start that each outcome leaves open"
     # judge_log: rows with no round are taken as given, and the rounds around them are computed again.
     # Entries: (at, from, to, health, outcome, reason, round); RUN_START 0; rounds 1, 2, 4, 5 of rds (3 is unknown).
     rk = [r for r in rds if r[3] == "ok"]
@@ -1416,12 +1422,12 @@ def self_test():
     val = (150000, None, "active", "unknown", "", "validated", 0)
     good = judge_log(rk, set(), [val, (310000, "active", "active", "up", "answered", "round", 2)], ans(310000, 2), 0, hz)
     assert good["want"] is None and good["given"] == 1 and good["rounds"] == 4 and not good["fresh"], good
-    wrong = judge_log(rk, set(), [val, (310000, "active", "active", "flaky", "failed", "round", 2)], ans(310000, 2), 0, hz)
-    assert wrong["want"] == [(2, "active", "flaky", "failed", "")] and wrong["got"] == [(2, "active", "up", "answered", "")], wrong
+    wrong = judge_log(rk, set(), [val, (310000, "active", "active", "up", "failed", "round", 2)], ans(310000, 2), 0, hz)
+    assert wrong["want"] == [(2, "active", "up", "failed", "")] and wrong["got"] == [(2, "active", "up", "answered", "")], wrong
     # A relay that was up before RUN_START fails round 1, then the operator makes it an alias: an alias has no rounds.
     old = (-DAY_MS, None, "active", "up", "answered", "validated", 9)
     alias = (350000, "active", "alias", "", "", "operator", 0)
-    seq = [old, (300100, "active", "active", "flaky", "failed", "round", 1), alias]
+    seq = [old, (300100, "active", "active", "up", "failed", "round", 1), alias]
     rws = bad_c(10000, 1) + ans(910000, 4)
     r = judge_log(rk, set(), seq, rws, 0, hz)
     assert r["want"] is None and r["given"] == 1 and r["rounds"] == 4, r
@@ -1437,7 +1443,7 @@ def self_test():
     # No row before RUN_START and a round row first: it starts as a new relay (active, unknown).
     r = judge_log(rk, set(), [(300100, None, "active", "up", "answered", "round", 1)], ans(10000, 1), 0, hz)
     assert r["want"] is None and r["fresh"] and r["rounds"] == 4, r
-    r = judge_log(rk, set(), [(300100, None, "active", "flaky", "failed", "round", 1)], ans(10000, 1), 0, hz)
+    r = judge_log(rk, set(), [(300100, None, "active", "up", "failed", "round", 1)], ans(10000, 1), 0, hz)
     assert r["want"] is not None, "a new relay that answered is up"
     # A row with no round outside the closed list is a difference; a relay with no row is not judged.
     r = judge_log(rk, set(), [old, (300100, "active", "dormant", "unknown", "", "down-7d", 0)], [], 0, hz)

@@ -30,7 +30,7 @@ send this header, so it proves nothing. An installation that logs in (AUTH) uses
 | `REQ {"since":…,"until":…,"limit":…}` | history, one page after the other | one page at a time, until history is done |
 | `COUNT` and `NEG-OPEN` with `since` and `until` | history on a relay with NIP-77: only the ids that are missing | in place of the pages; the last 2 days once an hour |
 | `REQ {"ids":[…],"limit":…}` | the events that it lacks, and small samples that check an answer | at most 500 ids in one request |
-| `REQ {"limit":1}` on a new connection | whether the relay works | every 30 minutes |
+| `REQ {"kinds":[0,1,3,10002],"limit":1}` on a new connection | whether the relay works | every 30 minutes |
 | HTTP `GET` with `Accept: application/nostr+json` | the document of the relay (NIP-11) | every hour |
 
 It publishes nothing. Two things are there for the person who installs to turn on: a test that writes one small event of

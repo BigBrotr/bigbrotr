@@ -24,21 +24,20 @@ pub struct Next {
 
 /// The table that gets the rows of each slice of a fill (docs/spec/statistics.md#slice-cut).
 #[derive(Clone, Copy, Debug)]
-pub enum Target<'n> {
+pub enum Target {
     /// A working table, which `renew` made new for this run.
     Working(&'static str),
-    /// The `<table>_next` of a step.
-    Next(&'n Next),
+    /// The `<table>_next` of a step, which `next` made new.
+    Next(&'static str),
     /// The `<table>_part` of a step, which `part` made new.
     Part(&'static str),
 }
 
-impl Target<'_> {
+impl Target {
     /// The table of the step.
     pub(super) fn table(self) -> &'static str {
         match self {
-            Target::Working(table) | Target::Part(table) => table,
-            Target::Next(next) => next.table,
+            Target::Working(table) | Target::Next(table) | Target::Part(table) => table,
         }
     }
 
@@ -46,7 +45,7 @@ impl Target<'_> {
     fn name(self) -> String {
         match self {
             Target::Working(table) => table.to_owned(),
-            Target::Next(next) => format!("{}_next", next.table),
+            Target::Next(table) => format!("{table}_next"),
             Target::Part(table) => format!("{table}_part"),
         }
     }
@@ -61,13 +60,13 @@ pub async fn next(store: &Store, table: &'static str) -> Result<Next, Error> {
 }
 
 /// Makes `<table>_slice` new for one statement of a fill of `target`: a failed statement can leave whole blocks in it.
-pub(super) async fn slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
+pub(super) async fn slice(store: &Store, target: Target) -> Result<(), Error> {
     empty_copy(store, &target.name(), target.table(), "slice").await
 }
 
 /// Adds the rows of `<table>_slice` to `target`, all at once. `ALL`: a monthly table has a partition key, a working table
 /// has none.
-pub(super) async fn add_slice(store: &Store, target: Target<'_>) -> Result<(), Error> {
+pub(super) async fn add_slice(store: &Store, target: Target) -> Result<(), Error> {
     let (table, name) = (target.table(), target.name());
     let add = format!("ALTER TABLE {name} ATTACH PARTITION ALL FROM {table}_slice");
     run(store, &add, table, "add_slice").await
@@ -122,6 +121,29 @@ pub(crate) async fn part(store: &Store, table: &str, form: &str) -> Result<(), E
 pub(crate) async fn drop_part(store: &Store, table: &str) -> Result<(), Error> {
     let drop = format!("DROP TABLE IF EXISTS {table}_part {NO_DROP_LIMIT}");
     run(store, &drop, table, "drop_part").await
+}
+
+/// Drops the `<table>_slice` that the last fill of `table` left.
+pub(crate) async fn drop_slice(store: &Store, table: &str) -> Result<(), Error> {
+    let drop = format!("DROP TABLE IF EXISTS {table}_slice {NO_DROP_LIMIT}");
+    run(store, &drop, table, "drop_slice").await
+}
+
+/// Drops the partitions `partitions`, values of a number, of `table`; with none it sends nothing.
+pub(crate) async fn drop_partitions(
+    store: &Store,
+    table: &str,
+    partitions: &[u32],
+) -> Result<(), Error> {
+    if partitions.is_empty() {
+        return Ok(());
+    }
+    let drops: Vec<String> = partitions
+        .iter()
+        .map(|partition| format!("DROP PARTITION ID '{partition}'"))
+        .collect();
+    let sql = format!("ALTER TABLE {table} {} {NO_DROP_LIMIT}", drops.join(", "));
+    run(store, &sql, table, "drop_partitions").await
 }
 
 /// Makes the working table `table` new, with no row, before its first fill, and never truncates it: a statement whose

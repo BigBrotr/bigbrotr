@@ -160,7 +160,7 @@ def anon_block(public=False):
         ("the record", "as it is stored: every kind at its level, and an event that its author asked to delete or to vanish, or "
                        "that expired, with its mark",
          f"a kind at level <code>lean</code> has no content for any reader: the encrypted kinds, and kind {d(7)}; "
-         "<code>[collect] marked</code> is <code>full</code>: a mark takes nothing away"),
+         "a mark takes nothing away"),
         ("one request", f"at most {q(20, 'M')} rows read{SEP}{q(5, 's')}{SEP}{q(1, 'GB')} of memory",
          f"{n(8)} anonymous queries at once; a wider question answers <code>422</code>, a full queue <code>503 busy</code>"),
         ("one address", f"{q(200, 'M')} rows read a minute{SEP}{n(4)} requests at once",
@@ -278,8 +278,8 @@ def about_operators():
         ("it says", f'<code class="ua">{W.esc(USER_AGENT)}</code>', "the <code>User-Agent</code> of every connection and request"),
         ("it reads", "one live subscription per relay; the past by NIP-77 or by paged REQ, one request per host at a time",
          "a governor slows history, never a relay's answer"),
-        ("it checks", f"<code>open</code> and <code>read</code> every {q(30, 'min')} on a fresh connection; the NIP-11 "
-                      f"document every {q(1, 'h')}; DNS and the certificate every {q(6, 'h')}", "the write probe is on here: one small event of its own key every 6 h, read back once to see that the relay kept it"),
+        ("it checks", f"<code>open</code> and <code>read</code> every {q(30, 'min')} on a fresh connection, every "
+                      f"{q(2, 'h')} while its live socket delivers; the NIP-11 document, DNS and the certificate every {q(6, 'h')}", "the write probe is on here: one small event of its own key once a day, read back at once and a day later to see that the relay kept it"),
         ("to limit it", "answer HTTP 429, 503 with <code>Retry-After</code>, or <code>CLOSED rate-limited:</code>",
          f"the host is paused, from {q(60, 's')} up to {q(6, 'h')}; the relay page then says “waiting (rate limit)”"),
         ("to block it", "refuse the <code>User-Agent</code> or the address (HTTP 403)",

@@ -2,7 +2,7 @@
 //! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
 //! so clap refuses it.
 
-use bigbrotr_core::doc::{CountBy as Counted, Question};
+use bigbrotr_core::doc::{CountBy as Counted, GroupBy, Question};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
@@ -105,6 +105,27 @@ pub(crate) struct QueryArgs {
     /// Print the exact count of the filter in place of the events
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
+    /// With --count, the count of each UTC day, UTC month or kind too
+    #[arg(long, value_enum, requires = "count")]
+    pub(crate) by: Option<Groups>,
+}
+
+/// The groups of `--count`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Groups {
+    Day,
+    Month,
+    Kind,
+}
+
+impl From<Groups> for GroupBy {
+    fn from(by: Groups) -> GroupBy {
+        match by {
+            Groups::Day => GroupBy::Day,
+            Groups::Month => GroupBy::Month,
+            Groups::Kind => GroupBy::Kind,
+        }
+    }
 }
 
 /// The fields of a filter as flags, each the parameter of the same name of `GET /v1/events`
@@ -230,13 +251,24 @@ pub(crate) enum StatsCmd {
         #[command(flatten)]
         page: Page,
     },
-    /// Active authors per day, week and month, the gift-wrap keys apart
+    /// Active authors per day, week and month, the one-time keys apart
     Authors {
         #[command(flatten)]
         asked: Asked,
         /// The period of a row
         #[arg(long, value_enum)]
         period: Option<Period>,
+        #[command(flatten)]
+        page: Page,
+    },
+    /// The events that the most different authors referred to on a day
+    Cited {
+        /// The insert day of the references, YYYY-MM-DD: the last closed one if none is given
+        #[arg(long, visible_alias = "day", value_name = "DAY", value_parser = parse_insert_day)]
+        as_of: Option<Date>,
+        /// Count and order by this kind of reference
+        #[arg(long, value_enum, default_value_t = Reference::Any)]
+        reference: Reference,
         #[command(flatten)]
         page: Page,
     },
@@ -288,9 +320,10 @@ pub(crate) enum StatsCmd {
 }
 
 impl StatsCmd {
-    /// The question in the words of the documents, and what every question takes.
-    pub(crate) fn asked(&self) -> (Question, &Asked) {
-        match self {
+    /// The question in the words of the documents, the periods of its answer, where it has some, and its insert day.
+    pub(crate) fn asked(&self) -> (Question, Option<&Range>, Option<Date>) {
+        let (question, asked) = match self {
+            StatsCmd::Cited { as_of, .. } => return (Question::Cited, None, *as_of),
             StatsCmd::Events { asked, .. } => (Question::Events, asked),
             StatsCmd::Replication {
                 asked, count_by, ..
@@ -300,11 +333,12 @@ impl StatsCmd {
             StatsCmd::Deletions { asked, .. } => (Question::Deletions, asked),
             StatsCmd::Overlap { asked, .. } => (Question::Overlap, asked),
             StatsCmd::Relay { asked, .. } => (Question::Relay, asked),
-        }
+        };
+        (question, Some(&asked.range), asked.as_of)
     }
 }
 
-/// The flags of every question.
+/// The flags of every question about periods.
 #[derive(clap::Args, Debug)]
 pub(crate) struct Asked {
     #[command(flatten)]
@@ -336,6 +370,17 @@ pub(crate) enum Period {
     Day,
     Week,
     Month,
+}
+
+/// How an event refers to another one, for `stats cited`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Reference {
+    Any,
+    Reply,
+    Quote,
+    Reaction,
+    Repost,
+    Zap,
 }
 
 /// What `stats replication` counts per event.

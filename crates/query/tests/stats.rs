@@ -8,13 +8,13 @@ mod common;
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{CountBy, Period};
+use bigbrotr_core::doc::{CountBy, Period, Reference};
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::url::{RelayUrl, canonical};
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_query::stats::{
-    self, AuthorsAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk, ReplicationAsk,
-    When,
+    self, AuthorsAsk, CitedAsk, DeletionsAsk, EventsAsk, OverlapAsk, Paging, Range, RelayAsk,
+    ReplicationAsk, When,
 };
 use bigbrotr_query::{Budget, Collect, Query, ReadError, Relays};
 use bigbrotr_store::ops::prune::{self, Action};
@@ -41,8 +41,9 @@ const OUTSIDE: &str = "wss://outside.example.com";
 const DORMANT: &str = "wss://dormant.example.com";
 
 /// The tables that the job of an insert day fills, and those of the job of a month.
-const DAILY: [&str; 10] = [
+const DAILY: [&str; 11] = [
     "kind_day",
+    "cited_day",
     "seen_day",
     "relay_day",
     "relay_kind_month",
@@ -53,11 +54,12 @@ const DAILY: [&str; 10] = [
     "current",
     "relay_span",
 ];
-const MONTHLY: [&str; 4] = [
+const MONTHLY: [&str; 5] = [
     "overlap",
     "replication_month",
     "seen_only_here",
     "author_dist",
+    "author_cohort",
 ];
 
 async fn insert(db: &TempDb, table: &str, columns: &str, rows: &[&str]) {
@@ -185,6 +187,24 @@ async fn world() -> TempDb {
         }
     }
 
+    let cited = |ins: u16, reference: &str, id: &str, n: &str| {
+        format!("{ins}, '{reference}', unhex(repeat('{id}', 32)), {n}")
+    };
+    insert(
+        &db,
+        "cited_day",
+        "ins, ref, target, authors, replies, quotes, reactions, reposts, zaps",
+        &[
+            &cited(D, "any", "c1", "5, 5, 1, 0, 0, 0"),
+            &cited(D, "any", "c2", "9, 2, 0, 8, 1, 0"),
+            &cited(D, "any", "c3", "5, 0, 0, 0, 0, 5"),
+            &cited(D, "reply", "c1", "5, 5, 1, 0, 0, 0"),
+            &cited(D, "reply", "c2", "2, 2, 0, 8, 1, 0"),
+            &cited(D - 1, "any", "c1", "1, 0, 0, 1, 0, 0"),
+        ],
+    )
+    .await;
+
     // 2026-11-28 is 20785, 2026-11-29 is 20786, 2030-01-01 is 21915
     insert(
         &db,
@@ -256,7 +276,19 @@ async fn world() -> TempDb {
         &db,
         "author_dist",
         "metric, b, authors, as_of",
-        &["'gift_wrap_keys', 0, 41, 20787", "'events', 0, 6, 20787"],
+        &["'one_time_keys', 0, 41, 20787", "'events', 0, 6, 20787"],
+    )
+    .await;
+    insert(
+        &db,
+        "author_cohort",
+        "class, month, key, authors, as_of",
+        &[
+            "'days', '2026-11-01', '1', 2, 20787",
+            "'days', '2026-11-01', '2-3', 2, 20787",
+            "'days', '2026-11-01', '16+', 1, 20787",
+            "'flow', '2026-11-01', 'new', 5, 20787",
+        ],
     )
     .await;
     relay_rows(&db).await;
@@ -466,6 +498,8 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
         "month" => Period::Month,
         other => panic!("{other}"),
     });
+    let reference = flags.remove("--reference").unwrap_or("any");
+    let reference: Reference = serde_json::from_value(json!(reference)).unwrap();
     let count_by = match flags.remove("--count-by") {
         None => CountBy::SeenAtAnyTime,
         Some("content_groups") => CountBy::ContentGroups,
@@ -514,6 +548,10 @@ async fn repeat(db: &TempDb, q: &Query, cite: &str, page: Paging<'_>) -> Result<
             };
             serde_json::to_value(stats::authors(q, &ask, page, ANSWER).await?)
         }
+        "cited" => {
+            let ask = CitedAsk { reference, as_of };
+            serde_json::to_value(stats::cited(q, &ask, page, ANSWER).await?)
+        }
         "deletions" => {
             let ask = DeletionsAsk { range, as_of };
             serde_json::to_value(stats::deletions(q, &ask, page, ANSWER).await?)
@@ -545,7 +583,7 @@ async fn whole(db: &TempDb, q: &Query, command: &str) -> Value {
 }
 
 /// A command of each question, and of its filters.
-const COMMANDS: [&str; 17] = [
+const COMMANDS: [&str; 19] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
     "events --period month --month 2026-11",
     "events --period day",
@@ -555,6 +593,8 @@ const COMMANDS: [&str; 17] = [
     "replication --since 2026-11 --count-by content_groups",
     "authors --period month --since 2026-10 --until 2026-11",
     "authors --period week",
+    "cited",
+    "cited --reference reply",
     "deletions --month 2026-11",
     "overlap --month 2026-11",
     "overlap --relay wss://old.example.com --group-containment 0.5 --group-min-shared 30",
@@ -729,6 +769,7 @@ async fn pages_have_one_cut() {
         "replication",
         "replication --count-by content_groups",
         "authors --period day",
+        "cited",
         "deletions",
         "overlap",
         "overlap --relay wss://b.example.com",
@@ -1052,14 +1093,14 @@ async fn sums_by_hand() {
 
     let doc = whole(&db, &q, "authors --period month --since 2026-11").await;
     assert_eq!(
-        items(&doc, &["start", "authors"]),
-        json!([["2026-11-01", 5], ["2026-12-01", 2]])
+        items(&doc, &["start", "authors", "two_days"]),
+        json!([["2026-11-01", 5, 3], ["2026-12-01", 2, null]])
     );
-    assert_eq!(doc["gift_wrap_keys"], 41);
+    assert_eq!(doc["one_time_keys"], 41);
     let doc = whole(&db, &q, "authors --period week").await;
     assert_eq!(
-        items(&doc, &["start", "authors"]),
-        json!([["2026-11-27", 4]])
+        items(&doc, &["start", "authors", "two_days"]),
+        json!([["2026-11-27", 4, null]])
     );
 
     let doc = whole(&db, &q, "relay wss://old.example.com").await;
@@ -1630,7 +1671,7 @@ async fn as_of_not_kept() {
         ("overlap --as-of 2026-12-08", "13"),
         (
             "replication --count-by content_groups --as-of 2026-12-08",
-            "statistics.md#replication-month",
+            "/docs/methods#replication-month",
         ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;
@@ -1644,6 +1685,7 @@ async fn as_of_not_kept() {
     }
     let per_day = [
         "events",
+        "cited",
         "replication",
         "deletions",
         "relay wss://b.example.com",
@@ -1947,6 +1989,103 @@ async fn targets_and_marked() {
     unknown(&whole(&db, &q, "deletions").await, "not_measured");
 }
 
+// Property: the answer has the events of the insert day `as_of`, by the different authors of the reference asked for, then
+// by id, each with its six numbers; one that is stored has its signed event, its level and its marks, and one that is not
+// has its id and null in their place. A count whose kinds the installation stores without tags or not at all is null with
+// its word, and so is the list of such a reference. Source of truth: the rows of `cited_day` and of `events` written by
+// hand; docs/spec/api.md#res-stats.
+#[tokio::test]
+async fn cited_events_of_a_day() {
+    let db = world().await;
+    bodies(&db, &[("c1", 1, AUTHOR, 1_795_824_000, "")]).await;
+    let q = query(&db).await;
+    let id = |byte: &str| byte.repeat(32);
+    let counts = [
+        "id",
+        "authors",
+        "replies",
+        "quotes",
+        "reactions",
+        "reposts",
+        "zaps",
+    ];
+    let any = whole(&db, &q, "cited").await;
+    let want = json!([
+        [id("c2"), 9, 2, 0, 8, 1, 0],
+        [id("c1"), 5, 5, 1, 0, 0, 0],
+        [id("c3"), 5, 0, 0, 0, 0, 5]
+    ]);
+    assert_eq!(items(&any, &counts), want);
+    assert_eq!(any["params"], json!({"reference": "any"}));
+    let stored = &any["items"][1];
+    assert_eq!(
+        (&stored["event"]["id"], &stored["event"]["pubkey"]),
+        (&json!(id("c1")), &json!(AUTHOR.repeat(32)))
+    );
+    assert_eq!(
+        (&stored["event"]["content"], &stored["level"]),
+        (&json!("x"), &json!("full"))
+    );
+    assert_eq!(stored["marks"]["expired"], false);
+    for field in ["event", "level", "marks"] {
+        assert_eq!(any["items"][0][field], Value::Null, "{field}");
+    }
+    let replies = whole(&db, &q, "cited --reference reply").await;
+    let want = json!([[id("c1"), 5, 5, 1, 0, 0, 0], [id("c2"), 2, 2, 0, 8, 1, 0]]);
+    assert_eq!(items(&replies, &counts), want);
+    let before = whole(&db, &q, "cited --as-of 2026-12-08").await;
+    assert_eq!(items(&before, &["id", "authors"]), json!([[id("c1"), 1]]));
+    let none = whole(&db, &q, "cited --reference quote").await;
+    assert_eq!((&none["items"], &none["missing"]), (&json!([]), &json!({})));
+
+    let levels = [
+        (Selector::Kind(Kind(9735)), Level::Skip),
+        (Selector::Kind(Kind(7)), Level::Meta),
+    ];
+    let q = query_storing(&db, KindPolicy::new(&levels, Level::Full).unwrap()).await;
+    let any = whole(&db, &q, "cited").await;
+    let words = json!({"items.reactions": "not_measured", "items.zaps": "not_collected"});
+    assert_eq!(any["missing"], words);
+    let want = json!([id("c2"), 9, 2, 0, null, 1, null]);
+    assert_eq!(items(&any, &counts)[0], want);
+    for (reference, word) in [("zap", "not_collected"), ("reaction", "not_measured")] {
+        let command = format!("cited --reference {reference}");
+        let doc = whole(&db, &q, &command).await;
+        let (list, missing) = (&doc["items"], &doc["missing"]);
+        assert_eq!((list, missing), (&Value::Null, &json!({"items": word})));
+    }
+}
+
+// Property: the events of a page have at most 1 MiB: where the bodies of a page have no room, the page has fewer items and
+// a `next`, and the walk gives each event once, in its order, with its body. Source of truth: the rows of `cited_day`, and
+// three events of 600,000 bytes written by hand; docs/spec/api.md#page-bytes.
+#[tokio::test]
+async fn cited_page_of_large_events() {
+    let db = world().await;
+    for id in ["c1", "c2", "c3"] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 VALUES (1, unhex(repeat('{AUTHOR}', 32)), 1795824000, unhex(repeat('{id}', 32)), \
+                 unhex(repeat('00', 64)), [], repeat('x', 600000), 600000, 'full', {})",
+                common::INS
+            ),
+        )
+        .await;
+    }
+    common::rebuild(&db, &[Locator::IdIndex]).await;
+    let q = query(&db).await;
+    let mut ids = Vec::new();
+    for page in walk(&db, &q, "cited", 100).await {
+        for item in page["items"].as_array().unwrap() {
+            assert_eq!(item["event"]["content"].as_str().unwrap().len(), 600_000);
+            ids.push(item["id"].as_str().unwrap()[..2].to_owned());
+        }
+    }
+    assert_eq!(ids, ["c2", "c1", "c3"]);
+}
+
 // Property: an empty answer says why it is empty: `[]` when nothing exists, null with `not_collected` when none of the
 // kinds asked for is stored, collect does not run or it does not read the relay asked for, and with `not_recorded` when
 // the numbers come from sightings that the installation did not record. A list with rows is never null. Source of truth: docs/spec/api.md#res-stats, "An
@@ -2082,7 +2221,11 @@ async fn before_the_first_day() {
     let not = "not_measured";
     assert_eq!(
         whole(&db, &q, "authors").await["missing"],
-        json!({"gift_wrap_keys": not})
+        json!({"one_time_keys": not})
+    );
+    assert_eq!(
+        whole(&db, &q, "authors --period month").await["missing"],
+        json!({"one_time_keys": not, "items.two_days": not})
     );
     let requests = whole(&db, &q, "deletions").await;
     assert_eq!(requests["missing"], json!({"targets": not, "marked": not}));

@@ -45,7 +45,7 @@ async fn seen_only_here_equals_direct() {
         list(&alias, before, 2, &[&["r", ALIAS, "write"]]),
         list(&moved, before, 3, &[&["r", B]]),
         list(&moved, T, 4, &[&["r", A]]),
-        list(&reads, before, 5, &[&["r", A, "read"]]),
+        list(&reads, before, 5, &[&["r", A, "read"], &["r", A, "both"]]),
         list(&late, AT + 1, 6, &[&["r", A]]).seen(1, "req", T, D),
         list(&meta, before, 7, &[]).level("meta"),
         list(&starts, AT, 8, &[&["r", A]]),
@@ -130,8 +130,8 @@ pub(crate) async fn many(rig: &Rig) {
     .await;
 }
 
-// Property: a month read in slices of at most 1,000 events gives the same rows, summed by their key, as in one slice,
-// and as the month event by event, also when the engine has merged the parts of the slices. Source of truth: the query
+// Property: a month read in slices of at most 1,000 events gives the same rows as in one slice, and as the
+// month event by event. Source of truth: the query
 // of the test, which takes for each event the last list before it, over `sightings` and `events`, and
 // `system.query_log` for the slices.
 #[tokio::test]
@@ -156,12 +156,11 @@ async fn seen_only_here_slices_exact() {
     assert_eq!(direct.len(), 8, "the relay 5 is on no list: {direct:?}");
     run(&rig, NAME, MONTH, ONE).await.unwrap();
     assert_eq!(rig.read(ROWS).await, direct);
-    run(&rig, NAME, MONTH, 1_000).await.unwrap();
-    // The engine merges the parts of a table at any time, so they do not tell the slices.
-    rig.ch("OPTIMIZE TABLE seen_only_here FINAL").await;
+    // A slice of a month has 8 times fewer events than K.
+    run(&rig, NAME, MONTH, 8 * 1_000).await.unwrap();
     assert_eq!(rig.read(ROWS).await, direct);
     // 5,000 events and 20 lists take 6 slices or more, after the one of the first run.
-    let sent = sent(&rig, NAME, 7).await;
+    let sent = sent(&rig, "month_events", 7).await;
     assert!(sent.iter().all(|s| s.code == 0), "{sent:?}");
     let slices: Vec<Slice> = sent.iter().map(|s| slice(&s.query)).collect();
     let (one, parts) = slices.split_first().unwrap();
@@ -191,7 +190,9 @@ async fn seen_only_here_reruns() {
 
     let later = D + 1;
     rig.write(&[
-        list(&author, START, 1, &[&["r", A]]).seen(1, "req", T, later),
+        Ev::new(10_002, &author, START, &hex32(0x77, 1), later)
+            .seen(2, "req", T, later)
+            .tag(&["r", A]),
         ev(2, D).unseen().seen(2, "req", T + DAY, later),
         ev(3, D).unseen().seen(1, "req", T + DAY, later),
         ev(4, later),

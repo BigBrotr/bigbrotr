@@ -34,7 +34,7 @@ pub enum EventSort {
 }
 
 impl EventSort {
-    const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
+    pub const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -96,7 +96,8 @@ impl Bound {
 pub struct Filter {
     /// In the order of the request, as `coordinates`: `not_found` keeps it.
     pub ids: Vec<EventId>,
-    /// The current version of each coordinate (docs/spec/data.md#current-state).
+    // docs/spec/data.md#current-state.
+    /// The current version of each coordinate.
     pub coordinates: Vec<Coordinate>,
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,
@@ -385,6 +386,11 @@ impl Filter {
                 "limit",
                 "a page by arrival has at least 1 event".to_owned(),
             ));
+        }
+        if self.search.is_some() && self.sort == EventSort::ArrivedMs {
+            let reason =
+                "a search is in the order of created_at: leave out sort=arrived_ms".to_owned();
+            errors.push(ProblemField::new("search", reason));
         }
         errors.extend(self.reversed(|_| true));
         if self.sort != EventSort::ArrivedMs {

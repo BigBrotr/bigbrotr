@@ -46,6 +46,7 @@ fn round_row(round: u32) -> RoundRow {
         families: Some(Families::V4V6),
         vantage: "u0".to_owned(),
         vantage_asn: None,
+        clock_offset_s: None,
     }
 }
 
@@ -165,7 +166,7 @@ async fn each_row_once() {
         ms(2, 0),
         Some("active"),
         "active",
-        Some("flaky"),
+        Some("down"),
         Some("failed"),
         "round",
         Some(6),
@@ -350,7 +351,7 @@ async fn backlog_keeps_the_round_first() {
         t(1),
         Some("active"),
         "active",
-        Some("flaky"),
+        Some("down"),
         Some("failed"),
         "round",
         Some(7),
@@ -594,7 +595,7 @@ async fn mark_killed() {
     let census = db.store_as("census").await;
     let lock = census.census_lock().await.unwrap();
     let mut writer = db.census_writer().await;
-    for (s, health) in [(1, "up"), (2, "flaky"), (3, "down")] {
+    for (s, health) in [(1, "up"), (2, "down"), (3, "down")] {
         log(
             &pg,
             r,

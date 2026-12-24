@@ -595,16 +595,14 @@ async fn role_relays(db: &TempDb, addresses: u32, cdn: u32) -> Value {
                THEN 'refusing' ELSE r.health END AS word \
                FROM relay r LEFT JOIN relay_status s ON s.relay = r.id \
                WHERE r.state = 'active' AND r.network <> 'import') \
-             SELECT count(*) FILTER (WHERE word = 'up'), count(*) FILTER (WHERE word = 'flaky'), \
-               count(*) FILTER (WHERE word = 'down'), count(*) FILTER (WHERE word = 'unknown'), \
+             SELECT count(*) FILTER (WHERE word = 'up'), count(*) FILTER (WHERE word = 'down'), count(*) FILTER (WHERE word = 'unknown'), \
                count(*) FILTER (WHERE word = 'refusing') FROM active",
             &[&T0],
         )
         .await
         .unwrap();
     let n = |i: usize| row.get::<_, i64>(i);
-    json!({"up": n(0), "flaky": n(1), "down": n(2), "unknown": n(3), "refusing": n(4),
-           "addresses": addresses, "addresses_cdn": cdn})
+    json!({"up": n(0), "down": n(1), "unknown": n(2), "refusing": n(3), "addresses": addresses, "addresses_cdn": cdn})
 }
 
 /// The next fields of the `role_status` row that a run reads; a read that never comes fails the test at `DEADLINE`.
@@ -622,7 +620,8 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
 // `refusing` in place of its health word (one ms less: still its word), the distinct addresses of their newest `open`
 // with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder relay of an
 // import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each count and no
-// check, which is a value that was read; before the first read the fields are empty. With the keys that the row has as
+// check, which is a value that was read; before the first read the fields are empty. With no `Date` of 10 hosts the
+// offset of the clock is not known (docs/spec/census.md#clock). With the keys that the row has as
 // columns they are `roles.census` of the document. Source of truth:
 // the census rows of docs/spec/flow.md#metrics, docs/spec/api.md#res-status (`roles.census`),
 // docs/spec/census.md#refusals (the table) and #reading (addresses); the SQL of `registry_counts` and `role_relays`,
@@ -633,7 +632,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let mut run = Run::start(&db, &Manual::new(T0)).await;
     assert_eq!(
         next_fields(&mut run.fields).await,
-        json!({"last_check_ms": null, "relays": role_relays(&db, 0, 0).await})
+        json!({"last_check_ms": null, "clock_offset_s": null, "relays": role_relays(&db, 0, 0).await})
     );
     run.stop().await.unwrap();
     key_free(&db).await;
@@ -644,7 +643,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     for (name, state, health) in [
         ("up1", "active", "up"),
         ("up2", "active", "up"),
-        ("flaky", "active", "flaky"),
+        ("cdn", "active", "up"),
         ("down", "active", "down"),
         ("new", "active", "unknown"),
         ("week", "active", "up"),
@@ -678,7 +677,7 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         .await
         .unwrap();
     }
-    // The newest `open` of each relay: `up1` and `up2` on one address (`up1` was on another before), `flaky` on a CDN
+    // The newest `open` of each relay: `up1` and `up2` on one address (`up1` was on another before), `cdn` on a CDN
     // address, `week` on a second one, `dormant` on an address of its own. `down` reached none.
     let ch = db.clickhouse();
     ch.query("INSERT INTO hosts (id, name, network) SELECT ?, 'h.test', 'clearnet'")
@@ -726,11 +725,11 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(&db, 2, 1).await;
     assert_eq!(
         relays,
-        json!({"up": 3, "flaky": 1, "down": 1, "unknown": 1, "refusing": 1, "addresses": 2, "addresses_cdn": 1})
+        json!({"up": 4, "down": 1, "unknown": 1, "refusing": 1, "addresses": 2, "addresses_cdn": 1})
     );
     assert_eq!(
         read,
-        json!({"last_check_ms": T0 - 5 * MIN, "relays": relays})
+        json!({"last_check_ms": T0 - 5 * MIN, "clock_offset_s": null, "relays": relays})
     );
     let series = |counts: &[(&str, &str, u64)]| -> Vec<(String, String, u64)> {
         let owned = |c: &(&str, &str, u64)| (c.0.to_owned(), c.1.to_owned(), c.2);
@@ -743,9 +742,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         counted,
         series(&[
             ("active", "down", 1),
-            ("active", "flaky", 1),
             ("active", "unknown", 1),
-            ("active", "up", 4),
+            ("active", "up", 5),
             ("alias", "up", 1),
             ("blocked", "up", 1),
             ("dormant", "down", 1),
@@ -756,6 +754,8 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
         ("state", json!("running")),
         ("since_ms", json!(T0)),
         ("heartbeat_age_s", json!(0)),
+        // `status` compares the files of the role, the census does not
+        ("config_applied", Value::Null),
     ] {
         role[key] = value;
     }
@@ -777,18 +777,20 @@ async fn relay_counts_and_role_fields_follow_the_registry() {
     let relays = role_relays(&db, 2, 1).await;
     assert_eq!(
         relays,
-        json!({"up": 2, "flaky": 1, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
+        json!({"up": 3, "down": 2, "unknown": 1, "refusing": 0, "addresses": 2, "addresses_cdn": 1})
     );
-    assert_eq!(read, json!({"last_check_ms": T0 + MIN, "relays": relays}));
+    assert_eq!(
+        read,
+        json!({"last_check_ms": T0 + MIN, "clock_offset_s": null, "relays": relays})
+    );
     let counted = relay_series(&registry);
     assert_eq!(counted, registry_counts(&db).await);
     assert_eq!(
         counted,
         series(&[
             ("active", "down", 2),
-            ("active", "flaky", 1),
             ("active", "unknown", 1),
-            ("active", "up", 2),
+            ("active", "up", 3),
             ("blocked", "up", 3),
             ("dormant", "down", 1),
         ])
@@ -906,6 +908,57 @@ async fn until(what: &str, done: impl Fn() -> bool) {
         assert!(first.elapsed() < DEADLINE, "{what}");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+// Property: a governor tick that comes while a check waits for its budget statement stops nothing: the check goes on
+// once the statement has its answer, the round ends, and the tick after it writes the `REQ` of the check into the day
+// counters of the relay. Both statements have the one connection of the run. Source of truth:
+// docs/spec/collect.md#limits (the refusal measure: written at each tick); the lock that this test holds on the row of
+// the relay (`pg_locks`); the `REQ`s that the replay relay counted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_tick_beside_a_waiting_statement() {
+    let db = TempDb::new().await;
+    let relays = Server::spawn(replay(1, Vec::new())).await.unwrap();
+    let mut hosts = Fixed::default();
+    hosts
+        .0
+        .insert("held.test".into(), vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
+    let url = format!("ws://held.test:{}", relays.addr(0).port());
+    let r = relay(&db, &url, "dormant", "down").await;
+    let recheck = std::time::UNIX_EPOCH + Duration::from_millis(u64::try_from(T0 - MIN).unwrap());
+    let pg = db.postgres();
+    pg.execute("UPDATE relay SET recheck_at = $1", &[&recheck])
+        .await
+        .unwrap();
+    pg.batch_execute(&format!(
+        "INSERT INTO relay_status (relay, at, socket, attempts) VALUES ({0}, to_timestamp({T0} / 1000 - 60), 'idle', 0); \
+         BEGIN; SELECT 1 FROM relay_status WHERE relay = {0} FOR UPDATE",
+        r.0
+    ))
+    .await
+    .unwrap();
+    let clock = Manual::new(T0);
+    let run = Run::begin(&db, &clock, CensusMetrics::default(), hosts).await;
+    let waits = "SELECT count(*) FROM pg_locks WHERE NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))";
+    let first = Instant::now();
+    while pg.query_one(waits, &[]).await.unwrap().get::<_, i64>(0) == 0 {
+        assert!(first.elapsed() < DEADLINE, "no statement of the run waits");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    run.tick().await;
+    pg.batch_execute("COMMIT").await.unwrap();
+    open_until(&clock, T0 + SLICE_MS).await;
+    run.tick().await;
+    run.stop().await.unwrap();
+    let asked = relays.counters(0).reqs.len();
+    assert!(asked > 0);
+    let row = "SELECT requests_day::bigint FROM relay_status WHERE relay = $1";
+    let counted: i64 = pg
+        .query_one(row, &[&r.0.cast_signed()])
+        .await
+        .unwrap()
+        .get(0);
+    assert_eq!(usize::try_from(counted).unwrap(), asked);
 }
 
 /// The census rows of the checks `open`, `read` and `nip11` of a relay: (relay, round, type, status, at), by relay, round
@@ -1050,7 +1103,7 @@ async fn a_check_after_its_round_is_late() {
     .await;
     let judged = T0 + SLICE_MS + EVIDENCE_WAIT_MS;
     clock.set(judged);
-    relays.publish(1, fixtures::synthetic(1).remove(0));
+    relays.publish(1, fixtures::sized_at(0, T0.cast_unsigned() / 1_000));
     relays.closed(1, "error: done");
     // Round 2 is open once its checks have ended: the late one among them.
     open_until(&clock, T0 + 2 * SLICE_MS).await;
@@ -1947,6 +2000,7 @@ async fn round_subjects_unknown() {
         families: None,
         vantage: String::new(),
         vantage_asn: None,
+        clock_offset_s: None,
     };
     round.send(row, |_| Health::Unknown).await.unwrap();
     db.census_writer()

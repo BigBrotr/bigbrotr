@@ -7,7 +7,7 @@
 //! write, the `alias_tests` rows, the commit. So a verdict that is dropped, as a reference is no longer `active`,
 //! leaves no row of a test in either engine.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::SystemTime;
 
 use bigbrotr_core::RelayId;
@@ -46,6 +46,8 @@ pub enum Step {
     /// The document rule.
     Document,
     Content,
+    /// The document of the tested URL is that of the random path: no other step ran.
+    OneDocument,
 }
 
 /// One run of an alias test: a row of `alias_tests` (docs/spec/census.md#alias-row). In each pair the tested URL is
@@ -88,10 +90,10 @@ pub enum Wrote {
     Dropped,
 }
 
-/// The relays of a read of the registry by id and URL, and the reference of each endpoint
-/// (docs/spec/census.md#alias-test): its root URL while that is `active`; else, when the root is an alias, the end of
-/// its chain by the rule of the relay map, while that is `active`; else its oldest `active` URL, the one with the
-/// lowest id.
+// docs/spec/census.md#alias-test.
+/// The relays of a read of the registry by id and URL, and the reference of each endpoint: its root URL while that is
+/// `active`; else, when the root is an alias, the end of its chain by the rule of the relay map, while that is
+/// `active`; else its oldest `active` URL, the one with the lowest id.
 pub struct Registry<'r> {
     relays: &'r [RelayEndpoint],
     by_id: HashMap<RelayId, &'r RelayEndpoint>,
@@ -215,6 +217,31 @@ struct Row<'a> {
 }
 
 impl Store {
+    /// The relays of `among`, or of all with `None`, that were the reference of a test that said separate, one with no
+    /// connection apart (docs/spec/census.md#one-document).
+    pub async fn separate_from(
+        &self,
+        among: Option<&[RelayId]>,
+    ) -> Result<HashSet<RelayId>, Error> {
+        let of = among.map_or("1".to_owned(), |ids| {
+            let ids: Vec<String> = ids.iter().map(|r| r.0.to_string()).collect();
+            format!("reference IN ({})", ids.join(", "))
+        });
+        if among.is_some_and(<[RelayId]>::is_empty) {
+            return Ok(HashSet::new());
+        }
+        let sql = format!(
+            "SELECT DISTINCT reference FROM alias_tests WHERE {of} AND verdict = 'separate' AND step != 'none'"
+        );
+        let found: Vec<u32> = self
+            .clickhouse()
+            .query(&sql)
+            .fetch_all()
+            .await
+            .map_err(ch_error("read the hosts with separate paths"))?;
+        Ok(found.into_iter().map(RelayId).collect())
+    }
+
     /// Inserts one `alias_tests` row for each of `tests`: tests that change no relay.
     pub async fn alias_tests(&self, tests: &[AliasTest]) -> Result<(), Error> {
         if tests.is_empty() {
@@ -240,6 +267,7 @@ impl Store {
                         Step::RandomPath => 1,
                         Step::Document => 2,
                         Step::Content => 3,
+                        Step::OneDocument => 4,
                     },
                     catch_all: t.catch_all.map(u8::from),
                     doc_norm_relay: t.doc_norms[0],

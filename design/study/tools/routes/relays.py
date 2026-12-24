@@ -17,6 +17,7 @@ scope collected is empty, the list opens on scope known).
 import re
 
 import sample as S
+import signs
 import web as W
 from routes import coverage as COV
 from web import C, SEP, a, d, n, q
@@ -45,9 +46,10 @@ CENSUS_WAYS = ["docker compose up -d census", "bigbrotr status census"]
 KNOWN_QUERY = "view=collection&scope=known&network=tor&sort=url"
 SORT_UNEXPLAINED = f"/relays?view=collection&{BASE_Q}&state=active&sort=unexplained_share"
 MATCH = S.COLLECTED - 5                     # the collected relays on clearnet and Tor: not the 4 i2p and 1 loki
-HEALTH_RULE = ("the word that the census wrote: up when the last round answered; flaky after 1 failed round; down after 3 "
-               "failed rounds in a row (unreachable from this installation); unknown: no round with a result yet, or the "
-               "last check is older than 3 × its interval. Latency never enters it")
+HEALTH_RULE = ("the word that the census wrote: up when the relay answered and no 3 rounds in a row failed since; down after "
+               "3 failed rounds in a row (unreachable from this installation); unknown: no round with a result yet, or the "
+               "last check is older than 3 × its interval. The failed checks of an up relay in the last 24 h are under its "
+               "word. Latency never enters it")
 
 
 def relay_cell(url, flag=None):
@@ -79,6 +81,10 @@ def health_cell(r, census=True):
     if r.get("refuses_since"):
         return (W.unknown("refuses this installation")
                 + under(f'since {W.day(r["refuses_since"])}{SEP}{W.esc(r["refusal"])}{SEP}host paused until {d(r["next_try"])}'))
+    if r.get("failing"):
+        failed, checks = r["failing"]
+        word = f'<span class="state part">{signs.state_sign("part")}{W.esc(r["health"])}</span>'
+        return word + under(f"{n(failed)} of {n(checks)} failed")
     word = W.lens("relay_health", r["health"])
     if r["health"] == "down":
         word = f'<span title="unreachable from this installation">{word}</span>'
@@ -243,7 +249,7 @@ def filter_rows(view, scope, census=True, current=None, directory_fields=True):
                        ("known", change("scope", ["known"]), scope == "known", S.KNOWN)]),
             ("network", opts("network", ["clearnet", "tor", "i2p", "loki"]))]
     if census:
-        rows.append(("health", opts("health", ["up", "flaky", "down", "unknown"])))
+        rows.append(("health", opts("health", ["up", "down", "unknown"])))
     if view == "collection" or not census:
         rows.append(("state", opts("state", ["active", "dormant", "alias", "blocked"])))
     if census:
@@ -495,7 +501,7 @@ KNOWN_ROWS = [
      S.ROW[S.ONION]["tested"], S.ROW[S.ONION]["check"], S.ROW[S.ONION]["events_30d"]),
     ("ws://jgqaglhautb4k6e6i2g34jakxiemqp6z4wynlirltuukgkft2xuglmqd.onion", "active", "up", 1842, "strfry 1.0.4", [11, 77], [11], "3 min", 88_412),
     ("ws://k3vd2oplbqzt6xk4fsmdqxj2zrw4rhtyb7cvm5ab6nqfg2keoasiwhid.onion", "blocked", "unknown", None, "unknown", [], [], "none", None),
-    ("ws://nostrnetl6yd5whkldj3vqsxyyaq3tkuspy23a3qgx7cdepb4564qgqd.onion", "active", "flaky", 3012, "khatru 0.12", [11, 42, 77], [11, 42], "2 min", 61_904),
+    ("ws://nostrnetl6yd5whkldj3vqsxyyaq3tkuspy23a3qgx7cdepb4564qgqd.onion", "active", "up", 3012, "khatru 0.12", [11, 42, 77], [11, 42], "2 min", 61_904),
     ("ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion", "active", "up", 1977, "strfry 1.0.4", [11, 77], [11], "9 min", 21_402),
 ]
 KNOWN_MATCH = 693                 # the tor relays of the registry (api.md#res-relays counts): the 89 collected and the dormant, blocked and aliases
@@ -564,7 +570,7 @@ def monitor_only():
                 sql="SELECT r.url, r.health, l.ms AS open_ms\nFROM bb.relay AS r\n"
                     "LEFT JOIN bb.relay_check_latest AS l ON l.relay_url = r.canonical_url AND l.type = 'open'\n"
                     "WHERE r.state = 'active' AND r.url = r.canonical_url\nORDER BY r.url;")
-    active = S.HEALTH["up"] + S.HEALTH["flaky"] + S.HEALTH["down"]
+    active = S.HEALTH["up"] + S.HEALTH["down"]
     body = (head(json, f"{json}&format=csv", monitor=True) + filt
             + W.notice("note", "Not collected: this installation runs only the census",
                        "<code>collection.roles</code> is <code>[\"census\"]</code> in <code>/v1/meta</code>: collect reads "

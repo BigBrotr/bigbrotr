@@ -1,6 +1,6 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 {dim}·{/} 2 keys set, every other one a default
+file        hash d465eeca {dim}·{/} 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -16,15 +16,24 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free {dim}·{/} live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event {dim}·{/} history about 673 GB once
-            then about 44 GB a month {dim}·{/} history guard in about 5 years
+estimate    about 436 to 481 B per event {dim}·{/} history about 610 to 673 GB once
+            then about 40 to 44 GB a month {dim}·{/} history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 setup       backup none {dim}·{/} notify off {dim}·{/} heartbeat off
@@ -34,7 +43,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -90,6 +99,9 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on {dim}·{/} heartbeat on

@@ -10,7 +10,10 @@ use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::Cause;
 use crate::config::size;
-use crate::render::form::{DASH, DOT, about, about_bytes, disk_size, gb1, runway, thousands};
+use crate::doc::EstimateDoc;
+use crate::render::form::{
+    DASH, DOT, about, about_bytes, disk_size, gb1, range, runway, text_index, thousands,
+};
 use crate::render::screen::{WIDTH, pad, words};
 
 /// Prints a text; with a prompt also asks, and gives the answer, `None` at the end of the input.
@@ -153,7 +156,7 @@ impl<'a, 't> Session<'a, 't> {
                 String::new(),
                 format!(
                     "? 4/4 Memory for the whole installation (need: {} GB)",
-                    gb1(draft.derived.need)
+                    gb1(draft.derived.memory_need())
                 ),
                 size::text(draft.need()),
             ),
@@ -285,7 +288,7 @@ impl<'a, 't> Session<'a, 't> {
                     "unknown until 24 h of collection".to_owned()
                 };
                 vec![
-                    format!("{first}{DOT}memory need {} GB", gb1(derived.need)),
+                    format!("{first}{DOT}memory need {} GB", gb1(derived.memory_need())),
                     format!("traffic: {live}"),
                 ]
             }
@@ -333,14 +336,30 @@ impl<'a, 't> Session<'a, 't> {
                 "{level}{DOT}collect does not run; the census measures the relays"
             )];
         }
+        let large = draft
+            .derived
+            .estimate
+            .as_ref()
+            .ok()
+            .filter(|e| e.per_event.total() > e.per_event.low() && answers.kinds.is_empty());
+        let large = large.map(|e| {
+            let (low, total) = (e.per_event.low(), e.per_event.total());
+            [
+                format!(
+                    "{} of the {total} B are large contents that people do not read",
+                    total - low
+                ),
+                "to leave them out: --content-max 16KiB".to_owned(),
+            ]
+        });
+        let large = large.into_iter().flatten();
         let encrypted = draft.config.kinds.encrypted.level;
         if encrypted == Level::Full {
-            return vec![format!(
-                "{level}{DOT}the content of the encrypted kinds is stored"
-            )];
+            let stored = format!("{level}{DOT}the content of the encrypted kinds is stored");
+            return [stored].into_iter().chain(large).collect();
         }
         if answers.store != Level::Full || !answers.kinds.is_empty() {
-            return vec![level.to_owned()];
+            return [level.to_owned()].into_iter().chain(large).collect();
         }
         let full = Answers {
             encrypted: Some(Level::Full),
@@ -358,10 +377,11 @@ impl<'a, 't> Session<'a, 't> {
                     None => format!(" ({each})"),
                 })
             });
-        vec![
+        let said = [
             format!("{level}{DOT}the content of the encrypted kinds is not stored"),
             format!("to keep it: --encrypted full{}", cost.unwrap_or_default()),
-        ]
+        ];
+        said.into_iter().chain(large).collect()
     }
 
     /// Whether the user changes answers that do not fit.
@@ -439,12 +459,22 @@ fn history(draft: &Draft, host: &Host<'_>) -> Vec<String> {
         Ok(disk) => disk,
         Err(why) => return vec![format!("disk: {why}")],
     };
+    let estimate = EstimateDoc::of(&draft.config, &draft.derived, None);
     let mut facts = vec![format!(
         "{} events: {} once, then {} a month",
         about(disk.history_events),
-        super::text::at_most(draft, disk.history),
-        disk_size(disk.month)
+        estimate.once().unwrap_or_default(),
+        range(
+            disk_size(disk.month - disk.large_month),
+            disk_size(disk.month)
+        )
     )];
+    if let Some(Ok(text)) = &draft.derived.text
+        && disk.index_month > 0
+    {
+        let month = Some(disk.index_month);
+        facts.push(text_index(disk.index_history, month, text.at_most));
+    }
     if let Some(download) = &draft.derived.history_download {
         facts.push(format!("download: {}", download.total()));
         facts.push(match download.cause {

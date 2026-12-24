@@ -1,8 +1,9 @@
 //! `bigbrotr doctor`: the engines, the schema, the data counts, the six record invariants, the parts of the record
 //! tables and the free disk; then one finding per problem and their count (docs/spec/cli.md#doctor). It writes
-//! nothing. The two invariants that read the record come from `invariant_day` for the checked days and are read on
-//! the record for the days after them; `--full` reads every day again. Without `--full` each read has a bound, and
-//! over it `doctor` reads a part and names it (docs/spec/cli.md#doctor-bound).
+//! nothing. The two invariants that read the record come from `invariant_day` for the days that the day job checked and
+//! are read on the record for the open days; a closed day that it has not checked is named, and `--full` reads every
+//! day. Without `--full` each read has a bound, and over it `doctor` reads a part and names it
+//! (docs/spec/cli.md#doctor-bound).
 
 mod backup;
 mod day;
@@ -18,7 +19,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use day::{CHECKS, Days, Limits};
-pub use day::{Day, check_day, closed_days, is_closed, last_closed};
+pub use day::{Day, closed_days, is_closed, last_closed, last_removal, off_days, put_checks};
 pub use open::InvariantsPart;
 pub use parts::{Parts, broken_parts};
 
@@ -32,6 +33,7 @@ use crate::calendar;
 use crate::migrations::{self, Mode, Step};
 use crate::pg::Again;
 use crate::pg::lock;
+use crate::pg::rows::batch;
 use crate::pg::rows::epoch_journal::{self, Journal};
 use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
@@ -39,60 +41,61 @@ use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::role_status;
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
-/// `bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a
-/// later stage is absent, never `null`.
+/// What `doctor` found. A section that was not checked is absent, never null.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DoctorDoc {
     // The first two keys of a command document (docs/spec/cli.md#json-contract): serde writes the fields in order.
     pub format: DoctorFormat,
     /// No finding is a problem and, with `--strict`, none a warning.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; only with `--full`, which runs long.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigState>,
     pub engines: Engines,
+    /// The migrations of each engine.
     pub schema: Schemas,
     /// `null` while a migration is pending: the record tables may not exist yet.
     pub data: Option<Data>,
     /// `null` while a migration is pending.
     pub invariants: Option<Invariants>,
-    /// The events with no sighting that `prune --import` kept, as collect can have received them with no trace
-    /// (docs/spec/data.md#prune-kept): `events_without_sighting` counts none of them. Absent when there is none, and
-    /// while a migration is pending (v0.4).
+    // docs/spec/data.md#prune-kept.
+    /// The events with no sighting that `prune --import` kept, as collect can have received them with no trace:
+    /// `events_without_sighting` counts none of them. Absent when there is none, and while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub events_kept_by_prune: Option<u64>,
-    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the days after it were
-    /// read on the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day
-    /// on the record (v0.3).
+    /// The last insert day whose two record checks come from `invariant_day`, `YYYY-MM-DD`; the open days were read on
+    /// the record by this run. Absent when no closed day is stored, and with `--full`, which reads every day on the
+    /// record.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_checked_to: Option<String>,
+    /// The closed insert days that the two record checks do not cover: the day job has not reached them yet. Absent
+    /// when there is none, and with `--full`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub invariants_not_checked: Option<NotChecked>,
     /// The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks
-    /// all. Absent when it checked all of them (v0.3).
+    /// all. Absent when it checked all of them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub invariants_part: Option<InvariantsPart>,
-    /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending
-    /// (v0.3).
+    /// Broken or unexpected parts of record tables that the engine set aside; absent while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached_parts: Option<u64>,
-    /// The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending
-    /// (v0.3).
+    /// The daily part snapshot against the active parts; absent with no snapshot or while a migration is pending.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parts: Option<Parts>,
     pub disk: DiskFree,
-    /// Absent with no backup target (v0.3).
+    /// Absent with no backup target.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub backup: Option<BackupState>,
-    /// The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem
-    /// (v0.3).
+    /// The parts of the installation that are not set up, as in `bigbrotr.status/1`: neither a warning nor a problem.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub setup: Option<Vec<SetupGap>>,
     /// The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wrong_folders: Option<Vec<String>>,
-    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is (v0.3).
+    /// The `prune` or `keep` action that is `running` in `prune_log`; absent when none is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prune: Option<PruneInProgress>,
     /// One finding per problem or warning, with the commands to go on.
@@ -106,10 +109,21 @@ pub enum DoctorFormat {
     V1,
 }
 
-/// The file of `-c` and whether the roles run it (docs/spec/config.md#reload).
+/// Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct NotChecked {
+    /// The first of the days.
+    pub from: String,
+    /// The last of the days.
+    pub to: String,
+}
+
+// docs/spec/config.md#reload.
+/// The file of `-c` and whether the roles run it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct ConfigState {
+    /// The path of the file, as `-c` names it.
     pub path: String,
     /// The first 8 hex digits of the SHA-256 of its bytes.
     pub hash: String,
@@ -125,12 +139,15 @@ pub struct ConfigState {
 /// A doctor that runs has reached both engines: an engine that does not answer is exit 1 before any document.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Engines {
+    /// What ClickHouse said.
     pub clickhouse: EngineState,
+    /// What PostgreSQL said.
     pub postgres: EngineState,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct EngineState {
+    /// The engine answered.
     pub reachable: bool,
     /// The version that the server reports, `26.8.1.1` or `18.1`.
     pub version: String,
@@ -138,7 +155,9 @@ pub struct EngineState {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Schemas {
+    /// The migrations of ClickHouse.
     pub clickhouse: SchemaState,
+    /// The migrations of PostgreSQL.
     pub postgres: SchemaState,
 }
 
@@ -148,45 +167,49 @@ pub struct SchemaState {
     pub applied: u32,
     /// The last migration that this binary knows.
     pub expected: u32,
+    // docs/spec/data.md#migrations.
     /// Every ledger row names a file of this binary with its SHA-256. A ledger that differs is exit 2 before any
-    /// document, as in every command (docs/spec/data.md#migrations).
+    /// document, as in every command.
     pub hashes_match: bool,
 }
 
-/// The counts of the record: exact (docs/spec/data.md#exact-counts), or, over the bound of a run without `--full`, the
-/// rows of the parts.
+// docs/spec/data.md#exact-counts.
+/// The counts of the record: exact, or, over the bound of a run without `--full`, the rows of the parts.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Data {
     /// `false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there
-    /// more than once, and the keys after them are `null` (v0.3).
+    /// more than once, and the keys after them are `null`.
     pub exact: bool,
+    /// The events of the record, each id once when `exact`.
     pub events: u64,
     /// Sighting rows after the merge: one per event, relay, method and source.
     pub sightings: u64,
+    /// The relays with a sighting; null when the counts are not exact.
     pub relays_with_sightings: Option<u64>,
     /// The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.
     pub first_seen_min: Option<String>,
+    /// The newest `first_seen` of a sighting; null with no sighting.
     pub first_seen_max: Option<String>,
     /// `first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.
     pub span_s: Option<u64>,
 }
 
-/// The six invariants of docs/spec/data.md#write-chain; each counts the rows that break it and must be 0.
+// docs/spec/data.md#write-chain.
+/// Rules that the record holds to; each counts the rows that break it and must be 0.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Invariants {
     /// Event keys `(created_at, id)` of `sightings` with no row in `events`.
     pub sightings_without_event: u64,
-    /// Event keys of `events` with no row in `sightings`. The insert days that had provenance `off` for any part of
-    /// the day (`config_log`) are left out: collect writes no sighting then. So are the months that
-    /// `prune --provenance` removed, and the events of `events_kept_by_prune`. From v0.2 a key that an `epoch_journal`
-    /// row holds after the writer of collect has stopped is not counted: a warning names its epoch (`epoch-cut`).
+    // docs/spec/data.md#write-chain.
+    /// The events with no sighting, without those of the days and the months that keep no sighting. An event whose
+    /// sighting the next start of collect writes is a warning, not counted here.
     pub events_without_sighting: u64,
     /// Final `sessions` rows whose `ended` is after W, the `w` of the newest `batch` row of collect: a claim of
     /// coverage that no acknowledged epoch holds.
     pub sessions_beyond_data: u64,
+    // docs/spec/collect.md#start-stop-crash.
     /// Cursors that claim progress the record does not hold, which `reconcile` moves back: a live cursor after W, or a
-    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds
-    /// (docs/spec/collect.md#start-stop-crash).
+    /// history cursor that the written window of no closed `req` or `neg` session of its relay holds.
     pub cursors_beyond_acknowledged: u64,
     /// Relays that a `sightings` or `sessions` row cites with no copy in the ClickHouse table `relays`.
     pub relays_missing_in_clickhouse: u64,
@@ -196,8 +219,9 @@ pub struct Invariants {
     pub identity_sequences_behind_data: u64,
 }
 
-/// An action of `prune_log` that stopped in the middle or runs now (docs/spec/data.md#prune-restart). While it is
-/// there, `sightings_without_event` and `events_without_sighting` keep their values and count as no problem.
+// docs/spec/data.md#prune-restart.
+/// An action of `prune_log` that stopped in the middle or runs now. While it is there, `sightings_without_event` and
+/// `events_without_sighting` keep their values and count as no problem.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct PruneInProgress {
     /// The `prune_log` id.
@@ -212,32 +236,34 @@ pub struct PruneInProgress {
     pub step: u8,
 }
 
-/// The disk of the record (docs/spec/flow.md#disk), with the thresholds of `disk_free_min` (`Facts`) on the record
-/// now (`disk::thresholds`).
+// docs/spec/flow.md#disk.
+/// The disk of the record, with the thresholds of `disk_free_min` (`Facts`) on the record now (`disk::thresholds`).
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DiskFree {
     pub free_bytes: u64,
+    /// The free part of the file system, 0 to 1.
     pub free_ratio: f64,
-    /// Below this free space ClickHouse refuses inserts (v0.3). The three guards are absent when the app read no
+    /// Below this free space ClickHouse refuses inserts. The three guards are absent when the app read no
     /// `disk_free_min`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub refuse_bytes: Option<u64>,
-    /// Below it every live subscription closes (v0.3).
+    /// Below it every live subscription closes.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub collection_guard_bytes: Option<u64>,
-    /// Below it history, rebuilds, compaction and `backup verify` stop (v0.3).
+    /// Below it history, rebuilds, compaction and `backup verify` stop.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub history_guard_bytes: Option<u64>,
 }
 
-/// The backup at its target and the `backup verify` cycle (docs/spec/deploy.md#backup-verify); absent with no target
-/// (v0.3).
+// docs/spec/deploy.md#backup-verify.
+/// The backup at its target and the `backup verify` cycle; absent with no target.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct BackupState {
     /// The kind of the target, `file` or `s3`: never its path, bucket or credentials.
     pub target: String,
     /// The start of the newest complete backup, to the minute of its id; `null` with none.
     pub last_ok_ms: Option<i64>,
+    /// The daily proof of the newest backup.
     pub verify: VerifyState,
 }
 
@@ -245,9 +271,15 @@ pub struct BackupState {
 pub struct VerifyState {
     /// The partitions of the newest backup proven in the current cycle, and all its partitions.
     pub cycle_done: u64,
+    /// The partitions of the newest backup.
     pub cycle_total: u64,
     /// The newest failed proof; `null` with none.
     pub last_failure_ms: Option<i64>,
+    /// The start of the last proven backup: every partition and PostgreSQL file of the newest one was proven on it or on
+    /// a later one. `null` while a partition has no passed proof.
+    pub last_proven_ms: Option<i64>,
+    /// The partitions of the newest backup with no passed proof.
+    pub unproven: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -270,8 +302,7 @@ pub struct WrongFolder {
     pub fix: Vec<String>,
 }
 
-/// An open enum: `warning` joins it with the first warning (v0.2, `epoch-cut`). A warning is exit 0, and 3 with
-/// `--strict`.
+/// How bad a finding is: a `warning` does not fail the command, but under `--strict`. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Severity {
@@ -282,8 +313,11 @@ pub enum Severity {
 /// The checks of this run: each engine, each schema and, when measured, each invariant.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Summary {
+    /// The checks that passed.
     pub ok: u32,
+    /// The checks that gave a warning.
     pub warn: u32,
+    /// The checks that failed.
     pub fail: u32,
 }
 
@@ -407,6 +441,8 @@ struct Record {
     /// The events that a prune kept with no sighting (`prune::kept`).
     kept: u64,
     checked_to: Option<Day>,
+    /// The closed days with no stored check, oldest first.
+    not_checked: Vec<Day>,
     /// Per check of `CHECKS`, the stored days with a count above 0.
     stored_days: [Vec<Day>; 2],
     /// The epochs that a stopped collect cut after their bodies.
@@ -446,9 +482,14 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             Limits::bounded(memory, rows, WHOLE_S)
         };
         let data = data(store, limits).await?;
-        let (invariants, checked_to, stored_days, found) =
-            invariants(store, (wait, sample), today, full, limits).await?;
-        let kept = kept::count(store).await?;
+        let days = checked_days(store, today, full).await?;
+        let (invariants, stored_days, found) =
+            invariants(store, (wait, sample), &days, limits).await?;
+        let (checked_to, not_checked) = match days {
+            Checked::Every => (None, Vec::new()),
+            Checked::Open { stored, left, .. } => (stored, left),
+        };
+        let kept = kept::count(&limits.client(store.clickhouse())).await?;
         let detached = broken_parts(store).await?;
         let parts = parts::snapshot(store).await?;
         let after = Run::running(store).await?.into_iter().next();
@@ -460,6 +501,7 @@ async fn check(store: &Store, args: Args) -> Result<DoctorDoc, Error> {
             part: found.part,
             kept,
             checked_to,
+            not_checked,
             stored_days,
             cuts: found.cuts,
             detached,
@@ -619,6 +661,23 @@ impl DoctorDoc {
             for cut in &r.cuts {
                 findings.push(cut.finding());
             }
+            // The last closed day waits some minutes for the day job each night, which is no fault.
+            if let [first, .., last] = r.not_checked[..] {
+                findings.push(Finding {
+                    key: "invariants_not_checked".to_owned(),
+                    severity: Severity::Warning,
+                    detail: format!(
+                        "the closed insert days {} to {} are not checked: the day job of maintain has not reached them, \
+                         so the two invariants of the events and the sightings do not cover them",
+                        day::date(first),
+                        day::date(last)
+                    ),
+                    fix: vec![
+                        "docker compose logs maintain --tail 50".to_owned(),
+                        "bigbrotr doctor --full".to_owned(),
+                    ],
+                });
+            }
             if let Some((d, at)) = &r.unclean {
                 // `collect-unclean-stop` (docs/spec/cli.md#doctor): every later day stays open, so no check of them is
                 // stored (docs/spec/statistics.md#clean-stop).
@@ -689,6 +748,13 @@ impl DoctorDoc {
                 .unwrap_or(u32::MAX)
         };
         let (warn, fail) = (of(Severity::Warning), of(Severity::Problem));
+        let invariants_not_checked = record.as_ref().and_then(|r| {
+            let (first, last) = r.not_checked.first().zip(r.not_checked.last())?;
+            Some(NotChecked {
+                from: day::date(*first),
+                to: day::date(*last),
+            })
+        });
         let (data, invariants, part, kept, invariants_checked_to, detached_parts, parts) =
             match record {
                 Some(r) => (
@@ -713,6 +779,7 @@ impl DoctorDoc {
             invariants,
             events_kept_by_prune: kept,
             invariants_checked_to,
+            invariants_not_checked,
             invariants_part: part,
             detached_parts,
             parts,
@@ -736,7 +803,8 @@ impl DoctorDoc {
     }
 }
 
-/// The six invariants of `Invariants`, in the order of the document.
+// docs/spec/data.md#write-chain.
+/// Rules that the record holds to; each counts the rows that break it and must be 0.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Invariant {
     SightingsWithoutEvent,
@@ -996,7 +1064,41 @@ async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
     })
 }
 
-/// What the two record checks found on the insert days that no stored check covers.
+/// The insert days that the two record checks of a run cover.
+enum Checked {
+    /// `--full`: every day, read on the record.
+    Every,
+    /// The stored days up to `stored`, and the open days, after `closed`, read on the record. `left`: the closed days
+    /// that neither covers, because the day job has not reached them.
+    Open {
+        stored: Option<Day>,
+        closed: Day,
+        left: Vec<Day>,
+    },
+}
+
+async fn checked_days(store: &Store, today: Day, full: bool) -> Result<Checked, Error> {
+    if full {
+        return Ok(Checked::Every);
+    }
+    let closed = day::last_closed(store, today).await?;
+    // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
+    // ahead, could hide rows that the day still gets.
+    let pg = store.postgres();
+    let stored = invariant_day::last_whole(pg, closed).await?;
+    let first = match stored {
+        Some(last) => Some(last + 1),
+        None => batch::first_day(pg).await?,
+    };
+    let left = first.map_or_else(Vec::new, |first| (first..=closed).collect());
+    Ok(Checked::Open {
+        stored,
+        closed,
+        left,
+    })
+}
+
+/// What the two record checks found on the insert days that a run reads on the record.
 struct Found {
     /// `sightings_without_event`, `events_without_sighting`.
     counts: [u64; 2],
@@ -1004,41 +1106,35 @@ struct Found {
     part: Option<InvariantsPart>,
 }
 
-/// The six invariants, the last day whose two record checks are stored, per check the stored days above 0, and what the
-/// days after them gave; each read of the record has `limits`. `Error::EpochInFlight` when an epoch of collect is still
-/// in flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
+/// The six invariants, the two that read the record on the days `checked`; per check the stored days above 0, and what the
+/// days that the run read gave; each read of the record has `limits`. `Error::EpochInFlight` when an epoch of collect is
+/// still in flight after `wait`: then no count of `events_without_sighting` is true, and none is given.
 async fn invariants(
     store: &Store,
     (wait, sample): (Duration, Duration),
-    today: Day,
-    full: bool,
+    checked: &Checked,
     limits: Limits,
-) -> Result<(Invariants, Option<Day>, [Vec<Day>; 2], Found), Error> {
+) -> Result<(Invariants, [Vec<Day>; 2], Found), Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
-    // A stored check counts only for a closed day: a row of a day that is not closed, written by hand or by a clock
-    // ahead, could hide rows that the day still gets. The closure reads `batch` only when a day is stored. `--full`
-    // reads no stored check.
-    let checked_to = match invariant_day::last_whole(pg, Day::MAX).await? {
-        Some(_) if !full => {
-            invariant_day::last_whole(pg, day::last_closed(store, today).await?).await?
-        }
-        _ => None,
+    let (stored, closed) = match checked {
+        Checked::Every => (None, None),
+        Checked::Open { stored, closed, .. } => (*stored, Some(*closed)),
     };
-    let stored = match checked_to {
+    let stored = match stored {
         Some(d) => day::stored(pg, d).await?,
         None => Default::default(),
     };
-    let found = match every_key(store, wait, checked_to, full, limits).await {
-        Err(e) if !full && day::over(&e) => {
-            let found = open::sample(store, checked_to, limits.memory, sample).await?;
+    let found = match (every_key(store, wait, closed, limits).await, closed) {
+        (Err(e), Some(closed)) if day::over(&e) => {
+            let found = open::sample(store, closed, limits.memory, sample).await?;
             Found {
                 counts: found.counts,
                 cuts: found.cuts,
                 part: Some(found.part),
             }
         }
-        read => read?,
+        (read, _) => read?,
     };
     let sightings_without_event = stored[0].0 + found.counts[0];
     let events_without_sighting = stored[1].0 + found.counts[1];
@@ -1101,7 +1197,7 @@ async fn invariants(
         identity_sequences_behind_data: behind.iter().map(|b| u64::from(*b)).sum(),
     };
     let [(_, sightings_days), (_, events_days)] = stored;
-    Ok((invariants, checked_to, [sightings_days, events_days], found))
+    Ok((invariants, [sightings_days, events_days], found))
 }
 
 /// The highest number of an import, with or without the read of every sighting.
@@ -1117,18 +1213,18 @@ async fn import_max(
         .map_err(ch_error("read the highest import"))
 }
 
-/// The two record checks on every key of the insert days after `after`, or of the whole record with `full`.
+/// The two record checks on every key of the insert days after `after`; `None`: of the whole record (`--full`).
 async fn every_key(
     store: &Store,
     wait: Duration,
     after: Option<Day>,
-    full: bool,
     limits: Limits,
 ) -> Result<Found, Error> {
     let ch = store.clickhouse();
     let pg = store.postgres();
-    // `--full` reads every day, one `created_at` partition at a time; else the days after the stored ones as one
-    // range. Each check reads them in parts of the keys that fit its memory limit (`day::parts`).
+    // `--full` reads every day, one `created_at` partition at a time; else the open days as one range. Each check reads
+    // them in parts of the keys that fit its memory limit (`day::parts`).
+    let full = after.is_none();
     let days = Days {
         after,
         to: None,

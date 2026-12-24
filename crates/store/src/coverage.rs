@@ -63,8 +63,9 @@ const CHECKED: &str = "kind NOT IN ? AND kind NOT IN (0, 3) AND kind NOT BETWEEN
 /// The bytes served counts the sessions that ended in this span before the read (rule 3).
 const SERVED_MS: i64 = 86_400_000;
 
-/// A history session that ended `refused_age`, `refused_auth` or `refused_size`: a stop of the history of its relay
-/// at its top `t_to` (docs/spec/collect.md#history-asks). Times in Unix milliseconds.
+// docs/spec/collect.md#history-asks.
+/// A history session that ended `refused_age`, `refused_auth` or `refused_size`: a stop of the history of its relay at
+/// its top `t_to`. Times in Unix milliseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Refused {
     pub status: Status,
@@ -291,8 +292,8 @@ impl Store {
     /// the class probe, step 4 (docs/spec/collect.md#class). A kind with versions too: a relay can be known by such ids
     /// alone. An imported sighting is no proof that the relay served the id here, and no probe samples a restricted kind
     /// (docs/spec/collect.md#restricted, rule 1). `None`: the relay has no such sighting. The statement reads
-    /// `sightings` backwards on its key order from `until` and stops at the first match: it reads the rows of other
-    /// relays newer than the answer, and for a relay with none the whole table below `until`, once per probe.
+    /// `sightings` backwards on its key order from `until` and stops at the first match; the skip index `relay_set`
+    /// passes the granules without a row of `relay`, so a relay with no sighting costs the read of the index alone.
     pub async fn newest_id(&self, relay: RelayId, until: u64) -> Result<Option<EventId>, Error> {
         let row: Option<Id> = self
             .clickhouse()

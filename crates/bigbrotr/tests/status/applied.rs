@@ -281,24 +281,18 @@ async fn apply_line_is_the_one_way() {
     f.write("bigbrotr.toml", &since);
     f.config_env();
     let text = shown();
-    assert!(
-        text.lines()
-            .next()
-            .unwrap()
-            .ends_with(" · not applied: collect"),
-        "{text}"
-    );
+    let file = text.lines().find(|l| l.starts_with("file "));
+    assert!(file.unwrap().ends_with(" · not applied: collect"), "{text}");
     let apply = format!(
-        "apply   {WAY}\n        it restarts collect: live sockets close for a few seconds, and the gap\n        \
-         is fetched again as req\n"
+        "\napply       {WAY}\n            it restarts collect: live sockets close for a few seconds, and the\n            \
+         gap is fetched again as req\n"
     );
     assert!(text.contains(&apply), "{text}");
 }
 
-/// Property: `doctor` on files that collect does not run is a warning: exit 0, and 3 with `--strict`; its `config` line
-/// starts with `!` and names collect, and the one finding of the key `config` has the words of `status` and its fix;
-/// stale generated files alone give the same. With both applied the line is a check that passed. Source of truth:
-/// docs/spec/cli.md#doctor.
+/// Property: `doctor` on files that collect does not run is a warning: exit 0, and 3 with `--strict`; its `config` lines
+/// name collect, and the one finding of the key `config` has the words of `status` and its fix; stale generated files
+/// alone give the same. With both applied each line is a check that passed. Source of truth: docs/spec/cli.md#doctor.
 #[tokio::test]
 async fn config_not_applied_is_a_warning() {
     let f = Folder::new(TempDb::new().await).await;
@@ -310,10 +304,10 @@ async fn config_not_applied_is_a_warning() {
         );
         run.output().unwrap()
     };
-    let line = || {
+    let lines = || -> Vec<String> {
         let text = stdout(&doctor(&[]));
-        let line = text.lines().find(|l| l.starts_with("config\t"));
-        line.unwrap_or_else(|| panic!("{text}")).to_owned()
+        let of_config = |l: &&str| l.split('\t').take(2).any(|field| field == "config");
+        text.lines().filter(of_config).map(str::to_owned).collect()
     };
     let finding = || {
         let doc: Value = serde_json::from_str(&stdout(&doctor(&["--json"]))).unwrap();
@@ -326,8 +320,8 @@ async fn config_not_applied_is_a_warning() {
     };
     f.runs(&f.load("")).await;
     assert_eq!(
-        line(),
-        "config\tvalid\tapplied to every role\tgenerated files current\tok"
+        lines(),
+        ["valid", "applied", "generated"].map(|key| format!("ok\tconfig\t{key}\ttrue"))
     );
     let (config, findings) = finding();
     assert_eq!(
@@ -349,7 +343,8 @@ async fn config_not_applied_is_a_warning() {
             findings,
             [json!({ "key": "config", "severity": "warning", "detail": words, "fix": STEPS })]
         );
-        assert_eq!(line().contains("not applied: collect"), !applied);
+        let named = "config\tapplied\tfalse\tnot applied: collect".to_owned();
+        assert_eq!(lines().contains(&named), !applied);
         assert_eq!(doctor(&["--strict"]).status.code(), Some(3));
     }
     assert_eq!(strict, Some(0), "the same doctor with nothing to apply");

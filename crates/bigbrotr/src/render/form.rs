@@ -2,10 +2,12 @@
 //! documents, and one table that aligns on a terminal and is tab-separated in a pipe. Every text of the binary takes
 //! its numbers from here.
 
+pub(crate) use bigbrotr_core::num::{float, whole};
 use std::fmt::Write;
 
-use bigbrotr_core::doc::SetupGap;
 pub(crate) use bigbrotr_core::doc::thousands;
+use bigbrotr_core::doc::{SetupGap, SetupId};
+pub(crate) use bigbrotr_core::time::age;
 use bigbrotr_store::ops::page::Page;
 use serde::Serialize;
 
@@ -142,6 +144,30 @@ pub(crate) fn disk_size(bytes: u64) -> String {
     }
 }
 
+/// Two sizes, each a number and its unit: `37 to 74 TB`, `980 GB to 1.1 TB`, or one of them when they are the same.
+pub(crate) fn range(low: String, high: String) -> String {
+    match low.split_once(' ').zip(high.split_once(' ')) {
+        _ if low == high => high,
+        Some(((number, unit), (_, same))) if unit == same => format!("{number} to {high}"),
+        _ => format!("{low} to {high}"),
+    }
+}
+
+/// The disk of the text index: `disk` now or for history, and the growth in a month, which nothing gives for an archive.
+pub(crate) fn text_index(disk: u64, month: Option<u64>, at_most: bool) -> String {
+    let about = if at_most { "at most" } else { "about" };
+    match month.map(disk_size) {
+        Some(month) if disk > 0 => {
+            format!(
+                "text index {about} {} once, then {about} {month} a month",
+                disk_size(disk)
+            )
+        }
+        Some(month) => format!("text index {about} {month} a month"),
+        None => format!("text index {about} {}", disk_size(disk)),
+    }
+}
+
 /// `in about 5 years`: whole months below two years, whole years from there on, a century at most.
 pub(crate) fn runway(months: u64) -> String {
     match months {
@@ -162,18 +188,6 @@ pub(crate) fn bytes(b: u64) -> String {
     } else {
         size(b)
     }
-}
-
-/// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
-#[allow(clippy::as_conversions)]
-pub(crate) fn float(x: u64) -> f64 {
-    x as f64
-}
-
-/// A non-negative float rounded to a whole number; `as` saturates, and NaN gives 0.
-#[allow(clippy::as_conversions)]
-pub(crate) fn whole(x: f64) -> u64 {
-    x.max(0.0).round() as u64
 }
 
 /// `a / b`; 0 when `b` is 0.
@@ -244,7 +258,12 @@ pub(crate) fn word<T: Serialize>(value: &T) -> String {
 
 /// A setup gap in the words of the `setup` line: `backup none`, `notify off`.
 pub(crate) fn gap(g: &SetupGap) -> String {
-    format!("{} {}", word(&g.id), word(&g.state))
+    let gap = format!("{} {}", word(&g.id), word(&g.state));
+    // The only gap that no part of the name explains.
+    match g.id {
+        SetupId::Ranking => format!("{gap}: set [rank] seeds, for example your own key"),
+        SetupId::Backup | SetupId::Notify | SetupId::Heartbeat => gap,
+    }
 }
 
 /// The day of a time in ms: `2026-12-09`.
@@ -319,23 +338,6 @@ pub(crate) fn span(ms: u64) -> String {
     }
 }
 
-/// An age or a wait in whole minutes from 1 min on, never rounded up: `41 s`, `31 min`, `2 h 10 min`, `31 h`,
-/// `6 d 3 h`.
-pub(crate) fn age(ms: u64) -> String {
-    let s = ms / 1000;
-    let (whole, part, big, small) = match s {
-        0..60 => return format!("{s} s"),
-        60..3_600 => return format!("{} min", s / 60),
-        3_600..172_800 => (s / 3_600, s % 3_600 / 60, "h", "min"),
-        _ => (s / 86_400, s % 86_400 / 3_600, "d", "h"),
-    };
-    if part == 0 {
-        format!("{whole} {big}")
-    } else {
-        format!("{whole} {big} {part} {small}")
-    }
-}
-
 /// `age` from `from` to `to`, both ms; `0 s` when `to` is earlier.
 pub(crate) fn age_between(from: i64, to: i64) -> String {
     age(u64::try_from(to.saturating_sub(from)).unwrap_or(0))
@@ -367,6 +369,15 @@ pub(crate) fn percent_whole(share: f64) -> String {
 /// `v` by `f`, or `—`.
 pub(crate) fn or_dash<T>(v: Option<T>, f: impl FnOnce(T) -> String) -> String {
     v.map_or_else(|| DASH.to_owned(), f)
+}
+
+/// The heads of the columns that show these fields of the items of the document: their labels, in capitals.
+pub(crate) fn heads<const N: usize>(document: &str, fields: [&str; N]) -> [String; N] {
+    let labels = bigbrotr_core::doc::labels(document);
+    fields.map(|field| {
+        let label = labels.get(&format!("items[].{field}"));
+        label.map_or(field, String::as_str).to_uppercase()
+    })
 }
 
 /// The columns of a table.

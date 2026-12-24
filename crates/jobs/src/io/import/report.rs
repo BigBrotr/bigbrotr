@@ -35,6 +35,7 @@ pub struct Report {
     /// Whether a person may stop the import, and what a stop leaves.
     pub stop: Stop,
     pub events: Events,
+    /// The sightings that came with the import.
     pub sightings: Sightings,
     pub relays: Relays,
     /// The addresses whose state here is not the one of the folder: the row of the registry here stays.
@@ -43,16 +44,20 @@ pub struct Report {
     pub manifest: Option<ManifestRows>,
     /// The file of the rejected rows, below the folder of the report; `null` with none.
     pub rejects: Option<String>,
+    /// That file is at its largest size: it holds the first of the rejected rows, and `events` counts all of them.
+    pub rejects_full: bool,
 }
 
 /// `read` = `new` + `known` + `skipped` + `rejected`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Events {
+    /// The events that were read.
     pub read: u64,
     /// Stored: the record did not hold the id.
     pub new: u64,
     /// Those of `new` that are stored at the level `lean`, and at the level `meta`.
     pub new_lean: u64,
+    /// The new events that are stored at the level `meta`.
     pub new_meta: u64,
     /// The record held the id already.
     pub known: u64,
@@ -62,6 +67,7 @@ pub struct Events {
     pub skipped: u64,
     /// Not admitted: in the file `rejects`, never in the record.
     pub rejected: u64,
+    /// The rejected events by the reason.
     pub rejected_by: BTreeMap<String, u64>,
     /// The rows without their content that an export folder holds, `lean` and `meta`: their id cannot be computed again,
     /// so they are stored as the folder states them.
@@ -73,8 +79,11 @@ pub struct Sightings {
     /// The sightings of the source that are stored with this import; for a file one for each event, also for one that
     /// it has on several lines.
     pub written: u64,
-    /// The sightings of a folder that name no stored event, or no address that can enter the registry.
+    /// The sightings of a folder that name no stored event, no address that can enter the registry, or a time after the
+    /// cut of the folder.
     pub left_out: u64,
+    /// The sightings of a public folder on a URL whose secret path it replaced: only its `views.sql` reads them.
+    pub replaced: u64,
     /// The events of a folder with no sighting of this import or of collect: one each on the placeholder relay of the
     /// source.
     pub placeholder: u64,
@@ -83,16 +92,23 @@ pub struct Sightings {
 /// The addresses of a folder against the registry here.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Relays {
+    /// The relays that the import added.
     pub new: u64,
+    /// The relays that the registry held already.
     pub known: u64,
     /// Not taken by the URL rules, so in no registry.
     pub refused: u64,
+    /// The relays of a public folder whose URL has `/…` in place of a secret path: it names none, so they are in no
+    /// registry.
+    pub replaced: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Conflict {
     pub url: String,
+    /// The state of the relay here, which stays.
     pub state_here: String,
+    /// The state of the relay in the folder.
     pub state_folder: String,
 }
 
@@ -272,6 +288,9 @@ impl fmt::Display for Report {
         }
         if let Some(rejects) = &self.rejects {
             write!(f, "\n            → {rejects}")?;
+            if self.rejects_full {
+                write!(f, ", the first of them: the file is full")?;
+            }
         }
         writeln!(f)?;
         writeln!(
@@ -283,8 +302,15 @@ impl fmt::Display for Report {
         if s.left_out > 0 {
             writeln!(
                 f,
-                "            {} left out: of no stored event, or of an address that\n            the URL rules refuse",
+                "            {} left out: of no stored event, of an address that the\n            URL rules refuse, or of a time after the cut",
                 thousands(s.left_out)
+            )?;
+        }
+        if s.replaced > 0 {
+            writeln!(
+                f,
+                "            {} on a hidden path (/…): they stay in the folder",
+                thousands(s.replaced)
             )?;
         }
         if s.placeholder > 0 {

@@ -963,7 +963,7 @@ fn v03_tree() {
             "--state",
             "active,dormant,alias,blocked",
             "--health",
-            "down,flaky",
+            "down,up",
             "--socket",
             "probe,connected,backoff,refused,revisit",
             "--network",
@@ -1216,6 +1216,9 @@ fn v04_tree() {
         "--sort created_at --limit 4 --cursor abc",
         "--sort arrived_ms --cursor abc",
         "--count",
+        "--count --by day",
+        "--count --by month",
+        "--count --by kind",
     ] {
         let flags: Vec<&str> = flags.split_whitespace().collect();
         reads_its_arguments(&[&["query", FILTER][..], &flags].concat());
@@ -1287,6 +1290,8 @@ fn v04_tree() {
         "--order arrival",
         "--sort arrived_ms --arrived-since now",
         "--count --cursor abc",
+        "--count --by week",
+        "--by day",
         "--count --sort arrived_ms",
         "--limit 0",
     ] {
@@ -1456,6 +1461,30 @@ fn v05_app_tree() {
         "stats delay --relay wss://relay.example.com",
         "stats events --count-by held_at_last_audit",
         "stats authors --count-by held_at_last_audit",
+    ] {
+        refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
+    }
+}
+
+/// Property: `stats cited` takes an insert day by either of its two names, once, and one kind of reference, and says that
+/// this build does not run it yet; it has no period, no event kind and no unknown reference, no engine asked for. Source
+/// of truth: the row of docs/spec/cli.md#stats.
+#[test]
+fn cited_args() {
+    for line in [
+        "stats cited",
+        "stats cited --day 2026-12-09 --reference reply --limit 3",
+        "stats cited --as-of 2026-12-09 --reference any --cursor abc",
+        "stats cited --reference zap",
+    ] {
+        reads_its_arguments(&line.split_whitespace().collect::<Vec<_>>());
+    }
+    for line in [
+        "stats cited --reference like",
+        "stats cited --month 2026-11",
+        "stats cited --kinds 1",
+        "stats cited --day 2026-12",
+        "stats cited --day 2026-12-09 --as-of 2026-12-09",
     ] {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
     }
@@ -1685,7 +1714,8 @@ async fn missing_grant_names_the_grant_and_migrate() {
 /// with no sighting is an invariant of `doctor/1` above 0, and its id is not the hash of its fields, a wrong row of
 /// `scrub/1`; each prints its document with `--json` and words, never a symbol, into a pipe. Source of truth:
 /// docs/spec/cli.md#exit-codes (3: "doctor with an invariant above 0", "scrub with wrong rows") and #output (a pipe:
-/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to.
+/// symbols become words); the planted row, an id of 32 bytes 0xcd that no event fields hash to. Its insert day is tomorrow,
+/// which is open for `doctor` also when the day ends in the test.
 #[tokio::test]
 async fn doctor_and_scrub_exit_0_then_3() {
     let db = TempDb::new().await;
@@ -1721,7 +1751,7 @@ async fn doctor_and_scrub_exit_0_then_3() {
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await
@@ -1780,12 +1810,13 @@ async fn reconcile_and_the_engines_that_answer() {
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{doc}");
     assert_eq!(doc["title"], "ClickHouse does not answer", "{doc}");
 
-    // `doctor` reads the journal only beside a body with no sighting.
+    // `doctor` reads the journal only beside a body with no sighting, of an open day: tomorrow is one also when the day
+    // ends in the test.
     db.clickhouse()
         .query(
             "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
              VALUES (1, unhex(repeat('01', 32)), 1700000000, unhex(repeat('cd', 32)), unhex(repeat('00', 64)), \
-             [], '', 0, 'full', 20797)",
+             [], '', 0, 'full', toUInt16(toDate(now('UTC'))) + 1)",
         )
         .execute()
         .await
@@ -2391,9 +2422,10 @@ async fn prune_reads_the_file() {
     );
     let no_rule = collect_file("prune-kind-none", "since = \"none\"\n", "");
     let check = "check    bigbrotr.toml stores kind 4 as lean";
+    let in_a_pipe = "\ncheck\tbigbrotr.toml stores kind 4 as lean ok\n";
     for (file, kind, code, text) in [
-        (&lean, "4", 0, check),
-        (&no_rule, "4", 0, check),
+        (&lean, "4", 0, in_a_pipe),
+        (&no_rule, "4", 0, in_a_pipe),
         (&full, "4", 2, "\"4\" = \"lean\""),
         (&no_rule, "1", 2, "\"1\" = \"lean\""),
     ] {
@@ -2625,6 +2657,39 @@ async fn long_commands_say_stop() {
         said.contains("it writes nothing, so nothing was changed"),
         "{said}"
     );
+}
+
+/// Property: `export` reads the npub of its folder from the key file: one that breaks a file rule ends it with exit 2
+/// before an engine is asked, the text names the file and no byte of it, and with no key file the engine is the next
+/// thing that is missing. Source of truth: docs/spec/data.md#export, "From where the source observed".
+#[test]
+fn export_reads_the_key_file() {
+    let dir = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("export_reads_the_key_file");
+    std::fs::create_dir_all(&dir).unwrap();
+    let secrets = Secrets(dir);
+    let secret = "5f".repeat(32);
+    let key = |mode: u32| secrets.file("identity_key", format!("{secret}\n").as_bytes(), mode);
+    let run = || {
+        let env = [("BIGBROTR_SECRETS_DIR", secrets.dir())];
+        let args = ["-c", &example(), "export", "--out", "never", "--json"];
+        let out = command(&args, &env).output().unwrap();
+        let text = String::from_utf8([out.stdout.clone(), out.stderr].concat()).unwrap();
+        assert!(!text.contains(&secret), "{text}");
+        let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code(), doc)
+    };
+    let (_, none) = run();
+    assert_ne!(none["type"], "/docs/problems#export-refused", "{none}");
+    key(0o644);
+    let (code, doc) = run();
+    assert_eq!(code, Some(2), "{doc}");
+    assert_eq!(doc["type"], "/docs/problems#export-refused", "{doc}");
+    assert!(
+        doc["detail"].as_str().unwrap().contains("identity_key"),
+        "{doc}"
+    );
+    key(0o600);
+    assert_eq!(run().1, none);
 }
 
 /// Property: `refetch` takes the levels of the kinds from the file of `-c`: a dry run prints the plan of each kind, as

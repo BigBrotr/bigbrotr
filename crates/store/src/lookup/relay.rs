@@ -2,37 +2,41 @@
 //! aliases from the relay map (`bb.relay`), the sessions from `bb.session`, and the census evidence of `evidence`.
 //! An alias address has no measurements: it is never contacted.
 
+use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
-    Announced, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
+    Announced, Asked, Discovered, Health, HealthDay, Latency, Latest, Limited, LimitedRounds, Live,
     Missing, MissingWord, OpenSuccess, Pace, PaceFields, Received, Refused, RelayAlert, RelayDoc,
     RelayFormat, RelayLinks, RelayState, RuleError, Sockets, Vantage,
 };
-use bigbrotr_core::pace::{HOST_PER_HOUR, OPEN_READ_S, host_interval_s};
+use bigbrotr_core::pace::{LIVE_OPEN_READ_S, OPEN_READ_S, host_part};
 use bigbrotr_core::relay_state::{LIMITED_503_MS, Words};
 use bigbrotr_core::retry;
 use bigbrotr_core::time::Date;
+use bigbrotr_core::unix_ms;
 use bigbrotr_core::url::RelayUrl;
 use serde::Deserialize;
 
 use super::check;
 use super::collection::Collections;
 use super::evidence::{self, DAY_MS, Facts, Rows, WEEK_MS};
+use super::others;
 use super::registry::{self, Collect, Registered, Relays};
 use super::{Door, LookupError, Reads};
 use crate::census::StoredRound;
-use crate::pg::rows::relay_status::Socket;
+use crate::pg::Again;
+use crate::pg::rows::relay_status::{self, Socket};
 use crate::writer::{COLLECT_METHOD, Families};
 use crate::{Error, Store, ch_error};
 
-/// The interval of a `dormant` relay and of an `active` one that refuses with HTTP 403 for 7 days: once a day.
+/// The interval of a `dormant` relay and of an `active` one under the 403 rule: once a day.
 const DAILY_S: u32 = 86_400;
 /// The census does not run when its heartbeat is older than 3 of its ticks (docs/spec/flow.md#status).
 const CENSUS_STALE_MS: i64 = 30_000;
 /// `SeenOnNoOtherHigh` fires above this share (start value, docs/spec/flow.md#alerts).
 pub const SEEN_ON_NO_OTHER_HIGH: f64 = 0.25;
-/// `ListedRelayDown` fires when a listed relay has been `flaky` or `down` this long (docs/spec/flow.md#alerts).
+/// `ListedRelayDown` fires when a listed relay has given no answer this long (docs/spec/flow.md#alerts).
 pub const LISTED_DOWN_HOLD_S: u64 = 300;
 /// `CertificateExpiring` fires this long before the certificate ends (docs/spec/census.md#reading).
 const EXPIRING_MS: i64 = 14 * DAY_MS;
@@ -64,6 +68,9 @@ pub(super) async fn relay(
         missing.push(("live".to_owned(), MissingWord::NotCollected));
         missing.push(("collection".to_owned(), MissingWord::NotCollected));
     }
+    if r.census_at_ms.is_none() {
+        missing.insert(0, ("health".to_owned(), MissingWord::NotMeasured));
+    }
     let collection = collections.filter(|_| collected).map(|c| c.object(r.id));
     let (collection, words) = collection.unzip();
     missing.extend(words.unwrap_or_default());
@@ -81,8 +88,19 @@ pub(super) async fn relay(
         )
         .await?
     };
-    let mut alerts = alerts(store, &r, collect, now_ms).await?;
+    let mut alerts = alerts(&r, collect, now_ms);
     alerts.extend(measured.alerts);
+    let health = health(
+        &r,
+        measured.facts.as_ref(),
+        collect.host_plan(host_active).interval_s,
+        now_ms,
+    );
+    let silent = health == Some(Health::Down) || r.state == RelayState::Dormant;
+    let seen_up_by = match health {
+        Some(Health::Down) => Some(others::seen_up(&reads, url, now_ms).await?),
+        _ => None,
+    };
     Ok(RelayDoc {
         format: RelayFormat::V1,
         url: r.url.clone(),
@@ -90,7 +108,14 @@ pub(super) async fn relay(
         network: r.network,
         state: r.state,
         state_reason: r.state_reason.clone(),
-        health: health(&r, measured.facts.as_ref(), host_active, now_ms),
+        health,
+        down_since_ms: r.silent_since_ms.filter(|_| silent),
+        failing: measured
+            .facts
+            .as_ref()
+            .and_then(Facts::failing)
+            .filter(|_| health == Some(Health::Up)),
+        seen_up_by,
         collected,
         class: r.class,
         aliases: aliases(&reads, &r.url).await?,
@@ -111,36 +136,21 @@ pub(super) async fn relay(
         latency: measured.latency,
         health_days: measured.health_days,
         open_success: measured.open_success,
+        asked: asked(store, &r, now_ms).await?,
         collection,
         missing: Missing(missing),
         links: RelayLinks {
             checks: format!("{}/-/checks", relay_path(&r.url)),
-            docs: format!("{}/-/docs", relay_path(&r.url)),
+            nip11: format!("{}/-/nip11", relay_path(&r.url)),
             sessions: format!("{}/-/sessions", relay_path(&r.url)),
         },
         as_of_ms,
     })
 }
 
-/// The path of the relay of the canonical URL `url` under `/v1/relays` (docs/spec/api.md#relay-path): the URL after
-/// `scheme://`, with every `%` written `%25`, then `[` and `]` of an IPv6 host written `%5B` and `%5D`, then a path
-/// segment that is exactly `-` written `%2D`.
+/// The path of the document of the relay of the canonical URL `url`.
 pub(super) fn relay_path(url: &str) -> String {
-    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
-    let rest = rest.replace('%', "%25");
-    let mut segments = rest.split('/');
-    let host = segments.next().unwrap_or_default();
-    let host = if host.starts_with('[') {
-        host.replace('[', "%5B").replace(']', "%5D")
-    } else {
-        host.to_owned()
-    };
-    let mut out = format!("/v1/relays/{scheme}/{host}");
-    for s in segments {
-        out.push('/');
-        out.push_str(if s == "-" { "%2D" } else { s });
-    }
-    out
+    format!("/v1/relays/{}", bigbrotr_core::url::relay_path(url))
 }
 
 /// The fields of the census evidence of the relay.
@@ -217,12 +227,13 @@ impl Measured {
         let rounds = Store::rounds_by(&ch, system_time(from), system_time(now_ms)).await?;
         let judged = evidence::judge(&rounds, &lines, now_ms)?;
         let words = r.words(
-            judged.relay.refused_403_only,
+            judged.relay.refused_no_only,
             judged.relay.cf_mitigated,
             now_ms,
         );
         let (count, last_ms, answer) = evidence::refused(&lines, now_ms);
-        let pace = pace(r, collect, words, &lines, host_active)?;
+        let delivers = evidence::delivers(&rounds, &lines);
+        let pace = pace(r, collect, words, &lines, (host_active, delivers))?;
         Ok(Measured {
             refused: Refused {
                 last: "7d".to_owned(),
@@ -289,27 +300,24 @@ fn census_runs(r: &Registered, now_ms: i64) -> bool {
         .is_some_and(|at| now_ms - at <= CENSUS_STALE_MS)
 }
 
-/// The health that a surface shows at `now_ms`, on a host with `host_active` active relays: the word of the census, or
-/// `unknown` for an `active` relay when the census does not run, or when the newest evidence of the relay is older than
-/// 3 times its longest interval (docs/spec/api.md#conventions, Relay words). The relay list and the relay show it
-/// alike.
+/// The health that a surface shows at `now_ms`, on a host with the interval `host_s`: the word of the census, or
+/// `unknown` for an `active` relay when the census is late, or when the newest evidence of the relay is older than 3
+/// times its longest interval; none with no census (docs/spec/api.md#conventions, Relay words). The relay list and the
+/// relay show it alike.
 pub(super) fn health(
     r: &Registered,
     facts: Option<&Facts>,
-    host_active: u64,
+    host_s: u32,
     now_ms: i64,
-) -> Health {
+) -> Option<Health> {
+    r.census_at_ms?;
     if r.state != RelayState::Active {
-        return r.health;
+        return Some(r.health);
     }
-    let Some(f) = facts.filter(|_| census_runs(r, now_ms)) else {
-        return Health::Unknown;
-    };
-    if evidence_ms(r, f) >= Some(holds_from(r, f, host_active, now_ms)) {
-        r.health
-    } else {
-        Health::Unknown
-    }
+    let holds = facts
+        .filter(|_| census_runs(r, now_ms))
+        .is_some_and(|f| evidence_ms(r, f) >= Some(holds_from(r, f, host_s, now_ms)));
+    Some(if holds { r.health } else { Health::Unknown })
 }
 
 /// From when on a message of a socket of collect can change the `health` of `r`, whose `facts` have no `live` row;
@@ -318,7 +326,7 @@ pub(super) fn health(
 pub(super) fn live_from(
     r: &Registered,
     facts: Option<&Facts>,
-    host_active: u64,
+    host_s: u32,
     now_ms: i64,
 ) -> Option<i64> {
     if r.state != RelayState::Active || r.health == Health::Unknown || !census_runs(r, now_ms) {
@@ -326,8 +334,8 @@ pub(super) fn live_from(
     }
     let no_row = Facts::default();
     let f = facts.unwrap_or(&no_row);
-    let outside_a_pause = now_ms - 3 * i64::from(interval_s(r, host_active)) * 1_000;
-    (evidence_ms(r, f) < Some(outside_a_pause)).then(|| holds_from(r, f, host_active, now_ms))
+    let outside_a_pause = now_ms - 3 * i64::from(interval_s(r, host_s)) * 1_000;
+    (evidence_ms(r, f) < Some(outside_a_pause)).then(|| holds_from(r, f, host_s, now_ms))
 }
 
 /// The newest evidence of `r`. The census does not check a `down` relay that collect reads, so the connections of
@@ -337,38 +345,38 @@ fn evidence_ms(r: &Registered, f: &Facts) -> Option<i64> {
     f.checked_ms.max(f.live_ms).max(collect_ms)
 }
 
-/// The longest interval of `r` outside a pause of its host.
-fn interval_s(r: &Registered, host_active: u64) -> u32 {
-    let host = host_interval_s(host_active);
+/// The longest interval of `r` outside a pause of its host, whose interval is `host_s`.
+fn interval_s(r: &Registered, host_s: u32) -> u32 {
     if r.health == Health::Down {
-        host.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX))
+        host_s.max(u32::try_from(retry::LATE_S).unwrap_or(u32::MAX))
     } else {
-        host
+        host_s
     }
 }
 
 /// From when on evidence keeps the word of `r`: 3 times its longest interval before `now_ms`. The interval is at least
 /// 24 h while the end of a pause of its host, or a check that the pause skipped, is newer than its evidence and than
 /// its last contact.
-fn holds_from(r: &Registered, f: &Facts, host_active: u64, now_ms: i64) -> i64 {
+fn holds_from(r: &Registered, f: &Facts, host_s: u32, now_ms: i64) -> i64 {
     let paused_ms = r.refused_until_ms.max(f.paused_ms);
     let contact_ms = f
         .last_ms
         .max(f.contact_ms.filter(|_| r.health == Health::Down));
-    let mut longest_s = interval_s(r, host_active);
+    let mut longest_s = interval_s(r, host_s);
     if paused_ms > evidence_ms(r, f).max(contact_ms) {
         longest_s = longest_s.max(DAILY_S);
     }
     now_ms - 3 * i64::from(longest_s) * 1_000
 }
 
-/// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#pace, step 2).
+/// The pace of the `open` + `read` check (docs/spec/api.md#res-relay, `pace`; docs/spec/census.md#cadence and
+/// #host-part). `delivers`: the socket of collect does since the last check.
 fn pace(
     r: &Registered,
     collect: &Collect,
     words: Option<Words>,
     lines: &[evidence::Line],
-    host_active: u64,
+    (host_active, delivers): (u64, bool),
 ) -> Result<Option<Pace>, LookupError> {
     if matches!(r.state, RelayState::Alias | RelayState::Blocked) || !collect.holds(&r.url) {
         return Ok(None);
@@ -382,13 +390,13 @@ fn pace(
             u32::try_from(wait.as_secs().max(retry::FIRST_HOUR_MAX_S)).unwrap_or(u32::MAX)
         }
         _ if refuses_403 => DAILY_S,
+        (_, Health::Up) if delivers => LIVE_OPEN_READ_S,
         _ => OPEN_READ_S,
     };
-    // the host ceiling lengthens only the interval of an answering relay
-    let interval = if base == OPEN_READ_S {
-        host_interval_s(host_active)
-    } else {
-        base
+    // A dormant relay does not stand in the line of its host.
+    let interval = match r.state {
+        RelayState::Dormant => base,
+        _ => base.max(collect.host_plan(host_active).interval_s),
     };
     Pace::try_from(PaceFields {
         interval_s: interval,
@@ -396,7 +404,7 @@ fn pace(
         stretched: interval > base,
         host: r.host.1.clone(),
         host_active_relays: host_active,
-        host_ceiling_per_h: HOST_PER_HOUR,
+        host_ceiling_per_h: host_part(collect.runs),
     })
     .map(Some)
     .map_err(rule)
@@ -404,12 +412,7 @@ fn pace(
 
 /// The alert facts whose subject is the relay (docs/spec/api.md#res-relay, `alerts`), in the order of the rules of
 /// docs/spec/flow.md#alerts.
-async fn alerts(
-    store: &Store,
-    r: &Registered,
-    collect: &Collect,
-    now_ms: i64,
-) -> Result<Vec<RelayAlert>, Error> {
+fn alerts(r: &Registered, collect: &Collect, now_ms: i64) -> Vec<RelayAlert> {
     let mut out = Vec::new();
     if let Some(share) = r
         .seen_on_no_other
@@ -423,26 +426,26 @@ async fn alerts(
         });
     }
     let listed = matches!(collect.relays, Relays::List(_)) && collect.holds(&r.url);
-    let unwell = matches!(r.health, Health::Flaky | Health::Down);
-    let since = if listed && r.state == RelayState::Active && unwell {
-        registry::unwell_since(store, r.id).await?
-    } else {
-        None
-    };
+    let since = r
+        .silent_since_ms
+        .filter(|_| listed && r.state == RelayState::Active);
     let firing = since.map(|s| s.saturating_add_unsigned(LISTED_DOWN_HOLD_S * 1000));
     if let Some(firing) = firing.filter(|f| *f <= now_ms) {
         out.push(RelayAlert {
             name: "ListedRelayDown".to_owned(),
             since_ms: firing,
-            value: if r.health == Health::Down {
-                "down"
-            } else {
-                "flaky"
-            }
-            .to_owned(),
+            value: silent_word(r.health).to_owned(),
         });
     }
-    Ok(out)
+    out
+}
+
+/// What `ListedRelayDown` says of a listed relay with no answer since a failed round.
+pub fn silent_word(health: Health) -> &'static str {
+    match health {
+        Health::Down => "down",
+        Health::Up | Health::Unknown => "failing",
+    }
 }
 
 /// The two census facts of `alerts` (docs/spec/census.md#reading): the certificate of `latest.ssl` that ends in less
@@ -518,8 +521,8 @@ async fn health_days(
     let rows: Vec<DayRow> = reads
         .query(
             "SELECT toString(h.day) AS day, rounds, answered, limited, failed, refused, unknown, open_p50_ms, read_p50_ms \
-             FROM bb.relay_health_day AS h \
-             WHERE relay = ? AND h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
+             FROM bb.relay_health_day(relay = ?) AS h \
+             WHERE h.day >= toDate(?) AND h.day < toDate(?) ORDER BY h.day",
         )
         .bind(url)
         .bind(today.days_ago(HEALTH_DAYS).to_string())
@@ -554,6 +557,45 @@ async fn health_days(
             })
         })
         .collect()
+}
+
+/// The day counters of the status row of `r` when they are of the UTC day of `now_ms`. An alias has none: an address
+/// that became one keeps the row of its time as a relay.
+async fn asked(store: &Store, r: &Registered, now_ms: i64) -> Result<Option<Asked>, LookupError> {
+    if r.state == RelayState::Alias {
+        return Ok(None);
+    }
+    let id = i32::try_from(r.id).unwrap_or(i32::MAX);
+    let row = store
+        .postgres_run(
+            Again::Always,
+            |c| async move { relay_status::read(c, id).await },
+        )
+        .await?;
+    let today = now_ms.div_euclid(DAY_MS);
+    let Some(row) = row.filter(|s| s.day.map(i64::from) == Some(today)) else {
+        return Ok(None);
+    };
+    // The bytes are those of the day of the last tick of collect; another role can count on a later day.
+    let served = row
+        .tick
+        .served_today
+        .filter(|_| day_of(unix_ms(row.at)) == day_of(now_ms));
+    let refusals: Option<BTreeMap<String, u64>> = row
+        .refusals_day
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|e| LookupError::Row {
+            view: "relay_status",
+            detail: format!("refusals_day of relay {}: {e}", r.id),
+        })?;
+    Ok(Some(Asked {
+        day: day_of(now_ms).to_string(),
+        connections: u64::try_from(row.conns_day).unwrap_or(0),
+        requests: u64::try_from(row.requests_day).unwrap_or(0),
+        history_bytes: served.map_or(0, |b| u64::try_from(b).unwrap_or(0)),
+        refusals: refusals.unwrap_or_default(),
+    }))
 }
 
 /// The addresses that the relay map counts under `url`, in URL order.

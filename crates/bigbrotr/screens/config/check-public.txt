@@ -17,6 +17,8 @@ exposed
                 8 requests at once and 64 waiting (then 503)
   events        marked deleted, vanished or expired: served as they are
                 stored, with their marks
+                To take their content out:
+                bigbrotr prune --marked --to lean
   relay         off: "relay" is not in [serve] surfaces
   published     NIP-66 off · NIP-85 off
   proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
@@ -37,9 +39,12 @@ disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
             history at most 5MB/s
-estimate    about 421 B per event
+estimate    about 376 to 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
+publication
+  effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
 alerts      notify on · heartbeat on

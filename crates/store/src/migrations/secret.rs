@@ -111,6 +111,13 @@ pub fn read_secret(path: &Path) -> Result<Secret, Refused> {
     read_checked(path, &checked, uid)
 }
 
+/// `read_secret` for a command that root runs on the host for the user `owner` of an installation (docs/spec/deploy.md#root):
+/// the file has to belong to that user. No role uses it: each runs as the owner of its files.
+pub fn read_secret_of(path: &Path, owner: u32) -> Result<Secret, Refused> {
+    let checked = std::fs::metadata(path).map_err(io)?;
+    read_checked(path, &checked, owner)
+}
+
 /// `read_secret` once `checked`, the facts of the path, is read.
 fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Refused> {
     rules(checked, uid)?;
@@ -130,7 +137,7 @@ fn read_checked(path: &Path, checked: &Metadata, uid: u32) -> Result<Secret, Ref
     })
 }
 
-/// The type, the owner and the mode of one file, for the process of `uid`.
+/// The type, the owner and the mode of one file that `uid` has to own.
 fn rules(meta: &Metadata, uid: u32) -> Result<(), Refused> {
     let kind = meta.file_type();
     if !kind.is_file() {

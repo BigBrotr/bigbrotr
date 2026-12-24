@@ -1,0 +1,243 @@
+//! The OpenAPI document (docs/spec/api.md#openapi): what the annotation of each handler says, what the place of its
+//! route adds, and the schema of each document from its Rust type, the one that `bigbrotr schema json` prints.
+
+use bigbrotr_core::doc::{DOCUMENTS, ProblemType, RouteAccess};
+use bigbrotr_query::config;
+use serde_json::{Map, Value, json};
+use utoipa::openapi::path::{HttpMethod, Operation, Paths};
+use utoipa::openapi::response::{Response, ResponseBuilder};
+use utoipa::openapi::schema::Type;
+use utoipa::openapi::security::SecurityRequirement;
+use utoipa::openapi::{AllOfBuilder, ObjectBuilder};
+use utoipa::openapi::{ContentBuilder, InfoBuilder, OpenApi, Ref, RefOr, Schema};
+
+use super::routes::name;
+
+/// The name of the token in the security of an operation.
+const BEARER: &str = "bearer";
+
+/// The answer `200` with the document `format`, as `bigbrotr.event/1`. A type that is no document has no schema here.
+pub(super) fn answer(format: &str) -> Response {
+    let answer = ResponseBuilder::new().description(format);
+    match name_of(format) {
+        Some(name) => {
+            let schema = Ref::from_schema_name(name);
+            let example = example(name).and_then(|text| serde_json::from_str::<Value>(text).ok());
+            let content = ContentBuilder::new().schema(Some(schema)).example(example);
+            let content = content.build();
+            answer.content("application/json", content).build()
+        }
+        None => answer.build(),
+    }
+}
+
+/// An answer with this document: the golden file of its type, which a test holds equal to it.
+fn example(name: &str) -> Option<&'static str> {
+    macro_rules! golden {
+        ($($name:literal)*) => {
+            match name {
+                $($name => Some(include_str!(concat!("../../../core/tests/golden/", $name, "-1.json"))),)*
+                "config" => Some(include_str!("../../../query/tests/golden/config-1.json")),
+                _ => None,
+            }
+        };
+    }
+    golden! {
+        "author" "checks" "count" "coverage" "event" "event_relays" "events" "index" "meta" "nip11" "nip11_doc" "relay"
+        "relay_counts" "relays" "resolve" "sessions" "stats.authors" "stats.cited" "stats.delay" "stats.deletions"
+        "stats.events" "stats.overlap" "stats.relay" "stats.replication" "status"
+    }
+}
+
+/// `event` of `bigbrotr.event/1`.
+fn name_of(format: &str) -> Option<&str> {
+    Some(format.strip_prefix("bigbrotr.")?.split_once('/')?.0)
+}
+
+/// `operation` with what its place says: its name, who may ask, and the errors that it can answer.
+pub(super) fn placed(
+    mut operation: Operation,
+    method: &HttpMethod,
+    path: &str,
+    access: RouteAccess,
+) -> Operation {
+    let document = match operation.responses.responses.get("200") {
+        Some(RefOr::T(answer)) => name_of(&answer.description),
+        _ => None,
+    };
+    if let Some(document) = document {
+        let words = document.split(['.', '_']).map(|word| {
+            let (first, rest) = word.split_at(word.len().min(1));
+            format!("{}{rest}", first.to_uppercase())
+        });
+        let of = name(method).to_lowercase();
+        operation.operation_id = Some(of + &words.collect::<String>());
+    }
+    let security = match access {
+        RouteAccess::Ops => vec![SecurityRequirement::new(BEARER, ["ops"])],
+        // In `public` mode a reader needs no token.
+        RouteAccess::Public => vec![
+            SecurityRequirement::new(BEARER, ["read"]),
+            SecurityRequirement::default(),
+        ],
+    };
+    operation.security = Some(security);
+    let answers = &mut operation.responses.responses;
+    let same = "The reader has this answer: `if-none-match` holds its `etag`.";
+    if *method == HttpMethod::Get {
+        let same = ResponseBuilder::new().description(same).build();
+        answers.insert("304".to_owned(), same.into());
+    }
+    let problems = problems(&operation, method, path, access);
+    for kind in &problems {
+        let status = kind.status();
+        let together = problems.iter().filter(|other| other.status() == status);
+        let refused = refused(together.copied().collect());
+        let answers = &mut operation.responses.responses;
+        answers.insert(status.to_string(), refused.into());
+    }
+    operation
+}
+
+/// The answer with one of these problems, which have one status.
+fn refused(kinds: Vec<ProblemType>) -> Response {
+    let names: Vec<&str> = kinds.iter().map(|kind| kind.name()).collect();
+    let types = kinds.iter().map(|kind| Value::from(kind.uri()));
+    let one = ObjectBuilder::new().property(
+        "type",
+        ObjectBuilder::new()
+            .schema_type(Type::String)
+            .title(Some("Type"))
+            .description(Some(
+                "What went wrong: the types that this status stands for here.",
+            ))
+            .enum_values(Some(types)),
+    );
+    let schema = AllOfBuilder::new()
+        .item(Ref::from_schema_name("problem"))
+        .item(one);
+    let content = ContentBuilder::new()
+        .schema(Some(Schema::from(schema)))
+        .build();
+    ResponseBuilder::new()
+        .description(names.join(", "))
+        .content("application/problem+json", content)
+        .build()
+}
+
+/// The errors of an operation: those of every request, of its parameters, and of the engines that it reads.
+fn problems(
+    operation: &Operation,
+    method: &HttpMethod,
+    path: &str,
+    access: RouteAccess,
+) -> Vec<ProblemType> {
+    let parameters = operation.parameters.iter().flatten();
+    let takes: Vec<&str> = parameters
+        .filter_map(|parameter| match parameter {
+            RefOr::T(parameter) => Some(parameter.name.as_str()),
+            RefOr::Ref(_) => None,
+        })
+        .collect();
+    let takes = |name: &str| takes.contains(&name);
+    let group = path.split('/').nth(2).unwrap_or_default();
+    // The rest is about this process, and asks ClickHouse nothing or answers without it.
+    let reads_record = !matches!(group, "" | "meta" | "status" | "config");
+    let names_event = matches!(group, "events" | "resolve");
+    let searches = takes("search") || (group == "events" && *method == HttpMethod::Post);
+    let when = [
+        (true, ProblemType::InvalidFilter),
+        (takes("cursor"), ProblemType::CursorFilterMismatch),
+        (true, ProblemType::TokenRequired),
+        (access == RouteAccess::Ops, ProblemType::TokenScope),
+        (
+            path.contains('{')
+                || takes("relay")
+                || group == "resolve"
+                || *method == HttpMethod::Post,
+            ProblemType::NotFound,
+        ),
+        (*method == HttpMethod::Post, ProblemType::BodyTooLarge),
+        (reads_record, ProblemType::QueryTooBroad),
+        (takes("as_of"), ProblemType::CutNotKept),
+        (searches, ProblemType::SearchUnavailable),
+        (access == RouteAccess::Public, ProblemType::RateLimited),
+        (true, ProblemType::Internal),
+        (group == "status", ProblemType::StatusRow),
+        (group == "status", ProblemType::NoStatus),
+        (names_event, ProblemType::IndexIncomplete),
+        (searches, ProblemType::SearchBuilding),
+        (group == "stats", ProblemType::StatisticsUnavailable),
+        (access == RouteAccess::Public, ProblemType::Busy),
+        (
+            group != "config" && !group.is_empty(),
+            ProblemType::StoreUnavailable,
+        ),
+    ];
+    when.into_iter()
+        .filter_map(|(holds, kind)| holds.then_some(kind))
+        .collect()
+}
+
+/// The document of `paths`: for people too, so one value a line.
+pub(super) fn text(paths: Paths) -> String {
+    let info = InfoBuilder::new()
+        .title("BigBrotr")
+        .description(Some(
+            "The read-only API of one BigBrotr installation, a Nostr observatory and archive.",
+        ))
+        .version(env!("CARGO_PKG_VERSION"))
+        .build();
+    let mut document = serde_json::to_value(OpenApi::new(info, paths)).unwrap_or_default();
+    // The types of utoipa hold a part of JSON Schema; the schemas of the documents use all of it.
+    document["components"] = json!({
+        "schemas": schemas(),
+        "securitySchemes": { BEARER: {
+            "type": "http",
+            "scheme": "bearer",
+            "description": "A token of this installation, with the scope `read` or `ops`. A `public` installation also \
+                            answers without one.",
+        } },
+    });
+    let mut text = serde_json::to_string_pretty(&document).unwrap_or_default();
+    text.push('\n');
+    text
+}
+
+/// The schema of each document by its name, and beside them the types that they share: a client generator looks for a
+/// type there and nowhere else.
+fn schemas() -> Map<String, Value> {
+    let mut all = Map::new();
+    for document in DOCUMENTS.iter().chain([&config::DOCUMENT]) {
+        let mut schema = Value::from((document.schema)());
+        to_components(&mut schema);
+        if let Value::Object(schema) = &mut schema {
+            // the names of a document that stands alone
+            schema.remove("$schema");
+            schema.remove("$id");
+            if let Some(Value::Object(shared)) = schema.remove("$defs") {
+                all.extend(shared);
+            }
+        }
+        all.insert(document.name.to_owned(), schema);
+    }
+    all
+}
+
+/// Each reference to a type beside the document as one to the components.
+fn to_components(schema: &mut Value) {
+    match schema {
+        Value::Object(object) => {
+            for (key, value) in object {
+                match value.as_str().and_then(|to| to.strip_prefix("#/$defs/")) {
+                    Some(shared) if key == "$ref" => {
+                        *value = Value::from(format!("#/components/schemas/{shared}"));
+                    }
+                    _ => to_components(value),
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(to_components),
+        _ => {}
+    }
+}

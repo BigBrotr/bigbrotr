@@ -41,6 +41,7 @@ fn job(db: &TempDb) -> Job<'_> {
         // One test opens a session, with the URL of its database.
         postgres_url: "",
         disk_free_min: DiskFreeMin::Bytes(1),
+        turns: None,
     }
 }
 
@@ -153,6 +154,87 @@ async fn waiting_read(pg: &Client) {
             return;
         }
     }
+}
+
+// Property: a block of `stats::run::statement` runs with a bulk id that names its SQL file, in the workload `jobs` and
+// under the memory limit of the profile `bb_jobs` (docs/spec/flow.md#jobs-limits). Source of truth: `system.query_log`
+// against `system.settings_profile_elements`, both as the admin user.
+#[tokio::test]
+async fn statement_in_jobs_workload() {
+    let db = TempDb::new().await;
+    let pg = collect(&db).await;
+    let url = db.postgres_url();
+    let job = Job {
+        postgres_url: &url,
+        ..job(&db)
+    };
+    let session = Session::open(job).await.unwrap();
+    let sql = "INSERT INTO relays SELECT * FROM relays WHERE id = {relay:UInt32}";
+    let relay = [("relay", 1.into())];
+    let block = run::statement(job, &session, sql, &relay, "relay_day");
+    with_go_ahead(&pg, block).await.unwrap();
+    let logged: Vec<(String, String, String)> = db
+        .query_log(
+            "SELECT query_id, Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? AND startsWith(query, 'INSERT INTO relays SELECT')",
+            1,
+        )
+        .await;
+    let limit: String = db
+        .clickhouse()
+        .query(
+            "SELECT assumeNotNull(value) FROM system.settings_profile_elements \
+             WHERE profile_name = 'bb_jobs' AND setting_name = 'max_memory_usage'",
+        )
+        .fetch_one()
+        .await
+        .unwrap();
+    let [(id, workload, memory)] = &logged[..] else {
+        panic!("{logged:?}")
+    };
+    assert!(
+        id.starts_with(&format!("bulk:{}:relay_day.", db.name())),
+        "{id}"
+    );
+    assert_eq!((workload.as_str(), memory), ("jobs", &limit));
+}
+
+// Property (hostile): a block whose `IN` set needs more memory than a job may take gives its caller the error of the
+// engine, code 241, and writes no row; the same block with a set that fits ends. Source of truth: the count of the rows
+// that the test reads itself.
+#[tokio::test]
+async fn statement_over_limit() {
+    let db = TempDb::new().await;
+    exec(
+        &db,
+        "CREATE TABLE blocks (n UInt64) ENGINE = MergeTree ORDER BY n",
+    )
+    .await;
+    let pg = collect(&db).await;
+    let url = db.postgres_url();
+    let store = db
+        .store_limited("workload = 'jobs', max_memory_usage = 50000000")
+        .await;
+    let job = Job {
+        store: &store,
+        postgres_url: &url,
+        ..job(&db)
+    };
+    let session = &Session::open(job).await.unwrap();
+    let block = |of: u64| async move {
+        let sql = "INSERT INTO blocks SELECT number FROM numbers(1000) \
+                   WHERE number IN (SELECT number FROM numbers({of:UInt64}))";
+        run::statement(job, session, sql, &[("of", of.into())], "blocks").await
+    };
+    let stored = async || -> u64 {
+        let rows = db.clickhouse().query("SELECT count() FROM blocks");
+        rows.fetch_one().await.unwrap()
+    };
+    let refused = with_go_ahead(&pg, block(5_000_000)).await.unwrap_err();
+    assert!(refused.to_string().contains("Code: 241."), "{refused}");
+    assert_eq!(stored().await, 0);
+    with_go_ahead(&pg, block(100)).await.unwrap();
+    assert_eq!(stored().await, 100);
 }
 
 // Property: with `bulk = pause` no block starts; the go-ahead starts the first one; a `pause` row written between two
@@ -530,7 +612,7 @@ async fn changes(db: &TempDb, start: &str, n: usize) -> Vec<String> {
 // that changed each table.
 #[tokio::test]
 async fn place_is_one_statement() {
-    let db = TempDb::unmigrated().await;
+    let db = TempDb::new().await;
     let store = db.store();
     // An insert day. A `<table>_next` of an earlier definition is in the way.
     for sql in [
@@ -605,8 +687,8 @@ async fn place_is_one_statement() {
     let left: u64 = db.clickhouse().query(left).fetch_one().await.unwrap();
     assert_eq!(left, 0);
     assert_eq!(
-        changes(&db, "EXCHANGE TABLES ", 1).await,
-        ["day_next AND day"]
+        changes(&db, "EXCHANGE TABLES day_next ", 1).await,
+        ["AND day"]
     );
 }
 
@@ -656,7 +738,7 @@ async fn a_refused_step_changes_nothing() {
 // refusal read here.
 #[tokio::test]
 async fn place_passes_the_drop_limits() {
-    let db = TempDb::unmigrated().await;
+    let db = TempDb::new().await;
     let name = format!("{}_limits", db.name());
     for sql in [
         format!("CREATE SETTINGS PROFILE {name} SETTINGS max_partition_size_to_drop = 1, max_table_size_to_drop = 1"),

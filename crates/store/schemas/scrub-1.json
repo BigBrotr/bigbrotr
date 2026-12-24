@@ -1,22 +1,26 @@
 {
+  "$id": "bigbrotr.scrub/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "ScrubDoc",
-  "description": "`bigbrotr.scrub/1` (docs/spec/api.md#documents).",
+  "description": "`bigbrotr.scrub/1`.",
   "type": "object",
   "properties": {
     "bad": {
+      "title": "Bad",
       "description": "The bad rows: `bad_id` + `bad_sig`.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "bad_id": {
+      "title": "Bad ID",
       "description": "Rows whose id is not the SHA-256 of their NIP-01 serialization.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "bad_ids": {
+      "title": "Bad IDs",
       "description": "The first 100 bad ids, lower-case hex, in the order read.",
       "type": "array",
       "items": {
@@ -24,26 +28,32 @@
       }
     },
     "bad_sig": {
+      "title": "Bad sig",
       "description": "Rows whose id is right and whose signature fails the Schnorr check.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "checked": {
+      "title": "Checked",
       "description": "The rows checked.",
       "type": "integer",
       "format": "uint64",
       "minimum": 0
     },
     "format": {
+      "title": "Format",
+      "description": "The name of the document and its major version.",
       "$ref": "#/$defs/ScrubFormat"
     },
     "ok": {
+      "title": "OK",
       "description": "No bad row.",
       "type": "boolean"
     },
     "stop": {
-      "description": "Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore (v0.3).",
+      "title": "Stop",
+      "description": "Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore.",
       "anyOf": [
         {
           "$ref": "#/$defs/Stop"
@@ -75,10 +85,13 @@
       "type": "object",
       "properties": {
         "detail": {
+          "title": "Detail",
           "description": "What a stop leaves and how to go on, one sentence.",
           "type": "string"
         },
         "state": {
+          "title": "State",
+          "description": "Whether a stop now is safe.",
           "$ref": "#/$defs/StopState"
         }
       },
@@ -88,6 +101,7 @@
       ]
     },
     "StopState": {
+      "description": "Whether a stop now is safe. A closed list.",
       "oneOf": [
         {
           "description": "Ctrl-C or a lost terminal loses no work that cannot go on.",

@@ -10,15 +10,17 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::Store;
+use bigbrotr_store::discover::Events;
 use bigbrotr_store::ops::backup::run;
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::ops::backup::verify::{self, SAMPLE, Scope, Verify};
-use bigbrotr_store::ops::doctor::check_day;
 use bigbrotr_store::ops::{Hooks, bulk, rebuild, repair, scrub};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
 use bigbrotr_store::testkit::TempDb;
 
-use super::backup::{DEC, clean, files, id_of, insert, plan, start, target};
+use super::backup::{
+    DEC, clean, entry, files, id_of, insert, manifest, plan, random_rows, restored, start, target,
+};
 use super::compact::ROOM;
 use super::doctor::within;
 use super::governor::with_go_ahead;
@@ -50,7 +52,6 @@ impl Slow {
                 db.clickhouse_password()
             ),
             format!("GRANT ALL ON {d}.* TO {name}"),
-            format!("GRANT ALL ON {d}_piece.* TO {name}"),
             format!("GRANT ALL ON {d}_verify.* TO {name}"),
             format!(
                 "GRANT SELECT ON system.parts, SELECT ON system.tables, SELECT ON system.disks, \
@@ -109,6 +110,7 @@ fn v() -> Verify {
         disk_free_min: bigbrotr_store::disk::DiskFreeMin::Bytes(1),
         lock_wait: Duration::from_secs(5),
         sample: SAMPLE,
+        time: Duration::ZERO,
         daily: false,
     }
 }
@@ -249,6 +251,55 @@ async fn cancel_stops_a_throttled_backup() {
     clean(&target).await;
 }
 
+// Property (race): the rows of a piece are known also when its `BACKUP` takes longer than a replaced part stays in
+// `system.parts`, while rows come into the partition all the time: parts come between the first read and the `BACKUP`,
+// are merged while it runs, and are gone at its end. The partition is copied once, and the piece restores to its
+// `rows`. Sources of truth: `system.backups` and ClickHouse's RESTORE of the piece. A replaced part stays 5 s here, and
+// the `BACKUP` of 4.8 MB takes 24 s by `max_backup_bandwidth`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_long_backup_beside_inserts_is_one_copy() {
+    let db = TempDb::new().await;
+    let target = target(&db).await;
+    let slow = Slow::new(&db).await;
+    let sql = async |sql: String| db.clickhouse().query(&sql).execute().await.unwrap();
+    sql(format!(
+        "ALTER SETTINGS PROFILE {} SETTINGS max_backup_bandwidth = 200000",
+        slow.name
+    ))
+    .await;
+    sql(
+        "ALTER TABLE events MODIFY SETTING old_parts_lifetime = 5, cleanup_delay_period = 1, \
+         max_cleanup_delay_period = 1, cleanup_delay_period_random_add = 0"
+            .to_owned(),
+    )
+    .await;
+    random_rows(&db, 150_000, 0).await;
+    let store = slow.store(&db).await;
+    let writer = async {
+        let mut second = 1_000_000;
+        loop {
+            insert(&db, DEC, 1, second).await;
+            second += 1;
+        }
+    };
+    let done = tokio::select! {
+        done = run(&store, &target, plan(start())) => done.unwrap(),
+        () = writer => unreachable!("the writer goes on"),
+    };
+    let m = manifest(&target, &done.id).await;
+    let e = entry(&m, "events", "202412");
+    let copies: u64 = db
+        .clickhouse()
+        .query("SELECT count() FROM system.backups WHERE position(name, ?) > 0")
+        .bind(format!("{}/{}", db.name(), e.piece))
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(copies, 1);
+    assert_eq!(restored(&db, &e.piece, "r_long").await, e.rows);
+    clean(&target).await;
+}
+
 /// A statement of `client` with the query id `id` that runs until it is killed: 600 blocks of one row, each 0.1 s of
 /// engine time, so the query of a failed test ends by itself.
 fn hold(client: &clickhouse::Client, id: &str) -> tokio::task::JoinHandle<()> {
@@ -333,37 +384,6 @@ async fn cancel_needs_the_processes_grant() {
     assert!(refused.contains("ACCESS_DENIED"), "{refused}");
 }
 
-// Property (race): a cancel that lands on the `RESTORE` with which a backup reads the rows of an increment is no damage
-// of its chain: the run stops with the cancel (code 394) and sends no `BACKUP` of a new base after it, so it never
-// copies a partition again past the cancel (crates/store/src/ops/backup/mod.rs, `PieceReader::rows`). Source of truth:
-// `system.backups` as the admin user (the increment is the one `BACKUP` of the second run), the job rows.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cancelled_piece_read_starts_no_base() {
-    let db = TempDb::new().await;
-    let target = target(&db).await;
-    insert(&db, DEC, 2_000, 0).await;
-    let t0 = start();
-    run(db.store(), &target, plan(t0)).await.unwrap();
-    insert(&db, DEC, 200, 10_000).await;
-    let slow = Slow::new(&db).await;
-    let store = slow.store(&db).await;
-    let work = Box::pin(run(&store, &target, plan(t0 + 60)));
-    let (ended, found, left) = Box::pin(cancel_during(&db, &store, "restore", work)).await;
-    assert_eq!((found, left), (1, Vec::new()));
-    let error = text(ended);
-    assert!(error.contains("QUERY_WAS_CANCELLED"), "{error}");
-    let second = id_of(&db, t0 + 60).await;
-    let sent: Vec<(String, String)> = backups(&db, &target)
-        .await
-        .into_iter()
-        .filter(|(name, _)| name.contains(&second))
-        .collect();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert_eq!(sent[0].1, "BACKUP_CREATED", "{sent:?}");
-    assert_eq!(backup_jobs(&db).await, ["done", "failed"]);
-    clean(&target).await;
-}
-
 // Property (race): a cancel that lands on the `RESTORE` of a verify step proves nothing about the piece: the step
 // stops with the cancel (code 394), writes no proof row and marks no chain, and the next verify proves the partition.
 // A failed proof would raise `BackupVerifyFailed` and make the next backup a new base (docs/spec/deploy.md#backup-verify).
@@ -410,10 +430,9 @@ async fn cancelled_verify_step_proves_nothing() {
 
 /// The kind of a bulk statement by its text, as the code of each command writes it; `None` for any other statement.
 fn kind_of(query: &str) -> Option<&'static str> {
-    if query.starts_with("BACKUP TABLE") {
+    if query.starts_with("BACKUP TABLE") || query.starts_with("SELECT _part, countIf(_row_exists)")
+    {
         Some("backup")
-    } else if query.starts_with("RESTORE TABLE") && query.contains("_piece`") {
-        Some("restore")
     } else if query.starts_with("RESTORE TABLE") || query.starts_with("CHECK TABLE") {
         Some("verify")
     } else if query.starts_with("INSERT INTO") && query.contains("FROM events") {
@@ -424,20 +443,17 @@ fn kind_of(query: &str) -> Option<&'static str> {
         })
     } else if query.contains("FROM events FINAL") || query.contains("lower(hex(sig)) AS sig_hex") {
         Some("scrub")
-    } else if query.starts_with("SELECT bitShiftRight(reinterpretAsUInt64(id)")
-        || query.starts_with("SELECT count() FROM (SELECT")
-    {
-        Some("check")
     } else {
         None
     }
 }
 
-// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day, a scrub sample and
-// the check of a day (the count of the rows of its parts included) carries a bulk id `bulk:<database>:<kind>.<16 hex
-// digits>` of the record database, so `bulk::cancel` finds it; no such statement runs without one. Source of truth:
-// `system.query_log` as the admin user, each statement of the test database and its scratch databases, sorted by its
-// text into the kinds of the commands that send it.
+// Property: each bulk statement of a backup, a verify step, a rebuild, the repair of a marked day and a scrub sample
+// carries a bulk id `bulk:<database>:<kind>.<16 hex digits>` of the record database, so `bulk::cancel` finds it; no such
+// statement runs without one. Each one that reads rows runs in the workload `jobs`, and a `BACKUP` and a `RESTORE` keep
+// the settings of `admin` (docs/spec/flow.md#jobs-limits). Source of truth: `system.query_log` as the admin user, each
+// statement of the test database and its scratch databases, sorted by its text into the kinds of the commands that send
+// it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn every_bulk_statement_has_an_id() {
     let db = TempDb::new().await;
@@ -476,23 +492,29 @@ async fn every_bulk_statement_has_an_id() {
         .await
         .unwrap();
     assert_eq!(doc.checked, 5);
-    let checks = check_day(db.store(), ins, SystemTime::now(), 2_000_000_000)
+    // A part under a lightweight `DELETE`: the backup reads its mask.
+    db.clickhouse()
+        .query("DELETE FROM sightings WHERE created_at = (SELECT min(created_at) FROM sightings)")
+        .execute()
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(checks.map(|c| c.value), [0, 0]);
+    run(db.store(), &target, plan(start() + 60)).await.unwrap();
     clean(&target).await;
 
-    let logged: Vec<(String, String)> = db
+    let logged: Vec<(String, String, String)> = db
         .query_log(
-            "SELECT query_id, query FROM system.query_log WHERE type = 'QueryStart' \
+            "SELECT query_id, query, Settings['workload'] FROM system.query_log WHERE type = 'QueryStart' \
              AND startsWith(current_database, ?) ORDER BY event_time_microseconds",
             1,
         )
         .await;
     let start = prefix(&db);
+    let mask = logged
+        .iter()
+        .filter(|(_, q, _)| q.starts_with("SELECT _part, "));
+    assert_eq!(mask.count(), 1);
     let mut kinds = std::collections::BTreeSet::new();
-    for (id, query) in &logged {
+    for (id, query, workload) in &logged {
         let Some(kind) = kind_of(query) else {
             continue;
         };
@@ -504,13 +526,14 @@ async fn every_bulk_statement_has_an_id() {
             n.is_some_and(|n| n.len() == 16 && n.bytes().all(|b| b.is_ascii_hexdigit())),
             "{kind} {id}: {query}"
         );
+        let moves_parts = query.starts_with("BACKUP") || query.starts_with("RESTORE");
+        let of_jobs = if moves_parts { "" } else { "jobs" };
+        assert_eq!(workload, of_jobs, "{kind}: {query}");
         kinds.insert(kind);
     }
     assert_eq!(
         kinds.into_iter().collect::<Vec<_>>(),
-        [
-            "backup", "check", "rebuild", "repair", "restore", "scrub", "verify"
-        ]
+        ["backup", "rebuild", "repair", "scrub", "verify"]
     );
 }
 
@@ -650,6 +673,125 @@ async fn job_query_select() {
         .collect();
     assert_eq!(ids.len(), 1, "{logged:?}");
     assert!(bulk_id_of(&db, "read", ids[0]), "{}", ids[0]);
+}
+
+// Property (docs/spec/flow.md#jobs-limits): a statement through `Store::job_query` runs in the workload `jobs` under
+// the memory limit and the spill of the profile `bb_jobs`. Source of truth: the settings of the statement in
+// `system.query_log`, against `system.settings_profile_elements`, both as the admin user.
+#[tokio::test]
+async fn job_query_in_workload() {
+    let db = TempDb::new().await;
+    let one: u8 = db
+        .store()
+        .job_query("SELECT 1 AS in_workload", "read")
+        .unwrap()
+        .fetch_one()
+        .await
+        .unwrap();
+    assert_eq!(one, 1);
+    let logged: Vec<Vec<(String, String)>> = db
+        .query_log(
+            "SELECT arraySort(arrayFilter(s -> has(['workload', 'max_memory_usage', \
+               'max_bytes_before_external_group_by', 'max_bytes_before_external_sort'], s.1), \
+               CAST(Settings, 'Array(Tuple(String, String))'))) \
+             FROM system.query_log WHERE type = 'QueryFinish' AND current_database = ? \
+             AND startsWith(query, 'SELECT 1 AS in_workload')",
+            1,
+        )
+        .await;
+    let profile: Vec<(String, String)> = db
+        .clickhouse()
+        .query(
+            "SELECT assumeNotNull(setting_name) AS name, assumeNotNull(value) FROM system.settings_profile_elements \
+             WHERE profile_name = 'bb_jobs' ORDER BY name",
+        )
+        .fetch_all()
+        .await
+        .unwrap();
+    assert_eq!(profile.len(), 4, "{profile:?}");
+    assert_eq!(profile[3], ("workload".to_owned(), "jobs".to_owned()));
+    assert_eq!(logged, [profile]);
+}
+
+// Property (docs/spec/flow.md#jobs-limits): the reads of a discovery pass run under the limits of a job as `census`, and
+// as `reader`, the login of `relay discover`, which may take no other limits, under the fixed ones of its own; each
+// with a bulk id. Source of truth: the answers, and the settings of the statements in `system.query_log` against those
+// of the profiles in `system.settings_profile_elements`, both as the admin user.
+#[tokio::test]
+async fn discovery_limits_of_its_login() {
+    let db = TempDb::new().await;
+    let mut want = Vec::new();
+    for (user, profile, workload) in [
+        ("census".to_owned(), "bb_jobs", "jobs"),
+        (db.reader().await, "bb_reader", "reads_operator"),
+    ] {
+        let store = db.store_as(&user).await;
+        assert_eq!(store.first_day(&[Events::Links]).await.unwrap(), None);
+        let mut found = store.mentions(Events::Links, 20_000, 20_001).await.unwrap();
+        assert_eq!((found.events, found.next(1).await.unwrap().len()), (0, 0));
+        let memory: String = db
+            .clickhouse()
+            .query(
+                "SELECT assumeNotNull(value) FROM system.settings_profile_elements \
+                 WHERE profile_name = ? AND setting_name = 'max_memory_usage'",
+            )
+            .bind(profile)
+            .fetch_one()
+            .await
+            .unwrap();
+        want.extend(vec![(workload.to_owned(), memory); 2]);
+    }
+    let logged: Vec<(String, String)> = db
+        .query_log(
+            "SELECT Settings['workload'], Settings['max_memory_usage'] FROM system.query_log \
+             WHERE type = 'QueryFinish' AND current_database = ? \
+               AND startsWith(query_id, concat('bulk:', current_database, ':discover.')) ORDER BY ALL",
+            4,
+        )
+        .await;
+    assert_eq!(logged, want);
+}
+
+// Property (hostile): a statement that needs more memory than one of a job may take fails alone through the door, with
+// code 241, and writes nothing: an `IN` set does not spill. Outside the door the same statement ends, with more memory
+// than the limit. Source of truth: the answers, the rows of the table, and `system.query_log` as the admin user. The
+// profile `bb_jobs` itself: `job_query_in_workload`, and `limits_follow_the_machine` for its values.
+#[tokio::test]
+async fn limit_enforced() {
+    const LIMIT: u64 = 50_000_000;
+    let db = TempDb::new().await;
+    tables(&db).await;
+    let store = db
+        .store_limited(&format!("workload = 'jobs', max_memory_usage = {LIMIT}"))
+        .await;
+    // The set of the 5,000,000 numbers alone takes more: at least 8 B each, in a table at most half full.
+    let sql = "INSERT INTO dst SELECT n FROM src WHERE n IN (SELECT number FROM numbers(5000000))";
+    let refused = store
+        .job_query(sql, "heavy")
+        .unwrap()
+        .execute()
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("Code: 241."), "{refused}");
+    let rows = "SELECT count() FROM dst";
+    let ch = db.clickhouse();
+    assert_eq!(ch.query(rows).fetch_one::<u64>().await.unwrap(), 0);
+    ch.query(sql).execute().await.unwrap();
+    assert_eq!(ch.query(rows).fetch_one::<u64>().await.unwrap(), 1_000);
+    let logged: Vec<(i32, String, bool)> = db
+        .query_log(
+            &format!(
+                "SELECT exception_code, Settings['workload'], memory_usage > {LIMIT} FROM system.query_log \
+                 WHERE type != 'QueryStart' AND current_database = ? AND startsWith(query, 'INSERT INTO dst') \
+                 ORDER BY event_time_microseconds"
+            ),
+            2,
+        )
+        .await;
+    assert_eq!(logged.len(), 2, "{logged:?}");
+    assert_eq!((logged[0].0, logged[0].1.as_str()), (241, "jobs"));
+    assert_eq!(logged[1], (0, String::new(), true));
 }
 
 // Property (race, #2137): two statements of one kind at once each run with an id of their own; the engine refuses a

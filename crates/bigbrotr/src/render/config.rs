@@ -4,11 +4,12 @@
 
 use std::fmt::Write;
 
+use bigbrotr_query::config::{CollectPlan, FilterPlan, MemorySplit, Threshold, TrafficPlan};
 use serde_json::Value;
 
 use super::form::{
-    Columns, DOT, about, about_bytes, disk_size, first_items, gb, gb_short, gb1, minute, runway,
-    table, thousands,
+    Columns, DOT, about, about_bytes, count, counted, disk_size, first_items, gb, gb_short, gb1,
+    minute, runway, table, text_index, thousands,
 };
 use super::inert::{inert, wide};
 use super::mark::Mark;
@@ -19,8 +20,8 @@ use crate::config::{Cause, Finding, GIB, NO_FILE, Setting, kinds};
 use crate::date::Date;
 use crate::deploy::{self, FilesPlan};
 use crate::doc::{
-    CollectPlan, ConfigCheckDoc, EstimateDoc, FilterPlan, KeepPlan, MemorySplit, RankPlan,
-    RankPublishPlan, Threshold, TrafficPlan,
+    ConfigCheckDoc, EstimateDoc, KeepPlan, LargePlan, PublishPlan, RankPlan, RankPublishPlan,
+    SearchPlan, Source,
 };
 use crate::site::here;
 
@@ -295,6 +296,7 @@ fn effects(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     if style.tty {
         shares(s, doc, style);
     }
+    publication(s, doc.publish.as_ref(), style);
     if let Some(rank) = &doc.rank {
         ranking(s, rank, style);
     }
@@ -718,6 +720,13 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         summary(s, style, "traffic", &traffic_lines(t, e, &written));
         let free = doc.files.as_ref().and_then(|f| f.free_bytes);
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
+        if let Some(large) = &e.large_content {
+            summary(s, style, "large", &large_lines(large));
+        }
+    }
+    if let Some(search) = &e.search {
+        let lines = search_lines(search, m.clickhouse_bytes, &e.seeds_date);
+        summary(s, style, "search", &lines);
     }
     if let Some(keep) = &doc.keep {
         summary(s, style, "keep", &keep_lines(keep));
@@ -805,8 +814,136 @@ fn traffic_lines<'a>(
     traffic
 }
 
+/// The lines of one subject. On a terminal they stand under the heading `of`, in a pipe each names it.
+fn block(s: &mut String, style: &Style, of: &str, lines: Vec<(&str, Vec<String>)>) {
+    if style.tty {
+        let _ = writeln!(s, "{of}");
+    }
+    for (label, text) in lines {
+        let label = if style.tty {
+            format!("  {label}")
+        } else {
+            format!("{of} {label}")
+        };
+        summary(s, style, &label, &text);
+    }
+}
+
+/// The NIP-66 publication, one line for each question of docs/spec/nip66.md#enable.
+fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
+    let effect = |word: &str| ("effect", vec![format!("census publishes NIP-66: {word}")]);
+    let Some(p) = publish else {
+        return block(s, style, "publication", vec![effect("no")]);
+    };
+    let file = match &p.key_file {
+        Some(path) => format!("{} ([census.publish] key_file)", inert(path)),
+        None => "identity_key (BIGBROTR_IDENTITY_KEY_FILE)".to_owned(),
+    };
+    let mode = p.key_mode.as_deref().unwrap_or("not known");
+    let every = match p.report_every_s {
+        3_600 => "hour".to_owned(),
+        s => format!("{} min", s / 60),
+    };
+    let reports = match (p.reports_per_day, p.relays_up) {
+        (Some(events), Some(relays)) => format!(
+            "about {} events/day at {}",
+            count(style, events),
+            counted(style, relays, "relay", "relays")
+        ),
+        _ => "events/day not known: the registry is not read".to_owned(),
+    };
+    let extended = match p.extended {
+        true => "on (TLS, DNS, network, HTTP and write facts in the format bigbrotr-1)",
+        false => "off (the facts stay in SQL and the API; extended = true publishes them)",
+    };
+    let profile = match &p.name {
+        Some(name) => format!("name \"{}\"", inert(name)),
+        None => "no name ([identity] name is not set): it says what the key is".to_owned(),
+    };
+    let place = match p.geohash_precision {
+        None => "none: there is no [census] geo_database".to_owned(),
+        Some(0) => "none ([census] geohash_precision = 0)".to_owned(),
+        Some(most) => format!(
+            "most precise {most} (from geo_database and its accuracy radius); none for CDN addresses"
+        ),
+    };
+    let vantage = match (&p.vantage, p.vantage_auto) {
+        (Some(cell), true) => format!("{cell} in the 10166 (auto: egress address in geo_database)"),
+        (Some(cell), false) => format!("{cell} in the 10166"),
+        (None, true) => "not known here (auto: egress address in geo_database)".to_owned(),
+        (None, false) => "none in the 10166 (vantage = \"\")".to_owned(),
+    };
+    let lines = vec![
+        effect("yes"),
+        (
+            "key",
+            vec![format!("{file}{DOT}mode {mode}"), p.key.clone()],
+        ),
+        ("relays", publish_relays(p)),
+        (
+            "30166",
+            vec![format!("every {every} per relay{DOT}{reports}")],
+        ),
+        (
+            "10166",
+            vec![format!("on change{DOT}checks {}", p.checks.join(" "))],
+        ),
+        ("extended", vec![extended.to_owned()]),
+        ("kind 0", vec![profile]),
+        ("g tag", vec![place]),
+        ("vantage", vec![vantage]),
+    ];
+    block(s, style, "publication", lines);
+}
+
+/// The relays of the publication, the limits of the strictest one that gets the 30166, and each one that does not.
+fn publish_relays(p: &PublishPlan) -> Vec<String> {
+    let urls: Vec<&str> = p.relays.iter().map(|r| r.url.as_str()).collect();
+    let mut lines = vec![first_items("relay", &urls)];
+    let to = || p.relays.iter().filter(|r| r.gets_30166);
+    let limits = [
+        (
+            "max_event_tags",
+            to().filter_map(|r| r.max_event_tags).min(),
+        ),
+        (
+            "max_message_length",
+            to().filter_map(|r| r.max_message_length).min(),
+        ),
+    ];
+    let limits: Vec<String> = limits
+        .iter()
+        .filter_map(|(name, least)| Some(format!("{name} {}", (*least)?)))
+        .collect();
+    lines.push(match limits.is_empty() {
+        true => "no limit known".to_owned(),
+        false => format!("strictest {}", limits.join(DOT)),
+    });
+    for relay in p.relays.iter().filter(|r| !r.gets_30166) {
+        let below = |limit: Option<u64>, size: usize| {
+            limit.filter(|limit| u64::try_from(size).is_ok_and(|size| *limit < size))
+        };
+        let why = match below(relay.max_event_tags, p.smallest_tags) {
+            Some(max) => format!(
+                "max_event_tags {max}, the smallest event has {} tags",
+                p.smallest_tags
+            ),
+            None => format!(
+                "max_message_length {}, the smallest event has {} bytes",
+                relay.max_message_length.unwrap_or_default(),
+                p.smallest_bytes
+            ),
+        };
+        lines.push(format!(
+            "left out of the 30166 delivery: {} ({why})",
+            relay.url
+        ));
+    }
+    lines
+}
+
 /// The view of the seeds and what `[rank.publish]` does with it, one line for each question of
-/// docs/spec/nip85.md#enable. On a terminal the lines stand under one heading, in a pipe each names it.
+/// docs/spec/nip85.md#enable.
 fn ranking(s: &mut String, rank: &RankPlan, style: &Style) {
     let hash = &rank.seeds_sha256;
     let seeds = format!(
@@ -850,17 +987,7 @@ fn ranking(s: &mut String, rank: &RankPlan, style: &Style) {
         lines.extend(published(publish));
     }
     lines.push(("floor", vec![floor]));
-    if style.tty {
-        let _ = writeln!(s, "ranking");
-    }
-    for (label, text) in lines {
-        let label = if style.tty {
-            format!("  {label}")
-        } else {
-            format!("ranking {label}")
-        };
-        summary(s, style, &label, &text);
-    }
+    block(s, style, "ranking", lines);
 }
 
 /// The key that signs, and where its events go.
@@ -903,15 +1030,16 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         let why = e.bytes_unknown.as_deref().unwrap_or_default();
         return vec![format!("not read: {why}")];
     };
-    let word = if e.at_most { "at most" } else { "about" };
-    let mut first = format!("{word} {} B per event", per_event.total);
+    let low = e.bytes_per_event_low.as_ref().map(|low| low.total);
+    let each = e.sized(low, per_event.total, |bytes| format!("{bytes} B"));
+    let mut first = format!("{each} per event");
     let mut then = Vec::new();
-    match (e.history_bytes, e.month_bytes) {
-        (Some(0), Some(month)) => then.push(format!("{word} {} a month", disk_size(month))),
-        (Some(once), Some(month)) => {
-            let _ = write!(first, "{DOT}history {word} {} once", disk_size(once));
-            then.push(format!("then {word} {} a month", disk_size(month)));
+    match (e.once(), e.monthly()) {
+        (Some(once), Some(month)) if e.history_bytes > Some(0) => {
+            let _ = write!(first, "{DOT}history {once} once");
+            then.push(format!("then {month} a month"));
         }
+        (Some(_), Some(month)) => then.push(format!("{month} a month")),
         _ => then.push("size unknown until 24 h of collection".to_owned()),
     }
     if let Some(months) = e.months_to_history_guard {
@@ -923,6 +1051,61 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
         first,
         then.join(DOT),
         format!("(estimate; seeds.txt {})", e.seeds_date),
+    ]
+}
+
+/// What `content_max` saves (docs/spec/config.md#content-max).
+fn large_lines(p: &LargePlan) -> Vec<String> {
+    let much = match (p.events, p.month_bytes) {
+        (Some(events), _) => format!(
+            "about {} in {} events of this archive",
+            disk_size(p.bytes),
+            thousands(events)
+        ),
+        (None, month) => {
+            let month = format!(
+                "{} a month (estimate)",
+                disk_size(month.unwrap_or_default())
+            );
+            if p.bytes > 0 {
+                format!("about {} of history, then {month}", disk_size(p.bytes))
+            } else {
+                format!("about {month}")
+            }
+        }
+    };
+    vec![
+        "contents above 16 KiB of kinds that people do not read:".to_owned(),
+        much,
+        "to leave them out: content_max = \"16KiB\" in [collect]".to_owned(),
+    ]
+}
+
+/// The disk and the memory of the text index (docs/spec/config.md#search-cost); `share`: that of ClickHouse.
+fn search_lines(p: &SearchPlan, share: u64, seeds_date: &str) -> Vec<String> {
+    let (Some(disk), Some(largest), Some(index)) =
+        (p.disk_bytes, p.largest_text_bytes, p.index_memory_bytes)
+    else {
+        let why = p.unknown.as_deref().unwrap_or_default();
+        return vec![format!("the cost of the text index: {why}")];
+    };
+    let least = if p.at_least { "at least " } else { "" };
+    let (part, basis) = match p.source {
+        Source::Estimate => (
+            "a month",
+            format!("(estimate; seeds.txt {seeds_date}; the archive gives its own numbers)"),
+        ),
+        Source::Archive => ("the largest part", "(archive)".to_owned()),
+    };
+    vec![
+        text_index(disk, p.month_bytes, p.at_most),
+        format!(
+            "memory {least}{} GB of the clickhouse share {} GB,",
+            gb(index),
+            gb(share)
+        ),
+        format!("for {} of text in {part}", disk_size(largest)),
+        basis,
     ]
 }
 
@@ -1006,13 +1189,24 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         return;
     };
     let download = e.history_download.as_ref();
+    let search = e.search.as_ref();
     for (k, v) in [
         (
             "bytes_per_event.total",
             e.bytes_per_event.as_ref().map(|b| b.total),
         ),
+        (
+            "bytes_per_event_low.total",
+            e.bytes_per_event_low.as_ref().map(|b| b.total),
+        ),
         ("month_bytes", e.month_bytes),
+        ("month_bytes_low", e.month_bytes_low),
         ("history_bytes", e.history_bytes),
+        ("history_bytes_low", e.history_bytes_low),
+        (
+            "large_content.bytes",
+            e.large_content.as_ref().map(|l| l.bytes),
+        ),
         ("disk_free_min_bytes", e.disk_free_min_bytes),
         ("history_guard_bytes", e.history_guard_bytes),
         ("months_to_history_guard", e.months_to_history_guard),
@@ -1026,6 +1220,17 @@ fn computed(s: &mut String, doc: &ConfigCheckDoc) {
         ),
         ("history_download.days_low", download.map(|d| d.days_low)),
         ("history_download.days_high", download.map(|d| d.days_high)),
+        ("search.disk_bytes", search.and_then(|p| p.disk_bytes)),
+        ("search.month_bytes", search.and_then(|p| p.month_bytes)),
+        (
+            "search.largest_text_bytes",
+            search.and_then(|p| p.largest_text_bytes),
+        ),
+        (
+            "search.index_memory_bytes",
+            search.and_then(|p| p.index_memory_bytes),
+        ),
+        ("search.memory_bytes", search.and_then(|p| p.memory_bytes)),
     ] {
         if let Some(v) = v {
             let _ = writeln!(s, "estimate.{k}\t{v}\tcomputed");

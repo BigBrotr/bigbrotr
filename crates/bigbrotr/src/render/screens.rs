@@ -563,7 +563,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/a /items/*/aaaa /items/*/as_org /items/*/asn /items/*/cdn /items/*/conformance_errors \
          /items/*/country /items/*/declared_nips /items/*/edge /items/*/events /items/*/http_status \
          /items/*/issuer /items/*/limitation /items/*/not_after_ms /items/*/prefix /items/*/probe_age_s \
-         /items/*/probe_event /items/*/probe_slot /items/*/retention /items/*/rule_version /items/*/server \
+         /items/*/probe_event /items/*/retention /items/*/rule_version /items/*/server \
          /items/*/software /items/*/verify /items/*/version",
     ),
     (
@@ -634,6 +634,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.relay/1",
+        "the line `asked` says `today`, the day of the read",
+        "/asked/day",
+    ),
+    (
+        "bigbrotr.relay/1",
         "the line `refused` has the words that the refusals give together",
         "/refused/count /refused/last /refused/last_ms /refused/answer/server /refused/answer/via",
     ),
@@ -668,7 +673,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "a part of `status` prints it",
-        "/lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
+        "/backup/verify/cycle_done /lag/admit_s /lag/chain_s /lag/derived_s /lag/epoch_s /roles/census/relays/addresses \
          /roles/census/relays/addresses_cdn /roles/collect/bottleneck /roles/collect/governor \
          /roles/collect/history/end /roles/collect/ingest/dedupe_hit_share \
          /roles/collect/ingest/received_per_s /roles/collect/ingest/repeated_bodies_share \
@@ -676,14 +681,13 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.status/1",
-        "the server is of v0.6",
-        "/roles/serve/access_mode /roles/serve/heartbeat_age_s /roles/serve/listen /roles/serve/requests \
-        ",
+        "of v0.4 and later",
+        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/text_index",
     ),
     (
         "bigbrotr.status/1",
-        "of v0.4 and later",
-        "/roles/maintain/keep /roles/maintain/migration /roles/maintain/rank /roles/maintain/text_index",
+        "the line `rank` says it by the run in force and by the graph over the bound",
+        "/roles/maintain/rank/state",
     ),
     (
         "bigbrotr.status/1",
@@ -699,6 +703,16 @@ const SILENT: &[(&str, &str, &str)] = &[
         "bigbrotr.status/1",
         "an alert that ended has its times",
         "/alerts_ended/*/severity",
+    ),
+    (
+        "bigbrotr.status.backup/1",
+        "only a verify waits",
+        "/run/waits",
+    ),
+    (
+        "bigbrotr.doctor/1",
+        "`status backup` has the cycle of the checks",
+        "/backup/verify/cycle_done",
     ),
     (
         "bigbrotr.status.backup/1",
@@ -756,7 +770,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.census/1",
         "the lines of v0.5",
-        "/networks /last_24h /probe /publish",
+        "/networks /last_24h /no_relay_30d /probe /publish",
     ),
     (
         "bigbrotr.status.relays/1",

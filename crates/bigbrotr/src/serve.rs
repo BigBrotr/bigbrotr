@@ -5,17 +5,21 @@
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::ProblemType;
 use bigbrotr_core::shell_word;
+use bigbrotr_query::status::serve_fields;
+use bigbrotr_query::{Frame, Installation};
 use bigbrotr_serve::access::Access;
 use bigbrotr_serve::http::{self, App, Trust};
 use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
-use bigbrotr_store::governor::TICK;
+use bigbrotr_store::coordination::Coordination;
+use bigbrotr_store::governor::{Every, TICK};
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
 use bigbrotr_store::migrations::{self, Mode, SchemaLock};
+use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store};
 use tokio::net::TcpListener;
 use tokio::signal::unix::{SignalKind, signal};
@@ -25,9 +29,10 @@ use crate::cli::{Class, Failure, Global, Out, Role};
 use crate::collect::schema;
 use crate::config::seeds::Seeds;
 use crate::config::serve::{NO_PROXY, public_without_proxy};
-use crate::config::{self, Config, Service};
+use crate::config::{self, Config, Service, Start};
 use crate::deploy::env;
-use crate::host::{Signals, Stopped, cause};
+use crate::heartbeat::{Heartbeat, WRITE_WAIT};
+use crate::host::{Signals, Stopped, cause, starts};
 use crate::login::User;
 use crate::{open, read};
 
@@ -45,19 +50,21 @@ const STOP_WAIT: Duration = Duration::from_secs(8);
 
 /// `bigbrotr serve`: exit 0 after SIGTERM once the open answers are written, 130 after SIGINT; 2 with a file that
 /// `config check` refuses, with a secret file that is missing or breaks a rule, and with a listen address that is none,
-/// before any engine is reached; 1 when an engine does not answer or the address is taken.
+/// before any engine is reached; 1 when an engine does not answer or the address is taken. Its status row is
+/// `running` from its first tick on, and `stopped` after exit 0 and 130 alone.
 pub(crate) fn role(global: &Global, out: &Out) -> u8 {
+    let since = starts(role_status::Role::Serve);
     let seeds = Seeds::load();
-    let config = match config::start(&global.config, Service::Serve, seeds, out) {
-        Ok((start, _)) => start.config,
+    let start = match config::start(&global.config, Service::Serve, seeds, out) {
+        Ok((start, _)) => start,
         Err(code) => return code,
     };
     let env = |name: &str| std::env::var(name).ok();
     let ready = || {
-        let secrets = Secrets::read(env, config.serve.access)?;
+        let secrets = Secrets::read(env, start.config.serve.access)?;
         let trust = Trust {
             edge: edge(env(EDGE).as_deref())?,
-            proxies: config.serve.trusted_proxies.clone(),
+            proxies: start.config.serve.trusted_proxies.clone(),
         };
         Ok((secrets, trust, listen_addr(env(LISTEN).as_deref())?))
     };
@@ -70,7 +77,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
         Err(code) => return code,
     };
     crate::metrics::serving(Role::Serve, out, |_| {
-        match runtime.block_on(run(&config, secrets, trust, addr, (&ch, &pg))) {
+        match runtime.block_on(run(&start, secrets, trust, addr, (&ch, &pg), since)) {
             Ok(Stopped::Interrupt) => 130,
             Ok(Stopped::Term) => 0,
             Err(failure) => failure.print(out),
@@ -110,12 +117,14 @@ impl Secrets {
 
 /// The run on the engines at the URLs `ch` and `pg`, to its clean stop.
 async fn run(
-    config: &Config,
+    start: &Start,
     secrets: Secrets,
     trust: Trust,
     addr: SocketAddr,
     (ch, pg): (&str, &str),
+    since: SystemTime,
 ) -> Result<Stopped, Failure> {
+    let config = &start.config;
     let signals = Signals::new().and_then(|ends| Ok((ends, signal(SignalKind::hangup())?)));
     let (mut signals, mut again) = signals
         .map_err(|e| Failure::internal("the signal handlers do not start".into(), e.to_string()))?;
@@ -131,14 +140,16 @@ async fn run(
     let operator = read::open(ch, pg, config)
         .await
         .map_err(|e| Failure::read(&e))?;
+    let installation = installation(start, pg).await?;
     let edge = trust.edge.is_some();
     let app = match &secrets.public {
-        None => App::private(access, operator),
+        None => App::private(access, operator, installation),
         Some(password) => {
             let store = Store::connect_as(ch, pg, PUBLIC_USER, password).await;
             let store = store.map_err(|e| public_user(&e))?;
             let anonymous = read::on(store, pg, config).await;
-            App::public(access, operator, anonymous.map_err(|e| Failure::read(&e))?)
+            let anonymous = anonymous.map_err(|e| Failure::read(&e))?;
+            App::public(access, operator, anonymous, installation)
         }
     };
     let origins = config.serve.allowed_origins.clone();
@@ -154,6 +165,16 @@ async fn run(
     })?;
     let addr = listener.local_addr().unwrap_or(addr);
     say(config, &names, addr, edge);
+    let fields = {
+        let (app, listen) = (Arc::clone(&app), addr.to_string());
+        move || serve_fields(&listen, app.installation.about.access_mode, app.requests())
+    };
+    let role = role_status::Role::Serve;
+    let heartbeat =
+        Heartbeat::connect(pg, role, since, start.loaded.clone(), fields, WRITE_WAIT).await;
+    let heartbeat = heartbeat.map_err(|e| Failure::store(&e))?;
+    let (clean, ended) = oneshot::channel();
+    let heartbeat = tokio::spawn(heartbeat.run(Every::new(), ended));
     let (stop, stopped) = oneshot::channel::<()>();
     let router = bigbrotr_serve::router(Arc::clone(&app), &config.serve.surfaces);
     let mut served = tokio::spawn(http::serve(listener, router, async {
@@ -177,11 +198,38 @@ async fn run(
         }
     };
     let _ = stop.send(());
-    if tokio::time::timeout(STOP_WAIT, served).await.is_err() {
+    // `stopped` is the last write of a clean run. One that failed has returned above, and its row grows old.
+    let _ = clean.send(());
+    let answers = tokio::time::timeout(STOP_WAIT, served);
+    let (answers, _) = tokio::join!(answers, tokio::time::timeout(STOP_WAIT, heartbeat));
+    if answers.is_err() {
         tracing::warn!("an answer did not end in {} s: cut", STOP_WAIT.as_secs());
     }
     tracing::info!("serve stopped");
     Ok(how)
+}
+
+/// What the operator resources say of this serve, over a connection of its own to PostgreSQL.
+async fn installation(start: &Start, pg: &str) -> Result<Installation, Failure> {
+    let derived = start.derived.as_ref().ok_or_else(|| {
+        Failure::internal(
+            "serve has no derived values".into(),
+            "its rows of the key table name relays and memory".into(),
+        )
+    })?;
+    let coordination = Coordination::connect(pg).await;
+    Ok(Installation::new(
+        coordination.map_err(|e| Failure::store(&e))?,
+        derived.limits(),
+        config::loaded(&start.config, derived),
+        read::about(&start.config),
+        Frame {
+            name: start.config.identity.name.clone(),
+            config_hash: start.loaded.clone(),
+            user_agent: start.config.identity.user_agent(),
+            screen: crate::render::status::lines,
+        },
+    ))
 }
 
 /// The number and the names of `tokens`, for a log line: a name is no secret, and a secret is in no line.
@@ -231,7 +279,7 @@ fn say(config: &Config, tokens: &str, addr: SocketAddr, edge: bool) {
 }
 
 /// Keeps the schema lock beside the listener (docs/spec/deploy.md#upgrade). At an announcement it goes, so `migrate`
-/// applies; the pages answer on, for serve writes nothing; and once the migration is over the lock is taken again. An
+/// applies; the pages answer on, for serve writes nothing but its status row; and once the migration is over the lock is taken again. An
 /// engine that goes away ends no serve: the requests say so, and the lock comes back with the engine. It ends only
 /// with the error of a schema that this binary does not know.
 async fn hold(store: &Store, mut lock: SchemaLock) -> Error {

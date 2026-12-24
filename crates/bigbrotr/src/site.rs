@@ -3,6 +3,9 @@
 
 use crate::render::inert::inert_line;
 
+/// The home page, for a text that is read for longer than one release: it names no version.
+pub(crate) const HOME: &str = bigbrotr_net::site!();
+
 /// The page that lists them all, then each page, and its section, that a text can name.
 const PAGES: [&str; 12] = [
     "",
@@ -26,8 +29,7 @@ pub(crate) fn docs(version: &str, page: &str) -> String {
         .match_indices('.')
         .nth(1)
         .map_or(version, |(end, _)| &version[..end]);
-    let site = bigbrotr_net::site!();
-    format!("{site}/docs/{}/{page}", inert_line(release))
+    format!("{HOME}/docs/{}/{page}", inert_line(release))
 }
 
 /// `docs` of this release.

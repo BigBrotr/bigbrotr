@@ -14,7 +14,7 @@ const ROWS: &str = "SELECT toString(class) AS c, month, key, sum(authors) FROM a
 const DIRECT: &str = "\
 WITH days AS (
   SELECT DISTINCT pubkey, toDate(toDateTime(created_at)) AS day FROM events
-  WHERE kind != 1059 AND created_at >= toUnixTimestamp('2020-01-01 00:00:00', 'UTC')
+  WHERE kind NOT IN (445, 1059) AND created_at >= toUnixTimestamp('2020-01-01 00:00:00', 'UTC')
     AND created_at < toUnixTimestamp('2026-12-01 00:00:00', 'UTC')),
 active AS (SELECT pubkey, toStartOfMonth(day) AS month, count() AS n FROM days GROUP BY pubkey, month),
 range AS (SELECT pubkey, min(month) AS first, max(month) AS last, sum(n) AS total FROM active GROUP BY pubkey),
@@ -101,6 +101,7 @@ fn fixture() -> Vec<Ev> {
     events.extend([
         wrap(9, NOVEMBER),
         wrap(2, NOVEMBER),
+        Ev::new(445, &hex32(9, 1), OCTOBER * DAY, &hex32(9, 8_000), D),
         // Two events of one day.
         Ev::new(7, &hex32(2, 1), (OCTOBER + 30) * DAY, &hex32(2, 9), D),
         Ev::new(1, &hex32(4, 1), u64::MAX, &hex32(4, 9), D),

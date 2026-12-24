@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use bigbrotr_store::pg::rows::derived::{self, Derived};
 use serde_json::Value;
-use tokio_postgres::{Client, NoTls};
+use tokio_postgres::{Client, GenericClient, NoTls};
 
 use super::{Job, failed, open};
 use crate::Error;
@@ -73,19 +73,6 @@ impl Session {
             .map_err(pg_failed("prove the job lock"))
     }
 
-    /// Queues the job `name` for maintain, unless it waits already.
-    pub async fn queue(&self, name: &str) -> Result<(), Error> {
-        self.pg
-            .execute(
-                "INSERT INTO job (name, state) SELECT $1, 'queued' \
-                 WHERE NOT EXISTS (SELECT 1 FROM job WHERE name = $1 AND state = 'queued')",
-                &[&name],
-            )
-            .await
-            .map(|_| ())
-            .map_err(pg_failed(format!("queue the job {name}")))
-    }
-
     /// Writes the checkpoint of `table` with the change `set`, and every column that it leaves alone as it was.
     pub async fn change(
         &self,
@@ -118,20 +105,9 @@ impl Session {
             .map_err(Error::Json)
     }
 
-    /// Writes `checkpoint` as the position of the job `name`, in its newest row or a first one.
+    /// `set_position` on this session.
     pub async fn set_position(&self, name: &str, checkpoint: &Value) -> Result<(), Error> {
-        self.pg
-            .execute(
-                "WITH up AS (UPDATE job SET state = 'done', started = now(), ended = now(), \
-                                            checkpoint = $2::text::jsonb \
-                   WHERE id = (SELECT max(id) FROM job WHERE name = $1) RETURNING id) \
-                 INSERT INTO job (name, state, started, ended, checkpoint) \
-                 SELECT $1, 'done', now(), now(), $2::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
-                &[&name, &checkpoint.to_string()],
-            )
-            .await
-            .map(|_| ())
-            .map_err(pg_failed(format!("write the position of the job {name}")))
+        set_position(&self.pg, name, checkpoint).await
     }
 
     /// Writes `row` as the checkpoint of its table (docs/spec/statistics.md#checkpoint): first to ClickHouse, then to
@@ -165,6 +141,24 @@ impl Session {
             .map_err(failed(KIND))?;
         Ok(derived::put(&self.pg, row).await?)
     }
+}
+
+/// Writes `checkpoint` as the position of the job `name`, in its newest row or a first one.
+pub(crate) async fn set_position(
+    pg: &impl GenericClient,
+    name: &str,
+    checkpoint: &Value,
+) -> Result<(), Error> {
+    pg.execute(
+        "WITH up AS (UPDATE job SET state = 'done', started = now(), ended = now(), checkpoint = $2::text::jsonb \
+           WHERE id = (SELECT max(id) FROM job WHERE name = $1) RETURNING id) \
+         INSERT INTO job (name, state, started, ended, checkpoint) \
+         SELECT $1, 'done', now(), now(), $2::text::jsonb WHERE NOT EXISTS (SELECT 1 FROM up)",
+        &[&name, &checkpoint.to_string()],
+    )
+    .await
+    .map(|_| ())
+    .map_err(pg_failed(format!("write the position of the job {name}")))
 }
 
 pub(crate) fn pg_failed(at: impl Into<String>) -> impl FnOnce(tokio_postgres::Error) -> Error {

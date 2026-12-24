@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
-use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
+use bigbrotr_core::doc::{CheckStatus, Health, Limitation, RelayState};
 use bigbrotr_core::relay_state::{CheckReason, Outcome, Round};
 use bigbrotr_core::sign::Template;
 use bigbrotr_core::url::RelayUrl;
@@ -30,8 +30,13 @@ use crate::validate::word;
 pub const FREQUENCY_S: i64 = 3_600;
 /// A 30166 expires this many seconds after its `created_at` (docs/spec/nip66.md#expiration).
 pub const LIFE_S: i64 = 3 * FREQUENCY_S;
-/// No event carries a value older than this many seconds (docs/spec/nip66.md#rules, G4).
+/// No event carries a value older than this many seconds (docs/spec/nip66.md#rules, G4), but one of the write probe.
 pub const AGE_MAX_S: i64 = 28_800;
+/// The same for the three facts of the write probe, which a relay gets once a day.
+pub const PROBE_AGE_MAX_S: i64 = 25 * 3_600;
+/// The checks that an event of now can tell are not older than this: `PROBE_AGE_MAX_S` before its `created_at`, which
+/// is up to an hour before now. The 24 h of the medians are inside it.
+pub const WINDOW_MS: i64 = (PROBE_AGE_MAX_S + 3_600) * 1_000;
 /// A relay that is checked less often is announced only while collect holds a live socket to it
 /// (docs/spec/nip66.md#cadence).
 pub const SPARSE: Duration = Duration::from_secs(2 * 3_600);
@@ -61,6 +66,10 @@ const NIPS_KEPT: usize = 20;
 const CONTENT_MAX: usize = 16 * 1024;
 /// The most addresses of one family.
 const ADDRESSES_MAX: usize = 4;
+/// `rtt-open` and `rtt-read` are medians of this long before the event (start value).
+const RTT_WINDOW_S: i64 = 86_400;
+/// The bits of an event id, which no difficulty is above.
+const BITS_MAX: u64 = 256;
 const SERVER_CHARS: usize = 64;
 /// The timeout of each check of the write probe (start value, docs/spec/census.md#checks).
 const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -84,6 +93,8 @@ pub struct Publish {
     /// The edition of each address database that is read (docs/spec/census.md#geo).
     pub asn: Option<String>,
     pub geo: Option<String>,
+    /// The geohash of the place that this census measures from; `None`: not known, or turned off.
+    pub vantage: Option<String>,
     /// `[identity]`.
     pub name: Option<String>,
     pub nip05: Option<String>,
@@ -99,6 +110,16 @@ pub struct Limits {
 }
 
 impl Limits {
+    /// Of `facts`, the JSON object of `docs.facts`.
+    pub fn of(facts: &str) -> Limits {
+        let facts: serde_json::Value = serde_json::from_str(facts).unwrap_or_default();
+        let stated = |name| facts["limitation"][name].as_u64();
+        Limits {
+            max_event_tags: stated("max_event_tags"),
+            max_message_length: stated("max_message_length"),
+        }
+    }
+
     fn strictest(self, other: Limits) -> Limits {
         let least = |a: Option<u64>, b: Option<u64>| a.into_iter().chain(b).min();
         Limits {
@@ -107,7 +128,8 @@ impl Limits {
         }
     }
 
-    fn hold(self, event: &Template) -> bool {
+    /// Whether a relay with these limits takes `event`.
+    pub fn hold(self, event: &Template) -> bool {
         let within = |size: usize, max: Option<u64>| {
             max.is_none_or(|max| u64::try_from(size).is_ok_and(|size| size <= max))
         };
@@ -118,7 +140,7 @@ impl Limits {
 }
 
 /// The bytes of `["EVENT",<event>]` of the signed `event`.
-fn message_length(event: &Template) -> usize {
+pub fn message_length(event: &Template) -> usize {
     let signed = Event {
         id: EventId([0; 32]),
         pubkey: PubKey([0; 32]),
@@ -148,8 +170,7 @@ pub struct Observed<'a> {
     pub collect_runs: bool,
     /// The `created_at` of its last 30166.
     pub published_at: Option<i64>,
-    /// The census rows of the relay and of its host of the last `AGE_MAX_S` and more. A row of another subject counts
-    /// for nothing.
+    /// The census rows of the relay and of its host of the last `WINDOW_MS`. A row of another subject counts for nothing.
     pub checks: &'a [CheckRow],
     /// The rounds of `checks` that are stored `unknown`.
     pub unknown_rounds: &'a HashSet<u32>,
@@ -185,6 +206,11 @@ fn seconds(ms: i64) -> i64 {
     ms.div_euclid(1_000)
 }
 
+/// The address of the 30166 of the relay `url`: `kind:d`.
+pub fn report_address(url: &RelayUrl) -> String {
+    format!("{}:{}", REPORT.0, published(url))
+}
+
 /// The text of `url` in an event: its canonical form, the root with its `/`.
 fn published(url: &RelayUrl) -> String {
     match url.path() {
@@ -193,18 +219,20 @@ fn published(url: &RelayUrl) -> String {
     }
 }
 
-/// The 30166 of `r`, or `None` when its last round gives none (docs/spec/nip66.md#rules, G1; #cadence): the relay is
-/// not `up`, its last round is not `answered`, its URL is secret, it is not `announced`, or its hour has its event.
-/// `created_at` is the time of the evidence of that round.
-pub fn build<'a>(p: &'a Publish, of: Installation, r: &Observed<'_>) -> Option<Report<'a>> {
-    let last = r.last.filter(|l| l.outcome == Outcome::Answered)?;
-    let gives = (r.state, r.health) == (RelayState::Active, Health::Up)
+/// Whether the last round of `r` gives a 30166 (docs/spec/nip66.md#rules, G1; #cadence): the relay is `up`, the round is
+/// `answered`, its URL is not secret, it is `announced`, and its hour has no event yet. It reads no row of `r`.
+pub fn gives(of: Installation, r: &Observed<'_>) -> bool {
+    (r.state, r.health) == (RelayState::Active, Health::Up)
         && !r.url.secret_path()
         && announced(r.interval, r.socket, r.collect_runs)
-        && due(of, r.id, last.at_ms, r.published_at);
-    if !gives {
-        return None;
-    }
+        && r.last.is_some_and(|last| {
+            last.outcome == Outcome::Answered && due(of, r.id, last.at_ms, r.published_at)
+        })
+}
+
+/// The 30166 of `r`, or `None` when its last round `gives` none. `created_at` is the time of the evidence of that round.
+pub fn build<'a>(p: &'a Publish, of: Installation, r: &Observed<'_>) -> Option<Report<'a>> {
+    let last = r.last.filter(|_| gives(of, r))?;
     let results = Results {
         r,
         created_at: seconds(last.evidence_ms),
@@ -237,6 +265,7 @@ struct Parts {
     base: Vec<Tag>,
     nips: Vec<Tag>,
     software: Vec<Tag>,
+    requirements: Vec<Tag>,
     topics: Vec<Tag>,
     languages: Vec<Tag>,
     /// The `g` tags: the location, then its prefixes.
@@ -247,7 +276,7 @@ struct Parts {
 }
 
 /// What an event over a limit loses, one step after the other until it fits (docs/spec/nip66.md#size). After the last
-/// step it is the smallest event, so no step takes a `c` tag or a part of `base`.
+/// step it is the smallest event, so no step takes a `c` tag, an `R` or a part of `base`.
 const DROPS: [fn(&mut Parts); 9] = [
     |p| p.extended.clear(),
     |p| p.places.truncate(1),
@@ -264,6 +293,7 @@ impl Parts {
     fn smallest(&self) -> Parts {
         Parts {
             base: self.base.clone(),
+            requirements: self.requirements.clone(),
             outcomes: self.outcomes.clone(),
             ..Parts::default()
         }
@@ -274,6 +304,7 @@ impl Parts {
             &self.base,
             &self.nips,
             &self.software,
+            &self.requirements,
             &self.topics,
             &self.languages,
             &self.places,
@@ -320,7 +351,11 @@ impl<'a> Results<'a> {
     }
 
     fn fresh(&self, c: &CheckRow) -> bool {
-        seconds(c.at_ms) >= self.created_at - AGE_MAX_S
+        let age_max_s = match c.kind {
+            CheckKind::Write | CheckKind::Stored | CheckKind::Retained => PROBE_AGE_MAX_S,
+            _ => AGE_MAX_S,
+        };
+        seconds(c.at_ms) >= self.created_at - age_max_s
     }
 
     /// The newest check of `kind`, when it ran and is fresh enough.
@@ -382,16 +417,17 @@ impl<'a> Results<'a> {
         if let Some((open, read)) = answer {
             self.answered(open, read, &mut out);
         }
-        if let Some(write) = self.told(CheckKind::Write, "write", &mut out)
-            && let Some(ms) = write.ms
-        {
+        let written = self.told(CheckKind::Write, "write", &mut out);
+        if let Some(ms) = written.and_then(|c| c.ms) {
             out.base.push(tag(["rtt-write", &ms.to_string()]));
         }
         self.told(CheckKind::Stored, "stored", &mut out);
         let retained = self.told(CheckKind::Retained, "retained", &mut out);
-        if let Some(doc) = self.told(CheckKind::Nip11, "nip11", &mut out) {
-            self.document(doc, &mut out);
-        }
+        let doc = self.told(CheckKind::Nip11, "nip11", &mut out);
+        let stated = doc.and_then(|c| self.document(c, &mut out));
+        let read = answer.map(|(_, read)| read);
+        let write = self.newest(CheckKind::Write);
+        out.requirements = requirements(read, write, stated.as_ref());
         let http = self.told(CheckKind::Http, "http", &mut out);
         if let Some(ssl) = self.told(CheckKind::Ssl, "ssl", &mut out) {
             self.certificate(ssl, &mut out);
@@ -432,14 +468,35 @@ impl<'a> Results<'a> {
             t
         };
         out.outcomes.push(ok("open"));
+        self.median(CheckKind::Open, "rtt-open", out);
         match (read.status, read.reason) {
-            (CheckStatus::Ok, _) => out.outcomes.push(ok("read")),
+            (CheckStatus::Ok, _) => {
+                out.outcomes.push(ok("read"));
+                self.median(CheckKind::Read, "rtt-read", out);
+            }
             (_, Some(reason)) if reason.is_answer() && reason != CheckReason::Blocked => {
                 let time = time.as_deref().unwrap_or_default();
                 let failed = tag(["c", "read", "fail", time, &word(reason)]);
                 out.outcomes.push(failed);
             }
             _ => {}
+        }
+    }
+
+    /// The tag `name` with the median, of the nearest rank, of the `ms` of the `ok` checks of `kind` of the
+    /// `RTT_WINDOW_S` before the event. The `ms` of an `open` has no DNS time.
+    fn median(&self, kind: CheckKind, name: &str, out: &mut Parts) {
+        let within = self.created_at - RTT_WINDOW_S + 1..=self.created_at;
+        let mut ms: Vec<u32> = self
+            .rows(kind)
+            .filter(|c| c.status == CheckStatus::Ok && self.ran(c))
+            .filter(|c| within.contains(&seconds(c.at_ms)))
+            .filter_map(|c| c.ms)
+            .collect();
+        ms.sort_unstable();
+        let nearest = ms.len().div_ceil(2).checked_sub(1);
+        if let Some(ms) = nearest.and_then(|n| ms.get(n)) {
+            out.base.push(tag([name, &ms.to_string()]));
         }
     }
 
@@ -463,22 +520,24 @@ impl<'a> Results<'a> {
             .and_then(verified)
             .map_or_else(|| word(reason), str::to_owned);
         let mut t = tag(["c", name, "fail", &time, &why]);
-        if let Some(status) = c.http_status.filter(|_| reason == CheckReason::Http) {
-            t.push(status.to_string());
-        }
+        t.extend(match reason {
+            CheckReason::Http => c.http_status.map(|status| status.to_string()),
+            CheckReason::Pow => bits(&c.reason_text).map(|bits| bits.to_string()),
+            _ => None,
+        });
         out.outcomes.push(t);
         None
     }
 
-    /// The tags and the `content` of the NIP-11 document that the check `c` got.
-    fn document(&self, c: &CheckRow, out: &mut Parts) {
+    /// The tags and the `content` of the NIP-11 document that the check `c` got; returns its `limitation`. A
+    /// `min_pow_difficulty` that is absent there is 0, and one of a wrong type says nothing.
+    fn document(&self, c: &CheckRow, out: &mut Parts) -> Option<Limitation> {
         let doc = self.r.docs.iter().find(|d| Some(d.sha256) == c.doc);
-        let Some(body) = doc.map(|d| &d.body) else {
-            return;
-        };
-        let Ok(doc) = nip11::parse(body) else {
-            return;
-        };
+        let body = &doc?.body;
+        let doc = nip11::parse(body).ok()?;
+        let wrong = nip11::conformance(&doc, true)
+            .iter()
+            .any(|code| code == "type:limitation.min_pow_difficulty");
         let lists = nip11::lists(&doc);
         out.topics = texts(&lists.tags).map(|t| tag(["t", t])).collect();
         let languages: Vec<String> = lists
@@ -510,6 +569,11 @@ impl<'a> Results<'a> {
         if body.len() <= CONTENT_MAX {
             out.content.clone_from(body);
         }
+        let mut stated = facts.limitation?;
+        if !wrong {
+            stated.min_pow_difficulty.get_or_insert(0);
+        }
+        Some(stated)
     }
 
     fn certificate(&self, c: &CheckRow, out: &mut Parts) {
@@ -530,7 +594,8 @@ impl<'a> Results<'a> {
         }
     }
 
-    /// `net` and `geo`: each `ok` when its database answered for the address, also with no value.
+    /// `net` and `geo`: each `ok` when its database answered for the address, also with no value. An address of a CDN
+    /// is that of an edge: it says no place of the relay.
     fn place(&self, p: &Publish, out: &mut Parts) {
         let Some((ip, at_ms)) = self.address() else {
             return;
@@ -549,9 +614,15 @@ impl<'a> Results<'a> {
                 tags.push(tag(["L", AS_NUMBERS]));
                 tags.push(tag(["l", &asn.to_string(), AS_NUMBERS]));
             }
+            if plain(&net.cdn) {
+                tags.push(tag(["net-cdn", &net.cdn]));
+            }
         }
         if let Some(geo) = self.r.geo.iter().find(|i| i.ip == ip) {
             out.outcomes.push(tag(["c", "geo", "ok", &time]));
+            if !geo.cdn.is_empty() {
+                return;
+            }
             if let (Some(lat), Some(lon)) = (geo.lat, geo.lon) {
                 let chars = precision(geo.accuracy_km, p.geohash_precision);
                 let cell = geohash(lat.into(), lon.into(), chars);
@@ -564,6 +635,78 @@ impl<'a> Results<'a> {
             }
         }
     }
+}
+
+/// The `R` tags (docs/spec/nip66.md#layer-1, "`R` derivation"), from the `read` and the `write` that count and the
+/// `limitation` of the NIP-11 document. A measured answer wins, and what the relay states decides only without one. A
+/// refusal of the write can be about the kind of the probe, so it says nothing of `auth` and `writes`.
+fn requirements(
+    read: Option<&CheckRow>,
+    write: Option<&CheckRow>,
+    stated: Option<&Limitation>,
+) -> Vec<Tag> {
+    let failed = |c: Option<&CheckRow>, reason| {
+        c.is_some_and(|c| (c.status, c.reason) == (CheckStatus::Fail, Some(reason)))
+    };
+    let taken = write.is_some_and(|c| c.status == CheckStatus::Ok);
+    let anonymous = taken && write.is_some_and(|c| c.reason != Some(CheckReason::AfterAuth));
+    let open = read.is_some_and(|c| c.status == CheckStatus::Ok && !c.auth_challenge);
+
+    let auth = if failed(read, CheckReason::AuthRequired) {
+        Some(true)
+    } else {
+        // An empty answer after a challenge can hide what the relay holds, and one that takes a write only after AUTH
+        // answers anonymous reads.
+        let writes = anonymous || stated.and_then(|l| l.auth_required) == Some(false);
+        (open && writes).then_some(false)
+    };
+    let payment = if failed(write, CheckReason::PaymentRequired) {
+        Some(true)
+    } else if taken {
+        Some(false)
+    } else {
+        stated.and_then(|l| l.payment_required)
+    };
+    let writes = match anonymous {
+        true => Some(false),
+        false => stated.and_then(|l| l.restricted_writes),
+    };
+    // The bits: `None`, no requirement known; `Some(None)`, one with no number.
+    let pow = if failed(write, CheckReason::Pow) {
+        Some((true, write.and_then(|c| bits(&c.reason_text))))
+    } else if taken {
+        Some((false, None))
+    } else {
+        let least = stated.and_then(|l| l.min_pow_difficulty);
+        least.map(|b| (b > 0, Some(b).filter(|b| *b <= BITS_MAX)))
+    };
+
+    let of = |name: &str, needed: Option<bool>| {
+        let needed = needed?;
+        Some(tag([
+            "R",
+            &format!("{}{name}", if needed { "" } else { "!" }),
+        ]))
+    };
+    let mut pow_tag = of("pow", pow.map(|(needed, _)| needed));
+    if let (Some(t), Some((true, Some(bits)))) = (&mut pow_tag, pow) {
+        t.push(bits.to_string());
+    }
+    let tags = [
+        of("auth", auth),
+        of("payment", payment),
+        of("writes", writes),
+        pow_tag,
+    ];
+    tags.into_iter().flatten().collect()
+}
+
+/// The difficulty that the refusal `text` of a write asks for: its largest number that a difficulty can be. The number
+/// of the refused event, which some relays name too, is smaller.
+fn bits(text: &str) -> Option<u64> {
+    let numbers = text.split(|c: char| !c.is_ascii_digit());
+    let numbers = numbers.filter_map(|n| n.parse().ok());
+    numbers.filter(|n| (1..=BITS_MAX).contains(n)).max()
 }
 
 /// The records of the name of the host.
@@ -666,6 +809,35 @@ impl Publish {
         out
     }
 
+    /// The 30166 of a relay that answered every check, with only what no limit takes out: by it `config check` says which
+    /// publish relays get none (docs/spec/nip66.md#size). The one of a relay that answered fewer is smaller.
+    pub fn smallest(&self) -> Template {
+        /// Of ten digits, as each time of an event.
+        const TIME: u64 = 2_000_000_000;
+        let mut base = vec![
+            tag(["d", "wss://relay.example.com/"]),
+            tag(["n", "clearnet"]),
+        ];
+        base.extend(["rtt-open", "rtt-read"].map(|name| tag([name, "100"])));
+        if self.write_probe {
+            base.push(tag(["rtt-write", "100"]));
+        }
+        let time = TIME.to_string();
+        let checks = self.checks();
+        let parts = Parts {
+            base,
+            requirements: ["!auth", "!payment", "!writes", "!pow"]
+                .map(|value| tag(["R", value]))
+                .into(),
+            outcomes: checks
+                .iter()
+                .map(|(name, _)| tag(["c", name, "ok", &time]))
+                .collect(),
+            ..Parts::default()
+        };
+        parts.template(TIME)
+    }
+
     /// The 10166 (docs/spec/nip66.md#announcement).
     pub fn announcement(&self, created_at: u64) -> Template {
         let checks = self.checks();
@@ -682,6 +854,7 @@ impl Publish {
             }
         }
         tags.push(tag(["method", METHOD_PAGE]));
+        tags.extend(self.vantage.as_ref().map(|cell| tag(["g", cell])));
         Template {
             created_at,
             kind: ANNOUNCEMENT,

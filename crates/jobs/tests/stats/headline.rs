@@ -83,7 +83,7 @@ fn first_cut(day: &str) -> Vec<String> {
 }
 
 /// The rows of D + 1: those of the monthly tables are of their runs after D.
-const SECOND_CUT: [&str; 28] = [
+const SECOND_CUT: [&str; 30] = [
     "authors_day 2026-12-10 1 0 2 true",
     "authors_day 2026-12-09 2 0 2 true",
     "authors_month 2026-11-01 4 2 2 false",
@@ -94,6 +94,8 @@ const SECOND_CUT: [&str; 28] = [
     "authors_note_month 2026-10-01 2 1 2 true",
     "authors_one_event all 1 - - -",
     "authors_total all 4 - - -",
+    "authors_two_days_month 2026-11-01 1 2 2 false",
+    "authors_two_days_month 2026-10-01 0 1 2 true",
     "authors_week 2026-11-30 2 2 2 false",
     "authors_week 2026-11-23 1 2 2 false",
     "content_bytes_total all 13 - - -",
@@ -103,9 +105,9 @@ const SECOND_CUT: [&str; 28] = [
     "events_month 2026-10-01 2 1 2 true",
     "events_on_relays_total all 15 - - -",
     "events_total all 13 - - -",
-    "gift_wrap_keys all 1 - - -",
     "one_relay_share 2026-11-01 0.75 2 2 false",
     "one_relay_share 2026-10-01 0.5 1 2 true",
+    "one_time_keys all 1 - - -",
     "relays_90 2026-11-01 2 2 2 false",
     "relays_90 2026-10-01 1 1 2 true",
     "relays_half 2026-11-01 1 2 2 false",
@@ -120,6 +122,17 @@ fn second_cut() -> Vec<String> {
         "2026-12-10 relays_p50 2026-11-01 1 2 2 false".to_owned(),
         "2026-12-10 relays_p50 2026-10-01 1 1 2 true".to_owned(),
     ]);
+    rows
+}
+
+/// The rows of D + 1 of the names that `first_cut` has: no run of the month end is done.
+fn before_the_months() -> Vec<String> {
+    let mut rows = second_cut();
+    rows.retain(|row| {
+        let name = row.split(' ').nth(1).unwrap();
+        let named = format!(" {name} ");
+        first_cut("").iter().any(|r| r.contains(&named))
+    });
     rows
 }
 
@@ -145,9 +158,9 @@ async fn quiet(rig: &Rig, day: i32) {
 }
 
 // Property: after the job of a day each headline has a row for its last ended period and the one before, with the value
-// of its view at that cut and the kind-less coverage of its month; a period with no event has none, nor have the names of
-// a table of the month end before its first run; two rows of a period are its revision by a late event. Source of truth:
-// the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
+// of its view at that cut and the kind-less coverage of its month; a period with no event has none, nor have the names
+// of a table of the month end before its first run; two rows of a period are its revision by a late event. Source of
+// truth: the events of `two_days`, counted by hand by the definitions of docs/spec/statistics.md.
 #[tokio::test]
 async fn rows_of_a_closed_day() {
     let rig = rig().await;
@@ -160,9 +173,9 @@ async fn rows_of_a_closed_day() {
     assert_eq!(log_of(&rig, "2026-12-10").await, second_cut());
 }
 
-// Property: a day gets its rows once: a second run writes none, also after a stop between the insert and the mark, and a
-// run beside the one that holds the working tables does nothing. A step that did not write its rows gets another turn
-// while no table is past the day, and none after it. Two late days in one run have each the values of their own cut.
+// Property: a day gets its rows once: a second run writes none, also after a stop between the insert and the mark, and
+// a run beside the one that holds the working tables does nothing. A step that did not write its rows gets another turn
+// while no table is past the day, and none after it. The rows that a run writes late have the values of their own cut.
 // Source of truth: the rows as stored, with their time, and the two cuts counted by hand.
 #[tokio::test]
 async fn written_once() {
@@ -185,14 +198,7 @@ async fn written_once() {
     let report = job(&rig, D + 1).await;
     assert!(report.failed.is_empty(), "{:?}", report.failed);
     assert_eq!(log_of(&rig, "2026-12-09").await, first_cut("2026-12-09"));
-    let mut before_the_months = second_cut();
-    before_the_months.retain(|row| {
-        let name = row.split(' ').nth(1).unwrap();
-        first_cut("")
-            .iter()
-            .any(|r| r.contains(&format!(" {name} ")))
-    });
-    assert_eq!(log_of(&rig, "2026-12-10").await, before_the_months);
+    assert_eq!(log_of(&rig, "2026-12-10").await, before_the_months());
     quiet(&rig, D + 1).await;
 
     // A stop between the insert and the mark.
@@ -206,8 +212,8 @@ async fn written_once() {
 
 // Property: a rebuild of a table and a removal of a whole month leave each row of the log as it was. After the removal
 // the totals of authors are of all time while `author_kind` counts the month, and from the oldest month that it counts
-// once a rebuild has lost it. Source of truth: the rows as stored, with their time, and docs/spec/statistics.md#rebuild,
-// step 5.
+// once a rebuild has lost it. Source of truth: the rows as stored, with their time, and
+// docs/spec/statistics.md#rebuild, step 5.
 #[tokio::test]
 async fn not_rebuilt() {
     let rig = rig().await;
@@ -283,6 +289,7 @@ async fn no_table_no_row() {
     job(&rig, D + 1).await;
     let gone = [
         "authors_new_month",
+        "authors_two_days_month",
         "relays_month",
         "relays_half",
         "relays_90",
@@ -294,6 +301,18 @@ async fn no_table_no_row() {
         .await;
     rig.checkpoint("holder_month", D, "ok").await;
     let report = job(&rig, D + 1).await;
-    assert_eq!(report.days.len(), 2);
+    let days: Vec<_> = report.days.iter().map(|done| done.days).collect();
+    assert_eq!(days, [(D, D + 1)]);
     assert_eq!(rig.read(LOG).await, [first, second].concat());
+}
+
+// Property: a pass over two days that wait shows the second one, so the log has the rows of that day and none of the
+// first. Source of truth: the second cut counted by hand.
+#[tokio::test]
+async fn a_pass_shows_its_last_day() {
+    let rig = rig().await;
+    two_days(&rig).await;
+    job(&rig, D + 1).await;
+    assert_eq!(rig.read(LOG).await, before_the_months());
+    quiet(&rig, D + 1).await;
 }

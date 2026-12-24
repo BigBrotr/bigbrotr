@@ -23,21 +23,6 @@ impl Tag {
         self.get("class")
             .is_some_and(|c| c.split(' ').any(|c| c == class))
     }
-
-    /// The padding of a drawing on one side, `pl-` or `pr-`: a class of the stylesheet for each.
-    pub(crate) fn padding(&self, side: &str) -> u32 {
-        let mut classes = self.get("class").unwrap_or_default().split(' ');
-        classes
-            .find_map(|c| c.strip_prefix(side))
-            .map_or(0, |v| v.parse().unwrap())
-    }
-
-    /// A length in pixels.
-    pub(crate) fn px(&self, name: &str) -> f64 {
-        self.get(name).map_or(0.0, |v| {
-            v.parse().unwrap_or_else(|e| panic!("{name}={v}: {e}"))
-        })
-    }
 }
 
 /// The tags of `text`, in their order.
@@ -120,4 +105,21 @@ fn decoded(text: &str) -> String {
     }
     out.push_str(rest);
     out
+}
+
+/// `tags` from the element with `id` to its end.
+pub(crate) fn within<'a>(tags: &'a [Tag], id: &str) -> &'a [Tag] {
+    let from = tags.iter().position(|t| t.get("id") == Some(id)).unwrap();
+    let name = &tags[from].name;
+    let mut depth = 0;
+    let end = tags[from..].iter().position(|t| {
+        depth += i32::from(&t.name == name);
+        depth -= i32::from(t.name.strip_prefix('/') == Some(name));
+        depth == 0
+    });
+    &tags[from..from + end.unwrap()]
+}
+
+pub(crate) fn said(tags: &[Tag]) -> String {
+    tags.iter().map(|t| t.text.as_str()).collect()
 }

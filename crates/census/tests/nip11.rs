@@ -56,6 +56,8 @@ mod nip11 {
     const HOUR: i64 = 3_600_000;
     /// One interval of the `open` + `read` check: an `up` relay is due once in it.
     const HALF: i64 = HOUR / 2;
+    /// The interval of the document of a relay that is up.
+    const GET: i64 = 6 * HOUR;
     /// A wait on an event that never comes fails the test here: a hang guard, never a measure.
     const DEADLINE: Duration = Duration::from_secs(120);
 
@@ -164,6 +166,7 @@ mod nip11 {
                 families: None,
                 vantage: String::new(),
                 vantage_asn: None,
+                clock_offset_s: None,
             };
             round.send(row, |_| Health::Unknown).await.unwrap();
             let mut writer = self.db.census_writer().await;
@@ -361,11 +364,11 @@ mod nip11 {
         site(move |_| bytes.clone(), false).await.0
     }
 
-    // Property: three hourly checks of a relay whose document changes its `created_at_lower_limit` at every GET give 3
+    // Property: the checks of three intervals of a relay whose document changes its `created_at_lower_limit` at every GET give 3
     // `nip11` rows with one `doc_norm`, and one `docs` row that each of them names; a changed `software` (the document
     // changes between two checks) gives a second `docs` row, which the row of that check names. The key of a `docs` row
-    // is the sha256 of its body. Source of truth: docs/spec/census.md#check-result (`docs`) and #cadence (every second
-    // check); the replay mode `CatchAll`, which raises the field at each GET; SQL.
+    // is the sha256 of its body. Source of truth: docs/spec/census.md#check-result (`docs`) and #cadence (every 6 h);
+    // the replay mode `CatchAll`, which raises the field at each GET; SQL.
     #[tokio::test]
     async fn volatile_document() {
         let volatile = Hostile::CatchAll {
@@ -378,8 +381,8 @@ mod nip11 {
         let w = World::new().await;
         w.relay("volatile", net.addr(0), "active", "up").await;
         let mut checks = w.checks();
-        for half in 0..5 {
-            w.round(&mut checks, T0 + half * HALF).await;
+        for n in 0..3 {
+            w.round(&mut checks, T0 + n * GET).await;
         }
         assert_eq!(gets(&net, 0), 3);
         let rows = "SELECT count() FROM checks WHERE type = 'nip11' AND status = 'ok'";
@@ -389,9 +392,7 @@ mod nip11 {
         assert_eq!(w.count("SELECT count() FROM docs").await, 1);
 
         net.set_nip11(0, Some(doc("https://a.test/two")));
-        let (rows, docs) = w.round(&mut checks, T0 + 5 * HALF).await;
-        assert_eq!((rows.len(), docs), (0, 0));
-        let (rows, docs) = w.round(&mut checks, T0 + 6 * HALF).await;
+        let (rows, docs) = w.round(&mut checks, T0 + 3 * GET).await;
         assert_eq!(docs, 1);
         let row = rows.values().next().unwrap();
         let stored = w.doc(row).await;
@@ -457,8 +458,8 @@ mod nip11 {
         }
     }
 
-    // Property: a relay that is up has its `nip11` check with every second check, the first of a run included; a `down`
-    // relay with the check that it answers, and none while it does not; a `dormant` relay with a re-check that it
+    // Property: a relay that is up has its `nip11` check with its first check, then once in each 6 h; a `down` relay with
+    // the check that it answers, and none while it does not; a `dormant` relay with a re-check that it
     // answers, and none with another. A restart keeps the place: the check before is in the store. Source of truth: the
     // `nip11` row of the table of docs/spec/census.md#cadence; the GETs that the replay relays counted.
     #[tokio::test]
@@ -495,15 +496,17 @@ mod nip11 {
         // What the judgement of an answered round makes of the two.
         let up = "UPDATE relay SET state = 'active', health = 'up' WHERE url LIKE '%back%' OR url LIKE '%awake%'";
         w.db.postgres().batch_execute(up).await.unwrap();
-        w.round(&mut checks, T0 + HALF).await;
-        assert_eq!(got(), [1, 1, 1, 0, 0]);
-        w.round(&mut checks, T0 + 2 * HALF).await;
+        for n in 1..=12 {
+            w.round(&mut checks, T0 + n * HALF).await;
+        }
         assert_eq!(got(), [2, 2, 2, 0, 0]);
 
-        let mut checks = w.checks();
-        w.round(&mut checks, T0 + 3 * HALF).await;
-        assert_eq!(got(), [2, 2, 2, 0, 0]);
-        w.round(&mut checks, T0 + 4 * HALF).await;
+        for n in 13..=24 {
+            if n % 4 == 1 {
+                checks = w.checks();
+            }
+            w.round(&mut checks, T0 + n * HALF).await;
+        }
         assert_eq!(got(), [3, 3, 3, 0, 0]);
     }
 
@@ -687,11 +690,8 @@ mod nip11 {
 
         let unblock = "UPDATE relay SET state = 'active' WHERE state = 'blocked'";
         w.db.postgres().batch_execute(unblock).await.unwrap();
-        w.round(&mut checks, T0 + HALF).await;
-        let (rows, docs) = w.round(&mut checks, T0 + 2 * HALF).await;
-        assert_eq!((rows.len(), docs), (4, 0));
-        let (rows, docs) = w.round(&mut checks, T0 + 3 * HALF).await;
-        assert_eq!((rows.len(), docs), (1, 0));
+        let (rows, docs) = w.round(&mut checks, T0 + GET).await;
+        assert_eq!((rows.len(), docs), (5, 0));
         let stored = w.doc(&rows[&ids[2]]).await;
         assert_eq!(stored.first_at_ms, first);
         assert_eq!(w.count("SELECT count() FROM docs").await, 3);
@@ -764,8 +764,7 @@ mod nip11 {
         .await;
 
         let mut checks = w.checks();
-        w.round(&mut checks, T0 + HALF).await;
-        let (after, docs) = w.round(&mut checks, T0 + 2 * HALF).await;
+        let (after, docs) = w.round(&mut checks, T0 + GET).await;
         assert_eq!((after.len(), docs), (2, 2));
         for (id, old) in ids.iter().zip(&before) {
             assert_eq!(after[id].doc, rows[id].doc);
@@ -778,8 +777,7 @@ mod nip11 {
             );
         }
         assert_eq!(w.count("SELECT count() FROM docs FINAL").await, 2);
-        w.round(&mut checks, T0 + 3 * HALF).await;
-        let (rows, docs) = w.round(&mut checks, T0 + 4 * HALF).await;
+        let (rows, docs) = w.round(&mut checks, T0 + 2 * GET).await;
         assert_eq!((rows.len(), docs), (2, 0));
     }
 
@@ -872,20 +870,19 @@ mod nip11 {
 
     // Property: the round ends with 13 relays whose `GET` is redirected to one URL (hostile), and no dial of it waits for
     // the next hour: the URL gets its 12 connections, 12 checks give the document, and the 13th gives no row but a line
-    // of the log, and goes again with the next check of its relay, the only `GET` of that round. Source of truth:
-    // docs/spec/collect.md#limits (12 an hour) and docs/spec/census.md#pace, rule 2 ("late"), and #cadence (every
-    // second check); the connections that the servers counted, on a clock that fails the test at a wait for the hour.
+    // of the log, and goes again with the next check of its relay. Source of truth: docs/spec/collect.md#limits (12 an
+    // hour) and docs/spec/census.md#pace, rule 2 ("late"), and #cadence; the connections that the servers counted, on a clock that fails the test at a wait for the hour.
     #[tokio::test]
     async fn redirects_to_one_url_end_the_round() {
         let log = Lines::everything();
         let w = World::new().await;
         let (landing, landed) = site(|_| answer(OK, r#"{"version":"1"}"#), false).await;
         w.name("landing.test", landing);
-        let mut opened = Vec::new();
+        let (mut opened, mut ids) = (Vec::new(), Vec::new());
         for i in 0..13 {
             let url = format!("http://landing.test:{}/", landing.port());
             let (addr, seen) = site(move |_| to("302 Found", &url), false).await;
-            w.relay(&format!("r{i}"), addr, "active", "up").await;
+            ids.push(w.relay(&format!("r{i}"), addr, "active", "up").await.0);
             opened.push(seen);
         }
         let gets = || -> usize {
@@ -902,9 +899,12 @@ mod nip11 {
         assert_eq!((gets(), landed.lock().unwrap().len()), (13, 12));
         let late = r#""its connection would wait for the next hour""#;
         assert_eq!(log.text().matches(late).count(), 1);
+        let waits = ids.into_iter().find(|id| !rows.contains_key(id)).unwrap();
+        // The interval of another one can start here too.
         let (rows, _) = w.round(&mut checks, T0 + HOUR).await;
-        assert_eq!(rows.len(), 1);
-        assert_eq!((gets(), landed.lock().unwrap().len()), (14, 13));
+        assert!(rows.contains_key(&waits), "{rows:?}");
+        let made = (gets(), landed.lock().unwrap().len());
+        assert_eq!(made, (13 + rows.len(), 12 + rows.len()));
     }
 
     // Property: each redirect of a `GET` is a connection of the shared budget and a turn of its own. On the host of the
@@ -1040,7 +1040,7 @@ mod nip11 {
         let text = log.text();
         for from in [near, away[1].2, away[3].2, away[5].2, away[6].2] {
             let line = format!(
-                r#""relay": "{}", "why": "the shared budget let no connection of it go""#,
+                r#""relay": "{}", "why": "the budget let no connection of it go""#,
                 from.0
             );
             assert_eq!(text.matches(&line).count(), 1, "{line} in {text}");

@@ -1,17 +1,17 @@
-//! The two record invariants of one insert day (docs/spec/data.md#write-chain, "What each check costs"): when a day is
-//! closed (docs/spec/statistics.md#day-job), the check of a closed day into `invariant_day`, and the reads of a range
-//! of days that `doctor` runs for the days after the stored ones.
+//! The two record invariants per insert day (docs/spec/data.md#write-chain, "What each check costs"): when a day is
+//! closed (docs/spec/statistics.md#day-job), the rows of `invariant_day` that the pass of the day job gives, and the
+//! reads of a range of days that `doctor` runs for the open days.
 
 use std::fmt;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::ops::RangeInclusive;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use clickhouse::query::Query;
 
 use crate::calendar;
 use crate::lookup::Limit;
-use crate::ops::bulk::Ids;
-use crate::ops::prune::{Run, kept};
-use crate::ops::sighted;
+use crate::ops::prune::kept;
+use crate::ops::{OFF_DAYS, sighted};
 use crate::pg::lock::Key;
 use crate::pg::rows::invariant_day::{self, Check, Invariant};
 use crate::pg::rows::open_epoch::BodyWriter;
@@ -28,11 +28,11 @@ const DAY_MEMORY: u64 = 8_000_000_000;
 /// of the read, which double at powers of two of its keys: 423 B at 6.3 M keys.
 const KEY_BYTES: u64 = 1_000;
 
-/// The memory limit of each read of a check of insert days, of `maintain` and of `doctor`
-/// (docs/spec/data.md#write-chain): min(8 GB, `share` / 2), where `share` is the ClickHouse share of `[resources]
-/// memory` in bytes (docs/spec/config.md#shares). A read that needs more fails as its own query, and the other half of
-/// the share stays for the inserts of the writer and the merges. `None`, with no checked configuration file: 8 GB. At
-/// least 1 B: ClickHouse reads `max_memory_usage = 0` as no limit.
+/// The memory limit of each read of a check of insert days (docs/spec/data.md#write-chain): min(8 GB, `share` / 2),
+/// where `share` is the ClickHouse share of `[resources] memory` in bytes (docs/spec/config.md#shares). A read that
+/// needs more fails as its own query, and the other half of the share stays for the inserts of the writer and the
+/// merges. `None`, with no checked configuration file: 8 GB. At least 1 B: ClickHouse reads `max_memory_usage = 0` as
+/// no limit.
 pub(super) fn memory(share: Option<u64>) -> u64 {
     share.map_or(DAY_MEMORY, |s| (s / 2).clamp(1, DAY_MEMORY))
 }
@@ -45,27 +45,15 @@ pub(super) const ROWS: u64 = 4_000_000;
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Limits {
     pub(super) memory: u64,
-    /// In the CPU share of the reads, which a check of `maintain` is not.
-    read: bool,
     /// The bound of a read, in rows and in seconds: a read over it fails (`over`), and `doctor` reads something smaller.
     bound: Option<(u64, u64)>,
 }
 
 impl Limits {
-    /// The check of a closed day by `maintain`.
-    fn job(memory: u64) -> Limits {
-        Limits {
-            memory,
-            read: false,
-            bound: None,
-        }
-    }
-
     /// `doctor --full`: every row.
     pub(super) fn full(memory: u64) -> Limits {
         Limits {
             memory,
-            read: true,
             bound: None,
         }
     }
@@ -74,7 +62,6 @@ impl Limits {
     pub(super) fn bounded(memory: u64, rows: u64, seconds: u64) -> Limits {
         Limits {
             memory,
-            read: true,
             bound: Some((rows, seconds)),
         }
     }
@@ -83,15 +70,27 @@ impl Limits {
     pub(super) fn on(self, sql: &str) -> String {
         format!("{sql} SETTINGS {self}")
     }
+
+    /// `ch` with the memory limit and the CPU share, and no bound: for the statements of another module.
+    pub(super) fn client(self, ch: &clickhouse::Client) -> clickhouse::Client {
+        ch.clone()
+            .with_setting("max_memory_usage", self.memory.to_string())
+            .with_setting("workload", WORKLOAD)
+    }
 }
 
-/// The settings alone, for a statement that has a `SETTINGS` of its own.
+/// The CPU share of the reads of the operator (docs/spec/flow.md#jobs-limits).
+const WORKLOAD: &str = "reads_operator";
+
+/// The settings alone, for a statement that has a `SETTINGS` of its own. A read of `doctor` is in the CPU share of the
+/// reads of the operator.
 impl fmt::Display for Limits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "max_memory_usage = {}", self.memory)?;
-        if self.read {
-            write!(f, ", workload = 'reads_operator'")?;
-        }
+        write!(
+            f,
+            "max_memory_usage = {}, workload = '{WORKLOAD}'",
+            self.memory
+        )?;
         // Two threads: the cores that the writer uses are not free, whatever their number is.
         if let Some((rows, seconds)) = self.bound {
             write!(
@@ -138,15 +137,6 @@ pub(super) struct Days {
 }
 
 impl Days {
-    fn one(d: Day) -> Days {
-        Days {
-            after: Some(d - 1),
-            to: Some(d),
-            partition: None,
-            keys: None,
-        }
-    }
-
     /// The rows of these days: `ins` in the range, the partition and the part of the keys.
     fn rows(self) -> String {
         format!("1{}{}", self.on("ins"), self.within())
@@ -352,19 +342,19 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). A writer that has stopped has written all its rows of
 /// *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
 /// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
-/// session and then write an epoch that it sealed on *d*. A running import has stopped when no session holds its job
-/// lock and no insert with an import id of its run runs: the last insert of a killed one lands after its lock is free
-/// (docs/spec/data.md#writer-stopped). A writer that has not stopped and has no `batch` row keeps every day open. A read
-/// error is the error of the call and closes no day.
+/// session and then write an epoch that it sealed on *d*. A running import has stopped here when no session holds its
+/// job lock and no number of it is open: the last insert of a killed one lands after its lock is free, and its number
+/// is released only when that insert has ended (docs/spec/data.md#writer-stopped). A writer that has not stopped and
+/// has no `batch` row keeps every day open. A read error is the error of the call and closes no day.
 ///
 /// The mark and the imports are read before the `batch` rows: a writer that starts after them writes rows of its own
 /// seal days only, which are after every closed day, and a `batch` row read later is only newer.
 pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
-    let live = store.live_imports(None).await?;
+    let live = store.writing_imports().await?;
     let live: Vec<String> = live
         .into_iter()
-        .map(|(run, _)| BodyWriter::Import(run).to_string())
+        .map(|run| BodyWriter::Import(run).to_string())
         .collect();
     let row = store
         .postgres()
@@ -409,8 +399,8 @@ pub(super) async fn unclean_stop(
 }
 
 /// The closed insert days at `today` that have no stored check yet, oldest first: from the day after the last
-/// checked one (with none, from the first insert day of the record) to the newest closed day. `maintain` checks
-/// them in this order with `check_day`, so the checked days have no gap.
+/// checked one (with none, from the first insert day of the record) to the newest closed day. The day job checks
+/// them in this order, so the checked days have no gap.
 pub async fn closed_days(store: &Store, today: Day) -> Result<Vec<Day>, Error> {
     let pg = store.postgres();
     let from = match invariant_day::last_whole(pg, Day::MAX).await? {
@@ -441,58 +431,61 @@ pub async fn is_closed(store: &Store, day: Day, today: Day) -> Result<bool, Erro
     Ok(checked >= Some(day) || last_closed(store, today).await? >= day)
 }
 
-/// Runs the two checks of the closed day `d` and writes one `invariant_day` row each, with the time it took; a check
-/// run again replaces its row. The caller gives a closed day (`closed_days`): no epoch of it is in flight, so one
-/// read of each part (`parts`) is the count. Each read has the memory limit of `memory(Some(share))`, with `share`
-/// the ClickHouse share of the file of the caller; a read over it is the error of the call, and no row is written.
-/// `None`, and no row, while a `prune` or `keep` action is `running` before or after the reads: between its steps the
-/// two checks can count what the action removes in part (docs/spec/data.md#prune-restart), and a stored count is never
-/// read again. Each read carries a bulk id of the kind `check`, so `bulk::cancel` stops it when a `migrate` is
-/// announced: the engine's code 394 is then the error of the call, and no row is written.
-pub async fn check_day(
+/// The id of the last `prune` or `keep` action, 0 with none; `None` while one is `running`. Between its steps the two
+/// checks can count what it removes in part (docs/spec/data.md#prune-restart), and a pass reads the bodies some time
+/// before it counts them: with another answer after the count than before the pass, the count is not stored, because a
+/// stored one is never read again.
+pub async fn last_removal(store: &Store) -> Result<Option<u64>, Error> {
+    let (last, running): (u64, u64) = store
+        .clickhouse()
+        .query("SELECT max(id), countIf(state = 'running') FROM prune_log FINAL")
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the last prune action"))?;
+    Ok((running == 0).then_some(last))
+}
+
+/// The insert days `from` to `to` on which collect wrote no sightings for its bodies (`OFF_DAYS`), in order. A period
+/// with no end has every later day, more than one parameter of a statement can hold.
+pub async fn off_days(store: &Store, (from, to): (u16, u16)) -> Result<Vec<u16>, Error> {
+    store
+        .clickhouse()
+        .query(&format!(
+            "SELECT DISTINCT off FROM ({OFF_DAYS}) WHERE off BETWEEN ? AND ? ORDER BY off"
+        ))
+        .bind(from)
+        .bind(to)
+        .fetch_all()
+        .await
+        .map_err(ch_error("read the days without provenance"))
+}
+
+/// Writes the two checks of each closed insert day of `days`, which one pass of the day job read together in `took`
+/// (docs/spec/statistics.md#day-job): `found` has the faults, more than one row for a day added up, and a day with no
+/// row of a check has none. A day checked again replaces its rows. In the order of the days, so the checked days have
+/// no gap.
+pub async fn put_checks(
     store: &Store,
-    d: Day,
+    days: RangeInclusive<Day>,
+    found: &[(Day, Invariant, u64)],
     at: SystemTime,
-    share: u64,
-) -> Result<Option<[Check; 2]>, Error> {
-    if !Run::running(store).await?.is_empty() {
-        return Ok(None);
-    }
-    let limits = Limits::job(memory(Some(share)));
-    let mut checks = Vec::with_capacity(CHECKS.len());
-    let ch = store.clickhouse();
-    let ids = Ids::of(ch).await?;
-    let read = |sql: &str| ids.tag(ch.query(sql), "check");
-    for name in CHECKS {
-        let start = Instant::now();
-        let at_read = format!(
-            "check {} of {} with a memory limit of {} B",
-            name.as_str(),
-            date(d),
-            limits.memory
-        );
-        let mut value = 0;
-        for part in parts(read, name, Days::one(d), limits, &at_read).await? {
-            value += read(&limits.on(&format!("SELECT count() FROM ({})", keys_sql(name, part))))
-                .fetch_one::<u64>()
-                .await
-                .map_err(ch_error(&at_read))?;
+    took: Duration,
+) -> Result<(), Error> {
+    let of_a_day = took.as_millis() / u128::try_from(days.clone().count().max(1)).unwrap_or(1);
+    for ins in days {
+        for name in CHECKS {
+            let of = found.iter().filter(|(d, n, _)| *d == ins && *n == name);
+            let check = Check {
+                ins,
+                name,
+                value: i64::try_from(of.map(|f| f.2).sum::<u64>()).unwrap_or(i64::MAX),
+                checked_at: at,
+                ms: i32::try_from(of_a_day).unwrap_or(i32::MAX),
+            };
+            invariant_day::put(store.postgres(), &check).await?;
         }
-        checks.push(Check {
-            ins: d,
-            name,
-            value: i64::try_from(value).unwrap_or(i64::MAX),
-            checked_at: at,
-            ms: i32::try_from(start.elapsed().as_millis()).unwrap_or(i32::MAX),
-        });
     }
-    if !Run::running(store).await?.is_empty() {
-        return Ok(None);
-    }
-    for c in &checks {
-        invariant_day::put(store.postgres(), c).await?;
-    }
-    Ok(checks.try_into().ok())
+    Ok(())
 }
 
 /// The stored checks up to `to`, in the order of `CHECKS`: per check the sum of `value` and the days whose value is

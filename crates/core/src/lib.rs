@@ -1,10 +1,12 @@
 //! The types that cross lanes, listed in docs/spec/code.md#workspace. No I/O, not async.
 
+pub mod asks;
 pub mod doc;
 mod event;
 pub mod kinds;
 pub mod metrics;
 pub mod nip19;
+pub mod num;
 pub mod pace;
 pub mod permit;
 pub mod policy;
@@ -20,7 +22,7 @@ pub mod url;
 pub mod verify;
 
 pub use event::{Parsed, parse};
-pub use policy::KindPolicy;
+pub use policy::{KindPolicy, KindRuns};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 /// The one SHA-256 of the workspace, for a crate that hashes what it stores: the NIP-11 documents of the census.
@@ -75,7 +77,7 @@ pub enum Level {
     Skip,
 }
 
-/// How a copy reached us; the documents name it in lower case.
+/// How a copy reached us; the documents name it in lower case. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Method {
@@ -97,7 +99,8 @@ impl Method {
     }
 }
 
-/// The access of a session; store writes (`Method`, `Auth`) as the reserved `live_auth`, `req_auth`, `neg_auth`.
+/// The access of a session; store writes (`Method`, `Auth`) as the reserved `live_auth`, `req_auth`, `neg_auth`. An
+/// open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
@@ -105,7 +108,18 @@ pub enum Access {
     Auth,
 }
 
-/// How history is asked from a relay (docs/spec/collect.md#class).
+impl Access {
+    /// The word of the documents.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Access::Anon => "anon",
+            Access::Auth => "auth",
+        }
+    }
+}
+
+// docs/spec/collect.md#class.
+/// How history is asked from a relay. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Class {
@@ -114,8 +128,9 @@ pub enum Class {
     Live,
 }
 
-/// A range of `created_at`, `[t_from, t_to)`: the history window that the scheduler gives an actor, and the stretch
-/// of a walk (docs/spec/code.md#interfaces).
+// docs/spec/code.md#interfaces.
+/// A range of `created_at`, `[t_from, t_to)`: the history window that the scheduler gives an actor, and the stretch of
+/// a walk.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Window {
     pub t_from: u64,
@@ -137,10 +152,11 @@ impl Window {
     }
 }
 
+// docs/spec/flow.md#permits.
 /// One message as a relay sent it: the event object, its bytes untouched, and the permit taken for those bytes. The
-/// permit travels with the copy from the socket read to the acknowledged epoch (docs/spec/flow.md#permits): a live
-/// copy takes it from the live pool, a history copy splits it off its request reservation (`Permit::split`).
-/// Not `Clone`: two copies of one message would hold its bytes once.
+/// permit travels with the copy from the socket read to the acknowledged epoch: a live copy takes it from the live
+/// pool, a history copy splits it off its request reservation (`Permit::split`). Not `Clone`: two copies of one message
+/// would hold its bytes once.
 #[derive(Debug)]
 pub struct Received {
     pub relay: RelayId,

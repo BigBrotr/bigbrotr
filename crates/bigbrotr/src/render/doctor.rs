@@ -3,14 +3,14 @@
 //! own: the word of its mark, the group, the check and its value.
 
 use bigbrotr_store::ops::doctor::{
-    ConfigState, Data, DoctorDoc, Finding, InvariantsPart, Severity,
+    ConfigState, Data, DoctorDoc, Finding, InvariantsPart, NotChecked, Severity,
 };
 
 use super::form::{count, counted, disk_size, minute, span, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::setup_facts;
+use super::status::{not_proven, setup_facts};
 use crate::cli::Style;
 
 /// The column of the values, after the mark and the name of the group.
@@ -53,15 +53,35 @@ fn answer(doc: &DoctorDoc) -> String {
         n => format!("{n} warnings"),
     };
     match (of.fail, of.warn) {
-        // A sample proves nothing of the events that it does not read.
-        (0, 0) if doc.invariants_part.is_some() => format!(
-            "No check found a problem: {checks} passed, and the open days by a sample. Nothing to do."
-        ),
+        // A sample proves nothing of the events that it does not read, and no check has read a day that waits for its own.
+        (0, 0) if doc.invariants_part.is_some() || doc.invariants_not_checked.is_some() => {
+            let sample = match doc.invariants_part {
+                Some(_) => ", and the open days by a sample",
+                None => "",
+            };
+            let waits = doc
+                .invariants_not_checked
+                .as_ref()
+                .map_or_else(String::new, |days| {
+                    format!(" Not checked yet: {}.", insert_days(days))
+                });
+            format!("No check found a problem: {checks} passed{sample}.{waits} Nothing to do.")
+        }
         (0, 0) => format!("The record is whole: {checks} checks passed. Nothing to do."),
         (0, _) => format!("No check found a problem: {checks} passed, with {warnings}."),
         (1, 0) => format!("1 of {checks} checks found a problem."),
         (n, 0) => format!("{n} of {checks} checks found a problem."),
         (n, _) => format!("{n} of {checks} checks found a problem, with {warnings}."),
+    }
+}
+
+/// `insert day 2027-05-17`, or `insert days 2027-05-15 to 2027-05-17`.
+fn insert_days(days: &NotChecked) -> String {
+    let (from, to) = (inert(&days.from), inert(&days.to));
+    if from == to {
+        format!("insert day {from}")
+    } else {
+        format!("insert days {from} to {to}")
     }
 }
 
@@ -382,10 +402,20 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
         ),
         None => Item::fact(
             "checked_to",
-            "every insert day checked now".to_owned(),
+            match doc.invariants_not_checked {
+                Some(_) => "the open insert days checked now".to_owned(),
+                None => "every insert day checked now".to_owned(),
+            },
             "now".to_owned(),
         ),
     }];
+    items.extend(doc.invariants_not_checked.as_ref().map(|days| {
+        Item::fact(
+            "not_checked",
+            format!("not checked {}", insert_days(days)),
+            format!("{}\t{}", inert(&days.from), inert(&days.to)),
+        )
+    }));
     items.extend(inv.list().into_iter().map(|(key, n)| {
         let text = format!("{} {}", name(key), thousands(n));
         if doc.prune.is_some() && WRITE_CHAIN.contains(&key) {
@@ -413,7 +443,11 @@ fn invariants(doc: &DoctorDoc) -> Option<Group> {
     }
     Some(Group {
         name: "invariants",
-        keys: &["invariants", "invariants_checked_to"],
+        keys: &[
+            "invariants",
+            "invariants_checked_to",
+            "invariants_not_checked",
+        ],
         lines,
     })
 }
@@ -517,16 +551,22 @@ fn backup(doc: &DoctorDoc, style: &Style) -> Option<Group> {
             b.last_ok_ms
                 .map_or_else(|| "none".to_owned(), |ms| ms.to_string()),
         ),
-        Item::fact(
-            "verified",
-            format!(
-                "verified {} of {} partitions",
-                count(style, v.cycle_done),
-                count(style, v.cycle_total)
-            ),
-            format!("{}\t{}", v.cycle_done, v.cycle_total),
-        ),
     ];
+    // While a partition has no passed proof there is no last proven backup.
+    items.extend(match not_proven(style, v.unproven, v.cycle_total) {
+        Some(text) => Some(Item::fact(
+            "not_proven",
+            text,
+            format!("{}\t{}", v.unproven, v.cycle_total),
+        )),
+        None => v.last_proven_ms.map(|ms| {
+            Item::fact(
+                "last_proven",
+                format!("last proven {} UTC", minute(ms)),
+                ms.to_string(),
+            )
+        }),
+    });
     items.extend(v.last_failure_ms.map(|ms| {
         Item::fact(
             "last_failure",

@@ -82,7 +82,7 @@ const MONTHS: [&str; 12] = [
 
 /// The Unix milliseconds of an HTTP date in the form that RFC 9110 has senders write (IMF-fixdate,
 /// `Sun, 06 Nov 1994 08:49:37 GMT`); the obsolete forms give `None`.
-fn http_date_ms(s: &str) -> Option<i64> {
+pub(crate) fn http_date_ms(s: &str) -> Option<i64> {
     let parts: Vec<&str> = s.split(' ').collect();
     let [weekday, day, month, year, time, "GMT"] = parts.as_slice() else {
         return None;

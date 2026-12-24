@@ -22,6 +22,7 @@ pub struct Manifest {
     pub format: ManifestFormat,
     /// The UTC start time to the minute, `2027-05-16T0911Z`.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The version of the binary that wrote it.
     pub bigbrotr: String,
@@ -38,7 +39,9 @@ pub struct Manifest {
     #[serde(default)]
     pub schema_files: SchemaFiles,
     pub epoch: Cut,
+    /// The partitions of the tables of the record.
     pub tables: Vec<TableEntry>,
+    /// The files of the PostgreSQL tables.
     pub postgres: Vec<PostgresFile>,
     /// The config files, paths under the backup's folder.
     pub config: Vec<String>,
@@ -53,34 +56,65 @@ pub enum ManifestFormat {
 /// The highest `version` of each engine's ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaVersions {
+    /// The number of the last migration of ClickHouse.
     pub clickhouse: u32,
+    /// The number of the last migration of PostgreSQL.
     pub postgres: u32,
 }
 
+// docs/spec/data.md#migrations.
 /// The fingerprint of each applied migration file of an engine, in the order of the versions: the `sha256` column of
-/// its ledger (docs/spec/data.md#migrations).
+/// its ledger.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaFiles {
+    /// The hash of each migration file of ClickHouse, in their order.
     pub clickhouse: Vec<String>,
+    /// The hash of each migration file of PostgreSQL, in their order.
     pub postgres: Vec<String>,
 }
 
+/// The start of the backup `id`, the minute that the id names; `None` for an id of another form.
+pub fn started_ms(id: &str) -> Option<i64> {
+    let (day, minute) = id.strip_suffix('Z')?.split_once('T')?;
+    let (h, m) = (minute.get(..2)?, minute.get(2..4)?);
+    let number = |text: &str| -> Option<u64> {
+        text.bytes()
+            .all(|b| b.is_ascii_digit())
+            .then(|| text.parse().ok())
+            .flatten()
+    };
+    let (h, m) = (number(h)?, number(m)?);
+    if minute.len() != 4 || h > 23 || m > 59 {
+        return None;
+    }
+    i64::try_from((calendar::days(day)? * 1_440 + h * 60 + m) * 60_000).ok()
+}
+
+/// A table and a partition of `backup_proof`; a PostgreSQL file is `pg:<table>` with an empty partition.
+pub type Name = (String, String);
+
 impl Manifest {
-    /// The start of the backup, the minute of its id; `None` for an id of another form.
+    /// The path of the PostgreSQL file `f` under the target, which is its piece in `backup_proof`.
+    pub fn path_of(&self, f: &PostgresFile) -> String {
+        format!("backups/{}/{}", self.id, f.file)
+    }
+
+    /// Each partition of a record table and each PostgreSQL file, under its names in `backup_proof`, with its piece.
+    pub fn pieces(&self) -> impl Iterator<Item = (Name, String)> {
+        let tables = self
+            .tables
+            .iter()
+            .map(|e| ((e.table.clone(), e.partition.clone()), e.piece.clone()));
+        let files = self
+            .postgres
+            .iter()
+            .map(|f| ((format!("pg:{}", f.table), String::new()), self.path_of(f)));
+        tables.chain(files)
+    }
+
+    /// `started_ms` of its id.
     pub fn started_ms(&self) -> Option<i64> {
-        let (day, minute) = self.id.strip_suffix('Z')?.split_once('T')?;
-        let (h, m) = (minute.get(..2)?, minute.get(2..4)?);
-        let number = |text: &str| -> Option<u64> {
-            text.bytes()
-                .all(|b| b.is_ascii_digit())
-                .then(|| text.parse().ok())
-                .flatten()
-        };
-        let (h, m) = (number(h)?, number(m)?);
-        if minute.len() != 4 || h > 23 || m > 59 {
-            return None;
-        }
-        i64::try_from((calendar::days(day)? * 1_440 + h * 60 + m) * 60_000).ok()
+        started_ms(&self.id)
     }
 
     /// Refuses a backup that other schema files made. `restore` and `backup verify` build the tables from the files of
@@ -126,6 +160,7 @@ impl Manifest {
 /// The last acknowledged epoch and its insert day; `null` before the first epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
+    /// The last acknowledged epoch, in Unix milliseconds; null before the first.
     pub last_acked: Option<i64>,
     /// `YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the
     /// events without a sighting of that day unrepaired.
@@ -140,13 +175,14 @@ pub struct TableEntry {
     pub table: String,
     /// The `partition_id` of `system.parts`; `all` for a table with no `PARTITION BY`.
     pub partition: String,
-    /// `count()` of the piece, read from the piece after its `BACKUP`: the rows that a restore of the piece with its
-    /// chain gives, without the rows that a lightweight `DELETE` hid.
+    /// The rows that a restore of the piece with its chain gives, without those that a lightweight `DELETE` hid.
     pub rows: u64,
     /// The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of
     /// its `BACKUP`, base files included): the room that `backup verify` needs for it.
     pub bytes: u64,
+    /// The piece that holds the partition.
     pub piece: String,
+    /// The pieces that the piece stands on, the oldest first.
     pub chain: Vec<String>,
 }
 
@@ -178,13 +214,14 @@ pub enum Choice {
 
 /// The piece of one partition. `last`: its entry in the newest complete manifest, never a folder at the target, because
 /// an interrupted backup leaves a piece that ClickHouse refuses as a base. `rows`: `count()` of the partition now.
-/// `changed`: a part of it was written at or after the start minute of that manifest. `chain_bad`: a failed proof
-/// marked its chain.
-pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bool) -> Choice {
+/// `changed`: a part of it was written at or after the start minute of that manifest. `leaves_chain`: a failed proof
+/// marked its chain, or maintain compacted it since that minute, which takes pruned and lowered rows off the disk: an
+/// increment would keep them at the target with the old pieces.
+pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, leaves_chain: bool) -> Choice {
     let Some(last) = last else {
         return Choice::Base;
     };
-    if chain_bad {
+    if leaves_chain {
         return Choice::Base;
     }
     if !changed && last.rows == rows {
@@ -204,15 +241,36 @@ pub fn choose(last: Option<&TableEntry>, rows: u64, changed: bool, chain_bad: bo
 
 /// The ids that expiry keeps of the complete backups `manifests`: every backup at or after `cutoff` (the id of the time
 /// 35 days ago; ids sort as times), the newest of all, the newest whose tag starts with `pre-` (the rollback point of
-/// `upgrade`) and the newest with any other tag. The newest is kept at any age: the expiry before a backup runs while
-/// the new one is not complete, and a run that then fails would leave the target with no backup (#2162).
-pub fn kept(manifests: &[Manifest], cutoff: &str) -> BTreeSet<String> {
+/// `upgrade`), the newest with any other tag, and of `proven`, the last proven backup of each partition and file, those
+/// that hold another piece than the newest one. The newest is kept at any age: the expiry before a backup runs while the
+/// new one is not complete, and a run that then fails would leave the target with no backup (#2162). So are the proven
+/// ones: until a newer piece is proven, theirs is the last copy that is known to restore.
+pub fn kept(
+    manifests: &[Manifest],
+    cutoff: &str,
+    proven: &BTreeMap<Name, String>,
+) -> BTreeSet<String> {
     let mut keep: BTreeSet<String> = manifests
         .iter()
         .filter(|m| m.id.as_str() >= cutoff)
         .map(|m| m.id.clone())
         .collect();
-    keep.extend(manifests.iter().map(|m| m.id.clone()).max());
+    if let Some(newest) = manifests.iter().max_by(|a, b| a.id.cmp(&b.id)) {
+        keep.insert(newest.id.clone());
+        let older: BTreeMap<&str, BTreeMap<Name, String>> = manifests
+            .iter()
+            .filter(|m| proven.values().any(|id| *id == m.id))
+            .map(|m| (m.id.as_str(), m.pieces().collect()))
+            .collect();
+        for (name, piece) in newest.pieces() {
+            let copy = proven
+                .get(&name)
+                .and_then(|id| Some((id, older.get(id.as_str())?.get(&name)?)));
+            if let Some((id, _)) = copy.filter(|(_, proven)| **proven != piece) {
+                keep.insert(id.clone());
+            }
+        }
+    }
     let newest = |pre: bool| {
         manifests
             .iter()
@@ -249,7 +307,7 @@ pub fn entries(manifest: Option<&Manifest>) -> BTreeMap<(String, String), TableE
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn entry(piece: &str, chain: &[&str], rows: u64) -> TableEntry {
@@ -263,7 +321,11 @@ mod tests {
         }
     }
 
-    fn manifest(id: &str, tag: Option<&str>, tables: Vec<TableEntry>) -> Manifest {
+    pub(in crate::ops::backup) fn manifest(
+        id: &str,
+        tag: Option<&str>,
+        tables: Vec<TableEntry>,
+    ) -> Manifest {
         Manifest {
             format: ManifestFormat::V1,
             id: id.into(),
@@ -307,9 +369,10 @@ mod tests {
         }
     }
 
-    // Property: the base rules of docs/spec/deploy.md#backup: no entry or a bad chain gives a base; an unchanged
-    // partition names the same piece; a change gives an increment on the named piece, and a base once the chain holds
-    // 30 pieces. Source of truth: the rules as the spec writes them, with the chain lengths counted by hand.
+    // Property: the base rules of docs/spec/deploy.md#backup: no entry, a bad chain or a compaction gives a base; an
+    // unchanged partition names the same piece; a change gives an increment on the named piece, and a base once the
+    // chain holds 30 pieces. Source of truth: the rules as the spec writes them, with the chain lengths counted by
+    // hand.
     #[test]
     fn choose_follows_the_base_rules() {
         let last = entry("p/b", &["p/a"], 10);
@@ -349,7 +412,7 @@ mod tests {
             manifest("2027-01-05T0300Z", None, vec![]),
             manifest("2027-03-01T0300Z", None, vec![]),
         ];
-        let keep = kept(&ms, "2027-02-01T0300Z");
+        let keep = kept(&ms, "2027-02-01T0300Z", &BTreeMap::new());
         let want: BTreeSet<String> = ["2027-01-02T0300Z", "2027-01-04T0300Z", "2027-03-01T0300Z"]
             .into_iter()
             .map(str::to_owned)
@@ -365,9 +428,42 @@ mod tests {
             manifest("2027-01-01T0300Z", None, vec![]),
             manifest("2027-01-02T0300Z", None, vec![]),
         ];
-        let keep = kept(&ms, "2027-03-01T0300Z");
+        let keep = kept(&ms, "2027-03-01T0300Z", &BTreeMap::new());
         assert_eq!(keep, BTreeSet::from(["2027-01-02T0300Z".to_owned()]));
-        assert_eq!(kept(&[], "2027-03-01T0300Z"), BTreeSet::new());
+        assert_eq!(
+            kept(&[], "2027-03-01T0300Z", &BTreeMap::new()),
+            BTreeSet::new()
+        );
+    }
+
+    // Property: past the cutoff, the last proven backup of a partition stays while the newest one names another piece of
+    // it, and goes once the proof is of the newest piece. Nothing stays for a partition that left the record, for a
+    // piece that the newest backup still names, and for a proven backup that is not at the target. Source of truth:
+    // docs/spec/deploy.md#backup, step 1, and the example manifests, by hand.
+    #[test]
+    fn kept_holds_the_last_proven() {
+        let at = |partition: &str, piece: &str| TableEntry {
+            partition: partition.into(),
+            ..entry(piece, &[], 1)
+        };
+        let ids = ["2027-01-01T0300Z", "2027-01-02T0300Z", "2027-02-20T0300Z"];
+        let ms = [
+            manifest(ids[0], None, vec![at("202701", "p/1"), at("202612", "q/1")]),
+            manifest(ids[1], None, vec![at("202701", "p/2"), at("202611", "r/1")]),
+            manifest(ids[2], None, vec![at("202701", "p/3"), at("202612", "q/1")]),
+        ];
+        let keep = |proven: &[(&str, &str)]| -> Vec<String> {
+            let proven = proven
+                .iter()
+                .map(|(p, id)| (("events".to_owned(), (*p).to_owned()), (*id).to_owned()))
+                .collect();
+            kept(&ms, "2027-02-01T0300Z", &proven).into_iter().collect()
+        };
+        assert_eq!(keep(&[("202701", ids[1])]), [ids[1], ids[2]]);
+        assert_eq!(keep(&[("202701", ids[0])]), [ids[0], ids[2]]);
+        assert_eq!(keep(&[("202701", ids[2])]), [ids[2]]);
+        assert_eq!(keep(&[("202611", ids[1]), ("202612", ids[0])]), [ids[2]]);
+        assert_eq!(keep(&[("202701", "2026-12-01T0300Z")]), [ids[2]]);
     }
 
     // Property: a piece is needed while a kept manifest names it, as its piece or in a chain. Source of truth: two

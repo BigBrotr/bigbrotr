@@ -11,7 +11,7 @@ use bigbrotr_core::{Kind, Level, shell_word};
 use crate::cli::Failure;
 use crate::cli::args::InitArgs;
 use crate::config::estimate::Disk;
-use crate::config::kinds::{Left, level_name, rank};
+use crate::config::kinds::{Left, SearchKinds, content_max, level_name, rank};
 use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Derived, GB, Since, duration, kind_left, size};
 use crate::date::Date;
@@ -35,7 +35,11 @@ pub(super) struct Answers {
     pub(super) kinds: Vec<Left>,
     /// `--encrypted`, when it is another level than `store` and `kinds` give.
     pub(super) encrypted: Option<Level>,
+    /// `--content-max`; `None`: every content.
+    pub(super) content_max: Option<u32>,
     pub(super) provenance: bool,
+    /// `[search] kinds`; `None`: no search.
+    pub(super) search: Option<SearchKinds>,
     pub(super) since: Since,
     /// `None`: the computed need.
     pub(super) memory: Option<u64>,
@@ -55,7 +59,9 @@ impl Default for Answers {
             store: Level::Full,
             kinds: Vec::new(),
             encrypted: None,
+            content_max: None,
             provenance: true,
+            search: Some(SearchKinds::Text),
             since: Since::All,
             memory: None,
         }
@@ -123,6 +129,23 @@ pub(super) fn kinds(text: &str) -> Result<Vec<Left>, String> {
     Ok(kinds)
 }
 
+/// `text`, `all`, `off` or a list of kinds.
+pub(super) fn search(text: &str) -> Result<Option<SearchKinds>, String> {
+    Ok(match text {
+        "off" => None,
+        "text" => Some(SearchKinds::Text),
+        "all" => Some(SearchKinds::All),
+        list if list.starts_with(|c: char| c.is_ascii_digit()) => {
+            Some(SearchKinds::List(kinds(list)?))
+        }
+        _ => {
+            return Err(
+                "write text, all, off, or a list of kinds such as 1,30000-30009".to_owned(),
+            );
+        }
+    })
+}
+
 /// The kinds as `--kinds` takes them.
 pub(super) fn kind_list(kinds: &[Left]) -> String {
     let kinds: Vec<String> = kinds
@@ -167,12 +190,21 @@ impl Answers {
         if let Some(text) = &args.kinds {
             answers.kinds = kinds(text).map_err(usage("--kinds is not a list of kinds"))?;
         }
+        if let Some(text) = &args.search {
+            answers.search = search(text).map_err(usage("--search is not an answer"))?;
+        }
         if let Some(text) = &args.since {
             answers.since = since(text).map_err(usage("--since is not an answer"))?;
         }
         if let Some(text) = &args.memory {
             let bytes = size::parse(text).map_err(|e| e.to_string());
             answers.memory = Some(bytes.map_err(usage("--memory is not a size"))?);
+        }
+        if let Some(text) = args.content_max.as_deref().filter(|text| *text != "none") {
+            let bytes = size::parse(text).map_err(|e| e.to_string());
+            let bytes =
+                bytes.and_then(|b| u32::try_from(b).map_err(|_| "it is too large".to_owned()));
+            answers.content_max = Some(bytes.map_err(usage("--content-max is not a size"))?);
         }
         if let Some(level) = args.encrypted {
             let level = level.into();
@@ -187,6 +219,16 @@ impl Answers {
             _ if !self.kinds.is_empty() => Level::Skip,
             Level::Meta | Level::Skip => self.store,
             _ => Level::Lean,
+        }
+    }
+
+    /// `search` as `--search` takes it.
+    pub(super) fn search_name(&self) -> String {
+        match &self.search {
+            None => "off".to_owned(),
+            Some(SearchKinds::Text) => "text".to_owned(),
+            Some(SearchKinds::All) => "all".to_owned(),
+            Some(SearchKinds::List(list)) => kind_list(list),
         }
     }
 
@@ -269,12 +311,22 @@ impl Answers {
         if !self.provenance {
             text.push_str("provenance = \"off\"\n");
         }
+        if self.content_max.is_some() {
+            let _ = writeln!(text, "content_max = \"{}\"", content_max(self.content_max));
+        }
         text.push_str("[collect.kinds]\n");
         if let Some(level) = self.encrypted() {
             let _ = writeln!(text, "encrypted = \"{}\"", level_name(level));
         }
         for (left, level) in self.rules() {
             let _ = writeln!(text, "{} = \"{}\"", left.key(), level_name(level));
+        }
+        match &self.search {
+            None => text.push_str("[search]\nenabled = false\n"),
+            Some(SearchKinds::Text) => {}
+            Some(kinds) => {
+                let _ = writeln!(text, "[search]\nkinds = {kinds}");
+            }
         }
         let _ = writeln!(text, "[resources]\nmemory = \"{}\"", size::text(memory));
         text
@@ -326,8 +378,14 @@ impl Answers {
         if let Some(level) = self.encrypted {
             flag("--encrypted", level_name(level));
         }
+        if self.content_max.is_some() {
+            flag("--content-max", &content_max(self.content_max));
+        }
         if !self.provenance {
             flag("--provenance", "off");
+        }
+        if self.search != Some(SearchKinds::Text) {
+            flag("--search", &self.search_name());
         }
         if self.since != Since::All {
             flag("--since", &since_flag(self.since));
@@ -359,7 +417,7 @@ impl Answers {
 impl Draft {
     /// The default of question 4: the computed need in whole GB, at least the smallest supported memory.
     pub(super) fn need(&self) -> u64 {
-        super::whole_need(self.derived.need)
+        super::whole_need(self.derived.memory_need())
     }
 
     /// The numbers of the disk; `Err` says why there are none.

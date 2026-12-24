@@ -16,10 +16,14 @@ use bigbrotr_census::epochs::Epochs;
 use bigbrotr_census::installation::Installation;
 use bigbrotr_census::metrics::CensusMetrics;
 use bigbrotr_census::monitor::{Check, Open, Read, ReadEnd, Subject};
+use bigbrotr_census::nip66::Publish;
+use bigbrotr_census::own::Monitor;
+use bigbrotr_census::places::{Places, Vantage};
 use bigbrotr_census::refusal::{self, Form};
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::CheckStatus;
 use bigbrotr_core::pace::OPEN_READ_MS;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::canonical;
 use bigbrotr_net::addr::{Clock, Kind, Table};
 use bigbrotr_net::dial::{self, Dns, Guard, Resolve, Socket};
@@ -111,10 +115,17 @@ pub(crate) struct World {
     pub(crate) canaries: Canaries,
     /// The canary of the next census that starts; `None`: `canaries` as `[census] canary`.
     pub(crate) canary: Option<Canary<Hosts>>,
+    /// The key and the settings of the publication of the next census that starts, and the key of its write probe.
+    pub(crate) publish: Option<(u8, Publish)>,
+    pub(crate) probe: Option<u8>,
     /// The installation of the next census that starts.
     pub(crate) of: Installation,
+    /// The dial guard of the next census that starts.
+    pub(crate) guard: Guard,
     net: Virtual,
     census: Option<Census>,
+    /// The dialer of the last census that began.
+    dials: Option<Arc<Net<Hosts>>>,
 }
 
 impl World {
@@ -141,9 +152,13 @@ impl World {
             metrics: CensusMetrics::default(),
             canaries: Canaries::spawn().await,
             canary: None,
+            publish: None,
+            probe: None,
             of: STILL,
+            guard: Guard::default(),
             net,
             census: None,
+            dials: None,
         }
     }
 
@@ -161,9 +176,17 @@ impl World {
 
     /// Registers `url` as `active` at `at_ms`, as a passed validation writes it (docs/spec/census.md#validation): health
     /// `unknown` and a `validated` row of the state log. Its check points are the start of slice `slot` (0 to 5) of
-    /// each 30 min (docs/spec/census.md#pace, rule 1): the id is the first free one with that offset.
+    /// each 30 min (docs/spec/census.md#pace, rule 1), and beside a live socket the first of them in each 2 h: the id is
+    /// the first free one with that offset.
     pub(crate) async fn relay(&self, url: &str, slot: i64, at_ms: i64) -> Relay {
-        let host = canonical(url).unwrap().host().to_owned();
+        self.relay_of(url, (slot * SLICE_MS, 4 * OPEN_READ_MS), at_ms)
+            .await
+    }
+
+    /// As `relay`, with the first free id that has the offset `of` in the period `each`, both in ms.
+    pub(crate) async fn relay_of(&self, url: &str, (of, each): (i64, i64), at_ms: i64) -> Relay {
+        let canonical = canonical(url).unwrap();
+        let (host, network) = (canonical.host().to_owned(), canonical.network().as_str());
         if url.contains(".test") {
             self.hosts.set(&host, vec![IpAddr::V4(Ipv4Addr::LOCALHOST)]);
         }
@@ -177,13 +200,12 @@ impl World {
             .collect();
         let id = (1..)
             .find(|id: &i32| {
-                let of = STILL.offset(RelayId(id.cast_unsigned()), OPEN_READ_MS);
-                of == slot * SLICE_MS && !taken.contains(id)
+                STILL.offset(RelayId(id.cast_unsigned()), each) == of && !taken.contains(id)
             })
             .unwrap();
         pg.execute(
-            "INSERT INTO host (name, network) VALUES ($1, 'clearnet') ON CONFLICT (name) DO NOTHING",
-            &[&host],
+            "INSERT INTO host (name, network) VALUES ($1, $2) ON CONFLICT (name) DO NOTHING",
+            &[&host, &network],
         )
         .await
         .unwrap();
@@ -191,9 +213,9 @@ impl World {
             .query_one(
                 "INSERT INTO relay (id, url, norm_version, host, network, state, health, state_at, discovered_at, \
                    discovered_source) OVERRIDING SYSTEM VALUE \
-                 VALUES ($1, $2, 1, (SELECT id FROM host WHERE name = $3), 'clearnet', 'active', 'unknown', $4, $4, \
+                 VALUES ($1, $2, 1, (SELECT id FROM host WHERE name = $3), $5, 'active', 'unknown', $4, $4, \
                    'seed') RETURNING host",
-                &[&id, &url, &host, &at(at_ms)],
+                &[&id, &url, &host, &at(at_ms), &network],
             )
             .await
             .unwrap()
@@ -216,7 +238,7 @@ impl World {
     pub(crate) async fn dialer(&self) -> Net<Hosts> {
         let clock: Arc<dyn Clock> = Arc::new(self.net.no_hour());
         Net::new(
-            Guard::default(),
+            self.guard.clone(),
             self.hosts.clone(),
             Table::new(Arc::clone(&clock), &NetMetrics::default()),
             clock,
@@ -246,7 +268,13 @@ impl World {
         let store = self.db.store_as("census").await;
         let of = self.of;
         let held = cycle::start(&store, &self.clock, of).await.unwrap();
-        let net = self.dialer().await;
+        let signer = |key: u8| Signer::from_secret([key; 32]).unwrap();
+        let publish = self.publish.clone();
+        let publishes = publish.is_some();
+        let monitor = publish.map(|(key, publish)| Monitor::new(signer(key), publish));
+        let net = self.dialer().await.with_publication(monitor);
+        let net = Arc::new(net.with_probe(self.probe.map(signer)));
+        self.dials = Some(Arc::clone(&net));
         let writer = self.writer().await;
         let (rows, taken) = mpsc::channel(1);
         let (acks, acked) = watch::channel(None);
@@ -259,7 +287,12 @@ impl World {
         let (stop, stopped) = oneshot::channel::<()>();
         let (clock, metrics) = (self.clock.clone(), self.metrics.clone());
         let task = tokio::spawn(async move {
-            let mut checks = Checks::new(&net, of, None);
+            let place = match publishes {
+                true => Vantage::Cell("u0".to_owned()),
+                false => Vantage::Off,
+            };
+            let mut checks =
+                Checks::new(&net, of, None).with_places(Places::new(None, None, place));
             cycle::rounds(
                 &store,
                 &held,
@@ -374,6 +407,11 @@ impl World {
     pub(crate) fn close(&self, next: i64) {
         let end = self.clock.deadline().borrow().unwrap();
         self.clock.set(next.max(end + EVIDENCE_WAIT_MS));
+    }
+
+    /// What the 10 s tick of the role does for the day counters: the rounds here run without it.
+    pub(crate) async fn tick(&self) {
+        self.dials.as_ref().unwrap().write_asks().await;
     }
 
     /// The state and health of `r` in the registry.
