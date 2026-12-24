@@ -611,15 +611,15 @@ python3 - "$start" "$W" "$RUN_LOG/judge-rounds.tsv" "$RUN_LOG/judge-checks.tsv" 
 #   outcome and the collect rows of a slice are walked together in the order of `at`, and each one's effect on the run
 #   applies before the next row is read;
 # - no fresh connection and a live row overlaps the slice -> answered.
-# Effect: answered -> up (a dormant relay returns to active, up); failed: unknown or up -> flaky, the third failed round
-# in a row -> down; limited, refused, unknown -> no health change. In a row: an answered or limited round, or a round
+# Effect: answered -> up (a dormant relay returns to active, up); failed: the third failed round
+# in a row -> down, one or two leave the health; limited, refused, unknown -> no health change. In a row: an answered or limited round, or a round
 # stored as unknown, ends the run; a refused round neither adds to it nor ends it. The run of refusals starts at the
 # first refused round and ends at an answered, limited or failed round. After each round: active and down with the
 # last answered round (or the validation) 7 days old or more -> dormant (down-7d); active with a run of refusals 30
 # days old or more -> dormant (refused-30d); a relay that leaves active gets health unknown.
 # Transitions that no round makes (validation, alias, block, unblock, operator) are taken from the log. Each relay
 # starts from its log before the judged rounds; a relay is judged when its run of failed rounds is known (health
-# unknown, up or down, or after an answered or limited round). A round within 1 h of a time limit (7 days, 30 days)
+# down, or after an answered, limited or unknown round). A round within 1 h of a time limit (7 days, 30 days)
 # is not counted when the two differ there, so a slice more or less on the limit is no difference.
 import sys, bisect
 start, W = int(sys.argv[1]), int(sys.argv[2])
@@ -648,6 +648,9 @@ def grouped(path):
             cur, buf = f[0], []
         buf.append(f)
     if buf: yield cur, buf
+def run_known(v):   # one or two failed rounds leave the health: after a failed or refused one the log does not say how many
+    return v["state"] == "dormant" or (v["state"] == "active" and (v["health"] == "down" or (
+        v["health"] in ("unknown", "up") and v["out"] not in ("failed", "refused"))))
 def judge(rid, raw_checks, raw_log):
     census, coll, live = {}, {}, set()
     for f in raw_checks:
@@ -685,7 +688,7 @@ def judge(rid, raw_checks, raw_log):
             elif o in ("limited", "failed"): v["rs"] = None
             elif o == "refused" and v["rs"] is None: v["rs"] = x["at"]
         lg.update(state=x["to"], health=x["health"], out=o)
-        v["synced"] = v["state"] == "dormant" or (v["state"] == "active" and v["health"] in ("unknown", "up", "down"))
+        v["synced"] = run_known(v)
     for x in seed: adopt(x)
     if v["ans_open"]: v["ans"] = W
     v["ans_open"] = False
@@ -768,8 +771,7 @@ def judge(rid, raw_checks, raw_log):
                     v["rs"] = None
                     if v["state"] == "active":
                         v["fails"] += 1
-                        if v["health"] in ("unknown", "up"): v["health"] = "flaky"
-                        elif v["health"] == "flaky" and v["fails"] >= 3: v["health"] = "down"
+                        if v["fails"] >= 3: v["health"] = "down"
                 elif o == "refused" and v["rs"] is None:
                     v["rs"] = t
         if v["state"] == "active" and v["health"] == "down":
@@ -796,8 +798,8 @@ def judge(rid, raw_checks, raw_log):
         if differ:   # go on from the log
             v["state"], v["health"] = lg["state"], lg["health"]
             if lg["out"] != "-": v["out"] = lg["out"]
-            v["synced"] = v["state"] == "dormant" or (v["state"] == "active" and v["health"] in ("unknown", "up", "down"))
-            if v["health"] in ("unknown", "up"): v["fails"] = 0
+            v["synced"] = run_known(v)
+            if v["health"] in ("unknown", "up") and v["synced"]: v["fails"] = 0
     return bad, judged
 logs = dict(grouped(sys.argv[5]))
 total_bad = total = 0
