@@ -535,7 +535,7 @@ The keys are limits, not targets, but `quiet_hour`. When one bites, the program 
 
 | Key | Type | Meaning | From |
 |---|---|---|---|
-| `memory` | size, at least `"6GB"` | the whole stack, engines included; every memory limit comes from it ([Shares](#shares)) | v0.1 |
+| `memory` | size, at least `"6GB"` | the whole stack, engines included, but for the three small services of [Shares](#shares), point 4; every other memory limit comes from it | v0.1 |
 | `cores` | `"auto"` or a whole number from 1 | the processor that ClickHouse and collect may use together ([below](#cores)) | v0.3 |
 | `disk_free_min` | `"auto"`, a size (`"200GB"`), or a percent (`"10%"` to `"50%"`) | free space on the ClickHouse volume where inserts are refused; history stops at × 5/3, live at × 4/3 ([flow.md#disk](flow.md#disk)) | v0.2 (size and percent), v0.3 (`"auto"`) |
 | `bandwidth` | rate (`"5MB/s"`), `"0"` = no limit | ceiling of history and audit download; live has no ceiling | v0.2 |

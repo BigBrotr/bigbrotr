@@ -504,7 +504,7 @@ fn enter_at_every_question() {
     // No mark of its template is left, and a shell reads it.
     let wrapper = text_of("bigbrotr");
     assert!(
-        wrapper.contains("project=${COMPOSE_PROJECT_NAME:-bigbrotr}\n"),
+        wrapper.contains("\nproject=${project:-bigbrotr}\n"),
         "{wrapper}"
     );
     assert!(
@@ -1504,7 +1504,9 @@ fn own_relays_need_no_list() {
                 .text
                 .contains("not known: this build has no seed list")
         );
-        assert!(!shown.text.contains("seed relays"), "{}", shown.text);
+        for of_a_list in ["seed relays", "answer 2 with"] {
+            assert!(!shown.text.contains(of_a_list), "{}", shown.text);
+        }
         let path = Path::new("bigbrotr.toml");
         let checked = crate::config::check(path, host.today, None);
         assert!(checked.valid.is_some(), "{:?}", checked.errors);

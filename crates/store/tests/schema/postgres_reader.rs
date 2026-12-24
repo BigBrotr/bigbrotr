@@ -38,10 +38,10 @@ async fn code(client: &Client, sql: &str) -> String {
 }
 
 /// Property: the user of `pg_reader` reads every table and names the session of each role, and PostgreSQL refuses it
-/// every write: into each table, a new table, also a temporary one, a new user, also after it turned its read-only
-/// setting off. Each run sets the password of the file, two runs at once end well, and a folder with no file makes no
-/// user. Source of truth: the codes of PostgreSQL (42501, insufficient_privilege), its list of the tables, the logins
-/// that it takes.
+/// every write: into each table, a new table, also a temporary one, a large object, a new user, also after it turned its
+/// read-only setting off. Each run sets the password of the file, two runs at once end well, and a folder with no file
+/// makes no user. Source of truth: the codes of PostgreSQL (42501, insufficient_privilege), its list of the tables, the
+/// logins that it takes.
 #[tokio::test]
 async fn the_postgres_reader_writes_nothing() {
     let db = TempDb::new().await;
@@ -100,6 +100,9 @@ async fn the_postgres_reader_writes_nothing() {
         "CREATE TEMPORARY TABLE mine (x int)",
         "CREATE SCHEMA mine",
         "CREATE ROLE mine",
+        "SELECT lo_create(0)",
+        "SELECT lo_creat(-1)",
+        "SELECT lo_from_bytea(0, 'x')",
         "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE usename <> current_user",
     ] {
         assert_eq!(code(&pg, sql).await, "42501", "{sql}");

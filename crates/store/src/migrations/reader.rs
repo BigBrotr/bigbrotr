@@ -50,6 +50,7 @@ async fn make(store: &Store, role: &str, password: &str) -> Result<(), Error> {
              DO $$ BEGIN
                EXECUTE format('REVOKE CREATE, TEMPORARY ON DATABASE %I FROM PUBLIC', current_database());
              END $$;
+             REVOKE EXECUTE ON FUNCTION lo_create(oid), lo_creat(integer), lo_from_bytea(oid, bytea) FROM PUBLIC;
              COMMIT;"
         ))
         .await
