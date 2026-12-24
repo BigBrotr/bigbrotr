@@ -853,6 +853,7 @@ async fn need_ids_sighted_or_counted() {
         net.live_subscriptions(4) == 1
     })
     .await;
+    source_reconciled(&mut role, &db, b).await;
     for x in &phases[0] {
         net.publish(4, x.clone());
     }
