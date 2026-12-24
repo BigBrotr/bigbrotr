@@ -58,6 +58,9 @@ async fn registry(rig: &Rig) {
          OVERRIDING SYSTEM VALUE VALUES (4, 'import:corpus', 1, 'import', 'active', now(), now(), 'import:1')",
     )
     .await;
+    // the census runs: with it off the health of each relay is missing (docs/spec/api.md#conventions)
+    rig.pg("INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')")
+        .await;
 }
 
 /// The events of three insert days and of one that no job has closed: on the days around the 30 that end with `LAST`,

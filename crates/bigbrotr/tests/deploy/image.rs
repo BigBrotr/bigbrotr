@@ -3,7 +3,7 @@
 //! (docs/spec/code.md#release-build-tests): they build nothing and read the image of `RELEASE_IMAGE` and the binary
 //! of the target `binary` at `RELEASE_BINARY`, which the `release-build` job of ci.yml builds.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -533,5 +533,162 @@ fn image_inputs_are_pinned() {
             "{hostile}: {:?}",
             unpinned(&changed)
         );
+    }
+}
+
+/// The paths that the build stage of `dockerfile` has at the place that they have in the repository.
+fn copied(dockerfile: &str) -> Vec<&str> {
+    let copies = dockerfile.lines().filter_map(|l| l.strip_prefix("COPY "));
+    let mut found = Vec::new();
+    for copy in copies.filter(|copy| !copy.starts_with("--from=")) {
+        let (sources, to) = copy.rsplit_once(' ').unwrap();
+        let sources = sources.split(' ');
+        found.extend(sources.filter(|path| to == *path || (to == "./" && !path.contains('/'))));
+    }
+    found
+}
+
+/// The files of Rust under `dir`.
+fn rust_files(dir: &Path, found: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            rust_files(&path, found);
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            found.push(path);
+        }
+    }
+}
+
+/// `text` as rustfmt writes it, without its comments and the items under `#[cfg(test)]`, and the names of the modules of
+/// other files among them.
+fn without_tests(text: &str) -> (String, Vec<&str>) {
+    let (mut kept, mut modules) = (String::new(), Vec::new());
+    let mut lines = text.lines().filter(|l| !l.trim_start().starts_with("//"));
+    while let Some(line) = lines.next() {
+        if line.trim_start() != "#[cfg(test)]" {
+            kept.push_str(line);
+            kept.push('\n');
+            continue;
+        }
+        let indent = &line[..line.len() - line.trim_start().len()];
+        let item = lines.find(|l| !l.trim_start().starts_with("#[")).unwrap();
+        if item.ends_with(';') {
+            let name = item.trim_end_matches(';').rsplit_once("mod ");
+            modules.extend(name.map(|(_, name)| name));
+        } else if !item.ends_with('}') {
+            let ends = |l: &&str| {
+                l.strip_prefix(indent)
+                    .is_some_and(|l| matches!(l, "}" | "};"))
+            };
+            lines.find(ends).unwrap();
+        }
+    }
+    (kept, modules)
+}
+
+/// The path of the literals of `args`, the arguments of a macro that reads a file, from the root of the repository: of
+/// a file in `folder` of the crate `krate`. `None`: it is in the folder of the build script, which is scanned itself.
+/// What a macro puts behind the literals is not in it.
+fn literals(args: &str, folder: &Path, krate: &Path) -> Option<PathBuf> {
+    let mut quoted = args.split('"').skip(1).step_by(2);
+    let mut path = quoted.next()?.to_owned();
+    let from = match path.as_str() {
+        "OUT_DIR" => return None,
+        "CARGO_MANIFEST_DIR" => {
+            path = quoted.next()?.trim_start_matches('/').to_owned();
+            krate
+        }
+        _ => folder,
+    };
+    path.extend(quoted);
+    let mut place = PathBuf::new();
+    for part in from.join(path).components() {
+        if part.as_os_str() == ".." {
+            place.pop();
+        } else {
+            place.push(part);
+        }
+    }
+    Some(place)
+}
+
+/// Every path outside `crates/` that the code of a crate, or its build script, puts into a binary.
+fn embedded() -> BTreeSet<PathBuf> {
+    let (mut files, mut of_tests, mut found) = (Vec::new(), Vec::new(), BTreeSet::new());
+    let root = root().canonicalize().unwrap();
+    for krate in std::fs::read_dir(root.join("crates")).unwrap() {
+        let krate = krate.unwrap().path();
+        let mut sources = Vec::new();
+        rust_files(&krate.join("src"), &mut sources);
+        sources.extend(Some(krate.join("build.rs")).filter(|script| script.exists()));
+        files.extend(sources.into_iter().map(|file| (krate.clone(), file)));
+    }
+    let texts: Vec<String> = files
+        .iter()
+        .map(|(_, file)| std::fs::read_to_string(file).unwrap())
+        .collect();
+    let code: Vec<(String, Vec<&str>)> = texts.iter().map(|text| without_tests(text)).collect();
+    for ((_, file), (_, modules)) in files.iter().zip(&code) {
+        let folder = match file.file_stem().and_then(|s| s.to_str()) {
+            Some("mod" | "lib" | "main") => file.parent().unwrap().to_owned(),
+            _ => file.with_extension(""),
+        };
+        of_tests.extend(modules.iter().map(|module| folder.join(module)));
+    }
+    for ((krate, file), (text, _)) in files.iter().zip(&code) {
+        let is_of_tests = |module: &PathBuf| file.with_extension("").starts_with(module);
+        if of_tests.iter().any(is_of_tests) {
+            continue;
+        }
+        let folder = file.parent().unwrap();
+        let mut paths = Vec::new();
+        for (at, call) in text.match_indices("include") {
+            let after = &text[at + call.len()..];
+            let args = ["!(", "_str!(", "_bytes!("];
+            if let Some(args) = args.iter().find_map(|name| after.strip_prefix(name)) {
+                let args = args.split([';', '\n']).next().unwrap();
+                paths.extend(literals(args, folder, krate));
+            }
+        }
+        if file.ends_with("build.rs") {
+            let outside = text.split('"').filter(|text| text.starts_with("../"));
+            paths.extend(outside.filter_map(|path| literals(&format!("\"{path}\""), krate, krate)));
+        }
+        let outside = paths.iter().map(|path| path.strip_prefix(&root).unwrap());
+        found.extend(
+            outside
+                .filter(|path| !path.starts_with("crates"))
+                .map(Path::to_owned),
+        );
+    }
+    found
+}
+
+// Property: the build of each image has every file outside `crates/` that a crate embeds, at the place that the crate
+// names, and each path that it copies holds one of them. Source of truth: the `include_str!`, `include_bytes!` and
+// `include!` of the code that is not of the tests, and the paths of the build scripts.
+#[test]
+fn image_holds_what_the_crates_embed() {
+    let embedded = embedded();
+    for known in [
+        "config",
+        "design/brand/png/social-card.png",
+        "design/study/system/signs.svg",
+        "migrations/postgres/0001_record.sql",
+    ] {
+        assert!(embedded.contains(Path::new(known)), "{known}: {embedded:?}");
+    }
+    for file in ["Dockerfile", "tests/load/Dockerfile"] {
+        let dockerfile = read(file);
+        let copied = copied(&dockerfile);
+        let missing: Vec<&PathBuf> = embedded
+            .iter()
+            .filter(|path| !copied.iter().any(|copy| path.starts_with(copy)))
+            .collect();
+        assert!(missing.is_empty(), "{file} does not copy {missing:?}");
+        let mut unused = copied;
+        unused.retain(|copy| !embedded.iter().any(|path| path.starts_with(copy)));
+        assert_eq!(unused, ["Cargo.toml", "Cargo.lock", "crates"], "{file}");
     }
 }
