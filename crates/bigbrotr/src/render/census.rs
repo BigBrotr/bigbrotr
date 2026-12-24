@@ -231,7 +231,7 @@ pub(super) mod tests {
             },
             relays: vec![
                 pair(RelayState::Active, Health::Down, 345),
-                pair(RelayState::Active, Health::Up, 1_733),
+                pair(RelayState::Active, Health::Up, 1_829),
                 pair(RelayState::Alias, Health::Unknown, 5_232),
                 pair(RelayState::Blocked, Health::Unknown, 3),
                 pair(RelayState::Dormant, Health::Down, 16_904),

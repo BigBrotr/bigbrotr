@@ -907,11 +907,13 @@ fn pages_of_one_table() {
     let (list, mut listing) = (relay_page(false), Listing::new(&every));
     listing.more = true;
     let first = super::relay::relays(&list, &TTY, &mut listing);
-    assert_eq!(first.lines().count(), 1 + list.items.len(), "{first}");
+    // A relay whose state needs a sentence has a second line.
+    let of_relays = list.items.len() + list.items.iter().filter(|r| r.failing.is_some()).count();
+    assert_eq!(first.lines().count(), 1 + of_relays, "{first}");
     listing.more = false;
     let last = super::relay::relays(&list, &TTY, &mut listing);
     // The footer has four lines.
-    assert_eq!(last.lines().count(), list.items.len() + 4, "{last}");
+    assert_eq!(last.lines().count(), of_relays + 4, "{last}");
     assert!(
         last.contains("1,482 matching") && !last.contains(" more"),
         "{last}"
@@ -1093,8 +1095,9 @@ fn drop_plan_of_cli_md() {
     );
 }
 
-/// Property: on a terminal each column of a table starts at the same place in every row and its header. Source of
-/// truth: the header of each table, whose words start the columns.
+/// Property: on a terminal each column of a table starts at the same place in every row and its header; a sentence under
+/// a row, which starts after two spaces, is in no column. Source of truth: the header of each table, whose words start
+/// the columns.
 #[test]
 fn table_columns() {
     let cases = [
@@ -1111,7 +1114,8 @@ fn table_columns() {
             .filter(|(i, c)| *c != ' ' && header[..*i].ends_with("  "))
             .map(|(i, _)| header[..i].chars().count())
             .collect();
-        for row in lines[1..].iter().filter(|l| l.contains("  ")) {
+        let row = |l: &&&str| l.contains("  ") && !l.starts_with("  ");
+        for row in lines[1..].iter().filter(row) {
             let chars: Vec<char> = row.chars().collect();
             for at in &starts {
                 if *at < chars.len() {

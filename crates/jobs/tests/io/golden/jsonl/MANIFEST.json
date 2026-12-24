@@ -97,17 +97,17 @@
   "files": [
     {
       "path": "SCHEMA.md",
-      "bytes": 10634,
+      "bytes": 10561,
       "rows": null,
       "created_at": null,
-      "sha256": "3e1c279d12ca58cfc6432b9b336ff5cd454d30fa1522eeb227c915a13f0434fa"
+      "sha256": "8c210c98a403cd1b8777df1fc81674604a02621aa6021ba89b1a506944c0ba80"
     },
     {
       "path": "checks/part-0000.parquet",
-      "bytes": 16838,
+      "bytes": 16547,
       "rows": 8,
       "created_at": null,
-      "sha256": "c945bc2a8821e3e6c27724169dae9c8989912c83b09cb747de82dd27147935a0"
+      "sha256": "50615b6c35a6b27bcdddb3a0273001c2fbb53d0d14606f8e07b3ac7834674d2b"
     },
     {
       "path": "events/month=2026-11/part-0000.jsonl.zst",
