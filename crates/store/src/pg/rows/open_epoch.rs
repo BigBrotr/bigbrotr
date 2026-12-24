@@ -273,7 +273,8 @@ pub async fn acknowledged(c: &impl GenericClient, epoch: u64) -> Result<(), Erro
 ///
 /// The same statement marks the `days` of each row for the four locators: the block stopped after its bodies, perhaps,
 /// and no later run writes their locator rows, as it finds the bodies stored. So the rebuild of the marked days does
-/// (docs/spec/data.md#locators), and until then a read by a locator says that the day is incomplete.
+/// (docs/spec/data.md#locators), and until then a read by a locator says that the day is incomplete. The marks go in
+/// the order of `Writer::mark_days`: an epoch of collect that marks the same days waits for them, never in a cycle.
 pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, Error> {
     let at = format!("release the epoch numbers of {writer}");
     let row = c
@@ -282,6 +283,7 @@ pub async fn release(c: &impl GenericClient, writer: BodyWriter) -> Result<u64, 
              marks AS (INSERT INTO marked_day (tbl, ins, since) \
                SELECT tbl, ins, to_timestamp(min(epoch) / 1000.0) \
                FROM gone, unnest(days) AS ins, unnest($2::text[]) AS tbl GROUP BY tbl, ins \
+               ORDER BY ins, tbl COLLATE \"C\" \
                ON CONFLICT (tbl, ins) DO NOTHING) \
              SELECT count(*) FROM gone",
             &[
