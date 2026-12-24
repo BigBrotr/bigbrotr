@@ -8,6 +8,7 @@ frees    about 12 GB (estimate), as maintain compacts
          statistics keep these rows until the next rebuild
 check    bigbrotr.toml stores kind 4 as lean ✓
 check    bigbrotr.toml stores kind 1059 as lean ✓
+backup   there is none: what goes is gone for good
 ✓ rewrote 12,804,117 rows of kind 4 to lean
 ✓ rewrote 3,120,904 rows of kind 1059 to lean
 later    maintain compacts 61 partitions

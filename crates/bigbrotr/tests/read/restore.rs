@@ -9,8 +9,8 @@ use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::Value;
 
-use super::backup::{BUCKET, CREDENTIALS, target};
 use super::common::role::{clickhouse_admin_url, postgres_url};
+use super::common::s3::{self, CREDENTIALS, target};
 use super::common::{copies, seeds, terminal};
 use super::record::{self, Ev, HOUR, R};
 use super::{bigbrotr, bigbrotr_in, problem, text};
@@ -55,9 +55,7 @@ impl Hosts {
         )
         .unwrap();
         copies(&dir);
-        let server =
-            std::env::var("BB_TEST_S3").unwrap_or_else(|_| "http://127.0.0.1:18333".to_owned());
-        let url = format!("s3://{BUCKET}/restore-{}?endpoint={server}", old.name());
+        let url = s3::url(&format!("restore-{}", old.name()));
         target(&url).await;
         let mut hosts = Hosts {
             old,

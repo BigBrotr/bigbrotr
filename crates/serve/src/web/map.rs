@@ -12,7 +12,7 @@ use super::address::Address;
 use super::blocks::{Source, Title};
 use super::chart::{self, Compared, Frame, Rank, Ranking, Tables, Under, Whole};
 use super::fmt;
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use crate::http::params::{self, Params};
@@ -108,8 +108,9 @@ impl<'a> MapPage<'a> {
         };
         let by_network = format!("{JSON}?by=network&scope={scope}");
         let by_country = format!("{JSON}?by=country&network=clearnet&scope={scope}");
+        let context = base.context.clone();
         let source = |json: &str| Source {
-            json: Some(json.to_owned()),
+            json: context.json(json.to_owned()),
             ..Source::new(&["bigbrotr.relay_counts/1"], networks.as_of_ms)
         };
         let ScopeCounts { collected, known } = networks.scopes;
@@ -140,7 +141,7 @@ impl<'a> MapPage<'a> {
             },
             title: Title {
                 kind: "Relays".to_owned(),
-                json: Some(if shown { &by_country } else { &by_network }.clone()),
+                json: context.json(if shown { &by_country } else { &by_network }.clone()),
                 ..Title::default()
             }
             .into(),
@@ -149,7 +150,7 @@ impl<'a> MapPage<'a> {
             countries: shown.then(|| {
                 let unplaced = countries.items.iter().find(|i| i.value.is_none());
                 Countries {
-                    chart: ranked(&placed, scope, source(&by_country), tables),
+                    chart: ranked(&context, &placed, scope, source(&by_country), tables),
                     unplaced: unplaced.map_or(0, |i| i.relays),
                 }
             }),
@@ -172,13 +173,21 @@ fn placed(countries: &RelayCountsDoc) -> Vec<&RelayCount> {
     countries.items.iter().filter(is_country).collect()
 }
 
-fn ranked(countries: &[&RelayCount], scope: &str, source: Source, tables: Tables) -> Html {
-    let named: Vec<(&str, String, u64)> = countries
+fn ranked(
+    context: &Context,
+    countries: &[&RelayCount],
+    scope: &str,
+    source: Source,
+    tables: Tables,
+) -> Html {
+    let has_list = context.leads("/relays");
+    let named: Vec<(&str, Option<String>, u64)> = countries
         .iter()
         .filter_map(|country| {
             let code = country.value.as_deref()?;
             let link = Address(vec![("country".to_owned(), code.to_owned())]);
             let link = link.to("/relays", &[], &[("scope", scope)]);
+            let link = has_list.then_some(link);
             Some((code, link, country.relays))
         })
         .collect();
@@ -186,7 +195,7 @@ fn ranked(countries: &[&RelayCount], scope: &str, source: Source, tables: Tables
         .iter()
         .map(|(name, link, value)| Rank {
             name,
-            link: Some(link),
+            link: link.as_deref(),
             value: *value,
             before: None,
         })

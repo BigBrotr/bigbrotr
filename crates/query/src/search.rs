@@ -156,6 +156,12 @@ impl Query {
         }
     }
 
+    /// Whether the search of the words of the events can run now.
+    pub async fn search_state(&self) -> Result<SearchSurface, ReadError> {
+        let index = self.text_index().await?;
+        Ok(index.map_or(SearchSurface::Disabled, |index| index.state))
+    }
+
     /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.
     pub(crate) async fn text_index(&self) -> Result<Option<TextIndex>, ReadError> {
         self.of_maintain(TEXT_INDEX).await

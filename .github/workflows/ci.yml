@@ -23,7 +23,11 @@
 #   for a runner after the last test, minutes when the 20 of the plan are busy. So a job that hangs must fail, not end
 #   as cancelled: each long step has a timeout-minutes of its own, which fails its job; the one of the job is longer.
 # - The runners (20 on the plan, one queue for the whole organization, in the order of the jobs) are the limit, not the
-#   seconds of a job: each new job costs about 130 s before its first test. Hence 6 shares (DECISIONS.md, Hosted CI).
+#   seconds of a job: each new job costs about 130 s before its first test. Hence 6 shares.
+#   The size rule: the longest job of a run on a slow runner (1.3 times the time of a fast one), plus "changed",
+#   stays under 600 s. When it breaks and the longest job is a share, the list part grows, here only, and only when
+#   "tools/gate tests --list N+1" prints a lower largest weight than "--list N"; else the finding goes to the issue
+#   of the test cost of that unit or job.
 # - The time of a run is the time of its longest job, so no job waits where it can work: "release-build" runs what
 #   needs no image beside the image build (its job), and its two checks of the image at the same time. In a push run
 #   alone "candidate" waits for "release-build" and "arm64", because one image name holds both machines, and

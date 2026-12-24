@@ -13,7 +13,8 @@ cat README
 ```
 
 1. `README`: what this folder is, and what each file is for.
-2. `status`: does it work now?
+2. `status`: does it work now? `backup off` there says that this host makes no backup, as after a restore:
+   [choose its target](restore.md#take-over).
 3. `doctor`: is the record whole, where is the backup, and when was it last proven?
 4. `key show`: the names of this installation on the network, and which copies must be off this host. Ask for them.
 5. `config check`: what it collects, and what that costs.

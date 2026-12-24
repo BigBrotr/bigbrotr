@@ -6,7 +6,10 @@ use std::time::SystemTime;
 
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::pg::rows::backup_proof;
-use bigbrotr_store::pg::rows::job::{self, BackupRun, BackupStatus, Cycle, Holder, State};
+use bigbrotr_store::pg::rows::job::{
+    self, BackupEnd, BackupError, BackupRun, BackupStatus, Cycle, Holder, Refusal, State,
+    TargetRoom,
+};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 use tokio_postgres::Client;
@@ -293,9 +296,9 @@ async fn once_and_again_after_a_failure() {
 
 // Property: `Coordination::backup_status` gives the last complete backup by the clock of the read, the last end of each
 // of the two commands with its error, a run with no end beside them, the cycle of the last run that knew one, and the
-// failed proofs, the newest 10 and the count of all. A run refused before the lock is a failed run of no backup, a
-// queued first sight of a target is no run, and a row that an older build wrote (no checkpoint) has no error and no
-// cycle. Hostile: an error with a NUL and of 3,000 characters is kept without the NUL, cut to 2,000. Restricted: a
+// failed proofs, the newest 10 and the count of all; the room of the target as the last run that read it left it. A
+// refused run is no failed one: it is apart, with its ways on, until a run of the same command ends after it. A queued
+// first sight of a target is no run, and a row with no checkpoint has no error and no cycle. Hostile: an error with a NUL and of 3,000 characters is kept without the NUL, cut to 2,000. Restricted: a
 // connection that may only read gives the same. Source of truth: docs/spec/data.md#postgresql, "Backup runs", and the
 // rows planted here.
 #[tokio::test]
@@ -352,21 +355,39 @@ async fn backup_status_of_the_rows() {
             late: 0,
         })
     };
+    let room = TargetRoom {
+        used_bytes: 7,
+        free_bytes: None,
+        in_30_days_bytes: Some(9),
+    };
     let first = start("backup run", "a", 10).await;
-    job::end_backup(pg, first, s(11), cycle(0), None, None)
-        .await
-        .unwrap();
+    let end = BackupEnd {
+        cycle: cycle(0),
+        room: Some(room),
+        ..BackupEnd::default()
+    };
+    job::end_backup(pg, first, s(11), &end).await.unwrap();
     let verify = start("backup verify", "a", 12).await;
     let hostile = format!("bad\0piece{}", "x".repeat(3_000));
-    job::end_backup(pg, verify, s(13), cycle(3), Some("no room"), Some(&hostile))
-        .await
-        .unwrap();
+    let end = BackupEnd {
+        cycle: cycle(3),
+        waits: Some("no room"),
+        room: None,
+        error: Some(BackupError {
+            text: &hostile,
+            fix: &[],
+            refused: false,
+        }),
+    };
+    job::end_backup(pg, verify, s(13), &end).await.unwrap();
     // The clock was ahead: this end counts for no read before it.
     let ahead = start("backup run", "b", 14).await;
-    job::end_backup(pg, ahead, s(500), None, None, None)
+    let done = BackupEnd::default();
+    job::end_backup(pg, ahead, s(500), &done).await.unwrap();
+    let ways = ["one".to_owned(), "two".to_owned()];
+    job::backup_refused(pg, s(15), "no credentials", &ways)
         .await
         .unwrap();
-    job::backup_refused(pg, s(15), "no room").await.unwrap();
     start("backup verify", "a", 16).await;
     for i in 0..12 {
         pg.execute(
@@ -390,14 +411,7 @@ async fn backup_status_of_the_rows() {
     assert_eq!(
         runs,
         [
-            run(
-                "backup run",
-                None,
-                15,
-                Some(15),
-                State::Failed,
-                Some("no room")
-            ),
+            run("backup run", Some("a"), 10, Some(11), State::Done, None),
             run(
                 "backup verify",
                 Some("a"),
@@ -409,7 +423,16 @@ async fn backup_status_of_the_rows() {
             run("backup verify", Some("a"), 16, None, State::Running, None),
         ]
     );
-    assert_eq!(got.cycle, cycle(3));
+    let refused = |at| {
+        Some(Refusal {
+            by: "backup run".to_owned(),
+            at: s(at),
+            error: "no credentials".to_owned(),
+            fix: ways.to_vec(),
+        })
+    };
+    assert_eq!(got.refused, refused(15));
+    assert_eq!((got.cycle, got.room), (cycle(3), Some(room)));
     assert_eq!((got.last_failure, got.failures), (Some(s(31)), 11));
     let shown: Vec<&str> = got.failed.iter().map(|f| f.partition.as_str()).collect();
     assert_eq!((shown.len(), shown[0], shown[9]), (10, "202411", "202402"));
@@ -421,11 +444,13 @@ async fn backup_status_of_the_rows() {
 
     // The end counts and not the start: a run refused while the daily one ran does not hide the good end of that one.
     let daily = start("backup run", "d", 31).await;
-    job::backup_refused(pg, s(32), "no room").await.unwrap();
-    job::end_backup(pg, daily, s(33), None, None, None)
+    job::backup_refused(pg, s(32), "no credentials", &ways)
         .await
         .unwrap();
+    assert_eq!(c.backup_status(s(32)).await.unwrap().refused, refused(32));
+    job::end_backup(pg, daily, s(33), &done).await.unwrap();
     let got = c.backup_status(s(40)).await.unwrap();
+    assert_eq!(got.refused, None, "the run that ended after it");
     let done = run("backup run", Some("d"), 31, Some(33), State::Done, None);
     assert_eq!(got.runs[0], done);
 }

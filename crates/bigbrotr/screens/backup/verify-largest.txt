@@ -8,7 +8,9 @@ a_table_with_a_name_of_forty_characters_
             restored from 10,000,000,000,000 pieces · 10.00 TB
             id and signature of 9,999,999,999,999 events checked
             202611 · 9,999,999,999,999 of 9,999,999,999,999 rows ✗
-            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee…
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
+            eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee
 no room     a_table_with_a_name_of_forty_characters_/202611 needs 10.00 TB above
             the history guard
 postgres    1 table · 9,999,999,999,999 rows as written ✓

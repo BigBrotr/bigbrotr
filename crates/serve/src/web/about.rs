@@ -71,11 +71,12 @@ struct AboutPage<'a> {
 impl<'a> AboutPage<'a> {
     fn new(base: Page, doc: &'a MetaDoc, agent: &'a str) -> AboutPage<'a> {
         let collect = doc.collect.as_deref().unwrap_or_default();
+        let json = base.context.json(JSON.to_owned());
         AboutPage {
             page: Page {
                 as_of_ms: Some(doc.as_of_ms),
                 place: Some(Place::About),
-                json: vec![JSON.to_owned()],
+                json: json.iter().cloned().collect(),
                 cli: Some("bigbrotr meta".to_owned()),
                 share: Some(Share {
                     path: PATH.to_owned(),
@@ -87,7 +88,7 @@ impl<'a> AboutPage<'a> {
             },
             title: Title {
                 kind: "About this installation".to_owned(),
-                json: Some(JSON.to_owned()),
+                json: json.clone(),
                 ..Title::default()
             }
             .into(),
@@ -97,7 +98,7 @@ impl<'a> AboutPage<'a> {
             periods: periods(collect),
             surfaces: surfaces(doc),
             source: Source {
-                json: Some(JSON.to_owned()),
+                json,
                 ..Source::new(&["bigbrotr.meta/1"], doc.as_of_ms)
             }
             .into(),

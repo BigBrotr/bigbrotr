@@ -62,32 +62,32 @@ pub(crate) async fn dump(pg: &tokio_postgres::Client, table: &str) -> Vec<String
     .collect()
 }
 
-/// Waits until a backend of this database other than `pg` waits on a lock that the open transaction of `pg` holds.
-/// No sleep: each round is one query. Panics if `call` ends first.
+/// Waits until a backend of this database other than `pg` waits on a lock that the open transaction of `pg` holds, and
+/// returns its pid. No sleep: each round is one query. Panics if `call` ends first. A test that ends the backend takes
+/// this pid and does not look again: PostgreSQL shows no wait for an instant each time a signal wakes the backend.
 pub(crate) async fn until_blocked<T: std::fmt::Debug>(
     pg: &tokio_postgres::Client,
     call: &mut Pin<&mut impl Future<Output = T>>,
-) {
+) -> i32 {
     loop {
         let waiting = async {
             // The statistics of the open transaction are a snapshot: clear it, so each round reads them again.
             pg.query_one("SELECT pg_stat_clear_snapshot()", &[])
                 .await
                 .unwrap();
-            let n: i64 = pg
-                .query_one(
-                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
-                     AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
-                    &[],
-                )
-                .await
-                .unwrap()
-                .get(0);
-            n > 0
+            pg.query(
+                "SELECT pid FROM pg_stat_activity WHERE datname = current_database() \
+                 AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
+                &[],
+            )
+            .await
+            .unwrap()
+            .first()
+            .map(|r| r.get(0))
         };
         tokio::select! {
             r = call.as_mut() => panic!("the call ended before it waited: {r:?}"),
-            blocked = waiting => if blocked { return },
+            blocked = waiting => if let Some(pid) = blocked { return pid },
         }
     }
 }
@@ -316,17 +316,13 @@ async fn relay_state_apply_is_atomic() {
             Health::Down,
         );
         let mut call = pin!(relay_state::apply(&killed, &gone));
-        until_blocked(pg, &mut call).await;
-        let ended: i64 = pg
-            .query_one(
-                "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE datname = current_database() \
-                 AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'",
-                &[],
-            )
+        let pid = until_blocked(pg, &mut call).await;
+        let ended: bool = pg
+            .query_one("SELECT pg_terminate_backend($1)", &[&pid])
             .await
             .unwrap()
             .get(0);
-        assert_eq!(ended, 1);
+        assert!(ended, "backend {pid} was not there");
         assert!(call.await.is_err());
     }
     pg.batch_execute("ROLLBACK").await.unwrap();

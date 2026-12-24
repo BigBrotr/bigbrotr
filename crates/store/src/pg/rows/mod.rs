@@ -18,6 +18,7 @@ pub mod disk_day;
 pub mod endpoint;
 pub mod epoch_journal;
 pub mod governor;
+pub mod installation;
 pub mod invariant_day;
 pub mod job;
 pub mod level_raise;

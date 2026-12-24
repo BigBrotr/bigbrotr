@@ -88,6 +88,11 @@ impl Mounted {
     pub fn has(&self, path: &str) -> bool {
         self.0.iter().any(|mounted| mounted == path)
     }
+
+    #[cfg(test)]
+    pub(crate) fn of(paths: &[&str]) -> Mounted {
+        Mounted(paths.iter().map(|path| (*path).to_owned()).collect())
+    }
 }
 
 impl Routes {

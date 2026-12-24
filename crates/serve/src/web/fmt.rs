@@ -6,6 +6,7 @@ use std::cmp::Ordering;
 use std::fmt::Write;
 
 use askama::Template;
+use bigbrotr_core::time;
 
 use super::html::Html;
 
@@ -301,13 +302,14 @@ pub fn instant(ms: i64, to: To) -> Html {
     })
 }
 
-/// `created_at` of an event, in seconds. An author can write any number: a time after the year 292 million is shown as
-/// the last one that has a date.
+/// `created_at` of an event, in seconds: `2026-11-28 14:03:11 UTC`. An author can write any number, and no date is told
+/// for one that no calendar writes (`core::time::created`).
 pub fn created_at(seconds: u64) -> Html {
-    instant(
-        i64::try_from(seconds).map_or(i64::MAX, |s| s.saturating_mul(1000)),
-        To::Second,
-    )
+    let text = time::created(seconds);
+    match text.split_once(' ') {
+        Some((date, time)) if text != time::AFTER_9999 => Html::of(&Instant { date, time }),
+        _ => Html::text(&text),
+    }
 }
 
 pub(super) const DAY_MS: i64 = 86_400_000;
@@ -330,8 +332,7 @@ pub(super) fn clock(ms: i64, to: To) -> String {
 
 /// `2026-12-08`, from days since 1970-01-01.
 pub fn day(days: i64) -> String {
-    let (year, month, day) = civil(days);
-    format!("{year:04}-{month:02}-{day:02}")
+    time::Date::from_days(days).to_string()
 }
 
 /// Year, month and day of days since 1970-01-01 (H. Hinnant, "chrono-Compatible Low-Level Date Algorithms").
@@ -350,11 +351,6 @@ pub(super) fn civil(days: i64) -> (i64, i64, i64) {
 /// The day of an instant.
 pub fn day_of(ms: i64) -> String {
     day(ms.div_euclid(DAY_MS))
-}
-
-/// The day of a `created_at`, as `created_at` writes the time.
-pub fn created_day(seconds: u64) -> String {
-    day_of(i64::try_from(seconds).map_or(i64::MAX, |s| s.saturating_mul(1000)))
 }
 
 /// `2026-12-02T10:42:17.412Z`, as a parameter of a URL takes an instant.
@@ -689,8 +685,8 @@ mod tests {
             assert_eq!(text(&instant(ms, to)), shown);
         }
         assert_eq!(text(&created_at(1_795_874_591)), "2026-11-28 14:03:11 UTC");
-        for seconds in [u64::MAX, u64::MAX / 1000, 9_223_372_036_854_776] {
-            assert!(text(&created_at(seconds)).starts_with("29227"), "{seconds}");
+        for seconds in [u64::MAX, 253_402_300_800] {
+            assert_eq!(text(&created_at(seconds)), "after year 9999", "{seconds}");
         }
     }
 
