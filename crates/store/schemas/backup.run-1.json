@@ -71,6 +71,11 @@
       "description": "The tables of PostgreSQL that were copied.",
       "$ref": "#/$defs/PostgresDone"
     },
+    "room": {
+      "title": "Room",
+      "description": "What the target holds after the run, and has room for.",
+      "$ref": "#/$defs/TargetRoom"
+    },
     "tables": {
       "title": "Tables",
       "description": "The record tables in the order they were copied.",
@@ -107,6 +112,7 @@
     "pieces_shared",
     "bytes_written",
     "expiry_after",
+    "room",
     "elapsed_s"
   ],
   "$defs": {
@@ -216,6 +222,44 @@
         "partitions",
         "bases",
         "increments"
+      ]
+    },
+    "TargetRoom": {
+      "description": "What the target holds and has room for, as a backup run left it (docs/spec/cli.md#status, \"Parts\").",
+      "type": "object",
+      "properties": {
+        "free_bytes": {
+          "title": "Free",
+          "description": "Null for a target that gives no such figure: an object store.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "in_30_days_bytes": {
+          "title": "In, 30 days",
+          "description": "About the bytes in 30 days, when each day writes as much as the days since the oldest backup; null before the backups span a day.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "used_bytes": {
+          "title": "Used",
+          "description": "The bytes of every file at the target.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "used_bytes",
+        "free_bytes",
+        "in_30_days_bytes"
       ]
     }
   }

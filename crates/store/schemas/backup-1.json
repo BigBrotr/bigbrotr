@@ -35,6 +35,14 @@
       "description": "The last acknowledged epoch and its insert day; `null` before the first epoch.",
       "$ref": "#/$defs/Cut"
     },
+    "files": {
+      "title": "Files",
+      "description": "The files of each piece that `tables` names, those of the chains included, by the path of the piece.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/PieceFiles"
+      }
+    },
     "format": {
       "title": "Format",
       "description": "The name of the document and its major version.",
@@ -43,6 +51,11 @@
     "id": {
       "title": "ID",
       "description": "The UTC start time to the minute, `2027-05-16T0911Z`.",
+      "type": "string"
+    },
+    "installation": {
+      "title": "Installation",
+      "description": "The id of the installation that wrote it (docs/spec/deploy.md#target-owner).",
       "type": "string"
     },
     "postgres": {
@@ -88,6 +101,7 @@
     "format",
     "id",
     "tag",
+    "installation",
     "bigbrotr",
     "database",
     "bytes_written",
@@ -95,6 +109,7 @@
     "schema_files",
     "epoch",
     "tables",
+    "files",
     "postgres",
     "config"
   ],
@@ -132,6 +147,35 @@
         "bigbrotr.backup/1"
       ]
     },
+    "PieceFiles": {
+      "description": "The files of one piece as the backup that wrote it left them: how many, their bytes, and one hash of their names and sizes. The files that a piece takes from its base are in the base.",
+      "type": "object",
+      "properties": {
+        "bytes": {
+          "title": "Bytes",
+          "description": "The size, in bytes.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "files": {
+          "title": "Files",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "names": {
+          "title": "Names",
+          "description": "BLAKE3, hex, of one line for each file in the order of the names: `<name> <bytes>`, the name from the folder of the piece.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "files",
+        "bytes",
+        "names"
+      ]
+    },
     "PostgresFile": {
       "type": "object",
       "properties": {
@@ -139,6 +183,13 @@
           "title": "Blake3",
           "description": "BLAKE3 of the file as written, hex.",
           "type": "string"
+        },
+        "bytes": {
+          "title": "Bytes",
+          "description": "The bytes of the file as written.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
         },
         "file": {
           "title": "File",
@@ -162,6 +213,7 @@
         "table",
         "rows",
         "file",
+        "bytes",
         "blake3"
       ]
     },

@@ -17,15 +17,28 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::TempDb;
 
 use super::backup::{DEC, NOV, clean, entry, manifest, plan, start, target};
-use super::prune::{canon_loader, presence_as};
+use super::prune::{audited, canon_loader, presence_as};
 use super::rebuild::commit;
 use super::restore::{onto, rebuilt, seeded};
 
 /// The insert day of the second batch of `two_backups`: the one after that of `seeded`.
 const NEXT_DAY: i32 = 20_798;
 
-/// A with its two backups: `seeded` has 20 events in 2024-11 and 20 in 2024-12, and 10 more of 2024-11 come between the
-/// two, so the second backup holds that month as an increment on the first one. Returns the 10 events too.
+/// A record of 20 signed events in each of 2024-11 and 2024-12, each from two relays, with a removal of the second event
+/// of 2024-11: `seeded` without the rows of the tables that no damage here concerns.
+async fn two_months() -> TempDb {
+    let a = TempDb::new().await;
+    let mut events = synthetic_at(20, NOV + 1_000);
+    events.extend(synthetic_at(20, DEC + 1_000));
+    let (relays, _) = super::record(&a, &events).await;
+    audited(&a, relays[0], &[(&events[1], 1)]).await;
+    let all = "INSERT INTO config_log (at, config_hash, provenance, levels) \
+               VALUES (now64(3) - 86400 * 400, '', 'all', '{}')";
+    a.clickhouse().query(all).execute().await.unwrap();
+    a
+}
+
+/// A with its two backups: A has 20 events in 2024-11 and 20 in 2024-12, and 10 more of 2024-11 come between the two, so the second backup holds that month as an increment on the first one. Returns the 10 events too.
 async fn two_backups(target: &Target, a: &TempDb) -> (String, String, Vec<Event>) {
     let at = start();
     let first = run(a.store(), target, plan(at)).await.unwrap().id;
@@ -117,7 +130,7 @@ fn said(doc: &RestoreDoc) -> Vec<(&str, &str, &str, Option<&str>)> {
 // of A, the bytes changed here, the events written here, `bb.presence_of`. Red: remove the `CHECK TABLE`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_bad_partition() {
-    let a = seeded().await;
+    let a = two_months().await;
     let target = target(&a).await;
     let (first, second, more) = two_backups(&target, &a).await;
     let m = manifest(&target, &second).await;
@@ -222,6 +235,9 @@ async fn one_bad_partition() {
             (bodies, sighted),
             "{what}"
         );
+        // The removal of an event whose body is back is there, and of no other.
+        let removed = rows(&b, "transitions", "202411").await;
+        assert_eq!(removed, u64::from(bodies > 0), "{what}");
         let unsighted: u64 = b
             .clickhouse()
             .query(

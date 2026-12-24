@@ -9,9 +9,8 @@ damaged     sightings March 2026 · empty: no older backup has it whole
             pieces/events/202603/2027-04-01T0910Z is not at the target
             events before 2020 · empty: no older backup has it whole
             pieces/events/0/2027-04-01T0910Z is not at the target
-            an answer on such a month is "unknown", never "not seen", until
-            collect
-            has asked the relays for it again
+            an answer on such a month is "unknown", never "not seen"
+            until collect has asked the relays for it again
 config      the backup has no bigbrotr.toml: write one before config env
 backups     off after a restore: the target is the one of the old installation
             its machine is gone: bigbrotr backup run --take-over

@@ -213,7 +213,7 @@ mod tests {
 
     use super::super::manifest::tests::manifest;
     use super::super::manifest::{PostgresFile, TableEntry, piece_path};
-    use super::{PieceProof, Pieces, Proofs, Trust, known, name};
+    use super::{PieceProof, Pieces, Proofs, Target, Trust, known, name, path};
 
     const NOW: i64 = 1_800_000_000_000;
 
@@ -246,6 +246,54 @@ mod tests {
             }
             assert_eq!(all.0["p"], new);
         }
+    }
+
+    // Property (docs/spec/deploy.md#proofs): a write that the target does not take leaves the file before it whole, and the
+    // next one that it takes replaces it. A file that a hand changed proves nothing and stops nothing: no JSON, the
+    // proofs of another backup. Source of truth: the bytes of the file. A folder stands where the write puts its new file.
+    #[tokio::test]
+    async fn a_write_that_fails_leaves_the_file_before_it() {
+        let id = "2027-05-16T0911Z";
+        let root = std::env::temp_dir().join(format!("bigbrotr-proof-{}", std::process::id()));
+        let target = Target::File {
+            root: root.clone(),
+            url: "file:///x".to_owned(),
+        };
+        let mut m = manifest(id, None, Vec::new());
+        for month in ["202603", "202604"] {
+            m.tables.push(TableEntry {
+                table: "events".to_owned(),
+                partition: month.to_owned(),
+                rows: 1,
+                bytes: 1,
+                piece: piece_path("events", month, id),
+                chain: Vec::new(),
+            });
+        }
+        let file = path(id);
+        let mut all = Proofs::default();
+        all.write(&target, &m).await.unwrap();
+        assert_eq!(target.get(&file).await.unwrap(), None);
+        all.add(proof(&m.tables[0].piece, NOW - 1, true), NOW);
+        all.write(&target, &m).await.unwrap();
+        let first = target.get(&file).await.unwrap().unwrap();
+
+        all.add(proof(&m.tables[1].piece, NOW, false), NOW);
+        let tmp = root.join(format!("{file}.tmp"));
+        std::fs::create_dir(&tmp).unwrap();
+        all.write(&target, &m).await.unwrap_err();
+        assert_eq!(target.get(&file).await.unwrap(), Some(first));
+        std::fs::remove_dir(&tmp).unwrap();
+        all.write(&target, &m).await.unwrap();
+        assert_eq!(Proofs::read(&target, &[id], NOW).await.unwrap(), all);
+
+        let of_another = String::from_utf8(target.get(&file).await.unwrap().unwrap()).unwrap();
+        for hand in ["{", &of_another.replace("0911Z\",", "0912Z\",")] {
+            target.put(&file, hand.into()).await.unwrap();
+            let read = Proofs::read(&target, &[id], NOW).await.unwrap();
+            assert_eq!(read, Proofs::default(), "{hand}");
+        }
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     // Property (docs/spec/deploy.md#proofs): a backup is proven when each partition and each PostgreSQL file has a passed

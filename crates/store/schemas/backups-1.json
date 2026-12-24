@@ -45,6 +45,37 @@
     "items"
   ],
   "$defs": {
+    "BadPart": {
+      "description": "A part of a backup that a restore does not get as it was written.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "description": "The part in words: `events March 2026`.",
+          "type": "string"
+        },
+        "partition": {
+          "title": "Partition",
+          "description": "The name of the partition, as the manifest has it; empty for a PostgreSQL table.",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "description": "A ClickHouse table, or `pg:<table>`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "partition",
+        "name",
+        "detail"
+      ]
+    },
     "Item": {
       "description": "One complete backup.",
       "type": "object",
@@ -56,14 +87,22 @@
           "format": "uint64",
           "minimum": 0
         },
+        "damaged": {
+          "title": "Damaged",
+          "description": "The parts that a restore does not get as they were written, by their last proof or for want of a file.",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/BadPart"
+          }
+        },
         "id": {
           "title": "ID",
           "description": "The id of the backup: its start in UTC, to the minute.",
           "type": "string"
         },
-        "partitions": {
-          "title": "Partitions",
-          "description": "The partitions that its manifest names.",
+        "parts": {
+          "title": "Parts",
+          "description": "The partitions and the PostgreSQL files that its manifest names.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -82,6 +121,13 @@
           "format": "uint64",
           "minimum": 0
         },
+        "proven": {
+          "title": "Proven",
+          "description": "Those of the parts that came back whole in their last proof, on this backup or on another one with the same piece.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
         "tag": {
           "title": "Tag",
           "description": "The tag of the backup; null with none.",
@@ -90,12 +136,15 @@
             "null"
           ]
         },
-        "verified_partitions": {
-          "title": "Verified partitions",
-          "description": "The partitions whose last proof in `backup_proof` passed on the piece that this manifest names.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
+        "take": {
+          "title": "Take",
+          "description": "The one to restore: the newest backup with no known damage; when each one has some, the newest whose damage is a matter of single months, which a restore leaves out.",
+          "type": "boolean"
+        },
+        "trust": {
+          "title": "Trust",
+          "description": "What is known of a backup. A closed list.",
+          "$ref": "#/$defs/Trust"
         }
       },
       "required": [
@@ -104,14 +153,42 @@
         "bytes_written",
         "pieces",
         "pieces_shared",
-        "verified_partitions",
-        "partitions"
+        "parts",
+        "proven",
+        "trust",
+        "damaged",
+        "take"
       ]
     },
     "ListFormat": {
       "type": "string",
       "enum": [
         "bigbrotr.backups/1"
+      ]
+    },
+    "Trust": {
+      "description": "What is known of a backup. A closed list.",
+      "oneOf": [
+        {
+          "description": "Each part came back as it was written.",
+          "type": "string",
+          "const": "proven"
+        },
+        {
+          "description": "Some parts did; the others were not read yet.",
+          "type": "string",
+          "const": "in_part"
+        },
+        {
+          "description": "A part did not come back, or a file of it is not at the target.",
+          "type": "string",
+          "const": "damaged"
+        },
+        {
+          "description": "No part was read yet.",
+          "type": "string",
+          "const": "not_proven"
+        }
       ]
     }
   }

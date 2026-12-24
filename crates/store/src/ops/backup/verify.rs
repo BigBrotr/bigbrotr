@@ -358,6 +358,16 @@ async fn act(
         let started = Instant::now();
         let mut wait = None;
         let before = proofs(lock.pg()).await?;
+        // With those that a target took no file for, when they were made.
+        for row in before.values() {
+            let row = PieceProof {
+                piece: row.piece.clone(),
+                at_ms: unix_ms(row.at),
+                ok: row.ok,
+                detail: row.detail.clone(),
+            };
+            known.add(row, unix_ms(SystemTime::now()));
+        }
         'queues: for (queue, least) in queues(&m.tables, &before, scope) {
             let mut proven = 0;
             for e in queue {
@@ -492,6 +502,8 @@ struct LastProof {
     at: SystemTime,
     cycle: i32,
     ok: bool,
+    /// The step that failed.
+    detail: Option<String>,
     /// The newest backup on which a proof passed.
     passed: Option<String>,
 }
@@ -502,7 +514,7 @@ async fn proofs(pg: &tokio_postgres::Client) -> Result<LastProofs, Error> {
     let rows = pg
         .query(
             "SELECT tbl, partition, piece, CASE WHEN proven_at <= now() THEN proven_at ELSE to_timestamp(0) END, cycle, \
-               result = 'ok', ok_backup FROM backup_proof",
+               result = 'ok', detail, ok_backup FROM backup_proof",
             &[],
         )
         .await
@@ -517,7 +529,8 @@ async fn proofs(pg: &tokio_postgres::Client) -> Result<LastProofs, Error> {
                     at: r.get(3),
                     cycle: r.get(4),
                     ok: r.get(5),
-                    passed: r.get(6),
+                    detail: r.get(6),
+                    passed: r.get(7),
                 },
             )
         })
@@ -1137,6 +1150,7 @@ mod tests {
                         at: SystemTime::UNIX_EPOCH + Duration::from_secs(seconds),
                         cycle: 1,
                         ok: n != BAD,
+                        detail: None,
                         passed: None,
                     };
                     proofs.insert((e.table.clone(), e.partition.clone()), proof);
@@ -1177,6 +1191,7 @@ mod tests {
             at: SystemTime::UNIX_EPOCH + Duration::from_millis(at(day).try_into().unwrap()),
             cycle: 3,
             ok,
+            detail: None,
             passed: passed.map(id),
         };
         let of = |rows: Vec<(&str, LastProof)>| {

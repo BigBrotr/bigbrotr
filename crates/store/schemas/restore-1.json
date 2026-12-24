@@ -13,6 +13,14 @@
         "null"
       ]
     },
+    "damaged": {
+      "title": "Damaged",
+      "description": "The parts of the backup that are damaged, and what stands in their place. The record says nothing of these months that it cannot prove, and collect asks the relays for them again.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Damaged"
+      }
+    },
     "days_marked": {
       "title": "Days marked",
       "description": "The insert days at and after the cut marked for the locators.",
@@ -32,7 +40,7 @@
     },
     "ok": {
       "title": "OK",
-      "description": "The sample check found no bad row.",
+      "description": "No part of the backup is damaged, and the sample check found no bad row.",
       "type": "boolean"
     },
     "orphans_removed": {
@@ -111,7 +119,7 @@
     },
     "tables": {
       "title": "Tables",
-      "description": "Per record table, in the order of the restore: its partitions and the rows of the manifest.",
+      "description": "Per record table, in the order of the restore: the partitions that came back and their rows.",
       "type": "array",
       "items": {
         "$ref": "#/$defs/TableRestored"
@@ -137,6 +145,7 @@
     "postgres_tables",
     "postgres_rows",
     "tables",
+    "damaged",
     "reconcile",
     "scrub",
     "orphans_removed",
@@ -203,6 +212,47 @@
       "required": [
         "checked",
         "moved_back"
+      ]
+    },
+    "Damaged": {
+      "description": "One part of the record that the backup does not give back as it was written.",
+      "type": "object",
+      "properties": {
+        "detail": {
+          "title": "Detail",
+          "description": "What the target lacks, or the step that failed: `restore`, `count`, `checksum`, with what the engine said.",
+          "type": "string"
+        },
+        "instead": {
+          "title": "Instead",
+          "description": "The older backup whose piece stands in its place; null when no older one is good: the part is empty.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "title": "Name",
+          "description": "The partition in words: `March 2026`, `before 2020`, `run 12`.",
+          "type": "string"
+        },
+        "partition": {
+          "title": "Partition",
+          "description": "The name of the partition, as the manifest has it.",
+          "type": "string"
+        },
+        "table": {
+          "title": "Table",
+          "description": "The name of the table.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "table",
+        "partition",
+        "name",
+        "detail",
+        "instead"
       ]
     },
     "PublicationOff": {
