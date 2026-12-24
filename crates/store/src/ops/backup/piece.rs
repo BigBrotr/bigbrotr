@@ -214,7 +214,8 @@ pub(crate) struct Bring<'a> {
     pub(crate) m: &'a Manifest,
     /// How often a `RESTORE` asks a target that does not answer.
     pub(crate) tries: u32,
-    /// The end of the error of a restore that failed, and not for its data: what that leaves, and the way on.
+    /// The end of the error of a target that does not answer, or no longer has the backup: what that leaves, and the way
+    /// on.
     pub(crate) left: &'a str,
     pub(crate) fix: &'a str,
 }
@@ -232,10 +233,11 @@ pub(crate) struct Brought {
 impl Bring<'_> {
     /// Brings the partition of `e` back with its chain into the table `into` of `database`, and proves it. First every
     /// file that the `RESTORE` reads, at the target (`files::damage`): ClickHouse gets no byte of a damaged piece. Then
-    /// the `RESTORE`, the count of its rows, and the checksum of every file of the parts (`CHECK TABLE`). The merges of the table are stopped first, so the count is the rows of the
-    /// piece: a merge of repeat rows (`events`, `sightings`) would lower it; the caller starts them again, or drops the
-    /// table. With `make` the table is made from the piece. Only an answer about the data of the piece is `bad`: a cancel,
-    /// and a target that does not answer, are an error, since every other partition would fare the same.
+    /// the `RESTORE`, the count of its rows, and the checksum of every file of the parts (`CHECK TABLE`). The merges of the
+    /// table are stopped first, so the count is the rows of the piece: a merge of repeat rows (`events`, `sightings`)
+    /// would lower it; the caller starts them again, or drops the table. With `make` the table is made from the piece.
+    /// Only an answer about the data of the piece is `bad`: a cancel, and a target that does not answer, are an error,
+    /// since every other partition would fare the same.
     pub(crate) async fn prove(
         &self,
         e: &TableEntry,
@@ -259,7 +261,7 @@ impl Bring<'_> {
         }
         let target = self.target.patient(self.tries);
         if let Some(what) = files::damage(&target, self.m, e).await? {
-            still_there(self.target, self.m).await?;
+            still_there(self.target, self.m, (self.left, self.fix)).await?;
             return Ok(bad(None, format!("file: {what}")));
         }
         if let Err(err) = self.restore(e, database, into, make).await {
@@ -276,7 +278,7 @@ impl Bring<'_> {
                     fix: self.fix.to_owned(),
                 });
             }
-            still_there(self.target, self.m).await?;
+            still_there(self.target, self.m, (self.left, self.fix)).await?;
             return Ok(bad(None, format!("restore: {err}")));
         }
         let at = || {
@@ -371,17 +373,17 @@ impl Bring<'_> {
 
 /// The target still holds the backup `m`. A missing file is damage only then: at a disk that is no longer mounted, or
 /// a bucket that was emptied, every file is missing.
-pub(super) async fn still_there(target: &Target, m: &Manifest) -> Result<(), Error> {
+pub(super) async fn still_there(
+    target: &Target,
+    m: &Manifest,
+    (left, fix): (&str, &str),
+) -> Result<(), Error> {
     if manifest_of(target, &m.id).await?.is_some() {
         return Ok(());
     }
     Err(Error::BackupFailed {
-        detail: format!(
-            "backup {} is no longer at the target; the partition in hand is not proven, and no backup chain is marked",
-            m.id
-        ),
-        fix: "check that the disk or the bucket of BIGBROTR_BACKUP_URL is there: bigbrotr backup list names its backups"
-            .to_owned(),
+        detail: format!("backup {} is no longer at the target; {left}", m.id),
+        fix: fix.to_owned(),
     })
 }
 

@@ -123,8 +123,12 @@ fn own(e: Error) -> Error {
 
 /// The whole command that restores the backup `id` of `from`, confirmed.
 fn command(id: &str, from: Option<&str>) -> String {
-    let from = from.map_or_else(String::new, |url| format!(" --from {}", shell_word(url)));
-    format!("bigbrotr restore {id}{from} --confirm={id}")
+    format!("bigbrotr restore {id}{} --confirm={id}", from_word(from))
+}
+
+/// The `--from` of a command on the target of this restore; empty for the one of `.env`.
+fn from_word(from: Option<&str>) -> String {
+    from.map_or_else(String::new, |url| format!(" --from {}", shell_word(url)))
 }
 
 /// The rows of `events` whose id and signature a restore computes again (start value, docs/spec/cli.md#backup).
@@ -1058,7 +1062,10 @@ impl<'a> Record<'a> {
         } else {
             (stopped(&self.of.m.id), format!("{AGAIN}: {again}"))
         };
-        let fix = format!("bigbrotr backup list: it reads the target; when it answers, {again}");
+        let fix = format!(
+            "bigbrotr backup list{}: it reads the target; when it answers, {again}",
+            from_word(self.r.from)
+        );
         let bring = Bring {
             ch,
             ids: &self.ids,

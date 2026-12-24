@@ -1098,7 +1098,7 @@ mod tests {
     // the mode of a file written here.
     #[tokio::test]
     async fn an_unreadable_file_is_damaged() {
-        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::fs::OpenOptionsExt;
         let of = |root: &Path| Target::File {
             root: root.to_owned(),
             url: String::new(),
@@ -1106,11 +1106,13 @@ mod tests {
         let mem = of(Path::new("/proc/self"));
         let mem = mem.read_into("mem", Vec::new()).await.unwrap();
         assert!(matches!(mem, Found::Unreadable(_)));
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let name = format!("../../target/{}", crate::testkit::fresh_name());
-        std::fs::write(folder.join(&name), b"x").unwrap();
-        std::fs::set_permissions(folder.join(&name), std::fs::Permissions::from_mode(0o0)).unwrap();
-        let closed = of(folder).read_into(&name, Vec::new()).await;
+        let folder = std::env::temp_dir();
+        let name = format!("bigbrotr-closed-{}", std::process::id());
+        let mut closed = std::fs::OpenOptions::new();
+        let made = closed.write(true).create_new(true).mode(0o0);
+        made.open(folder.join(&name)).unwrap();
+        // Nothing between the file and its removal can fail the test.
+        let closed = of(&folder).read_into(&name, Vec::new()).await;
         std::fs::remove_file(folder.join(&name)).unwrap();
         assert!(
             closed

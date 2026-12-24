@@ -2276,8 +2276,10 @@ async fn interrupted_restore_says_what_it_left() {
 // the restore, and does not hold it for the 83 min that ClickHouse tries by itself. The collection of the restore gets an
 // address that refuses the connection once the plan is there: exit 1, and the error is one of the restore: it names the
 // partition, the answer, that nothing of the backup stays, the command that reads the target and the one that restores,
-// with no byte of the secret. It ends at the first table with no month, so the same command then restores all. Source of
-// truth: the address set here, where nothing listens, and the rows of A.
+// with no byte of the secret. It ends at the first table with no month, so the same command then restores all. A backup
+// that is gone from the target at a month (a disk that was taken away) is no damage: the restore ends, and says that it
+// starts from the beginning. Source of truth: the address set here, where nothing listens, the files removed here, the
+// rows of A, and the golden problem of the type.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_target_that_goes_away_ends_the_restore() {
     let a = TempDb::new().await;
@@ -2329,6 +2331,41 @@ async fn a_target_that_goes_away_ends_the_restore() {
     let count = "SELECT count() FROM events";
     let count = b.clickhouse().query(count).fetch_one::<u64>().await;
     assert_eq!(count.unwrap(), 5);
+
+    // The backup is gone at a month: the tables with no month are in, so this record can only start again.
+    let m = manifest(&target, &backup.id).await;
+    let month = m.tables.iter().find(|e| e.table == "events").unwrap();
+    let gone = [
+        format!("{}/.backup", month.piece),
+        format!("backups/{}/BACKUP.json", m.id),
+    ];
+    let c = TempDb::unmigrated().await;
+    let user = User::new(&c, &secrets);
+    let users = [user.name.as_str()];
+    let r = plan_of(&backup.id, &secrets, &users, &toml);
+    let mut away = |_: &Plan| {
+        let delete = async {
+            for file in &gone {
+                target.delete(file).await.unwrap();
+            }
+        };
+        tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(delete));
+    };
+    let e = restore::run_until(c.store(), &target, &r, &mut away, pending())
+        .await
+        .unwrap_err();
+    let Error::RestoreFailed { detail, fix } = &e else {
+        panic!("{e:?}")
+    };
+    // The golden problem of this type is this one.
+    let golden = include_str!("../../../core/tests/problems.jsonl").lines();
+    let mut golden = golden.map(|line| serde_json::from_str::<Value>(line).unwrap());
+    let golden = golden
+        .find(|p| p["type"] == "/docs/problems#restore-failed")
+        .unwrap();
+    let of_golden = |text: &str| text.replace(&backup.id, "2027-05-16T0911Z");
+    assert_eq!(golden["detail"], of_golden(detail));
+    assert_eq!(golden["fix"], serde_json::json!([of_golden(fix)]));
     clean(&target).await;
 }
 

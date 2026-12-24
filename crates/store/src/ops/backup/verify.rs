@@ -69,6 +69,11 @@ pub const TIME: Duration = Duration::from_secs(3_600);
 /// The PostgreSQL schema that a step loads the files into, in the database of the store.
 pub const PG_SCRATCH: &str = "bigbrotr_verify";
 
+/// What a target that does not answer, or no longer has the backup, leaves of a proof, and the way on (`Bring::left`).
+const LEFT: &str = "it is not proven, and no backup chain is marked";
+const FIX: &str =
+    "bigbrotr backup list: it reads the target; when it answers, bigbrotr backup verify";
+
 /// The drop of the scratch database passes the engine's 50 GB limit: a restored month is larger
 /// (docs/spec/data.md#drop-limits).
 pub(crate) const NO_DROP_LIMIT: &str =
@@ -445,7 +450,7 @@ async fn act(
             }
         }
         if !doc.config_missing.is_empty() {
-            still_there(target, m).await?;
+            still_there(target, m, (LEFT, FIX)).await?;
         }
         doc.ok &= doc.postgres.iter().all(|p| p.ok)
             && doc.config_missing.is_empty()
@@ -745,8 +750,8 @@ impl Scratch {
             target,
             m,
             tries: VERIFY_TRIES,
-            left: "it is not proven, and no backup chain is marked",
-            fix: "bigbrotr backup list: it reads the target; when it answers, bigbrotr backup verify",
+            left: LEFT,
+            fix: FIX,
         };
         let brought = bring.prove(e, &self.database, &e.table, true).await;
         if !matches!(&brought, Ok(Brought { rows: Some(_), .. })) && safe_segment(&e.table) {
@@ -832,7 +837,7 @@ async fn postgres(
         files.push((f, target.get(&m.path_of(f)).await?));
     }
     if files.iter().any(|(_, bytes)| bytes.is_none()) {
-        still_there(target, m).await?;
+        still_there(target, m, (LEFT, FIX)).await?;
     }
     pg.batch_execute("BEGIN")
         .await
