@@ -982,6 +982,8 @@ impl Written {
             let days: BTreeSet<u16> = raised.map(|b| first_ins(&b.row, &self.found)).collect();
             marks.extend(days.into_iter().map(|d| (Locator::Tags, d)));
         }
+        // The order of `mark_days`, so no two transactions that mark the same days wait in a cycle.
+        marks.sort_unstable_by_key(|&(table, ins)| (ins, table.as_str()));
         marks
     }
 
@@ -1298,24 +1300,31 @@ impl Writer {
     }
 
     /// Reads the keys of the `Unsure` bodies of `epoch`, sealed and not sent yet, as its journal row says which of them
-    /// arrive; then takes its number and writes that row, in one transaction on the connection of the collect lock
-    /// (`open_epoch::take_with_journal`). Its time is in the chain time of the epoch. An
-    /// error leaves the epoch with no number: nothing of it was sent, and the next take first deletes the rows that a
-    /// lost answer can have left. `CollectLocked` when another writer has a journal row under the number.
+    /// arrive; then takes its number, on the connection of the collect lock. An epoch of live writes that row in the
+    /// same transaction, for one commit (`open_epoch::take_with_journal`); one of history writes it after
+    /// (`write_journal`), because it can hold 77 MB, and live would wait for the lock of the numbers meanwhile. The time
+    /// is in the chain time of the epoch. An error leaves the epoch with no number: nothing of it was sent, and the next
+    /// take first deletes the rows that a lost answer can have left. `CollectLocked` when another writer has a journal
+    /// row under the number.
     pub(crate) async fn take_number(&mut self, epoch: &mut Epoch) -> Result<(), Error> {
         epoch.check()?;
         let start = Instant::now();
         let found = self.unsure_found(epoch, &self.metrics).await?;
-        let journal = epoch.journal(&found);
+        let journaled = self.lane == Lane::Live;
         let mut connection = self.pg.lock().await;
         let pg = connection.client().await?;
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
-        let (number, own) = timed(
-            &self.metrics,
-            self.lane.as_str(),
-            "open_epoch",
-            open_epoch::take_with_journal(pg, self.lane, epoch.sealed_ms, journal.as_ref()),
-        )
+        let (number, own) = timed(&self.metrics, self.lane.as_str(), "open_epoch", async {
+            if journaled {
+                let journal = epoch.journal(&found);
+                open_epoch::take_with_journal(pg, self.lane, epoch.sealed_ms, journal.as_ref())
+                    .await
+            } else {
+                let writer = BodyWriter::Collect(self.lane);
+                let taken = open_epoch::take(pg, writer, epoch.sealed_ms, &[]).await;
+                taken.map(|number| (number, true))
+            }
+        })
         .await
         .inspect_err(|_| connection.reset())?;
         if !own {
@@ -1324,7 +1333,7 @@ impl Writer {
         epoch.number = number;
         self.written = Some(Written {
             steps: start.elapsed(),
-            journaled: true,
+            journaled,
             found,
             asked: true,
             ..Written::new(number)
@@ -1529,8 +1538,8 @@ impl Writer {
         }
         // Before any row of the epoch: the writer of collect holds the collect lock on its connection now.
         self.pg.lock().await.client().await?;
-        // The journal row goes on the connection of the lock, before any body, at each attempt that sends a row, the
-        // first time with the number: a writer that finds the lock taken, or its lock session ended, sends no row of
+        // The journal row goes on the connection of the lock, before any body, at each attempt that sends a row, that of
+        // live the first time with the number: a writer that finds the lock taken, or its lock session ended, sends no row of
         // the epoch. The same row again changes nothing. The copies are skipped by the copied sets.
         let journaled = std::mem::take(&mut w.journaled);
         let lane = self.lane.as_str();

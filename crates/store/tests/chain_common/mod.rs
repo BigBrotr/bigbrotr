@@ -18,6 +18,7 @@ use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId,
 use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
+use bigbrotr_store::pg::rows::marked_day::Locator;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Ack, Acked, Change, Cold, ColdBytes, CursorMove, Epoch, Hot, Retention, SessionMethod,
@@ -300,6 +301,29 @@ pub(crate) async fn ch_count(db: &TempDb, sql: &str) -> u64 {
 
 pub(crate) async fn pg_count(db: &TempDb, sql: &str) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+}
+
+/// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
+pub(crate) async fn above_300_parts(db: &TempDb, table: Locator) {
+    let ch = db.clickhouse();
+    let table = table.as_str();
+    ch.query(&format!("SYSTEM STOP MERGES {table}"))
+        .execute()
+        .await
+        .unwrap();
+    let columns = match table {
+        "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
+        "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
+        "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
+        _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
+    };
+    ch.query(&format!(
+        "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
+         max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
+    ))
+    .execute()
+    .await
+    .unwrap();
 }
 
 /// `sightings_without_event`: a sighting whose id has no body (docs/spec/data.md#write-chain).

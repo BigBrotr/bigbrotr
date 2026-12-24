@@ -1016,29 +1016,6 @@ mod chain {
 
     const LOCATORS: [Loc; 4] = [Loc::IdIndex, Loc::Tags, Loc::ByTime, Loc::ByAuthor];
 
-    /// Stops the merges of `table` and gives it 301 parts in one partition, one per insert block.
-    async fn above_300_parts(db: &TempDb, table: Loc) {
-        let ch = db.clickhouse();
-        let table = table.as_str();
-        ch.query(&format!("SYSTEM STOP MERGES {table}"))
-            .execute()
-            .await
-            .unwrap();
-        let columns = match table {
-            "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
-            "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
-            _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
-        };
-        ch.query(&format!(
-            "INSERT INTO {table} SELECT {columns} FROM numbers(301) SETTINGS max_block_size = 1, \
-             max_insert_block_size = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 0"
-        ))
-        .execute()
-        .await
-        .unwrap();
-    }
-
     // Property: `by_arrival` has one row for every body row of every acknowledged epoch, under the number of that epoch,
     // and no other row, while each other locator skips its insert (above 300 parts in a partition) and `by_arrival` has
     // as many parts itself; `marked_day` has the days of the four and nothing of `by_arrival`. The epochs: new bodies of

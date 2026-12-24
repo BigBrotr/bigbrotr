@@ -23,6 +23,7 @@ mod chain {
     use bigbrotr_store::chain::{self, Inputs, Item, Rows};
     use bigbrotr_store::dedupe::Recent;
     use bigbrotr_store::metrics::StoreMetrics;
+    use bigbrotr_store::pg::rows::marked_day::Locator;
     use bigbrotr_store::pg::rows::open_epoch;
     use bigbrotr_store::writer::{Acked, Hot, Writer};
     use tokio::sync::{mpsc, watch};
@@ -193,7 +194,7 @@ mod chain {
     // Property: a chain of the bulk lane that is held, first in ClickHouse before its bodies and then in PostgreSQL
     // inside its transaction, holds no epoch of the live lane: for 30 s on the clock of the live lane each of its
     // epochs is acknowledged with its rows, under a number above the held one, and the walk by arrival ends below the
-    // held number. The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both
+    // held number; a row that both transactions write, the mark of a skipped locator, is no wait either. The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both
     // lanes no live epoch is acknowledged before the first hold ends. Source of truth: the locks that this test holds,
     // the rows of both engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
     #[tokio::test]
@@ -234,7 +235,9 @@ mod chain {
         }
         assert!(!sighted(&db, of_bulk, relays[0]).await);
 
-        // The transaction of the bulk epoch waits for its journal row, after every other row that it writes.
+        // The transaction of the bulk epoch waits for its journal row, after the rows that are its alone. Each lane
+        // marks the insert day of `id_index`, which it skips: the bulk one holds no mark while it waits.
+        above_300_parts(&db, Locator::IdIndex).await;
         let (holder, connection) =
             tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
                 .await
@@ -248,9 +251,18 @@ mod chain {
             .unwrap();
         release.send(()).unwrap();
         waiting(&db).await;
+        // The limit of the bulk transaction would end such a wait, so its end alone tells nothing.
+        let marks_wait = async || {
+            let sql = "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() \
+                       AND wait_event_type = 'Lock' AND query LIKE 'INSERT INTO marked_day%'";
+            while pg_count(&db, sql).await == 0 {}
+        };
         let mut last = 0;
         for e in second {
-            last = live(&mut both, e).await;
+            last = tokio::select! {
+                epoch = live(&mut both, e) => epoch,
+                () = marks_wait() => panic!("live waits for a mark of the bulk lane"),
+            };
         }
 
         let mut acks = both.acks.bulk.clone();
@@ -263,6 +275,49 @@ mod chain {
         assert_eq!(end, Some(last));
         drop(both.rows);
         both.run.await.unwrap().unwrap();
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: while the journal row of an epoch of history is written, which takes the longer the more bodies it has,
+    // live takes its numbers and acknowledges its epochs; no body of the bulk epoch is stored before that row is. A row
+    // written in the transaction of the number holds the lock of the numbers, and the live epoch waits. Source of
+    // truth: the hold of this test on each journal row of two bodies, and the rows of both engines by SQL.
+    #[tokio::test]
+    async fn live_does_not_wait_for_the_journal_of_bulk() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(3);
+        let (of_live, of_bulk) = events.split_first().unwrap();
+        let pg = db.postgres();
+        pg.batch_execute(
+            "CREATE FUNCTION hold() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+               IF NEW.n = 2 THEN PERFORM pg_advisory_xact_lock(7); END IF; RETURN NEW; END $$; \
+             CREATE TRIGGER hold BEFORE INSERT ON epoch_journal FOR EACH ROW EXECUTE FUNCTION hold(); \
+             SELECT pg_advisory_lock(7)",
+        )
+        .await
+        .unwrap();
+        let mut both = Both::start(db.writers().await, SEAL_MS);
+        for e in of_bulk {
+            let copy = copy(e, relays[0], SEAL_MS);
+            both.send(Item::Copy(copy, Seen::New, permit_of(Lane::Bulk)));
+        }
+        both.due(Lane::Bulk).await;
+        waiting(&db).await;
+        let copy = copy(of_live, relays[1], SEAL_MS);
+        both.send(Item::Copy(copy, Seen::New, permit_of(Lane::Live)));
+        both.epoch(Lane::Live).await;
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 1);
+        assert_eq!(open_of_bulk(&db).await.len(), 1);
+
+        pg.batch_execute("SELECT pg_advisory_unlock(7)")
+            .await
+            .unwrap();
+        let mut acks = both.acks.bulk.clone();
+        acks.wait_for(Option::is_some).await.unwrap();
+        drop(both.rows);
+        both.run.await.unwrap().unwrap();
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 3);
         assert_eq!(broken(&db).await, []);
     }
 

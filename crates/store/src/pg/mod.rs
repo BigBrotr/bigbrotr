@@ -1475,6 +1475,11 @@ pub(crate) async fn commit_epoch(
         deleted += part.len();
     }
     sent.deleted = deleted;
+    seen::add(pg, lane, added).await?;
+    // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
+    end_journal(pg, epoch, journal).await?;
+    open_epoch::acknowledged(pg, ack.epoch).await?;
+    // Last, the rows that the other lane writes too: it waits for one of them no longer than this COMMIT takes.
     for &(table, ins) in marks {
         marked_day::mark(pg, table, i32::from(ins), epoch.sealed_at()).await?;
     }
@@ -1483,11 +1488,7 @@ pub(crate) async fn commit_epoch(
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
-    seen::add(pg, lane, added).await?;
     level_raise::add_late(pg, richer).await?;
-    // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
-    end_journal(pg, epoch, journal).await?;
-    open_epoch::acknowledged(pg, ack.epoch).await?;
     pg.batch_execute("COMMIT").await.map_err(pg_error(at))?;
     Ok(deleted)
 }
