@@ -43,18 +43,20 @@ const WANT_STATEMENT_IDS: usize = 10_000;
 
 /// The settings of the PostgreSQL server of an installation from its part of `memory`, in bytes
 /// (docs/spec/deploy.md#sizing): an eighth for the buffers of every session together, because each session has memory of
-/// its own beside them; a 16th for a `VACUUM`, a 64th for one sort or hash. The defaults are of a server of no known
-/// size: three autovacuum workers with 64 MB each, and a hundred sessions, are more than the part. A session past the
-/// last one is refused, where one more would make the kernel end them all.
-pub fn server_settings(part: u64) -> [(&'static str, String); 7] {
+/// its own beside them; a 16th for a `VACUUM`, a 256th for one sort or hash, so that a large one in every session at once
+/// fits too. The defaults are of a server of no known size: three autovacuum workers with 64 MB each, and a hundred
+/// sessions, are more than the part. A session past the last one is refused, where one more would make the kernel end
+/// them all.
+pub fn server_settings(part: u64) -> [(&'static str, String); 8] {
     [
         ("shared_buffers", format!("{}MB", part / 8 / (1 << 20))),
         (
             "maintenance_work_mem",
             format!("{}kB", part / 16 / (1 << 10)),
         ),
-        ("work_mem", format!("{}kB", part / 64 / (1 << 10))),
-        ("max_connections", "60".to_owned()),
+        ("work_mem", format!("{}kB", part / 256 / (1 << 10))),
+        ("hash_mem_multiplier", "1".to_owned()),
+        ("max_connections", "50".to_owned()),
         ("autovacuum_max_workers", "2".to_owned()),
         ("max_parallel_workers_per_gather", "0".to_owned()),
         ("jit", "off".to_owned()),

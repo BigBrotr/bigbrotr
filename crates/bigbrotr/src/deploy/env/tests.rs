@@ -31,10 +31,10 @@ fn planned(keys: &str, machine: u64) -> Result<Vec<Planned>, Refusal> {
 /// the machine is refused. Source of truth: the numbers here, computed by hand from that table.
 #[test]
 fn engine_settings_follow_the_machine() {
-    // 256 MiB: an eighth, a 16th and a 64th.
+    // 256 MiB: an eighth, a 16th and a 256th.
     const POSTGRES: &str = "  postgres:\n    command: [postgres, -c, shared_buffers=32MB, -c, maintenance_work_mem=16384kB, \
-                            -c, work_mem=4096kB, -c, max_connections=60, -c, autovacuum_max_workers=2, \
-                            -c, max_parallel_workers_per_gather=0, -c, jit=off]\n";
+                            -c, work_mem=1024kB, -c, hash_mem_multiplier=1, -c, max_connections=50, \
+                            -c, autovacuum_max_workers=2, -c, max_parallel_workers_per_gather=0, -c, jit=off]\n";
     let of = |files: &[Planned], path: &str| -> String {
         let file = files.iter().find(|f| f.path == path);
         file.unwrap_or_else(|| panic!("{path}")).text.clone()
@@ -113,7 +113,7 @@ fn engine_settings_follow_the_machine() {
     for setting in [
         "shared_buffers=128MB",
         "maintenance_work_mem=65536kB",
-        "work_mem=16384kB",
+        " work_mem=4096kB",
     ] {
         assert!(compose.contains(setting), "{setting}: {compose}");
     }
