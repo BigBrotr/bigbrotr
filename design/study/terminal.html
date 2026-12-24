@@ -554,7 +554,7 @@ unknown  not asked: no ok session covers that time yet
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 33fbeee7 <span class="dim">·</span> 2 keys set, every other one a default
+file        hash d465eeca <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -576,9 +576,12 @@ traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event <span class="dim">·</span> history about 673 GB once
-            then about 44 GB a month <span class="dim">·</span> history guard in about 4 years
+estimate    about 436 to 481 B per event <span class="dim">·</span> history about 610 to 673 GB once
+            then about 40 to 44 GB a month <span class="dim">·</span> history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month
@@ -594,7 +597,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:53
+  memory        11GB                                      bigbrotr.toml:54
 <span class="p">$</span> bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -667,7 +670,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 33fbeee7 · 2 keys set, every other one a default
+file        hash d465eeca · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -689,9 +692,12 @@ traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event · history about 673 GB once
-            then about 44 GB a month · history guard in about 4 years
+estimate    about 436 to 481 B per event · history about 610 to 673 GB once
+            then about 40 to 44 GB a month · history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month
@@ -707,7 +713,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:53
+  memory        11GB                                      bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -780,7 +786,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash 33fbeee7 | 2 keys set, every other one a default
+file        hash d465eeca | 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -802,9 +808,12 @@ traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
-estimate    about 481 B per event | history about 673 GB once
-            then about 44 GB a month | history guard in about 4 years
+estimate    about 436 to 481 B per event | history about 610 to 673 GB once
+            then about 40 to 44 GB a month | history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+large       contents above 16 KiB of kinds that people do not read:
+            about 63 GB of history, then 4.1 GB a month (estimate)
+            to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
             memory 0.65 GB of the clickhouse share 5.49 GB,
             for 13 GB of text in a month
@@ -820,7 +829,7 @@ files       .env generated block matches
 [collect]
   relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:53
+  memory        11GB                                      bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -947,10 +956,12 @@ To try it small first, answer 2 with 20 relays, then 7d.
     4 nothing: measure relays only                           —        — [1]
   → full <span class="dim">·</span> the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 673 GB once, then 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
@@ -962,7 +973,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 summary
   relays    discovered <span class="dim">·</span> 1,812 now
   store     full <span class="dim">·</span> provenance all <span class="dim">·</span> encrypted content not stored
-  history   all <span class="dim">·</span> about 673 GB once, then about 44 GB a month
+  history   all <span class="dim">·</span> about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -974,7 +985,7 @@ summary
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 319c7c37
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 74674fa4
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
 <span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1014,10 +1025,12 @@ To try it small first, answer 2 with 20 relays, then 7d.
     4 nothing: measure relays only                           —        — [1]
   → full · the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  → 1.4 billion events: about 673 GB once, then 44 GB a month
+  → 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
@@ -1029,7 +1042,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
-  history   all · about 673 GB once, then about 44 GB a month
+  history   all · about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -1041,7 +1054,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 319c7c37
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 74674fa4
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1081,10 +1094,12 @@ To try it small first, answer 2 with 20 relays, then 7d.
     4 nothing: measure relays only                           -        - [1]
   -&gt; full | the content of the encrypted kinds is not stored
     to keep it: --encrypted full (646 B per event, 59 GB a month)
+    45 of the 481 B are large contents that people do not read
+    to leave them out: --content-max 16KiB
 
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
-  -&gt; 1.4 billion events: about 673 GB once, then 44 GB a month
+  -&gt; 1.4 billion events: about 610 to 673 GB once, then 40 to 44 GB a month
     text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
@@ -1096,7 +1111,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
 summary
   relays    discovered | 1,812 now
   store     full | provenance all | encrypted content not stored
-  history   all | about 673 GB once, then about 44 GB a month
+  history   all | about 610 to 673 GB once, then about 40 to 44 GB a month
   disk      history guard in about 4 years (estimate)
             text index about 120 GB once, then about 7.8 GB a month
             none with --search off
@@ -1108,7 +1123,7 @@ summary
   setup     backup none | notify off | heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 319c7c37
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 74674fa4
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
 + wrote secrets/        6 engine passwords and the identity key, mode 0600

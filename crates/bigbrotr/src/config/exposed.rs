@@ -71,9 +71,11 @@ pub(crate) struct ProxyPlan {
 
 /// The line `events`, in its lines on a terminal. No key changes what is served of a marked event
 /// (docs/spec/config.md#marked).
-pub(crate) const MARKED: [&str; 2] = [
+pub(crate) const MARKED: [&str; 4] = [
     "marked deleted, vanished or expired: served as they are",
     "stored, with their marks",
+    "To take their content out:",
+    "bigbrotr prune --marked --to lean",
 ];
 
 /// The events that the archive relay gives to a party of them alone (docs/spec/api.md#restricted-events), and the pages

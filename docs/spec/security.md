@@ -263,7 +263,7 @@ Release: v0.3.
 - `cargo audit` on every push to `dev` (T2). An advisory opens an issue at once.
 - `unsafe_code = "forbid"` in the workspace.
 - Engine users have least privilege: `collect` SELECT and INSERT on `bigbrotr`, never a delete (a crash between two chain steps is repaired from the epoch journal, [flow.md#epoch](flow.md#epoch)); `census` INSERT only on its tables; `reader` and `reader_public` SELECT only, under their profiles; `canon_loader` SELECT on `bigbrotr.relay_canon` only, from inside the ClickHouse container only; `admin` only for `migrate`, `maintain` and restore.
-- The release workflow is the only place that builds release artefacts, from a commit whose T2 run is green, without `test-dial`.
+- The release workflow is the only place that builds release artefacts, from a commit whose T2 run is green, without `test-dial`. A build runs the code of every dependency (build scripts and macros), so the jobs that build have a token that only reads; one other job, which compiles nothing, publishes and signs. Its actions are pinned by commit. Test: `release::release_jobs`.
 - Each release attaches `SHA256SUMS`, and `bigbrotr upgrade` checks `compose.yaml` against it; from v0.7 every binary, `compose.yaml` and the image also carry an SBOM (SPDX JSON) and a build provenance attestation (GitHub artifact attestations, Sigstore), verifiable with `gh attestation verify` ([deploy.md#signed-releases](deploy.md#signed-releases)).
 - From v1.0, the one exception to "no patch releases" is a serious security or data-loss defect ([deploy.md#upgrade](deploy.md#upgrade)).
 

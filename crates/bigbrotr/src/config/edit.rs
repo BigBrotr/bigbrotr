@@ -14,7 +14,7 @@ use serde_json::Value;
 
 use super::keys::{KEYS, Key};
 use super::kinds::{Kinds, Left, class_name, level_name, rank, runs};
-use super::{Checked, Config, Directory};
+use super::{Checked, Config, Directory, size};
 use crate::render::form::{about_bytes, first_items, thousands};
 
 /// One key whose value changes.
@@ -119,6 +119,7 @@ pub(crate) fn changes(
         let mut effects = match (&before, &after) {
             (Some(before), Some(after)) => moved(before, after),
             _ if path == ACCESS => vec![reads(&now.serve)],
+            _ if path == CONTENT_MAX => limited(was.kinds.content_max, now.kinds.content_max),
             _ => Vec::new(),
         };
         // A change of `access` says it on its own line.
@@ -146,9 +147,35 @@ pub(crate) fn changes(
 }
 
 const ACCESS: &str = "serve.access";
+const CONTENT_MAX: &str = "collect.content_max";
 const SURFACES: &str = "serve.surfaces";
 /// The engines whose limits are shares of `memory` (docs/spec/config.md#shares).
 const ENGINES: &str = "ClickHouse and PostgreSQL";
+
+/// What another `content_max` does with new events and with those that are stored (docs/spec/config.md#content-max).
+fn limited(was: Option<u32>, now: Option<u32>) -> Vec<Effect> {
+    let mut said = match now {
+        Some(most) => vec![effect(
+            format!(
+                "a new event of a kind that people do not read, with more than {} of content, is stored without it",
+                size::text(most.into())
+            ),
+            None,
+        )],
+        None => vec![effect(
+            "new events are stored with any content".to_owned(),
+            None,
+        )],
+    };
+    said.push(match was {
+        Some(was) if now.is_none_or(|now| now > was) => effect(
+            "events already stored without it stay so. To ask the relays for it:".to_owned(),
+            Some("bigbrotr refetch --kinds 0-65535".to_owned()),
+        ),
+        _ => effect("the content that is stored stays".to_owned(), None),
+    });
+    said
+}
 
 /// Who reads with the new `access` and the new `surfaces` (docs/spec/config.md#serve).
 fn reads(serve: &Settings) -> Effect {

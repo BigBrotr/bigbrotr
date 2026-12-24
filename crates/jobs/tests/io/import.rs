@@ -11,8 +11,10 @@ use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::nip19::Input;
+use bigbrotr_core::permit::{Pool, PoolKind};
 use bigbrotr_core::policy::Selector;
-use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
+use bigbrotr_core::verify::admit;
+use bigbrotr_core::{EventId, Kind, KindPolicy, Level, Method, Received, RelayId, SessionId};
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::io::import::report::{
@@ -639,6 +641,53 @@ fn levels() -> KindPolicy {
         Level::Full,
     )
     .unwrap()
+}
+
+// Property: with `content_max` an import gives each event the level that collect gives it: `full` up to the limit,
+// `lean` above it, and `full` at any size for a kind that people read. Source of truth: `verify::admit`, the admission
+// of collect, on the same lines, and the lengths written here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_large_content_as_collect_stores_it() {
+    let here = Here::new().await;
+    let policy = KindPolicy::new(&[], Level::Full).unwrap();
+    let policy = policy.with_content_max(Some(1_024));
+    let of = |at, kind, len: usize| stored(1, NOV + at, kind, &[], &"a".repeat(len), CUT);
+    let events = [
+        of(0, 1, 1_025),
+        of(1, 30_078, 1_023),
+        of(2, 30_078, 1_024),
+        of(3, 30_078, 1_025),
+    ];
+    let dump = here.file("dump.jsonl");
+    write_dump(&dump, &events.each_ref().map(line));
+    here.run_as(here.cmd(&dump, Some("archive")), &policy, &mut |_| {})
+        .await
+        .unwrap();
+    let sql = "SELECT concat(toString(kind), ' ', level, ' ', toString(content_len), ' ', toString(length(content))) \
+               FROM events";
+    let want = [
+        "1 full 1025 1025",
+        "30078 full 1023 1023",
+        "30078 full 1024 1024",
+        "30078 lean 1025 0",
+    ];
+    assert_eq!(lines(&here.db, sql).await, want);
+    let pool = Pool::new(1 << 20, 1 << 20, 1 << 20);
+    for (e, want) in events.iter().zip(want) {
+        let received = Received {
+            relay: RelayId(1),
+            session: SessionId(1),
+            method: Method::Live,
+            raw: line(e).into_bytes().into(),
+            recv_ms: 0,
+            permit: pool.try_take(PoolKind::Live, 1).unwrap(),
+        };
+        let level = admit(&received, &policy, 1 << 19, |_| None)
+            .unwrap()
+            .level();
+        let level = format!(" {level:?} ").to_lowercase();
+        assert!(want.contains(&level), "{want}");
+    }
 }
 
 // Property: each line of a dump ends in one counter: new at the level of its kind here, known (in the record before, or

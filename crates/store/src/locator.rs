@@ -26,6 +26,8 @@ pub struct Look {
     days: Vec<i32>,
     /// What the last rebuild wrote, and when: at its start and at its end. `None` before the first one.
     rebuild: Option<(State, SystemTime)>,
+    /// The last insert day that `by_arrival` no longer holds.
+    gone: Option<i32>,
 }
 
 /// A locator that can lack rows of stored events.
@@ -45,8 +47,18 @@ impl Look {
         Ok(Look {
             locator,
             days: marks.map(|m| m.ins).collect(),
-            rebuild: row.map(|r| (r.state, r.updated)),
+            rebuild: row.as_ref().map(|r| (r.state, r.updated)),
+            gone: row
+                .filter(|_| locator == Locator::ByArrival)
+                .map(|r| r.rolled)
+                .filter(|day| *day > 0),
         })
+    }
+
+    /// The first epoch number whose rows `by_arrival` holds, as maintain removed those before it; `None`: it holds all.
+    pub fn first_kept(&self) -> Option<u64> {
+        let day = u64::try_from(self.gone?).ok()? + 1;
+        Some(day * 86_400_000)
     }
 
     /// `Err` when the locator can lack rows at this look.
@@ -62,11 +74,11 @@ impl Look {
     }
 
     /// Whether a row that a read between this look and the `later` one missed is the row of no stored event: `Ok` when
-    /// the locator was complete at both looks and no rebuild ran between them.
+    /// the locator was complete at both looks, and between them no rebuild ran and no week of `by_arrival` went.
     pub fn proves_miss(&self, later: &Look) -> Result<(), Incomplete> {
         self.complete()?;
         later.complete()?;
-        if self.rebuild == later.rebuild {
+        if (self.rebuild, self.gone) == (later.rebuild, later.gone) {
             return Ok(());
         }
         Err(Incomplete {
@@ -122,6 +134,7 @@ mod tests {
             locator: Locator::Tags,
             days: days.to_vec(),
             rebuild: rebuild.map(|(state, at)| (state, UNIX_EPOCH + Duration::from_secs(at))),
+            gone: None,
         }
     }
 

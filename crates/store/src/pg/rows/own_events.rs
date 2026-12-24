@@ -464,7 +464,10 @@ pub async fn signer(c: &impl GenericClient) -> Result<Option<[u8; 32]>, Error> {
 }
 
 /// Those of `pubkeys` that sign the events of the monitor.
-pub async fn signers(c: &impl GenericClient, pubkeys: &[[u8; 32]]) -> Result<Vec<[u8; 32]>, Error> {
+pub async fn monitor_signers(
+    c: &impl GenericClient,
+    pubkeys: &[[u8; 32]],
+) -> Result<Vec<[u8; 32]>, Error> {
     let at = "read the keys of the own events";
     let pubkeys: Vec<&[u8]> = pubkeys.iter().map(|k| &k[..]).collect();
     c.query(
@@ -577,4 +580,19 @@ pub async fn versions(
         })
     })
     .collect()
+}
+
+/// The keys that signed an own event, of every publication.
+pub async fn signers(c: &impl GenericClient) -> Result<Vec<[u8; 32]>, Error> {
+    let at = "read the keys of the own events";
+    let rows = c
+        .query(
+            "SELECT DISTINCT pubkey FROM own_events ORDER BY pubkey",
+            &[],
+        )
+        .await
+        .map_err(pg_error(at))?;
+    rows.iter()
+        .map(|r| get::<Id>(r, 0, at).map(|id| id.0))
+        .collect()
 }

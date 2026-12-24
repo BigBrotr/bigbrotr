@@ -86,7 +86,7 @@ pub(crate) fn access(read: &Read) -> Option<&'static str> {
             prefix => Some(prefix.label()),
         },
         ReadEnd::Silent | ReadEnd::Broken => challenge,
-        ReadEnd::RefusedNotice | ReadEnd::Paused => None,
+        ReadEnd::RefusedNotice(_) | ReadEnd::Paused => None,
     }
 }
 
@@ -94,7 +94,7 @@ pub(crate) fn access(read: &Read) -> Option<&'static str> {
 mod tests {
     #![allow(clippy::unwrap_used)]
 
-    use bigbrotr_core::refusal::Pause;
+    use bigbrotr_core::refusal::{Pause, RateWord, Refusal};
     use bigbrotr_net::dial::Dns;
 
     use super::*;
@@ -194,7 +194,14 @@ mod tests {
                 Some(Step1::NoResult),
             ),
             (read(closed(""), 0, false), Some(Step1::NoResult)),
-            (read(ReadEnd::RefusedNotice, 0, true), Some(Step1::NoResult)),
+            (
+                read(
+                    ReadEnd::RefusedNotice(Refusal::Notice(RateWord::Rate)),
+                    0,
+                    true,
+                ),
+                Some(Step1::NoResult),
+            ),
             (read(ReadEnd::Silent, 0, false), Some(Step1::NoResult)),
             (read(ReadEnd::Broken, 0, false), Some(Step1::NoResult)),
             (read(ReadEnd::Paused, 0, false), None),

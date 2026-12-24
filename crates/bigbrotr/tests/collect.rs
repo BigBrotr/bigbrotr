@@ -33,6 +33,8 @@ mod live;
 mod memory;
 #[path = "collect/pause.rs"]
 mod pause;
+#[path = "collect/real.rs"]
+mod real;
 #[path = "collect/relays.rs"]
 mod relays;
 #[path = "collect/served.rs"]

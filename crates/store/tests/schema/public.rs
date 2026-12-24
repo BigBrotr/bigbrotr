@@ -317,7 +317,7 @@ fn public_reader_is_the_one_of_the_spec() {
             })
             .map(|s| {
                 s.replace("BY {password:String}", "BY '…'")
-                    .replace("{public_threads:UInt64}", "7")
+                    .replace("{quarter_threads:UInt64}", "7")
                     .replace("{restricted_kinds}", "4, 78, 1059, 30078")
             })
             .collect()

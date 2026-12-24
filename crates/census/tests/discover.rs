@@ -263,6 +263,48 @@ async fn caps() {
     run.stop().await;
 }
 
+// Property: an import that a person stopped, its job row `running` and its lock free, stops no discovery pass, as
+// `census` or as `reader`, the login of `relay discover`: neither may read `system.processes`. With an open number of
+// it, whose insert can still land, a pass takes no link of a day that the import can still write: none from the day of
+// its last acknowledged block on. With no open number a pass takes the links of each day that has ended. Source of
+// truth: docs/spec/statistics.md#day-job, docs/spec/census.md#sources, and the insert days written here.
+#[tokio::test]
+async fn cut_import_stops_no_pass() {
+    let db = TempDb::new().await;
+    let (census, reader) = (
+        db.store_as("census").await,
+        db.store_as(&db.reader().await).await,
+    );
+    for ago in 0..4 {
+        let tags = format!("[['r', 'wss://d{ago}.example.com']]");
+        event(&db, 0xa0 + ago, 1, TODAY - i64::from(ago), &tags, "").await;
+    }
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO job (name, state) VALUES ('import:1', 'running'); \
+             INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES (1, 'import:1', now(), {}, 1, 1); \
+             INSERT INTO open_epoch (epoch, writer) VALUES (2, 'import:1')",
+            TODAY - 2
+        ))
+        .await
+        .unwrap();
+    let new = |n| BTreeMap::from([(Network::Clearnet, n)]);
+
+    let dry = pass(&reader, None, None, T0).await.unwrap();
+    assert_eq!(dry.new, new(1));
+    assert_eq!(written(&census, T0).await.new, new(1));
+    let entered = async || candidates(&db, "%.example.com").await;
+    assert_eq!(entered().await, urls(["wss://d3.example.com"]));
+
+    let release = "DELETE FROM open_epoch";
+    db.postgres().batch_execute(release).await.unwrap();
+    let dry = pass(&reader, None, None, T0).await.unwrap();
+    assert_eq!(dry.new, new(2));
+    assert_eq!(written(&census, T0).await.new, new(2));
+    let ended = (1..4).map(|ago| format!("wss://d{ago}.example.com"));
+    assert_eq!(entered().await, urls(ended));
+}
+
 // Property: an event of 2020 that arrived today is read today, and its URL is a candidate with the source `event` and
 // the id of the event; a second pass over the same day enters nothing and moves `last_mentioned_at` alone; a link in a
 // tag of another kind is read once its insert day has closed; the position of a source is the last closed day. An

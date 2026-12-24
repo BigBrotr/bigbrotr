@@ -198,6 +198,17 @@ impl Clients {
     }
 }
 
+/// Asks each lookup once, on `relay` and an id that no relay serves. A lookup that cannot run ends the load run here,
+/// with its error: in a phase it is only one more failed read.
+pub fn each_lookup_answers(reader: &Ch, relay: u32) -> io::Result<()> {
+    for read in Read::POINTS {
+        reader
+            .query(&read.sql(&"0".repeat(64), relay, now_ms()))
+            .map_err(|e| io::Error::other(format!("{} does not answer: {e}", read.name())))?;
+    }
+    Ok(())
+}
+
 /// One read, asked again while `reader` refuses it, until it runs.
 fn ask(ch: &Ch, read: Read, id: &str, relay: u32) -> Sample {
     let at_ms = now_ms();
@@ -515,24 +526,25 @@ async fn measure(
 ) -> io::Result<(Vec<Phase>, Vec<u8>)> {
     let mut run = Run::start(stack, net, None)?;
     let reader = Ch::parse(&stack.reader_url())?;
+    let relays = run
+        .ch
+        .query(&format!("SELECT relay FROM {HARNESS}.relay_map"))?;
+    let relays: Arc<Vec<u32>> = Arc::new(relays.lines().filter_map(|l| l.parse().ok()).collect());
+    each_lookup_answers(&reader, relays.first().copied().unwrap_or(0))?;
     let mut phases = Vec::new();
     for (n, (points, scans)) in [(0, 0), (POINT_CLIENTS, 0), (POINT_CLIENTS, SCAN_CLIENTS)]
         .into_iter()
         .enumerate()
     {
-        // The ids and relays that the phases before served; the first phase has no reads.
+        // The ids that the phases before served; the first phase has no reads.
         let ids = lookup_ids(&run.ch, HARNESS, IDS)?;
-        let relays = run
-            .ch
-            .query(&format!("SELECT relay FROM {HARNESS}.relay_map"))?;
-        let relays: Vec<u32> = relays.lines().filter_map(|l| l.parse().ok()).collect();
         if points > 0 && ids.is_empty() {
             return Err(io::Error::other(format!(
                 "phase {}: no id served before it to read",
                 n + 1
             )));
         }
-        let clients = Clients::start(&reader, points, scans, Arc::new(ids), Arc::new(relays));
+        let clients = Clients::start(&reader, points, scans, Arc::new(ids), Arc::clone(&relays));
         let from = now_ms();
         let key = 2_000_000 + u32::try_from(n).unwrap_or(0);
         let fed = feed_step(&run, source, FED_EVENTS_PER_S, phase_s).await;

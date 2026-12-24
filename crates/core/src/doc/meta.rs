@@ -2,11 +2,12 @@
 //! value is missing here.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{AccessMode, Network, Provenance, Source, every_key_required};
+use super::{AccessMode, Network, Provenance, Source, every_key_required, thousands};
 use crate::policy::KindRuns;
 
 format_word!(MetaFormat, "bigbrotr.meta/1");
@@ -75,8 +76,28 @@ pub struct CollectPeriod {
     pub since: String,
     /// The networks whose relays collect reads.
     pub networks: Vec<Network>,
-    /// The level of each kind rule: `default`, a kind, a range, a class.
-    pub levels: BTreeMap<String, String>,
+    /// The level of each kind rule: `default`, a kind, a range, a class. With a limit on large contents also
+    /// `content_max`, in bytes: an event with a longer content is stored without it when people do not read its kind.
+    pub levels: BTreeMap<String, LevelRule>,
+}
+
+/// The level of a kind rule, or the bytes of `content_max`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+pub enum LevelRule {
+    /// `full`, `lean`, `meta` or `skip`.
+    Level(String),
+    /// The limit in bytes.
+    Bytes(u32),
+}
+
+impl fmt::Display for LevelRule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            LevelRule::Level(level) => f.write_str(level),
+            LevelRule::Bytes(n) => write!(f, "{} bytes", thousands((*n).into())),
+        }
+    }
 }
 
 /// The span of what can be read.

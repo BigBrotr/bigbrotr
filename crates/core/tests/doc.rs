@@ -19,19 +19,19 @@ use std::time::Duration;
 
 use bigbrotr_core::doc::{
     AnnouncedAnswers, ArrivalSpread, ArrivalSpreadDoc, AuthorCell, AuthorDoc, AuthorsDoc,
-    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, ClaimedAbsentAnswers, Complete,
-    CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket, DeletionCompliance,
-    DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay, EventRelaysDoc,
-    EventsDoc, GoneByCause, IndexDoc, KBand, Late, Limited, LimitedRounds, MEANINGS, MetaDoc,
-    MonthRelayCounts, MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc,
-    Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
-    PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question,
-    RankDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams,
-    RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SearchSurface,
-    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
-    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
-    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
-    keys, params_slot,
+    CheckItem, CheckStatus, CheckType, ChecksDoc, Citation, Cited, CitedDoc, ClaimedAbsentAnswers,
+    Complete, CountBy, CountDoc, CountError, CoverageDoc, Cut, DOCUMENTS, DelayBucket,
+    DeletionCompliance, DeletionComplianceDoc, DeletionsDoc, Denominator, EventDoc, EventRelay,
+    EventRelaysDoc, EventsDoc, GoneByCause, IndexDoc, KBand, Late, Limited, LimitedRounds,
+    MEANINGS, MetaDoc, MonthRelayCounts, MonthRelays, MonthRow, Network, Nip11VersionDoc,
+    Nip11VersionsDoc, Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded,
+    OverlapDoc, Pace, PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType,
+    Proof, Question, RankDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc,
+    RelayReachParams, RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc,
+    SearchSurface, SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc,
+    Source, SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc,
+    StatsEventsDoc, StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts,
+    WriteRelays, ZapsDoc, keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -150,6 +150,7 @@ fn printed(name: &str, text: &str, pretty: bool) -> Result<String, serde_json::E
         "stats.events" => through::<StatsEventsDoc>(text, pretty),
         "stats.replication" => through::<ReplicationDoc>(text, pretty),
         "stats.authors" => through::<AuthorsDoc>(text, pretty),
+        "stats.cited" => through::<CitedDoc>(text, pretty),
         "stats.delay" => through::<StatsDelayDoc>(text, pretty),
         "stats.deletions" => through::<DeletionsDoc>(text, pretty),
         "stats.overlap" => through::<OverlapDoc>(text, pretty),
@@ -406,7 +407,7 @@ fn v04_documents() -> Vec<&'static str> {
             ["events", "count", "author", "coverage"].contains(n) || n.starts_with("stats.")
         })
         .collect();
-    assert_eq!(names.len(), 18, "{names:?}");
+    assert_eq!(names.len(), 19, "{names:?}");
     names
 }
 
@@ -550,7 +551,7 @@ fn statistics_keys_in_order() {
     ];
     let fields: BTreeMap<&str, &[&str]> = BTreeMap::from([
         ("replication", &["count_by", "not_recorded"][..]),
-        ("authors", &["gift_wrap_keys"]),
+        ("authors", &["one_time_keys"]),
         ("deletions", &["targets", "marked"]),
         ("overlap", &["groups", "not_stored", "not_recorded"]),
         (
@@ -614,7 +615,7 @@ fn statistics_keys_in_order() {
             .collect();
         assert_eq!(required, keys, "{}", doc.name);
     }
-    assert_eq!(questions, 14);
+    assert_eq!(questions, 15);
 
     // A month that a removal kept has its day and its note; a document with none says `[]`, not `null`.
     let doc: Value = serde_json::from_str(&golden("stats.no_holder_left")).unwrap();
@@ -1070,7 +1071,7 @@ fn presence_counts_add_up() {
 /// `0` and never absent.
 #[test]
 fn value_without_source_is_null() {
-    let cases: [(&str, &[&str]); 8] = [
+    let cases: [(&str, &[&str]); 9] = [
         (
             "status",
             &[
@@ -1147,7 +1148,17 @@ fn value_without_source_is_null() {
             "stats.relay",
             &["/since", "/arrival_delay", "/removals", "/reach"],
         ),
-        ("stats.authors", &["/gift_wrap_keys"]),
+        ("stats.authors", &["/one_time_keys", "/items/0/two_days"]),
+        (
+            "stats.cited",
+            &[
+                "/items/0/replies",
+                "/items/0/quotes",
+                "/items/0/reactions",
+                "/items/0/reposts",
+                "/items/0/zaps",
+            ],
+        ),
     ];
     for (name, paths) in cases {
         let mut doc: Value = serde_json::from_str(&golden(name)).unwrap();
@@ -2394,6 +2405,7 @@ fn cite_format() {
     }
     for question in [
         Question::Events,
+        Question::Cited,
         Question::Delay,
         Question::Deletions,
         Question::Relay,
@@ -2516,6 +2528,16 @@ fn cite_format() {
                     covered: 1294,
                     collected: 1482,
                 },
+            },
+        ),
+        (
+            "stats.cited",
+            Cited {
+                question: Question::Cited,
+                filter: "reference any",
+                args: "--reference any",
+                oldest_run: None,
+                denominator: Denominator::None,
             },
         ),
         (
@@ -2662,6 +2684,7 @@ mod cut {
             Question::Events,
             Question::Replication(CountBy::SeenAtAnyTime),
             Question::Authors,
+            Question::Cited,
             Question::Delay,
             Question::Deletions,
             Question::Overlap,

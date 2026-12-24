@@ -107,7 +107,7 @@ impl Admission {
             .map(|a| Row::Admitted(Box::new(a)))
     }
 
-    /// A row that a folder states at `level`, without its content: its form, the level of its kind and its size.
+    /// A row that a folder states at `level`, without its content: its form, its level here and its size.
     pub(super) fn stated(
         &self,
         raw: &[u8],
@@ -115,7 +115,8 @@ impl Admission {
         content_len: u32,
     ) -> Result<Row, Reject> {
         let event = parse(raw)?.event;
-        let level = match (self.policy.level(event.kind), level) {
+        let content = usize::try_from(content_len).unwrap_or(usize::MAX);
+        let level = match (self.policy.level_of(event.kind, content), level) {
             (Level::Skip, _) => {
                 return Err(Reject::Skipped {
                     id: event.id,
@@ -125,7 +126,6 @@ impl Admission {
             (Level::Meta, _) | (_, Poorer::Meta) => Poorer::Meta,
             (_, Poorer::Lean) => Poorer::Lean,
         };
-        let content = usize::try_from(content_len).unwrap_or(usize::MAX);
         let size = event.canonical_size().saturating_add(content);
         if u32::try_from(size).map_or(true, |size| size > self.max_event_size) {
             return Err(Reject::TooLarge(event.kind));

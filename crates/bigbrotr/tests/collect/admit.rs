@@ -183,7 +183,7 @@ async fn ephemeral_kinds_skipped() {
 
 /// collect with the environment `env`, whose file gets the lines `collect` in `[collect]` and `[collect.kinds]` holding
 /// `kinds`, written beside it under `name`.
-fn with_kinds(
+pub(super) fn with_kinds(
     mut env: Vec<(&'static str, String)>,
     name: &str,
     collect: &str,
@@ -510,7 +510,7 @@ async fn paged(
 
 /// The source user of the dictionary `canon`, which `bb.presence` reads: an installation defines it in
 /// deploy/clickhouse/users.d; here it reads the `relay_canon` of the test database.
-async fn canon_loader(db: &TempDb) {
+pub(super) async fn canon_loader(db: &TempDb) {
     for sql in [
         "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'".to_owned(),
         format!("GRANT SELECT ON {}.relay_canon TO canon_loader", db.name()),
@@ -521,7 +521,7 @@ async fn canon_loader(db: &TempDb) {
 
 /// The answer of `bb.presence` for `e` on the canonical relay `url` at `at_ms`, read as the reader of the test
 /// (`TempDb::reader`): presence, reason and proof.
-async fn presence(
+pub(super) async fn presence(
     db: &TempDb,
     url: &str,
     e: &Event,

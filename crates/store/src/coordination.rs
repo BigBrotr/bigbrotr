@@ -240,10 +240,10 @@ impl Coordination {
         .await
     }
 
-    /// `own_events::signers`.
+    /// `own_events::monitor_signers`.
     pub async fn own_signers(&self, pubkeys: &[[u8; 32]]) -> Result<Vec<[u8; 32]>, Error> {
         self.run(Again::Always, |c| async move {
-            let signers = own_events::signers(&c, pubkeys).await;
+            let signers = own_events::monitor_signers(&c, pubkeys).await;
             (c, signers)
         })
         .await

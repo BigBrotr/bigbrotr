@@ -7,12 +7,12 @@
 //! writes the file of a user, a settings profile or a workload with no fsync, so a power loss can empty such a file or
 //! take it back to an older state, while the ledger names its migration as applied (docs/spec/deploy.md#power-loss,
 //! #1969); the next start repairs it. Last, it sets the reader limits of the machine (docs/spec/flow.md#reader-limits):
-//! the statements made again set the profiles `bb_reader` and `bb_public` of the file, so the limits come after them.
+//! the statements made again set the profiles of the file, so the limits come after them.
 
 use std::fmt;
 use std::path::{Path, PathBuf};
 
-use super::limits::{self, Machine, ReaderLimits};
+use super::limits::{self, Limits, Machine};
 use super::secret::read_secret;
 use super::{CLICKHOUSE, Target, clickhouse_ledger, statements};
 use crate::{Error, Store, ch_error};
@@ -127,7 +127,7 @@ pub async fn set_users(
         }
     }
     if let Some(m) = machine {
-        limits::set(ch, &ReaderLimits::of(m))
+        limits::set(ch, &Limits::of(m))
             .await
             .map_err(UserError::Engine)?;
     }

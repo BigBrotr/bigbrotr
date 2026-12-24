@@ -70,7 +70,17 @@ impl Limits {
     pub(super) fn on(self, sql: &str) -> String {
         format!("{sql} SETTINGS {self}")
     }
+
+    /// `ch` with the memory limit and the CPU share, and no bound: for the statements of another module.
+    pub(super) fn client(self, ch: &clickhouse::Client) -> clickhouse::Client {
+        ch.clone()
+            .with_setting("max_memory_usage", self.memory.to_string())
+            .with_setting("workload", WORKLOAD)
+    }
 }
+
+/// The CPU share of the reads of the operator (docs/spec/flow.md#jobs-limits).
+const WORKLOAD: &str = "reads_operator";
 
 /// The settings alone, for a statement that has a `SETTINGS` of its own. A read of `doctor` is in the CPU share of the
 /// reads of the operator.
@@ -78,7 +88,7 @@ impl fmt::Display for Limits {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
-            "max_memory_usage = {}, workload = 'reads_operator'",
+            "max_memory_usage = {}, workload = '{WORKLOAD}'",
             self.memory
         )?;
         // Two threads: the cores that the writer uses are not free, whatever their number is.
@@ -332,19 +342,19 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). A writer that has stopped has written all its rows of
 /// *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
 /// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
-/// session and then write an epoch that it sealed on *d*. A running import has stopped when no session holds its job
-/// lock and no insert with an import id of its run runs: the last insert of a killed one lands after its lock is free
-/// (docs/spec/data.md#writer-stopped). A writer that has not stopped and has no `batch` row keeps every day open. A read
-/// error is the error of the call and closes no day.
+/// session and then write an epoch that it sealed on *d*. A running import has stopped here when no session holds its
+/// job lock and no number of it is open: the last insert of a killed one lands after its lock is free, and its number
+/// is released only when that insert has ended (docs/spec/data.md#writer-stopped). A writer that has not stopped and
+/// has no `batch` row keeps every day open. A read error is the error of the call and closes no day.
 ///
 /// The mark and the imports are read before the `batch` rows: a writer that starts after them writes rows of its own
 /// seal days only, which are after every closed day, and a `batch` row read later is only newer.
 pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
     let clean = store.collect_clean().await?;
-    let live = store.live_imports(None).await?;
+    let live = store.writing_imports().await?;
     let live: Vec<String> = live
         .into_iter()
-        .map(|(run, _)| BodyWriter::Import(run).to_string())
+        .map(|run| BodyWriter::Import(run).to_string())
         .collect();
     let row = store
         .postgres()

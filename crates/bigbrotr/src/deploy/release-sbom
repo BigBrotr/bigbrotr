@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+# release-sbom OUT VERSION [--image NAME@sha256:DIGEST]... BINARY...
+# The SBOM of a release file as SPDX 2.3 JSON (docs/spec/deploy.md#signed-releases), into OUT: of one binary, or, with
+# --image, of the images that hold these binaries. A BINARY is TARGET=PATH, for example x86_64-linux-musl=out/bigbrotr.
+# It lists every crate of Cargo.lock at its version, with the checksum that the build compared (--locked) and what it
+# depends on. That is more than a binary holds: also the crates of the tests and of other systems. It also names the image
+# of the toolchain (Dockerfile), whose standard library and musl C library are in each binary and in no lock. The standard
+# library of Python alone does this, so no other program runs in the job that can sign.
+
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import tomllib
+from datetime import UTC, datetime
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[4]
+HOME = "https://github.com/BigBrotr/bigbrotr"
+CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
+
+
+def git(*args):
+    return subprocess.run(["git", "-C", ROOT, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+
+COMMIT = git("rev-parse", "HEAD")
+
+
+def package(ident, name, version, **more):
+    """A package of the document. No file of it is listed, and nobody studied its licence for the document."""
+    return {"SPDXID": f"SPDXRef-{ident}", "name": name, "versionInfo": version, "filesAnalyzed": False,
+            "downloadLocation": "NOASSERTION", "licenseConcluded": "NOASSERTION", "licenseDeclared": "NOASSERTION",
+            "copyrightText": "NOASSERTION", **more}
+
+
+def purl(locator):
+    return [{"referenceCategory": "PACKAGE-MANAGER", "referenceType": "purl", "referenceLocator": locator}]
+
+
+def sha256(value):
+    return [{"algorithm": "SHA256", "checksumValue": value}]
+
+
+def crates(lock):
+    """The packages of Cargo.lock, and `depends on` between them."""
+    entries = tomllib.loads(lock)["package"]
+    ident = {(e["name"], e["version"]): f"crate-{e['name'].replace('_', '-')}-{e['version'].replace('+', '-')}" for e in entries}
+    if len(set(ident.values())) != len(entries):
+        raise SystemExit("release-sbom: two packages of Cargo.lock have one identifier")
+    packages, relations = [], []
+    for entry in entries:
+        name, version, source = entry["name"], entry["version"], entry.get("source")
+        own = ident[name, version]
+        if source is None:                                   # a crate of this workspace
+            more = {"downloadLocation": f"git+{HOME}@{COMMIT}"}
+        elif source == CRATES_IO:
+            more = {"downloadLocation": f"https://static.crates.io/crates/{name}/{name}-{version}.crate",
+                    "checksums": sha256(entry["checksum"]), "externalRefs": purl(f"pkg:cargo/{name}@{version}")}
+        else:
+            raise SystemExit(f"release-sbom: {name} {version} comes from {source}, not from crates.io")
+        packages.append(package(own, name, version, **more))
+        for need in entry.get("dependencies", []):
+            # "name", or "name version" when the lock has two versions of it
+            need, _, exact = need.partition(" ")
+            exact = exact.split(" ")[0] or next(v for n, v in ident if n == need)
+            relations.append((own, "DEPENDS_ON", ident[need, exact]))
+    return packages, relations
+
+
+def toolchain(dockerfile):
+    """The image of the build stage: what is in a binary and in no lock comes from it."""
+    found = re.search(r"^FROM rust:(\S+)@sha256:([0-9a-f]{64}) AS build$", dockerfile, re.M)
+    if not found:
+        raise SystemExit("release-sbom: the Dockerfile names no toolchain by its digest")
+    tag, digest = found.groups()
+    return package("toolchain", "docker.io/library/rust", tag, primaryPackagePurpose="CONTAINER", checksums=sha256(digest),
+                   externalRefs=purl(f"pkg:oci/rust@sha256%3A{digest}?repository_url=docker.io/library/rust&tag={tag}"),
+                   comment="The Rust standard library and the musl C library of this image are linked into each binary.")
+
+
+def main():
+    parse = argparse.ArgumentParser(usage="release-sbom OUT VERSION [--image NAME@sha256:DIGEST]... TARGET=PATH...")
+    parse.add_argument("out", type=Path)
+    parse.add_argument("version")
+    parse.add_argument("--image", action="append", default=[])
+    parse.add_argument("binary", nargs="+")
+    args = parse.parse_args()
+
+    packages, relations = crates((ROOT / "Cargo.lock").read_text())
+    workspace = next(p["SPDXID"] for p in packages if p["name"] == "bigbrotr" and "checksums" not in p)
+    binaries, images = [], []
+    for given in args.binary:
+        target, _, path = given.partition("=")
+        ident = f"binary-{target.replace('_', '-')}"
+        binaries.append(package(ident, f"bigbrotr ({target})", args.version, primaryPackagePurpose="APPLICATION",
+                                checksums=sha256(hashlib.sha256(Path(path).read_bytes()).hexdigest())))
+        relations += [(ident, "GENERATED_FROM", workspace.removeprefix("SPDXRef-")), ("toolchain", "BUILD_TOOL_OF", ident)]
+    for number, given in enumerate(args.image):
+        found = re.fullmatch(r"([a-z0-9.:/_-]+?)(?::([A-Za-z0-9._-]+))?@sha256:([0-9a-f]{64})", given)
+        if not found:
+            raise SystemExit(f"release-sbom: {given} names no image by its digest")
+        name, tag, digest = found.groups()
+        ident = f"image-{number}"
+        locator = f"pkg:oci/{name.rsplit('/', 1)[1]}@sha256%3A{digest}?repository_url={name}" + (f"&tag={tag}" if tag else "")
+        images.append(package(ident, name, tag or args.version, primaryPackagePurpose="CONTAINER",
+                              checksums=sha256(digest), externalRefs=purl(locator)))
+        relations += [(ident, "CONTAINS", b["SPDXID"].removeprefix("SPDXRef-")) for b in binaries]
+    subjects = images or binaries
+    relations += [("DOCUMENT", "DESCRIBES", s["SPDXID"].removeprefix("SPDXRef-")) for s in subjects]
+
+    # The same inputs give the same bytes: the time is that of the commit, the name space that of the subjects.
+    seconds = int(git("log", "-1", "--format=%ct"))
+    key = hashlib.sha256("".join(s["checksums"][0]["checksumValue"] for s in subjects).encode()).hexdigest()
+    document = {
+        "spdxVersion": "SPDX-2.3", "dataLicense": "CC0-1.0", "SPDXID": "SPDXRef-DOCUMENT",
+        "name": args.out.name.removesuffix(".spdx.json"), "documentNamespace": f"{HOME}/spdx/{key}",
+        "creationInfo": {"created": datetime.fromtimestamp(seconds, UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                         "creators": ["Organization: BigBrotr", f"Tool: release-sbom-{COMMIT[:12]}"]},
+        "comment": "Every crate of the Cargo.lock of the build, also those that only its tests or another system use, and the "
+                   "image of the toolchain, whose standard library and musl C library are in each binary. Not listed: the "
+                   "fonts of the web pages (design/study/system/fonts).",
+        "packages": images + binaries + [toolchain((ROOT / "Dockerfile").read_text())] + packages,
+        "relationships": [{"spdxElementId": f"SPDXRef-{a}", "relationshipType": kind, "relatedSpdxElement": f"SPDXRef-{b}"}
+                          for a, kind, b in relations],
+    }
+    args.out.write_text(json.dumps(document, indent=1) + "\n")
+
+
+if __name__ == "__main__":
+    main()

@@ -502,7 +502,7 @@ API = {
     "meter-coverage": (f"/v1/events/{METER_EID}/relays", None),
     "health-relay": (f"/v1/relays/wss/relay.damus.io",
                      f"SELECT day, rounds, answered, open_ok, read_ok, open_p50_ms, health\n"
-                     f"FROM bb.relay_health_day\nWHERE relay_url = '{DAMUS}' AND day >= today() - 29\nORDER BY day;"),
+                     f"FROM bb.relay_health_day(relay = '{DAMUS}')\nWHERE day >= today() - 29\nORDER BY day;"),
     "rounds": (f"/v1/relays/wss/relay.damus.io",
                f"SELECT type, at, status, reason, ms\nFROM bigbrotr.checks\nWHERE relay = (SELECT relay_id FROM bb.relay WHERE url = '{DAMUS}')\n  AND toDate(at) = '{{day}}'\nORDER BY at;"),
     "rate-24h": (None,
