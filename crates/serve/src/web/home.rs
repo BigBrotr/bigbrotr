@@ -268,7 +268,7 @@ impl HomePage {
                 "bb.active_authors",
             ]
         } else {
-            &["PostgreSQL: relays, status rows"]
+            &["PostgreSQL: relays, status rows", "bb.event"]
         };
         let so_far = of_month.is_none().then(|| so_far(context, known)).flatten();
         HomePage {
