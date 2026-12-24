@@ -2089,6 +2089,75 @@ fn estimate_line() {
     assert!(text(&doc, false).contains("\nestimate\tnot read: "));
 }
 
+/// Property: with `"discovered"` and more active relays in the registry than on the seed list the check names the
+/// `memory` for the registry, once, and not the one for the list; at that size, and with `connections` by hand, it does
+/// not. Source of truth: the row of 1,000 relays of docs/guide/requirements.md.
+#[test]
+fn memory_follows_the_registry() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = runtime.block_on(async {
+        let db = bigbrotr_store::testkit::TempDb::postgres_only().await;
+        let sql = "INSERT INTO relay (url, norm_version, network, state, state_at, discovered_at, discovered_source) \
+                   SELECT 'wss://r' || g || '.example.com', 1, 'clearnet', 'active', now(), now(), 'event' \
+                   FROM generate_series(1, 1000) g";
+        db.postgres().execute(sql, &[]).await.unwrap();
+        db
+    });
+    let list = seed_list::text(3_000_000);
+    let of = |relays: usize| {
+        let lines = list.lines().filter(|l| l.starts_with('#')).chain(
+            list.lines()
+                .filter(|l| !l.starts_with('#') && !l.is_empty())
+                .take(relays),
+        );
+        crate::config::seeds::parse(&lines.collect::<Vec<_>>().join("\n")).unwrap()
+    };
+    let rules = |resources: &str, relays: usize, url: Option<String>| -> Vec<(String, String)> {
+        let text = format!(
+            "[collect]\nrelays = \"discovered\"\n[resources]\n{resources}\n[search]\nenabled = false\n"
+        );
+        let path = file("above-the-list", &text);
+        let env = |name: &str| url.clone().filter(|_| name == "BIGBROTR_POSTGRES_URL");
+        let doc = crate::config_check(
+            &path,
+            Some(Ok(of(relays))),
+            env,
+            &large_machine(),
+            true,
+            &[],
+        );
+        let sizes = doc.warnings.into_iter();
+        let sizes = sizes.filter(|w| w.key.starts_with("resources."));
+        sizes.map(|w| (w.rule, w.message)).collect()
+    };
+    let url = Some(db.postgres_url());
+    assert_eq!(rules("memory = \"3GB\"", 20, None), []);
+    // 300 relays need more than 3 GB too, so the list has a warning of its own.
+    let of_the_list = rules("memory = \"3GB\"", 300, None);
+    assert!(matches!(&of_the_list[..], [(rule, _)] if rule != "registry-relays"));
+    let guide = spec("../guide/requirements.md");
+    assert!(guide.contains("\n| 1,000 | 5 GB |"));
+    for relays in [20, 300] {
+        let named = rules("memory = \"3GB\"", relays, url.clone());
+        let [(rule, message)] = &named[..] else {
+            panic!("{named:?}");
+        };
+        assert_eq!(rule, "registry-relays");
+        let start = format!("the registry has 1,000 active relays and the seed list {relays}: ");
+        assert!(message.starts_with(&start), "{message}");
+        assert!(
+            message.contains(" Write memory = \"5GB\" for every relay live"),
+            "{message}"
+        );
+    }
+    assert_eq!(rules("memory = \"5GB\"", 20, url.clone()), []);
+    let by_hand = rules("memory = \"3GB\"\nconnections = 100", 20, url);
+    assert!(
+        by_hand.iter().all(|(rule, _)| rule != "registry-relays"),
+        "{by_hand:?}"
+    );
+}
+
 /// Property: with the registry readable the count is that of the active relays in the networks of the file, and a list
 /// warns for its blocked, its dormant and its alias relay, never with a secret path; a listed relay that the registry
 /// does not have is no warning; with PostgreSQL stopped the count is that of the seed list, a note says so and no line

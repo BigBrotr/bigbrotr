@@ -305,7 +305,7 @@ fn config_env_golden() {
         ("secret", "heartbeat_url"),
     ];
     let roles = [
-        ("migrate", machine.clone(), &[target][..]),
+        ("migrate", format!("{relays}{machine}"), &[target][..]),
         ("collect", format!("{relays}{machine}"), &[]),
         ("census", relays.to_owned(), &[]),
         ("maintain", format!("{relays}{memory}"), &of_maintain),

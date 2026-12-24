@@ -530,9 +530,9 @@ fn seed_list_stops_only_its_readers() {
     }
 }
 
-/// Property: collect and maintain derive from their keys what the whole file gives, for each key at a value that is not
-/// its default and for a file in which every kind is `skip`: collect every value, maintain those that it uses, the
-/// shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
+/// Property: collect, maintain and `migrate` derive from their keys what the whole file gives, for each key at a value
+/// that is not its default and for a file with no relay or with every kind at `skip`: collect every value, the others
+/// those that they use, the shares and whether collect runs. The same from its own file. Source of truth: the values of the whole file.
 #[test]
 fn role_derives_what_the_file_gives() {
     let skip = [
@@ -554,6 +554,7 @@ fn role_derives_what_the_file_gives() {
         .map(|(path, value)| one(path, value))
         .collect();
     files.push(toml(&[relays, skip[0], skip[1], MEMORY]));
+    files.push(toml(&[(relays.0, "[]"), MEMORY]));
     let mut runs = BTreeSet::new();
     for text in &files {
         let config = whole("derives", text);
@@ -561,7 +562,7 @@ fn role_derives_what_the_file_gives() {
         let memory = config.memory.unwrap();
         let all = super::Derived::of(&config, memory, today(), &seeds);
         runs.insert(all.collects);
-        for service in [Service::Collect, Service::Maintain] {
+        for service in [Service::Collect, Service::Maintain, Service::Migrate] {
             let own = role_file(&config, service);
             for text in [text, &own] {
                 let start = start(service, "derives-role", text).unwrap();

@@ -128,7 +128,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.1",
         takes: r#"array of URLs, or `"discovered"`"#,
         unit: None,
-        readers: &[Collect, Census, Maintain],
+        readers: &[Collect, Census, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(list) = file.relay_list("collect.relays", item, true) {
                 config.relays = list.map_or(Relays::Discovered, Relays::Listed);
@@ -203,7 +203,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: LEVEL,
         unit: None,
-        readers: &[Collect, Census, Maintain],
+        readers: &[Collect, Census, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(level) = file.level("collect.default", "default", item) {
                 config.kinds.default.level = level;
@@ -218,7 +218,7 @@ pub(crate) const KEYS: &[Key] = &[
         release: "v0.3",
         takes: "table: rule → level",
         unit: None,
-        readers: &[Collect, Census, Maintain],
+        readers: &[Collect, Census, Maintain, Migrate],
         read: |file, item, config| {
             if let Some(rules) = file.table("collect.kinds", item) {
                 file.kind_rules(rules, &mut config.kinds);
