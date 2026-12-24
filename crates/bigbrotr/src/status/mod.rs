@@ -23,7 +23,9 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_census::canary::Pools;
-use bigbrotr_core::doc::{StatusDoc, Verdict, VerdictState, every_key_required};
+use bigbrotr_core::doc::{
+    MissingWord, SightingCount, StatusDoc, Verdict, VerdictState, every_key_required,
+};
 use bigbrotr_core::pace::HOST_PER_HOUR;
 use bigbrotr_core::service::Service;
 use bigbrotr_core::url::RelayUrl;
@@ -229,7 +231,11 @@ pub(crate) async fn view(
     let mut c = Coordination::connect_now(&engines.postgres)
         .await
         .map_err(Failed::Store)?;
-    let refused = migrations::refused(&c, engines.clickhouse.as_deref()).await;
+    // Both ask ClickHouse, and a dead one holds the screen once.
+    let (refused, sightings) = tokio::join!(
+        migrations::refused(&c, engines.clickhouse.as_deref()),
+        sightings(engines.clickhouse.as_deref())
+    );
     let (mut view, rows) = match bigbrotr_query::status::view(&mut c, limits, now_ms).await {
         Ok(read) => read,
         Err(e) => return Err(refused.map_or(Failed::Read(e), Failed::Store)),
@@ -243,7 +249,16 @@ pub(crate) async fn view(
             fix: problem.fix,
         };
     }
+    view.doc.sightings = sightings;
     Ok(view.compare(crate::deploy::file(path), &rows))
+}
+
+/// The one count of sightings, from the ClickHouse of the URL `clickhouse`.
+pub(crate) async fn sightings(clickhouse: Option<&str>) -> SightingCount {
+    match clickhouse.and_then(bigbrotr_store::clickhouse_at) {
+        Some(ch) => bigbrotr_query::sightings(&ch).await,
+        None => SightingCount::none(MissingWord::NotRead),
+    }
 }
 
 /// The reason of the verdict on a record that this binary cannot use.

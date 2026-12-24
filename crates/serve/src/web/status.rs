@@ -36,7 +36,7 @@ pub(super) async fn status(
         _ => Err("the one value is off".to_owned()),
     });
     p.done()?;
-    let doc = app.installation.status().await?;
+    let doc = app.status().await?;
     let lines = app.installation.screen(&doc);
     Ok(page(context, &doc, &lines, refresh.is_none()))
 }

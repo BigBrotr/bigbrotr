@@ -17,10 +17,12 @@ pub(crate) use relays::relays as relays_part;
 
 use bigbrotr_core::doc::{
     Alert, CensusStatus, CollectRelays, CollectStatus, Delivery, HeavyState, MaintainStatus,
-    MemoryUse, RoleState, SearchSurface, SetupGap, StatusDoc, Verdict, VerdictState,
+    MemoryUse, MissingWord, RoleState, SearchSurface, SetupGap, SightingCount, StatusDoc, Verdict,
+    VerdictState,
 };
 use bigbrotr_core::service::Service;
 use bigbrotr_core::sign::may_sign;
+use bigbrotr_query::missing::label;
 use bigbrotr_query::status::ScreenLine;
 use bigbrotr_store::applied::left;
 
@@ -28,7 +30,7 @@ use super::form::{
     age, age_between, bytes, count, counted, disk_size, float, gap, gb, gb1, hour_minute, minute,
     or_dash, rounded, thousands, word,
 };
-use super::inert::inert_line;
+use super::inert::{inert, inert_line};
 use super::mark::Mark;
 use super::screen::{Screen, WIDTH};
 use crate::alerts::{self, BACKUP_LATE_MS};
@@ -690,13 +692,18 @@ fn ranking(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc) {
 
 /// What collect has written: rounded with `about`; exact, with the time of the start, in the first hours.
 fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
+    let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
+    let sightings = vec![sightings(&doc.sightings, short)];
     let Some(n) = &doc.seen else {
-        if doc.collects {
-            s.row("stored", &[vec!["nothing yet".to_owned()]]);
+        // Without collect, or before it has written, an import can have brought all there is.
+        let nothing = doc.collects.then(|| vec!["nothing yet".to_owned()]);
+        let imported = doc.sightings.count.map(|_| sightings);
+        let lines: Vec<_> = nothing.into_iter().chain(imported).collect();
+        if !lines.is_empty() {
+            s.row("stored", &lines);
         }
         return;
     };
-    let short = |v: u64| rounded(style, v).unwrap_or_else(|| count(style, v));
     let events =
         rounded(style, n.events).map_or_else(|| count(style, n.events), |v| format!("about {v}"));
     let noun = if n.events == 1 { "event" } else { "events" };
@@ -711,7 +718,21 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
             format!("yesterday {}", short(n.events_yesterday)),
         ],
     });
-    s.row("stored", &[facts]);
+    s.row("stored", &[facts, sightings]);
+}
+
+/// `8.30 billion sightings up to 2027-05-17`, or why there is no number: the one text of the count.
+pub(super) fn sightings(n: &SightingCount, number: impl Fn(u64) -> String) -> String {
+    match (n.count, &n.as_of) {
+        (Some(count), Some(day)) => {
+            let noun = if count == 1 { "sighting" } else { "sightings" };
+            format!("{} {noun} up to {}", number(count), inert(day))
+        }
+        _ => {
+            let why = label(n.why().unwrap_or(MissingWord::NotRead));
+            format!("sightings {why}")
+        }
+    }
 }
 
 /// `1,211 of 1,812 relays done · about 9 days left`, or that the disk stops it.

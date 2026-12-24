@@ -7,11 +7,11 @@ use bigbrotr_store::ops::doctor::{
     Severity,
 };
 
-use super::form::{count, counted, disk_size, gb1, minute, span, thousands};
+use super::form::{count, counted, disk_size, gb1, minute, thousands};
 use super::inert::inert;
 use super::mark::Mark;
 use super::screen::Screen;
-use super::status::{Next, answer as answered, not_proven, setup_facts};
+use super::status::{Next, answer as answered, not_proven, setup_facts, sightings};
 use crate::cli::Style;
 
 /// The column of the values, after the mark and the name of the group.
@@ -363,46 +363,22 @@ fn config(doc: &DoctorDoc, c: &ConfigState) -> Group {
 }
 
 fn data(d: &Data) -> Group {
-    let exact =
-        |key, n: u64, noun| Item::fact(key, format!("{} {noun}", thousands(n)), n.to_string());
     // Over the bound of a look (docs/spec/cli.md#doctor-bound), the rows of the parts.
-    let rows = |key, n: u64, noun| {
-        if d.exact {
-            return exact(key, n, noun);
-        }
-        Item::fact(
-            key,
-            format!("about {} {noun}", thousands(n)),
-            format!("{n}\tthe rows of the parts, not an exact count"),
-        )
+    let (about, parts) = match d.exact {
+        true => ("", ""),
+        false => ("about ", "\tthe rows of the parts, not an exact count"),
     };
-    let mut counts = vec![
-        rows("events", d.events, "events"),
-        rows(
-            "sightings",
-            d.sightings,
-            "sightings, one for each event and relay",
-        ),
-    ];
-    counts.extend(
-        d.relays_with_sightings
-            .map(|n| exact("relays_with_sightings", n, "relays")),
+    let events = Item::fact(
+        "events",
+        format!("{about}{} events", thousands(d.events)),
+        format!("{}{parts}", d.events),
     );
-    let mut lines = vec![counts];
-    if let (Some(min), Some(max), Some(span_s)) = (&d.first_seen_min, &d.first_seen_max, d.span_s) {
-        // `2027-05-12T09:11:41Z` to the minute.
-        let at = |text: &str| inert(text.get(..16).unwrap_or(text)).replace('T', " ");
-        let long = span(span_s.saturating_mul(1000));
-        lines.push(vec![Item::fact(
-            "first_seen",
-            format!("received {} → {} UTC, in {long}", at(min), at(max)),
-            format!("{}\t{}\t{span_s}", inert(min), inert(max)),
-        )]);
-    }
+    let bare = sightings(&d.sightings, |n| n.to_string());
+    let sightings = Item::fact("sightings", sightings(&d.sightings, thousands), bare);
     Group {
         name: "data",
         keys: &["data"],
-        lines,
+        lines: vec![vec![events, sightings]],
     }
 }
 

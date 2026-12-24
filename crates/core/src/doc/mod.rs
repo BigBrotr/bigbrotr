@@ -149,8 +149,8 @@ pub use status::{
     CollectStatus, Delivery, Disk, EndedAlert, Governor, HeavyMigration, HeavyState, HistoryLeft,
     IndexStep, Ingest, KeepNext, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, NextJob,
     Pending, RankOver, RankRun, RankStatus, RoleState, Roles, SchemaVersions, Seen, ServeStatus,
-    SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, StopReason, TextIndex, TextIndexStop,
-    Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
+    SetupGap, SetupId, SetupState, SightingCount, StatusDoc, StatusFormat, StopReason, TextIndex,
+    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle, every_key_required,
 };
 
 /// One document type of core.
@@ -432,10 +432,14 @@ pub enum MissingWord {
     NotAudited,
     /// The census or the job that measures it is off, or an input kind is stored at `meta`.
     NotMeasured,
+    /// The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.
+    NotYet,
     /// An `as_of` before the current cut asks for a part whose table keeps only its last state.
     NotKeptPerInsertDay,
     /// The count does not fit the budget of the request.
     OverBudget,
+    /// The engine that holds it gave no answer in the time that a screen waits.
+    NotRead,
 }
 
 /// `missing`: the path of each `null` field that is missing for a known cause, with its word, in the order of the

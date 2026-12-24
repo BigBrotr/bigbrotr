@@ -14,7 +14,7 @@ mod probe;
 use std::collections::HashSet;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::doc::{SetupGap, Verdict, every_key_required};
+use bigbrotr_core::doc::{MissingWord, SetupGap, SightingCount, Verdict, every_key_required};
 use bigbrotr_core::service::{self, Service};
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
@@ -188,24 +188,16 @@ pub struct SchemaState {
 }
 
 // docs/spec/data.md#exact-counts.
-/// The counts of the record: exact, or, over the bound of a run without `--full`, the rows of the parts.
+/// How much the record holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Data {
-    /// `false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there
-    /// more than once, and the keys after them are `null`.
+    /// `false`: over the bound of a run without `--full`, `events` counts the rows of the parts, where a row that no merge
+    /// has joined yet is there more than once.
     pub exact: bool,
     /// The events of the record, each id once when `exact`.
     pub events: u64,
-    /// The pairs of an event and a relay that gave or announced it, each once when `exact`.
-    pub sightings: u64,
-    /// The relays with a sighting; null when the counts are not exact.
-    pub relays_with_sightings: Option<u64>,
-    /// The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.
-    pub first_seen_min: Option<String>,
-    /// The newest `first_seen` of a sighting; null with no sighting.
-    pub first_seen_max: Option<String>,
-    /// `first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.
-    pub span_s: Option<u64>,
+    /// The one count of sightings, as in `bigbrotr.status/1`.
+    pub sightings: SightingCount,
 }
 
 // docs/spec/data.md#write-chain.
@@ -590,10 +582,18 @@ impl DoctorDoc {
         });
     }
 
-    /// Adds what `status` says of the installation: its verdict, and the roles that do not run, a warning. The exit code is
-    /// that of the record.
-    pub fn installation(&mut self, verdict: Option<Verdict>, stopped: &[Service], strict: bool) {
+    /// Adds what `status` says of the installation: its verdict, the one count of sightings, and the roles that do not run,
+    /// a warning. The exit code is that of the record.
+    pub fn installation(
+        &mut self,
+        (verdict, sightings): (Option<Verdict>, SightingCount),
+        stopped: &[Service],
+        strict: bool,
+    ) {
         self.verdict = verdict;
+        if let Some(data) = &mut self.data {
+            data.sightings = sightings;
+        }
         if stopped.is_empty() {
             return;
         }
@@ -1034,67 +1034,29 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
     }
 }
 
+/// The events, each once; over the bound of `limits` the rows of the active parts, which the engine keeps in memory. The
+/// sightings are not counted here: their number is one of the statistics (`installation`).
 async fn data(store: &Store, limits: Limits) -> Result<Data, Error> {
-    match exact(store, limits).await {
-        Err(e) if day::over(&e) => rows(store).await,
-        read => read,
-    }
-}
-
-/// The counts of the active parts, which the engine keeps in memory.
-async fn rows(store: &Store) -> Result<Data, Error> {
-    let (events, sightings) = store
-        .clickhouse()
-        .query(
-            "SELECT sumIf(rows, table = 'events'), sumIf(rows, table = 'sightings') FROM system.parts \
-             WHERE active AND database = currentDatabase() AND table IN ('events', 'sightings')",
-        )
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the rows of the record"))?;
-    Ok(Data {
-        exact: false,
-        events,
-        sightings,
-        relays_with_sightings: None,
-        first_seen_min: None,
-        first_seen_max: None,
-        span_s: None,
-    })
-}
-
-async fn exact(store: &Store, limits: Limits) -> Result<Data, Error> {
     let ch = store.clickhouse();
-    let events: u64 = ch
-        .query(&format!(
-            "SELECT count() FROM events FINAL {PER_PARTITION}, {limits}"
-        ))
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the events"))?;
-    type Sightings = (u64, u64, i64, i64, String, String);
-    let (sightings, relays, min_ms, max_ms, min, max): Sightings = ch
-        .query(&format!(
-            "SELECT count(), uniqExactIf(relay, relay NOT IN (SELECT id FROM relays WHERE network = 'import')), \
-             toUnixTimestamp64Milli(min(seen)), \
-             toUnixTimestamp64Milli(max(seen)), \
-             formatDateTime(min(seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC'), \
-             formatDateTime(max(seen), '%Y-%m-%dT%H:%i:%SZ', 'UTC') \
-             FROM (SELECT relay, min(first_seen) AS seen FROM sightings GROUP BY created_at, id, relay) \
-             SETTINGS optimize_aggregation_in_order = 1, aggregation_in_order_max_block_bytes = 4000000, {limits}"
-        ))
-        .fetch_one()
-        .await
-        .map_err(ch_error("count the sightings"))?;
-    let seen = sightings > 0;
+    let every = format!("SELECT count() FROM events FINAL {PER_PARTITION}, {limits}");
+    let events = ch.query(&every).fetch_one().await;
+    let events = events.map_err(ch_error("count the events"));
+    let of_parts = events.as_ref().is_err_and(day::over);
+    let events: u64 = match of_parts {
+        false => events?,
+        true => ch
+            .query(
+                "SELECT sum(rows) FROM system.parts \
+                 WHERE active AND database = currentDatabase() AND table = 'events'",
+            )
+            .fetch_one()
+            .await
+            .map_err(ch_error("count the rows of the events"))?,
+    };
     Ok(Data {
-        exact: true,
+        exact: !of_parts,
         events,
-        sightings,
-        relays_with_sightings: Some(relays),
-        first_seen_min: seen.then_some(min),
-        first_seen_max: seen.then_some(max),
-        span_s: seen.then(|| u64::try_from((max_ms - min_ms) / 1000).unwrap_or(0)),
+        sightings: SightingCount::none(MissingWord::NotRead),
     })
 }
 

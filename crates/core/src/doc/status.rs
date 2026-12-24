@@ -9,7 +9,7 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::{RankSurface, SearchSurface};
+use super::{Missing, MissingWord, RankSurface, SearchSurface};
 use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
@@ -71,6 +71,8 @@ pub struct StatusDoc {
     pub roles: Roles,
     /// What collect has written since the first start; null before the first acknowledged epoch.
     pub seen: Option<Seen>,
+    /// The one count of sightings, which every surface prints.
+    pub sightings: SightingCount,
     /// The transfer of this calendar month; null with no `transfer_per_month`.
     pub traffic: Option<Traffic>,
     pub lag: Lag,
@@ -264,6 +266,35 @@ pub struct Seen {
     pub events_today: u64,
     /// The new events of the previous UTC day.
     pub events_yesterday: u64,
+}
+
+// docs/spec/statistics.md#sighting-count.
+/// The sightings of the record up to the end of an insert day: each event once for each relay that gave or announced it,
+/// an alias counted as its relay. A later removal does not lower it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
+pub struct SightingCount {
+    /// Null with its word in `missing`.
+    pub count: Option<u64>,
+    /// The closed insert day up to which it counts.
+    pub as_of: Option<String>,
+    pub missing: Missing,
+}
+
+impl SightingCount {
+    /// No count, for the cause `word`.
+    pub fn none(word: MissingWord) -> SightingCount {
+        SightingCount {
+            count: None,
+            as_of: None,
+            missing: Missing(vec![("count".to_owned(), word)]),
+        }
+    }
+
+    /// Why there is no count.
+    pub fn why(&self) -> Option<MissingWord> {
+        self.missing.0.first().map(|(_, word)| *word)
+    }
 }
 
 // docs/spec/flow.md#transfer.

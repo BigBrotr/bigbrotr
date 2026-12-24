@@ -666,6 +666,11 @@ pub fn engine_hosts(clickhouse_url: &str, postgres_url: &str) -> Result<Vec<Stri
     Ok(hosts)
 }
 
+/// The client of the user of `url`, which connects at its first request; `None` for a URL that is none.
+pub fn clickhouse_at(url: &str) -> Option<clickhouse::Client> {
+    Some(clickhouse_client(&ClickHouseUrl::parse(url).ok()?))
+}
+
 pub(crate) fn clickhouse_client(url: &ClickHouseUrl) -> clickhouse::Client {
     let client = clickhouse::Client::default()
         .with_url(&url.origin)

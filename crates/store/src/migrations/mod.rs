@@ -44,7 +44,7 @@ use crate::ops::backup::target::Target as BackupTarget;
 use crate::pg::Again;
 use crate::pg::rows::collect_stop;
 use crate::reach::NOW;
-use crate::{ClickHouseUrl, Engine, Error, Store, ch_error, clickhouse_client, pg_error};
+use crate::{Engine, Error, Store, ch_error, clickhouse_at, pg_error};
 
 /// One file `migrations/<engine>/NNNN_<name>.sql`.
 #[derive(Clone, Copy, Debug)]
@@ -427,7 +427,7 @@ pub async fn refused(c: &Coordination, clickhouse: Option<&str>) -> Option<Error
         checked(Engine::Postgres, &rows.ok()?).err()
     };
     let clickhouse = async {
-        let ch = clickhouse_client(&ClickHouseUrl::parse(clickhouse?).ok()?);
+        let ch = clickhouse_at(clickhouse?)?;
         let read = async { tokio::try_join!(clickhouse_open(&ch), clickhouse_ledger(&ch)) };
         let ((open, tables), rows) = tokio::time::timeout(NOW, read).await.ok()?.ok()?;
         checked(Engine::ClickHouse, &rows)

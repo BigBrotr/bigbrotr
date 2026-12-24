@@ -20,6 +20,7 @@ mod provenance;
 mod rank;
 pub mod resolve;
 pub mod search;
+mod sightings;
 mod slice;
 pub mod stats;
 pub mod status;
@@ -59,6 +60,7 @@ pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use sightings::sightings;
 
 use filter::invalid;
 use search::Question;

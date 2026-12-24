@@ -4,7 +4,8 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, Pending, RoleState, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, MissingWord, NextJob, Pending, RoleState,
+    SightingCount, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -59,9 +60,9 @@ fn first_start() -> StatusDoc {
     roles["census"]["last_check_ms"] = Value::Null;
     roles["maintain"]["next"] = json!([{ "job": "compaction", "at_ms": now + 58 * 60_000 }]);
     doc["seen"] = json!({
-        "events": 7_204, "sightings": 31_880, "relays": 398, "since_ms": since,
-        "events_today": 7_204, "events_yesterday": 0
+        "events": 7_204, "relays": 398, "since_ms": since, "events_today": 7_204, "events_yesterday": 0
     });
+    doc["sightings"] = json!(SightingCount::none(MissingWord::NotYet));
     doc["lag"]["live_p95_s"] = json!(1.4);
     doc["disk"]["used_bytes"] = json!(100_000_000);
     doc["disk"]["free_bytes"] = json!(3_600_000_000_000_u64);
@@ -838,6 +839,7 @@ fn largest_first_screen() -> StatusDoc {
     let seen = doc.seen.as_mut().unwrap();
     (seen.events, seen.relays) = (LARGEST, u32s);
     (seen.events_today, seen.events_yesterday) = (LARGEST, LARGEST);
+    doc.sightings.count = Some(LARGEST);
     let traffic = doc.traffic.as_mut().unwrap();
     traffic.cap_bytes = 999_000_000_000_000;
     traffic.month_bytes = Some(998_900_000_000_000);

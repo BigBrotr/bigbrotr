@@ -118,6 +118,11 @@
     "events_today": 401220,
     "events_yesterday": 1104871
   },
+  "sightings": {
+    "count": 8301557004,
+    "as_of": "2027-05-17",
+    "missing": {}
+  },
   "traffic": {
     "month_bytes": 1500000000000,
     "cap_bytes": 6000000000000,

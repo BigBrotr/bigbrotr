@@ -18,6 +18,8 @@ use serde_json::Value;
 mod common;
 #[path = "serve/conformance.rs"]
 mod conformance;
+#[path = "serve/one_count.rs"]
+mod one_count;
 #[path = "common/record.rs"]
 mod record;
 #[path = "serve/token.rs"]

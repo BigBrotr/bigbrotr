@@ -69,7 +69,7 @@ pub(super) async fn home(
     // status, and the page answers without it.
     let mut start = None;
     if collects && known.day.is_none() && visit.context().reader.is_ops() {
-        let doc = app.installation.status().await.ok();
+        let doc = app.status().await.ok();
         start = doc.map(|doc| status::first_screen(&app.installation.screen(&doc), &doc));
     }
     Ok(Html::of(&HomePage::new(

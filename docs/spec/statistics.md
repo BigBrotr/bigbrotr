@@ -1536,6 +1536,17 @@ Questions: q-108 (the change, the revision). Needs: the tables it reads. Not mea
 
 Release: v0.4; `relays_answered` v0.5
 
+<a id="sighting-count"></a>
+**The one count of sightings.** Each surface that says how many sightings there are prints one number: each event once for each relay that gave or announced it, an alias counted as its relay ([data.md#canonical](data.md#canonical)), up to the last closed insert day, with that day beside it. It is the headline `events_on_relays_total`, and one function reads it, `sightings` of `crates/query/src/sightings.rs`: `status`, `GET /v1/status` and its page, and `doctor` call it, and `stats summary` prints the same row. None of them counts the table `sightings`, whose rows are one for each method, access and import too, and whose size no screen can read.
+
+| Word | When |
+|---|---|
+| `not_yet` | no insert day is closed, so the log has no row |
+| `not_recorded` | there are events and not one sighting: provenance was always off |
+| `not_read` | ClickHouse gave no answer in 1 s (start value) |
+
+A removal of whole months does not lower it, as no other sum of `seen_day` ([data.md#exact-counts](data.md#exact-counts)). Test: `serve::sightings_are_one_count`.
+
 <a id="facet-month"></a>
 ### facet_month
 

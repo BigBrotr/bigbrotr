@@ -28,8 +28,8 @@ collect   ● running   1,642 of 1,812 relays answer · 158 are down · 9 wait
                       34.7 events/s stored · live 1.9 s behind
 census    ● running   last check 12 min ago
 maintain  ● idle      next: backup in 2 h 10 min · verify in 2 h 40 min
-stored    about 857 M events · 8.30 billion sightings
-          on 1,688 relays · today 1.2 M · yesterday 3.0 M
+stored    about 857 M events on 1,688 relays · today 1.2 M · yesterday 3.0 M
+          8.30 billion sightings up to 2027-05-17
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
 backup    s3 · last ok 3 h ago · last proven 12 d ago

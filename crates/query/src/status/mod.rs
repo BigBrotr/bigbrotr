@@ -11,9 +11,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
     CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
-    IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
-    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
-    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
+    IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, MissingWord, RoleState, Roles,
+    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, SightingCount, StatusDoc,
+    StatusFormat, TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
 use bigbrotr_core::num::{disk_size, float, whole};
 use bigbrotr_core::service::{self, Service};
@@ -1052,6 +1052,8 @@ pub fn build(rows: &Rows, limits: &Limits, now_ms: i64) -> Result<View, Unread> 
         collects: limits.collects,
         roles,
         seen: rows.seen.as_ref().map(|s| seen_doc(s, now_ms)),
+        // It is in ClickHouse, which the rows are not: the surface that prints it reads it.
+        sightings: SightingCount::none(MissingWord::NotRead),
         traffic: limits
             .transfer_per_month
             .map(|cap| traffic(transfer, cap, now_ms)),

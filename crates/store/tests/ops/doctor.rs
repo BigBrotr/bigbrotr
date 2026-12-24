@@ -187,11 +187,7 @@ async fn finds_seeded_faults() {
     );
     assert_eq!(report.exit_code(), 0);
     let data = clean.data.unwrap();
-    assert_eq!(
-        (data.events, data.sightings, data.relays_with_sightings),
-        (20, 41, Some(2))
-    );
-    assert_eq!((data.exact, data.span_s), (true, Some(0)));
+    assert_eq!((data.exact, data.events), (true, 20));
 
     for (fault, key) in FAULTS {
         let db = TempDb::new().await;
@@ -698,7 +694,7 @@ async fn json_matches_schema() {
     let value = check(&report);
     assert_eq!(report.exit_code(), 0);
     assert_eq!(value["ok"], true);
-    assert_eq!(value["data"]["first_seen_min"], Value::Null);
+    assert_eq!(value["data"]["events"], 0);
     assert_eq!(value["findings"], serde_json::json!([]));
     assert!(
         value["invariants"]
@@ -2475,15 +2471,7 @@ async fn open_day_is_bounded() {
             (epochs, 16, 16 * 32)
         );
         let data = doc.data.unwrap();
-        assert_eq!(
-            (
-                data.exact,
-                data.events,
-                data.sightings,
-                data.relays_with_sightings
-            ),
-            (false, epochs * 60, epochs * 60, None)
-        );
+        assert_eq!((data.exact, data.events), (false, epochs * 60));
         let (rows, each) = rows_read(&db, &mut since).await;
         assert!(
             each,
@@ -2530,10 +2518,7 @@ async fn finds_a_missing_sighting_with_full() {
         assert_eq!(record_checks(&doc), (0, 1), "--full {full}");
         assert_eq!(doc.invariants_part, None, "--full {full}");
         let data = doc.data.unwrap();
-        assert_eq!(
-            (data.exact, data.events, data.sightings),
-            (true, 60_000, 59_999)
-        );
+        assert_eq!((data.exact, data.events), (true, 60_000));
     }
 }
 
