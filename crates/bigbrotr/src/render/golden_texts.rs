@@ -152,6 +152,7 @@ fn relay_references() -> Vec<Reference> {
             &alias(),
             relay,
         ),
+        Reference::new("relay/show-login", show, &login_relay(), relay),
         Reference::new("relay/show-limited", show, &limited_relay(), relay),
         Reference::new(
             "relay/show-dormant",
@@ -199,6 +200,17 @@ fn empty_page() -> RelaysDoc {
     page
 }
 
+/// A relay that asked for a login each time that it was read, and has a session open.
+fn login_relay() -> RelayShown {
+    let mut relay: Value = golden("relay");
+    relay["health"] = "unknown".into();
+    relay["refused"]["by"] = json!({ "login": 9, "rate": 0, "payment": 1, "blocked": 0 });
+    relay["refused"]["login_ms"] = (READ_AT - 12 * MINUTE).into();
+    relay["received"] = json!({ "last_24h": 0, "total": 0, "rejected": 0,
+        "announced": { "last_24h": 0, "total": 0 }, "open_sessions": 1 });
+    shown(serde_json::from_value(relay).unwrap())
+}
+
 /// A relay that refuses this installation, with a failed check, an alert and the answer of its refusal.
 fn refused_relay(words: &str) -> RelayShown {
     let mut relay: Value = golden("relay");
@@ -211,7 +223,8 @@ fn refused_relay(words: &str) -> RelayShown {
         "last": "24h", "count": 1, "answer": { "reason": "timeout", "http_status": null, "retry_after": null }
     });
     relay["refused"] = json!({
-        "last": "7d", "count": 3, "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
+        "last": "7d", "count": 3, "by": { "login": 0, "rate": 3, "payment": 0, "blocked": 0 }, "login_ms": null,
+        "last_ms": READ_AT - 12 * MINUTE, "paused_until_ms": READ_AT + 48 * MINUTE,
         "since_ms": READ_AT - 160 * MINUTE, "words": words,
         "answer": { "http_status": 429, "retry_after": "600", "server": "nginx", "cf_mitigated": "challenge",
                     "via": "1.1 proxy" }
@@ -1088,6 +1101,11 @@ fn provenance_off_not_recorded() {
     (doc.sightings, doc.presence, doc.write_relays) = (None, None, None);
     let text = event(&doc, &page, &TTY);
     let (_, after) = text.split_once("client nostrudel").unwrap();
+    let (marks, after) = after.split_once("\n\n").unwrap();
+    assert!(
+        marks.contains("no request of its author to delete it"),
+        "{marks}"
+    );
     assert_eq!(after.trim(), "provenance not recorded in this period");
 }
 

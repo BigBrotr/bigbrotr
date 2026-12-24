@@ -864,7 +864,7 @@ impl File {
             DeValue::Table(_) => return "{…}".to_owned(),
             _ => return self.written(item),
         };
-        let hidden: &[char] = match url::typed(text) {
+        let hidden: &[char] = match url::reference(text) {
             Ok(url) if url.secret_path() => return format!("\"{}\"", url.shown()),
             Ok(_) => &['?', '#'],
             Err(_) => &['/', '?', '#'],
@@ -1126,7 +1126,7 @@ impl File {
                 failed = true;
                 continue;
             };
-            match url::typed(text) {
+            match url::reference(text) {
                 Ok(u) if !matches!(u.network(), Network::Clearnet | Network::Tor) => {
                     let message = format!(
                         "{short}[{i}] = {written}: network {} comes with a later release; the networks are \

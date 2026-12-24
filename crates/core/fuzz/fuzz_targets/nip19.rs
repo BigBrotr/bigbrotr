@@ -3,7 +3,8 @@
 //! lower case and is never a reference.
 #![no_main]
 
-use bigbrotr_core::nip19::{Bad, Input, decode, encode, nsec};
+use bigbrotr_core::doc::quoted;
+use bigbrotr_core::nip19::{Bad, Input, ShortId, decode, encode, nsec};
 use libfuzzer_sys::fuzz_target;
 
 const PUBKEY: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
@@ -29,8 +30,13 @@ fuzz_target!(|data: &[u8]| {
     }
     // The key form. The input is fuzz data, no secret: the assertions may show it.
     if let Ok(key) = nsec::decode(input) {
+        assert_eq!(quoted(input), None);
         assert_eq!(nsec::encode(&key), input.to_ascii_lowercase());
         assert_eq!(decode(input), Err(Bad::SecretKey));
+    }
+    // A short id is never a whole one.
+    if ShortId::read(input).is_some() {
+        assert!(decode(input).is_err(), "{input:?}");
     }
     // The bytes as the d of an addressable coordinate.
     let text = format!("30023:{PUBKEY}:{input}");

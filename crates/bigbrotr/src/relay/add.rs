@@ -18,7 +18,7 @@ use std::time::Duration;
 use bigbrotr_census::checks::{CLI_GAP, Net, PARALLEL};
 use bigbrotr_census::validate::{self, Outcome};
 use bigbrotr_core::doc::RelayState;
-use bigbrotr_core::url::{Network, RelayUrl, typed};
+use bigbrotr_core::url::{Network, RelayUrl, reference};
 use bigbrotr_jobs::io::in_cli_service;
 use bigbrotr_net::addr::{Clock, Table, TokioClock};
 use bigbrotr_net::dial::{Guard, Resolve};
@@ -261,7 +261,7 @@ pub(crate) async fn run<R: Resolve + Send + Sync + 'static>(
     let mut seen = HashSet::new();
     let mut by_host: BTreeMap<String, Vec<(usize, String, RelayUrl)>> = BTreeMap::new();
     for (i, input) in inputs.iter().enumerate() {
-        match typed(input) {
+        match reference(input) {
             Err(e) => {
                 items[i] = Some(AddItem {
                     reason: Some(rejection(e)),

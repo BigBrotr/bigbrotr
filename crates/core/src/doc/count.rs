@@ -54,8 +54,8 @@ pub struct CountDoc {
 pub struct CountCoverage {
     /// The first second of `created_at` of the filter that history asks for.
     pub since: u64,
-    /// The last one; at most the second of the request.
-    pub until: u64,
+    /// The last one; null when the time goes on to the request.
+    pub until: Option<u64>,
     /// Those of `relays_collected` that could have held events of that time and whose sessions covered 90% of it, for
     /// each kind of the filter.
     pub relays_covered: u64,
@@ -68,8 +68,11 @@ pub struct CountCoverage {
 impl CountCoverage {
     /// `month` when the time is one whole month, `day` when it is one whole day, else `time`.
     fn of(&self) -> &'static str {
-        let (day, after) = (self.since / 86_400, self.until.saturating_add(1) / 86_400);
-        let is_whole = self.since.is_multiple_of(86_400) && self.until % 86_400 == 86_399;
+        let Some(until) = self.until else {
+            return "time";
+        };
+        let (day, after) = (self.since / 86_400, until.saturating_add(1) / 86_400);
+        let is_whole = self.since.is_multiple_of(86_400) && until % 86_400 == 86_399;
         let date = Date::from_days(i64::try_from(day).unwrap_or(0));
         let month = [date, date.next_month()].map(|d| u64::try_from(d.days()).unwrap_or(0));
         if is_whole && after == day + 1 {

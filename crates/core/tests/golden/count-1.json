@@ -4,7 +4,7 @@
   "basis": "locator",
   "coverage": {
     "since": 1767225600,
-    "until": 1796812937,
+    "until": null,
     "relays_covered": 1294,
     "relays_collected": 1482,
     "low_coverage": false

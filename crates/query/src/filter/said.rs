@@ -94,7 +94,7 @@ impl Filter {
         };
         if is_secret || text.len() > REPEATED {
             return format!(
-                "bigbrotr query --count{by}, filter {}",
+                "filter {} of bigbrotr query --count{by}",
                 hex::encode(self.hash())
             );
         }

@@ -99,7 +99,7 @@ pub use presence::{
 use presence::{add_up, sum};
 pub use problem::{
     AvailableDays, Budget, Estimate, Fits, Instead, ProblemDoc, ProblemField, ProblemFormat,
-    ProblemType, Quota, Sought,
+    ProblemType, Quota, Sought, quoted,
 };
 pub use rank::{
     EstimateError, EstimateMethod, EstimateRun, EstimatedKey, RankAnswer, RankDoc, RankEstimate,
@@ -111,7 +111,7 @@ pub use relay::{
     Latest, Limitation, Limited, LimitedAnswer, LimitedRounds, Live, LiveSocket, NetCheck,
     Nip11Check, Nip11DocFormat, Nip11Format, Nip11Version, Nip11VersionDoc, Nip11VersionsDoc,
     OpenCheck, OpenSuccess, Pace, PaceFields, Phases, ProbeCheck, Reach, ReadCheck, Received,
-    Refused, RefusedAnswer, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
+    Refused, RefusedAnswer, RefusedBy, RegistryCounts, RelayAlert, RelayCount, RelayCountsDoc,
     RelayCountsFormat, RelayDoc, RelayFormat, RelayItem, RelayLinks, RelayScope, RelaysBy,
     RelaysDoc, RelaysFormat, RemovalFields, Removals, RetentionEntry, RuleError, ScopeCounts,
     SeenOnNoOther, SelfLink, SessionItem, SessionsDoc, SessionsFormat, Sockets, SslCheck, Vantage,
@@ -446,7 +446,7 @@ impl MissingWord {
             MissingWord::NotAudited => "not audited",
             MissingWord::NotMeasured => "not measured by this installation",
             MissingWord::NotKeptPerInsertDay => "not kept per insert day",
-            MissingWord::OverBudget => "over budget",
+            MissingWord::OverBudget => "over the budget of the request",
             MissingWord::NotYet => "not yet: after the next closed day",
         }
     }

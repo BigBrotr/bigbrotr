@@ -112,7 +112,8 @@ impl Query {
         Ok(match found.await? {
             Some(c) => Ok(CountCoverage {
                 since: c.since,
-                until: c.until,
+                // a second of the request would change with each one, and the `etag` with it
+                until: f.until.filter(|until| *until <= c.until),
                 relays_covered: c.relays_covered,
                 relays_collected: c.relays_collected,
                 low_coverage: c.low_coverage,

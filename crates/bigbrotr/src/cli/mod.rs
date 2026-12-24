@@ -37,7 +37,7 @@ pub(crate) use fail::{
     Action, COPY_FILE, COPY_FOLDER, COPY_OR_GIVE, Class, Confirm, Failure, out_of_sight, relay_url,
 };
 use read::{AuthorArgs, CoverageArgs, KindsArgs, QueryArgs, StatsArgs};
-pub(crate) use reference::relay_reference;
+pub(crate) use reference::{is_relay_number, relay_named, relay_reference};
 
 #[derive(Parser, Debug)]
 #[command(name = "bigbrotr", version = bigbrotr_net::VERSION, about = help::ABOUT)]

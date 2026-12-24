@@ -26,7 +26,7 @@ use std::fmt::Write;
 use std::num::NonZeroU16;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::nip19::{self, AUTHOR_FORMS, Input};
 use bigbrotr_core::{EventId, Level, PubKey};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -292,7 +292,7 @@ fn author(text: &str) -> Result<PubKey, Error> {
         Ok(Input::Author(pubkey)) => Ok(pubkey),
         Ok(Input::Hex(hex)) => Ok(PubKey(hex.0)),
         Ok(Input::Event(_) | Input::Address(_)) => Err(refused("it names an event")),
-        Err(bad) => Err(refused(&bad.to_string())),
+        Err(bad) => Err(refused(&bad.words(text, AUTHOR_FORMS))),
     }
 }
 
@@ -307,7 +307,7 @@ fn event(text: &str) -> Result<EventId, Error> {
         Ok(Input::Event(id) | Input::Hex(id)) => Ok(id),
         Ok(Input::Author(_)) => Err(refused("it names an author")),
         Ok(Input::Address(_)) => Err(refused("an address names no single event")),
-        Err(bad) => Err(refused(&bad.to_string())),
+        Err(bad) => Err(refused(&bad.words(text, ["an id", "note1… or nevent1…"]))),
     }
 }
 

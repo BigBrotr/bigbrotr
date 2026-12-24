@@ -5,18 +5,19 @@
 use bigbrotr_core::doc::RelayState;
 use bigbrotr_core::shell_word;
 use bigbrotr_core::url::RelayUrl;
+use bigbrotr_query::{Budget, Query};
 use bigbrotr_store::Store;
 use bigbrotr_store::canon::{self, Decision, Refusal};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::lookup::{self, LookupError};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{collect, refused};
-use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_url};
+use super::{not_in_registry, unread};
+use crate::cli::{Action, Confirm, Failure, Out, RelayAliasArgs, Style, relay_named};
 use crate::config::Config;
 use crate::login::User;
+use crate::read::from_core;
 use crate::render::form::{thousands, word};
 use crate::render::inert::{inert, inert_line};
 use crate::render::screen::{Screen, WIDTH, words};
@@ -67,8 +68,8 @@ pub(crate) fn command(args: &RelayAliasArgs, out: &Out) -> u8 {
 fn run(args: &RelayAliasArgs, out: &Out) -> Result<AliasDoc, u8> {
     let stop = |failure: Failure| failure.print(out);
     let wanted = Wanted {
-        url: relay_url(&args.url).map_err(stop)?,
-        target: (args.of.as_deref().map(relay_url).transpose()).map_err(stop)?,
+        url: relay_named(&args.url).map_err(stop)?,
+        target: (args.of.as_deref().map(relay_named).transpose()).map_err(stop)?,
     };
     if let Some(refusal) = (wanted.target.as_ref()).and_then(|to| canon::scope(&wanted.url, to)) {
         return Err(wanted.unchanged(refusal).print(out));
@@ -83,8 +84,9 @@ fn run(args: &RelayAliasArgs, out: &Out) -> Result<AliasDoc, u8> {
         asks: "the address",
     };
     if action.confirm(args.confirm.as_deref()).map_err(stop)? == Confirm::Ask {
-        let question = crate::with_store(User::Reader, out, async |store| {
-            wanted.question(&store).await
+        // Which relays collect reads says nothing of a state, so the file is not needed.
+        let question = from_core(&Config::default(), out, async |core| {
+            wanted.question(&core).await
         })?;
         action.ask(out, |_| question).map_err(stop)?;
     }
@@ -107,13 +109,10 @@ impl Wanted {
     }
 
     /// The lines above the prompt; the copies are the ones that `relay show` prints.
-    async fn question(&self, store: &Store) -> Result<String, Failure> {
+    async fn question(&self, core: &Query) -> Result<String, Failure> {
         let relay = async |url: &RelayUrl| {
-            // Which relays collect reads says nothing of a state, so the file is not needed.
-            let collect = collect(&Config::default());
-            lookup::relay(store, url, &collect, crate::date::now_ms())
-                .await
-                .map_err(|e| refused(&e, Some(url)))
+            let relay = core.relay(url, Budget::OPERATOR).await;
+            relay.map_err(|e| unread(&e))
         };
         let address = relay(&self.url).await?;
         let to = match &self.target {
@@ -158,7 +157,7 @@ impl Wanted {
         let (relay, was) = match decision.map_err(failed)? {
             Decision::Written { relay, was } => (relay, was),
             Decision::Refused(refusal) => return Err(self.unchanged(refusal)),
-            Decision::NoRelay(url) => return Err(refused(&LookupError::NoRelay, Some(&url))),
+            Decision::NoRelay(url) => return Err(not_in_registry(&url)),
         };
         // A decision that takes back one that no version holds yet leaves the loaded map as it is.
         let map = canon::compute(&canon::registry(store).await.map_err(failed)?);

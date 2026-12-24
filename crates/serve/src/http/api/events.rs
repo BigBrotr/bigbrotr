@@ -2,7 +2,7 @@
 
 use axum::extract::Path;
 use bigbrotr_core::doc::{CountDoc, EventDoc, EventRelaysDoc, EventsDoc};
-use bigbrotr_core::nip19::{Input, decode};
+use bigbrotr_core::nip19::{EVENT_FORMS, Input, decode};
 use bigbrotr_core::time::Axis;
 use bigbrotr_query::EventRelayFilter;
 
@@ -92,6 +92,6 @@ pub(crate) fn reference(text: &str) -> Result<Input, String> {
     match decode(text) {
         Ok(Input::Author(_)) => Err("an author, not an event".to_owned()),
         Ok(input) => Ok(input),
-        Err(bad) => Err(bad.to_string()),
+        Err(bad) => Err(bad.words(text, EVENT_FORMS)),
     }
 }

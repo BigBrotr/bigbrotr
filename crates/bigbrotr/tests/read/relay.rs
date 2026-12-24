@@ -51,6 +51,66 @@ fn document(args: &[&str], env: &[(&str, String)]) -> Value {
     doc
 }
 
+// Property: a relay that asks for a login in the place of an event is named so, and not as one that nobody checked, with
+// the key of the file that answers it; its refusals are counted by word, those of collect with those of the census. A
+// login that was asked before the relay gave something is no wall. A session that is open is not counted yet, and is no 0.
+// Source of truth: docs/spec/api.md#res-relay (`refused`, `received`), docs/spec/census.md#sentence and the rows written
+// here.
+#[tokio::test]
+async fn login_wall_is_named() {
+    let (db, env) = installed().await;
+    let now = record::now_ms();
+    let session = async |id: u32, relay: u32, ended: Option<i64>, status: &str, found: u32| {
+        let at = |ms: i64| format!("fromUnixTimestamp64Milli({ms})");
+        let end = ended.map_or("NULL".to_owned(), at);
+        let row = format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, found, missing, status) \
+             VALUES ({id}, {relay}, 'anon', 'req', '{{}}', 1, 2, {}, {end}, {found}, 0, '{status}')",
+            at(ended.unwrap_or(now) - MIN)
+        );
+        record::ch(&db, &row).await;
+    };
+    // 17 asks each time; 18 asked once, and gave three events later; 20 is read now
+    for (id, hours) in [(1, 50), (2, 5), (3, 1)] {
+        session(id, 17, Some(now - hours * HOUR), "refused_auth", 0).await;
+    }
+    session(4, 17, Some(now - 9 * DAY), "refused_auth", 0).await;
+    session(5, 18, Some(now - 5 * HOUR), "refused_auth", 0).await;
+    session(6, 18, Some(now - 2 * HOUR), "ok", 3).await;
+    session(7, 20, None, "open", 0).await;
+    let rows = [
+        record::Chk::census("read", 17, 1, now - 2 * HOUR, "fail").reason("auth-required"),
+        record::Chk::census("read", 17, 1, now - 3 * HOUR, "fail").reason("payment-required"),
+        record::Chk::census("open", 20, 2, now - 2 * HOUR, "fail")
+            .reason("http")
+            .http(403),
+    ];
+    record::checks(&db, &rows).await;
+
+    let wall = document(&["relay", "show", "17"], &env);
+    let by = serde_json::json!({ "login": 4, "rate": 0, "payment": 1, "blocked": 0 });
+    assert_eq!(wall["refused"]["by"], by);
+    assert_eq!(wall["refused"]["login_ms"], now - HOUR);
+    let shown = pages::printed(&["relay", "show", "17"], &env);
+    let answer = shown.lines().next().unwrap();
+    assert!(answer.contains("asks for a login (NIP-42)"), "{shown}");
+    assert!(!shown.contains("not checked yet"), "{shown}");
+    assert!(shown.contains("in 7 d: login 4, payment 1"), "{shown}");
+
+    let gave = document(&["relay", "show", "18"], &env);
+    assert_eq!(gave["refused"]["login_ms"], Value::Null);
+    assert_eq!(gave["refused"]["by"]["login"], 1);
+    let gave = pages::printed(&["relay", "show", "18"], &env);
+    assert!(!gave.contains("asks for a login"), "{gave}");
+
+    let open = document(&["relay", "show", "20"], &env);
+    assert_eq!(open["received"]["open_sessions"], 1);
+    assert_eq!(open["refused"]["by"]["blocked"], 1);
+    let open = pages::printed(&["relay", "show", "20"], &env);
+    let received = open.lines().find(|l| l.starts_with("received")).unwrap();
+    assert_eq!(received, "received\t1 session is open, not counted yet");
+}
+
 // Property: a relay is named by its URL, its host (`host[:port][/path]`, read as `wss://`, the host in any case) or
 // its number, and each form gives the document of the same relay: another port or path is another relay, never a guess
 // among the relays of a host. A number of no relay, one with more digits than a number can have, and the number of the

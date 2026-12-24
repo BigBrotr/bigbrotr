@@ -3,14 +3,15 @@
 //! of the path.
 #![no_main]
 
-use bigbrotr_core::url::{HIDDEN_PATH, blocked, canonical, hide_path, typed};
+use bigbrotr_core::url::{HIDDEN_PATH, blocked, canonical, hide_path, of_relay_path, reference};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
     let Ok(input) = std::str::from_utf8(data) else {
         return;
     };
-    if let Ok(u) = typed(input) {
+    let _ = of_relay_path(input);
+    if let Ok(u) = reference(input) {
         assert_eq!(canonical(u.as_str()).as_ref(), Ok(&u), "{input:?}");
     }
     let Ok(u) = canonical(input) else {

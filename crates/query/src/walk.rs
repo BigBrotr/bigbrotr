@@ -51,6 +51,14 @@ const FOUND: usize = 8_192;
 /// The most key ranges in one read of `events`: the longest page, one row more, and the row of its cursor again. They
 /// keep a statement near 60 KB, under the 256 KiB of `max_query_size`.
 pub(crate) const TERMS: u16 = 502;
+/// The key ranges of one run in a read of `events`: neighbours in the key of the table. The engine holds each range
+/// against each mark that the read keeps, so a read of 500 ranges in one condition takes more than twice the time of
+/// five runs (docs/spec/api.md#arrival, "Cost").
+const RUN: usize = 100;
+/// The key of `events`: the rows with one key are the versions of one body, and the one with the highest `ver` stands.
+const KEY: &str = "kind, pubkey, created_at, id";
+/// Its columns beside the key that a page reads.
+const BODY: &str = "sig, tags, content, level, ins";
 /// The settings of a locator read newest first, as `bb.feed` has them (migrations/clickhouse/0001_record.sql): with no
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
 /// profile `bb_public` has them for the user who may set none (`Query::settings`).
@@ -1362,10 +1370,8 @@ impl<'q> Reads<'q> {
             Batch::Locs(locs) => {
                 let member = Member::Prefix(way.source.main.bytes);
                 let words = self.words(f, way.path.main == Table::Text);
-                let settings = self.q.settings(FINAL);
-                let bodies = |n: usize| {
-                    body_reads::<T>(f, after, &words, &locs[..n], &member, (room, settings))
-                };
+                let bodies =
+                    |n: usize| body_reads::<T>(f, after, &words, &locs[..n], &member, room);
                 let n = self
                     .fitting(f, groups, |n| {
                         bodies(n).into_iter().chain(seen(n)).collect()
@@ -1390,7 +1396,6 @@ impl<'q> Reads<'q> {
                     self.q.missed(before).await?;
                 }
                 let words = self.words(f, false);
-                let settings = self.q.settings(FINAL);
                 let bodies = |n: usize| {
                     let of: HashSet<&str> = prefixes[..n].iter().map(String::as_str).collect();
                     let locs: Vec<Loc> = locs
@@ -1399,7 +1404,7 @@ impl<'q> Reads<'q> {
                         .cloned()
                         .collect();
                     let member = Member::Ids(&ids[..n]);
-                    body_reads::<T>(f, after, &words, &locs, &member, (room, settings))
+                    body_reads::<T>(f, after, &words, &locs, &member, room)
                 };
                 let n = self.fitting(f, &groups[..n], bodies).await?;
                 let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
@@ -1579,8 +1584,8 @@ impl<'q> Reads<'q> {
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
         let room = self.room();
-        let (words, settings) = (self.words(f, false), self.q.settings(FINAL));
-        let reads = body_reads::<T>(f, page, &words, locs, member, (room, settings));
+        let words = self.words(f, false);
+        let reads = body_reads::<T>(f, page, &words, locs, member, room);
         for sql in &reads {
             self.estimate(sql, f).await?;
         }
@@ -1826,15 +1831,15 @@ fn id_index(prefixes: &[String]) -> String {
 }
 
 /// The reads of the bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`: a statement
-/// for each `TERMS` rows, in page order inside it, with the `settings` of `Query::settings`. `words`: the condition of
-/// its search (`Reads::words`).
+/// for each `TERMS` rows, in page order inside it, which reads the ranges in runs of neighbours. `words`: the condition
+/// of its search (`Reads::words`).
 fn body_reads<T: Item>(
     f: &Filter,
     page: Option<Key>,
     words: &str,
     locs: &[Loc],
     member: &Member<'_>,
-    (room, settings): (u64, &str),
+    room: u64,
 ) -> Vec<String> {
     let cut = if T::IS_CUT {
         format!(
@@ -1844,8 +1849,8 @@ fn body_reads<T: Item>(
     } else {
         String::new()
     };
-    let read = |chunk: &[Loc]| {
-        let terms: Vec<String> = chunk
+    let run = |run: &[&Loc]| {
+        let terms: Vec<String> = run
             .iter()
             .map(|l| {
                 format!(
@@ -1856,7 +1861,7 @@ fn body_reads<T: Item>(
             .collect();
         let member = match member {
             Member::Prefix(n) => {
-                let groups = chunk
+                let groups = run
                     .iter()
                     .map(|l| format!("({}, unhex('{}'))", l.created_at, l.idp));
                 format!(
@@ -1865,8 +1870,8 @@ fn body_reads<T: Item>(
                 )
             }
             Member::Ids(ids) => {
-                // only the ids of this chunk: the text of a statement with parameters is one form field
-                let prefixes: HashSet<String> = chunk.iter().map(|l| prefix(&l.idp)).collect();
+                // only the ids of this run: the text of a statement with parameters is one form field
+                let prefixes: HashSet<String> = run.iter().map(|l| prefix(&l.idp)).collect();
                 let ids = ids
                     .iter()
                     .filter(|i| prefixes.contains(&prefix(i)))
@@ -1876,10 +1881,22 @@ fn body_reads<T: Item>(
             Member::Filter => String::new(),
         };
         format!(
-            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {}{words}{cut} \
-             ORDER BY created_at DESC, id {settings}",
-            T::COLUMNS,
+            "SELECT {KEY}, {BODY}, ver FROM bigbrotr.events AS e {member}WHERE {}",
             terms.join(" OR "),
+        )
+    };
+    let read = |chunk: &[Loc]| {
+        let mut chunk: Vec<&Loc> = chunk.iter().collect();
+        chunk.sort_by(|a, b| (a.kind, &a.pk, a.created_at).cmp(&(b.kind, &b.pk, b.created_at)));
+        let runs: Vec<String> = chunk.chunks(RUN).map(run).collect();
+        // The conditions of a run are on the key, so each version of a body is there, and the highest one is the row of
+        // the table after every merge: `FINAL` gives the same, in twice the time. The engine reads those of the columns
+        // that the outer statement names.
+        format!(
+            "SELECT {} FROM (SELECT {KEY}, {BODY} FROM ({}) ORDER BY {KEY}, ver DESC LIMIT 1 BY {KEY}) AS e \
+             WHERE {}{words}{cut} ORDER BY created_at DESC, id",
+            T::COLUMNS,
+            runs.join(" UNION ALL "),
             exact(f, page)
         )
     };

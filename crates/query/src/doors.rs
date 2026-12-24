@@ -13,7 +13,8 @@ use bigbrotr_core::time::{Axis, Time};
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::lookup::{
-    self, CheckFilter, Collections, Door, Limit, Limits, LookupError, RelayFilter, SessionFilter,
+    self, Candidates, CheckFilter, Collections, Door, Limit, Limits, LookupError, RelayFilter,
+    SessionFilter,
 };
 
 use crate::filter::{MAX_LIMIT, invalid};
@@ -76,6 +77,19 @@ impl Query {
         lookup::relays_with(door, &self.collect, filter, limit, after, now_ms, &all)
             .await
             .map(|doc| self.give(doc))
+            .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
+    }
+
+    /// The page of the URLs that are found and not validated, after the cursor `after`.
+    pub async fn candidates(
+        &self,
+        limit: u16,
+        after: Option<&str>,
+        budget: Budget,
+    ) -> Result<Candidates, ReadError> {
+        let limit = rows(limit)?;
+        lookup::candidates(&self.store, limit, after)
+            .await
             .map_err(|e| refused(e, Sought::Relay, Some(budget), vec![USE_SQL.to_owned()]))
     }
 

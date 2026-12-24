@@ -437,6 +437,10 @@ pub struct Refused {
     pub last: String,
     /// The refused rounds of the span.
     pub count: u64,
+    pub by: RefusedBy,
+    /// The last time that the relay asked for a login (NIP-42) in the place of an event, in Unix milliseconds; null when
+    /// it gave something since, or never asked.
+    pub login_ms: Option<i64>,
     /// The last refusal, in Unix milliseconds; null with none.
     pub last_ms: Option<i64>,
     /// The end of the pause of the host, in Unix milliseconds; null when it is not paused.
@@ -447,6 +451,19 @@ pub struct Refused {
     pub words: Option<Words>,
     /// The last refused answer with its kept headers.
     pub answer: Option<RefusedAnswer>,
+}
+
+/// What the relay said no to in the span, by word: in the checks of the census and in the sessions of collect.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct RefusedBy {
+    /// It asks for a login: HTTP 401, `auth-required:`, `restricted:`.
+    pub login: u64,
+    /// Too many requests: HTTP 429, 503 with `Retry-After`, `rate-limited:`, a rate `NOTICE`.
+    pub rate: u64,
+    /// HTTP 402, `payment-required:`.
+    pub payment: u64,
+    /// HTTP 403 or 451, `blocked:`.
+    pub blocked: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -641,6 +658,8 @@ pub struct Received {
     pub rejected: u64,
     /// `found` of its `neg` sessions: ids listed, never sent, so never copies.
     pub announced: Announced,
+    /// The sessions that are open now: what they bring is in the numbers when they end.
+    pub open_sessions: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

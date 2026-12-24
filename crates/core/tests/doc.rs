@@ -26,13 +26,14 @@ use bigbrotr_core::doc::{
     IndexDoc, KBand, KindItem, KindsDoc, Late, Limited, LimitedRounds, MetaDoc, MonthRelayCounts,
     MonthRelays, MonthRow, Network, Nip11VersionDoc, Nip11VersionsDoc, Nip85Surface, NoHolderLeft,
     NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace, PaceFields, Page, Phases, Presence,
-    PresenceCounts, ProblemDoc, ProblemType, Proof, QUESTIONS, Question, RankDoc, RankState,
-    RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
+    PresenceCounts, ProblemDoc, ProblemField, ProblemType, Proof, QUESTIONS, Question, RankDoc,
+    RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams, RelaysDoc,
     RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SearchSurface,
     SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
     SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
     StatsIndexDoc, StatsPage, StatsRelayDoc, StatsSummaryDoc, StatusDoc, Theme, UnknownByReason,
     WriteRelayCounts, WriteRelays, ZapsDoc, keys, kinds_named, kinds_of_registry, params_slot,
+    quoted,
 };
 use bigbrotr_core::kinds::Family;
 use bigbrotr_core::nip19;
@@ -791,7 +792,7 @@ fn no_value_absent_zero() {
             with_null.insert(name);
         }
     }
-    assert!(!with_null.contains("sessions") && !with_null.contains("count"));
+    assert!(!with_null.contains("sessions"));
     assert!(with_null.len() > 18, "{with_null:?}");
 
     // A key that a request asks for has three states: absent when it does not, `null` when there is no value, and the
@@ -1326,6 +1327,37 @@ fn value_without_source_is_null() {
         BTreeSet::from(["format", "type", "title", "status", "detail", "fix"])
     );
     assert_eq!(schema_errors("problem", &value), Vec::<String>::new());
+}
+
+// Property: an error shows a short wrong value as a JSON string before its reason, and never one that can be a secret or
+// an address with a path or a user; a value that a person did not type whole is not shown. Source of truth:
+// docs/spec/api.md#errors and docs/spec/security.md#secrets, the values written by hand.
+#[test]
+fn a_wrong_value_is_shown() {
+    let said = |value: &str, reason: &str| ProblemField::of("since", value, reason).reason;
+    assert_eq!(
+        said("yesterday", "not a day 2026-11-28"),
+        "\"yesterday\" is not a day 2026-11-28"
+    );
+    assert_eq!(said("7", "more than 5"), "\"7\": more than 5");
+    assert_eq!(said("", "not a day"), "not a day");
+    let shown = "x".repeat(40);
+    assert_eq!(quoted(&shown), Some(format!("\"{shown}\"")));
+    for hidden in [
+        &"x".repeat(41),
+        "nsec1vl029mgpspedva04g90v",
+        "my NSEC1vl029",
+        "67dea2ed018072d6",
+        "topic=67DEA2ED018072D6x",
+        "user:pw@relay.example",
+        "relay.example/secret",
+        "https://relay.example/inbox",
+    ] {
+        assert_eq!(quoted(hidden), None, "{hidden}");
+        assert_eq!(said(hidden, "not a day"), "not a day");
+    }
+    let control = quoted("a\u{1b}[31m\u{202e}\n").unwrap();
+    assert!(!control.contains(['\u{1b}', '\u{202e}', '\n']), "{control}");
 }
 
 /// Property: the problem of `invalid-filter` lists each refused field in `errors`, each `field` cut at 256 characters,

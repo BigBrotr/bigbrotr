@@ -358,7 +358,7 @@ async fn says_how_complete() {
     let of = async |json: &str, by| q.count(&filter(json), by, ANSWER).await.unwrap();
     let coverage = |since, (relays_covered, relays_collected), low_coverage| CountCoverage {
         since,
-        until: end - 1,
+        until: Some(end - 1),
         relays_covered,
         relays_collected,
         low_coverage,
@@ -405,6 +405,9 @@ async fn says_how_complete() {
             .said()
             .ends_with("0 of 3 relays read for this time (low coverage)")
     );
+    // up to the request: no second of a clock
+    let open = of(&month.replace(&(end - 1).to_string(), "4000000000"), None).await;
+    assert_eq!(open.coverage.unwrap().until, None);
     let before = of(&format!(r#"{{"until": {}}}"#, first - 1), None).await;
     let word = |word| vec![("coverage".to_owned(), word)];
     assert_eq!(

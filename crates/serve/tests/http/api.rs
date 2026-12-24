@@ -478,6 +478,11 @@ async fn refused_by_name() {
     for (target, fields) in [
         (format!("{event}?marker=1"), json!(["marker"])),
         (format!("{event}?at=marker"), json!(["at"])),
+        (format!("{event}?at=nsec1secret"), json!(["at"])),
+        (
+            "/v1/events?relay=wss://user:secret@r1.example".to_owned(),
+            json!(["relay"]),
+        ),
         (format!("{event}?at=1796812937104"), json!(["at"])),
         ("/v1/events/marker".to_owned(), json!(["id"])),
         (format!("/v1/authors/note{AUTHOR}"), json!(["pubkey"])),
@@ -596,7 +601,13 @@ async fn refused_by_name() {
             .iter()
             .map(|e| e["reason"].to_string())
             .collect();
-        assert!(!reasons.contains("marker"), "{target}: {reasons}");
+        assert!(!reasons.contains("secret"), "{target}: {reasons}");
+        if target.ends_with("?at=marker") {
+            assert!(
+                reasons.contains(r#"marker\" is not Unix seconds, a day 2026-11-28"#),
+                "{reasons}"
+            );
+        }
     }
 }
 

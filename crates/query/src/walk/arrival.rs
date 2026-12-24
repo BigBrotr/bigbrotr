@@ -12,8 +12,8 @@ use bigbrotr_store::pg::rows::marked_day::Locator;
 use serde::Deserialize;
 
 use super::{
-    Absent, BATCH, Body, FINAL, Fetched, Group, IN_ORDER, Item, Loc, Member, Read, Reads,
-    body_reads, one_of, prefix, sightings, unhex, window,
+    Absent, BATCH, Body, Fetched, Group, IN_ORDER, Item, Loc, Member, Read, Reads, body_reads,
+    one_of, prefix, sightings, unhex, window,
 };
 use crate::cursor::Key;
 use crate::doors::USE_SQL;
@@ -405,12 +405,10 @@ impl Reads<'_> {
         let locs: Vec<Loc> = rows.iter().map(Arrival::body).collect();
         let keys: Vec<Group> = rows.iter().map(|r| (r.created_at, r.idp.clone())).collect();
         let member = c.member();
-        let settings = self.q.settings(FINAL);
         let seen = |n: usize| f.relay.is_some().then(|| sightings(&relay, &keys[..n]));
         let (mut asked, mut room) = (rows.len(), self.room());
         let (n, found, is_all) = loop {
-            let bodies =
-                |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, (room, settings));
+            let bodies = |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, room);
             let n = self
                 .fitting(f, &groups[..asked], |n| {
                     bodies(n).into_iter().chain(seen(n)).collect()

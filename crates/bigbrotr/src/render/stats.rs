@@ -1101,23 +1101,20 @@ fn no_other(a: &SeenOnNoOther, style: &Style) -> Vec<String> {
         count(style, a.declared.unknown),
     ];
     if style.tty {
-        let relays = a.relays_covered.zip(a.relays_collected);
-        row.extend(relays.map(|(covering, collected)| {
-            let low = if a.low_coverage == Some(true) {
-                ", low coverage"
-            } else {
-                ""
-            };
-            format!(
-                "relays covered {} of {} collected{low}",
-                thousands(covering),
-                thousands(collected)
-            )
-        }));
+        let low = match a.low_coverage {
+            Some(true) => ", low coverage",
+            _ => "",
+        };
+        row.push(format!(
+            "relays covered {} of {} collected{low}",
+            or_dash(a.relays_covered, thousands),
+            or_dash(a.relays_collected, thousands)
+        ));
     } else {
         row.extend([
             or_dash(a.relays_covered, |n| n.to_string()),
             or_dash(a.relays_collected, |n| n.to_string()),
+            or_dash(a.low_coverage, |low| low.to_string()),
         ]);
     }
     row

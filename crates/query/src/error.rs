@@ -535,7 +535,7 @@ mod tests {
         let long = problem(&format!(r#"{{"{}":1}}"#, "é".repeat(10_000)));
         let (cut, reason) = (
             "é".repeat(256),
-            "an unknown field; a tag is # and one letter",
+            "an unknown field; a tag is # and one letter, written %23 in a URL: %23t=bitcoin",
         );
         assert_eq!(long.detail, format!("{cut}: {reason}"));
         assert_eq!(

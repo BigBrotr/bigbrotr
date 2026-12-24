@@ -6,10 +6,11 @@ use std::fmt::Write;
 
 use bigbrotr_census::refusal;
 use bigbrotr_core::doc::{
-    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, RelayCountsDoc, RelayDoc,
-    RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
+    Asked, CheckStatus, ChecksDoc, Health, Nip11VersionsDoc, OpenCheck, Received, Refused,
+    RelayCountsDoc, RelayDoc, RelayItem, RelayState, RelaysBy, RelaysDoc, SessionsDoc,
 };
 use bigbrotr_core::relay_state::{Failing, Standing, Words, sentence};
+use bigbrotr_core::shell_word;
 use bigbrotr_query::missing;
 use bigbrotr_store::lookup::Candidates;
 
@@ -180,7 +181,10 @@ fn footer(s: &mut String, doc: &RelaysDoc, style: &Style, listing: &Listing) -> 
         ],
         vec![
             format!("candidates {} (--candidates)", thousands(c.candidates)),
-            format!("aliases {} (--aliases)", thousands(c.aliases)),
+            format!(
+                "aliases {} (--scope known --state alias)",
+                thousands(c.aliases)
+            ),
         ],
     ] {
         for line in wrap(&facts, DOT, WIDTH) {
@@ -363,6 +367,7 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     let pace = doc.pace.as_ref().and_then(|p| refusal::pace(p, &form));
     for (label, text) in [
         ("refused", refusal::refused(&doc.refused, &form)),
+        ("refusals", refusals(style, &doc.refused)),
         ("limited", refusal::limited(&doc.limited, &form)),
         ("pace", pace),
     ] {
@@ -374,24 +379,7 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
     if let Some(now) = shown.now.as_ref().filter(|_| style.detail) {
         sockets_now(&mut s, now, style);
     }
-    let c = &doc.received;
-    s.row(
-        "received",
-        &[
-            vec![
-                format!(
-                    "{} in the sessions of the last 24 h",
-                    count(style, c.last_24h)
-                ),
-                format!("{} announced", count(style, c.announced.last_24h)),
-            ],
-            vec![
-                format!("{} in all sessions", count(style, c.total)),
-                format!("{} announced", count(style, c.announced.total)),
-                format!("{} rejected", count(style, c.rejected)),
-            ],
-        ],
-    );
+    s.row("received", &received(style, &doc.received));
     if let Some(h) = doc.collection.as_ref().and_then(|c| c.history.as_ref()) {
         s.row(
             "history",
@@ -455,7 +443,61 @@ pub(crate) fn relay(shown: &RelayShown, style: &Style) -> String {
         alerts.push(vec!["none".to_owned()]);
     }
     s.row("alerts", &alerts);
+    if style.tty {
+        let relay = shell_word(&doc.url);
+        let mut more = format!("bigbrotr stats relay {relay}");
+        if !style.detail {
+            let _ = write!(more, " · bigbrotr relay show {relay} -v");
+        }
+        s.whole("more:", &more);
+    }
     s.end()
+}
+
+/// What the sessions of the relay brought. An open one is counted when it ends, so it is never a 0 here.
+fn received(style: &Style, c: &Received) -> Vec<Vec<String>> {
+    let n = |n: u64| count(style, n);
+    let mut lines = Vec::new();
+    let has_ended = [c.total, c.announced.total, c.rejected];
+    if has_ended.iter().any(|n| *n > 0) || c.open_sessions == 0 {
+        lines.push(vec![
+            format!(
+                "{} in the sessions that ended in the last 24 h",
+                n(c.last_24h)
+            ),
+            format!("{} announced", n(c.announced.last_24h)),
+        ]);
+        lines.push(vec![
+            format!("{} in all that ended", n(c.total)),
+            format!("{} announced", n(c.announced.total)),
+            format!("{} rejected", n(c.rejected)),
+        ]);
+    }
+    if c.open_sessions > 0 {
+        let open = counted(
+            style,
+            c.open_sessions,
+            "session is open",
+            "sessions are open",
+        );
+        lines.push(vec![format!("{open}, not counted yet")]);
+    }
+    lines
+}
+
+/// The refusals of 7 days by what the relay asks for or says no to; `None` with none.
+fn refusals(style: &Style, r: &Refused) -> Option<String> {
+    let by = [
+        ("login", r.by.login),
+        ("rate", r.by.rate),
+        ("payment", r.by.payment),
+        ("blocked", r.by.blocked),
+    ];
+    let by = by.iter().filter(|(_, n)| *n > 0);
+    let by: Vec<String> = by
+        .map(|(word, n)| format!("{word} {}", count(style, *n)))
+        .collect();
+    (!by.is_empty()).then(|| format!("in {}: {}", window(&r.last), by.join(", ")))
 }
 
 /// The parts of the line `asked`; the refusals with their answers, the most frequent first.
@@ -495,6 +537,7 @@ fn standing(r: &RelayItem) -> Standing<'_> {
         copy_of: None,
         silent_since_ms: r.down_since_ms,
         refused,
+        login: live.is_some_and(|l| l.last_error.as_deref() == Some("auth-required")),
         failing: r.failing,
     }
 }
@@ -517,6 +560,7 @@ fn held(collect: Option<&CollectNow>) -> Option<(String, Vec<String>)> {
 fn answer(shown: &RelayShown) -> (String, Vec<String>) {
     let doc = &shown.relay;
     let refusing = doc.refused.words.is_some_and(Words::refuses);
+    let asks_login = doc.refused.login_ms.is_some() && doc.health != Some(Health::Down);
     let is = match doc.state {
         RelayState::Alias => {
             let is = "This URL is another address of a relay. Nothing to do.";
@@ -532,6 +576,9 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         RelayState::Dormant => "gave no answer for days",
         RelayState::Active if refusing => "refuses this installation",
         RelayState::Active if doc.refused.words.is_some() => "refuses this installation for now",
+        RelayState::Active if asks_login => {
+            "asks for a login (NIP-42): nothing can be read without it"
+        }
         RelayState::Active => match doc.health {
             Some(Health::Up) if doc.failing.is_some() => "is up, but not always",
             Some(Health::Up) => "is up",
@@ -545,6 +592,10 @@ fn answer(shown: &RelayShown) -> (String, Vec<String>) {
         && let Some((why, fix)) = held(shown.collect.as_ref())
     {
         return (format!("This relay {is}. {why}"), fix);
+    }
+    if asks_login && doc.state == RelayState::Active && doc.refused.words.is_none() {
+        let auth = "[collect] auth = \"on\" answers it with the identity key of this installation";
+        return (format!("This relay {is}; {auth}."), Vec::new());
     }
     let read = match doc.live.as_ref().map(|l| l.socket.as_str()) {
         _ if doc.state == RelayState::Dormant => ": it is checked once a day",
@@ -575,10 +626,12 @@ fn head(s: &mut Screen<'_>, doc: &RelayDoc) {
         copy_of: doc.alias_of.as_deref(),
         silent_since_ms: doc.down_since_ms,
         refused: doc.refused.since_ms.map(|since| (since, said.as_str())),
+        login: doc.refused.login_ms.is_some(),
         failing: doc.failing,
     };
     let mut says = inert_line(&sentence(&of));
-    if doc.health.is_none() && doc.state == RelayState::Active && of.refused.is_none() {
+    let is_unsaid = of.refused.is_none() && !of.login;
+    if doc.health.is_none() && doc.state == RelayState::Active && is_unsaid {
         says = format!("{says}: {}", missing::START_CENSUS);
     }
     let mut beside = vec![says];

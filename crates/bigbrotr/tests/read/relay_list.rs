@@ -159,6 +159,24 @@ async fn requires_filter() {
     );
 }
 
+// Property: one list of filters finds each relay: `--q` by a part of its host, in any case, and the aliases by their
+// state; the old flag `--aliases` is no flag. Source of truth: the rows written here, and docs/spec/cli.md#relay.
+#[tokio::test]
+async fn list_has_one_filter_list() {
+    let (db, env) = installed(record::now_ms()).await;
+    record::pg(
+        &db,
+        "UPDATE relay SET state = 'alias', alias_of = 1 WHERE id = 4",
+    )
+    .await;
+    assert_eq!(listed(&["--q", "R002"], &env), ["wss://r002.example"]);
+    assert_eq!(listed(&["--q", "no such"], &env), [""; 0]);
+    let aliases = listed(&["--scope", "known", "--state", "alias"], &env);
+    assert_eq!(aliases, ["wss://r004.example"]);
+    let out = bigbrotr(&["relay", "list", "--aliases"], &env, "");
+    assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));
+}
+
 // Property: `--candidates` lists every row of the queue once over its pages, in the order of the URL, with its source
 // and its status, and reads no file of `-c`; with none it says so. A filter or an order of relays beside it, and the
 // cursor of the relays, exit 2. Source of truth: the `candidate` rows as the SQL of this test reads them, and
@@ -229,7 +247,7 @@ async fn candidates() {
 
     for more in [
         &["--state", "active"][..],
-        &["--aliases"],
+        &["--q", "example"],
         &["--scope", "known"],
         &["--health", "down"],
         &["--socket", "backoff"],

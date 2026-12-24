@@ -20,7 +20,7 @@ use bigbrotr_query::{Budget, Query, ReadError};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
-use bigbrotr_store::lookup::{self, CheckFilter, LookupError, RelayFilter, SessionFilter};
+use bigbrotr_store::lookup::{self, CheckFilter, RelayFilter, SessionFilter};
 use bigbrotr_store::ops::page::Page;
 use bigbrotr_store::pg::rows::relay_status;
 use bigbrotr_store::registry::{Unblocked, Was};
@@ -40,8 +40,7 @@ use crate::cli::{
     RelaySyncArgs, Style, relay_reference,
 };
 use crate::config::{self, Relays};
-use crate::login::User;
-use crate::read::with_core;
+use crate::read::{from_core, with_core};
 use crate::render;
 use crate::render::form::Listing;
 use crate::render::inert::inert_line;
@@ -122,38 +121,32 @@ fn counts(filter: &RelayFilter, by: RelaysBy, config: &config::Config, out: &Out
     })
 }
 
-/// `relay list --candidates`: the queue of the URLs that wait for validation.
+/// `relay list --candidates`: the queue of the URLs that wait for validation. Which relays collect reads says nothing of
+/// it, so the file is not needed.
 fn candidates(page: &Page, out: &Out) -> u8 {
-    crate::with_store(User::Reader, out, async |store| {
+    with_core(&config::Config::default(), out, async |core| {
         out.pages(
             page,
             async |cursor| {
-                lookup::candidates(&store, page.rows(), cursor)
+                core.candidates(limit(page), cursor, Budget::OPERATOR)
                     .await
-                    .map_err(|e| refused(&e, None))
+                    .map_err(|e| unread(&e))
             },
             |page| page.next.as_ref(),
             render::relay::candidates,
         )
         .await
     })
-    .unwrap_or_else(|code| code)
 }
 
-/// The filter of the lookup from the arguments; `--aliases` lists the relays in state `alias` of the whole registry.
+/// The filter of the lookup from the arguments.
 pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
-    let mut state: Vec<RelayState> = args.state.iter().map(|s| relay_state(*s)).collect();
-    let mut scope = match args.scope {
-        Some(Scope::Known) => lookup::Scope::Known,
-        Some(Scope::Collected) | None => lookup::Scope::Collected,
-    };
-    if args.aliases {
-        state = vec![RelayState::Alias];
-        scope = lookup::Scope::Known;
-    }
     RelayFilter {
-        scope,
-        state,
+        scope: match args.scope {
+            Some(Scope::Known) => lookup::Scope::Known,
+            Some(Scope::Collected) | None => lookup::Scope::Collected,
+        },
+        state: args.state.iter().map(|s| relay_state(*s)).collect(),
         health: args.health.iter().map(|h| health(*h)).collect(),
         socket: args.socket.iter().map(|s| socket(*s)).collect(),
         network: args.network.iter().map(|n| network(*n)).collect(),
@@ -165,7 +158,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
         }),
         country: args.country.clone(),
         url: None,
-        q: None,
+        q: args.q.clone(),
         sort: match args.sort {
             // `list` refused `UnexplainedShare`.
             Some(Sort::Events30d | Sort::UnexplainedShare) | None => lookup::Sort::Events30d,
@@ -364,7 +357,7 @@ fn limit(page: &Page) -> u16 {
 /// The failure of a read of the core.
 fn unread(e: &ReadError) -> Failure {
     match e {
-        ReadError::NoRelay { url } => refused(&LookupError::NoRelay, Some(url)),
+        ReadError::NoRelay { url } => not_in_registry(url),
         e => Failure::read(e),
     }
 }
@@ -377,7 +370,7 @@ async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
         c.waits_for_validation(url).await
     };
     match waits.await {
-        Ok(false) => refused(&LookupError::NoRelay, Some(url)),
+        Ok(false) => not_in_registry(url),
         Ok(true) => Failure::not_found(
             Sought::Relay,
             "not found: the census has not checked this URL yet".into(),
@@ -391,24 +384,14 @@ async fn no_relay(postgres_url: &str, url: &RelayUrl) -> Failure {
     }
 }
 
-/// The failure of a lookup; `url` is the relay that the command named.
-fn refused(e: &LookupError, url: Option<&RelayUrl>) -> Failure {
-    match e {
-        LookupError::NoRelay => Failure::not_found(
-            Sought::Relay,
-            "not found: no relay with this URL in the registry".into(),
-            url.map_or_else(String::new, |u| {
-                format!("{} is no relay of the registry", inert_line(u.as_str()))
-            }),
-            vec![match url {
-                Some(u) => format!("bigbrotr relay add {}", shell_word(u.as_str())),
-                None => "bigbrotr relay list --scope known".into(),
-            }],
-        ),
-        LookupError::Cursor | LookupError::NoCursor => Failure::cursor(),
-        LookupError::Store(e) => Failure::store(e),
-        _ => Failure::internal("a lookup gave no document".into(), e.to_string()),
-    }
+/// The failure for a URL that the registry does not hold.
+fn not_in_registry(url: &RelayUrl) -> Failure {
+    Failure::not_found(
+        Sought::Relay,
+        "not found: no relay with this URL in the registry".into(),
+        format!("{} is no relay of the registry", inert_line(url.as_str())),
+        vec![format!("bigbrotr relay add {}", shell_word(url.as_str()))],
+    )
 }
 
 /// Runs `work` on a coordination connection of `BIGBROTR_POSTGRES_URL`: a user transition writes PostgreSQL only.
@@ -562,14 +545,12 @@ const UNKNOWN: &str = "unknown";
 /// What `relay block` would end for `url`: nothing is written. The sockets and the copies are those that `relay show`
 /// prints.
 fn planned(url: &RelayUrl, dry_run: bool, out: &Out) -> Result<BlockDoc, u8> {
-    crate::with_store(User::Reader, out, async |store| {
-        // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
-        let collect = collect(&config::Config::default());
-        let read = lookup::relay(&store, url, &collect, crate::date::now_ms()).await;
-        let relay = match read {
+    // Which relays collect reads says nothing of a socket that is open now, so the file is not needed.
+    from_core(&config::Config::default(), out, async |core| {
+        let relay = match core.relay(url, Budget::OPERATOR).await {
             Ok(relay) => Some(relay),
-            Err(LookupError::NoRelay) => None,
-            Err(e) => return Err(refused(&e, Some(url))),
+            Err(ReadError::NoRelay { .. }) => None,
+            Err(e) => return Err(Failure::read(&e)),
         };
         Ok(BlockDoc {
             format: BlockFormat::V1,
@@ -664,7 +645,7 @@ pub(crate) fn unblock(input: &str, out: &Out) -> u8 {
     let (relay, state, changed) = match unblocked {
         Unblocked::Dormant(relay) => (relay, RelayState::Dormant, true),
         Unblocked::NotBlocked { relay, state } => (relay, state, false),
-        Unblocked::NoRelay => return refused(&LookupError::NoRelay, Some(&url)).print(out),
+        Unblocked::NoRelay => return not_in_registry(&url).print(out),
     };
     let doc = UnblockDoc {
         format: UnblockFormat::V1,

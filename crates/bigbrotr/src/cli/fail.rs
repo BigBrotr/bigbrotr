@@ -5,7 +5,7 @@ use std::io::IsTerminal;
 use std::path::Path;
 
 use bigbrotr_core::doc::{ProblemDoc, ProblemType, Sought};
-use bigbrotr_core::url::{RelayUrl, typed};
+use bigbrotr_core::url::{RelayUrl, reference};
 use bigbrotr_query::ReadError;
 
 /// The class of a failure. `main::exit_code` is the one mapping to a code.
@@ -128,14 +128,6 @@ impl Failure {
         }
     }
 
-    /// A `--cursor` that no page of this list printed.
-    pub(crate) fn cursor() -> Failure {
-        Failure {
-            class: Class::Usage,
-            problem: Box::new(ProblemDoc::cursor_of_another_list()),
-        }
-    }
-
     /// The object is not there and the index is complete (docs/spec/api.md#errors, `not-found`).
     pub(crate) fn not_found(
         what: Sought,
@@ -178,7 +170,7 @@ pub(crate) fn out_of_sight(in_service: bool, path: &Path, forward: &str) -> Opti
 
 /// A relay URL under URL rules v1, or a usage failure that names the rule, never the input.
 pub(crate) fn relay_url(input: &str) -> Result<RelayUrl, Failure> {
-    typed(input).map_err(|e| {
+    reference(input).map_err(|e| {
         bad_url(
             &e.to_string(),
             "write the host of the relay, as nos.lol, or its whole URL, as wss://nos.lol",

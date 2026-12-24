@@ -297,24 +297,30 @@ fn config_check(
 
 /// The reference of `event`: an event id or an address, never an author. The reason of a refusal never holds the
 /// input: it can be a secret key (docs/spec/security.md#output).
-fn event_reference(text: &str) -> Result<bigbrotr_core::nip19::Input, Failure> {
-    use bigbrotr_core::nip19::{Input, decode};
+fn event_reference(text: &str) -> Result<event::Named, Failure> {
+    use bigbrotr_core::nip19::{Input, ShortId, decode};
+    use event::Named;
     let refuse = |reason: String| {
         Failure::usage(
             "the event reference is not valid".into(),
             reason,
-            vec!["write the event as hex, note1…, nevent1…, naddr1… or kind:pubkey:d".into()],
+            vec![
+                "write the event as hex, its short form c25bcd77…ea93, note1…, nevent1…, naddr1… or kind:pubkey:d"
+                    .into(),
+            ],
         )
     };
+    if let Some(short) = ShortId::read(text.trim()) {
+        return Ok(Named::Short(short));
+    }
     match decode(text.trim()) {
         Ok(Input::Author(_)) => Err(refuse(
-            "an author reference names no event: bigbrotr author takes it (v0.4)".into(),
+            "an author reference names no event: bigbrotr author takes it".into(),
         )),
-        Ok(input) => Ok(input),
-        Err(bad) => {
-            let forms = ["an id", "note1…, nevent1… or naddr1…"];
-            Err(refuse(read::refused_reference(text.trim(), bad, forms)))
-        }
+        Ok(input) => Ok(Named::Whole(input)),
+        Err(bad) => Err(refuse(
+            bad.words(text.trim(), bigbrotr_core::nip19::EVENT_FORMS),
+        )),
     }
 }
 
@@ -652,12 +658,14 @@ fn postgres_url() -> Result<String, Failure> {
 
 /// The async runtime of a command that talks to the engines or the relays.
 fn runtime(out: &Out) -> Result<tokio::runtime::Runtime, u8> {
-    tokio::runtime::Builder::new_multi_thread()
+    started().map_err(|failure| failure.print(out))
+}
+
+fn started() -> Result<tokio::runtime::Runtime, Failure> {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
-        .build()
-        .map_err(|e| {
-            Failure::internal("the async runtime does not start".into(), e.to_string()).print(out)
-        })
+        .build();
+    runtime.map_err(|e| Failure::internal("the async runtime does not start".into(), e.to_string()))
 }
 
 /// The engine URLs and the runtime of a command that talks to the engines: the preamble of every such command. `Err`

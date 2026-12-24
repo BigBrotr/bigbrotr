@@ -6,16 +6,16 @@ use std::fmt::Write;
 
 use bigbrotr_core::doc::{CountDoc, CountGroup, EventsDoc, GroupBy};
 
-use super::event::content;
+use super::event::{content, npub, short as short_id};
 use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
 use super::inert::{inert, inert_line};
 use super::screen::{WIDTH, words};
 use super::stats::cite;
 use crate::cli::Style;
 
-/// One row per event, by arrival with the time at which it arrived here, and with `--with relays` the number of its
-/// relays; `--quiet` prints the ids alone. A page of a
-/// filter with ids or coordinates ends with how many of them are not stored: `--json` names them. `limit`: of the page.
+/// One row per event: its id, which `event` takes, and its author, by arrival the time at which it arrived here, and with
+/// `--with relays` the number of its relays; `--quiet` prints the ids alone. A page of a filter with ids or coordinates
+/// ends with how many of them are not stored: `--json` names them. `limit`: of the page.
 pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     let items = doc.items.as_deref().unwrap_or_default();
@@ -30,11 +30,16 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|i| {
-            let created = second(secs_ms(i.event.created_at));
-            let mut row = vec![created, i.event.kind.to_string(), word(&i.level)];
+            let name = |whole: String| if style.tty { short_id(&whole) } else { whole };
+            let mut row = vec![name(inert(&i.event.id)), name(npub(&i.event.pubkey))];
             if by_arrival {
-                row.insert(0, or_dash(i.arrived_ms, second));
+                row.push(or_dash(i.arrived_ms, second));
             }
+            row.extend([
+                second(secs_ms(i.event.created_at)),
+                i.event.kind.to_string(),
+                word(&i.level),
+            ]);
             if let Some(relays) = &i.relays {
                 row.push(or_dash(relays.as_deref(), |seen| {
                     // a relay has a row for each method
@@ -50,12 +55,13 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
         .collect();
     // A page that found no event has no row to align, so the first page with one prints the header.
     if !rows.is_empty() {
-        let at = usize::from(by_arrival);
-        let mut header = vec!["CREATED (UTC)", "KIND", "LEVEL"];
-        let mut right = vec![1 + at];
+        let mut header = vec!["ID", "AUTHOR"];
         if by_arrival {
-            header.insert(0, "ARRIVED (UTC)");
+            header.push("ARRIVED (UTC)");
         }
+        let created = header.len();
+        header.extend(["CREATED (UTC)", "KIND", "LEVEL"]);
+        let (mut right, level) = (vec![created + 1], (created + 2, 96));
         if with_relays {
             right.push(header.len());
             header.push("RELAYS");
@@ -64,7 +70,11 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
         let columns = Columns {
             header: &header,
             right: &right,
-            from: &[],
+            from: if by_arrival {
+                &[level, (3, 120)]
+            } else {
+                &[level]
+            },
             cut: Some(header.len() - 1),
         };
         listing.rows(&mut s, style, &columns, &rows);
@@ -257,7 +267,10 @@ mod tests {
             "{text}"
         );
         let pipe = Style { tty: false, ..TTY };
-        assert_eq!(show(&doc, &pipe), "2026-11-28 14:03:11\t1\tfull\tgm\n");
+        assert_eq!(
+            show(&doc, &pipe),
+            "e1\tab\t2026-11-28 14:03:11\t1\tfull\tgm\n"
+        );
         let quiet = Style {
             quiet: true,
             ..pipe
@@ -316,13 +329,13 @@ mod tests {
             &[],
             None,
         );
-        let want = "CREATED (UTC)        KIND  LEVEL  RELAYS  CONTENT\n\
-                    2026-11-28 14:03:11     1  full        2  gm\n\
-                    2026-11-28 14:03:11     1  full        0  gm\n\
-                    2026-11-28 14:03:11     1  full        —  gm\n";
+        let want = "ID  AUTHOR  CREATED (UTC)        KIND  RELAYS  CONTENT\n\
+                    e1  ab      2026-11-28 14:03:11     1       2  gm\n\
+                    e1  ab      2026-11-28 14:03:11     1       0  gm\n\
+                    e1  ab      2026-11-28 14:03:11     1       —  gm\n";
         assert_eq!(show(&doc, &TTY), want);
         let pipe = Style { tty: false, ..TTY };
-        let rows = |relays: &str| format!("2026-11-28 14:03:11\t1\tfull\t{relays}\tgm\n");
+        let rows = |relays: &str| format!("e1\tab\t2026-11-28 14:03:11\t1\tfull\t{relays}\tgm\n");
         assert_eq!(show(&doc, &pipe), ["2", "0", "—"].map(rows).concat());
         assert!(!show(&page(json!([item("e1", "gm")]), &[], None), &TTY).contains("RELAYS"));
     }
@@ -342,7 +355,7 @@ mod tests {
         assert_eq!(count(&doc(Some(12_345), &[]), &pipe), "12345\n");
         assert_eq!(count(&doc(None, &[4]), &pipe), "—\n");
         let some = count(&doc(Some(12), &[4]), &TTY);
-        assert_eq!(some, "12  events, each id once\nnot stored: kind 4\n");
+        assert_eq!(some, "12 stored here so far\nnot stored: kind 4\n");
         assert!(count(&doc(None, &[4]), &TTY).starts_with("—  no kind"));
     }
 
@@ -368,7 +381,7 @@ mod tests {
         assert_eq!(count(&days, &pipe), "2026-11-01\t1230\nafter 9999\t4\n");
         let text = count(&days, &TTY);
         assert!(text.starts_with("FROM (UTC)"), "{text}");
-        let whole = "1,234  events that arrived up to 2026-12-09, from the statistics\n";
+        let whole = "\n1,234 stored here up to 2026-12-09\n";
         assert!(text.ends_with(whole), "{text}");
         let kinds = doc("kind", json!([{ "kind": 7, "count": 1_234 }]));
         assert_eq!(count(&kinds, &pipe), "7\t1234\n");

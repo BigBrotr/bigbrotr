@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{Missing, Presence, Provenance, WriteRelays, thousands};
+use crate::nip19::short;
 use crate::time::at_second;
 use crate::{Access, Method};
 
@@ -52,7 +53,7 @@ pub struct EventDoc {
 
 impl EventDoc {
     /// What the marks say, the same by every door, one sentence each: `its author asked for its deletion 2026-12-24
-    /// 06:36:53 UTC, request 867a18da…; 6 relays still serve it`. With no mark, up to when that holds.
+    /// 06:36:53 UTC, request 867a18da…fefc; 6 relays still serve it`. With no mark, up to when that holds.
     pub fn asked(&self) -> Vec<String> {
         let mut said = Vec::new();
         let marks = &self.marks;
@@ -115,10 +116,6 @@ fn at(created_at: u64) -> String {
         .filter(|s| *s < 253_402_300_800);
     let ms = ms.map(|s| s * 1_000);
     ms.map_or_else(|| created_at.to_string(), at_second)
-}
-
-fn short(id: &str) -> String {
-    format!("{}…", id.get(..8).unwrap_or(id))
 }
 
 /// An event by which the author asked for something: a kind 5 (NIP-09) or a kind 62 (NIP-62).

@@ -152,7 +152,7 @@ fn every_field_named() {
     assert_eq!(fields, [long.chars().take(256).collect::<String>()]);
 
     // a repeated key, which a JSON map would hide: one entry, with the first reason, however often it is given
-    let limit = "not a number from 0 to 500";
+    let limit = "501 is not a number from 0 to 500";
     for (body, named) in [
         (
             r#"{"kinds":[1],"kinds":[2]}"#,
@@ -168,10 +168,7 @@ fn every_field_named() {
             r#"{"limit":3,"since":1,"limit":3,"limit":501,"since":-1}"#,
             vec![("limit", "given twice"), ("since", "given twice")],
         ),
-        (
-            r#"{"tags":1,"tags":2}"#,
-            vec![("tags", "an unknown field; a tag is # and one letter")],
-        ),
+        (r#"{"tags":1,"tags":2}"#, vec![("tags", UNKNOWN)]),
     ] {
         match Filter::parse(body.as_bytes(), NOW_MS) {
             Err(ReadError::InvalidFilter { errors }) => {
@@ -362,7 +359,7 @@ fn keys_of_the_vocabulary() {
         (json!({ "since": 10, "until": 9 }), &["since"]),
         (json!({ "since": "1h", "until": "2h" }), &["since"]),
         (json!({ "since": "2026-11-28T14:03:11.250Z" }), &["since"]),
-        (json!({ "since": "now" }), &["since"]),
+        (json!({ "until": "all" }), &["until"]),
         (json!({ "since": 1.5, "until": [1] }), &["since", "until"]),
     ] {
         let (status, mut got) = refused(&json);
@@ -380,7 +377,7 @@ fn keys_of_the_vocabulary() {
 }
 
 // Property: a bound of the arrival is an instant of the clock in milliseconds, a second, a day and a month as the end
-// with their last one, and goes with `sort=arrived_ms` only; `now` starts a walk and ends none. The hash takes a span and
+// with their last one, and goes with `sort=arrived_ms` only; `now` starts a walk at the end of the data. The hash takes a span and
 // `now` as written, so it is the same at each request, and every other form as its instant. A range that no request can
 // read is refused by `parse`; one that a span moves against a date is judged with the window of its page. Source of
 // truth: docs/spec/api.md#time-values and #pagination ("one window"), with the epoch seconds computed by hand.
@@ -420,6 +417,7 @@ fn bounds_of_the_arrival() {
         json!({ "since": "24h", "kinds": [1] }),
         arrival(json!({ "arrived_since": "now", "arrived_until": "2026-12-31" })),
         arrival(json!({ "arrived_since": "30d", "arrived_until": "1h" })),
+        arrival(json!({ "arrived_since": "30d", "arrived_until": "now" })),
     ] {
         let (one, later) = (at(NOW_MS, &written), at(NOW_MS + 3_600_000, &written));
         assert_ne!(one.written, BTreeMap::new());
@@ -448,13 +446,13 @@ fn bounds_of_the_arrival() {
             json!({ "arrived_since": "2026-12", "arrived_until": "2026-11" }),
             "arrived_since",
         ),
-        (json!({ "arrived_until": "now" }), "arrived_until"),
+        (json!({ "arrived_until": "all" }), "arrived_until"),
         (
             json!({ "arrived_since": 1_795_874_591_250_u64 }),
             "arrived_since",
         ),
         (json!({ "arrived_since": -1 }), "arrived_since"),
-        (json!({ "since": "now" }), "since"),
+        (json!({ "since": "all" }), "since"),
     ] {
         assert_eq!(refused(&arrival(bad.clone())), field(name), "{bad}");
     }

@@ -5,7 +5,7 @@ use bigbrotr_core::doc::{
     ProblemField, ResolveDoc, ResolveFormat, Resolved, ResolvedType, SelfLink, Sought,
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
-use bigbrotr_core::url::{RelayUrl, UrlError, canonical, escape, relay_path};
+use bigbrotr_core::url::{RelayUrl, UrlError, escape, names_relay, reference, relay_path};
 use bigbrotr_core::{EventId, PubKey};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::marked_day::Locator;
@@ -191,11 +191,9 @@ async fn event_or_author(id: EventId, known: &impl Known) -> Result<Target, Read
 
 /// A relay by its URL or by its bare host name, else a NIP-05 name or a text.
 async fn relay(input: &str, known: &impl Known) -> Result<Target, ReadError> {
-    let has_scheme = input
-        .split_once("://")
-        .is_some_and(|(scheme, _)| ["ws", "wss"].iter().any(|s| scheme.eq_ignore_ascii_case(s)));
+    let has_scheme = names_relay(input);
     let url = if has_scheme {
-        canonical(input)
+        reference(input)
     } else if input.contains(char::is_whitespace) || input.contains("://") {
         return Ok(Target::Text);
     } else if let Some((name, host)) = input.split_once('@') {
@@ -203,7 +201,7 @@ async fn relay(input: &str, known: &impl Known) -> Result<Target, ReadError> {
         return Ok(if is_name { Target::Nip05 } else { Target::Text });
     // `3.14` is a number, though the URL rules read an IPv4 address from it
     } else if input.contains('.') && input.parse::<f64>().is_err() {
-        canonical(&format!("wss://{input}"))
+        reference(input)
     } else {
         return Ok(Target::Text);
     };
@@ -274,6 +272,7 @@ mod tests {
 
     use bigbrotr_core::Kind;
     use bigbrotr_core::nip19::encode;
+    use bigbrotr_core::url::canonical;
 
     use super::*;
 

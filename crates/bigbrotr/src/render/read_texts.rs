@@ -83,6 +83,12 @@ fn text_renders_from_document() {
     same("coverage --by month", &golden("coverage"), of_coverage);
     same("coverage --by relay", &by_relay(), of_coverage);
     same("query", &events_page(), of_events);
+    let mut by_arrival = events_page();
+    for item in by_arrival.items.iter_mut().flatten() {
+        item.arrived_ms = Some(1_810_285_104_250);
+    }
+    same("query --sort arrived_ms", &by_arrival, of_events);
+    same("query --count", &golden("count"), query::count);
     same(
         "stats events",
         &golden::<StatsEventsDoc>("stats.events"),

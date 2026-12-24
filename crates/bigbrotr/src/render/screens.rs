@@ -12,6 +12,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 use super::ascii;
+use super::form::DOT;
 use super::mark::Mark;
 use super::screen::width;
 use crate::cli::Style;
@@ -489,6 +490,32 @@ fn the_command_of_a_screen_parses() {
     }
 }
 
+// Property: on a terminal the last line of `relay show` names the statistics of the relay and its details, and both are
+// commands of this binary. Source of truth: the command tree.
+#[test]
+fn relay_show_names_the_other_views() {
+    let tree = crate::cli::help::command();
+    let mut read = 0;
+    for screen in all().iter().filter(|s| s.name.starts_with("relay/show")) {
+        let text = screen.text(&TTY);
+        let (_, more) = text
+            .split_once("\nmore: ")
+            .unwrap_or_else(|| panic!("{}: {text}", screen.name));
+        let commands: Vec<String> = more
+            .replace('\n', " ")
+            .split(DOT)
+            .map(str::to_owned)
+            .collect();
+        assert!(commands[0].contains(" stats relay "), "{more}");
+        for command in commands {
+            let line = crate::cli::help::tests::shell(command.trim());
+            tree.clone().try_get_matches_from(line).unwrap();
+            read += 1;
+        }
+    }
+    assert!(read > 10, "{read} commands");
+}
+
 /// What no text shows: the `format` of the document (`""` for every one), why, and the keys, each with all below it.
 const SILENT: &[(&str, &str, &str)] = &[
     (
@@ -521,8 +548,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.events/1",
-        "a line has the start of the content: `-q` prints the id, `event` the rest and the marks",
-        "/items/*/event/id /items/*/event/pubkey /items/*/event/sig /items/*/event/tags /items/*/marks",
+        "a line has the start of the content, `event` the rest and the marks",
+        "/items/*/event/sig /items/*/event/tags /items/*/marks /marks_to",
     ),
     (
         "bigbrotr.events/1",
@@ -674,9 +701,8 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.event/1",
-        "the marks and the citations of v0.4, and the removals of v0.5",
-        "/marks/deletion_requested /marks/expired /marks/vanish_requested /deletion_request /vanish_request \
-         /references /presence/gone /presence/gone_by_cause",
+        "the citations of v0.4, and the removals of v0.5",
+        "/references /presence/gone /presence/gone_by_cause",
     ),
     (
         "bigbrotr.event_relays/1",

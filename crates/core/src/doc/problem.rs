@@ -5,6 +5,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::present;
+use crate::visible_json;
 
 format_word!(ProblemFormat, "bigbrotr.problem/1");
 
@@ -567,7 +568,7 @@ const ECHO_CHARS: usize = 256;
 pub struct ProblemField {
     /// The name of the parameter, `#t` for a tag; empty when the whole filter is refused.
     pub field: String,
-    /// Why it is refused; never the value.
+    /// Why it is refused. It begins with the value, when that is short and can be no secret.
     pub reason: String,
 }
 
@@ -579,6 +580,36 @@ impl ProblemField {
             reason,
         }
     }
+
+    /// `value` of `field` is refused with `reason`: "not a day 2026-11-28" reads as `"today" is not a day 2026-11-28`.
+    pub fn of(field: &str, value: &str, reason: &str) -> ProblemField {
+        let said = match quoted(value) {
+            Some(value) if reason.starts_with("not ") => format!("{value} is {reason}"),
+            Some(value) => format!("{value}: {reason}"),
+            None => reason.to_owned(),
+        };
+        ProblemField::new(field, said)
+    }
+}
+
+/// The longest value that an error shows, in characters.
+const QUOTED_CHARS: usize = 40;
+/// So many hex digits in a row can be a part of a key.
+const KEY_DIGITS: usize = 16;
+
+/// `value` as a JSON string, for an error to show; `None` for one that is empty, long, or can hold a secret: a key, an
+/// address with a user or with a path.
+pub fn quoted(value: &str) -> Option<String> {
+    let mut run = 0;
+    let has_key = value.to_ascii_lowercase().contains("nsec")
+        || value.bytes().any(|b| {
+            run = if b.is_ascii_hexdigit() { run + 1 } else { 0 };
+            run >= KEY_DIGITS
+        });
+    let is_address = value.contains('@') || value.contains('.') && value.contains('/');
+    let is_short = !value.is_empty() && value.chars().count() <= QUOTED_CHARS;
+    (is_short && !has_key && !is_address)
+        .then(|| visible_json(&serde_json::Value::from(value).to_string()))
 }
 
 // docs/spec/api.md#budget.
