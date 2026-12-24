@@ -353,6 +353,31 @@ async fn repair_after_unclean_stop() {
     );
 }
 
+// Property: with history off the lane of history has nothing to write, and the time up to which an answer is whole goes on
+// all the same: the lane seals its epochs with no row, and each brings its W. Source of truth: the clock of the test,
+// the `batch` rows of the lane read by SQL, and docs/spec/flow.md#lanes.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn as_of_goes_on_with_history_off() {
+    let db = TempDb::new().await;
+    let net = replay(1, Vec::new(), Rate::off()).await;
+    let c = live_only(&db, &urls(&net));
+    live_open(&db, &c, 1).await;
+    for _ in 0..2 {
+        let now = now_ms();
+        wait_until("a W of the lane of history after now", &c, || async {
+            let sql = "SELECT count(*) FROM batch WHERE writer = 'bulk' AND w > to_timestamp($1::bigint / 1000.0)";
+            let after = db.postgres().query_one(sql, &[&now]).await.unwrap();
+            after.get::<_, i64>(0) > 0
+        })
+        .await;
+        assert!(db.store().as_of_ms().await.unwrap() > Some(now));
+    }
+    let of_history = "SELECT count() FROM sessions WHERE method = 'neg' OR method = 'req' AND NOT JSONHas(filter, 'limit')";
+    assert_eq!(count(&db, of_history).await, 0);
+    let (status, log) = c.term().await;
+    assert_eq!(status.code(), Some(0), "log:\n{log}");
+}
+
 // Property: a stop between the writes of the repair loses no part of it. A stop inside the completion of a cut epoch
 // (PostgreSQL refuses the delete of its journal row after its sightings are written): the start exits 1 before the
 // cursor check, the journal row stays whole, and the `open` row, the sign of the unclean stop, stays. A stop after the
