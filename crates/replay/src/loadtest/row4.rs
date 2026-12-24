@@ -124,7 +124,7 @@ pub fn not_ended(
     Some(if short { n(of_stop.len()) } else { 0 })
 }
 
-/// The sightings of each epoch of collect acknowledged in `[from_ms, to_ms)`, as `(epoch, sightings)`: a sighting
+/// The live sightings of each epoch of the live lane acknowledged in `[from_ms, to_ms)`, as `(epoch, sightings)`: a sighting
 /// belongs to the first epoch whose W covers its `first_seen` (W is the arrival watermark: every row up to it is
 /// written, docs/spec/flow.md#epoch). `batch` is a table expression with `epoch`, `writer`, `w` and `acked` (the
 /// view of `stack::PG_FROM_CH`). Read before the stop and again after the start, the two must be equal per epoch.
@@ -136,13 +136,13 @@ pub fn epoch_counts(
     to_ms: u64,
 ) -> io::Result<Vec<(u64, u64)>> {
     let text = ch.query(&format!(
-        "WITH acked AS (SELECT epoch, toDateTime64(w, 3) AS w FROM {batch} WHERE writer = 'collect' \
+        "WITH acked AS (SELECT epoch, toDateTime64(w, 3) AS w FROM {batch} WHERE writer = 'live' \
            AND toUnixTimestamp64Milli(toDateTime64(acked, 3)) >= {from_ms} \
            AND toUnixTimestamp64Milli(toDateTime64(acked, 3)) < {to_ms}) \
          SELECT b.epoch, count() FROM \
-           (SELECT 1 AS k, first_seen FROM {record}.sightings FINAL WHERE src = 0 \
+           (SELECT 1 AS k, first_seen FROM {record}.sightings FINAL WHERE src = 0 AND method = 'live' \
             AND first_seen > (SELECT min(w) - INTERVAL 1 HOUR FROM acked)) AS s \
-         ASOF JOIN (SELECT 1 AS k, epoch, toDateTime64(w, 3) AS w FROM {batch} WHERE writer = 'collect') AS b \
+         ASOF JOIN (SELECT 1 AS k, epoch, toDateTime64(w, 3) AS w FROM {batch} WHERE writer = 'live') AS b \
            ON s.k = b.k AND s.first_seen <= b.w \
          WHERE b.epoch IN (SELECT epoch FROM acked) GROUP BY b.epoch ORDER BY b.epoch FORMAT TSV"
     ))?;

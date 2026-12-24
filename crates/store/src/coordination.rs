@@ -29,17 +29,15 @@ use crate::pg::rows::batch::{self, Batch};
 use crate::pg::rows::candidate;
 use crate::pg::rows::governor::{self, Governor};
 use crate::pg::rows::marked_day::{self, Mark};
-use crate::pg::rows::open_epoch;
+use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::registry;
 use crate::pg::rows::relay_status::{self, HostStatus, Listed, RelayStatus, Tick};
 use crate::pg::rows::role_status::{self, Role, RoleStatus, Sessions};
 use crate::pg::rows::seen::{self, Seen};
 use crate::pg::{Again, Connection, Slot, relay_key};
 use crate::reach::{self, Tries};
+use crate::writer::Lane;
 use crate::{Error, pg, pg_error};
-
-/// The writer name of the `batch` rows of collect.
-const COLLECT: &str = "collect";
 
 /// One PostgreSQL connection of the coordination database.
 pub struct Coordination {
@@ -51,7 +49,7 @@ pub struct Coordination {
 pub struct Snapshot {
     /// The `governor` row, or `None` before the first tick of a governor.
     pub governor: Option<Governor>,
-    /// The newest `batch` rows of collect, the highest epoch first.
+    /// The newest `batch` rows of the live lane, the highest epoch first.
     pub epochs: Vec<Batch>,
     /// The insert days marked for a locator rebuild, by table and day.
     pub marked_days: Vec<Mark>,
@@ -478,7 +476,7 @@ async fn snapshot(c: &mut Client, n: u32) -> Result<Snapshot, Error> {
     let tx = read_only(c).await?;
     let snapshot = Snapshot {
         governor: governor::read(&tx).await?,
-        epochs: batch::newest(&tx, COLLECT, n).await?,
+        epochs: batch::newest(&tx, BodyWriter::Collect(Lane::Live), n).await?,
         marked_days: marked_day::list(&tx).await?,
         roles: role_status::list(&tx).await?,
         sessions: role_status::sessions(&tx).await?,

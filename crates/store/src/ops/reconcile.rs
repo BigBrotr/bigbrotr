@@ -65,7 +65,7 @@ pub async fn cursors(store: &Store, relays: Option<&[RelayId]>) -> Result<Moved,
     // After the cursors: a live cursor moves in the transaction that moves W, and W only grows.
     let w: Option<i64> = pg
         .query_one(
-            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'live'",
             &[],
         )
         .await
@@ -132,7 +132,7 @@ const CURSORS_READ: usize = 4_096;
 /// when the written window `[t_from, t_to)` of a closed `req` or `neg` session of its relay holds it: that window is
 /// exactly what the session covers (docs/spec/data.md#sessions), and a cursor move goes out with the final row of its
 /// session, at its `t_from`. Otherwise it goes up to the nearest `t_from` above it, or to no position when no window is
-/// above it. A live cursor holds at or below `w`, the W of the newest `batch` row of collect (docs/spec/flow.md#epoch);
+/// above it. A live cursor holds at or below `w`, the highest W of the `batch` rows of the live lane (docs/spec/flow.md#epoch);
 /// `None`: nothing was acknowledged, and no live cursor holds. The sessions are read here, after the cursors: a history
 /// cursor moves only once its final session row is written.
 pub(super) async fn beyond(

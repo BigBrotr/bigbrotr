@@ -18,17 +18,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::Provenance;
 use futures_util::{StreamExt, TryStreamExt, stream};
-use tokio::sync::watch;
+use tokio::sync::{mpsc, watch};
 
-use crate::chain::Clock;
+use crate::chain::{self, Clock, Item};
 
 use crate::migrations::{CLICKHOUSE, Mode, POSTGRES, Target, apply, migrate, statements};
 use crate::ops::prune::Poorer;
 use crate::ops::text_index::ON_INSERT;
 use crate::pg::Connection;
 use crate::url::ClickHouseUrl;
-use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower, lower_to};
-use crate::{Engine, Store, clickhouse_client};
+use crate::writer::{
+    Ack, CensusEpoch, Epoch, Lanes, Refused, StateLogRow, Writer, lower, lower_to,
+};
+use crate::{Engine, Error, Store, clickhouse_client};
 
 #[cfg(test)]
 mod tests;
@@ -538,14 +540,24 @@ impl TempDb {
         user
     }
 
-    /// The writer as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
+    /// The writer of the live lane as the user `collect`, the user of the role that writes the record, with its own PostgreSQL
     /// connection: with the store's connection, the 2 of a test.
     pub async fn writer(&self) -> Writer {
-        let pg = Connection::new(self.store.pg_config.clone(), false);
+        let pg = Connection::new(self.store.pg_config.clone(), None);
         let ch = without_text_index(self.clickhouse_as("collect"));
         match Writer::open(ch, pg).await {
             Ok(w) => w,
             Err(e) => panic!("writer of {}: {e}", self.name),
+        }
+    }
+
+    /// The writers of the two lanes of collect, as `writer` gives that of the live lane: without the collect lock.
+    pub async fn writers(&self) -> Lanes<Writer> {
+        let ch = without_text_index(self.clickhouse_as("collect"));
+        let pg = Lanes::each(|_| Connection::new(self.store.pg_config.clone(), None));
+        match Writer::lanes(ch, pg).await {
+            Ok(w) => w,
+            Err(e) => panic!("writers of {}: {e}", self.name),
         }
     }
 
@@ -565,7 +577,7 @@ impl TempDb {
 
     /// The writer as the user `census`, the user of the census role, with its own PostgreSQL connection.
     pub async fn census_writer(&self) -> Writer {
-        let pg = Connection::new(self.store.pg_config.clone(), false);
+        let pg = Connection::new(self.store.pg_config.clone(), None);
         match Writer::open(self.clickhouse_as("census"), pg).await {
             Ok(w) => w,
             Err(e) => panic!("census writer of {}: {e}", self.name),
@@ -705,12 +717,23 @@ impl Clock for Manual {
     }
 }
 
-/// An open epoch with this number, as `chain::run` makes it.
+/// The chain of the lane of `writer` with no lane beside it, and the clean-stop mark at its end as `chain::run` sets it:
+/// a test of what one lane does. `items` is a bounded channel, so a test sees when the chain takes no row.
+pub async fn one_lane(
+    mut items: mpsc::Receiver<Item>,
+    writer: Writer,
+    acks: watch::Sender<Option<Ack>>,
+) -> Result<(), Error> {
+    let items = stream::poll_fn(move |cx| items.poll_recv(cx));
+    chain::lane(items, writer, acks).await?.mark_clean().await
+}
+
+/// An open epoch with this number, as the chain of a lane makes it.
 pub fn epoch(number: u64) -> Epoch {
     Epoch::new(number, Provenance::All)
 }
 
-/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as `chain::run` does when the epoch is due: the `ins` of its
+/// Seals `epoch` at `at_ms` with the watermark `w_ms`, as the chain of a lane does when the epoch is due: the `ins` of its
 /// rows is the UTC day of `at_ms`, and `w_ms` is the `w` of its `batch` row.
 pub fn seal(epoch: &mut Epoch, at_ms: i64, w_ms: i64) {
     epoch.seal(at_ms, w_ms);

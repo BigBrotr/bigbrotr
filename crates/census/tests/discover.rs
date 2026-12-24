@@ -169,11 +169,12 @@ async fn event(db: &TempDb, byte: u8, kind: u16, ins: i64, tags: &str, content: 
         .unwrap();
 }
 
-/// Collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
+/// Each lane of collect has acknowledged an epoch of the insert day `ins`: the days before it are closed.
 async fn collected(db: &TempDb, ins: i64) {
     db.postgres()
         .batch_execute(&format!(
-            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'collect', now(), {ins}, 0, 0)"
+            "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ({ins}, 'live', now(), {ins}, 0, 0), \
+             (1000000 + {ins}, 'bulk', now(), {ins}, 0, 0)"
         ))
         .await
         .unwrap();

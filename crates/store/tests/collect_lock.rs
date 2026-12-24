@@ -158,7 +158,7 @@ async fn collect_lock_is_exclusive() {
 async fn lock_taken_again_after_every_backend_ends() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap().live;
     let mut ids = w.session_ids();
     let mut seen = HashSet::new();
     assert!(seen.insert(ids.next().await.unwrap().0));
@@ -197,7 +197,7 @@ async fn lock_taken_again_after_every_backend_ends() {
 async fn another_holder_stops_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap().live;
     let mut ids = w.session_ids();
     ids.next().await.unwrap();
     w.commit(&empty(1)).await.unwrap();
@@ -276,7 +276,7 @@ async fn doctor_waits_for_the_epoch_of_a_lock_taken_again() {
     let db = TempDb::new().await;
     let collect = db.store_as("collect").await;
     let lock = collect.collect_lock().await.unwrap();
-    let mut w = collect.collect_writer(lock).await.unwrap();
+    let mut w = collect.collect_writers(lock).await.unwrap().live;
     w.commit(&empty(1)).await.unwrap();
 
     let epoch = bodies(&db, 2).await;
@@ -428,7 +428,7 @@ async fn token(db: &TempDb) -> String {
 async fn new_fence_stops_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap().live;
     let mut ids = w.session_ids();
     ids.next().await.unwrap();
     w.commit(&empty(1)).await.unwrap();
@@ -481,7 +481,7 @@ async fn fence_or_lock_is_seen() {
         .chain(std::iter::repeat_n(Order::Race, 200));
     for (round, order) in (0_u64..).zip(rounds) {
         let lock = db.store().collect_lock().await.unwrap();
-        let mut w = db.store().collect_writer(lock).await.unwrap();
+        let mut w = db.store().collect_writers(lock).await.unwrap().live;
         end_holder(&db).await;
         let epoch = empty(round + 1);
         let commit = async {
@@ -550,7 +550,7 @@ async fn fence_or_lock_is_seen() {
 async fn new_fence_beside_a_live_session_is_no_stop() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap().live;
     w.commit(&empty(1)).await.unwrap();
     let pid = holder(&db).await.unwrap();
     db.store().fence_collect().await.unwrap();
@@ -568,13 +568,13 @@ async fn new_fence_beside_a_live_session_is_no_stop() {
 async fn chain_ends_on_a_new_fence() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let w = db.store().collect_writer(lock).await.unwrap();
+    let w = db.store().collect_writers(lock).await.unwrap().live;
     end_holder(&db).await;
     db.store().fence_collect().await.unwrap();
     let (tx, rx) = tokio::sync::mpsc::channel(1);
     let (acks, ack) = tokio::sync::watch::channel(None);
     drop(tx);
-    let ended = within("the chain ends", bigbrotr_store::chain::run(rx, w, acks)).await;
+    let ended = within("the chain ends", testkit::one_lane(rx, w, acks)).await;
     assert!(fenced(ended));
     assert!(ack.borrow().is_none());
     assert_eq!(epochs(&db).await, 0);
@@ -587,15 +587,16 @@ async fn chain_ends_on_a_new_fence() {
 async fn another_start_fences_the_writer() {
     let db = TempDb::new().await;
     let lock = db.store().collect_lock().await.unwrap();
-    let mut w = db.store().collect_writer(lock).await.unwrap();
+    let mut w = db.store().collect_writers(lock).await.unwrap().live;
     w.commit(&empty(1)).await.unwrap();
     let before = token(&db).await;
     end_holder(&db).await;
     let other = second(&db).await;
     let mut b = other
-        .collect_writer(other.collect_lock().await.unwrap())
+        .collect_writers(other.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     assert_ne!(token(&db).await, before);
     b.commit(&empty(2)).await.unwrap();
     drop(b);
@@ -725,7 +726,7 @@ impl Chain {
             acks,
             deadline: clock.deadline(),
             clock,
-            task: tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx)),
+            task: tokio::spawn(testkit::one_lane(rx, w, acks_tx)),
         }
     }
 
@@ -789,7 +790,7 @@ async fn clean_mark_follows_the_writer() {
         let lock = db.store().collect_lock().await.unwrap();
         assert!(!clean(&db).await, "round {round}: a new writer");
         assert!(!db.store().collect_clean().await.unwrap());
-        let mut chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        let mut chain = Chain::start(db.store().collect_writers(lock).await.unwrap().live);
         chain.seal().await;
         chain.acked().await;
         assert!(!clean(&db).await, "round {round}: a live writer");
@@ -866,9 +867,10 @@ async fn lost_session_keeps_the_mark_false() {
             .unwrap_or_else(|| panic!("no sessions step: {text}"))
     };
     let w = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
+        .collect_writers(collect.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     let mut chain = Chain::start(w.with_metrics(metrics));
     assert!(!clean(&db).await);
     chain.seal().await;
@@ -960,7 +962,7 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
     let mut hits = 0_u64;
     for round in 0..rounds::rounds(50) {
         let lock = db.store().collect_lock().await.unwrap();
-        let chain = Chain::start(db.store().collect_writer(lock).await.unwrap());
+        let chain = Chain::start(db.store().collect_writers(lock).await.unwrap().live);
         chain.close().await.0.unwrap();
         lock_free(&db).await;
         let relay = db
@@ -1016,9 +1018,10 @@ async fn clean_mark_never_beside_a_row_of_the_next_writer() {
         });
         let mut w = db
             .store()
-            .collect_writer(db.store().collect_lock().await.unwrap())
+            .collect_writers(db.store().collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         let number = u64::try_from(batch_epochs(&db).await.1.unwrap()).unwrap() + 1;
         let mut epoch = testkit::epoch(number);
         for a in copies(relay) {
@@ -1044,9 +1047,10 @@ async fn refused_mark_is_the_error_of_the_chain() {
     set_clean(&db, true).await;
     let mut chain = Chain::start(
         db.store()
-            .collect_writer(db.store().collect_lock().await.unwrap())
+            .collect_writers(db.store().collect_lock().await.unwrap())
             .await
-            .unwrap(),
+            .unwrap()
+            .live,
     );
     assert!(!clean(&db).await);
     db.postgres()

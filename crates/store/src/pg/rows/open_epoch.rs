@@ -14,13 +14,14 @@ use super::epoch_journal::Journal;
 use super::get;
 use super::marked_day::{LOCATORS, Locator};
 use crate::pg::lock::Key;
+use crate::writer::Lane;
 use crate::{Error, pg_error};
 
-/// A writer of body rows, as `open_epoch.writer` and `batch.writer` name it: `collect`, or `import:<id>`, which is
-/// the name of the job of that run too.
+/// A writer of body rows, as `open_epoch.writer` and `batch.writer` name it: `live` or `bulk`, the lanes of collect
+/// (docs/spec/flow.md#lanes), or `import:<id>`, which is the name of the job of that run too.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum BodyWriter {
-    Collect,
+    Collect(Lane),
     /// The run `imports.id`, never 0: a sighting with `src` 0 is one of this installation.
     Import(NonZeroU16),
 }
@@ -30,7 +31,7 @@ impl BodyWriter {
     pub fn parse(name: &str) -> Option<BodyWriter> {
         let writer = match name.strip_prefix("import:") {
             Some(id) => BodyWriter::Import(id.parse().ok()?),
-            None => BodyWriter::Collect,
+            None => BodyWriter::Collect(Lane::ALL.into_iter().find(|l| l.as_str() == name)?),
         };
         // `import:007` and `import:+7` parse as a number, and are the name of no run.
         (writer.to_string() == name).then_some(writer)
@@ -40,7 +41,7 @@ impl BodyWriter {
 impl fmt::Display for BodyWriter {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BodyWriter::Collect => f.write_str("collect"),
+            BodyWriter::Collect(lane) => f.write_str(lane.as_str()),
             BodyWriter::Import(id) => write!(f, "import:{id}"),
         }
     }
@@ -67,9 +68,9 @@ const TAKE: &str = "INSERT INTO open_epoch (epoch, writer, days) \
 /// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE`). The lock `epoch_number` is held before the
 /// statement that computes the number starts, so that statement reads every take that ended before it.
 ///
-/// `collect` first deletes its open rows, with their journal rows: its chain has one epoch in flight, so a row that is
-/// left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs on the
-/// connection of the collect lock.
+/// A lane of collect first deletes its own open rows, with their journal rows: it has one chain in flight, so a row of it
+/// that is left at a seal is that of a take whose answer was lost, and nothing was sent under it. So its take runs on
+/// the connection that holds the lock of the lane.
 ///
 /// `days`: the insert days of the bodies of an import block, which `release` marks; none for collect, whose journal
 /// and marks keep its locators whole.
@@ -90,16 +91,17 @@ pub async fn take(
     number(&taken(c, writer, TAKE, &values).await?)
 }
 
-/// `take` of collect, with the `epoch_journal` row of the epoch under the number that it gives, in the same
+/// `take` of a lane of collect, with the `epoch_journal` row of the epoch under the number that it gives, in the same
 /// transaction: one commit for both. `journal`: `None` for an epoch with neither sighting nor sample; its number is
 /// not read. The second value is `false` when another writer has a journal row under that number, which stays, as in
 /// `epoch_journal::write` and `epoch_journal::absent`.
 pub(crate) async fn take_with_journal(
     c: &Client,
+    lane: Lane,
     seal_ms: i64,
     journal: Option<&Journal>,
 ) -> Result<(u64, bool), Error> {
-    let writer = BodyWriter::Collect;
+    let writer = BodyWriter::Collect(lane);
     let name = writer.to_string();
     let days: &[i32] = &[];
     let number_values: [(&(dyn ToSql + Sync), Type); 3] = [
@@ -152,11 +154,12 @@ async fn taken(
     values: &[(&(dyn ToSql + Sync), Type)],
 ) -> Result<Row, Error> {
     let lost = match writer {
-        BodyWriter::Collect => {
-            "; WITH lost AS (DELETE FROM open_epoch WHERE writer = 'collect' RETURNING epoch) \
-             DELETE FROM epoch_journal AS j USING lost WHERE j.epoch = lost.epoch"
-        }
-        BodyWriter::Import(_) => "",
+        BodyWriter::Collect(lane) => format!(
+            "; WITH lost AS (DELETE FROM open_epoch WHERE writer = '{}' RETURNING epoch) \
+             DELETE FROM epoch_journal AS j USING lost WHERE j.epoch = lost.epoch",
+            lane.as_str()
+        ),
+        BodyWriter::Import(_) => String::new(),
     };
     let begin = format!(
         "BEGIN; SELECT pg_advisory_xact_lock({}){lost}",
@@ -190,10 +193,10 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .collect()
 }
 
-/// The oldest open number of collect, the ms of its seal or later; `None` with none.
+/// The oldest open number of either lane of collect, the ms of its seal or later; `None` with none.
 pub(crate) async fn of_collect(c: &impl GenericClient) -> Result<Option<i64>, Error> {
     let at = "read the open epoch of collect";
-    let sql = "SELECT min(epoch) FROM open_epoch WHERE writer = 'collect'";
+    let sql = "SELECT min(epoch) FROM open_epoch WHERE writer IN ('live', 'bulk')";
     let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
     get(&row, 0, at)
 }

@@ -21,7 +21,7 @@ use bigbrotr_store::pg::SessionIds;
 use bigbrotr_store::pg::rows::epoch_journal::{self, Entry};
 use bigbrotr_store::pg::rows::invariant_day::{self, Check, Invariant};
 use bigbrotr_store::pg::rows::part_snapshot::{self, Part};
-use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     Block, Checkpoint, Epoch, ImportSighting, SessionMethod, SessionRow, Writer,
 };
@@ -607,7 +607,7 @@ async fn epoch_in_flight_past_the_wait_is_exit_1() {
     let epoch = half_written(&db, &mut writer, &events[20..], relays[0]).await;
     let newest: i64 = db
         .postgres()
-        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'collect'", &[])
+        .query_one("SELECT max(epoch) FROM batch WHERE writer = 'live'", &[])
         .await
         .unwrap()
         .get(0);
@@ -882,9 +882,10 @@ async fn clean_end_on(store: &Store, ins: Day) {
     let lock = store.collect_lock().await.unwrap();
     let clock = Manual::new(i64::from(ins) * DAY_MS + 1_000);
     let writer = store
-        .collect_writer(lock)
+        .collect_writers(lock)
         .await
         .unwrap()
+        .live
         .with_inputs(Inputs {
             clock: Arc::new(clock),
             ..Inputs::default()
@@ -892,12 +893,9 @@ async fn clean_end_on(store: &Store, ins: Day) {
     let (items, rx) = tokio::sync::mpsc::channel(1);
     drop(items);
     let (acks, _) = tokio::sync::watch::channel(None);
-    within(
-        "the chain ends",
-        bigbrotr_store::chain::run(rx, writer, acks),
-    )
-    .await
-    .unwrap();
+    within("the chain ends", testkit::one_lane(rx, writer, acks))
+        .await
+        .unwrap();
 }
 
 // Property: for collect, day d closes only at a `batch` row of collect with `ins` > d or while the clean-stop mark is
@@ -941,9 +939,10 @@ async fn day_closure() {
         Vec::<Day>::new()
     );
     let mut writer = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
+        .collect_writers(collect.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     assert_eq!(
         closed_days(db.store(), D + 2).await.unwrap(),
         Vec::<Day>::new()
@@ -1044,7 +1043,7 @@ async fn day_closure() {
         closed_days(db.store(), D + 4).await.unwrap(),
         vec![D, D + 1, D + 2]
     );
-    let mut writer = collect.collect_writer(lock).await.unwrap();
+    let mut writer = collect.collect_writers(lock).await.unwrap().live;
     batch_on(&mut writer, 101, D + 4).await;
     assert_eq!(
         closed_days(db.store(), D + 5).await.unwrap(),
@@ -1101,9 +1100,10 @@ async fn lost_session_keeps_day_open() {
     let events = synthetic(10);
     let collect = another_store(&db).await;
     let mut writer = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
+        .collect_writers(collect.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     writer
         .commit(&epoch_on(1, &events[..5], relay, D))
         .await
@@ -1172,9 +1172,10 @@ async fn journal_keeps_day_open() {
     let events = synthetic(5);
     let collect = another_store(&db).await;
     let mut writer = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
+        .collect_writers(collect.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     batch_on(&mut writer, 1, D).await;
     db.clickhouse()
         .query("ALTER TABLE sightings ADD CONSTRAINT held CHECK relay = 0")
@@ -1196,9 +1197,10 @@ async fn journal_keeps_day_open() {
     );
 
     let mut writer = collect
-        .collect_writer(collect.collect_lock().await.unwrap())
+        .collect_writers(collect.collect_lock().await.unwrap())
         .await
-        .unwrap();
+        .unwrap()
+        .live;
     assert_eq!(writer.complete_journal().await.unwrap().len(), 1);
     assert!(journal_rows(&db).await.is_empty());
     assert_eq!(
@@ -2382,7 +2384,7 @@ async fn open_day(db: &TempDb, epochs: u64, per: u64) {
     }
     db.postgres()
         .execute(
-            "INSERT INTO batch SELECT $1 + 2000 * i, 'collect', now(), $2, $3, 1 \
+            "INSERT INTO batch SELECT $1 + 2000 * i, 'live', now(), $2, $3, 1 \
              FROM generate_series(0, $4::bigint - 1) AS i",
             &[
                 &epoch_at(0),
@@ -2788,7 +2790,7 @@ async fn journaled_cut_epoch_is_no_fault() {
     let (relays, _) = record(&db, &events[..20]).await;
     let collect = another_store(&db).await;
     let lock = collect.collect_lock().await.unwrap();
-    let mut writer = collect.collect_writer(lock).await.unwrap();
+    let mut writer = collect.collect_writers(lock).await.unwrap().live;
     half_written(&db, &mut writer, &events[20..25], relays[0]).await;
     drop((writer, collect));
     collect_gone(&db).await;

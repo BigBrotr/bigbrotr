@@ -734,11 +734,11 @@ fn psql(stack: &Stack, sql: &str) -> io::Result<String> {
     ])
 }
 
-/// `(epoch, W in ms)` of every `batch` row of collect.
+/// `(epoch, W in ms)` of every `batch` row of the live lane of collect.
 fn batch(stack: &Stack) -> io::Result<Vec<(u64, i64)>> {
     psql(
         stack,
-        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'collect' ORDER BY epoch",
+        "SELECT epoch, (extract(epoch FROM w) * 1000)::bigint FROM batch WHERE writer = 'live' ORDER BY epoch",
     )?
     .lines()
     .map(|l| match l.split_once('\t') {

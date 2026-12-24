@@ -847,7 +847,7 @@ fn epoch(number: u64, events: &[Event], relay: RelayId, ins: i32) -> Epoch {
 
 async fn writer(collect: &Store) -> Writer {
     let lock = collect.collect_lock().await.unwrap();
-    collect.collect_writer(lock).await.unwrap()
+    collect.collect_writers(lock).await.unwrap().live
 }
 
 /// Ends `writer` with no clean end, and returns when its session is gone: the lock is free and the mark false.
@@ -869,7 +869,7 @@ async fn clean_end(collect: &Store, ins: i32) {
     let (items, rx) = tokio::sync::mpsc::channel(1);
     drop(items);
     let (acks, _) = tokio::sync::watch::channel(None);
-    chain::run(rx, writer, acks).await.unwrap();
+    testkit::one_lane(rx, writer, acks).await.unwrap();
 }
 
 /// The closed days at 00:15 UTC after the insert day `day`: the job and `doctor` give the same.

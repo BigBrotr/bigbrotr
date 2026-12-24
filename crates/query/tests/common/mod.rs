@@ -210,7 +210,7 @@ pub(crate) async fn acknowledge(db: &TempDb, numbers: &[u64]) {
     let list = list.join(", ");
     db.postgres()
         .batch_execute(&format!(
-            "BEGIN; INSERT INTO batch SELECT n, 'collect', to_timestamp(n / 1000.0), {INS}, 0, 0 \
+            "BEGIN; INSERT INTO batch SELECT n, 'live', to_timestamp(n / 1000.0), {INS}, 0, 0 \
              FROM unnest(ARRAY[{list}]::bigint[]) AS n ON CONFLICT DO NOTHING; \
              DELETE FROM open_epoch WHERE epoch IN ({list}); COMMIT"
         ))

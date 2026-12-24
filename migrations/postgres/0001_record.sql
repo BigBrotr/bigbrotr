@@ -44,7 +44,7 @@ CREATE TABLE cursor (
 
 CREATE TABLE batch (                     -- one row per acknowledged epoch: the history of W
   epoch    bigint PRIMARY KEY,           -- the number that the writer took in open_epoch: the millisecond of the seal
-  writer   text NOT NULL,                -- collect | import:<id>
+  writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
   w        timestamptz NOT NULL,         -- all rows of this writer up to w are written
   ins      integer NOT NULL,             -- insert day of the rows of this epoch
   rows     bigint NOT NULL,
@@ -53,7 +53,7 @@ CREATE TABLE batch (                     -- one row per acknowledged epoch: the 
 
 CREATE TABLE open_epoch (                -- one row per epoch number that is taken and not acknowledged: the walk by arrival ends below the lowest
   epoch    bigint PRIMARY KEY,           -- the millisecond of the seal, or 1 above the highest number of batch and open_epoch when that is higher
-  writer   text NOT NULL,                -- collect | import:<id>
+  writer   text NOT NULL,                -- live | bulk (the lanes of collect) | import:<id>
   days     integer[] NOT NULL DEFAULT '{}' -- insert days of the bodies of an import block: marked_day gets them when its writer stopped
 );
 
@@ -99,7 +99,6 @@ CREATE TABLE governor (                  -- one row, upserted every 10 s by coll
   at         timestamptz NOT NULL,
   credit     bigint NOT NULL,            -- history credit, bytes
   cap        bigint NOT NULL,
-  epoch_ms   integer NOT NULL,
   live       text NOT NULL CHECK (live IN ('reading', 'no_other_closed', 'closed')),
   bulk       text NOT NULL CHECK (bulk IN ('may_start', 'pause', 'stop')),
   guard      text NOT NULL CHECK (guard IN ('none', 'history', 'collection')),  -- disk guard (flow.md#disk)

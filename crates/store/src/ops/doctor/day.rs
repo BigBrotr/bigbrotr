@@ -339,8 +339,9 @@ pub(super) fn keys_sql(check: Invariant, days: Days) -> String {
 /// ended and each writer that has not stopped has a `batch` row with `ins` > *d* below each of its open numbers. The
 /// blocks of an import run beside each other: a block with a lower number than an acknowledged one can still write rows
 /// of an earlier day. The day is that of the `batch` row, never that of the open number, which can be a later day than
-/// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). A writer that has stopped has written all its rows of
-/// *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
+/// the seal of its epoch (docs/spec/flow.md#epoch-number, rule 1). Each lane of collect is a writer: it seals an epoch at
+/// each epoch length, also an empty one, so a lane with nothing to write closes the day too. A writer that has stopped
+/// has written all its rows of *d*. Collect has stopped only after its clean stop, when `Store::collect_clean` is true
 /// (docs/spec/statistics.md#clean-stop): a free collect lock is not enough, as a live collect can lose its lock
 /// session and then write an epoch that it sealed on *d*. A running import has stopped here when no session holds its
 /// job lock and no number of it is open: the last insert of a killed one lands after its lock is free, and its number
@@ -360,7 +361,8 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
         .postgres()
         .query_one(
             "SELECT least($1::integer - 1, min(open.top) - 1)::integer FROM ( \
-               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = 'collect') AS top WHERE NOT $2 \
+               SELECT (SELECT coalesce(max(ins), -1) FROM batch WHERE writer = lane.name) AS top \
+               FROM unnest(ARRAY['live', 'bulk']) AS lane (name) WHERE NOT $2 \
                UNION ALL SELECT (SELECT coalesce(max(ins), -1) FROM batch AS b WHERE writer = live.name \
                  AND NOT EXISTS (SELECT 1 FROM open_epoch AS o WHERE o.writer = live.name AND o.epoch < b.epoch)) \
                FROM unnest($3::text[]) AS live (name)) AS open",
@@ -372,10 +374,10 @@ pub async fn last_closed(store: &Store, today: Day) -> Result<Day, Error> {
 }
 
 /// Collect stopped without a clean stop and has not started since (docs/spec/cli.md#doctor, `collect-unclean-stop`):
-/// the first insert day that it keeps open, which is before `today`, and the W of its last `batch` row,
-/// `YYYY-MM-DD HH:MM:SS UTC`. `None` while the mark is set, while a session holds the collect lock, with no `batch`
-/// row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), when its last
-/// batch is of today, or while a session holds `prune_pause`: a collect that starts in the pause of a prune clears the
+/// the first insert day that one of its lanes keeps open, which is before `today`, and the W of the last `batch` row of
+/// the live lane, `YYYY-MM-DD HH:MM:SS UTC`. `None` while the mark is set, while a session holds the collect lock, with
+/// no `batch` row of collect (nothing of collect was acknowledged; a cut first epoch is the warning `epoch-cut`), when
+/// the last batch of each lane is of today, or while a session holds `prune_pause`: a collect that starts in the pause of a prune clears the
 /// mark, frees its lock and waits (docs/spec/collect.md#prune-pause, step 4). One statement, so one snapshot of the
 /// mark, the locks and the rows.
 pub(super) async fn unclean_stop(
@@ -386,7 +388,10 @@ pub(super) async fn unclean_stop(
         .query_opt(
             &format!(
                 "SELECT ins, to_char(w AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS \"UTC\"') FROM \
-                   (SELECT ins, w FROM batch WHERE writer = 'collect' ORDER BY epoch DESC LIMIT 1) AS last \
+                   (SELECT min(top.ins) AS ins, \
+                      coalesce(max(top.w) FILTER (WHERE lane.name = 'live'), max(top.w)) AS w \
+                    FROM unnest(ARRAY['live', 'bulk']) AS lane (name), LATERAL \
+                      (SELECT ins, w FROM batch WHERE writer = lane.name ORDER BY epoch DESC LIMIT 1) AS top) AS last \
                  WHERE ins < $1 AND NOT (SELECT clean FROM collect_stop WHERE id = 1) AND NOT {} AND NOT {}",
                 Key::COLLECT.held_sql(),
                 Key::PRUNE_PAUSE.held_sql()

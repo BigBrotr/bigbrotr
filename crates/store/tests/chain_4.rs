@@ -407,7 +407,7 @@ mod chain {
         });
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks, ack) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks));
+        let chain = tokio::spawn(testkit::one_lane(rx, w, acks));
         tx.send(Item::Copy(
             copy(e, relay, 1_796_860_000_000),
             Seen::New,
@@ -448,7 +448,7 @@ mod chain {
         let relays = self::relays(&db, 1).await;
         put_journal(&db, cut, i32::from(SEAL_DAY), &entries).await;
         db.postgres()
-            .execute("INSERT INTO open_epoch VALUES ($1, 'collect')", &[&cut])
+            .execute("INSERT INTO open_epoch VALUES ($1, 'live')", &[&cut])
             .await
             .unwrap();
         for (want, copy_of) in [(cut, &events[4]), (cut + 1, &events[5])] {
@@ -552,9 +552,10 @@ mod chain {
         let events = synthetic(10);
         let collect = db.store_as("collect").await;
         let mut a = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
+            .collect_writers(collect.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         refuse(&db, "sightings").await;
         assert!(
             a.commit(&walk(1, &events[..5], &relays, 1_000))
@@ -603,9 +604,10 @@ mod chain {
     async fn collect_process(db: &TempDb) -> (bigbrotr_store::Store, Writer) {
         let store = db.store_as("collect").await;
         let writer = store
-            .collect_writer(store.collect_lock().await.unwrap())
+            .collect_writers(store.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         (store, writer)
     }
 
@@ -937,9 +939,10 @@ mod chain {
             }
             let collect = db.store_as("collect").await;
             let mut w = collect
-                .collect_writer(collect.collect_lock().await.unwrap())
+                .collect_writers(collect.collect_lock().await.unwrap())
                 .await
-                .unwrap();
+                .unwrap()
+                .live;
             let done = if between {
                 let done = w.complete_journal().await.unwrap();
                 let token = fence_token(&db).await;

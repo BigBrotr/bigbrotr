@@ -26,10 +26,10 @@ mod chain {
     use std::time::Duration;
 
     use bigbrotr_core::EventId;
-    use bigbrotr_store::chain::{COLD_QUOTA_MAX, EPOCH_MIN, Inputs, Item};
+    use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Map;
     use bigbrotr_store::pg::rows::wanted;
-    use bigbrotr_store::writer::{Cold, ColdBytes, Hot, WantedKeys, Writer};
+    use bigbrotr_store::writer::{Cold, ColdBytes, Hot, Lane, WantedKeys, Writer};
     use proptest::prelude::*;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
     use sha2::{Digest, Sha256};
@@ -41,7 +41,7 @@ mod chain {
     // the watermark the test sends, and docs/spec/collect.md#start-stop-crash ("open sessions close at W").
     #[tokio::test]
     async fn close_open_sessions_closes_at_w() {
-        use bigbrotr_store::chain::{Item, run};
+        use bigbrotr_store::chain::Item;
         const START: i64 = 1_796_860_000_000;
         let db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
@@ -61,7 +61,7 @@ mod chain {
         for (items, w) in runs.into_iter().zip([START + 500, 0]) {
             let (tx, rx) = tokio::sync::mpsc::channel(16);
             let (acks, mut ack) = tokio::sync::watch::channel(None);
-            let chain = tokio::spawn(run(rx, db.writer().await, acks));
+            let chain = tokio::spawn(testkit::one_lane(rx, db.writer().await, acks));
             for item in items {
                 tx.send(item).await.unwrap();
             }
@@ -411,7 +411,7 @@ mod chain {
     /// statement that it sends whatever the time, the first 500 keys it holds, whatever the speed of the engine.
     const TICK_MS: i64 = 2_000;
     // `Gated::release` counts on a tick of one epoch length.
-    const _: () = assert!(EPOCH_MIN.as_secs() == 2);
+    const _: () = assert!(Lane::Live.epoch().as_secs() == 2);
 
     /// A clock of the chain whose every read is `TICK_MS` after the one before, and whose deadlines have passed.
     struct Ticking(std::sync::atomic::AtomicI64);
@@ -543,7 +543,7 @@ mod chain {
             }),
             ..Inputs::default()
         });
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks));
+        let chain = tokio::spawn(testkit::one_lane(rx, w, acks));
         tx.send(Item::Cursor(CursorMove {
             wanted: ids.clone(),
             ..history(a, 1_700_000_000)
@@ -557,7 +557,7 @@ mod chain {
     }
 
     /// The clock of `Ticking`, whose deadlines pass only when the test says: `release` lets the open epoch be due.
-    /// `TICK_MS` is `EPOCH_MIN`, so a read after a release asks a deadline that it does not pass.
+    /// `TICK_MS` is the length of an epoch, so a read after a release asks a deadline that it does not pass.
     struct Gated {
         now: std::sync::atomic::AtomicI64,
         released: tokio::sync::watch::Sender<i64>,
@@ -565,10 +565,10 @@ mod chain {
 
     impl Gated {
         /// Every deadline that the chain asked before this call passes, and none that it asks after: a deadline is
-        /// `EPOCH_MIN` after a read of the clock, at most the time now before this call and at least one tick later
+        /// the length of an epoch after a read of the clock, at most the time now before this call and at least one tick later
         /// after it.
         fn release(&self) {
-            let epoch = i64::try_from(EPOCH_MIN.as_millis()).unwrap();
+            let epoch = i64::try_from(Lane::Live.epoch().as_millis()).unwrap();
             self.released
                 .send_replace(self.now.load(std::sync::atomic::Ordering::SeqCst) + epoch);
         }
@@ -685,7 +685,7 @@ mod chain {
         });
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks_tx, mut acks) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+        let chain = tokio::spawn(testkit::one_lane(rx, w, acks_tx));
         tx.send(Item::Cursor(CursorMove {
             wanted: counted_ids(0, 1_005_000),
             ..history(a, 1_700_000_000)
@@ -761,7 +761,7 @@ mod chain {
         );
         let (tx, rx) = tokio::sync::mpsc::channel(4);
         let (acks_tx, mut acks) = tokio::sync::watch::channel(None);
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+        let chain = tokio::spawn(testkit::one_lane(rx, w, acks_tx));
         // (the keys of the epoch, the keys dropped at its ack, the keys that wait after it)
         let epochs: [(&[EventId], usize, usize); 6] = [
             (&ids[..1_200], 0, 700),
@@ -1655,46 +1655,34 @@ mod chain {
         assert_eq!(broken(&db).await, []);
     }
 
-    // Property: a length sent on the governor's channel holds from the next epoch: the open epoch keeps the deadline
-    // it opened with, the epoch after it ends that length after its seal, and a value under 2 s gives 2 s. An epoch
-    // is not sealed before its deadline: a row sent 1 ms before it is in that epoch. Source of truth: the deadline
-    // that the chain asks of its clock, the `sessions` rows read by SQL after each acknowledgement, and
-    // docs/spec/flow.md#epoch ("The epoch length").
+    // Property: an epoch of a lane is due the length of that lane after it opened, also after an epoch whose rows came
+    // late, and it is not sealed before: a row sent 1 ms before the deadline is in that epoch. Source of truth: the
+    // deadline that the chain asks of its clock, the `sessions` rows read by SQL after each acknowledgement, and
+    // docs/spec/flow.md#epoch-length (2 s live, 10 s bulk).
     #[tokio::test]
-    async fn epoch_length_follows_governor() {
+    async fn epoch_has_the_length_of_its_lane() {
         let db = TempDb::without_fsync().await;
         let relay = relays(&db, 1).await[0];
-        let mut run = Run::start(&db, CLOCK0, COLD_QUOTA_MAX).await;
-        let first = run.deadline().await;
-        assert_eq!(first, CLOCK0 + 2_000);
-        // (length sent while an epoch is open, the length of the epoch after it)
-        let lengths = [
-            (6_000, 6_000),
-            (500, 2_000),
-            (0, 2_000),
-            (10_000, 10_000),
-            (2_001, 2_001),
-        ];
-        let mut due = first;
-        let mut sent = 2_000;
-        for (k, (length, want)) in lengths.into_iter().enumerate() {
-            run.length.send_replace(Duration::from_millis(length));
-            assert_eq!(run.deadline().await, due, "the open epoch keeps its length");
-            run.clock.set(due - 1);
-            let id = 900 + u64::try_from(k).unwrap();
-            run.send(Item::Session(
-                session(id, relay, 0, 1, Status::Ok),
-                Change::Keep,
-            ))
-            .await;
-            run.epoch_at(due).await;
-            assert_eq!(status_of(&db, id).await.0, "ok");
-            let next = run.deadline().await;
-            assert_eq!(next - due, want, "length {length} after {sent}");
-            due = next;
-            sent = length;
+        let writers = db.writers().await;
+        for (first_id, w, length) in [(900, writers.live, 2_000), (950, writers.bulk, 10_000)] {
+            let mut run = Run::of(&db, w, CLOCK0, COLD_QUOTA_MAX, Hot::Every).await;
+            let mut due = run.deadline().await;
+            assert_eq!(due, CLOCK0 + length);
+            for id in first_id..first_id + 3 {
+                run.clock.set(due - 1);
+                run.send(Item::Session(
+                    session(id, relay, 0, 1, Status::Ok),
+                    Change::Keep,
+                ))
+                .await;
+                run.epoch_at(due).await;
+                assert_eq!(status_of(&db, id).await.0, "ok");
+                let next = run.deadline().await;
+                assert_eq!(next - due, length);
+                due = next;
+            }
+            run.stop().await;
         }
-        run.stop().await;
     }
 
     // Property: a locator insert into a table with more than 300 parts in a partition, or past its 2 s deadline
@@ -2252,7 +2240,7 @@ mod chain {
             let later = i64::try_from(c).unwrap() * 2 * DAY_MS;
             let day = SEAL_DAY + u16::try_from(c).unwrap() * 2;
             let number = u64::try_from(c).unwrap() * 2 + 1;
-            // The epoch as `chain::run` seals it with every month hot: each copy in the open epoch.
+            // The epoch as the chain seals it with every month hot: each copy in the open epoch.
             let epoch = |number: u64, recv0: i64, seal_ms: i64, w_ms: i64| {
                 let mut epoch = testkit::epoch(number);
                 for (i, (e, _)) in sent.iter().enumerate() {

@@ -1495,16 +1495,20 @@ fn read_at(check: DayCheck, memory: u64) -> String {
     )
 }
 
-/// Waits until the epoch of collect that was in flight at the call is over: a `batch` row of collect newer than the
-/// newest at the call, or the writer of collect has stopped: no session holds the collect lock and no insert with a
-/// chain id runs (docs/spec/data.md#writer-stopped). Collect writes one epoch at a time and seals one at each epoch
-/// length, also an empty one, so the next `batch` row after the call is that epoch's or a later one.
+/// Waits until every epoch of collect that was in flight at the call is over: it is acknowledged, or the writer of
+/// collect has stopped: no session holds the collect lock and no insert with a chain id runs
+/// (docs/spec/data.md#writer-stopped). An epoch takes its number before its first row and gives it back with its
+/// acknowledgement, so the open numbers of the two lanes are the epochs in flight (docs/spec/flow.md#epoch-number).
 /// `Error::EpochInFlight` when `wait` ends first: a count taken then would hold the bodies of that epoch, and a 0 in
 /// its place would hide a real fault. The read of the chain inserts needs the column `query_id` of
 /// `system.processes`; its error is the error of the call, never a stopped writer.
 async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     let pg = store.postgres();
-    let (acked, live) = epoch_state(pg).await?;
+    let State {
+        acked,
+        mut open,
+        live,
+    } = epoch_state(pg).await?;
     let called = tokio::time::Instant::now();
     let in_flight = |waited: Duration| Error::EpochInFlight {
         after: acked,
@@ -1521,20 +1525,24 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
     {
         return Ok(Ended::Stopped);
     }
+    if live && open.is_empty() {
+        return Ok(Ended::Acknowledged);
+    }
     tracing::info!(
         after = acked,
-        "waiting for collect to acknowledge the epoch in flight"
+        "waiting for collect to acknowledge the epochs in flight"
     );
     let over = async {
         loop {
             tokio::time::sleep(ACK_POLL).await;
-            let (now, live) = epoch_state(pg).await?;
-            if now > acked {
+            let now = epoch_state(pg).await?;
+            open.retain(|number| now.open.contains(number));
+            if now.live && open.is_empty() {
                 return Ok(Ended::Acknowledged);
             }
             // The lock first: an insert that a start sends after the free lock was read belongs to a live writer,
             // which writes the journal row of its epoch before its bodies.
-            if !live && store.chain_inserts_running().await? == 0 {
+            if !now.live && store.chain_inserts_running().await? == 0 {
                 return Ok(Ended::Stopped);
             }
         }
@@ -1544,24 +1552,38 @@ async fn settle(store: &Store, wait: Duration) -> Result<Ended, Error> {
         .unwrap_or(Err(in_flight(wait)))
 }
 
-/// The newest epoch of collect, 0 before the first, and whether a session holds the collect lock of this database.
-async fn epoch_state(pg: &tokio_postgres::Client) -> Result<(i64, bool), Error> {
+/// What PostgreSQL says of the epochs of collect.
+struct State {
+    /// The newest acknowledged epoch of both lanes, 0 before the first.
+    acked: i64,
+    /// The open numbers of both lanes.
+    open: Vec<i64>,
+    /// A session holds the collect lock of this database.
+    live: bool,
+}
+
+async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
     let row = pg
         .query_one(
             &format!(
-                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer = 'collect'), {}",
+                "SELECT (SELECT coalesce(max(epoch), 0) FROM batch WHERE writer IN ('live', 'bulk')), \
+                 ARRAY(SELECT epoch FROM open_epoch WHERE writer IN ('live', 'bulk')), {}",
                 lock::Key::COLLECT.held_sql()
             ),
             &[],
         )
         .await
-        .map_err(pg_error("read the newest epoch and the collect lock"))?;
-    Ok((row.get(0), row.get(1)))
+        .map_err(pg_error("read the epochs in flight and the collect lock"))?;
+    Ok(State {
+        acked: row.get(0),
+        open: row.get(1),
+        live: row.get(2),
+    })
 }
 
 /// W of collect in milliseconds, 0 before the first epoch.
 const W_MS: &str =
-    "coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'collect'";
+    "coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'live'";
 
 /// W, the cursors and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
 struct Progress {

@@ -2460,9 +2460,10 @@ mod chain {
         let relays = relays(&db, 2).await;
         let collect = db.store_as("collect").await;
         let mut a = collect
-            .collect_writer(collect.collect_lock().await.unwrap())
+            .collect_writers(collect.collect_lock().await.unwrap())
             .await
-            .unwrap();
+            .unwrap()
+            .live;
         a.stop_earlier_inserts().await.unwrap();
         a.commit(&walk(1, &synthetic(10), &relays, 100))
             .await

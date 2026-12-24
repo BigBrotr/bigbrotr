@@ -125,7 +125,7 @@ pub async fn run(store: &Store, boot_id: &str, now: SystemTime) -> Result<Checke
         "broken": parts,
     });
     let at = "write the repair after a start";
-    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut connection = Connection::new(store.pg_config.clone(), None);
     let tx = connection
         .client()
         .await?
@@ -185,7 +185,7 @@ pub async fn rebuild_marked_with(
     if marks.is_empty() {
         return Ok(Vec::new());
     }
-    let mut connection = Connection::new(store.pg_config.clone(), false);
+    let mut connection = Connection::new(store.pg_config.clone(), None);
     let ids = Ids::of(store.clickhouse()).await?;
     let (mut done, mut failed) = (Vec::new(), None);
     for mark in marks {

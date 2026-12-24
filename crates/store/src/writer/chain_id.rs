@@ -1,5 +1,5 @@
 //! The query ids of the writers of the record (docs/spec/data.md#writer-stopped): the chain ids of collect,
-//! `chain:<database>:<table>:<token>`, the census ids, `census:<database>:<table>:<token>`, and the import ids,
+//! `chain:<database>:<table>:<lane>:<token>`, the census ids, `census:<database>:<table>:<token>`, and the import ids,
 //! `import:<database>:<run>:<n>:<token>`. The one code that builds them, stops the inserts that carry one, and counts
 //! those that run. The token is the PostgreSQL row `chain_token`,
 //! which no ClickHouse user can read, so no other user can hold an id and stop a writer.
@@ -8,13 +8,15 @@ use std::num::NonZeroU16;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
+use super::Lane;
 use crate::{Error, ch_error, pg_error};
 
 /// The writer whose inserts carry the ids, and so the first word of each id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Form {
-    /// The chain of collect: the inserts that it waits for with no deadline.
-    Collect,
+    /// The chain of one lane of collect: the inserts that it waits for with no deadline. Both lanes write a table at the
+    /// same time, and two queries with one id cannot run, so the lane is a part of the id.
+    Collect(Lane),
     /// The census chain: every insert of a census epoch. The census runs beside collect, so its ids are never those of
     /// collect: each writer would get code 216 for the other's insert.
     Census,
@@ -23,7 +25,7 @@ pub(crate) enum Form {
 impl Form {
     fn word(self) -> &'static str {
         match self {
-            Form::Collect => "chain",
+            Form::Collect(_) => "chain",
             Form::Census => "census",
         }
     }
@@ -31,7 +33,7 @@ impl Form {
     /// The tables of the inserts with an id of this form.
     fn tables(self) -> &'static [&'static str] {
         match self {
-            Form::Collect => &[
+            Form::Collect(_) => &[
                 "relays",
                 "hosts",
                 "by_arrival",
@@ -211,10 +213,14 @@ impl ChainIds {
 
     /// The id of the inserts into `table`, one of the tables of the form.
     pub(crate) fn id(&self, table: &str) -> String {
-        format!("{}{table}{}", self.start(), self.installation.end())
+        let end = self.installation.end();
+        match self.form {
+            Form::Collect(lane) => format!("{}{table}:{}{end}", self.start(), lane.as_str()),
+            Form::Census => format!("{}{table}{end}", self.start()),
+        }
     }
 
-    /// `<word>:<database>:`, the start of every id of the form.
+    /// `<word>:<database>:`, the start of every id of the form; one start for both lanes of collect.
     fn start(&self) -> String {
         format!("{}:{}:", self.form.word(), self.installation.database)
     }
@@ -298,7 +304,7 @@ impl ChainIds {
         Ok(())
     }
 
-    /// The queries of `system.processes` with an id of the form of this installation.
+    /// The queries of `system.processes` with an id of the form of this installation, for collect those of both lanes.
     pub(crate) async fn running(&self, ch: &clickhouse::Client) -> Result<u64, Error> {
         self.installation.running(ch, &self.start()).await
     }

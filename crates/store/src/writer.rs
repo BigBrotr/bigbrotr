@@ -2,12 +2,14 @@
 //! holds the rows of about 2 s; `Writer::commit` writes it through both engines in the fixed order of
 //! docs/spec/flow.md#epoch, and acknowledges it only after the PostgreSQL transaction (docs/spec/data.md#write-chain).
 //! The rows of cold months wait in `Cold` (docs/spec/flow.md#epoch, "Hot and cold months"). The census writes its
-//! own epochs through the same writer (`CensusEpoch`, `Writer::commit_census`).
+//! own epochs through the same writer (`CensusEpoch`, `Writer::commit_census`). Collect has two writers, one for each
+//! lane (`Lane`, docs/spec/flow.md#lanes).
 
 mod census;
 mod chain_id;
 mod cold;
 mod import;
+mod lane;
 mod level;
 mod samples;
 mod stopped;
@@ -38,6 +40,8 @@ use census::{CheckRecord, HostRecord};
 pub(crate) use chain_id::{ChainIds, Form, ImportIds};
 pub use cold::{Cold, ColdBytes, Hot};
 pub use import::{Block, BlockAck, Checkpoint, ImportSighting, ImportWriter, Turn};
+pub(crate) use lane::Bodies;
+pub use lane::{Lane, Lanes};
 pub(crate) use level::{Lowering, REQUESTS, Rewrite};
 #[cfg(feature = "testkit")]
 pub(crate) use level::{lower, lower_to};
@@ -52,17 +56,18 @@ use crate::chain::Inputs;
 use crate::dedupe::fallback::{self, Key, Stored};
 use crate::dedupe::{KnownId, Seen};
 use crate::governor::ChainTimes;
-use crate::metrics::{StepLabel, StoreMetrics, TableLabel};
+use crate::metrics::{LaneLabel, StepLabel, StoreMetrics, TableLabel};
 use crate::pg::rows::epoch_journal::{self, Entry, Journal, Sample};
 use crate::pg::rows::marked_day::{self, Locator};
 use crate::pg::rows::open_epoch::{self, BodyWriter};
 use crate::pg::rows::{repeats, seen};
 use crate::{Error, ch_error, count, pg, pg_error};
 
-/// An epoch is sealed at 128 MB of `events` rows (docs/spec/flow.md#epoch).
-const EPOCH_BYTES: usize = 128_000_000;
-/// Or at 1,000,000 rows in one buffer. As many `wanted` keys wait at most (docs/spec/flow.md#wanted-delete).
-const EPOCH_ROWS: usize = 1_000_000;
+/// The bytes of `events` rows and the rows of one buffer at which the epochs of the two lanes are full together
+/// (docs/spec/flow.md#epoch): `Lane::full_at` gives each its part. As many `wanted` keys wait at most
+/// (docs/spec/flow.md#wanted-delete).
+const EPOCH_BYTES: u64 = 128_000_000;
+const EPOCH_ROWS: u64 = 1_000_000;
 /// The time limit of the PostgreSQL transaction of an epoch follows its measured time (docs/spec/flow.md#commit-limit):
 /// `COMMIT_FACTOR` × the p99 of the last `COMMIT_WINDOW` attempts, between `COMMIT_FLOOR` and `COMMIT_CEILING`. A
 /// transaction that does not answer in it does not confirm its epoch, and the epoch is sent again (at least once).
@@ -226,7 +231,20 @@ impl Epoch {
         if body {
             bytes += self.body(e, a.level(), content_len(e), stored, unsure);
         }
-        self.sighting(SightingRow {
+        if let Some(row) = self.sighting_of(a) {
+            self.sighting(row);
+        }
+        bytes
+    }
+
+    /// The sighting of a copy, which `sighting` or a wait in `Cold` takes; `None` for a copy that writes none: of a
+    /// `skip` kind, or with provenance `off`.
+    fn sighting_of(&self, a: &Admitted) -> Option<SightingRow> {
+        if a.level() == Level::Skip || self.provenance == Provenance::Off {
+            return None;
+        }
+        let e = a.event();
+        Some(SightingRow {
             created_at: e.created_at,
             id: e.id.0,
             relay: a.relay().0,
@@ -235,8 +253,7 @@ impl Epoch {
             first_seen: a.recv_ms(),
             ins: self.ins,
             kind: e.kind.0,
-        });
-        bytes
+        })
     }
 
     /// The body row of `e`, stripped to `level`; `content_len` is the length of the content as received. Returns the
@@ -337,7 +354,12 @@ impl Epoch {
     /// in an open epoch, so the sighting never comes before its body (docs/spec/code.md#interfaces). With provenance
     /// `off` there is no `neg` sighting: a call is a bug, and the commit refuses the epoch.
     pub fn push_announced(&mut self, id: KnownId, relay: RelayId, access: Access, recv_ms: i64) {
-        self.sighting(SightingRow {
+        let row = self.announced(id, relay, access, recv_ms);
+        self.sighting(row);
+    }
+
+    fn announced(&self, id: KnownId, relay: RelayId, access: Access, recv_ms: i64) -> SightingRow {
+        SightingRow {
             created_at: id.created_at(),
             id: id.id().0,
             relay: relay.0,
@@ -346,7 +368,7 @@ impl Epoch {
             first_seen: recv_ms,
             ins: self.ins,
             kind: id.kind().0,
-        });
+        }
     }
 
     /// The open row or the final row of a session. A final row that covers nothing gets `t_from = t_to`
@@ -447,15 +469,26 @@ impl Epoch {
         m.wanted.extend(c.wanted);
     }
 
-    /// The epoch must be sealed: 128 MB of `events` rows, or 1,000,000 rows in one buffer.
-    pub(crate) fn full(&self) -> bool {
-        self.body_bytes >= EPOCH_BYTES
-            || self.bodies.len() >= EPOCH_ROWS
-            || self.sightings.len() >= EPOCH_ROWS
-            || self.sessions.len() >= EPOCH_ROWS
-            || self.checks.len() >= EPOCH_ROWS
-            || self.samples.len() >= EPOCH_ROWS
-            || self.transitions.len() >= EPOCH_ROWS
+    /// The open epoch of `lane` takes no more rows and must be sealed (`Lane::full_at`).
+    pub(crate) fn full(&self, lane: Lane) -> bool {
+        let (bytes, rows) = lane.full_at();
+        count(self.body_bytes) >= bytes
+            || self.bodies.len() >= rows
+            || self.sightings.len() >= rows
+            || self.sessions.len() >= rows
+            || self.checks.len() >= rows
+            || self.samples.len() >= rows
+            || self.transitions.len() >= rows
+    }
+
+    /// Nothing is in it: neither a row nor a cursor move nor a copy to count.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows() == 0 && self.cursors.is_empty() && self.copies == 0
+    }
+
+    /// The ids of its bodies.
+    pub(crate) fn body_ids(&self) -> impl Iterator<Item = &[u8; 32]> {
+        self.bodies.iter().map(|b| &b.row.id)
     }
 
     /// Sets the `ins` of every row, the UTC day of the seal time `at_ms` whenever the commit runs, and W. W is not the
@@ -742,10 +775,14 @@ pub struct WantedKeys {
     pub limit: usize,
 }
 
-/// The writer of one process: a ClickHouse client and a PostgreSQL connection of its own.
+/// The writer of one lane of collect, or of the census: a ClickHouse client and a PostgreSQL connection of its own.
 pub struct Writer {
+    /// The lane of its epochs: their name in `open_epoch` and `batch`, their length and size, and their chain ids.
+    pub(crate) lane: Lane,
+    /// The bodies that the lanes of collect have not acknowledged. A writer alone has one of its own.
+    pub(crate) bodies: Bodies,
     ch: clickhouse::Client,
-    /// Shared with the `SessionIds` of the writer; the one of collect holds the collect lock.
+    /// Shared with the `SessionIds` of the writer; the one of a lane of collect holds the collect lock.
     pg: Arc<Mutex<pg::Connection>>,
     /// The relays that have their `relays` copy.
     copied: HashSet<u32>,
@@ -761,8 +798,8 @@ pub struct Writer {
     /// The `wanted` keys of acknowledged epochs whose rows no epoch transaction has deleted yet, oldest first, at most
     /// the limit of `waiting`: the next transactions delete them before their own (docs/spec/flow.md#wanted-delete).
     wanted_left: Vec<pg::rows::wanted::Key>,
-    /// The number of keys of `wanted_left` and their limit, as `wanted_keys` gives them. The limit is `EPOCH_ROWS` but
-    /// in a test (`with_wanted_limit`).
+    /// The number of keys of `wanted_left` and their limit, as `wanted_keys` gives them. The limit is the rows
+    /// of a full epoch of the lane but in a test (`with_wanted_limit`).
     waiting: watch::Sender<WantedKeys>,
     /// The last epoch that `commit` acknowledged: the same epoch sent again deletes no key and leaves the list as is.
     acked: Option<u64>,
@@ -932,16 +969,45 @@ impl Written {
 }
 
 impl Writer {
+    /// The writer of the live lane, or of the census, with no lane beside it.
     pub(crate) async fn open(
         ch: clickhouse::Client,
+        connection: pg::Connection,
+    ) -> Result<Writer, Error> {
+        Writer::of_lane(ch, connection, Lane::Live, Bodies::new()).await
+    }
+
+    /// The two writers of collect, each with the connection of its lane.
+    pub(crate) async fn lanes(
+        ch: clickhouse::Client,
+        connections: Lanes<pg::Connection>,
+    ) -> Result<Lanes<Writer>, Error> {
+        let bodies = Bodies::new();
+        let Lanes { live, bulk } = connections;
+        Ok(Lanes {
+            live: Writer::of_lane(ch.clone(), live, Lane::Live, bodies.clone()).await?,
+            bulk: Writer::of_lane(ch, bulk, Lane::Bulk, bodies).await?,
+        })
+    }
+
+    async fn of_lane(
+        ch: clickhouse::Client,
         mut connection: pg::Connection,
+        lane: Lane,
+        bodies: Bodies,
     ) -> Result<Writer, Error> {
         let ch = insert_client(ch);
         let (copied, hosts) = copied_ids(&ch).await?;
         let pg = connection.client().await?;
-        let chain = ChainIds::read(&ch, pg, Form::Collect).await?;
-        let pinned: Vec<(RelayId, i64)> = pinned(pg).await?.into_iter().collect();
+        let chain = ChainIds::read(&ch, pg, Form::Collect(lane)).await?;
+        // Only the live lane moves the live cursors.
+        let pinned: Vec<(RelayId, i64)> = match lane {
+            Lane::Live => pinned(pg).await?.into_iter().collect(),
+            Lane::Bulk => Vec::new(),
+        };
         Ok(Writer {
+            lane,
+            bodies,
             ch,
             pg: Arc::new(Mutex::new(connection)),
             copied,
@@ -951,7 +1017,7 @@ impl Writer {
             wanted_left: Vec::new(),
             waiting: watch::Sender::new(WantedKeys {
                 waiting: 0,
-                limit: EPOCH_ROWS,
+                limit: lane.full_at().1,
             }),
             acked: None,
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
@@ -1003,7 +1069,10 @@ impl Writer {
         for row in rows {
             done.push(self.complete(row).await?);
         }
-        open_epoch::release(self.pg.lock().await.client().await?, BodyWriter::Collect).await?;
+        for lane in Lane::ALL {
+            let mut pg = self.pg.lock().await;
+            open_epoch::release(pg.client().await?, BodyWriter::Collect(lane)).await?;
+        }
         Ok(done)
     }
 
@@ -1134,8 +1203,7 @@ impl Writer {
         self.waiting.subscribe()
     }
 
-    /// The writer at which at most `keys` `wanted` keys wait, not `EPOCH_ROWS`: a test reaches the limit with a few
-    /// keys.
+    /// The writer at which at most `keys` `wanted` keys wait: a test reaches the limit with a few keys.
     #[cfg(feature = "testkit")]
     pub fn with_wanted_limit(self, keys: usize) -> Writer {
         self.waiting.send_modify(|w| w.limit = keys);
@@ -1163,8 +1231,9 @@ impl Writer {
         // A failed request, as a failed transaction: the next try opens a new connection, which takes the lock.
         let (number, own) = timed(
             &self.metrics,
+            self.lane.as_str(),
             "open_epoch",
-            open_epoch::take_with_journal(pg, epoch.sealed_ms, journal.as_ref()),
+            open_epoch::take_with_journal(pg, self.lane, epoch.sealed_ms, journal.as_ref()),
         )
         .await
         .inspect_err(|_| connection.reset())?;
@@ -1250,10 +1319,14 @@ impl Writer {
         let wanted = pg::wanted_keys(&self.wanted_left, epoch)?;
         let clock = &*self.inputs.clock;
         let limit = commit_limit(&self.commits);
-        m.epoch_commit_limit_seconds.set(limit.as_secs_f64());
+        let limit_shown = m
+            .epoch_commit_limit_seconds
+            .get_or_create_owned(&LaneLabel::of(self.lane));
+        limit_shown.set(limit.as_secs_f64());
         let begun = Instant::now();
         let done = timed(
             &m,
+            self.lane.as_str(),
             "postgres",
             tokio::time::timeout(
                 limit,
@@ -1261,6 +1334,7 @@ impl Writer {
                     client,
                     clock,
                     limit,
+                    self.lane,
                     &ack,
                     epoch,
                     &wanted,
@@ -1278,8 +1352,7 @@ impl Writer {
                 self.commits.pop_front();
             }
             self.commits.push_back(t);
-            m.epoch_commit_limit_seconds
-                .set(commit_limit(&self.commits).as_secs_f64());
+            limit_shown.set(commit_limit(&self.commits).as_secs_f64());
         }
         match done {
             Ok(Ok(deleted)) => {
@@ -1362,14 +1435,19 @@ impl Writer {
         // first time with the number: a writer that finds the lock taken, or its lock session ended, sends no row of
         // the epoch. The same row again changes nothing. The copies are skipped by the copied sets.
         let journaled = std::mem::take(&mut w.journaled);
+        let lane = self.lane.as_str();
         let mut copies = Copies::default();
         let (copied, journal, found) = tokio::join!(
             timed(
                 m,
+                lane,
                 "relays",
                 self.copy_registry(epoch.relays(), epoch.hosts(), &mut copies)
             ),
-            maybe(!journaled, timed(m, "journal", self.write_journal(epoch))),
+            maybe(
+                !journaled,
+                timed(m, lane, "journal", self.write_journal(epoch))
+            ),
             maybe(!w.asked, self.unsure_found(epoch, m))
         );
         self.copied.extend(&copies.relays);
@@ -1390,12 +1468,12 @@ impl Writer {
         // (docs/spec/data.md#locators).
         let by_arrival = maybe(
             !w.has("by_arrival"),
-            timed(m, "by_arrival", self.insert_by_arrival(epoch)),
+            timed(m, lane, "by_arrival", self.insert_by_arrival(epoch)),
         );
         w.step("by_arrival", by_arrival.await)?;
         let events = maybe(
             !w.has("events"),
-            timed(m, "events", self.insert_events(epoch, &w.found)),
+            timed(m, lane, "events", self.insert_events(epoch, &w.found)),
         );
         w.step("events", events.await)?;
         let at = Instant::now();
@@ -1403,7 +1481,7 @@ impl Writer {
         let locator = |table: Locator, rows| {
             let run = !w.has(table.as_str());
             maybe(run, async move {
-                let out = timed(m, table.as_str(), this.locator_rows(table, rows)).await;
+                let out = timed(m, lane, table.as_str(), this.locator_rows(table, rows)).await;
                 (out, at.elapsed())
             })
         };
@@ -1416,24 +1494,26 @@ impl Writer {
         let (sightings, transitions, retention, checks, id_index, tags, by_time, by_author) = tokio::join!(
             maybe(
                 !w.has("sightings"),
-                timed(m, "sightings", self.insert_sightings(epoch))
+                timed(m, lane, "sightings", self.insert_sightings(epoch))
             ),
             maybe(
                 !w.has("transitions"),
                 timed(
                     m,
+                    lane,
                     "transitions",
                     self.insert_chain("transitions", epoch.transitions.iter())
                 )
             ),
             maybe(
                 !w.has("retention"),
-                timed(m, "retention", self.insert_retention(epoch))
+                timed(m, lane, "retention", self.insert_retention(epoch))
             ),
             maybe(
                 !w.has("checks"),
                 timed(
                     m,
+                    lane,
                     "checks",
                     self.insert_chain("checks", epoch.checks.iter())
                 )
@@ -1461,13 +1541,14 @@ impl Writer {
         // closes `interrupted` (docs/spec/flow.md#epoch, step 4).
         let sessions = maybe(
             !w.has("sessions"),
-            timed(m, "sessions", self.insert_sessions(epoch)),
+            timed(m, lane, "sessions", self.insert_sessions(epoch)),
         );
         w.step("sessions", sessions.await)?;
         let samples = maybe(
             !w.has("samples"),
             timed(
                 m,
+                lane,
                 "samples",
                 self.insert_chain("samples", epoch.samples.iter()),
             ),
@@ -1544,7 +1625,7 @@ impl Writer {
             .await?
             .query(
                 "WITH w AS (SELECT (extract(epoch FROM max(w)) * 1000)::bigint AS ms FROM batch \
-                            WHERE writer = 'collect') \
+                            WHERE writer = 'live') \
                  INSERT INTO cursor (relay, stream, pos) \
                  SELECT r, 'live', w.ms \
                  FROM w, (SELECT unnest($1::integer[]) UNION SELECT relay FROM cursor WHERE stream = 'live') AS run(r) \
@@ -1670,7 +1751,13 @@ impl Writer {
         if keys.is_empty() {
             return Ok(Found::new());
         }
-        let found = timed(m, "unsure", fallback::stored(&self.ch, &keys)).await?;
+        let found = timed(
+            m,
+            self.lane.as_str(),
+            "unsure",
+            fallback::stored(&self.ch, &keys),
+        )
+        .await?;
         Ok(found.into_iter().map(|s| (s.id, s)).collect())
     }
 
@@ -2156,12 +2243,14 @@ fn commit_time(committed: bool, took: Duration, limit: Duration) -> Option<Durat
     }
 }
 
-/// Runs one step of the chain and observes its time in `bb_store_chain_seconds{step}`, also when it fails.
-async fn timed<F: Future>(m: &StoreMetrics, step: &str, f: F) -> F::Output {
+/// Runs one step of the chain of `lane` and observes its time in `bb_store_chain_seconds{lane, step}`, also when it
+/// fails.
+async fn timed<F: Future>(m: &StoreMetrics, lane: &str, step: &str, f: F) -> F::Output {
     let start = Instant::now();
     let out = f.await;
     m.chain_seconds
         .get_or_create(&StepLabel {
+            lane: lane.to_owned(),
             step: step.to_owned(),
         })
         .observe(start.elapsed().as_secs_f64());

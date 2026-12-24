@@ -16,10 +16,12 @@ use bigbrotr_store::ops::prune::Waiting;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
+use bigbrotr_store::pg::rows::open_epoch::BodyWriter;
 use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
 use bigbrotr_store::pg::rows::role_status::{self, PRUNE_PAUSE, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
+use bigbrotr_store::writer::Lane;
 use serde_json::json;
 
 fn t(ms: u64) -> SystemTime {
@@ -32,7 +34,6 @@ fn gov(v: u64) -> Governor {
         at: t(v),
         credit: 1 << 30,
         cap: 1 << 31,
-        epoch_ms: 2000,
         live: Live::Reading,
         bulk: Bulk::MayStart,
         guard: Guard::None,
@@ -104,7 +105,7 @@ async fn no_open_transaction(c: &Coordination, watch: &tokio_postgres::Client) {
 async fn batches(db: &TempDb) -> Vec<Batch> {
     db.postgres()
         .query(
-            "SELECT epoch, w, ins, rows, chain_ms FROM batch WHERE writer = 'collect' ORDER BY epoch DESC",
+            "SELECT epoch, w, ins, rows, chain_ms FROM batch WHERE writer = 'live' ORDER BY epoch DESC",
             &[],
         )
         .await
@@ -124,7 +125,7 @@ async fn batches(db: &TempDb) -> Vec<Batch> {
 async fn max_w(db: &TempDb) -> Option<i64> {
     db.postgres()
         .query_one(
-            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'collect'",
+            "SELECT (extract(epoch FROM max(w)) * 1000)::bigint FROM batch WHERE writer = 'live'",
             &[],
         )
         .await
@@ -430,7 +431,7 @@ async fn write_state(pg: &tokio_postgres::Client, v: u64, hold: Option<&str>) {
     let epoch = i64::try_from(v).unwrap();
     pg.execute(
         "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) \
-         VALUES ($1, 'collect', to_timestamp($1::bigint), 20000, 1, 1)",
+         VALUES ($1, 'live', to_timestamp($1::bigint), 20000, 1, 1)",
         &[&epoch],
     )
     .await
@@ -530,9 +531,13 @@ async fn snapshot_is_one_state() {
         let separate = async {
             Snapshot {
                 governor: row::read(&plain).await.unwrap(),
-                epochs: bigbrotr_store::pg::rows::batch::newest(&plain, "collect", 5)
-                    .await
-                    .unwrap(),
+                epochs: bigbrotr_store::pg::rows::batch::newest(
+                    &plain,
+                    BodyWriter::Collect(Lane::Live),
+                    5,
+                )
+                .await
+                .unwrap(),
                 marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
                 sessions: Sessions::new(),
@@ -655,8 +660,8 @@ async fn epochs_newest_first() {
         .batch_execute(
             "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES \
                (100, 'import:1', '2030-01-01 00:00:00+00', 1, 1, 1), \
-               (4, 'collect', '9999-12-31 23:59:59.999+00', -2147483648, 9223372036854775807, 2147483647), \
-               (5, 'collect', '1900-01-01 00:00:00+00', 2147483647, 0, 0)",
+               (4, 'live', '9999-12-31 23:59:59.999+00', -2147483648, 9223372036854775807, 2147483647), \
+               (5, 'live', '1900-01-01 00:00:00+00', 2147483647, 0, 0)",
         )
         .await
         .unwrap();
@@ -1234,7 +1239,7 @@ async fn sessions_of_the_roles() {
         .collect();
     assert_eq!(started.len(), 2);
     pg.batch_execute(
-        "INSERT INTO open_epoch (epoch, writer) VALUES (7, 'import:3'), (9, 'collect'), (12, 'collect')",
+        "INSERT INTO open_epoch (epoch, writer) VALUES (7, 'import:3'), (9, 'bulk'), (12, 'live')",
     )
     .await
     .unwrap();

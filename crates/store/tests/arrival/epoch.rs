@@ -2,7 +2,7 @@ use std::num::NonZeroU16;
 
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::TempDb;
-use bigbrotr_store::writer::Hot;
+use bigbrotr_store::writer::{Hot, Lane};
 use tokio_postgres::Client;
 
 use crate::chain_common::*;
@@ -17,6 +17,9 @@ pub(crate) async fn session(db: &TempDb) -> Client {
     tokio::spawn(connection);
     client
 }
+
+const LIVE: BodyWriter = BodyWriter::Collect(Lane::Live);
+const BULK: BodyWriter = BodyWriter::Collect(Lane::Bulk);
 
 fn of_run(n: u16) -> BodyWriter {
     BodyWriter::Import(NonZeroU16::new(n).unwrap())
@@ -53,44 +56,48 @@ async fn acknowledge(db: &TempDb, epoch: i64) {
         .unwrap();
 }
 
-// Property: two writers that take numbers in turn, the clock of the second one behind and going back, get numbers that
-// rise: each is above every `batch` and `open_epoch` number of that moment, and is the seal time when that is above
-// them. A take of `collect` leaves the row of the import and no older row of its own. A take that starts while another
+// Property: the two lanes of collect and an import that take numbers in turn, the clock of the import behind and going
+// back, get numbers that rise: each is above every `batch` and `open_epoch` number of that moment, and is the seal time
+// when that is above them. A take of a lane leaves the rows of the other lane and of the import, and no older row of its
+// own. A take that starts while another
 // session holds the lock `epoch_number` reads the row that this session commits. A take that PostgreSQL refuses (no
 // right to insert) leaves no row and gives no number, and the next one goes on. Source of truth: the clocks written
 // here, and both tables read by SQL before and after each take.
 #[tokio::test]
 async fn numbers_rise_across_writers() {
     let db = TempDb::new().await;
-    let (collect, import) = (session(&db).await, session(&db).await);
+    let (live, bulk) = (session(&db).await, session(&db).await);
+    let import = session(&db).await;
     let run = of_run(7);
     assert_eq!(
-        open_epoch::take(&collect, BodyWriter::Collect, 1_000, &[])
-            .await
-            .unwrap(),
+        open_epoch::take(&live, LIVE, 1_000, &[]).await.unwrap(),
         1_000
     );
     // (the writer, its seal time, the number, the open row that is acknowledged after the take)
     let takes = [
         (run, 400, 1_001, None),
-        // Collect holds no other epoch: the row 1,000 of its own goes.
-        (BodyWriter::Collect, 3_000, 3_000, Some(3_000)),
+        // The epoch in flight of the live lane stays beside it.
+        (BULK, 1_001, 1_002, None),
+        // A lane holds one epoch: the row 1,000 of its own goes, that of the other lane stays.
+        (LIVE, 3_000, 3_000, Some(3_000)),
         (run, 390, 3_001, Some(1_001)),
         (run, 5_000, 5_000, None),
-        (BodyWriter::Collect, 3_002, 5_001, Some(5_001)),
+        (LIVE, 3_002, 5_001, Some(5_001)),
         // The same millisecond as an acknowledged epoch, and as an open one.
-        (BodyWriter::Collect, 5_001, 5_002, None),
-        (run, 5_002, 5_003, None),
-        (run, i64::MIN, 5_004, None),
+        (LIVE, 5_001, 5_002, None),
+        (BULK, 5_002, 5_003, None),
+        (run, 5_002, 5_004, None),
+        (run, i64::MIN, 5_005, None),
     ];
-    let mut open = vec![(1_000, "collect".to_owned())];
+    let mut open = vec![(1_000, "live".to_owned())];
     for (writer, sealed, want, acked) in takes {
         let before = highest(&db).await;
-        let client = if writer == BodyWriter::Collect {
-            open.retain(|(_, w)| w != "collect");
-            &collect
-        } else {
-            &import
+        let client = match writer {
+            BodyWriter::Collect(lane) => {
+                open.retain(|(_, w)| w != lane.as_str());
+                if lane == Lane::Live { &live } else { &bulk }
+            }
+            BodyWriter::Import(_) => &import,
         };
         let number = open_epoch::take(client, writer, sealed, &[]).await.unwrap();
         assert_eq!(number, want, "{writer} at {sealed}");
@@ -124,12 +131,12 @@ async fn numbers_rise_across_writers() {
     let before = open_rows(&db).await;
     db.refuse_insert_postgres("open_epoch").await;
     let client = session(&db).await;
-    let refused = open_epoch::take(&client, BodyWriter::Collect, 20_000, &[]).await;
+    let refused = open_epoch::take(&client, LIVE, 20_000, &[]).await;
     assert!(refused.is_err(), "{refused:?}");
     assert_eq!(open_rows(&db).await, before);
     db.allow_insert_postgres("open_epoch").await;
     assert_eq!(
-        open_epoch::take(&session(&db).await, BodyWriter::Collect, 20_000, &[])
+        open_epoch::take(&session(&db).await, LIVE, 20_000, &[])
             .await
             .unwrap(),
         20_000
@@ -143,7 +150,7 @@ async fn first_number_of_an_empty_database() {
     for (sealed, want) in [(1_796_812_938_212, 1_796_812_938_212), (0, 1), (-5, 1)] {
         let db = TempDb::new().await;
         assert_eq!(
-            open_epoch::take(db.postgres(), BodyWriter::Collect, sealed, &[])
+            open_epoch::take(db.postgres(), LIVE, sealed, &[])
                 .await
                 .unwrap(),
             want
@@ -152,7 +159,8 @@ async fn first_number_of_an_empty_database() {
 }
 
 // Property: the end of the walk is the smaller of the highest acknowledged number and the lowest open number minus 1,
-// none before the first acknowledged epoch, whoever wrote the rows. Source of truth: docs/spec/flow.md#epoch-number,
+// none before the first acknowledged epoch, whoever wrote the rows: an epoch of the live lane acknowledged while a
+// longer one of the bulk lane is open holds the walk below the open one. Source of truth: docs/spec/flow.md#epoch-number,
 // rule 4, by hand per case.
 #[tokio::test]
 async fn end_of_walk() {
@@ -175,7 +183,7 @@ async fn end_of_walk() {
             .await
             .unwrap();
         for (i, epoch) in acknowledged.iter().enumerate() {
-            let writer = if i % 2 == 0 { "collect" } else { "import:1" };
+            let writer = ["live", "bulk", "import:1"][i % 3];
             pg.execute(
                 "INSERT INTO batch VALUES ($1, $2, 'epoch', 0, 0, 0)",
                 &[epoch, &writer],
@@ -184,7 +192,7 @@ async fn end_of_walk() {
             .unwrap();
         }
         for (i, epoch) in open.iter().enumerate() {
-            let writer = if i % 2 == 0 { "import:2" } else { "collect" };
+            let writer = ["bulk", "live", "import:2"][i % 3];
             pg.execute("INSERT INTO open_epoch VALUES ($1, $2)", &[epoch, &writer])
                 .await
                 .unwrap();
@@ -198,7 +206,8 @@ async fn end_of_walk() {
 }
 
 // Property: a take of the running chain whose answer was lost leaves an open row that holds the walk only up to the
-// next acknowledged epoch: that epoch leaves no row of `collect`, the walk ends at it, and the row of an import stays.
+// next acknowledged epoch of its lane: that epoch leaves no row of the lane, the walk ends at it, and the row of an
+// import stays.
 // Source of truth: the row planted here in the state that such a take leaves (its transaction committed, no epoch sent
 // under it), the seal time of the test's clock, and `open_epoch` by SQL.
 #[tokio::test]
@@ -208,7 +217,7 @@ async fn lost_take_leaves_no_open_row() {
     let mut run = Run::start_hot(&db, start, 0, Hot::Every).await;
     let first = run.epoch().await.epoch;
     let lost = i64::try_from(first).unwrap() + 1;
-    for (epoch, writer) in [(lost, "collect"), (1, "import:4")] {
+    for (epoch, writer) in [(lost, "live"), (1, "import:4")] {
         db.postgres()
             .execute("INSERT INTO open_epoch VALUES ($1, $2)", &[&epoch, &writer])
             .await
@@ -231,7 +240,8 @@ async fn lost_take_leaves_no_open_row() {
 #[test]
 fn writer_names() {
     for (writer, name) in [
-        (BodyWriter::Collect, "collect"),
+        (LIVE, "live"),
+        (BULK, "bulk"),
         (of_run(1), "import:1"),
         (of_run(u16::MAX), "import:65535"),
     ] {
@@ -240,7 +250,8 @@ fn writer_names() {
     }
     for name in [
         "",
-        "Collect",
+        "Live",
+        "collect",
         "census",
         "import",
         "import:",

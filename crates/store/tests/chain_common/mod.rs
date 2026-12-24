@@ -15,7 +15,7 @@ use bigbrotr_core::session::Status;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::{Admitted, admit};
 use bigbrotr_core::{Access, Event, KindPolicy, Level, Method, Received, RelayId, SessionId};
-use bigbrotr_store::chain::{EPOCH_MIN, Inputs, Item};
+use bigbrotr_store::chain::{Inputs, Item};
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::ops::doctor;
 use bigbrotr_store::testkit::{self, Manual, TempDb};
@@ -476,14 +476,13 @@ pub(crate) async fn pinned_of(db: &TempDb, relay: RelayId) -> Option<i64> {
         .and_then(|r| r.get(0))
 }
 
-/// A chain on the engines, with the clock, the epoch length and the hot months of the test.
+/// The chain of the live lane alone on the engines, with the clock and the hot months of the test.
 pub(crate) struct Run {
     pub(crate) tx: tokio::sync::mpsc::Sender<bigbrotr_store::chain::Item>,
     pub(crate) acks: tokio::sync::watch::Receiver<Option<Ack>>,
     pub(crate) clock: Manual,
     pub(crate) deadline: tokio::sync::watch::Receiver<Option<i64>>,
     pub(crate) cold: tokio::sync::watch::Receiver<ColdBytes>,
-    pub(crate) length: tokio::sync::watch::Sender<Duration>,
     /// `Writer::chain_running` of the chain's writer; a test takes it to drop it.
     pub(crate) running: Option<tokio::sync::watch::Receiver<Option<std::time::SystemTime>>>,
     pub(crate) chain: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
@@ -498,13 +497,22 @@ impl Run {
 
     /// `start` with the hot months `hot`.
     pub(crate) async fn start_hot(db: &TempDb, clock_ms: i64, cold_quota: u64, hot: Hot) -> Run {
+        Run::of(db, db.writer().await, clock_ms, cold_quota, hot).await
+    }
+
+    /// The chain of `w`, of either lane.
+    pub(crate) async fn of(
+        db: &TempDb,
+        w: Writer,
+        clock_ms: i64,
+        cold_quota: u64,
+        hot: Hot,
+    ) -> Run {
         let clock = Manual::new(clock_ms);
-        let (length, epoch) = tokio::sync::watch::channel(EPOCH_MIN);
         let (_hot, hot) = tokio::sync::watch::channel(hot);
         let mut registry = prometheus_client::registry::Registry::default();
         let metrics = bigbrotr_store::metrics::register(&mut registry);
-        let w = db.writer().await.with_metrics(metrics).with_inputs(Inputs {
-            epoch,
+        let w = w.with_metrics(metrics).with_inputs(Inputs {
             hot,
             cold_quota,
             clock: Arc::new(clock.clone()),
@@ -515,14 +523,13 @@ impl Run {
         let (acks_tx, acks) = tokio::sync::watch::channel(None);
         let last =
             u64::try_from(pg_count(db, "SELECT coalesce(max(epoch), 0) FROM batch").await).unwrap();
-        let chain = tokio::spawn(bigbrotr_store::chain::run(rx, w, acks_tx));
+        let chain = tokio::spawn(testkit::one_lane(rx, w, acks_tx));
         Run {
             tx,
             acks,
             deadline: clock.deadline(),
             clock,
             cold,
-            length,
             running,
             chain,
             last,
@@ -656,9 +663,9 @@ pub(crate) async fn token(db: &TempDb) -> String {
         .get(0)
 }
 
-/// The chain id of `table`, in the form of docs/spec/data.md#writer-stopped, built here.
+/// The chain id of `table` in the live lane, in the form of docs/spec/data.md#writer-stopped, built here.
 pub(crate) fn chain_id(db: &TempDb, table: &str, token: &str) -> String {
-    format!("chain:{}:{table}:{token}", db.name())
+    format!("chain:{}:{table}:live:{token}", db.name())
 }
 
 /// The queries with the id `id` that run, as the admin user reads `system.processes`.
