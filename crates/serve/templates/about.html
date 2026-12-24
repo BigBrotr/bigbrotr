@@ -13,7 +13,6 @@
   {%- if let Some(npub) = doc.source.npub %}<dt>key</dt><dd class="w"><code>{{ npub }}</code><span class="note">the identity key signs the exports of this installation</span></dd>{% endif -%}
   <dt>installation</dt><dd class="w">one BigBrotr installation&nbsp;· version <span class="d">{{ doc.software.version }}</span>{% if let Some(commit) = doc.software.commit %}&nbsp;· commit <span class="d">{{ commit }}</span>{% endif %}<span class="note">schema: ClickHouse {{ self.version(doc.schema.clickhouse) }}, PostgreSQL {{ self.version(doc.schema.postgres) }}</span></dd>
   <dt>access mode</dt><dd class="w"><code>{% if self.is_public() %}public{% else %}private{% endif %}</code><span class="note">{% if self.is_public() %}an anonymous reader opens the public pages; the operator view needs a token{% if page.login() %} (<a href="/login">operator login</a>){% endif %}{% else %}every page needs a token{% endif %}</span></dd></dl>
-  {{ source }}
 </section>
 <section class="block c-6" id="numbers" aria-labelledby="h-numbers">
   <div class="head"><h2 id="h-numbers">How to read a number here</h2></div>
@@ -37,7 +36,6 @@
   <span class="note">{% if let Some([first, last]) = record.covered_months %}months of the events that a session read to its end: <span class="d nowrap">{{ first }}</span> to <span class="d nowrap">{{ last }}</span>{% if page.context.leads("/coverage") %} (<a href="/coverage">Coverage</a>){% endif %}{% else %}no month of history is covered yet{% endif %}</span>
   {%- else %}{{ self.unknown("not known now") }}<span class="note">the record does not answer</span>{% endif -%}
   </dd></dl>
-  {{ source }}
 </section>
 <section class="block c-6" id="levels" aria-labelledby="h-levels">
   <div class="head"><h3 id="h-levels">Storage levels per kind</h3></div>
@@ -46,7 +44,6 @@
   {%- else %}
   <p class="say">{% if doc.collect.is_some() %}No event was collected yet.{% else %}{{ self.unknown("not known now") }}: the record does not answer.{% endif %}</p>
   {%- endif %}
-  {{ source }}
 </section>
 <section class="block c-6" id="provenance" aria-labelledby="h-provenance">
   <div class="head"><h3 id="h-provenance">Provenance</h3></div>
@@ -62,7 +59,6 @@
   {%- else %}
   <p class="say">{% if doc.collect.is_some() %}No event was collected yet.{% else %}{{ self.unknown("not known now") }}: the record does not answer.{% endif %}</p>
   {%- endif %}
-  {{ source }}
 </section>
 <section class="block c-6" id="imports" aria-labelledby="h-imports">
   <div class="head"><h3 id="h-imports">Imports</h3></div>
@@ -75,7 +71,6 @@
   {%- else %}
   <p class="say">{{ self.unknown("not known now") }}: the record does not answer.</p>
   {%- endif %}
-  {{ source }}
 </section>
 </div>
 </section>
@@ -90,13 +85,12 @@
   {%- if let Some(contact) = doc.identity.contact %}<dt>contact</dt><dd class="w">{% if let Some(href) = self.contact_href() %}<a href="{{ href }}"><code>{{ contact }}</code></a>{% else %}<code>{{ contact }}</code>{% endif %}<span class="note">the operator of this installation</span></dd>{% endif -%}
   {%- if let Some(more) = self.operators() %}<dt>more</dt><dd class="w"><a href="{{ more }}">{{ more }}</a><span class="note">{% if page.context.leads("/relays") %}how this installation sees one relay: its page (<a href="/relays">Relays</a>){% else %}what the project says to the operators of relays{% endif %}</span></dd>{% endif -%}
   </dl>
-  {{ source }}
 </section>
 <section class="block c-6" id="cite" aria-labelledby="h-cite">
   <div class="head"><h2 id="h-cite">How to cite and reuse</h2></div>
   <dl class="facts">{% if page.context.leads("/stats") %}<dt>cite</dt><dd class="w">each statistic prints its line in “Use these numbers”<span class="note">it names the last day in it, so the same number can be read again (<a href="/stats">Statistics</a>)</span></dd>{% endif %}
   {%- if page.context.leads("/docs") %}<dt>API</dt><dd class="w"><a href="/docs">API reference</a>&nbsp;· <a href="/openapi.json"><code>/openapi.json</code></a><span class="note">every page has its JSON twin under <code>/v1/</code>; the address is in its footer</span></dd>{% endif %}
-  <dt>SQL</dt><dd class="w">the <code>bb.*</code> views<span class="note">the query of each block is in its source line; the views are open to the operator of an installation, never to an anonymous reader</span></dd>
+  <dt>SQL</dt><dd class="w">the <code>bb.*</code> views<span class="note">a list prints its query in its source line; the views are open to the operator of an installation, never to an anonymous reader</span></dd>
   <dt>export</dt><dd class="w"><code class="nowrap">bigbrotr export --public</code><span class="note">Parquet or JSONL with a manifest: ask the operator of this installation</span></dd>
   <dt>licence</dt><dd class="w">the software is <code class="nowrap">{{ env!("CARGO_PKG_LICENSE") }}</code><span class="note">events belong to their authors</span></dd></dl>
 </section>
@@ -107,13 +101,12 @@
 <section class="block c-7" id="surface-list" aria-labelledby="h-surface-list">
   <div class="head"><h3 id="h-surface-list">Surfaces</h3><span class="aside">on or off</span></div>
   <table class="tbl own rows mid dense"><thead><tr><th>Surface</th><th>State</th><th>What it means here</th></tr></thead><tbody>{% for s in surfaces %}<tr><td class="lead"><code>{{ s.name }}</code></td> <td class="w r"><span class="say">{% if s.is_on %}on{% else %}off{% endif %}</span></td> <td class="w br" data-k="what it means here"><span class="say">{{ s.means }} (<code>{{ s.word }}</code>)</span></td></tr>{% endfor %}</tbody></table>
-  {{ source }}
 </section>
 <section class="block c-5" id="state" aria-labelledby="h-state">
   <div class="head"><h3 id="h-state">State</h3></div>
   <dl class="facts"><dt>statistics</dt><dd class="w">
   {%- match doc.statistics -%}
-  {%- when Some(s) %}{% if let Some(day) = s.complete_to %}complete to <span class="d nowrap">{{ day }}</span><span class="note">the last insert day that the statistics job finished</span>{% else %}no complete day yet<span class="note">a day is counted soon after 00:00 UTC</span>{% endif %}
+  {%- when Some(s) %}{% if let Some(day) = s.complete_to %}complete to <span class="d nowrap">{{ day }}</span><span class="note">the last day that is counted whole</span>{% else %}no complete day yet<span class="note">a day is counted soon after 00:00 UTC</span>{% endif %}
   {%- when None %}{{ self.unknown("not known now") }}<span class="note">the record does not answer</span>
   {%- endmatch -%}
   </dd>
@@ -127,8 +120,8 @@
   <dt>request budget</dt><dd class="w">{{ fmt::chosen(doc.limits.budget.max_rows_to_read) }} rows read&nbsp;· {{ self.milliseconds() }}<span class="note">for one request of yours; a wider filter answers <code>422</code></span></dd>
   <dt>quota</dt><dd class="w">{% if let Some(rows) = doc.limits.quota.per_minute %}{{ fmt::chosen(rows) }} rows read a minute{% else %}no limit a minute{% endif %}{% if let Some(n) = doc.limits.quota.requests_at_once %}&nbsp;· {{ fmt::number(n) }} requests at once{% endif %}{% if doc.limits.quota.per_minute.is_some() %}<span class="note">above it: <code class="nowrap">429 rate-limited</code></span>{% endif %}</dd>
   <dt>one page</dt><dd class="w">{{ fmt::number(doc.limits.page.default) }} items, at most {{ fmt::number(doc.limits.page.max) }}<span class="note">a list of a filter takes {{ fmt::number(doc.limits.ids) }} values, the body of a request {{ fmt::bytes(doc.limits.body_bytes) }}</span></dd></dl>
-  {{ source }}
 </section>
 </div>
 </section>
+{{ source }}
 {% endblock %}

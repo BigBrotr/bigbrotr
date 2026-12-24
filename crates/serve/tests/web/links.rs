@@ -76,6 +76,16 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
     let mut links: Vec<String> = Vec::new();
     if kind.starts_with("text/html") {
         let found = tags(&text);
+        // blocks of one document have one source line between them
+        let lines = found.split(|t| t.is("src")).skip(1);
+        let of: Vec<&str> = lines
+            .filter_map(|line| {
+                let line = line.split(|t| t.name == "/div").next()?;
+                line.iter().find(|t| t.text == "JSON")?.get("href")
+            })
+            .collect();
+        let documents: BTreeSet<&&str> = of.iter().collect();
+        assert_eq!(documents.len(), of.len(), "{target}: {of:?}");
         links.extend(
             found
                 .iter()
@@ -89,7 +99,7 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 
 // Property (`web::every_link_leads_somewhere`): no link of any page that a reader can reach from the home answers an
 // error, on a small record and in the first hour, for a visitor and for an operator; the crawl meets each page of this
-// build. Source of truth: the answers themselves.
+// build, and none names one document in two source lines. Source of truth: the answers themselves.
 #[tokio::test]
 async fn every_link_leads_somewhere() {
     let small = story("mara", "a text").await;

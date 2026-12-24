@@ -157,20 +157,6 @@ impl Tick {
     fn silent(&self) -> Option<Html> {
         (self.state == RoleState::Stale).then(|| fmt::instant(self.at_ms, To::Second))
     }
-
-    fn source(&self) -> Html {
-        source(self.at_ms)
-    }
-}
-
-/// The source line of a block of the status rows.
-fn source(at_ms: i64) -> Html {
-    Source {
-        as_of: Some(fmt::instant(at_ms, To::Second)),
-        json: Some(JSON.to_owned()),
-        ..Source::new(&["PostgreSQL: status rows"], at_ms)
-    }
-    .into()
 }
 
 /// Since when a role runs, and its last sign of life: the first screen has its state and its numbers.
@@ -261,12 +247,10 @@ fn first_block(first: &Summary<'_>, doc: &StatusDoc) -> Html {
     struct First<'a> {
         first: &'a Summary<'a>,
         nothing_stored: bool,
-        source: Html,
     }
     Html::of(&First {
         first,
         nothing_stored: doc.seen.is_none(),
-        source: source(doc.as_of_ms),
     })
 }
 
@@ -321,7 +305,13 @@ impl StatusPage<'_> {
     }
 
     fn source(&self) -> Html {
-        source(self.doc.as_of_ms)
+        let at_ms = self.doc.as_of_ms;
+        Source {
+            as_of: Some(fmt::instant(at_ms, To::Second)),
+            json: self.json(),
+            ..Source::new(&["bigbrotr.status/1"], at_ms)
+        }
+        .into()
     }
 
     fn share(&self, ratio: &f64) -> Html {

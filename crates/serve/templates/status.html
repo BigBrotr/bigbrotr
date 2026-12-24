@@ -6,7 +6,6 @@
   <div class="head"><h2 id="h-{{ id }}">{{ name }}</h2>{% if !aside.is_empty() %}<span class="aside"><code class="nowrap">{{ aside }}</code></span>{% endif %}</div>
   {% if let Some(since) = tick.silent() %}<p class="say">{{ crate::web::state::lens(Lens::Down, "stale") }} no sign of life since {{ since }}: these are the last values.</p>{% endif %}
   {{ caller() }}
-  {{ tick.source() }}
 </section>
 {%- endmacro -%}
 
@@ -157,7 +156,6 @@ no run yet
   {%- if self.is_config_unknown() %}
   <p class="cap">Whether each role runs with the files of the install folder is not said here: this page does not see that folder. On the host, <code>bigbrotr status</code> says it.</p>
   {%- endif %}
-  {{ self.source() }}
 </section>
 <section class="block" id="alerts" aria-labelledby="h-alerts">
   <div class="head"><h2 id="h-alerts">Alerts</h2><span class="aside">evaluated by <code>maintain</code></span></div>
@@ -184,6 +182,6 @@ no run yet
   </dd>
   {%- endfor -%}
   </dl>
-  {{ self.source() }}
 </section>
+{{ self.source() }}
 {% endblock %}

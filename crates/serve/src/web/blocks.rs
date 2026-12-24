@@ -79,13 +79,14 @@ pub struct Notice {
 /// some. Blocks of one document have one line between them.
 #[derive(Clone, Debug, Default, Template)]
 #[template(
-    source = r#"<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if json.is_some() || sql.is_some() %}<span class="twins">
+    source = r#"{% if !views.is_empty() %}<div class="src">{% for view in views %}<span>{{ view }}</span>{% endfor %}{% if let Some(as_of) = as_of %}<span>as of {{ as_of }}</span>{% endif %}{% if json.is_some() || sql.is_some() %}<span class="twins">
 {%- if let Some(json) = json %}<a href="{{ json }}">JSON</a>{% endif -%}
 {%- if let Some(sql) = sql %}<details><summary>SQL</summary><pre>{{ sql }}</pre></details>{% endif -%}
-</span>{% endif %}</div>"#,
+</span>{% endif %}</div>{% endif %}"#,
     ext = "html"
 )]
 pub struct Source {
+    /// None: another line of the page names them, and this one is not drawn.
     pub views: Vec<String>,
     /// `None` before the first acknowledged row.
     pub as_of: Option<Html>,

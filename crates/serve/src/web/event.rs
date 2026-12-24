@@ -867,7 +867,8 @@ impl<'a> EventPage<'a> {
         let frame = Frame {
             id: "timeline",
             what: "When each relay first gave the event live, after its date",
-            source: of_relays.clone(),
+            // the list under it has the line
+            source: Source::default(),
             tables: view.tables,
         };
         // its axis is the time after the date: a time before it has no place there

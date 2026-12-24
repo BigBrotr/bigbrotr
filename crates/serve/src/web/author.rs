@@ -166,10 +166,6 @@ impl<'a> AuthorPage<'a> {
     ) -> AuthorPage<'a> {
         let context = base.context.clone();
         let json = context.json(format!("/v1/authors/{}", person.npub));
-        let source = |views: &[&str]| Source {
-            json: json.clone(),
-            ..Source::new(views, doc.as_of_ms)
-        };
         let address = |more: &[(&str, &str)]| {
             let own = ("authors".to_owned(), person.npub.clone());
             Address(vec![own]).to("/events", &[], more)
@@ -198,10 +194,8 @@ impl<'a> AuthorPage<'a> {
                 kept(kind, context.kind(kind.kind), events)
             })
             .collect();
-        let activity = doc.months.as_deref().and_then(|months| {
-            let source = source(&["bb.events_of"]);
-            activity(months, doc.as_of_ms, source, tables)
-        });
+        let months = doc.months.as_deref();
+        let activity = months.and_then(|months| activity(months, doc.as_of_ms, tables));
         let is_checked = |item: &DeclaredRelay| {
             !matches!(
                 item.reason,
@@ -249,7 +243,11 @@ impl<'a> AuthorPage<'a> {
             all_events: address(&[]),
             about: doc.profile.as_ref().and_then(about),
             operator,
-            source: source(&["bigbrotr.author/1"]).into(),
+            source: Source {
+                json,
+                ..Source::new(&["bigbrotr.author/1"], doc.as_of_ms)
+            }
+            .into(),
             doc,
             person,
         }
@@ -544,12 +542,7 @@ fn month_number(month: &str) -> Option<i64> {
 }
 
 /// The months of the document up to the month of the data, a month with no event as 0.
-fn activity(
-    months: &[MonthEvents],
-    as_of_ms: i64,
-    source: Source,
-    tables: Tables,
-) -> Option<Activity> {
+fn activity(months: &[MonthEvents], as_of_ms: i64, tables: Tables) -> Option<Activity> {
     let known: Vec<(i64, u64)> = months
         .iter()
         .filter_map(|m| Some((month_number(&m.month)?, m.events)))
@@ -579,7 +572,7 @@ fn activity(
     let frame = Frame {
         id: "months",
         what: "Events per month",
-        source,
+        source: Source::default(),
         tables,
     };
     let plot = Plot {
@@ -891,7 +884,7 @@ mod tests {
             events,
         };
         let of = |months: &[MonthEvents]| {
-            let found = activity(months, 1_796_812_937_104, Source::default(), Tables::Closed);
+            let found = activity(months, 1_796_812_937_104, Tables::Closed);
             found.map(|a| (a.from, a.to, a.outside))
         };
         let name = |from: &str, outside| Some((from.to_owned(), "2026-12".to_owned(), outside));
