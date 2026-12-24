@@ -23,6 +23,9 @@ docker run --rm --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/work" -
 install -m 600 /mnt/stick/identity_key secrets/identity_key
 ```
 
+When you are root on this host, type `chown -R 65532:65532 .` now, and [the same for each file](setup.md#root) that you
+add to `secrets/`.
+
 The answers do not matter: the backup has the real `bigbrotr.toml`. For an object store, write
 `secrets/backup_credentials` now ([The backup target](setup.md#backup)). To put the data on another disk, add
 `--data /mnt/big/bigbrotr-data` and `-v /mnt/big:/mnt/big`.

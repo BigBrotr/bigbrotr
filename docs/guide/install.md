@@ -30,7 +30,8 @@ says what the answer costs in disk, traffic and memory, and it writes no file be
   can measure it.
 - `init` never writes over a file. In a folder that has an installation it stops and names the files of it.
 - On a host where you are root, no service runs as root: `init` gives the files to the user 65532, and the first line
-  that it prints under `next:` is a `chown` of the folder. Type it before the next step.
+  that it prints under `next:` is a `chown` of the folder. Type it before the next step. What you make by hand later has
+  to be of that user too: [Set up](setup.md#root) says how.
 
 **Keep a copy of `secrets/identity_key` off this host.** It is the name of your installation on the network, and no backup
 holds it.
