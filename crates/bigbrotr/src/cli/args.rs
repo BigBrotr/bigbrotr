@@ -48,6 +48,11 @@ pub(crate) struct InitArgs {
     /// The backup target: file:///<folder> or s3://<bucket>/<prefix>
     #[arg(long, value_name = "URL")]
     pub(crate) backup: Option<String>,
+    /// Make the folder for a restore of the backups at this target; it asks nothing
+    #[arg(long, value_name = "URL", conflicts_with_all = [
+        "relays", "relay", "store", "since", "kinds", "encrypted", "provenance", "search", "backup",
+    ])]
+    pub(crate) restore: Option<String>,
     /// Ask nothing: every question without its flag takes its default
     #[arg(long)]
     pub(crate) yes: bool,

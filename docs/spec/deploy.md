@@ -20,6 +20,7 @@ Each role is a separate process of the same binary, with its own memory limit. O
 | `maintain` | `bigbrotr maintain` | `admin` (OPTIMIZE, BACKUP, RESTORE of verify steps, the named collection of the backup target) | metrics 9467 | always | v0.3 |
 | `serve` | `bigbrotr serve` | `reader` (profile `bb_reader`) for token requests; `reader_public` (profile `bb_public`) for anonymous requests in `public` mode | HTTP 7070, published on `127.0.0.1:7070`; metrics 9466 | always | v0.6 |
 | `tor` | Tor SOCKS proxy | — | SOCKS 9050 | when `[collect] networks` holds `"tor"` | v0.5 |
+| `reader` | `bigbrotr wait` | `reader`, and the PostgreSQL user `reader`: it can only read ([The service `reader`](#reader-service)) | — | always | v0.3 |
 | `cli` | `bigbrotr …` | `reader` for reads, `admin` for backup, restore, prune and the read of `system.processes` by `doctor` ([data.md#writer-stopped](data.md#writer-stopped)) | — | profile `cli`, only with `docker compose run` | v0.3 |
 | `prometheus` | metrics history for graphs | — | 9090 | profile `observe` (optional) | v0.3 |
 | `proxy` | Caddy: HTTPS for a public instance | — | 80, 443 on the host | profile `proxy` (optional) | v0.6 |
@@ -29,7 +30,7 @@ The roles and `tor` are plain services: `docker compose up -d` starts what the c
 - `collect` runs with `scale: 0` when `bigbrotr.toml` stores no events (the monitor-only installation, `init --store nothing`, v0.5; [census.md#scope](census.md#scope)). census then measures the relays alone.
 - `tor` runs with `scale: 1` when `[collect] networks` holds `"tor"`. An overlay network of a later row (`i2p`, `loki`) gets its own service the same way.
 
-Profiles are only for the optional add-ons that the operator chooses: `observe` and `proxy`, turned on by the line `COMPOSE_PROFILES` in `.env`; and `cli`, which only `docker compose run` starts. A role can run alone: census without collect measures relays, and serve without collect serves a restored or imported archive.
+Profiles are only for the optional add-ons that the operator chooses: `observe` and `proxy`, turned on by the line `COMPOSE_PROFILES` in `.env`; and `cli`, which only `docker compose run` starts: `./bigbrotr` runs it for each command that the service `reader` cannot run ([The wrapper](#wrapper)). A role can run alone: census without collect measures relays, and serve without collect serves a restored or imported archive.
 
 Release: v0.1 (engines, migrate, collect), v0.3 (the first stage that installs), per row
 
@@ -58,7 +59,7 @@ $ docker run --rm -it --user "$(id -u):$(id -g)" -e TZ="$(date +%z)" -v "$PWD:/w
     ghcr.io/bigbrotr/bigbrotr:0.5.0 init
   … four questions, a summary, the files written: the full session is in cli.md#init
 $ docker compose up -d
-[+] Running 7/7
+[+] Running 8/8
  ✔ Network bigbrotr_default         Created   0.1s
  ✔ Container bigbrotr-postgres-1    Healthy   4.2s
  ✔ Container bigbrotr-clickhouse-1  Healthy   6.8s
@@ -66,6 +67,7 @@ $ docker compose up -d
  ✔ Container bigbrotr-collect-1     Started   9.2s
  ✔ Container bigbrotr-census-1      Started   9.2s
  ✔ Container bigbrotr-maintain-1    Started   9.2s
+ ✔ Container bigbrotr-reader-1      Started   9.2s
 $ ./bigbrotr status
 ```
 
@@ -73,7 +75,7 @@ $ ./bigbrotr status
 
 `--user "$(id -u):$(id -g)"` makes `init` write every file as the person who runs it, and `init` records that uid and gid in `.env`. Every BigBrotr service and both engines then run as the same uid, so the secret files and the data folder belong to the operator ([Secrets](#secrets), [Where the data lives](#data-folder)). With `--data` outside the install folder, mount that folder at the same path too (`-v /mnt/big:/mnt/big`), so `init` can measure it. `-e TZ="$(date +%z)"` gives `init` the offset of the host from UTC, which a container does not see; `init` writes it into `quiet_hour` ([config.md#quiet-hour](config.md#quiet-hour)), and without it the daily jobs start at 03:00 UTC.
 
-<a id="two-installations"></a>**Two installations on one host.** Compose keeps the containers of a project by its name, so two folders with one project name are one installation: `docker compose up -d` in the second makes the containers of the first again, on the other data folder. `init` therefore writes `COMPOSE_PROJECT_NAME` into `.env`, with the name of the install folder as Compose would write it (lower-case letters, digits, `-`, `_`), and `config env` prints it. Two folders with one name in two places need another value in one of them before its first start: no command of BigBrotr sees Docker, so none can refuse it. The second installation also needs another `BIGBROTR_SQL_PORT`: with the port of the first Docker refuses to start its ClickHouse (`port is already allocated`), and the first runs on. Tests: `services::two_beside` (both up; `docker compose down` of the second leaves each container of the first running), `init::env_names_the_project`.
+<a id="two-installations"></a>**Two installations on one host.** Compose keeps the containers of a project by its name, so two folders with one project name are one installation: `docker compose up -d` in the second makes the containers of the first again, on the other data folder. `init` therefore writes `COMPOSE_PROJECT_NAME` into `.env`, with the name of the install folder as Compose would write it (lower-case letters, digits, `-`, `_`), and `config env` prints it. Two folders with one name in two places need another value in one of them. The program sees no Docker, but the wrapper does: when the containers of the project belong to another folder that is there, `./bigbrotr` of the second folder refuses every command with exit 2, names that folder, and gives the line to write in `.env`. `docker compose up -d` itself asks nobody, so in the second folder the first command is `./bigbrotr status` or `config env`, not `up`. A folder that was moved is no other one: the old place is gone, and the next `docker compose up -d` makes the containers again from the new one. The second installation also needs another `BIGBROTR_SQL_PORT`: with the port of the first Docker refuses to start its ClickHouse (`port is already allocated`), and the first runs on. Tests: `services::two_beside` (both up; `docker compose down` of the second leaves each container of the first running), `init::env_names_the_project`, `cli::reads_at_once` (its case `a_project_of_another_folder`).
 
 <a id="root"></a>**Run as root.** On a server where the only login is root, `$(id -u)` is 0, and no service of BigBrotr runs as root. So one rule holds for `init`, for `init --secrets` and for each command that writes into the install folder (`config env`, `key new`, `key import`, `upgrade`): with the effective uid 0 the command gives each folder and file that it made to the user of the installation. For a new installation that is uid and gid 65532, the user of the image (`USER` of the `Dockerfile`), which `init` writes as `BIGBROTR_UID` and `BIGBROTR_GID`; for one that is there it is what `.env` says. It is the same under `sudo`: no command reads `SUDO_UID`, so an operator with a login of their own runs `init` as that user.
 
@@ -82,7 +84,7 @@ $ ./bigbrotr status
 - As root a command goes through no symbolic link to a place where it makes or gives something: a file of the install folder, `secrets/`, the data folder, `local/observe`, the folder of a `file://` backup target, and each folder on the way to them. The user of the installation can make one, and it could name any folder or file of the host. The command says which link it is and writes nothing; and it opens each folder of the way from the one before, so a link that is put there while it runs ends it too. A folder that is there and belongs to the right user is not checked, because nothing is made in it.
 - A file system that refuses the change of owner ends the command with an error, and no file or folder of root stays.
 - A caller with a uid that is neither 0 nor `BIGBROTR_UID` is refused as before.
-- Every other command runs in the `cli` service, as the uid of `.env`. `token` is one of them: it makes no file, it writes `secrets/serve_tokens` in place, and as root it refuses a file of another uid.
+- Every other command runs as the uid of `.env`. `token` is one of them: it makes no file, it writes `secrets/serve_tokens` in place, and as root it refuses a file of another uid.
 
 **The install folder.** One rule: a file is either generated or yours, never both.
 
@@ -96,7 +98,7 @@ $ ./bigbrotr status
 | `local/` | you | yes: your own Prometheus rules (`local/observe/rules/`) and Caddy additions (`local/caddy/`); no command writes here |
 | `compose.override.yaml` | you, optional | yes; `config env` adds it to `COMPOSE_FILE` when it exists |
 | `data/` | the engines (default data folder; `--data` moves it) | never by hand |
-| `bigbrotr` | `init`: the wrapper of three lines ([The static binary](#static-binary)) | no |
+| `bigbrotr` | `config env` (also run by `init`): the wrapper ([The wrapper](#wrapper)) | never: written again at each `config env` |
 | `README` | `init`: what this folder is, its files, the first commands, the docs URL | no; the handover document ([Taking over](#handover)) |
 
 `.env` holds only facts of the machine. Example, as `init` writes it:
@@ -140,7 +142,7 @@ It also refuses a run as another uid than `BIGBROTR_UID`, whose files the servic
 
 <a id="one-run"></a>**One run at a time, and never half of one.** `config env` holds an exclusive lock on the folder `deploy/` (`flock`) from its first read to its last write. A second run waits for it, then reads the files and writes; the lock ends with the process. In a folder with no `deploy/` yet it first makes every check once without the lock, so a run that is refused leaves no `deploy/`. Measured on Docker 29.10.1: a second container with the same install folder waited for the first. A run reads each input once, so the checks, the files of the roles, the copy for the backup and the hashes of the block come from the same bytes: an edit of `bigbrotr.toml` or of a secret file that is saved while it runs gives `generated files stale`. An edit of your lines of `.env` ends the run with exit 1 before it writes the block ("it changed while config env ran"), so the edit stays; run it again. It writes each file new beside its place, syncs it and renames it, in this order: `deploy/roles/` and `deploy/config/`, the other folders, `deploy/compose.yaml`, the marked block last. So when a run stops half way (a full disk, a folder that it cannot write: exit 1), `deploy/compose.yaml` names only whole files, the running roles and their files are as they were, and `status` says `generated files stale` until a run has ended.
 
-The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/roles/` (one file for each role with the keys that the role reads, mode 0600, owned by `BIGBROTR_UID`; `config env` deletes none and gives no name other bytes, [config.md#reload](config.md#reload)), `deploy/config/` (below), `deploy/compose.yaml` (for each role the mount of its file of `deploy/roles/`, so that one command applies any change; for `migrate`, `maintain` and the `cli` the value of `BIGBROTR_BACKUP_URL`, and for `maintain` and the `cli` that of `BIGBROTR_INSTANCE`, each as the line of `.env` has it; the mount of `deploy/config/` in `maintain`; the folder of each database of `[census]` in `census` ([census.md#geo](census.md#geo)); the `scale` of collect and tor; the `cpus` of ClickHouse and collect, and the settings of PostgreSQL ([Sizing](#engine-settings)); the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the database `bigbrotr`, the storage policies with the local disk `backups` for a `file://` target, the settings that follow the machine ([Sizing](#engine-settings)), the system logs of [The system logs of ClickHouse](#system-logs)), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin` and a profile that names the text index with `[search] enabled = false` ([config.md#search](config.md#search)), and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The file of `users.d` holds the hash of a password, so its mode is 0600; `deploy/compose.yaml`, `config.d` and `deploy/observe/` hold nothing secret and have 0644. Built today: all but what v0.6 adds. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again. ClickHouse makes the database `bigbrotr` itself, before it listens (`startup_scripts`), so `migrate`, `backup list` and `restore` find it on a new data folder; `CLICKHOUSE_DB` of the image makes none here, because its script logs in as `default`, which `users.d` removes.
+The memory limits are lines of the marked block (`BIGBROTR_MEM_<SERVICE>`, in bytes), and `compose.yaml` reads them, so the limits have one home. What `deploy/` holds, all generated: `deploy/made` (the SHA-256 of each file that the run read and wrote, mode 0600: with it the wrapper sees that no file changed since, [The wrapper](#wrapper)), `deploy/roles/` (one file for each role with the keys that the role reads, mode 0600, owned by `BIGBROTR_UID`; `config env` deletes none and gives no name other bytes, [config.md#reload](config.md#reload)), `deploy/config/` (below), `deploy/compose.yaml` (for each role the mount of its file of `deploy/roles/`, so that one command applies any change; for `migrate`, `maintain`, `reader` and the `cli` the value of `BIGBROTR_BACKUP_URL`, and for `maintain`, `reader` and the `cli` that of `BIGBROTR_INSTANCE`, each as the line of `.env` has it; for `reader` the hash of each role, which `status` compares with the running ones; the mount of `deploy/config/` in `maintain`; the folder of each database of `[census]` in `census` ([census.md#geo](census.md#geo)); the `scale` of collect and tor; the `cpus` of ClickHouse and collect, and the settings of PostgreSQL ([Sizing](#engine-settings)); the secrets that a key of `bigbrotr.toml` turns on or that exist in `secrets/` (the alert targets), the backup folder mount), `deploy/clickhouse/config.d` (the listen addresses, the database `bigbrotr`, the storage policies with the local disk `backups` for a `file://` target, the settings that follow the machine ([Sizing](#engine-settings)), the system logs of [The system logs of ClickHouse](#system-logs)), `deploy/clickhouse/users.d` (the `default` user removed, the `admin` user with the SHA-256 of `ch_admin` and a profile that names the text index with `[search] enabled = false` ([config.md#search](config.md#search)), and the `canon_loader` user of [Secrets](#secrets)), `deploy/observe/` (Prometheus configuration and the alert rules exported as a file), `deploy/caddy/Caddyfile`. The file of `users.d` holds the hash of a password, so its mode is 0600; `deploy/compose.yaml`, `config.d` and `deploy/observe/` hold nothing secret and have 0644. Built today: all but what v0.6 adds. The mount of `deploy/clickhouse/config.d` hides the folder of the image, which holds only the listen addresses (`::` and `0.0.0.0`); without them ClickHouse listens on the loopback of its container and no role can reach it (measured on 26.8.59.11), so the generated folder writes them again. ClickHouse makes the database `bigbrotr` itself, before it listens (`startup_scripts`), so `migrate`, `backup list` and `restore` find it on a new data folder; `CLICKHOUSE_DB` of the image makes none here, because its script logs in as `default`, which `users.d` removes.
 
 <a id="install-files"></a>**The copy for the backup.** `deploy/config/` holds `bigbrotr.toml`, the bytes of the file that `config env` checked, and `env`, your lines of `.env`, each with mode 0600 and owned by `BIGBROTR_UID`; `config env` writes each new and renames it into place. `deploy/compose.yaml` mounts the folder read-only at `/etc/bigbrotr/install` into `maintain`; the `cli` reads it in the install folder, which it mounts whole, and `backup run` in the container of maintain reads the mount, so the `cli` starts also when the folder is missing. Every backup, nightly or by hand, copies these two files ([Backup](#backup)). maintain has no other way to the file: its own file holds only its keys, and the install folder holds the secrets. A folder, not the two files: a container that mounts one file keeps the old bytes after an editor or `sed -i` replaced the file by a rename, and a folder mount shows the new file at once, to the same container (measured on Docker 29.10.1: a file written new and renamed into the folder, a `sed -i` and an added file were read by the container that was running). So a backup holds the configuration as the last `config env` read it; after a later edit `status` says `generated files stale`. Test: `backup::nightly_copies_the_install_files` (after a change of `[collect] since` and of `BIGBROTR_INSTANCE`, and `config env` alone, the next backup of the running maintain holds the new file and the new line; a backup by hand holds the same two files).
 
@@ -203,7 +205,7 @@ services:
   migrate:                          # v0.1
     <<: *bb
     command: migrate
-    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr]   # creates missing users, sets every password
+    secrets: [ch_admin, ch_collect, ch_census, ch_reader, ch_reader_public, pg_bigbrotr, pg_reader]   # creates missing users, sets every password
     restart: "no"
     depends_on: {clickhouse: {condition: service_healthy}, postgres: {condition: service_healthy}}
   collect:                          # v0.1
@@ -255,9 +257,22 @@ services:
     security_opt: ["no-new-privileges:true"]
     healthcheck: {test: ["CMD", "nc", "-z", "127.0.0.1", "9050"], interval: 5s, retries: 30}   # that of the image needs its entrypoint
     restart: unless-stopped
+  reader:                           # v0.3: stays up, so that ./bigbrotr has the answer of a read at once; it can only read
+    <<: *bb
+    hostname: reader
+    command: wait
+    mem_limit: 512m                 # start value, for all reads that run at one time
+    secrets: [ch_reader, pg_reader]
+    volumes: [{type: bind, source: ./deploy/config, target: /etc/bigbrotr/install, read_only: true, bind: {create_host_path: false}}]
+    environment:
+      <<: *bbenv
+      BIGBROTR_POSTGRES_URL: postgres://reader@postgres:5432/bigbrotr
+      BIGBROTR_CONFIG: /etc/bigbrotr/install/bigbrotr.toml       # the copy that the last config env made
+      BIGBROTR_IDENTITY_NPUB: "${BIGBROTR_IDENTITY_NPUB:-}"
+    labels: {bigbrotr.made: "${BIGBROTR_GENERATED:-}"}           # ./bigbrotr uses it only while this is the last config env
   cli:                              # v0.3
     <<: *bb
-    profiles: [cli]                 # only for: docker compose run --rm cli ...
+    profiles: [cli]                 # only for: docker compose run --rm cli ..., a container for each command that writes
     volumes:                        # a missing file stops the container; the short form makes a folder of root in its place
       - .:/work
       - {type: bind, source: ./bigbrotr.toml, target: /etc/bigbrotr/bigbrotr.toml, read_only: true, bind: {create_host_path: false}}
@@ -343,6 +358,9 @@ services:
       - {<<: *file, source: ./deploy/roles/maintain.63d7b0a9f1c2e845.toml}
       - {<<: *file, source: ./deploy/config, target: /etc/bigbrotr/install}   # what a backup copies
       - {type: bind, source: "/mnt/usb/bigbrotr-backups", target: "/backups", bind: {create_host_path: true}}
+  reader:                            # what status needs of the install folder, which it does not see
+    environment: {BIGBROTR_BACKUP_URL: "file:///mnt/usb/bigbrotr-backups", BIGBROTR_INSTANCE: "bigbrotr",
+                  BIGBROTR_ROLES: "migrate:0c94e1b7a25d3f68 collect:5be091c2d7a4e630 census:a81f3c5e09b7d264 maintain:63d7b0a9f1c2e845"}
   serve:                             # v0.6
     volumes: [{<<: *file, source: ./deploy/roles/serve.7a1d0e4b93c65f12.toml}]
   cli:
@@ -387,13 +405,14 @@ Secrets are files, never environment values that `docker inspect` shows, and nev
 
 How a role finds a secret. The engine passwords and the cookie key are files with fixed names in the folder `BIGBROTR_SECRETS_DIR` (default `/run/secrets`, where Compose mounts each secret file). The engine URLs of `compose.yaml` hold no password: a ClickHouse URL that names no user, and a PostgreSQL URL that names `bigbrotr` and no password, get their login from these files, and a URL that holds a login is used as it is (the development stack). A role reads `ch_<its ClickHouse user>` and `pg_bigbrotr` (serve also `ch_reader_public` and `serve_cookie_key`); `migrate` reads every `ch_*` file. The keys, the tokens file, the backup credentials and the two alert targets have their own variables (`BIGBROTR_IDENTITY_KEY_FILE`, `BIGBROTR_PROBE_KEY_FILE`, `BIGBROTR_TOKENS_FILE`, `BIGBROTR_BACKUP_CREDENTIALS_FILE`, `BIGBROTR_NOTIFY_URL_FILE`, `BIGBROTR_HEARTBEAT_URL_FILE`), because a role must know whether it was given one. Every file follows the key file rules and the key format of [security.md#secrets](security.md#secrets).
 
-<a id="cli-secrets"></a>The `cli` service is not a role: it reads the engine passwords from the install folder that it mounts, with `BIGBROTR_SECRETS_DIR=/work/secrets`, and has none of them as a Compose secret. The backup credentials and the two alert targets it reads there too, each by its variable. It runs `restore`, whose user step is the one of `migrate`: it sets the password of each SQL user of the binary (`migrations::users::USERS`) from `ch_<user>` ([Restore](#restore) step 6), so it needs every `ch_*` file, and from v0.6 also `ch_reader_public`. A Compose secret whose file is missing stops `docker compose run` of its service before the binary starts (exit 1, `bind source path does not exist`), while a missing file of another service does not (measured with Docker Compose v5.8.1). As Compose secrets, the files would stop every `./bigbrotr` command when one is missing, also `config env` at the upgrade to v0.6, which writes the missing `ch_reader_public`, and `init --secrets`. From the folder, a missing or unreadable file stops only the command that reads it, with exit 2 and the path: `restore` then says `secret file /work/secrets/ch_census: missing` and changes no password. The folder gives the `cli` no more than it has: it mounts the install folder anyway, to write `secrets/`, and runs as the uid that owns the files. It logs in only as `admin` and `reader` ([What runs](#services)): the other passwords it only sets. Test: `deploy::cli::restore_sets_each_user_from_its_file`.
+<a id="cli-secrets"></a>The `cli` service is not a role: it reads the engine passwords from the install folder that it mounts, with `BIGBROTR_SECRETS_DIR=/work/secrets`, and has none of them as a Compose secret. The backup credentials and the two alert targets it reads there too, each by its variable. It runs `restore`, whose user step is the one of `migrate`: it sets the password of each SQL user of the binary (`migrations::users::USERS`) from `ch_<user>` ([Restore](#restore) step 6), so it needs every `ch_*` file, and from v0.6 also `ch_reader_public`. A Compose secret whose file is missing stops `docker compose run` of its service before the binary starts (exit 1, `bind source path does not exist`), while a missing file of another service does not (measured with Docker Compose v5.8.1). As Compose secrets, the files would stop every `./bigbrotr` command when one is missing, also `config env` at the upgrade to v0.6, which writes the missing `ch_reader_public`, and `init --secrets`. From the folder, a missing or unreadable file stops only the command that reads it, with exit 2 and the path: `restore` then says `secret file /work/secrets/ch_census: missing` and changes no password. The folder gives the `cli` no more than it has: it mounts the install folder anyway, to write `secrets/`, and runs as the uid that owns the files. It logs in only as `admin` and `reader` ([What runs](#services)): the other passwords it only sets. The service `reader` is the opposite: `ch_reader` and `pg_reader` are its two Compose secrets, and it has no other file of the installation but the copy of `bigbrotr.toml` ([The service `reader`](#reader-service)). Test: `deploy::cli::restore_sets_each_user_from_its_file`.
 
 | Secret file | Read by | Written by | Keep a copy off the host? | From |
 |---|---|---|---|---|
 | `ch_admin` | migrate, maintain, cli; `config env` writes its SHA-256 into `deploy/clickhouse/users.d` | `init` | no: a new one takes effect after `config env` (ClickHouse reads the new `users.d` by itself) | v0.3 |
 | `ch_collect`, `ch_census`, `ch_reader` | migrate (all), each role its own, cli (all: it logs in as `reader`, and `restore` sets each password) | `init` | no: `migrate` sets the password of each SQL user from its file at every start | v0.3 |
 | `ch_reader_public` | migrate, serve (anonymous requests in `public` mode, from v0.6), cli (`restore` sets its password) | `init` | no, as above | v0.3 |
+| `pg_reader` | migrate, cli (`restore` sets it), the service `reader` | `init` | no: `migrate` makes the PostgreSQL user `reader` and sets its password at every start | v0.3 |
 | `pg_bigbrotr` | every role | `init` | no, but a new one on an existing data folder needs one command (below) | v0.3 |
 | `identity_key` | collect when `[collect] auth = "on"`; census when NIP-66 publishing is on (both from v0.5) | `init` (from v0.3), or `config env` at the upgrade for an installation without one; `key new identity`, `key import identity` | **yes**: it is the installation's name on the network; never in a backup | v0.3 |
 | the key of `[census.publish] key_file` | census, in place of `identity_key`, while NIP-66 publishing is on. `key_file = "/run/secrets/<name>"` names the file `secrets/<name>`: `config env` refuses a path of another place, the name of another secret of this table and a file that is missing | the operator | yes: it is the name of the monitor that it signs for | v0.5 |
@@ -412,6 +431,7 @@ The file rule "owned by the running uid, mode 0400 or 0600" ([security.md#secret
 | ClickHouse `admin` | `deploy/clickhouse/users.d`, generated | `bigbrotr config env`: it writes the new SHA-256, and ClickHouse reads the file within seconds (measured: 2 s) |
 | ClickHouse `collect`, `census`, `reader`, `reader_public` | SQL users that `migrate` creates | at the next start of `migrate` (`docker compose up -d`): its user step creates a missing user and sets each password from its file (`ALTER USER … IDENTIFIED WITH sha256_password BY …`, measured) |
 | ClickHouse `canon_loader` | `deploy/clickhouse/users.d`, generated | it has no password: it reads only the relay map table and logs in only from inside the ClickHouse container ([security.md#secrets](security.md#secrets)) |
+| PostgreSQL role `reader` | the data folder; `migrate` makes it, with the right to read every table and no right to write | at the next start of `migrate`, as the SQL users of ClickHouse; then `docker compose up -d --force-recreate reader` |
 | PostgreSQL role `bigbrotr` | the data folder: `POSTGRES_PASSWORD_FILE` acts only when the image creates the database, so a new file alone changes nothing (measured: the old password still works) | the command below, over the local socket of the container, where the image's `pg_hba.conf` trusts local connections |
 
 ```
@@ -490,15 +510,26 @@ Release: v0.3
 <a id="static-binary"></a>
 ## The static binary
 
-**The wrapper.** `init` writes `./bigbrotr` into the install folder: a shell script of three lines that runs the CLI of the image in the `cli` service ([Services](#services)), so every command of [cli.md](cli.md) works with no binary on the host.
+<a id="wrapper"></a>**The wrapper.** `config env` writes `./bigbrotr` into the install folder (mode 0755; `init` runs `config env`): a shell script (`crates/bigbrotr/src/deploy/bigbrotr.sh`) that needs `sh` and `docker` alone, so every command of [cli.md](cli.md) works with no binary on the host, from any folder (cron and a systemd timer call it by its path) and through a link in `/usr/local/bin`, and prints nothing but the answer.
 
-```
-#!/bin/sh
-cd "$(dirname "$(readlink -f "$0")")" || exit 1
-exec docker compose --progress quiet run --rm cli "$@"
-```
+A new container for each command costs 1.3 to 2.3 s, and 3 to 6 s on a host with load (measured, Docker 29.10.1 and Compose v5.8.1); `docker exec` in one that runs costs 0.1 s. So the wrapper decides where a command runs, by one list that the binary gives (`caller::READS`), which `config env` writes into it:
 
-Why each part (measured with Docker Compose v5.8.1): without the `cd`, a call by its path from another folder, as cron and a systemd timer make it, ends with `no configuration file provided: not found`; `readlink -f` lets a link in `/usr/local/bin` name the wrapper, so `bigbrotr` is a command of every folder; without `--progress quiet`, Compose prints its own lines (`Container …-cli-run-… Created`) before each answer. Compose gives the container a terminal only when stdout is one, so a pipe gets the pipe form of [cli.md#output](cli.md#output). A call takes 0.7 to 0.8 s before the binary starts (3 runs). A path argument is a path inside the install folder, the backup target, or a folder that the operator mounts into the service: it sees nothing else ([cli.md#rules](cli.md#rules)). Test: `deploy::wrapper_from_any_folder` (a call by path from `/`, a call through a link, and a pipe: each prints the answer of the binary and nothing before it). The surfaces print a command as `bigbrotr <command>` ([cli.md#grammar](cli.md#grammar)); in the install folder it is typed `./bigbrotr <command>`.
+| The command | Where it runs |
+|---|---|
+| `status`, `sql`, `query`, `event`, `author`, `stats`, `coverage`, `meta`, `relay list`, `relay show`, `relay normalize`, `schema`, `completions`; `--version` and the `--help` of every command | the service `reader`, by `docker exec` |
+| every other one: it writes, or it needs a secret of `admin` or a file of the install folder (`config check` reads your edit) | a container of its own, `docker compose run --rm cli` |
+| one of the first row with `-c`, `--out` or `--watch` | a container of its own: it needs a file, or runs until Ctrl-C |
+| one of the first row while `reader` does not run, or while a file that `config env` reads or wrote is another one now (`sha256sum -c deploy/made`, and the presence of the files that count by their name) | a container of its own, which sees the install folder as it is now |
+
+A command that the wrapper cannot place has a container of its own; a wrong choice for the service `reader` writes nothing, because that service cannot.
+
+**What the wrapper started ends with it.** Ctrl-C, a `kill` and a terminal that closes end the command with exit 130, 143 and 129. For a container of its own the wrapper sends SIGINT, waits for the end of the command, at most 30 s, and removes that container by its full name, `<project>-cli-run-<pid>-<time>`, and nothing else. A read in the service `reader` gets no terminal: with one, the program in the container does not see that its caller is gone, and runs on (measured). It gets a stdin that is open as long as the wrapper is there, and ends when that closes, so also after `kill -9` of the wrapper and of all that it started; ClickHouse ends its statement with it. One read lasts 3,600 s at most, the longest that a statement of `reader` can ask for. The wrapper gives the terminal by variables: which streams are one, its width and its locale. So a pipe gets the pipe form and a terminal the marks, the colours and the width of [cli.md#output](cli.md#output), as with a terminal of its own.
+
+A path argument is a path inside the install folder, the backup target, or a folder that the operator mounts into the service `cli`: it sees nothing else ([cli.md#rules](cli.md#rules)). A printed command has the name that the person typed ([cli.md#grammar](cli.md#grammar)). Tests: `deploy::wrapper_from_any_folder` (a call by path from `/`, a call through a link, and a pipe: each prints the answer of the binary and nothing before it), `caller::each_command_has_its_place`, `cli::reads_at_once` (no container for a read; none left after a kill or a closed terminal; a container with a near name stays), `cli::printed_commands_run_as_printed`.
+
+<a id="reader-service"></a>**The service `reader`.** It stays up and runs `bigbrotr wait`, which does nothing until SIGTERM. What it has is what a read needs and no more: the password of the ClickHouse user `reader`, which is read-only; the password of the PostgreSQL user `reader`, which reads every table, starts each transaction read-only and has no right to write; and the folder `deploy/config` with the copy of `bigbrotr.toml`, read-only. It has no other secret, no published port, and the read-only root and no capabilities of each BigBrotr container ([Container hardening](#hardening)). `mem_limit` is 512 MB for all reads that run at one time (start value); at rest it uses about 5 MB. Its label `bigbrotr.made` is the line `BIGBROTR_GENERATED` of `.env`: `config env` changes it, so the next `docker compose up -d` makes the container again, and until then the wrapper sees that the container is older than the files. It depends on `migrate` as the roles do, and no role depends on it: when it stops, each read takes a container of its own and is slower. Why a service of its own and not `cli`: `cli` mounts the install folder with every secret and writes there, and `docker compose run` needs it as it is. Test: `cli::reads_at_once` (its cases `the_reader_cannot_write` and `an_edit_ends_the_reader`).
+
+**The binary.**
 
 Each release also attaches the static binary (`bigbrotr-<version>-x86_64-linux-musl.tar.gz`, from v0.6 also aarch64). It is the same program as the image. Its supported use is the CLI outside Compose: `config check` of a file before an install, `relay normalize`, `schema json`. Running the roles under systemd with engines the user already runs is a later row with a trigger ("a user cannot run Compose", [ROADMAP.md](../../ROADMAP.md)), because every operator path of this file (backup, restore, upgrade, alerts, the disk guard) would be written and tested twice.
 
@@ -760,7 +791,19 @@ Release: v0.3 (the daily step, proven on a small data set); v1.0 (a whole cycle 
 
 `restore` writes only into empty engines and never merges into a running record. One procedure serves a new host after a failure and a rollback after an upgrade; only the place of the empty engines differs.
 
-**On a new host**, step by step. The two kept keys (`identity_key`, and `probe_key` if the write probe was on) are the only files that come from outside the backup.
+**On a new host.** The two kept keys (`identity_key`, and `probe_key` if the write probe was on) are the only files that come from outside the backup.
+
+```
+$ mkdir -p bigbrotr/secrets && cd bigbrotr                # copy identity_key into secrets/, mode 0600
+$ docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work \
+    ghcr.io/bigbrotr/bigbrotr:0.5.0 init --restore file:///mnt/usb/bigbrotr-backups --data /mnt/big/bigbrotr-data
+$ ./bigbrotr backup list
+$ ./bigbrotr restore 2027-05-12T0300Z                     # in tmux
+$ docker compose up -d
+$ ./bigbrotr doctor --full
+```
+
+`init --restore` ([cli.md#init](cli.md#init-restore)) makes the folder, `./bigbrotr` starts the two engines for the commands of the restore while `bigbrotr.toml` is the placeholder, and `restore` puts the `bigbrotr.toml` of the backup in its place and runs `config env`. Its exit code is that of the restore; when the file of the backup has an error on this host, the restore stands, and the error comes after it with exit 2. One command cannot do it all: `init` runs in a container, which starts no engine. Test: `install::restore_on_another_host` (first proven with each step by hand). What happens, step by step, is the same as by hand, which is also the way for a folder that is not empty:
 
 1. `mkdir bigbrotr && cd bigbrotr`; the image of step 2 is that of the backup's version or a newer one, and `init` writes its `compose.yaml`.
 2. `docker run --rm -it --user "$(id -u):$(id -g)" -v "$PWD:/work" -v /mnt/big:/mnt/big -w /work ghcr.io/bigbrotr/bigbrotr:0.5.0 init --yes --data /mnt/big/bigbrotr-data --backup <the old target>`. The second `-v` mounts the data disk at the same path, so `init` can create and measure the folder ([Install with Compose](#compose)). This writes new engine passwords and the folder layout; its `bigbrotr.toml` is a placeholder that step 7 replaces.
@@ -805,15 +848,15 @@ Release: v0.3 (both procedures, proven on a small data set at the stage: [../EXI
 
 ```
 $ ./bigbrotr upgrade 0.5.0
-$ ./bigbrotr config env
-$ ./bigbrotr migrate --dry-run
 $ docker compose up -d
 $ ./bigbrotr doctor
 ```
 
+What happens, step by step (test `install::upgrade`):
+
 1. `bigbrotr upgrade` with no argument names the next release. `upgrade 0.5.0` runs in the old binary. It checks that this installation can take 0.5.0 ([which release](#which-release)), downloads its `compose.yaml` and `SHA256SUMS` from the GitHub release (or reads them from a folder with `--from <dir>`, for a candidate build that is not a release yet: [cli.md#upgrade](cli.md#upgrade)), checks the checksum, takes the pre-upgrade backup with the tag `pre-0.5.0` (when a target is set; without one it says that a rollback is then impossible and asks for the version as confirmation, `--confirm=0.5.0` in a script), keeps the old file as `compose.yaml.0.4.0`, and writes the new `compose.yaml`. The new file pins every image by digest, BigBrotr's and the engines', so the engines move with the release.
-2. `config env` now runs in the new binary (the `cli` service uses the new image). It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing (as `init --secrets`), and checks `bigbrotr.toml` against the new keys: from v1.0 a renamed or removed key is an error that names the new key; before v1.0 it is an unknown key ([config.md#rules](config.md#rules)).
-3. `migrate --dry-run` prints each pending migration with its type, rows, disk needed and an estimate. Reading it is optional.
+2. When `upgrade` has changed `compose.yaml`, the wrapper runs `config env` at once, in the new binary (the `cli` service uses the new image), so an error of a key stops there and the roles run on. Without the wrapper (`docker compose run`) `upgrade` prints it as the first command of the next ones. It writes `deploy/` and the marked block of `.env` for the new release, writes the secret files that the new release needs and that are missing (as `init --secrets`), and checks `bigbrotr.toml` against the new keys: from v1.0 a renamed or removed key is an error that names the new key; before v1.0 it is an unknown key ([config.md#rules](config.md#rules)).
+3. `./bigbrotr migrate --dry-run`, for a person who wants to read it first, prints each pending migration with its type, rows, disk needed and an estimate.
 4. `docker compose up -d`: Compose pulls the new images, `migrate` applies the migrations, the roles start on the new schema.
 5. `doctor` proves the result.
 

@@ -52,9 +52,9 @@ fn checked(file: &Path) -> Checked {
     checked
 }
 
-fn write(global: &Global) -> Result<env::Written, Failure> {
+/// `config env` of the file at `file`.
+pub(crate) fn write(file: &Path) -> Result<env::Written, Failure> {
     env::write(env::Run::Again, || {
-        let file = &global.config;
         let checked = checked(file);
         env::Toml::of(&checked).ok_or_else(|| {
             Failure::config(
@@ -92,7 +92,7 @@ pub(crate) fn owner_of_key(path: &Path) -> Result<owner::Owner, env::Refusal> {
 /// identity key of an install folder that the working folder is: no `.env` names it.
 pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Failure> {
     if path.file_name() == Path::new(env::IDENTITY).file_name() && is_of_here(path) {
-        write(global).map(|written| written.files)
+        write(&global.config).map(|written| written.files)
     } else {
         Ok(Vec::new())
     }
@@ -100,7 +100,7 @@ pub(crate) fn after_key(global: &Global, path: &Path) -> Result<Vec<String>, Fai
 
 /// `bigbrotr config env`: write `deploy/`, the marked block of `.env` and the bind folders from `bigbrotr.toml`.
 pub(crate) fn config_env(global: &Global, out: &Out) -> Result<u8, Failure> {
-    let written = write(global)?;
+    let written = write(&global.config)?;
     let doc = ConfigEnvDoc {
         format: ConfigEnvFormat::V1,
         ok: true,

@@ -17,7 +17,7 @@ use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
 use crate::config::kinds::{self, Left, SearchKinds, level_name};
-use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
+use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since, size};
 use crate::deploy::env;
 use crate::deploy::owner::Owner;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
@@ -646,6 +646,35 @@ pub(super) fn never_overwrites(found: &[String]) -> Failure {
     )
 }
 
+/// The first line of the `bigbrotr.toml` that `init --restore` writes: `bigbrotr restore` puts the file of the backup in
+/// its place, and until then the wrapper starts the engines for the commands of a restore.
+pub(crate) const PLACEHOLDER: &str =
+    "# placeholder of bigbrotr init --restore: bigbrotr restore puts the file of the backup here";
+
+/// A valid file with the memory that the engines have for the restore. Its one relay is no relay, so an installation
+/// that starts before its restore stays empty, which a restore needs.
+pub(super) fn placeholder(memory: u64) -> String {
+    format!(
+        "{PLACEHOLDER}\n[collect]\nrelays = [\"wss://relay.example.com\"]\n\n[resources]\nmemory = \"{}\"\n",
+        size::text(memory)
+    )
+}
+
+/// The files of `secrets/` that a person put there for a restore, the kept keys and the backup credentials. `None`:
+/// it holds a file that `init` makes, so the folder has an installation.
+pub(super) fn kept() -> Option<Vec<String>> {
+    let Ok(files) = fs::read_dir("secrets") else {
+        return Some(Vec::new());
+    };
+    let mut kept: Vec<String> = files
+        .flatten()
+        .map(|file| file.file_name().to_string_lossy().into_owned())
+        .collect();
+    kept.sort();
+    let made = |name: &String| name != IDENTITY && secrets().any(|own| own == *name);
+    (!kept.iter().any(made)).then_some(kept)
+}
+
 /// The bytes of the `compose.yaml` of the release, which the image holds at `path`.
 pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
     let version = env!("CARGO_PKG_VERSION");
@@ -668,6 +697,8 @@ pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
 /// What the writer made, for the summary.
 pub(super) struct Installed {
     pub(super) hash: String,
+    /// The secret files that it made, by their names.
+    pub(super) secrets: Vec<String>,
     pub(super) deployed: env::Written,
 }
 
@@ -694,11 +725,10 @@ fn install(
     compose: &[u8],
     toml: &env::Toml,
 ) -> Result<Installed, Failure> {
-    made.folder(Path::new("secrets"), 0o700)?;
-    for name in secrets() {
-        made.file(&Path::new("secrets").join(&name), &secret(&name)?, SECRET)?;
-    }
+    // First, and new, so of two runs at once one stops here.
     made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
+    // Only a folder for a restore has files of its own there.
+    let secrets = make_secrets(made)?;
     // The list of relays can hold a secret path, for which its owner is the only reader.
     let mode = match &toml.config.relays {
         Relays::Listed(urls) if urls.iter().any(|u| u.secret_path()) => SECRET,
@@ -716,6 +746,7 @@ fn install(
     })?;
     Ok(Installed {
         hash: toml.hash(),
+        secrets,
         deployed,
     })
 }

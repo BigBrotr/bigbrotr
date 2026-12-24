@@ -946,6 +946,7 @@ fn wrapper(input: &Input, project: &str, block: &[String]) -> String {
             &READS.map(|read| format!("'{read} '*")).join("|"),
         )
         .replace("@there@", &there.join(" && "))
+        .replace("@placeholder@", crate::init::files::PLACEHOLDER)
 }
 
 /// The storage policies that every table names (docs/spec/data.md#conventions) and the disk of a `file://` target.

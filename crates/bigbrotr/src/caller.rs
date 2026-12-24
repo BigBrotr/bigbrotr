@@ -50,6 +50,11 @@ fn variable(name: &str) -> Option<String> {
     std::env::var(name).ok()
 }
 
+/// The wrapper runs this command: it goes on after an upgrade with the `config env` of the new release.
+pub(crate) fn is_wrapper() -> bool {
+    std::env::var_os(NAME).is_some()
+}
+
 /// The wrapper runs this command in the service `reader`.
 fn is_in_reader() -> bool {
     std::env::var_os(TERMINALS).is_some()
@@ -224,16 +229,78 @@ mod tests {
         );
     }
 
-    // Property: the list of the reads holds commands of this program only. Source of truth: the command tree.
+    /// The commands of a container of their own, by what the service `reader` does not have for them. A new command is a
+    /// word here or in `READS`.
+    const OTHERS: [(&str, &[&str]); 4] = [
+        (
+            "the right to write",
+            &[
+                "import",
+                "migrate",
+                "prune",
+                "rebuild",
+                "reconcile",
+                "refetch",
+                "relay add",
+                "relay alias",
+                "relay block",
+                "relay check",
+                "relay discover",
+                "relay sync",
+                "relay unblock",
+                "restore",
+                "scrub",
+            ],
+        ),
+        (
+            "a secret",
+            &[
+                "backup list",
+                "backup run",
+                "backup verify",
+                "doctor",
+                "key import",
+                "key new",
+                "key show",
+                "notify test",
+                "open",
+                "token list",
+                "token new",
+                "token remove",
+            ],
+        ),
+        (
+            "the install folder",
+            &["config check", "config env", "export", "init", "upgrade"],
+        ),
+        (
+            "nothing: Compose runs it",
+            &["census", "collect", "health", "maintain", "serve", "wait"],
+        ),
+    ];
+
+    // Property: each command has its place: it is a read, which the service `reader` can run, or it is on the list here
+    // with what it needs more. Source of truth: the command tree, and that list.
     #[test]
-    fn each_read_is_a_command() {
-        for read in READS {
-            let mut command = &Cli::command();
-            for word in read.split(' ') {
-                command = command
-                    .find_subcommand(word)
-                    .unwrap_or_else(|| panic!("{read}"));
+    fn each_command_has_its_place() {
+        fn leaves(command: &clap::Command, path: &str, all: &mut Vec<String>) {
+            for sub in command.get_subcommands().filter(|c| c.get_name() != "help") {
+                let path = format!("{path}{}", sub.get_name());
+                if sub.has_subcommands() && !READS.contains(&&*path) {
+                    leaves(sub, &format!("{path} "), all);
+                } else {
+                    all.push(path);
+                }
             }
         }
+        let mut all = Vec::new();
+        leaves(&Cli::command(), "", &mut all);
+        all.sort();
+        let mut placed: Vec<&str> = READS
+            .into_iter()
+            .chain(OTHERS.iter().map(|(c, _)| *c))
+            .collect();
+        placed.sort_unstable();
+        assert_eq!(all, placed);
     }
 }

@@ -26,6 +26,8 @@ Options:
       --data <DIR>         The data folder; default: ./data
       --backup <URL>       The backup target: file:///<folder> or
                            s3://<bucket>/<prefix>
+      --restore <URL>      Make the folder for a restore of the backups at this
+                           target; it asks nothing
       --yes                Ask nothing: every question without its flag takes
                            its default
       --force              Write the files on a machine below the smallest

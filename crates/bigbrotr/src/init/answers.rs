@@ -69,7 +69,7 @@ impl Default for Answers {
 /// `discovered` or `seeds:N`. `Err` names the flag of a URL; a URL that can hold a secret is not repeated.
 pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     if text == "discovered" {
-        return Ok(Which::Discovered);
+        return listed(seeds).map(|_| Which::Discovered);
     }
     let Some(n) = text.strip_prefix("seeds:") else {
         let url = typed(text).ok().filter(|url| !url.secret_path());
@@ -81,12 +81,17 @@ pub(super) fn which(text: &str, seeds: &Seeds) -> Result<Which, String> {
     best(n, seeds)
 }
 
+/// The lines of the seed list; `Err` in a build with none.
+fn listed(seeds: &Seeds) -> Result<usize, String> {
+    match seeds.lines.len() {
+        0 => Err("this build has no seed list: name your own relays".to_owned()),
+        lines => Ok(lines),
+    }
+}
+
 /// The best `n` relays of the seed list.
 pub(super) fn best(n: &str, seeds: &Seeds) -> Result<Which, String> {
-    let most = seeds.lines.len();
-    if most == 0 {
-        return Err("this build has no seed list: name your own relays".to_owned());
-    }
+    let most = listed(seeds)?;
     match n.parse() {
         Ok(n) if (1..=most).contains(&n) => Ok(Which::Seeds(n)),
         _ => Err(format!(

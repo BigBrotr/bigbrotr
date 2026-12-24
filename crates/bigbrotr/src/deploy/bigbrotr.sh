@@ -40,6 +40,7 @@ ended() {
 }
 own=
 started=
+before=
 trap 'ended 129' HUP
 trap 'ended 130' INT
 trap 'ended 143' TERM
@@ -71,9 +72,33 @@ if [ "$reads" = yes ] && [ "${state%%|*}" = 'true @made@' ] && @there@ &&
   [ -t 2 ] && terminals=${terminals}2
   docker exec -i -e BIGBROTR_TERMINALS="$terminals" -e BIGBROTR_NAME -e LANG -e LC_ALL -e LC_CTYPE -e TERM \
     -e NO_COLOR -e COLUMNS "$reader" bigbrotr "$@" <&4 3>&- 4<&- &
-else
+  started=$!
+  wait "$started"
+  exit
+fi
+
+# A command in a container of its own, with the terminal and the input of this one.
+in_own() {
   own=$project-cli-run-$$-$(date +%s)
   docker compose --progress quiet run --rm --name "$own" -e BIGBROTR_NAME cli "$@" <&0 &
+  started=$!
+  wait "$started"
+}
+
+case $words in
+  'backup '*|'restore '*)
+    # This folder waits for its restore, so nothing else has started its engines.
+    if grep -qxF '@placeholder@' bigbrotr.toml; then
+      docker compose --progress quiet up -d --wait clickhouse postgres || exit 1
+    fi
+    ;;
+  'upgrade '*) before=$(cksum <compose.yaml) ;;
+esac
+in_own "$@"
+code=$?
+# compose.yaml is that of the next release now, whose own program writes the files that belong to it.
+if [ "$code" = 0 ] && [ -n "$before" ] && [ "$before" != "$(cksum <compose.yaml)" ]; then
+  in_own config env
+  code=$?
 fi
-started=$!
-wait "$started"
+exit "$code"

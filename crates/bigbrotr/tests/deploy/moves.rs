@@ -61,6 +61,13 @@ fn json(release: &Release, args: &[&str]) -> Value {
     serde_json::from_str(&release.bigbrotr(&[args, &["--json"]].concat())).unwrap()
 }
 
+/// The commands that `said`, the output of a command, gives as the next ones.
+fn next_of(said: &str) -> Vec<&str> {
+    said.lines()
+        .filter_map(|line| line.strip_prefix("next\t")?.split('\t').next())
+        .collect()
+}
+
 /// The folder of a candidate build, `next/` of the install folder: the `compose.yaml` of the release as version `to`.
 fn candidate(release: &Release, to: &str) {
     let next = release.dir.join("next");
@@ -88,9 +95,19 @@ pub(super) fn upgrade() {
     let whole = imported(&release);
     candidate(&release, "0.9.0");
 
-    release.bigbrotr(&["upgrade", "--from", "next"]);
-    release.bigbrotr(&["config", "env"]);
-    release.bigbrotr(&["migrate", "--dry-run"]);
+    let made = || fs::read_to_string(release.dir.join("deploy/made")).unwrap();
+    let old = made();
+    let said = release.bigbrotr(&["upgrade", "--from", "next"]);
+    let next = [
+        "./bigbrotr migrate --dry-run",
+        "docker compose up -d",
+        "./bigbrotr doctor",
+    ];
+    assert_eq!(next_of(&said), next, "{said}");
+    // The program of the new release has written its files, so a role waits for nothing but the start.
+    assert_ne!(made(), old);
+    let stale = json(&release, &["status"]);
+    assert_eq!(stale["generated_current"], true, "{stale}");
     release.up();
     release.bigbrotr(&["doctor"]);
     assert_eq!(record(&release), whole);
@@ -118,22 +135,14 @@ pub(super) fn restore_on_another_host() {
         .unwrap();
     }
     // The old host is gone: the disk with its backups and the kept key are all that is left.
-    let new = Release::new(&["--backup", &disk.target()], &[]);
-    fs::copy(
-        disk.path("identity_key"),
-        new.dir.join("secrets/identity_key"),
-    )
-    .unwrap();
-    new.bigbrotr(&["config", "env"]);
-    new.wait_for(&["clickhouse", "postgres"]);
+    let new = Release::for_a_restore(&disk.target(), &disk.path("identity_key"));
     let list = json(&new, &["backup", "list"]);
     assert_eq!(list["items"][0]["id"], id.as_str(), "{list}");
-    new.bigbrotr(&["restore", &id, "--dry-run"]);
-    new.bigbrotr(&["restore", &id, &format!("--confirm={id}")]);
-    let restored = new.dir.join("bigbrotr.toml.restored");
-    fs::rename(restored, new.dir.join("bigbrotr.toml")).unwrap();
+    let said = new.bigbrotr(&["restore", &id, &format!("--confirm={id}")]);
+    let next = ["docker compose up -d", "./bigbrotr doctor"];
+    assert_eq!(next_of(&said), next, "{said}");
+    assert!(!new.dir.join("bigbrotr.toml.restored").exists());
     new.bigbrotr(&["config", "check"]);
-    new.bigbrotr(&["config", "env"]);
     new.up();
     new.bigbrotr(&["doctor", "--full"]);
     assert_eq!(record(&new), whole);

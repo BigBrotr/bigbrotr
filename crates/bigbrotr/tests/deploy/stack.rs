@@ -119,6 +119,18 @@ impl Release {
     /// `init --yes FLAGS` in the container of the install command; `relays`: names of relays on this host, for the roles;
     /// `more`: what the test adds to the operator's own Compose file, a service of its own or keys of one that is there.
     pub(super) fn beside_services(flags: &[&str], relays: &[String], more: &Value) -> Release {
+        let args = ["--yes", "--force", "--memory", "7GB", "--since", "7d"];
+        Release::made(&[&args[..], flags].concat(), relays, more, None)
+    }
+
+    /// `init --restore TARGET` on a new host, with the kept identity key in `secrets/`.
+    pub(super) fn for_a_restore(target: &str, identity: &Path) -> Release {
+        let args = ["--restore", target, "--force", "--memory", "7GB"];
+        Release::made(&args, &[], &json!({}), Some(identity))
+    }
+
+    /// `init ARGS` in the container of the install command.
+    fn made(args: &[&str], relays: &[String], more: &Value, identity: Option<&Path>) -> Release {
         let project = fresh_name();
         let at = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join(&project);
         // `init` names the project of Compose after the folder.
@@ -146,6 +158,10 @@ impl Release {
             release.overrides(relays, more),
         )
         .unwrap();
+        if let Some(key) = identity {
+            fs::create_dir(release.dir.join("secrets")).unwrap();
+            fs::copy(key, release.dir.join("secrets/identity_key")).unwrap();
+        }
         let own = fs::metadata(&release.dir).unwrap();
         assert_ne!(own.uid(), 0, "the operator of these tests is not root");
         let mut run = Command::new("docker");
@@ -167,10 +183,8 @@ impl Release {
         }
         run.args(["--entrypoint", BIN]).arg(image);
         let out = run
-            .args([
-                "init", "--yes", "--force", "--memory", "7GB", "--since", "7d",
-            ])
-            .args(flags)
+            .arg("init")
+            .args(args)
             .stdin(Stdio::null())
             .output()
             .unwrap();

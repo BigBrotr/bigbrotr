@@ -99,20 +99,78 @@ pub(super) fn at_most(draft: &Draft, bytes: u64) -> String {
     format!("{word} {}", disk_size(bytes))
 }
 
-/// What `init` did: with `yes` the facts first, as a session has shown them before its questions.
-pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, yes: bool, style: &Style) -> String {
+/// What `init` did: with `first` the facts first, as a session has shown them before its questions.
+pub(super) fn installed(doc: &InitDoc, host: &Host<'_>, first: bool, style: &Style) -> String {
     if style.quiet {
         return format!("{} bigbrotr.toml{DOT}hash {}\n", style.ok(), doc.hash);
     }
     let mut s = Screen::new(style, FACTS);
-    if yes {
+    if first {
         facts(&mut s, host);
         s.gap();
     }
     let mut text = s.end();
+    if let Some(kept) = &doc.kept {
+        text.push_str(&to_restore(doc, kept, style));
+        return text;
+    }
     text.push_str(&summary(doc, host, style));
     text.push_str(&written(doc, host, style));
     text
+}
+
+/// The folder of `init --restore`: what it takes from the old installation, and the commands of the restore.
+fn to_restore(doc: &InitDoc, kept: &[String], style: &Style) -> String {
+    let mut s = Screen::new(style, FACTS);
+    let one = |text: &str| vec![text.to_owned()];
+    let has = |name: &str| kept.iter().any(|k| k == name);
+    let url = "the target in BIGBROTR_BACKUP_URL of .env";
+    let mut backup = vec![one(url)];
+    if doc.backup.as_deref() == Some("s3") && !has("backup_credentials") {
+        backup.push(one("first write secrets/backup_credentials, mode 0600"));
+    }
+    s.row("backup", &backup);
+    s.row(
+        "keys",
+        &[if has(super::files::IDENTITY) {
+            vec!["the installation keeps its identity: secrets/identity_key was here".to_owned()]
+        } else {
+            vec![
+                "a new identity".to_owned(),
+                "for the old one copy its identity_key to secrets/, then: ./bigbrotr config env"
+                    .to_owned(),
+            ]
+        }],
+    );
+    s.row(
+        "bigbrotr.toml",
+        &[one(
+            "a placeholder: the restore puts the file of the backup in its place",
+        )],
+    );
+    s.row(
+        "memory",
+        &[one(&format!(
+            "{} for the restore; after it the size in the file of the backup",
+            size::text(doc.answers.memory_bytes)
+        ))],
+    );
+    s.row(
+        "wrote",
+        &[one(&format!("{} files, as init does", doc.files.len()))],
+    );
+    for folder in &doc.not_mounted {
+        let what = "is not mounted here, so it was neither made nor checked";
+        s.text(
+            &format!("{} ", style.attention()),
+            &format!("{} {what}", inert(folder)),
+        );
+    }
+    block(&mut s, style, "next:", &doc.next);
+    if style.tty {
+        s.line("run the restore in tmux: one that stops starts again from its beginning");
+    }
+    s.end()
 }
 
 fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {

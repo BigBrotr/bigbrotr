@@ -2,7 +2,7 @@
 //! facts of the machine are only compared with the answers; the answers alone decide the files.
 
 pub(crate) mod answers;
-mod files;
+pub(crate) mod files;
 mod session;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -83,6 +83,9 @@ pub(crate) struct InitDoc {
     warnings: Vec<String>,
     /// The kind of the backup target, `file` or `s3`; `null`: none.
     backup: Option<String>,
+    /// With `--restore` the files of `secrets/` that were there and stay; `null` without it. `bigbrotr.toml` is a
+    /// placeholder then: `bigbrotr restore` puts the file of the backup in its place.
+    kept: Option<Vec<String>>,
     /// The first 8 hex digits of the SHA-256 of `bigbrotr.toml`.
     hash: String,
     /// The keys of `bigbrotr.toml` that are active lines.
@@ -175,14 +178,17 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         return secrets(out);
     }
     let data = data_folder(args.data.as_deref().unwrap_or("./data"))?;
-    let backup = args.backup.as_deref().map(target).transpose()?;
-    let found = files::found(&data);
+    let url = args.restore.as_deref().or(args.backup.as_deref());
+    let backup = url.map(target).transpose()?;
+    let kept = args.restore.as_ref().and_then(|_| files::kept());
+    let mut found = files::found(&data);
+    found.retain(|name| kept.is_none() || name != "secrets/");
     if !found.is_empty() {
         return Err(files::never_overwrites(&found));
     }
     let compose = files::release_compose(Path::new(COMPOSE))?;
     let asks = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
-    if !args.yes && !asks {
+    if !args.yes && args.restore.is_none() && !asks {
         return Err(needs_yes(args));
     }
     let seeds = Seeds::load()
@@ -218,7 +224,8 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
         }
     };
     let doc = run(args, &host, &compose, backup.as_ref(), &mut terminal)?;
-    Ok(out.document(&doc, |style| text::installed(&doc, &host, args.yes, style)))
+    let facts = args.yes || args.restore.is_some();
+    Ok(out.document(&doc, |style| text::installed(&doc, &host, facts, style)))
 }
 
 /// `init` after its checks of the folder: the questions unless `--yes`, then the files.
@@ -231,14 +238,22 @@ fn run(
 ) -> Result<InitDoc, Failure> {
     let mut answers = Answers::of(args, host.seeds)?;
     let fits = host.memory.available >= SMALLEST_MEMORY || args.force;
-    if !args.yes {
+    let asks = !args.yes && args.restore.is_none();
+    if asks {
         terminal(&text::head(host, fits), None);
     }
     if !fits {
         return Err(too_small(host));
     }
+    let kept = args.restore.as_ref().and_then(|_| files::kept());
+    if kept.is_some() {
+        // The answers are in the backup. The engines need memory to restore it: all that is there, up to a limit.
+        let whole = host.memory.available / crate::config::GB * crate::config::GB;
+        answers.which = Which::Own(vec![example_relay()?]);
+        answers.memory = answers.memory.or(Some(whole.max(SMALLEST_MEMORY)));
+    }
     let mut draft = draft(&answers, host)?;
-    if !args.yes {
+    if asks {
         let session = Session::new(host, terminal);
         (answers, draft) = session.run(answers, draft, &Given::of(args))?;
     }
@@ -253,7 +268,11 @@ fn run(
             vec!["bigbrotr init --relay wss://relay.example.com".into()],
         ));
     }
-    let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
+    let url = args.restore.as_deref().or(args.backup.as_deref());
+    let mut files = files::plan(&answers, &draft, host, url)?;
+    if kept.is_some() {
+        files.toml = files::placeholder(draft.derived.memory);
+    }
     // What the answers gave and what the file says are one: the file is read back as every role will.
     let checked = crate::config::check_text(files.toml.clone(), host.today, host.seeds);
     let toml = Toml::of(&checked).ok_or_else(|| {
@@ -266,7 +285,15 @@ fn run(
         )
     })?;
     let installed = files::write(&files, compose, &toml, Owner::of(host.uid, host.gid))?;
-    Ok(document(args, host, &answers, &draft, backup, installed))
+    Ok(document(
+        args, host, &answers, &draft, backup, installed, kept,
+    ))
+}
+
+/// The relay of the placeholder.
+fn example_relay() -> Result<RelayUrl, Failure> {
+    bigbrotr_core::url::canonical("wss://relay.example.com")
+        .map_err(|e| Failure::internal("the example relay is no URL".into(), e.to_string()))
 }
 
 fn draft(answers: &Answers, host: &Host<'_>) -> Result<Draft, Failure> {
@@ -286,6 +313,7 @@ fn document(
     draft: &Draft,
     backup: Option<&Address>,
     installed: files::Installed,
+    kept: Option<Vec<String>>,
 ) -> InitDoc {
     let derived = &draft.derived;
     let mut same = vec!["bigbrotr init --yes".to_owned()];
@@ -299,7 +327,12 @@ fn document(
     let mut files: Vec<String> = ["compose.yaml", "bigbrotr.toml", ".env"]
         .map(str::to_owned)
         .into();
-    files.extend(files::secrets().map(|name| format!("secrets/{name}")));
+    files.extend(
+        installed
+            .secrets
+            .iter()
+            .map(|name| format!("secrets/{name}")),
+    );
     files.extend(deployed.files.into_iter().filter(|f| f != ".env"));
     files.push("README".to_owned());
     InitDoc {
@@ -350,7 +383,7 @@ fn document(
         files,
         folders: deployed.folders,
         not_mounted: deployed.unseen,
-        same: (!answers.has_secret()).then(|| same.join(" ")),
+        same: (kept.is_none() && !answers.has_secret()).then(|| same.join(" ")),
         next: deployed
             .make
             .into_iter()
@@ -360,11 +393,21 @@ fn document(
                     .is_another()
                     .then(|| format!("chown {}:{} .", host.uid, host.gid)),
             )
-            .chain([
-                "docker compose up -d".to_owned(),
-                "./bigbrotr status".to_owned(),
-            ])
+            .chain(
+                match kept {
+                    None => &["docker compose up -d", "./bigbrotr status"][..],
+                    Some(_) => &[
+                        "./bigbrotr backup list",
+                        "./bigbrotr restore <id>",
+                        "docker compose up -d",
+                        "./bigbrotr doctor --full",
+                    ],
+                }
+                .iter()
+                .map(|command| (*command).to_owned()),
+            )
             .collect(),
+        kept,
     }
 }
 
