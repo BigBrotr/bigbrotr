@@ -356,6 +356,12 @@ async fn problem_types() {
         .await,
         get(addr, "/v1/probe/problem/store").await,
     ];
+    // maintain removed the arrivals up to a day of 2024
+    let removed = "INSERT INTO derived (tbl, done_ins, rolled, state, updated) \
+                   VALUES ('by_arrival', 0, 20000, 'ok', now())";
+    db.postgres().batch_execute(removed).await.unwrap();
+    let old = "/v1/probe/events?sort=arrived_ms&arrived_since=2020-01-01";
+    answers.push(get(addr, old).await);
     // a miss is no 404 while the index of a day is rebuilt
     marked_day::mark(db.postgres(), Locator::IdIndex, INS, SystemTime::now())
         .await

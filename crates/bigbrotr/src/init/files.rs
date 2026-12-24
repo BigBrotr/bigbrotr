@@ -16,6 +16,7 @@ use bigbrotr_store::migrations::users::USERS;
 use super::Host;
 use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
+use crate::config::estimate::Estimate;
 use crate::config::kinds::{self, Left, SearchKinds, level_name};
 use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
@@ -50,6 +51,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
             "keep",
             "provenance",
             "default",
+            "content_max",
             "max_event_size",
             "auth",
         ],
@@ -83,7 +85,10 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
 /// The keys that a person rarely sets: comments at the end of the file, below the name of their table.
 pub(super) const ADVANCED: &[(&str, &[&str])] = &[
     ("census", &["canary", "directories", "geohash_precision"]),
-    ("resources", &["connections", "new_connections_per_second"]),
+    (
+        "resources",
+        &["connections", "new_connections_per_second", "arrivals"],
+    ),
 ];
 
 /// The texts of the files that depend on nothing but their inputs.
@@ -160,6 +165,12 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     }
     if let Some(level) = answers.encrypted {
         said.push(format!("encrypted {}", level_name(level)));
+    }
+    if answers.content_max.is_some() {
+        said.push(format!(
+            "content-max {}",
+            kinds::content_max(answers.content_max)
+        ));
     }
     if !answers.provenance {
         said.push("provenance off".into());
@@ -313,6 +324,20 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                  tags d and expiration), \"skip\"",
             ),
         },
+        "collect.content_max" => {
+            let what = "no larger content of a kind that people do not read";
+            let of_large = |e: &Estimate| e.per_event.total() - e.per_event.low();
+            match (
+                answers.content_max,
+                derived.estimate.as_ref().ok().map(of_large),
+            ) {
+                (Some(_), _) => what.to_owned(),
+                (None, Some(saved)) if saved > 0 => {
+                    format!("\"16KiB\": {what}; saves about {saved} B per event")
+                }
+                (None, _) => format!("\"16KiB\": {what}"),
+            }
+        }
         "collect.max_event_size" => of_default("a larger event is rejected and counted"),
         "collect.auth" => {
             of_default("\"on\": answer NIP-42 with the identity key when a relay refuses a read")
@@ -393,6 +418,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 thousands(collect.sockets()),
                 thousands(collect.history_pool)
             )
+        }
+        "resources.arrivals" => {
+            of_default("how far back sort=arrived_ms goes; the events themselves stay")
         }
         "resources.new_connections_per_second" => format!(
             "the whole host: collect opens one every {} ms, the census every {} ms",

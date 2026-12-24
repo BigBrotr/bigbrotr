@@ -2296,7 +2296,7 @@ async fn row_carries_collect_part() {
     stop_merges(&db).await;
     for i in 0..2 {
         ch.query(&format!(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
         ))
         .execute()
         .await

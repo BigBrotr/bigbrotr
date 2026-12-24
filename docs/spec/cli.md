@@ -259,12 +259,13 @@ Keys that are flags only, never questions ([config.md#questions](config.md#quest
 
 - `--kinds <list>` (numbers and closed ranges, for example `--kinds 0,3,10002,10050`) writes `default = "skip"`, `encrypted = "skip"`, and one line per kind or range at the level of question 2. When the list holds a replaceable or addressable kind, it also writes `"5" = "lean"` and `"62" = "lean"` with a comment, so the file carries no warning. The file always holds numbers.
 - `--encrypted <level>` (`full` keeps the content of the `encrypted` kind group, [config.md#encrypted](config.md#encrypted)) wins over the `encrypted` line that `--store` or `--kinds` would write: `--kinds 0,3 --encrypted full` writes `encrypted = "full"`.
+- `--content-max <size>` (`16KiB`) writes `content_max`: a larger content of a kind that people do not read is not stored ([config.md#content-max](config.md#content-max)).
 - `--provenance off`; `--search off`, `text`, `all` or a list of kinds as for `--kinds` (v0.9, [config.md#search-kinds](config.md#search-kinds)); `--data <dir>` (the data folder, default `./data`, [deploy.md#data-folder](deploy.md#data-folder)); `--yes` (no questions: every unanswered question takes its default); `--force` (write the files on a machine below the smallest supported memory, for another host).
 - `--secrets` writes only the secret files that are missing and never overwrites one ([deploy.md#secrets](deploy.md#secrets)); with `--json` it prints `bigbrotr.init.secrets/1`: the files it wrote, and what a new password or key needs.
 - `--backup <url>` writes the backup target into `.env` as `BIGBROTR_BACKUP_URL` (`file:///mnt/usb/bigbrotr-backups` or `s3://bucket/prefix`, [deploy.md#backup](deploy.md#backup)), so an install command can close the first setup gap; the summary then prints `backup` with the target kind, and for an `s3://` target the line `write secrets/backup_credentials before the first start`.
 - `--relays` takes `discovered` or `seeds:N`, and `--relay` takes a URL. `--relays wss://x` exits 2 with `--relays takes discovered or seeds:N; for a URL write --relay wss://x`.
 
-`init` never asks about provenance, search, levels per kind, Tor, bandwidth, monthly transfer, the disk guard, connections, NIP-66, AUTH, the backup target, the alert targets or serve access: each is a key with a default, shown in the file, or a secret file the summary names.
+`init` never asks about provenance, search, levels per kind, the size of a content (an answer that does not fit the disk names `--content-max` with what it saves), Tor, bandwidth, monthly transfer, the disk guard, connections, NIP-66, AUTH, the backup target, the alert targets or serve access: each is a key with a default, shown in the file, or a secret file the summary names.
 
 **Machine facts are shown, never used to decide.** `init` prints the cores, the total and available memory (`MemAvailable`, or the container limit), and the device, type and free space of the data folder's file system. It uses them only to check: the memory need against the available memory, and the disk the answers need against the free space. When an answer does not fit, `init` says so after the answer, names a narrower answer that fits with its numbers, and changes nothing itself; at the end it asks whether to change the answers. It never chooses relays, levels, the history window or memory from the machine. When the available memory is below the smallest supported memory (`"6GB"`), no answer fits: `init` says that BigBrotr does not run on this machine, writes nothing and exits 2, also with `--yes`; `--force` writes the files for another host ([config.md#detection](config.md#detection)).
 
@@ -327,6 +328,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # keep = "off"                       # remove the oldest whole months: a duration ("18 months") or a size ("400GB")
 # provenance = "all"                 # "off": no sightings; saves about 67 B per event, NIP-77 history costs more
 # default = "full"                   # level of a kind no rule names: "full", "lean" (no content), "meta" (id, author, kind, time, tags d and expiration), "skip"
+# content_max = "none"               # "16KiB": no larger content of a kind that people do not read; saves about 45 B per event
 # max_event_size = "512KiB"          # a larger event is rejected and counted
 # auth = "off"                       # "on": answer NIP-42 with the identity key when a relay refuses a read
 

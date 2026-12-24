@@ -1712,8 +1712,8 @@ mod chain {
         let ch = db.clickhouse();
         ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
         ch.query(
-            "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) \
-             SELECT 'p', toString(number), number, 1, 'abcd', 'abcd', 1 FROM numbers(301) \
+            "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
+             SELECT 'p', toString(number), number, 1, 'abcd', 'abcd' FROM numbers(301) \
              SETTINGS max_block_size = 1, max_insert_block_size = 1, min_insert_block_size_rows = 1, \
              min_insert_block_size_bytes = 0",
         )
@@ -1758,7 +1758,7 @@ mod chain {
         ch.query("SYSTEM STOP MERGES tags").execute().await.unwrap();
         for i in 0..2 {
             ch.query(&format!(
-                "INSERT INTO tags (name, value, created_at, kind, pk4, id4, ins) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd', 1)"
+                "INSERT INTO tags (name, value, created_at, kind, pk4, id4) VALUES ('p', '{i}', 1, 1, 'abcd', 'abcd')"
             ))
             .execute()
             .await

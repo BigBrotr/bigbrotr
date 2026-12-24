@@ -35,6 +35,9 @@ pub(crate) struct InitArgs {
     /// The level of the encrypted kinds; full keeps the ciphertext
     #[arg(long, value_enum, value_name = "LEVEL")]
     pub(crate) encrypted: Option<KeepLevel>,
+    /// The most content of an event of a kind that people do not read, as 16KiB; default: none, every content
+    #[arg(long, value_name = "SIZE")]
+    pub(crate) content_max: Option<String>,
     /// off: no record of which relay sent which event
     #[arg(long, value_enum, value_name = "off")]
     pub(crate) provenance: Option<Off>,

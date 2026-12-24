@@ -633,9 +633,8 @@ async fn lower_waits_for_room() {
 }
 
 // The other half of `prune_keeps_statistics`. Property: after `--provenance`, `--marked` at both levels, `--kinds --to
-// lean`,
-// `--kinds`, `--author` and `--id`, every statistics table and every table that a prune does not name equals its value
-// before; the rows change only when maintain builds the table again. Source of truth: docs/spec/config.md#prune, and
+// lean`, `--kinds`, `--author` and `--id`, every statistics table and every table that a prune does not name equals its
+// value before; the rows change only when maintain builds the table again. Source of truth: docs/spec/config.md#prune, and
 // the tables that `system.tables` lists.
 #[tokio::test]
 async fn rewrites_keep_statistics() {

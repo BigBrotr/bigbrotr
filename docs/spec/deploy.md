@@ -540,6 +540,8 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | Other record (sessions, relays, checks) | 15 B | estimate |
 | One copy on the wire (live JSON) | 2,500 B | estimate from samples (1,477 to 3,056 B) |
 
+**A range, not one number.** The content of a stored event differs between two archives far more than its other bytes. The test corpus has 113 B of it per event at the defaults and staging 336 B (17.9 M events, 2026-12-23), so `events` takes 282 B there and about 510 B here, and the whole record 481 B and about 660 B; the signature and the tags agree. The difference is content above 16 KiB of kinds that people do not read, written by a few authors: 53% of the bytes of content on staging, before compression. So the header of the seed list gives, for each kind group, the part of its bytes that is such content, and `init` and `config check` print each size from the one without it to the one with it, as `about 436 to 481 B per event`. The free space, the guards and `keep` count with the higher number. With `content_max = "16KiB"` or less the two are one ([config.md#content-max](config.md#content-max)). The tables below have the higher number of the test corpus.
+
 **Per answer.** All rows are estimates built from the coefficients above; provenance `all` in every row.
 
 | Answers | Relays · new events a day · r | Per event | Per month | All history (1.4 G events) | Live traffic a month | Memory need |
@@ -547,7 +549,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | the default: `discovered`, `full` (encrypted content not stored), `all` | about 1,800 · 3 M · 9.69 | 282 + 67 + 117 + 15 = 481 B | 44 GB | 673 GB | 2.2 TB | 11 GB |
 | the same with `--encrypted full` | same | 646 B | 59 GB | 904 GB | 2.2 TB | 11 GB |
 | `--store lean` | same | 368 B | 34 GB | 515 GB | 2.2 TB | 11 GB |
-| `--store meta` | same | 204 B | 19 GB | 286 GB | 2.2 TB | 11 GB |
+| `--store meta` | same | 204 B | 19 GB | 285 GB | 2.2 TB | 11 GB |
 | `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
 | `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 6 GB |
 | the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 15 GB |
@@ -556,7 +558,7 @@ The table is the record without the text index: with search on it adds about 86 
 
 The smallest supported memory is an error, not a warning: `config check` exits 2 below `"6GB"`, and `init` exits 2 without writing on a machine whose available memory is below it ([cli.md#init](cli.md#init)). Its value comes from the smallest-memory load test, a fast row on replay at v0.3 ([../EXIT.md#v0.3](../EXIT.md#v0.3) row 14), and a 72 h run at that memory is a row of v1.0 ([../EXIT.md#v1.0](../EXIT.md#v1.0) row 17). The other load test is the whole network with the computed memory (the scale run, a row of [../EXIT.md#v1.0](../EXIT.md#v1.0)).
 
-**Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, each within ±30% of what `init` printed. The whole test corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). One sighting per address (3.86 G rows), as an import keeps them, is 69 B of sightings per event, about 2.9 GB more on the whole test corpus ([data.md#sizes](data.md#sizes)).
+**Check of the estimate.** One check, in the 7-day run, a row of the v1.0 exit ([../EXIT.md#v1.0](../EXIT.md#v1.0)): the bytes per event of each kind group that holds at least 1% of the events, and the bytes per event in total, each within ±30% of what `init` printed: of a range, at least 70% of its low end and at most 130% of its high one. The whole test corpus (167.4 M events, 1.62 G sightings with aliases mapped) takes 83.6 GB of record (447 + 52 B per event) plus 9 GB of `id_index` and `tags` and 10.7 GB of statistics (measured). One sighting per address (3.86 G rows), as an import keeps them, is 69 B of sightings per event, about 2.9 GB more on the whole test corpus ([data.md#sizes](data.md#sizes)).
 
 History costs bandwidth once. To fetch 1.4 G events from relays that hold each one about 35 times (estimate):
 

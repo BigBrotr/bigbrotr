@@ -14,8 +14,9 @@ use bigbrotr_core::policy::KindPolicy;
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::verify::admit;
 use bigbrotr_core::{Event, EventId, Kind, Level, Method, PubKey, Received, RelayId, SessionId};
-use bigbrotr_query::{Budget, Cursor, Filter, Query};
+use bigbrotr_query::{Budget, Cursor, Filter, Query, ReadError};
 use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::ops::rebuild::trim_arrivals;
 use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
 use bigbrotr_store::testkit::{self, TempDb};
 use common::{
@@ -909,6 +910,49 @@ async fn arrival_starts_at_an_instant() {
         let (items, next) = page(&q, &until, wait.as_ref()).await;
         assert_eq!(items, stored(&db, &format!("epoch = {t}")).await);
         assert_eq!((items.len(), next), (2, None));
+    }
+}
+
+// Property: after the old weeks are removed a walk with no bound has each row that is left, a cursor from there on goes
+// on, and a cursor or an instant before it is refused with the way through `export`. Source of truth:
+// docs/spec/api.md#arrival ("Where the walk starts"), and the rows read by SQL.
+#[tokio::test]
+async fn a_position_before_the_window_is_refused() {
+    const WEEK: u64 = 604_800_000;
+    let db = database().await;
+    let q = query(&db).await;
+    let start = E0 / WEEK * WEEK;
+    for number in [start - 5, start, start + WEEK] {
+        epoch_of(&db, "collect", number, 3).await;
+    }
+    let all = by_arrival("", 2);
+    let (_, old) = page(&q, &all, None).await;
+    let from = by_arrival(&format!(r#""arrived_since": {}"#, start / 1_000), 2);
+    let (_, kept) = page(&q, &from, None).await;
+
+    let today = std::time::UNIX_EPOCH + Duration::from_millis(start + WEEK);
+    let removed = trim_arrivals(db.store(), 7, today).await.unwrap();
+    assert_eq!(removed, 1);
+    let (items, _) = to_its_end(&q, &all).await;
+    assert_eq!((items.len(), &items), (6, &stored(&db, "1").await));
+    let (items, _) = to_its_end(&q, &from).await;
+    assert_eq!(items.len(), 6);
+    let (items, _) = page(&q, &from, kept.as_ref()).await;
+    assert_eq!(items, stored(&db, "1").await[2..4]);
+
+    let since = by_arrival(&format!(r#""arrived_since": {}"#, start / 1_000 - 1), 2);
+    for (f, after) in [(&all, old.as_ref()), (&since, None)] {
+        let refused = q.events(f, after, budget(1_000_000)).await.unwrap_err();
+        assert!(
+            matches!(refused, ReadError::ArrivalNotKept { from } if from == start),
+            "{refused}"
+        );
+        let doc = serde_json::to_value(refused.problem()).unwrap();
+        assert_eq!(doc["type"], "/docs/problems#arrival-not-kept");
+        assert!(
+            doc["fix"][0].as_str().unwrap().contains("bigbrotr export"),
+            "{doc}"
+        );
     }
 }
 

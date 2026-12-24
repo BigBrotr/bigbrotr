@@ -2098,7 +2098,6 @@ fn tag_rows(epoch: &Epoch, found: &Found) -> Vec<TagRow> {
                     kind: b.kind,
                     pk4: prefix(&b.pubkey),
                     id4: prefix(&b.id),
-                    ins: first_ins(b, found),
                 }),
                 _ => None,
             })
@@ -2323,7 +2322,6 @@ struct TagRow {
     kind: u16,
     pk4: [u8; 4],
     id4: [u8; 4],
-    ins: u16,
 }
 
 /// A `FixedString(N)` is a tuple of N bytes for the RowBinary serializer; serde derives it only up to 32 bytes.

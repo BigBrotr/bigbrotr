@@ -9,6 +9,7 @@ mod bulk;
 mod compact;
 mod doctor;
 mod governor;
+mod large;
 mod list;
 mod prune;
 mod rebuild;

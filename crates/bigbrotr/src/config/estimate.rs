@@ -10,10 +10,10 @@ use serde::Serialize;
 
 use super::derived::mul_div;
 use super::kinds::{Kinds, SearchKinds, rank};
-use super::seeds::{Bytes, Group, PPM, Seeds};
+use super::seeds::{Bytes, Group, LARGE, PPM, Seeds};
 use super::{Config, DiskFreeMin, GB, Load, SMALLEST_MEMORY, Window};
 use crate::date::Date;
-use crate::render::form::about_bytes;
+use crate::render::form::{about_bytes, range};
 
 /// The `events` row of an event without its content, and with none but its id, author, kind and time.
 const LEAN: u64 = 169;
@@ -45,6 +45,8 @@ pub(crate) struct PerEvent {
     pub(crate) share: [u64; 4],
     /// The bytes of the `events` rows of each group per event of it; 0 for a group that is not stored.
     pub(crate) groups: [u64; 4],
+    /// The part of them that is large content (`LARGE`): 0 with a `content_max` that leaves it out.
+    pub(crate) large: [u64; 4],
     /// Only a part of the kinds of a group is stored at the level that the whole group counts with, so every number of
     /// the disk is an upper bound: the header has no share of a single kind.
     pub(crate) at_most: bool,
@@ -54,13 +56,16 @@ pub(crate) struct PerEvent {
     /// The sightings of an event, whether the file keeps them or not.
     sightings: u64,
     total: u64,
+    /// The large content of a stored event.
+    of_large: u64,
 }
 
 impl PerEvent {
     fn of(bytes: &Bytes, seeds: &Seeds, config: &Config, load: &Load) -> PerEvent {
         let (levels, at_most) = levels(&config.kinds);
-        let mut groups = [0; 4];
-        let (mut stored, mut rows, mut meta) = (0, 0, 0);
+        let is_limited = (config.kinds.content_max).is_some_and(|most| most <= LARGE);
+        let (mut groups, mut large) = ([0; 4], [0; 4]);
+        let (mut stored, mut rows, mut meta, mut of_large) = (0, 0, 0, 0);
         for (i, level) in levels.into_iter().enumerate() {
             let (share, measured) = (bytes.share[i], bytes.events[i]);
             groups[i] = match level {
@@ -70,6 +75,14 @@ impl PerEvent {
                 Level::Meta => measured.min(META),
                 Level::Skip => continue,
             };
+            if level == Level::Full {
+                if is_limited {
+                    groups[i] -= bytes.large[i];
+                } else {
+                    large[i] = bytes.large[i];
+                }
+            }
+            of_large += share * large[i];
             stored += share;
             rows += share * groups[i];
             meta += if level == Level::Meta { share } else { 0 };
@@ -104,12 +117,19 @@ impl PerEvent {
         PerEvent {
             share: bytes.share,
             groups,
+            large,
             at_most,
             stored,
             rows,
             sightings,
             total,
+            of_large: of_stored(of_large),
         }
+    }
+
+    /// The whole record without the large content, in bytes: the low end of the estimate, and `total` the high one.
+    pub(crate) fn low(&self) -> u64 {
+        whole(self.total.saturating_sub(self.of_large))
     }
 
     /// The whole record, in bytes.
@@ -167,6 +187,9 @@ pub(crate) struct Disk {
     /// The stored events of history and their bytes, once.
     pub(crate) history_events: u64,
     pub(crate) history: u64,
+    /// The large content in `month` and in `history`: the low end of each is without it.
+    pub(crate) large_month: u64,
+    pub(crate) large_history: u64,
     /// The same two of the text index beside the record; 0 with search off, or with no bytes of text in the seed list.
     pub(crate) index_month: u64,
     pub(crate) index_history: u64,
@@ -207,6 +230,8 @@ impl Disk {
             month: per.bytes(month, per.total),
             history_events: mul_div(events, per.stored, PPM),
             history: per.bytes(events, per.total),
+            large_month: per.bytes(month, per.of_large),
+            large_history: per.bytes(events, per.of_large),
             index_month,
             index_history: index(|text| text.history),
             refuse,
@@ -410,12 +435,10 @@ pub(crate) enum Cause {
 impl HistoryDownload {
     /// `37 to 74 TB`; `None`: the seed list does not say.
     pub(crate) fn size(&self) -> Option<String> {
-        let (low, high) = (about_bytes(self.bytes_low?), about_bytes(self.bytes_high?));
-        Some(match low.split_once(' ').zip(high.split_once(' ')) {
-            _ if low == high => high,
-            Some(((number, unit), (_, same))) if unit == same => format!("{number} to {high}"),
-            _ => format!("{low} to {high}"),
-        })
+        Some(range(
+            about_bytes(self.bytes_low?),
+            about_bytes(self.bytes_high?),
+        ))
     }
 
     /// `at most 37 to 74 TB once, about 20 to 33 days`.
@@ -536,6 +559,8 @@ mod tests {
             month: 44 * GB,
             history_events: 0,
             history: 673 * GB,
+            large_month: 4 * GB,
+            large_history: 63 * GB,
             index_month: 27 * GB,
             index_history: 419 * GB,
             refuse: 64 * GB,

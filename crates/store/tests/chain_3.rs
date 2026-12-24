@@ -1017,7 +1017,7 @@ mod chain {
             .unwrap();
         let columns = match table {
             "id_index" => "'zzzzzzzz', number, 1, 'zzzz'",
-            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz', 1",
+            "tags" => "'z', toString(number), number, 1, 'zzzz', 'zzzz'",
             "by_time" => "1, number, 'zzzzzzzz', 'zzzz'",
             _ => "'zzzzzzzz', number, 1, 'zzzzzzzz'",
         };

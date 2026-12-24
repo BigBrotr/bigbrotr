@@ -172,7 +172,7 @@ async fn run(
             pg.to_owned(),
             checked,
             facts,
-            (config.keep.clone(), config.quiet_hour),
+            (config.keep.clone(), config.arrivals, config.quiet_hour),
             config.search.enabled.then(|| config.search.kinds.runs()),
         ),
     };

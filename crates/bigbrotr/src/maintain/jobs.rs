@@ -292,6 +292,8 @@ struct With {
     /// For the backup, with `config` in it.
     facts: Facts,
     keep: Keep,
+    /// The days of `by_arrival` that stay.
+    arrivals: u32,
     search: Search,
     quiet_ms: i64,
     /// The migrations of this binary, or in a test those and a heavy file after them.
@@ -372,7 +374,7 @@ impl Jobs {
         postgres_url: String,
         config: Checked,
         facts: Facts,
-        (keep, quiet_hour): (Keep, QuietHour),
+        (keep, arrivals, quiet_hour): (Keep, u32, QuietHour),
         search: Option<KindRuns>,
     ) -> Jobs {
         let facts = Facts {
@@ -388,6 +390,7 @@ impl Jobs {
                 config,
                 facts,
                 keep,
+                arrivals,
                 search: Search::new(search),
                 quiet_ms: quiet_hour.utc_ms(),
                 files: Files::BINARY,
@@ -830,7 +833,16 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
             }
             Ok(End::Done)
         }
-        Work::Keep => removal(with, now).await,
+        Work::Keep => {
+            let weeks = rebuild::trim_arrivals(store, with.arrivals, now).await?;
+            if weeks > 0 {
+                tracing::info!(
+                    weeks,
+                    "the weeks of by_arrival before its window are removed"
+                );
+            }
+            removal(with, now).await
+        }
         Work::Statistics => statistics(with, now).await,
         Work::Rebuilds => rebuilds(with, now).await,
         Work::Monthly => months(with).await,

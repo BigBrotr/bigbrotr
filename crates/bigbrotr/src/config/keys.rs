@@ -201,6 +201,20 @@ pub(crate) const KEYS: &[Key] = &[
     },
     Key {
         table: "collect",
+        name: "content_max",
+        release: "v0.5",
+        takes: r#"`"none"`, or a size, `"1KiB"` to `"512KiB"`"#,
+        unit: Some("bytes"),
+        readers: &[Collect, Census, Maintain],
+        read: |file, item, config| {
+            if let Some(most) = file.content_max(item) {
+                config.kinds.content_max = most;
+            }
+        },
+        write: |c| Some(string(&kinds::content_max(c.kinds.content_max))),
+    },
+    Key {
+        table: "collect",
         name: "max_event_size",
         release: "v0.1",
         takes: r#"size, `"1KiB"` to `"512KiB"`"#,
@@ -400,6 +414,20 @@ pub(crate) const KEYS: &[Key] = &[
             }
         },
         write: |c| Some(string(&c.quiet_hour.to_string())),
+    },
+    Key {
+        table: "resources",
+        name: "arrivals",
+        release: "v0.5",
+        takes: r#"`"7 days"` to `"3650 days"`"#,
+        unit: Some("days"),
+        readers: &[Maintain],
+        read: |file, item, config| {
+            if let Some(days) = file.arrivals(item) {
+                config.arrivals = days;
+            }
+        },
+        write: |c| Some(string(&format!("{} days", c.arrivals))),
     },
     Key {
         table: "census",

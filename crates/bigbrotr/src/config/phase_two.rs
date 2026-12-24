@@ -460,6 +460,13 @@ impl File {
                 json!(if config.provenance { "all" } else { "off" }),
             ),
             plain("collect.default", level(&kinds.default)),
+            plain(
+                "collect.content_max",
+                match kinds.content_max {
+                    Some(most) => json!(most),
+                    None => json!("none"),
+                },
+            ),
             plain("collect.max_event_size", json!(config.max_event_size)),
             plain(
                 "collect.auth",

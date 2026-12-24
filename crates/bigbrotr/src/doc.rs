@@ -16,6 +16,7 @@ use crate::config::{
     Relays, Setting, Text, index_bytes, kinds,
 };
 use crate::deploy::FilesPlan;
+use crate::render::form::{disk_size, range};
 
 /// Every document type of the binary, by the name that `schema json` takes.
 pub(crate) fn documents() -> Vec<Document> {
@@ -519,14 +520,19 @@ pub(crate) struct EstimateDoc {
     pub(crate) bytes_unknown: Option<String>,
     /// The bytes of the stored events; `null` when the header of the seed list does not have them.
     pub(crate) bytes_per_event: Option<Groups>,
+    /// The same without the contents above 16 KiB of kinds that people do not read. They are most of what differs
+    /// between two archives, so the bytes are expected between these and those of `bytes_per_event`.
+    pub(crate) bytes_per_event_low: Option<Groups>,
     /// The share of each kind group in the events of the network.
     pub(crate) event_share: Option<Shares>,
     /// Only some kinds of a group are stored, and the header knows no single kind: the bytes are an upper bound.
     pub(crate) at_most: bool,
     /// `null`: the seed list does not have every relay of the answer.
     pub(crate) month_bytes: Option<u64>,
+    pub(crate) month_bytes_low: Option<u64>,
     pub(crate) history_events: Option<u64>,
     pub(crate) history_bytes: Option<u64>,
+    pub(crate) history_bytes_low: Option<u64>,
     /// `disk_free_min` when the largest partition is a month of these events; `null` for a percent.
     pub(crate) disk_free_min_bytes: Option<u64>,
     /// The free space at which history stops when the largest partition is a month of these events; `null` also for a
@@ -539,13 +545,27 @@ pub(crate) struct EstimateDoc {
     pub(crate) history_download: Option<HistoryDownload>,
     /// The cost of the text index; `null` with search off.
     pub(crate) search: Option<SearchPlan>,
+    /// What `content_max = "16KiB"` would save; `null` when the file leaves it out already, or no number is known.
+    pub(crate) large_content: Option<LargePlan>,
 }
 
-/// Where the numbers of a [`SearchPlan`] come from.
+/// The contents above 16 KiB of kinds that people do not read (docs/spec/config.md#content-max).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+pub(crate) struct LargePlan {
+    pub(crate) source: Source,
+    /// The events that hold them; `null` for an estimate.
+    pub(crate) events: Option<u64>,
+    /// Their bytes on the disk, in the archive or in the history that this file asks for.
+    pub(crate) bytes: u64,
+    /// Their bytes in a month of new events; `null` for an archive.
+    pub(crate) month_bytes: Option<u64>,
+}
+
+/// Where the numbers of a [`SearchPlan`] or a [`LargePlan`] come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
-pub(crate) enum SearchSource {
-    /// The seed list: the archive holds no text, or was not read.
+pub(crate) enum Source {
+    /// The seed list: the archive holds none, or was not read.
     Estimate,
     Archive,
 }
@@ -553,7 +573,7 @@ pub(crate) enum SearchSource {
 /// What the search takes: its column and its text index (docs/spec/config.md#search-cost).
 #[derive(Clone, Debug, Serialize, JsonSchema)]
 pub(crate) struct SearchPlan {
-    pub(crate) source: SearchSource,
+    pub(crate) source: Source,
     /// Why the numbers are `null`.
     pub(crate) unknown: Option<String>,
     /// The disk for the text of the archive, or of the history that this file asks for.
@@ -575,12 +595,7 @@ pub(crate) struct SearchPlan {
 impl SearchPlan {
     /// `content`: the compressed bytes of the text; `month`: those of a month of new events; `largest`: the text of the
     /// largest part.
-    pub(crate) fn of(
-        source: SearchSource,
-        content: u64,
-        month: Option<u64>,
-        largest: u64,
-    ) -> SearchPlan {
+    pub(crate) fn of(source: Source, content: u64, month: Option<u64>, largest: u64) -> SearchPlan {
         let row = IndexRow::of(largest);
         SearchPlan {
             source,
@@ -599,10 +614,10 @@ impl SearchPlan {
         match text {
             Ok(t) => SearchPlan {
                 at_most: t.at_most,
-                ..SearchPlan::of(SearchSource::Estimate, t.history, Some(t.month), t.largest)
+                ..SearchPlan::of(Source::Estimate, t.history, Some(t.month), t.largest)
             },
             Err(why) => SearchPlan {
-                source: SearchSource::Estimate,
+                source: Source::Estimate,
                 unknown: Some(why.clone()),
                 disk_bytes: None,
                 month_bytes: None,
@@ -635,7 +650,43 @@ pub(crate) struct Shares {
     pub(crate) other: f64,
 }
 
+impl Groups {
+    /// `groups` in the order of `Group::ALL`.
+    fn of([encrypted, app, social, other]: [u64; 4], total: u64) -> Groups {
+        Groups {
+            encrypted,
+            app,
+            social,
+            other,
+            total,
+        }
+    }
+}
+
 impl EstimateDoc {
+    /// `about 610 to 673 GB`, each size by `text`; `at most 673 GB` for an upper bound.
+    pub(crate) fn sized(
+        &self,
+        low: Option<u64>,
+        high: u64,
+        text: impl Fn(u64) -> String,
+    ) -> String {
+        if self.at_most {
+            return format!("at most {}", text(high));
+        }
+        format!("about {}", range(text(low.unwrap_or(high)), text(high)))
+    }
+
+    /// What history takes on the disk, once.
+    pub(crate) fn once(&self) -> Option<String> {
+        Some(self.sized(self.history_bytes_low, self.history_bytes?, disk_size))
+    }
+
+    /// What a month of new events takes on the disk.
+    pub(crate) fn monthly(&self) -> Option<String> {
+        Some(self.sized(self.month_bytes_low, self.month_bytes?, disk_size))
+    }
+
     /// `free`: the bytes that the data folder can still take.
     pub(crate) fn of(config: &Config, derived: &Derived, free: Option<u64>) -> EstimateDoc {
         let share = |ppm: u64| crate::render::form::float(ppm) / 1e6;
@@ -649,13 +700,9 @@ impl EstimateDoc {
             events_per_day: derived.load.events_per_day,
             seeds_date: derived.seeds_date.clone(),
             bytes_unknown: derived.estimate.as_ref().err().cloned(),
-            bytes_per_event: per_event.map(|p| Groups {
-                encrypted: p.groups[0],
-                app: p.groups[1],
-                social: p.groups[2],
-                other: p.groups[3],
-                total: p.total(),
-            }),
+            bytes_per_event: per_event.map(|p| Groups::of(p.groups, p.total())),
+            bytes_per_event_low: per_event
+                .map(|p| Groups::of(std::array::from_fn(|i| p.groups[i] - p.large[i]), p.low())),
             event_share: per_event.map(|p| Shares {
                 encrypted: share(p.share[0]),
                 app: share(p.share[1]),
@@ -664,8 +711,10 @@ impl EstimateDoc {
             }),
             at_most: per_event.is_some_and(|p| p.at_most),
             month_bytes: disk.map(|d| d.month),
+            month_bytes_low: disk.map(|d| d.month - d.large_month),
             history_events: disk.map(|d| d.history_events),
             history_bytes: disk.map(|d| d.history),
+            history_bytes_low: disk.map(|d| d.history - d.large_history),
             disk_free_min_bytes: guarded.map(|d| d.refuse),
             history_guard_bytes: guarded.map(|d| d.guard),
             months_to_history_guard: guarded
@@ -675,6 +724,12 @@ impl EstimateDoc {
             live_month_bytes: derived.load.known.then(|| derived.load.live_month()),
             history_download: derived.history_download.clone(),
             search: derived.text.as_ref().map(SearchPlan::estimate),
+            large_content: disk.filter(|d| d.large_month > 0).map(|d| LargePlan {
+                source: Source::Estimate,
+                events: None,
+                bytes: d.large_history,
+                month_bytes: Some(d.large_month),
+            }),
         }
     }
 }
@@ -793,6 +848,7 @@ impl ConfigCheckDoc {
             if let Some(of_archive) = around.search {
                 estimate.search = Some(of_archive);
             }
+            estimate.large_content = around.large.or(estimate.large_content);
             estimate
         });
         let (memory, collect, disk, traffic) = match plans {

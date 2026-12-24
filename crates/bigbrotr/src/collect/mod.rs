@@ -50,7 +50,7 @@ use bigbrotr_net::bandwidth::Bandwidth;
 use bigbrotr_net::dial::Guard;
 use bigbrotr_net::metrics::NetMetrics;
 use bigbrotr_net::neg::ListRoom;
-use bigbrotr_store::config_log::ConfigStart;
+use bigbrotr_store::config_log::{CONTENT_MAX, ConfigStart};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::dedupe::{self, Map, fallback};
 use bigbrotr_store::governor::{self, Governor};
@@ -1210,11 +1210,11 @@ fn oldest_asked(since: config::Window) -> Option<u64> {
 
 /// The `config_log` row of `config`, with no time yet: each start writes it with its own
 /// (docs/spec/data.md#small-record). `levels` maps each kind rule, its left side as the file writes it without quotes
-/// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level. `config_hash` is the sha256 of the JSON text,
-/// with no spaces and with sorted keys, of the `[collect]` table with each key at its value or its default: so two
-/// files that say the same give the same hash, whatever their order, comments or spelling. The relays of a list are
-/// canonical, a secret path as `/…`: the hash is public, and who knows the rest of the table can try the paths that are
-/// made of a public key. `since`: what [`oldest_asked`] gives.
+/// (`default`, `encrypted`, `7`, `30000-30099`, a class), to its level, and `content_max` to its bytes. `config_hash`
+/// is the sha256 of the JSON text, with no spaces and with sorted keys, of the `[collect]` table with each key at its
+/// value or its default: so two files that say the same give the same hash, whatever their order, comments or spelling.
+/// The relays of a list are canonical, a secret path as `/…`: the hash is public, and who knows the rest of the table
+/// can try the paths that are made of a public key. `since`: what [`oldest_asked`] gives.
 fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     let rule = |r: &kinds::Rule| {
         (
@@ -1228,8 +1228,15 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
         .chain(&config.kinds.rules)
         .map(rule)
         .collect();
-    let mut levels = table.clone();
-    levels.extend([rule(&config.kinds.default)]);
+    let mut levels: BTreeMap<String, serde_json::Value> = table
+        .clone()
+        .into_iter()
+        .chain([rule(&config.kinds.default)])
+        .map(|(left, level)| (left, level.into()))
+        .collect();
+    if let Some(most) = config.kinds.content_max {
+        levels.insert(CONTENT_MAX.to_owned(), most.into());
+    }
     let provenance = if config.provenance {
         Provenance::All
     } else {
@@ -1243,6 +1250,7 @@ fn logged(config: &Config, since: Option<u64>) -> ConfigStart {
     };
     let networks: Vec<&str> = config.networks.iter().map(|n| n.as_str()).collect();
     let collect: BTreeMap<&str, serde_json::Value> = [
+        (CONTENT_MAX, config.kinds.content_max.into()),
         (
             "default",
             kinds::level_name(config.kinds.default.level).into(),
@@ -1675,13 +1683,13 @@ mod tests {
     #[test]
     fn config_log_row_is_normalized() {
         let short = "[collect]\nrelays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]\nprovenance = \"off\"\n\
-                     since = \"3 days\"\n\n[collect.kinds]\n\"30000-30099\" = \"meta\"\n\"7\" = \"full\"\n\
+                     since = \"3 days\"\ncontent_max = \"16KiB\"\n\n[collect.kinds]\n\"30000-30099\" = \"meta\"\n\"7\" = \"full\"\n\
                      regular = \"lean\"\n\n[resources]\nmemory = \"8GB\"\n";
-        let long = "# the same file\n[resources]\nmemory = \"8GB\"\n\n[collect]\nsince = \"3 days\"\n\
+        let long = "# the same file\n[resources]\nmemory = \"8GB\"\n\n[collect]\nsince = \"3 days\"\ncontent_max = \"16384B\"\n\
                     default = \"full\"\nnetworks = [\"clearnet\"]\nmax_event_size = \"512KiB\"\nprovenance = \"off\"\n\
                     relays = [\"wss://relay.damus.io\", \"wss://nos.lol\"]  # two\n\n[collect.kinds]\n\
                     regular = \"lean\"\nencrypted = \"lean\"\n7 = \"full\"\n\"30000-30099\" = \"meta\"\n";
-        let text = "{\"default\":\"full\",\"kinds\":{\"30000-30099\":\"meta\",\"7\":\"full\",\"encrypted\":\"lean\",\
+        let text = "{\"content_max\":16384,\"default\":\"full\",\"kinds\":{\"30000-30099\":\"meta\",\"7\":\"full\",\"encrypted\":\"lean\",\
                     \"regular\":\"lean\"},\"max_event_size\":524288,\"networks\":[\"clearnet\"],\"provenance\":\"off\",\
                     \"relays\":[\"wss://relay.damus.io\",\"wss://nos.lol\"],\"since\":\"3 days\"}";
         let row = logged_of("short", short);
@@ -1689,7 +1697,8 @@ mod tests {
         assert_eq!(row.provenance, Provenance::Off);
         assert_eq!(
             row.levels.to_string(),
-            "{\"30000-30099\":\"meta\",\"7\":\"full\",\"default\":\"full\",\"encrypted\":\"lean\",\"regular\":\"lean\"}"
+            "{\"30000-30099\":\"meta\",\"7\":\"full\",\"content_max\":16384,\"default\":\"full\",\"encrypted\":\"lean\",\
+             \"regular\":\"lean\"}"
         );
         assert_eq!(logged_of("long", long), row);
         let all = logged_of("all", &short.replace("\"off\"", "\"all\""));

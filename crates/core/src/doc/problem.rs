@@ -39,6 +39,7 @@ macro_rules! problem_types {
 problem_types! {
     InvalidFilter = "invalid-filter", 400;
     CutNotKept = "cut-not-kept", 422;
+    ArrivalNotKept = "arrival-not-kept", 422;
     SearchUnavailable = "search-unavailable", 422;
     CursorFilterMismatch = "cursor-filter-mismatch", 400;
     TokenRequired = "token-required", 401;

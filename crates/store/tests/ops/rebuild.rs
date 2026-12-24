@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, UNIX_EPOCH};
 
 use bigbrotr_core::Event;
 use bigbrotr_replay::fixtures::synthetic_at;
@@ -98,7 +99,7 @@ pub(crate) async fn record(db: &TempDb) {
 
 /// The rows that `tbl` must hold for the rows of `events` that `filter` keeps, each as text, built here from
 /// docs/spec/data.md#locators: the prefixes of the id and the pubkey, for `tags` each tag of at least two elements
-/// whose name is one letter a to z or A to Z, with the insert day of its event, and for `by_arrival` the last epoch of
+/// whose name is one letter a to z or A to Z, and for `by_arrival` the last epoch of
 /// `batch` with the insert day of the event, or the last one of all.
 pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSet<String> {
     let sql = match tbl {
@@ -108,7 +109,7 @@ pub(crate) async fn expected(db: &TempDb, tbl: Locator, filter: &str) -> BTreeSe
         ),
         Locator::Tags => format!(
             "SELECT DISTINCT concat(t[1], '/', t[2], '/', toString(created_at), '/', toString(kind), '/', \
-             hex(left(pubkey, 4)), '/', hex(left(id, 4)), '/', toString(ins)) FROM events \
+             hex(left(pubkey, 4)), '/', hex(left(id, 4))) FROM events \
              ARRAY JOIN arrayFilter(t -> length(t) > 1 AND length(t[1]) = 1 \
                AND ((t[1] >= 'a' AND t[1] <= 'z') OR (t[1] >= 'A' AND t[1] <= 'Z')), tags) AS t WHERE {filter}"
         ),
@@ -166,7 +167,7 @@ pub(crate) async fn actual(db: &TempDb, tbl: Locator) -> BTreeSet<String> {
         }
         Locator::Tags => {
             "concat(toString(name), '/', value, '/', toString(created_at), '/', toString(kind), '/', hex(pk4), '/', \
-             hex(id4), '/', toString(ins))"
+             hex(id4))"
         }
         Locator::ByTime => {
             "concat(toString(kind), '/', toString(created_at), '/', hex(id8), '/', hex(pk4))"
@@ -622,6 +623,65 @@ async fn by_arrival_rebuild_epochs() {
     assert_eq!(rows, expected(&db, tbl, "1").await);
     assert_eq!(states(&db, tbl).await, ok("ok"));
     assert_eq!(jobs(&db, tbl).await, ["done", "done"]);
+}
+
+// rebuild::arrivals_keep_a_window. Property: the weeks of `by_arrival` that ended before the window go, each other row
+// and all of `events` stay, a second run removes nothing, the newest week with rows stays at any age, and a rebuild
+// brings no removed day back. Source of truth: docs/spec/data.md#arrival-window, and the rows that SQL gives before and
+// after.
+#[tokio::test]
+async fn arrivals_keep_a_window() {
+    // The first day of a week of epoch numbers: 7 × 2,971.
+    const FIRST: i32 = 20_797;
+    let db = TempDb::new().await;
+    let tbl = Locator::ByArrival;
+    let collect = db.store().collect_lock().await.unwrap();
+    let day = |ins: i32| UNIX_EPOCH + Duration::from_secs(u64::try_from(ins).unwrap() * 86_400);
+    let trim = async |today: i32| {
+        rebuild::trim_arrivals(db.store(), 7, day(today))
+            .await
+            .unwrap()
+    };
+    assert_eq!(trim(FIRST).await, 0, "an empty table");
+    for (n, ins) in [FIRST - 8, FIRST - 1, FIRST, FIRST + 7]
+        .into_iter()
+        .enumerate()
+    {
+        let at = month_start("2025-01") + 100 * u64::try_from(n).unwrap();
+        commit(
+            &db,
+            u64::try_from(noon(ins)).unwrap(),
+            &synthetic_at(3, at),
+            ins,
+        )
+        .await;
+    }
+    let bodies = "SELECT count(), toString(groupBitXor(cityHash64(*))) FROM events FINAL";
+    let bodies =
+        async || -> (u64, String) { db.clickhouse().query(bodies).fetch_one().await.unwrap() };
+    let before = bodies().await;
+    let all = expected(&db, tbl, "1").await;
+    assert_eq!((all.len(), before.0), (12, 12));
+
+    assert_eq!(
+        trim(FIRST - 1).await,
+        0,
+        "the week of FIRST - 8 has a day of the window"
+    );
+    assert_eq!(actual(&db, tbl).await, all);
+    assert_eq!(trim(FIRST + 7).await, 2);
+    let left = expected(&db, tbl, &format!("ins >= {FIRST}")).await;
+    assert_eq!((left.len(), actual(&db, tbl).await), (6, left.clone()));
+    assert_eq!(trim(FIRST + 7).await, 0);
+    let run = rebuild_on(db.store(), tbl, Hooks::default());
+    with_go_ahead(&db, &collect, run).await;
+    assert_eq!(actual(&db, tbl).await, left);
+    assert_eq!(states(&db, tbl).await, ok("ok"));
+
+    assert_eq!(trim(FIRST + 700).await, 1);
+    let newest = expected(&db, tbl, &format!("ins = {}", FIRST + 7)).await;
+    assert_eq!(actual(&db, tbl).await, newest);
+    assert_eq!(bodies().await, before);
 }
 
 // Property (race): a writer puts the `by_arrival` row of a body before the body, and the rebuild empties the table between

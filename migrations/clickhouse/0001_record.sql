@@ -178,8 +178,7 @@ CREATE TABLE IF NOT EXISTS tags (                     -- single-letter tags only
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3)),
-  ins        UInt16         CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
@@ -206,7 +205,8 @@ CREATE TABLE IF NOT EXISTS by_author (                -- everything of an author
 ORDER BY (pk8, created_at, kind, id8)
 SETTINGS index_granularity = 1024, storage_policy = 'derived';
 
--- Body rows in acknowledged order: written in the step of events, so synced like a record table
+-- Body rows in acknowledged order: written in the step of events, so synced like a record table. A partition is a week
+-- of epoch numbers, which are milliseconds: maintain drops those that the window of the walk left behind.
 CREATE TABLE IF NOT EXISTS by_arrival (
   epoch      UInt64         COMMENT 'Number of the batch that acknowledges the row.' CODEC(Delta, ZSTD(3)),
   id8        FixedString(8) COMMENT 'First 8 bytes of the event id.' CODEC(ZSTD(3)),
@@ -214,6 +214,7 @@ CREATE TABLE IF NOT EXISTS by_arrival (
   created_at UInt64         COMMENT 'created_at of the event.' CODEC(ZSTD(3)),
   pk4        FixedString(4) COMMENT 'First 4 bytes of the author.' CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
+PARTITION BY intDiv(epoch, 604800000)
 ORDER BY (epoch, id8, kind, created_at, pk4)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          storage_policy = 'derived';

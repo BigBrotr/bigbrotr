@@ -472,6 +472,12 @@ fn ops_references() -> Vec<Reference> {
             pruned_marked("meta"),
         ),
         Reference::new(
+            "prune/marked-confirmed",
+            "bigbrotr prune --marked --to lean --confirm=marked",
+            &pruned_marked("lean"),
+            prune_text,
+        ),
+        Reference::new(
             "prune/marked-none",
             "bigbrotr prune --marked --to lean --confirm=marked",
             &PruneDoc {

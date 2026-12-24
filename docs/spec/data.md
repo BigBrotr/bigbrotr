@@ -77,7 +77,7 @@ Release: v0.1
 | `id_index` | ClickHouse | derived | id prefix → key of `events` | 1 | 16.3 (measured) | v0.1 |
 | `tags` | ClickHouse | derived | one single-letter tag → key of `events` | 2.86 (measured) | 37 (measured) | v0.1 |
 | `by_time`, `by_author` | ClickHouse | derived | feed locators | 1 each | 11.2, 11.3 (measured) | v0.3 |
-| `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order ([#locators](#locators)) | 1 | 15.6 (measured) | v0.4 |
+| `by_arrival` | ClickHouse | derived, synced | a body row in acknowledged order, of a window of arrivals ([#arrival-window](#arrival-window)) | 1 in the window, 0 after it | 15.6 (measured) | v0.4 |
 | `relay_latest` | ClickHouse | derived | latest check per relay and type | — | — | v0.3 |
 | `relay_health_day` | ClickHouse | derived | health per relay and day | — | — | v0.5 |
 | statistics tables | ClickHouse | derived | see [statistics.md](statistics.md) | — | 40.6 (first set), 0.1 (second set); 40.8 in total from the unrounded sizes (measured, sums of table sizes, on an earlier definition of the first set); the tables of v0.8 and v0.10 not measured | v0.4, v0.5, v0.8, v0.10 |
@@ -185,7 +185,7 @@ The installer sets a level per kind in `bigbrotr.toml` ([config.md#levels](confi
 | `meta` | 10 | `''` | only `d` (addressable kinds) and `expiration` | zeros | only `d`, yes | about 42 (estimate: id 31.9 + pubkey 7.1 + created_at 2.2 + small columns 0.7), and the `d` of an addressable event: 40 B on average before compression (measured, 109,954 events of bucket 00) |
 | `skip` | — | not written | — | — | no, no | 0; the session counts the event (`skipped` in `sessions.rejected`) |
 
-The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
+The level of each kind comes from `[collect.kinds]` with the precedence kind > range > `encrypted` > class > `default` ([config.md#kinds](config.md#kinds)). The defaults: `encrypted = "lean"` (the kinds whose content is ciphertext by their NIP, [config.md#encrypted](config.md#encrypted)), `default = "full"`, ephemeral kinds (20000 to 29999) `skip`. With `content_max` a large content of a kind that people do not read is stored `lean` too ([config.md#content-max](config.md#content-max)). An ephemeral kind that a rule names by number or range is stored live only; its coverage is always `unknown`.
 
 Why `lean` keeps the signature: if the content comes back later from another source, the id and the signature can be checked without trust. The signature is not stored a second time anywhere: the dedupe map in RAM keeps only its fingerprint, the first 8 bytes of SHA-256 over the 64 signature bytes, so a later copy with another signature gets a full check ([collect.md#dedupe-map](collect.md#dedupe-map), [collect.md#verification](collect.md#verification)).
 
@@ -727,7 +727,7 @@ CREATE TABLE bigbrotr.imports (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 ```
 
-**The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, as `{"7":"full","default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the key `since` as that start resolved it ([config.md#time-window](config.md#time-window)), in Unix seconds: the first second of its date, 0 for `all`, 2^64 − 1 for `none`. A duration gives another date at each start, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column has a default, so it is additive and the pinned logical hash stays ([#freeze](#freeze)). Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
+**The `config_log` row.** collect writes one row at each start, a resume after a pause too, once it holds the collect lock and has repaired the record ([collect.md#start-stop-crash](collect.md#start-stop-crash), step 3), as the user `collect`; `at` is the time of that start. `levels` is a JSON object with sorted keys: each kind rule of the file, its left side without quotes (`default`, `encrypted`, `7`, `30000-30099`, a class name), and its level, and the member `content_max` with its bytes when the file sets a limit ([config.md#content-max](config.md#content-max)), as `{"7":"full","content_max":16384,"default":"full","encrypted":"lean"}`; a reader resolves a kind with the precedence of [config.md#kinds](config.md#kinds). `config_hash` is the sha256 of the JSON text, with sorted keys and no spaces, of the `[collect]` table with each key that the build reads at its value or its default: `content_max` in bytes, or `null`; `default`; `kinds`, the rules of `levels` but `default`; `max_event_size` in bytes; `networks`; `provenance`; `relays`, the canonical URLs in the order of the file, a secret path as `/…` (the hash is public, and a path made of a public key could be found back by trying keys); `since`, as `all`, `none`, a date `YYYY-MM-DD` or `<n> days`, `months` or `years` (`1 day` for one). So two files that differ only in order, comments and keys written at their default give the same hash, and a key that a later release reads changes the hash at that upgrade. From v0.4 (#690, [statistics.md#kind-runs](statistics.md#kind-runs)) the column `since` holds the key `since` as that start resolved it ([config.md#time-window](config.md#time-window)), in Unix seconds: the first second of its date, 0 for `all`, 2^64 − 1 for `none`. A duration gives another date at each start, so neither the file of today nor `config_hash` can give the value of an earlier cut: a reader takes the last row with `at` before its cut. The column has a default, so it is additive and the pinned logical hash stays ([#freeze](#freeze)). Test: `collect::tests::config_log_row_is_normalized`; the rows of two starts: `admit::provenance_off`.
 
 **The `prune_log` row.** `arg` is JSON with no spaces, one shape per `what`: `months`, `provenance` and `keep` the months removed, as partition values in order (`[202411,202412]`; 0 is every `created_at` before 2020); `kind` `{"kinds":[4],"before":202501}` and `level` `{"kinds":[4],"to":"lean","before":202501}`, with `before` the partition value of the month of `--before` and only with it; `level` for the marked events `{"marked":true,"to":"lean"}` ([#marked-level](#marked-level)); `author` the pubkey as a JSON string of 64 lowercase hex; `id` the ids as a JSON array of such strings; `import` the number of the run and, for a run that did not end, the insert day on which it started, as days since 1970 (`{"import":2}`, `{"import":2,"since":20810}`), and from its end on `meta`, the kinds that imports left at `meta`, with `unread` where a mark waits for `deletion` (`{"import":2,"meta":[7],"unread":[5]}`, [#import-meta-kinds](#import-meta-kinds)). A reader of a removed window reads `arg` by `what` ([#presence](#presence)). `tables` names the record tables the action changes: `sightings` and `transitions` for `provenance`, these two and `events` for `kind`, `author`, `id` and `import`, `events` for `level`, which removes no window. Test: `prune::removed_marker`.
 
@@ -924,8 +924,7 @@ CREATE TABLE bigbrotr.tags (                     -- single-letter tags only (NIP
   created_at UInt64         CODEC(ZSTD(3)),
   kind       UInt16         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3)),
-  id4        FixedString(4) CODEC(ZSTD(3)),
-  ins        UInt16         CODEC(ZSTD(3))
+  id4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
 ORDER BY (name, value, created_at, kind, pk4, id4)
 SETTINGS storage_policy = 'derived';
@@ -973,10 +972,13 @@ CREATE TABLE bigbrotr.by_arrival (               -- body rows in acknowledged or
   created_at UInt64         CODEC(ZSTD(3)),
   pk4        FixedString(4) CODEC(ZSTD(3))
 ) ENGINE = ReplacingMergeTree
+PARTITION BY intDiv(epoch, 604800000)            -- a week of epoch numbers, which are milliseconds
 ORDER BY (epoch, id8, kind, created_at, pk4)
 SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1,
          storage_policy = 'derived';
 ```
+
+<a id="arrival-window"></a>**The window of `by_arrival`.** Its one reader is the walk of the clients that follow the newest, so it keeps the arrivals of `[resources] arrivals`, 35 days by default (start value), and not all for ever: at 10 G events and 10 M a day 5.5 GB in place of 156 GB (computed). The record loses nothing: `events` and `sightings` keep every row and every time. A partition is a week of epoch numbers, and maintain drops, once a day, each week that ended before the window ([code.md#maintain-jobs](code.md#maintain-jobs), `keep`); the newest week with rows stays at any age, so a client that waits at the end of the data of a stopped installation is not refused. Before the first drop maintain writes the last insert day that goes into `rolled` of the `derived` row of `by_arrival`. A walk reads it before its rows, and refuses a position before the day after it ([api.md#arrival](api.md#arrival)); when it moved while the walk read, the page is `503 index-incomplete`, and the client asks again; a rebuild reads only the rows with a later `ins`. A longer window takes back nothing that is gone: it grows from the day of the change (tests `rebuild::arrivals_keep_a_window`, `a_position_before_the_window_is_refused`).
 
 The read cost of an arrival page: [api.md#arrival](api.md#arrival), "Cost". Open: the chain time that `by_arrival` adds with fsync, measured before v0.4.
 
@@ -1209,7 +1211,7 @@ CREATE TABLE derived (                   -- one row per derived table: the check
   canon    integer NOT NULL DEFAULT 0,   -- relay map version the table was built with (data.md#canonical)
   canon_removed integer,                 -- oldest map version of the rows that a rebuild kept for removed months; NULL: none (statistics.md#rebuild)
   kept_months integer[] NOT NULL DEFAULT '{}',  -- months (YYYYMM) a monthly job keeps because their source was removed (statistics.md#month-kept)
-  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up)
+  rolled   integer NOT NULL DEFAULT 0,   -- insert day up to which rows are rolled up (statistics.md#roll-up); of by_arrival, up to which they are gone (data.md#arrival-window)
   state    text NOT NULL CHECK (state IN ('ok', 'rebuilding', 'failed')),
   updated  timestamptz NOT NULL
 );
@@ -1503,7 +1505,7 @@ Readers of this rule: [collect.md#start-stop-crash](collect.md#start-stop-crash)
 - `doctor` reads `invariant_day` (the sum of `value`, the days with `value > 0`, the last day checked), runs the two checks for each open day (every day after the last closed day: after an unclean stop of collect, several, and while collect has not started again it warns `collect-unclean-stop`, [cli.md#doctor](cli.md#doctor)), reads the two PostgreSQL checks and `system.detached_parts`, and answers in under 10 s (start value). Its `doctor/1` fields keep their names ([cli.md#doctor](cli.md#doctor)).
 - `doctor --full` runs the two checks over every closed day again, one partition at a time, with progress. Cost: about one read of the record (estimate: hours at 10 G events).
 
-The rule of each check, as `doctor` reads it for an open day *d* and with `--full` (each reads the rows with `ins = d`; the `ins` minmax index limits the read to their granules, and the other table is read by the keys of those rows, which its primary key limits to their granules). The pass gives the same counts:
+The rule of each check, as `doctor` reads it for an open day *d* and with `--full` (each reads the rows with `ins = d`; the `ins` minmax index leaves out only the granules with no row near that day, so on a month that is collected live it leaves out almost none, 0 of 21, and on an old month with a few late rows most, 785 of 970, measured; the other table is read by the keys of those rows, which its primary key limits to their granules). The pass gives the same counts:
 
 ```sql
 -- sightings_without_event: ids whose first sighting row is on day d and that have no body

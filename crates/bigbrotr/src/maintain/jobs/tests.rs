@@ -30,6 +30,7 @@ use prometheus_client::registry::Registry;
 
 use super::*;
 use crate::alerts::notify::tests::courier;
+use crate::config::ARRIVALS;
 use crate::maintain::tick::Maintain;
 use crate::maintain::tick::tests::{checked, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
@@ -69,7 +70,7 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        (keep, QuietHour::default()),
+        (keep, ARRIVALS, QuietHour::default()),
         None,
     );
     m
@@ -613,7 +614,7 @@ async fn with_table<'a>(
             ..checked()
         },
         facts.clone(),
-        (Keep::default(), QuietHour::default()),
+        (Keep::default(), ARRIVALS, QuietHour::default()),
         None,
     );
     m
@@ -904,7 +905,7 @@ async fn a_lost_lock_holds_back_no_alert() {
         url,
         checked(),
         no_target(),
-        (Keep::default(), QuietHour::default()),
+        (Keep::default(), ARRIVALS, QuietHour::default()),
         None,
     );
     collect(&db, 0, Bulk::MayStart, NOW).await;
@@ -1259,11 +1260,12 @@ async fn marked_days_close() {
 }
 
 // maintain::daily_jobs. Property: a maintain that starts at 08:54 UTC runs each daily job and the weekly scrub at once:
-// the relay map with one alias is loaded and the part snapshot written. Over the 24 h after it, each daily job runs
-// once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one transaction, and the relay map, which has
-// no change, is not loaded again. The job of the statistics runs at 00:15 UTC, once, for the checks of the insert day
-// that ended, and after it the rebuilds of the statistics tables, which have no row yet. Source of truth:
-// docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times), the `xmin` of the rows of
+// the relay map with one alias is loaded, the part snapshot written and the old weeks of `by_arrival` gone. Over the 24
+// h after it, each daily job runs once, at 03:00 UTC, and the scrub not: the part snapshot is replaced in one
+// transaction, and the relay map, which has no change, is not loaded again. The job of the statistics runs at 00:15
+// UTC, once, for the checks of the insert day that ended, and after it the rebuilds of the statistics tables, which
+// have no row yet. Source of truth: docs/spec/code.md#maintain-jobs and docs/spec/statistics.md#day-job (the times),
+// the `xmin` of the rows of
 // `part_snapshot`, `invariant_day`, the `SYSTEM RELOAD DICTIONARY` statements of `system.query_log`.
 #[tokio::test]
 async fn daily_jobs() {
@@ -1289,12 +1291,18 @@ async fn daily_jobs() {
     };
     const RELOAD: &str = "startsWith(query, 'SYSTEM RELOAD DICTIONARY')";
 
+    let old = "INSERT INTO by_arrival VALUES (1, 'aaaaaaaa', 1, 1, 'aaaa')";
+    db.clickhouse().query(old).execute().await.unwrap();
+
     let mut m = working(&db, no_target()).await;
     let (started, _) = until_idle(&mut m, NOW).await;
     assert_eq!(
         started,
         ["relay_map", "keep", "monthly", "compaction", "scrub"]
     );
+    let arrivals = "SELECT countIf(epoch = 1), uniqExact(id8) FROM by_arrival";
+    let arrivals: (u64, u64) = db.clickhouse().query(arrivals).fetch_one().await.unwrap();
+    assert_eq!(arrivals, (0, 10));
     assert_eq!(logged(&db, RELOAD).await.len(), 1);
     let first = snapshots(&db).await;
     assert_eq!(first.len(), 1);
@@ -1903,7 +1911,7 @@ async fn slice_size_from_shares() {
             db.postgres_url(),
             config,
             no_target(),
-            (Keep::default(), QuietHour::default()),
+            (Keep::default(), ARRIVALS, QuietHour::default()),
             None,
         );
         let k = jobs.with.k();
@@ -2448,7 +2456,7 @@ async fn text_index_follows_the_key() {
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
-        let keep = (Keep::default(), QuietHour::default());
+        let keep = (Keep::default(), ARRIVALS, QuietHour::default());
         let url = db.postgres_url();
         m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
     };
@@ -2515,7 +2523,7 @@ async fn search_memory_stop() {
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
-        let keep = (Keep::default(), QuietHour::default());
+        let keep = (Keep::default(), ARRIVALS, QuietHour::default());
         let url = db.postgres_url();
         m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
     };
