@@ -5,13 +5,14 @@
 use std::collections::{BTreeSet, HashMap};
 use std::fs::{self, File};
 use std::hash::{BuildHasher, RandomState};
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 
+use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::url::HIDDEN_PATH;
-use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Access, EventId, Kind, Method, RelayId};
+use bigbrotr_core::verify::{self, Reject};
+use bigbrotr_core::{Access, EventId, Kind, Method, PubKey, RelayId};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, ImportSighting};
 use clickhouse::query::{Query, RowCursor};
@@ -21,10 +22,12 @@ use sha2::{Digest, Sha256};
 
 use super::admit::{self, Admission};
 use super::dump::Dump;
-use super::registry::Address;
+use super::registry::{Address, is_name, placeholder_of};
 use super::rejects::Rejects;
 use super::report::Tally;
-use crate::io::folder::{FORMAT, FileEntry, MANIFEST, Manifest, seconds_of, sha256};
+use crate::io::folder::{
+    FORMAT, FileEntry, MANIFEST, Manifest, SIGNATURE, Source as Made, seconds_of, sha256,
+};
 use crate::io::{Error, Stop, time};
 use crate::stats::run::{self, Job};
 
@@ -48,6 +51,8 @@ pub(super) struct Source {
     pub(super) manifest: Manifest,
     /// SHA-256 of `MANIFEST.json`.
     pub(super) sha256: String,
+    /// `MANIFEST.sig` is there and is the signature of `MANIFEST.json` by `source.npub`.
+    pub(super) signed: bool,
 }
 
 impl Source {
@@ -85,16 +90,46 @@ impl Source {
         {
             return Err(refused("names no version of its software"));
         }
+        let maker = manifest.source.as_ref();
+        if !maker.is_none_or(is_source) {
+            return Err(refused(
+                "has a source that no export writes: a name of 1 to 64 characters on one line, an npub, a vantage and the \
+                 networks",
+            ));
+        }
+        let signed = signature(root, &bytes, maker.and_then(|of| of.named.npub.as_deref()))
+            .map_err(|why| self::refused(root, &why))?;
         Ok(Source {
             root: root.to_owned(),
             manifest,
             sha256: hex::encode(Sha256::digest(&bytes)),
+            signed,
         })
     }
 
-    /// The name of the installation that made the folder. This build does not read the `source` of a manifest.
-    pub(super) fn name() -> &'static str {
-        "unnamed"
+    /// The installation that made the folder, as `imports` names it: its name, else its npub, else `unnamed`
+    /// (docs/spec/data.md#import, "The source").
+    pub(super) fn name(&self) -> &str {
+        let named = self.manifest.source.as_ref().map(|source| &source.named);
+        named
+            .and_then(|of| of.name.as_deref().or(of.npub.as_deref()))
+            .unwrap_or(UNNAMED)
+    }
+
+    /// The npub of the key that signed the folder.
+    pub(super) fn signed_by(&self) -> Option<String> {
+        let source = self.manifest.source.as_ref().filter(|_| self.signed);
+        source.and_then(|source| source.named.npub.clone())
+    }
+
+    /// The URL of the placeholder relay of that installation: of its name when a URL can hold it, else of its npub.
+    pub(super) fn placeholder(&self) -> String {
+        let named = self.manifest.source.as_ref().map(|source| &source.named);
+        let name = named.and_then(|of| {
+            let name = of.name.as_deref().filter(|name| is_name(name));
+            name.or(of.npub.as_deref())
+        });
+        placeholder_of(name.unwrap_or(UNNAMED))
     }
 
     /// Proves the folder before anything is written: each file of the manifest is in it once, is no link, has the bytes
@@ -681,6 +716,64 @@ fn refused(root: &Path, why: &str) -> Error {
         reason: format!("{} is no whole export folder: {why}", root.display()),
         fix: "copy the folder again, or write it again: bigbrotr export".to_owned(),
     }
+}
+
+/// The word for an installation that states neither its name nor its key.
+const UNNAMED: &str = "unnamed";
+
+/// Whether an installation can state `source`: its texts go into the report, the `imports` row and the screen.
+fn is_source(source: &Made) -> bool {
+    let name = source.named.name.as_ref();
+    name.is_none_or(|n| (1..=64).contains(&n.chars().count()) && !n.chars().any(char::is_control))
+        && source
+            .named
+            .npub
+            .as_ref()
+            .is_none_or(|n| key_of(n).is_some())
+        && source.vantage.as_ref().is_none_or(|cell| is_word(cell))
+        && source.networks.len() <= 16
+        && source.networks.iter().all(|network| is_word(network))
+}
+
+/// The public key of an `npub1…`.
+fn key_of(npub: &str) -> Option<PubKey> {
+    match nip19::decode(npub) {
+        Ok(Input::Author(key)) if npub.starts_with("npub1") => Some(key),
+        _ => None,
+    }
+}
+
+/// Whether the folder is signed: `false` with no `MANIFEST.sig`. `Err`: the file is there and is not the signature of
+/// `manifest`, the bytes of `MANIFEST.json`, by the key `npub` that this one names.
+fn signature(root: &Path, manifest: &[u8], npub: Option<&str>) -> Result<bool, String> {
+    let path = root.join(SIGNATURE);
+    let unreadable = |e: std::io::Error| format!("its {SIGNATURE} cannot be read: {e}");
+    let meta = match fs::symlink_metadata(&path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+        meta => meta.map_err(unreadable)?,
+    };
+    let mut text = String::new();
+    if meta.is_file() {
+        // A signature is 128 digits and the end of its line.
+        let file = File::open(&path).map_err(unreadable)?;
+        file.take(200)
+            .read_to_string(&mut text)
+            .map_err(unreadable)?;
+    }
+    let mut sig = [0; 64];
+    let line = text.strip_suffix('\n').unwrap_or(&text);
+    hex::decode_to_slice(line, &mut sig).map_err(|_| {
+        format!("its {SIGNATURE} is no signature: one line of 128 hexadecimal digits")
+    })?;
+    let npub = npub.ok_or_else(|| {
+        format!("it has a {SIGNATURE}, and its {MANIFEST} names no npub to check it with")
+    })?;
+    if !key_of(npub).is_some_and(|key| verify::manifest(manifest, &key, &sig)) {
+        return Err(format!(
+            "its {SIGNATURE} is not the signature of its {MANIFEST} by {npub}: one of the two was changed"
+        ));
+    }
+    Ok(true)
 }
 
 /// A version or a commit: a text of the manifest that the plan prints.

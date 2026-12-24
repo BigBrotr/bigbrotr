@@ -37,9 +37,10 @@ use sha2::{Digest, Sha256};
 use tokio_postgres::Client;
 
 use crate::fixture::{
-    self, CUT, Dir, NOON, NOV, OCT, SECRET, Stored, close_day, command, exec, export, put_events,
-    put_sightings, stored,
+    self, CUT, Dir, Installation, NOON, NOV, NPUB, OCT, SECRET, Stored, close_day, command, exec,
+    export, export_of, put_events, put_sightings, stored,
 };
+use crate::rig::ONE;
 use crate::section;
 
 /// The limit of an event in these tests, and so of a line: 1 KiB more (docs/spec/config.md#event-size).
@@ -168,6 +169,39 @@ impl Here {
 
     pub(crate) fn file(&self, name: &str) -> PathBuf {
         self.dir.join(name)
+    }
+
+    /// Runs the statistics job until the table `deletion`, from which the marks come, holds the insert day of an import
+    /// that ran just now, as maintain does once that day has ended.
+    pub(crate) async fn close_today(&self) {
+        // as `migrate` leaves a database where collect never ran
+        let clean = "UPDATE collect_stop SET clean = true";
+        self.db.postgres().execute(clean, &[]).await.unwrap();
+        let done = "INSERT INTO derived (tbl, done_ins, epoch, canon, kept_months, state, updated) \
+                    VALUES ('deletion', $1, 1, 1, '{}', 'ok', now())";
+        self.db
+            .postgres()
+            .execute(done, &[&i32::from(CUT)])
+            .await
+            .unwrap();
+        let postgres_url = self.db.postgres_url();
+        let job = Job {
+            store: self.db.store(),
+            postgres_url: &postgres_url,
+            disk_free_min: DiskFreeMin::Bytes(1),
+            turns: None,
+        };
+        let tomorrow = SystemTime::now() + Duration::from_secs(86_400 + 900);
+        loop {
+            let report = Box::pin(day::run(job, tomorrow, ONE))
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(report.failed.is_empty(), "{:?}", report.failed);
+            if !report.waits {
+                return;
+            }
+        }
     }
 
     /// The rows of `rejects/<N>.jsonl` as `(row, reason, raw)`.
@@ -346,7 +380,7 @@ async fn round_trip() {
         )
         .await,
         [format!(
-            "(1,'export:unnamed','export',0,'export:unnamed:canon-1',{},{},{stated},0,'ended')",
+            "(1,'export:observatory','export',0,'export:observatory:canon-1',{},{},{stated},0,'ended')",
             events.len(),
             sightings.len()
         )]
@@ -620,11 +654,11 @@ async fn form_from_path() {
     }
     let (report, _) = here.import(&folder, None).await.unwrap();
     assert_eq!(
-        (report.import_id, report.source.as_str()),
-        (3, "export:unnamed")
+        (report.import_id, report.name.as_str()),
+        (3, "export:observatory")
     );
     let (report, _) = here.import(&pack(&dump), Some("x")).await.unwrap();
-    assert_eq!((report.import_id, report.source.as_str()), (4, "jsonl:x"));
+    assert_eq!((report.import_id, report.name.as_str()), (4, "jsonl:x"));
     assert_eq!(report.events.read, 1);
     assert!(!here.file("rejects").exists());
 }
@@ -1139,7 +1173,7 @@ async fn addresses_and_aliases() {
 // `rejects/`, with its file and its number, and never in the record; a kind at the level `skip` here is counted; a
 // `lean` row stays lean and a `meta` row meta, and none becomes richer. A sighting goes with its event, on the
 // address of the folder after the URL rules; one of an event that is not stored, or of an address that the rules
-// refuse, is left out and counted, and an event that no other sighting names gets one on `import:unnamed`. Source of
+// refuse, is left out and counted, and an event that no other sighting names gets one on `import:observatory`. Source of
 // truth: the rows written here, and SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rows_of_a_folder() {
@@ -1276,8 +1310,8 @@ async fn rows_of_a_folder() {
         .map(|e| on(e, "wss://a.example", "req", at))
         .to_vec();
     sightings.push(on(&other_form, "wss://h.example", "req", at));
-    sightings.push(on(&unseen, "import:unnamed", "import", NOON));
-    sightings.push(on(&refused_url, "import:unnamed", "import", NOON));
+    sightings.push(on(&unseen, "import:observatory", "import", NOON));
+    sightings.push(on(&refused_url, "import:observatory", "import", NOON));
     sightings.sort();
     assert_eq!(
         here.ch(
@@ -1558,7 +1592,7 @@ async fn wrong_lines_of_a_folder() {
     };
     let mut rows = vec![
         row(one, "wss://a.example", "req_auth", cut_end - 1),
-        row(two, "import:unnamed", "import", NOON),
+        row(two, "import:observatory", "import", NOON),
     ];
     rows.sort();
     assert_eq!(here.ch(SIGHTINGS).await, rows);
@@ -1618,7 +1652,7 @@ async fn public_folder() {
     }
     let shown = |rows: Vec<String>| -> Vec<String> {
         rows.into_iter()
-            .filter(|row| !row.contains("example/") && !row.contains("'import:unnamed'"))
+            .filter(|row| !row.contains("example/") && !row.contains("'import:observatory'"))
             .collect()
     };
     let there = complete.ch(SIGHTINGS).await;
@@ -1656,7 +1690,7 @@ async fn replaced_url_enters_no_registry() {
             .collect()
     };
     let pseudo = format!(
-        "('{}',{},1,'import:unnamed','import',{NOON})",
+        "('{}',{},1,'import:observatory','import',{NOON})",
         only.id(),
         only.event.created_at
     );
@@ -1672,9 +1706,155 @@ async fn replaced_url_enters_no_registry() {
 }
 
 /// Writes `manifest` over the one of `folder`.
+/// Writes `manifest` into `folder`, with no signature: nobody signed this one.
 fn tell(folder: &Path, manifest: &Value) {
     let text = serde_json::to_vec_pretty(manifest).unwrap();
     std::fs::write(folder.join("MANIFEST.json"), text).unwrap();
+    _ = std::fs::remove_file(folder.join("MANIFEST.sig"));
+}
+
+// Property: an import says whose evidence it holds. Its `imports` row and its report name the folder by the name of the
+// installation that made it, with no name by its npub, with neither as `unnamed`; the report has the `source` of the
+// manifest, and `signed` when the folder has a signature that verifies: the same folder without `MANIFEST.sig` is
+// imported with `signed` false. An event with no sighting gets one on the placeholder relay of that name, or of the npub
+// when a URL cannot hold the name. Source of truth: docs/spec/data.md#import ("The source"), and what each export got.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keeps_source() {
+    let (there, dir) = origin().await;
+    let unseen = fixture::events()[0].id();
+    let sql = format!("DELETE FROM sightings WHERE id = unhex('{unseen}')");
+    exec(&there, &sql).await;
+    let folder = exported(&there, &dir).await;
+    let [at, sig] = ["MANIFEST.json", "MANIFEST.sig"].map(|name| folder.join(name));
+    let whole = manifest_of(&folder);
+    let here = Here::new().await;
+    let (key, npub) = (fixture::key(), Some(NPUB));
+    for (n, (name, npub, signed, export_name, placeholder)) in (1..).zip([
+        (
+            Some("observatory"),
+            npub,
+            true,
+            "observatory",
+            "observatory",
+        ),
+        (
+            Some("observatory"),
+            npub,
+            false,
+            "observatory",
+            "observatory",
+        ),
+        (Some("My Lab, Rome"), npub, true, "My Lab, Rome", NPUB),
+        (Some("My Lab"), None, false, "My Lab", "unnamed"),
+        (None, npub, true, NPUB, NPUB),
+        (None, None, false, "unnamed", "unnamed"),
+    ]) {
+        if n > 1 {
+            let mut manifest = whole.clone();
+            manifest["source"]["name"] = json!(name);
+            manifest["source"]["npub"] = json!(npub);
+            // another manifest is another source
+            manifest["created_ms"] = json!(NOON + n);
+            tell(&folder, &manifest);
+            if signed {
+                let bytes = std::fs::read(&at).unwrap();
+                std::fs::write(&sig, hex::encode(key.sign_manifest(&bytes).unwrap())).unwrap();
+            }
+        }
+        let (report, said) = here.import(&folder, None).await.unwrap();
+        let export_name = format!("export:{export_name}");
+        assert_eq!((&report.name, report.signed), (&export_name, signed));
+        assert!(
+            said.contains(&format!("✓ {export_name} is import {n}")),
+            "{said}"
+        );
+        let of_plan = match signed {
+            true => format!("signed ✓ by the key\n          {NPUB}\n"),
+            false => "not signed: nothing proves who made it\n".to_owned(),
+        };
+        assert!(said.contains(&of_plan), "{said}");
+        let source = report.source.unwrap();
+        assert_eq!(source.named.name.as_deref(), name);
+        assert_eq!(source.named.npub.as_deref(), npub);
+        assert_eq!(source.networks, ["clearnet"]);
+        let row = format!(
+            "SELECT concat(source, '|', toString(relay)) FROM imports FINAL WHERE id = {n}"
+        );
+        let relay = format!("SELECT id::text FROM relay WHERE url = 'import:{placeholder}'");
+        let relay = &here.pg(&relay).await[0];
+        assert_eq!(here.ch(&row).await, [format!("{export_name}|{relay}")]);
+    }
+}
+
+// Property: a folder with a `MANIFEST.sig` that does not hold is refused before a number is taken, so there is no
+// `imports` row: one other byte in the manifest or in the signature, a signature by another key than the one of
+// `source.npub`, an `npub` that is no key or not there, a file that is no signature, a link. No message holds a text of
+// the two files but an npub that is one. Source of truth: one change each to a signed folder that is imported when it is
+// whole.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bad_signature_refused() {
+    let (there, dir) = origin().await;
+    let folder = exported(&there, &dir).await;
+    let here = Here::new().await;
+    let [at, sig] = ["MANIFEST.json", "MANIFEST.sig"].map(|name| folder.join(name));
+    let (whole, signature) = (
+        std::fs::read_to_string(&at).unwrap(),
+        std::fs::read_to_string(&sig).unwrap(),
+    );
+    let other = bigbrotr_core::sign::Signer::from_secret([7; 32]).unwrap();
+    let other = hex::encode(other.sign_manifest(whole.as_bytes()).unwrap());
+    let not_by = format!("is not the signature of its MANIFEST.json by {NPUB}");
+    let no_signature = "its MANIFEST.sig is no signature";
+    let changed = signature.replace(
+        &signature[..1],
+        if signature.starts_with('0') { "1" } else { "0" },
+    );
+    let half_npub = format!("\"npub\": \"{}\"", &NPUB[..40]);
+    let npub = format!("\"npub\": \"{NPUB}\"");
+    let cases = [
+        (
+            whole.replacen("0.4.0", "0.4.1", 1),
+            signature.clone(),
+            not_by.as_str(),
+        ),
+        (whole.clone(), changed, &not_by),
+        (whole.clone(), other, &not_by),
+        (
+            whole.replace(&npub, &half_npub),
+            signature.clone(),
+            "has a source that no export writes",
+        ),
+        (
+            whole.replace(&npub, "\"npub\": null"),
+            signature.clone(),
+            "names no npub to check it with",
+        ),
+        (whole.clone(), String::new(), no_signature),
+        (whole.clone(), "\u{1b}[31m".repeat(40), no_signature),
+        (
+            whole.clone(),
+            signature.trim_end().to_owned() + "00\n",
+            no_signature,
+        ),
+    ];
+    for (manifest, signature, says) in cases {
+        std::fs::write(&at, manifest).unwrap();
+        std::fs::write(&sig, signature).unwrap();
+        let message = refused(here.import(&folder, None).await);
+        assert!(message.contains(says), "{says}: {message}");
+        assert!(!message.contains('\u{1b}'), "{message:?}");
+    }
+    std::fs::write(&at, &whole).unwrap();
+    std::fs::remove_file(&sig).unwrap();
+    std::os::unix::fs::symlink("/etc/hostname", &sig).unwrap();
+    let message = refused(here.import(&folder, None).await);
+    assert!(message.contains(no_signature), "{message}");
+    assert_eq!(here.numbers().await, 0);
+    assert_eq!(here.ch("SELECT source FROM imports FINAL").await, [""; 0]);
+
+    std::fs::remove_file(&sig).unwrap();
+    std::fs::write(&sig, signature).unwrap();
+    assert!(here.import(&folder, None).await.unwrap().0.signed);
 }
 
 /// Puts `bytes` in the place of the file `n` of the manifest, which then names them.
@@ -2230,14 +2410,14 @@ async fn second_ctrl_c_keeps_the_locators() {
     }
 }
 
-/// The export of `events`, each with its relay of `RELAYS`, 8, the relay `import:unnamed`, or 9, an address that the URL
+/// The export of `events`, each with its relay of `RELAYS`, 8, the relay `import:observatory`, or 9, an address that the URL
 /// rules refuse; 0: it has no sighting.
 pub(crate) async fn folder_of(events: &[(Stored, u32)]) -> (Dir, PathBuf) {
     let there = fixture::empty().await;
     name_placeholder(&there).await;
     exec(
         &there,
-        "INSERT INTO relays VALUES (8, 'import:unnamed', 'import', 0, 1, 0, 0, 'import:1'), \
+        "INSERT INTO relays VALUES (8, 'import:observatory', 'import', 0, 1, 0, 0, 'import:1'), \
          (9, 'wss://user@h.example/', 'clearnet', 1, 1, 0, 0, 'seed')",
     )
     .await;
@@ -2272,7 +2452,7 @@ fn seen_on(relay: u32, method: &'static str) -> fixture::Seen {
 
 // Property: `written` and `placeholder` of a folder are the sightings that the record holds with `src` = N, those of the
 // folder and those that the import gave to an event with none of its own or of collect; so also when two files of the
-// folder hold the same rows, and after `--again`, when the folder has sightings on `import:unnamed` itself and an event
+// folder hold the same rows, and after `--again`, when the folder has sightings on `import:observatory` itself and an event
 // got a live sighting between the two runs. The `imports` row has their sum. Source of truth: the rows written here, and
 // SQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2468,7 +2648,9 @@ fn prints_the_examples() {
         import_id: 1,
         what: What::Folder {
             bytes: 27_000_000_000,
+            made_by: "observatory".to_owned(),
             written_by: "0.4.0 (3f9c2ab)".to_owned(),
+            signed_by: Some(NPUB.to_owned()),
             events: 41_220_318,
             sightings: 402_881_940,
             relays: relays.clone(),
@@ -2484,8 +2666,10 @@ fn prints_the_examples() {
         format: ReportFormat::V1,
         ok: true,
         import_id: 1,
-        source: "export:unnamed".to_owned(),
+        name: "export:observatory".to_owned(),
         sha256: format!("7d1e{}09c2", "0".repeat(56)),
+        source: None,
+        signed: true,
         started_ms,
         ended_ms: started_ms + millis(2, 51, 0),
         stop: stop.clone(),
@@ -2523,7 +2707,8 @@ fn prints_the_examples() {
     let of_file = Report {
         ok: false,
         import_id: 2,
-        source: "jsonl:archive-2024".to_owned(),
+        name: "jsonl:archive-2024".to_owned(),
+        signed: false,
         ended_ms: started_ms + millis(0, 14, 2),
         events: Events {
             read: 9_882_410,
@@ -2571,6 +2756,8 @@ fn prints_the_examples() {
         import_id: u16::MAX,
         what: What::Folder {
             bytes: large * 1000,
+            made_by: "x".repeat(64),
+            signed_by: Some(NPUB.to_owned()),
             written_by: "0".repeat(46),
             events: large,
             sightings: large,

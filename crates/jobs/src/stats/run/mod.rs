@@ -163,7 +163,12 @@ pub(crate) async fn removed(job: Job<'_>, what: &[&str]) -> Result<Vec<(u32, u64
 
 /// `sql` on the bulk door with its parameters, not sent yet. A `?` of the SQL stays a `?`: the values of a job
 /// statement have names.
-fn open(store: &Store, sql: &str, params: Params<'_>, kind: &str) -> Result<Query, Error> {
+pub(crate) fn open(
+    store: &Store,
+    sql: &str,
+    params: Params<'_>,
+    kind: &str,
+) -> Result<Query, Error> {
     let query = store.job_query(&sql.replace('?', "??"), kind)?;
     Ok(params
         .iter()

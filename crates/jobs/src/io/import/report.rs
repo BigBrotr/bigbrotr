@@ -10,6 +10,7 @@ use bigbrotr_store::writer::BlockAck;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::io::folder::Source;
 use crate::io::time;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -26,10 +27,15 @@ pub struct Report {
     pub ok: bool,
     /// N: every sighting of the import has it.
     pub import_id: u16,
-    /// What was read: `export:<name>` for an export folder, `jsonl:<name>` for a file.
-    pub source: String,
+    /// What was read, as every answer names this import: `export:<name>` for an export folder, `jsonl:<name>` for a file.
+    pub name: String,
     /// SHA-256 of the `MANIFEST.json` of a folder, or of the file.
     pub sha256: String,
+    /// The installation that made the folder, as its manifest states it; `null` for a file, and when it states none.
+    pub source: Option<Source>,
+    /// `true` when `MANIFEST.sig` of the folder is the signature of its `MANIFEST.json` by the key `source.npub`: then the
+    /// holder of that key made the folder. `false` for a folder with no signature, and for a file.
+    pub signed: bool,
     pub started_ms: i64,
     pub ended_ms: i64,
     /// Whether a person may stop the import, and what a stop leaves.
@@ -252,7 +258,7 @@ impl fmt::Display for Report {
         writeln!(
             f,
             "✓ {} is import {} · {}",
-            self.source,
+            self.name,
             self.import_id,
             span(self.ended_ms.saturating_sub(self.started_ms))
         )?;

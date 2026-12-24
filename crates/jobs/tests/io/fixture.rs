@@ -6,7 +6,6 @@ use std::process::Command;
 use std::time::SystemTime;
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::doc::Source;
 use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_jobs::io::Error;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Run, Said};
@@ -15,6 +14,7 @@ use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::disk::DiskFreeMin;
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 use bigbrotr_store::testkit::TempDb;
+use nostr::prelude::FromBech32 as _;
 
 const DAY_S: u64 = 86_400;
 /// The insert days: 2026-12-09, the cut of the fixture, which is closed; a day before it; and the running day.
@@ -31,7 +31,8 @@ pub(crate) const OCT: u64 = 1_791_000_000;
 
 /// The secret of a relay URL: a path that gives access.
 pub(crate) const SECRET: &str = "wss://b.example/7f3a9c51d2e84b06a1c5f09e3d7b2846";
-/// The npub of the example key of NIP-19.
+/// The example key pair of NIP-19: the identity key of the fixture, and its npub.
+const SECRET_KEY: &str = "67dea2ed018072d675f5415ecfaed7d2597555e202d85b3d65ea4e58d2d92ffa";
 pub(crate) const NPUB: &str = "npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg";
 /// The relay URLs by id. 2 is an alias of 1; 4 stands for the source of an import; 5 enters after the cut.
 pub(crate) const RELAYS: [(u32, &str, &str); 5] = [
@@ -705,22 +706,21 @@ pub(crate) fn command(out: &Path) -> ExportCmd {
 
 /// Who runs the installation, as `[identity]` and the key file say it.
 pub(crate) struct Installation {
-    pub(crate) source: Source,
+    pub(crate) name: Option<&'static str>,
+    pub(crate) signer: Option<Signer>,
     pub(crate) licence: Option<&'static str>,
     networks: Vec<String>,
 }
 
 impl Installation {
     pub(crate) fn of(
-        name: Option<&str>,
-        npub: Option<&str>,
+        name: Option<&'static str>,
+        signer: Option<Signer>,
         licence: Option<&'static str>,
     ) -> Installation {
         Installation {
-            source: Source {
-                name: name.map(str::to_owned),
-                npub: npub.map(str::to_owned),
-            },
+            name,
+            signer,
             licence,
             networks: vec!["clearnet".to_owned()],
         }
@@ -732,7 +732,8 @@ impl Installation {
             version: "0.4.0",
             commit: "3f9c2ab",
             site: "https://bigbrotr.com",
-            source: &self.source,
+            name: self.name,
+            signer: self.signer.as_ref(),
             licence: self.licence,
             networks: &self.networks,
             now_ms,
@@ -740,9 +741,68 @@ impl Installation {
     }
 }
 
+/// The identity key of the fixture, as its key file gives it.
+pub(crate) fn key() -> Signer {
+    let mut secret = [0; 32];
+    hex::decode_to_slice(SECRET_KEY, &mut secret).unwrap();
+    Signer::from_secret(secret).unwrap()
+}
+
+/// `Verify(pk, m, sig)` of BIP-340 in whole numbers, by its text: no secp256k1 library is in it.
+const BIP340: &str = r#"
+import hashlib, sys
+p = 2**256 - 2**32 - 977
+n = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+G = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798,
+     0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+def add(a, b):
+    if a is None: return b
+    if b is None: return a
+    if a[0] == b[0] and a[1] != b[1]: return None
+    if a == b: k = 3 * a[0] * a[0] * pow(2 * a[1], p - 2, p) % p
+    else: k = (b[1] - a[1]) * pow(b[0] - a[0], p - 2, p) % p
+    x = (k * k - a[0] - b[0]) % p
+    return (x, (k * (a[0] - x) - a[1]) % p)
+def mul(a, k):
+    r = None
+    while k:
+        if k & 1: r = add(r, a)
+        a, k = add(a, a), k >> 1
+    return r
+def tagged(tag, m):
+    t = hashlib.sha256(tag).digest()
+    return hashlib.sha256(t + t + m).digest()
+pk, sig = (bytes.fromhex(x) for x in sys.argv[1:3])
+m = hashlib.sha256(open(sys.argv[3], "rb").read()).digest()
+x, r, s = (int.from_bytes(b, "big") for b in (pk, sig[:32], sig[32:]))
+y = pow((pow(x, 3, p) + 7) % p, (p + 1) // 4, p)
+assert len(sig) == 64 and x < p and r < p and s < n and y * y % p == (pow(x, 3, p) + 7) % p
+P = (x, y if y % 2 == 0 else p - y)
+e = int.from_bytes(tagged(b"BIP0340/challenge", sig[:32] + pk + m), "big") % n
+R = add(mul(G, s), mul(P, n - e))
+print("true" if R is not None and R[1] % 2 == 0 and R[0] == r else "false")
+"#;
+
+/// Whether `MANIFEST.sig` of `folder` signs the SHA-256 of its `MANIFEST.json` by the key `npub`, by `BIP340`.
+pub(crate) fn sig_holds(folder: &Path, npub: &str) -> bool {
+    let sig = std::fs::read_to_string(folder.join("MANIFEST.sig")).unwrap();
+    let sig = sig.strip_suffix('\n').unwrap();
+    assert!(sig.len() == 128 && !sig.contains('\n'), "{sig:?}");
+    let Ok(nostr::prelude::Nip19::Pubkey(key)) = nostr::prelude::Nip19::from_bech32(npub) else {
+        panic!("{npub} is no npub");
+    };
+    let out = Command::new("python3")
+        .args(["-c", BIP340, &key.to_hex(), sig])
+        .arg(folder.join("MANIFEST.json"))
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    String::from_utf8(out.stdout).unwrap().trim() == "true"
+}
+
 /// The installation of the fixture.
 pub(crate) fn observatory() -> Installation {
-    Installation::of(Some("observatory"), Some(NPUB), Some("CC0-1.0"))
+    Installation::of(Some("observatory"), Some(key()), Some("CC0-1.0"))
 }
 
 /// `export` of the installation `of`.

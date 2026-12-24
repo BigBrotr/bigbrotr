@@ -136,8 +136,12 @@ pub struct Plan {
 pub enum What {
     Folder {
         bytes: u64,
+        /// The installation that made it, by its name, else by its npub.
+        made_by: String,
         /// The version of the software that wrote it.
         written_by: String,
+        /// The npub of the key whose signature the folder has.
+        signed_by: Option<String>,
         events: u64,
         sightings: u64,
         relays: Relays,
@@ -227,7 +231,7 @@ impl ImportCmd {
         let source = self.source(run.max_event_size).await?;
         let key = match &source {
             Source::Folder(export) => Key {
-                name: format!("export:{}", Export::name()),
+                name: format!("export:{}", export.name()),
                 sha256: export.sha256.clone(),
             },
             Source::File(dump, name) => Key {
@@ -398,7 +402,9 @@ impl ImportCmd {
         match source {
             Source::Folder(export) => What::Folder {
                 bytes: export.manifest.files.iter().map(|f| f.bytes).sum(),
+                made_by: export.name().to_owned(),
                 written_by: export.written_by(),
+                signed_by: export.signed_by(),
                 events: export.rows("events"),
                 sightings: export.rows("sightings"),
                 relays: found.counts.clone(),
@@ -593,8 +599,13 @@ impl<'s> Work<'s> {
             format: ReportFormat::V1,
             ok: events.rejected == 0,
             import_id: self.number.get(),
-            source: self.progress.source.name.clone(),
+            name: self.progress.source.name.clone(),
             sha256: self.progress.source.sha256.clone(),
+            source: match source {
+                Source::Folder(export) => export.manifest.source.clone(),
+                Source::File(..) => None,
+            },
+            signed: matches!(source, Source::Folder(export) if export.signed),
             started_ms: self.progress.started_ms,
             ended_ms,
             stop: may_stop(),
@@ -643,7 +654,7 @@ impl<'s> Work<'s> {
         let job = self.run.job;
         let open: HashSet<String> = export.open_urls(job).await?.into_iter().collect();
         let relays = registry::enter(pg, self.number, found, &open, self.run.now_ms).await?;
-        let placeholder = registry::placeholder_of(Export::name());
+        let placeholder = export.placeholder();
         let addresses = export.rows("relays");
         said(Said::Progress {
             phase: "relays",
@@ -961,7 +972,9 @@ impl fmt::Display for Plan {
         match &self.what {
             What::Folder {
                 bytes,
+                made_by,
                 written_by,
+                signed_by,
                 events,
                 sightings,
                 relays,
@@ -973,7 +986,12 @@ impl fmt::Display for Plan {
                     "source    export folder · {} · {MANIFEST} ✓",
                     size(*bytes)
                 )?;
+                writeln!(f, "          from {made_by}")?;
                 writeln!(f, "          written by bigbrotr {written_by}")?;
+                match signed_by {
+                    Some(npub) => writeln!(f, "          signed ✓ by the key\n          {npub}")?,
+                    None => writeln!(f, "          not signed: nothing proves who made it")?,
+                }
                 writeln!(
                     f,
                     "          events {} · sightings {} · relay URLs {}",

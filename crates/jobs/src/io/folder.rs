@@ -8,6 +8,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc;
+use bigbrotr_core::sign::Signer;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,6 +16,8 @@ use sha2::{Digest, Sha256};
 
 pub const FORMAT: &str = "bigbrotr.export/1";
 pub const MANIFEST: &str = "MANIFEST.json";
+/// The signature of `MANIFEST.json`: one line of hex (docs/spec/data.md#export).
+pub const SIGNATURE: &str = "MANIFEST.sig";
 
 /// The months of the two partitions of `created_at` that are no month (docs/spec/data.md#conventions).
 pub(super) const BEFORE_2020: &str = "1970-01";
@@ -76,7 +79,7 @@ pub struct Software {
 }
 
 /// The installation that made the folder, and from where it observed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Source {
     #[serde(flatten)]
     pub named: doc::Source,
@@ -244,8 +247,74 @@ const IMPORT_ID: Column = col(
     "The import run that brought the row; NULL: the installation saw it itself.",
 );
 
+/// The columns of a signed event, and the keys of its line in a JSONL folder.
+const EVENT: &[Column] = &[
+    ID,
+    col(
+        "pubkey",
+        "VARCHAR",
+        "Public key of the author, lower-case hex.",
+    ),
+    KIND,
+    CREATED_AT,
+    col(
+        "tags",
+        "VARCHAR[][]",
+        "The tags; at level meta only the tags that the level keeps.",
+    ),
+    col(
+        "content",
+        "VARCHAR",
+        "The content; NULL unless level = full.",
+    ),
+    col(
+        "sig",
+        "VARCHAR",
+        "Signature, lower-case hex; zeros at level meta.",
+    ),
+    col(
+        "level",
+        "VARCHAR",
+        "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
+    ),
+    col(
+        "content_bytes",
+        "UINTEGER",
+        "Bytes of content as received, at every level.",
+    ),
+    INSERT_DAY,
+    col(
+        "deletion_requested",
+        "BOOLEAN",
+        "The author asked to delete it (kind 5) up to the cut of the folder.",
+    ),
+    col(
+        "expired",
+        "BOOLEAN",
+        "Its expiration tag (NIP-40) is at or before the last second of the cut.",
+    ),
+    col(
+        "vanish_requested",
+        "BOOLEAN",
+        "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder.",
+    ),
+];
+const EVENT_LINE: &[Column] = &[
+    ID,
+    col(
+        "pubkey",
+        "VARCHAR",
+        "Public key of the author, lower-case hex.",
+    ),
+    CREATED_AT,
+    KIND,
+    col("tags", "VARCHAR[][]", "The tags."),
+    col("content", "VARCHAR", "The content."),
+    col("sig", "VARCHAR", "Signature, lower-case hex."),
+];
+
 /// The tables of a folder, in the order in which `export` writes them.
-pub const TABLES: [Table; 8] = [
+pub const TABLES: [Table; 9] = [
     Table {
         name: "relays",
         what: "One row per relay URL of the registry, with its state at the cut.",
@@ -654,70 +723,16 @@ pub const TABLES: [Table; 8] = [
         name: "events",
         what: "One row per event id.",
         monthly: true,
-        parquet: &[
-            ID,
-            col(
-                "pubkey",
-                "VARCHAR",
-                "Public key of the author, lower-case hex.",
-            ),
-            KIND,
-            CREATED_AT,
-            col(
-                "tags",
-                "VARCHAR[][]",
-                "The tags; at level meta only the tags that the level keeps.",
-            ),
-            col(
-                "content",
-                "VARCHAR",
-                "The content; NULL unless level = full.",
-            ),
-            col(
-                "sig",
-                "VARCHAR",
-                "Signature, lower-case hex; zeros at level meta.",
-            ),
-            col(
-                "level",
-                "VARCHAR",
-                "Storage level: full keeps everything, lean drops content, meta also drops sig and the tags but d and expiration.",
-            ),
-            col(
-                "content_bytes",
-                "UINTEGER",
-                "Bytes of content as received, at every level.",
-            ),
-            INSERT_DAY,
-            col(
-                "deletion_requested",
-                "BOOLEAN",
-                "The author asked to delete it (kind 5) up to the cut of the folder.",
-            ),
-            col(
-                "expired",
-                "BOOLEAN",
-                "Its expiration tag (NIP-40) is at or before the last second of the cut.",
-            ),
-            col(
-                "vanish_requested",
-                "BOOLEAN",
-                "The author asked every relay to delete all until then (NIP-62) up to the cut of the folder.",
-            ),
-        ],
-        jsonl: Some(&[
-            ID,
-            col(
-                "pubkey",
-                "VARCHAR",
-                "Public key of the author, lower-case hex.",
-            ),
-            CREATED_AT,
-            KIND,
-            col("tags", "VARCHAR[][]", "The tags."),
-            col("content", "VARCHAR", "The content."),
-            col("sig", "VARCHAR", "Signature, lower-case hex."),
-        ]),
+        parquet: EVENT,
+        jsonl: Some(EVENT_LINE),
+    },
+    Table {
+        name: "requests",
+        what: "One row per request to delete (kind 5) or to vanish (kind 62) that is no row of `events`, because the \
+               filter leaves it out, and that names an event of the filter: a mark rests on it.",
+        monthly: false,
+        parquet: EVENT,
+        jsonl: Some(EVENT_LINE),
     },
     Table {
         name: "sightings",
@@ -1118,13 +1133,14 @@ impl Folder {
         Ok(())
     }
 
-    /// Writes the text files, `SHA256SUMS` and, last, `manifest` with the list of the files. `readme` makes `README.md`
-    /// of the manifest.
+    /// Writes the text files, `SHA256SUMS` and, last, `manifest` with the list of the files, before it its signature by
+    /// `signer`. `readme` makes `README.md` of the manifest.
     pub(super) fn finish(
         mut self,
         form: Form,
         mut manifest: Manifest,
         readme: impl FnOnce(&Manifest) -> String,
+        signer: Option<&Signer>,
     ) -> io::Result<Manifest> {
         for (name, text) in [
             ("README.md", readme(&manifest)),
@@ -1145,6 +1161,9 @@ impl Folder {
         manifest.files = std::mem::take(&mut self.files);
         let mut text = serde_json::to_string_pretty(&manifest)?;
         text.push('\n');
+        if let Some(sig) = signer.and_then(|signer| signer.sign_manifest(text.as_bytes())) {
+            self.text(SIGNATURE, &format!("{}\n", hex::encode(sig)))?;
+        }
         // Under another name until its last byte is on the disk: a manifest that is there is whole.
         let part = self.root.join("MANIFEST.json.part");
         write_synced(&part, &text)?;

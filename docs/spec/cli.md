@@ -801,7 +801,10 @@ One command, `import <path>`, and the path says the form: a folder with a `MANIF
 ```
 /srv/bigbrotr $ ./bigbrotr import ./export-staging
 source    export folder · 27.0 GB · MANIFEST.json ✓
+          from observatory
           written by bigbrotr 0.4.0 (3f9c2ab)
+          signed ✓ by the key
+          npub10elfcs4fr0l0r8af98jlmgdh9c8tcxjvz9qkw038js35mp4dma8qzvjptg
           events 41,220,318 · sightings 402,881,940 · relay URLs 2,310
 import    number 1 · every row gets src = 1 · shown as imported, never
           as local
@@ -905,8 +908,9 @@ $ ./bigbrotr export --kinds 1,6,7 --month 2027-05 --out ./exports/notes-2027-05
 plan      filter kinds 1, 6, 7 · all relays
           created_at 2027-05-01 → 2027-05-31 (UTC), both days included
           levels as stored (an export never adds content)
-          kinds 5 and 62 left out: read with a later folder, an event of
-          this one shows no deletion or vanish request made after the cut
+          kinds 5 and 62 left out: read with a later folder,
+          an event of this one shows no deletion or vanish request that
+          entered after the cut
           format parquet
           cut rows inserted up to insert day 2027-06-20
           412,330 rows entered after it and are in no folder:

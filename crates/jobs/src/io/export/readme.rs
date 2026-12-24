@@ -225,10 +225,10 @@ fn limits(manifest: &Manifest, form: Form) -> Vec<String> {
              got in full only after that cut is not in this folder. A new export with no `--after` has it."
                 .to_owned(),
         );
-        limits.extend(super::no_requests(&manifest.filter).map(|kinds| {
+        limits.extend(super::no_requests(&manifest.filter).map(|left_out| {
             format!(
-                "The filter leaves out {kinds}, so with the folders before this one an event does not show a deletion \
-                 or vanish request that entered after their cut."
+                "The filter leaves out {left_out}, so with the folders before this one an event of theirs does not show \
+                 a deletion or vanish request that entered after their cut."
             )
         }));
     }

@@ -9,6 +9,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use bigbrotr_core::Level;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_jobs::io::export::{Done, ExportCmd, Said};
 use bigbrotr_jobs::io::folder::{self, Form, Manifest};
 use bigbrotr_jobs::io::{Error, Name};
@@ -29,6 +30,7 @@ use crate::fixture::{
     Stored, TODAY, close_day, command, day, duckdb, exec, export, export_beside, export_of, files,
     has_duckdb, observatory, put_events, put_sightings, rows, sorted, stored, sums_hold,
 };
+use crate::import;
 use crate::rig::{B, DAY, Ev, ONE, Rig, T, after as end_of};
 use crate::schema;
 use crate::views::{self, DEC, LAST, author, id, read, record_of};
@@ -1996,7 +1998,8 @@ async fn manifest_is_a_dataset() {
     let out = dir.join("whole");
     let whole = export(&db, command(&out)).await.unwrap().0.unwrap();
     let source = whole.source.clone().unwrap();
-    assert_eq!(source.named, observatory().source);
+    assert_eq!(source.named.name.as_deref(), Some("observatory"));
+    assert_eq!(source.named.npub.as_deref(), Some(NPUB));
     assert_eq!(source.vantage.as_deref(), Some("u0"));
     assert_eq!(source.networks, ["clearnet"]);
     assert_eq!(whole.licence.as_deref(), Some("CC0-1.0"));
@@ -2172,12 +2175,12 @@ async fn readme_from_manifest() {
 async fn no_name_no_licence() {
     let db = fixture::record().await;
     let dir = Dir::new(&db);
-    for (name, npub, starts) in [
-        ("key", Some(NPUB), NPUB),
-        ("nothing", None, "unnamed installation"),
+    for (name, signer, npub, starts) in [
+        ("key", Some(fixture::key()), Some(NPUB), NPUB),
+        ("nothing", None, None, "unnamed installation"),
     ] {
         let out = dir.join(name);
-        let of = Installation::of(None, npub, None);
+        let of = Installation::of(None, signer, None);
         let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
         let text = std::fs::read_to_string(out.join("MANIFEST.json")).unwrap();
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
@@ -2193,6 +2196,67 @@ async fn no_name_no_licence() {
         );
         valid(&out);
     }
+}
+
+// Property: `MANIFEST.sig` is the BIP-340 signature of the SHA-256 of `MANIFEST.json` by the key that `source.npub`
+// names, in both forms of a folder; it is no signature of a manifest with one other byte. `SHA256SUMS` does not list it.
+// With no key file there is no `MANIFEST.sig` and `npub` is null. Source of truth: BIP-340 by its text (`sig_holds`).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manifest_signature_verifies() {
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    for format in [Form::Parquet, Form::Jsonl] {
+        let out = dir.join(format.as_str());
+        let cmd = ExportCmd {
+            format,
+            ..command(&out)
+        };
+        let manifest = export(&db, cmd).await.unwrap().0.unwrap();
+        assert_eq!(manifest.source.unwrap().named.npub.as_deref(), Some(NPUB));
+        assert!(fixture::sig_holds(&out, NPUB));
+        sums_hold(&out);
+        let sums = std::fs::read_to_string(out.join("SHA256SUMS")).unwrap();
+        assert!(!sums.contains("MANIFEST"), "{sums}");
+
+        let at = out.join("MANIFEST.json");
+        let text = std::fs::read_to_string(&at).unwrap();
+        std::fs::write(&at, text.replacen("0.4.0", "0.4.1", 1)).unwrap();
+        assert!(!fixture::sig_holds(&out, NPUB));
+    }
+    let out = dir.join("none");
+    let of = Installation::of(Some("observatory"), None, None);
+    let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
+    assert_eq!(manifest.source.unwrap().named.npub, None);
+    assert!(!out.join("MANIFEST.sig").exists());
+}
+
+// Property: two exports of one cut at one instant have the same bytes of `MANIFEST.json` and of `MANIFEST.sig`: one
+// manifest has one signature. The key that signs is the one that names the installation: another key gives another npub
+// and a signature that this one verifies. Source of truth: `sig_holds`, and the npub of the secret 7 by the `nostr` crate.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn signature_of_the_key_that_names() {
+    use nostr::prelude::{Keys, SecretKey, ToBech32 as _};
+
+    let db = fixture::record().await;
+    let dir = Dir::new(&db);
+    let bytes = |name: &str| {
+        let folder = dir.join(name);
+        ["MANIFEST.json", "MANIFEST.sig"].map(|file| std::fs::read(folder.join(file)).unwrap())
+    };
+    for name in ["one", "two"] {
+        export(&db, command(&dir.join(name))).await.unwrap();
+    }
+    assert_eq!(bytes("one"), bytes("two"));
+
+    let secret = [7; 32];
+    let npub = Keys::new(SecretKey::from_slice(&secret).unwrap()).public_key();
+    let npub = npub.to_bech32().unwrap();
+    let signer = Signer::from_secret(secret).unwrap();
+    let of = Installation::of(Some("observatory"), Some(signer), Some("CC0-1.0"));
+    let out = dir.join("other");
+    let manifest = export_of(&db, command(&out), &of).await.unwrap().0.unwrap();
+    assert_eq!(manifest.source.unwrap().named.npub, Some(npub.clone()));
+    assert!(fixture::sig_holds(&out, &npub) && !fixture::sig_holds(&out, NPUB));
 }
 
 /// The columns of the statistics files, a Float64 as both engines print it.
@@ -3377,4 +3441,185 @@ async fn private_plan_names_public() {
             .collect::<Vec<_>>()
     });
     assert_eq!(one, other);
+}
+
+// Property: a folder holds, beside the events of its filter, each request of the record that a mark of these events rests
+// on and that the filter leaves out: by id, by address, to vanish from every relay or from some; of another month, or of
+// a kind that the filter does not name. Not one by another author, one before the version or the event, one about an event
+// outside the filter or on another relay, or one that entered after the cut. So an import into an empty installation has
+// each mark of the source once its first day is closed. A delta has the requests of its own events. Source of truth: the rules of docs/spec/data.md#current-state on the rows
+// that this test writes, each with what it does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn requests_of_its_marks() {
+    let db = fixture::empty().await;
+    let dir = Dir::new(&db);
+    let later = OCT + 62 * 86_400;
+    let address = |key: u8, d: &str| {
+        let author = hex::encode(stored(key, 0, 1, &[], "", CUT).event.pubkey.0);
+        format!("30023:{author}:{d}")
+    };
+    let note = stored(1, NOV, 1, &[], "by id", CUT).deleted();
+    let article = stored(1, NOV + 3, 30_023, &[&["d", "x"]], "by address", CUT).deleted();
+    let newer = stored(1, NOV + 4, 30_023, &[&["d", "y"]], "after the request", CUT);
+    let gone = Stored {
+        vanish_requested: true,
+        ..stored(2, NOV + 5, 1, &[], "from every relay", CUT)
+    };
+    let from_one = stored(3, NOV + 6, 1, &[], "from one relay", CUT);
+    let kept = stored(4, NOV + 7, 1, &[], "asked by nobody", CUT);
+    let elsewhere = stored(6, NOV + 8, 1, &[], "on another relay", CUT).deleted();
+    let of_october = stored(1, OCT, 1, &[], "outside the window", CUT);
+    let events = [&note, &article, &newer, &gone, &from_one, &kept, &elsewhere];
+
+    let request = |key, at, tags: &[&[&str]], ins| stored(key, at, 5, tags, "", ins);
+    let all: &[&[&str]] = &[&["relay", "ALL_RELAYS"]];
+    let by_id = request(1, later, &[&["e", &note.id()]], CUT);
+    let of_another_kind = request(1, NOV + 9, &[&["e", &note.id()]], CUT);
+    let by_address = request(1, later + 1, &[&["a", &address(1, "x")]], CUT);
+    let of_elsewhere = request(6, later + 2, &[&["e", &elsewhere.id()]], CUT);
+    let vanish = stored(2, later + 3, 62, all, "", CUT);
+    let vanish_from = stored(3, later + 4, 62, &[&["relay", "wss://a.example"]], "", CUT);
+    let after_the_cut = request(4, later + 5, &[&["e", &kept.id()]], TODAY);
+    let late = stored(4, NOV + 20, 1, &[], "entered after its request", TODAY).deleted();
+    let of_late = request(4, later + 6, &[&["e", &late.id()]], CUT);
+    let named = [
+        &by_id,
+        &of_another_kind,
+        &by_address,
+        &of_elsewhere,
+        &vanish,
+        &vanish_from,
+    ];
+    let others = [
+        &request(5, later, &[&["e", &kept.id()]], CUT),
+        &request(1, OCT, &[&["a", &address(1, "y")]], CUT),
+        &request(
+            1,
+            later,
+            &[&["e", &of_october.id()], &["e", "no id"], &["a"], &[]],
+            CUT,
+        ),
+        &stored(4, OCT, 62, all, "", CUT),
+        &after_the_cut,
+        &of_october,
+        &late,
+        &of_late,
+    ];
+    let record: Vec<Stored> = [&events[..], &named[..], &others[..]]
+        .concat()
+        .into_iter()
+        .cloned()
+        .collect();
+    put_events(&db, &record).await;
+    let seen: Vec<(&Stored, Seen)> = record
+        .iter()
+        .map(|e| {
+            let relay = if e.id() == elsewhere.id() { 3 } else { 1 };
+            let at = i64::from(e.ins) * 86_400_000;
+            (
+                e,
+                Seen {
+                    relay,
+                    method: "req",
+                    src: 0,
+                    at,
+                    ins: e.ins,
+                },
+            )
+        })
+        .collect();
+    put_sightings(&db, &seen).await;
+    close_day(&db, CUT).await;
+    let ids = |of: &[&Stored]| sorted(of.iter().map(|e| e.id()).collect());
+    let of_folder = |folder: &Path, table: &str| {
+        let sql = format!(
+            "SELECT id FROM read_parquet('{table}/**/*.parquet', hive_partitioning = false)"
+        );
+        sorted(rows(folder, &sql))
+    };
+    let export_to = async |name: &str, relay: Option<&str>, format: Form| {
+        let out = dir.join(name);
+        let cmd = ExportCmd {
+            kinds: vec![1, 30_023],
+            month: Some("2026-11".to_owned()),
+            relay: relay.map(str::to_owned),
+            format,
+            ..command(&out)
+        };
+        let (manifest, said) = export(&db, cmd).await.unwrap();
+        let manifest = manifest.unwrap();
+        valid(&out);
+        (out, manifest, said)
+    };
+
+    let (base, manifest, said) = export_to("base", None, Form::Parquet).await;
+    assert_eq!(of_folder(&base, "events"), ids(&events));
+    assert_eq!(of_folder(&base, "requests"), ids(&named));
+    assert_eq!(manifest.tables["requests"].rows, count(named.len()));
+    assert!(
+        said.contains(&format!("requests  {} rows · ", named.len())),
+        "{said}"
+    );
+    let (one, ..) = export_to("one", Some("wss://a.example"), Form::Parquet).await;
+    let on_a: Vec<&Stored> = named
+        .into_iter()
+        .filter(|e| e.id() != of_elsewhere.id())
+        .collect();
+    assert_eq!(of_folder(&one, "requests"), ids(&on_a));
+    let (as_lines, ..) = export_to("lines", None, Form::Jsonl).await;
+    let lines = lines(&as_lines, "requests").into_iter().map(|(_, line)| {
+        let line: serde_json::Value = serde_json::from_str(&line).unwrap();
+        line["id"].as_str().unwrap().to_owned()
+    });
+    assert_eq!(sorted(lines.collect()), ids(&named));
+
+    // the marks of the source, by hand, on the installation that imports, once its first day is closed
+    let marks = |of: &Stored| {
+        format!(
+            "{} {} {}",
+            of.id(),
+            of.deletion_requested,
+            of.vanish_requested
+        )
+    };
+    let expected = sorted(events.map(marks).to_vec());
+    let sql = "SELECT concat(id, ' ', ifNull(toString(deletion_requested), '-'), ' ', ifNull(toString(vanish_requested), '-')) FROM bb_event \
+               WHERE kind IN (1, 30023)";
+    for folder in [&base, &as_lines] {
+        let here = import::Here::new().await;
+        let (report, _) = here.import(folder, None).await.unwrap();
+        assert!(report.ok, "{report:?}");
+        assert!(here.ch(sql).await.iter().all(|line| line.ends_with("- -")));
+        here.close_today().await;
+        assert_eq!(here.ch(sql).await, expected, "{}", folder.display());
+    }
+
+    // a delta has the request of an event that entered since, also one that is older than the event; the one that names
+    // an event of the folder before is in neither, which the README says
+    close_day(&db, TODAY).await;
+    let cmd = ExportCmd {
+        kinds: vec![1, 30_023],
+        month: Some("2026-11".to_owned()),
+        after: Some(base.join("MANIFEST.json")),
+        ..command(&dir.join("delta"))
+    };
+    let (_, said) = fixture::export_at(&db, cmd, NOON + 86_400_000)
+        .await
+        .unwrap();
+    let says = "kinds 5 and 62 left out: read with a later folder,";
+    assert!(said.contains(says), "{said}");
+    let readme = std::fs::read_to_string(dir.join("delta/README.md")).unwrap();
+    assert!(
+        readme.contains("an event of theirs does not show a deletion"),
+        "{readme}"
+    );
+    assert_eq!(of_folder(&dir.join("delta"), "events"), [late.id()]);
+    assert_eq!(of_folder(&dir.join("delta"), "requests"), [of_late.id()]);
+    let both = "SELECT concat(id, ' ', deletion_requested, ' ', vanish_requested) FROM bb.event";
+    let mut expected: Vec<String> = events.map(marks).to_vec();
+    expected.push(marks(&late));
+    assert_eq!(
+        sorted(over(&dir.join(""), &["base", "delta"], both)),
+        sorted(expected)
+    );
 }

@@ -3,6 +3,7 @@
 
 mod cut;
 mod readme;
+mod requests;
 mod rows;
 mod stats;
 
@@ -11,9 +12,12 @@ use std::fmt;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use bigbrotr_core::doc::{Source as Named, thousands};
+use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::shell_word;
+use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{self, HIDDEN_PATH, hide_path};
 use bigbrotr_store::governor::{self, Bulk};
 use bigbrotr_store::ops::stop::Stop as MayStop;
@@ -22,7 +26,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use self::rows::{Rows, SOURCES, Select, Source};
+use self::requests::Session;
+use self::rows::{REQUESTS, Rows, SOURCES, Select, Source};
 use super::folder::{
     self, Coverage, Cut, FORMAT, Filter, Folder, Form, LeftOut, MANIFEST, Manifest, Period,
     Sessions, Software, TableFiles, extension,
@@ -75,8 +80,10 @@ pub struct Run<'s> {
     pub commit: &'s str,
     /// The home page of the software, for `README.md`.
     pub site: &'s str,
-    /// `[identity] name`, and the npub of the identity key file.
-    pub source: &'s Named,
+    /// `[identity] name`.
+    pub name: Option<&'s str>,
+    /// The identity key: it signs the manifest, and its public part names the installation there. `None`: no key file.
+    pub signer: Option<&'s Signer>,
     /// `[identity] licence`.
     pub licence: Option<&'s str>,
     /// The networks that collect reads.
@@ -264,11 +271,13 @@ impl ExportCmd {
             job,
             last_prune,
             folder,
+            asked: requests::can_lack(&select).then(|| Arc::new(Session::new())),
             select,
             form: self.format,
             tables: BTreeMap::new(),
             imports: BTreeSet::new(),
         };
+        let asked = work.asked.clone();
         let done = async {
             // First, because a rebuild of a table that begins before its last file stops the export.
             let (rows, files) = work.stats(&epochs).await?;
@@ -279,16 +288,26 @@ impl ExportCmd {
             });
             // Before the files, because the last look at the prunes is at the end of the last table: a prune that begins
             // after it takes nothing from the folder.
-            let left_out = match self.format {
-                Form::Jsonl => {
-                    let [.., events, _] = &SOURCES;
-                    work.left_out(events, &months).await?
-                }
-                Form::Parquet => Vec::new(),
-            };
+            let [.., events, asking, _] = &SOURCES;
+            let mut left_out = BTreeMap::new();
+            if self.format == Form::Jsonl {
+                let selects = work.selects(events, &months);
+                work.left_out(events, &selects, &mut left_out).await?;
+            }
             let coverage = coverage(job, &work.select).await?;
+            if let Some(asked) = &work.asked {
+                asked.begin(job).await?;
+            }
             for source in &SOURCES {
                 let selects = work.selects(source, &months);
+                if source.table.name == asking.table.name
+                    && let Some(asked) = &work.asked
+                {
+                    asked.end(job).await?;
+                    if self.format == Form::Jsonl {
+                        work.left_out(source, &selects, &mut left_out).await?;
+                    }
+                }
                 let (rows, files) = work.table(source, selects).await?;
                 said(Said::Table {
                     name: source.table.name,
@@ -297,7 +316,7 @@ impl ExportCmd {
                 });
             }
             if self.format == Form::Jsonl {
-                said(Said::LeftOut(&left_out));
+                said(Said::LeftOut(&left_out.into_iter().collect::<Vec<_>>()));
             }
             if cut::map(job).await? != canon {
                 return Err(Stop::Text(
@@ -315,7 +334,12 @@ impl ExportCmd {
             let clickhouse: Vec<String> =
                 run::rows(job, "SELECT version()", &[], "export.clickhouse").await?;
             let source = folder::Source {
-                named: run.source.clone(),
+                named: Named {
+                    name: run.name.map(str::to_owned),
+                    npub: run
+                        .signer
+                        .map(|signer| nip19::encode(&Input::Author(signer.public_key()))),
+                },
                 vantage: vantage(job, work.select.as_of).await?,
                 networks: run.networks.to_vec(),
             };
@@ -356,7 +380,16 @@ impl ExportCmd {
             };
             manifest.cite = Some(readme::cite(&manifest));
             let readme = |of: &Manifest| readme::readme(of, self.format, run.site);
-            Ok(folder.finish(self.format, manifest, readme)?)
+            Ok(folder.finish(self.format, manifest, readme, run.signer)?)
+        };
+        let done = async {
+            let Some(asked) = &asked else {
+                return done.await;
+            };
+            tokio::select! {
+                done = done => done,
+                never = asked.keep(job) => match never {},
+            }
         };
         let manifest = done.await.map_err(|stop: Stop| Error::Failed {
             reason: format!("export stopped: {stop}"),
@@ -453,6 +486,7 @@ impl ExportCmd {
             as_of: 0,
             public: self.public,
             own: Vec::new(),
+            session: None,
         };
         Ok((filter, select))
     }
@@ -514,6 +548,8 @@ struct Work<'s> {
     last_prune: u64,
     folder: Folder,
     select: Select,
+    /// Holds the requests that name an event of the files so far, when the filter can leave one out.
+    asked: Option<Arc<Session>>,
     form: Form,
     tables: BTreeMap<String, TableFiles>,
     imports: BTreeSet<u16>,
@@ -566,6 +602,11 @@ impl Work<'_> {
             for span in source.spans(self.job, &select).await? {
                 for file in source.files(self.job, &span, self.form).await? {
                     self.file(source, &folder, n, &span, Some(&file)).await?;
+                    if name == "events"
+                        && let Some(asked) = &self.asked
+                    {
+                        asked.add(self.job, source, &span, self.form, &file).await?;
+                    }
                     self.imports
                         .extend(file.srcs.iter().filter(|src| **src != 0));
                     total.rows += file.rows;
@@ -588,7 +629,11 @@ impl Work<'_> {
     fn selects(&self, source: &Source, months: &Months) -> Vec<(String, Select)> {
         let name = source.table.name;
         if !source.table.monthly {
-            return vec![(name.to_owned(), self.select.clone())];
+            let mut select = self.select.clone();
+            if name == REQUESTS {
+                select.session = self.asked.clone();
+            }
+            return vec![(name.to_owned(), select)];
         }
         let ids: BTreeSet<&str> = months
             .iter()
@@ -627,13 +672,23 @@ impl Work<'_> {
         let mut part = self
             .folder
             .file(format!("{folder}/part-{n:04}.{}", extension(form)))?;
-        let kind = format!("export.{}", source.stored());
+        let kind = format!("export.{}", source.label());
         let written = match form {
-            Form::Parquet => write(self.job, &sql, &params, &kind, "Parquet", &mut part).await?,
+            Form::Parquet => {
+                write(self.job, select, &sql, &params, &kind, "Parquet", &mut part).await?
+            }
             Form::Jsonl => {
                 let mut packed = zstd::Encoder::new(&mut part, zstd::DEFAULT_COMPRESSION_LEVEL)?;
-                let written =
-                    write(self.job, &sql, &params, &kind, "JSONEachRow", &mut packed).await?;
+                let written = write(
+                    self.job,
+                    select,
+                    &sql,
+                    &params,
+                    &kind,
+                    "JSONEachRow",
+                    &mut packed,
+                )
+                .await?;
                 packed.finish()?;
                 written
             }
@@ -665,15 +720,19 @@ impl Work<'_> {
         }
     }
 
-    /// The rows of `events` that are no signed event, by level.
-    async fn left_out(&self, events: &Source, months: &Months) -> Result<Vec<(String, u64)>, Stop> {
-        let mut levels: BTreeMap<String, u64> = BTreeMap::new();
-        for (_, select) in self.selects(events, months) {
-            for (level, rows) in events.levels(self.job, &select).await? {
+    /// Adds the rows of `selects` that are no signed event, by level.
+    async fn left_out(
+        &self,
+        source: &Source,
+        selects: &[(String, Select)],
+        levels: &mut BTreeMap<String, u64>,
+    ) -> Result<(), Stop> {
+        for (_, select) in selects {
+            for (level, rows) in source.levels(self.job, select).await? {
                 *levels.entry(level).or_default() += rows;
             }
         }
-        Ok(levels.into_iter().collect())
+        Ok(())
     }
 }
 
@@ -681,6 +740,7 @@ impl Work<'_> {
 /// the statement has ended (`wait_end_of_query`), so the count is there and a statement that fails writes nothing.
 async fn write(
     job: Job<'_>,
+    select: &Select,
     sql: &str,
     params: run::Params<'_>,
     kind: &str,
@@ -693,15 +753,12 @@ async fn write(
             source,
         })
     };
-    let query = job
-        .store
-        .job_query(&sql.replace('?', "??"), kind)
-        .map_err(crate::Error::from)?;
-    let query = params
-        .iter()
-        .fold(query, |query, (name, value)| query.param(name, value))
-        .with_setting("wait_end_of_query", "1");
+    let query = run::open(job.store, sql, params, kind)?.with_setting("wait_end_of_query", "1");
     let _turn = run::may_start(job).await;
+    let (query, _alone) = match &select.session {
+        Some(session) => (session.of(query), Some(session.alone().await)),
+        None => (query, None),
+    };
     let mut answer = query.fetch_bytes(format).map_err(failed)?;
     while let Some(bytes) = answer.next().await.map_err(failed)? {
         out.write_all(&bytes)?;
@@ -901,8 +958,11 @@ async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64,
         ..select.clone()
     };
     let mut rows = 0;
-    // A relay has no insert day: it is known or not.
-    for source in SOURCES.iter().filter(|s| s.table.name != "relays") {
+    // A relay has no insert day: it is known or not. A request outside the filter is no row of it.
+    for source in &SOURCES {
+        if ["relays", REQUESTS].contains(&source.table.name) {
+            continue;
+        }
         rows += source.count(job, &select, form).await?;
     }
     Ok(rows)
@@ -1008,11 +1068,11 @@ impl fmt::Display for Plan {
             f,
             "          levels as stored (an export never adds content)"
         )?;
-        if let Some(kinds) = no_requests(&self.filter) {
+        if let Some(left_out) = no_requests(&self.filter) {
             writeln!(
                 f,
-                "          {kinds} left out: read with a later folder, an event of\n          this one shows no deletion \
-                 or vanish request made after the cut"
+                "          {left_out} left out: read with a later folder,\n          an event of this one shows no \
+                 deletion or vanish request that\n          entered after the cut"
             )?;
         }
         writeln!(f, "          format {}", self.form.as_str())?;
@@ -1082,16 +1142,24 @@ impl fmt::Display for Plan {
     }
 }
 
-/// The kinds of a deletion and of a vanish request that a filter leaves out: the marks of an event over several folders
-/// come from them.
-fn no_requests(filter: &Filter) -> Option<&'static str> {
-    let kinds = filter.kinds.as_ref()?;
-    match (kinds.contains(&5), kinds.contains(&62)) {
+/// What a filter leaves out of the requests to delete and to vanish that a later folder brings: the marks of an event over
+/// several folders come from them, and each folder has only those that name its own events.
+fn no_requests(filter: &Filter) -> Option<String> {
+    let of_kinds = |kinds: &Vec<u16>| match (kinds.contains(&5), kinds.contains(&62)) {
         (true, true) => None,
-        (false, true) => Some("kind 5"),
-        (true, false) => Some("kind 62"),
-        (false, false) => Some("kinds 5 and 62"),
-    }
+        (false, true) => Some("kind 5".to_owned()),
+        (true, false) => Some("kind 62".to_owned()),
+        (false, false) => Some("kinds 5 and 62".to_owned()),
+    };
+    let of_window = |until: u64| match time::whole_days(0, until) {
+        true => format!("requests dated after {}", time::date(until / time::DAY_S)),
+        false => format!("requests dated after {}", time::instant(until)),
+    };
+    let kinds = filter.kinds.as_ref().and_then(of_kinds);
+    kinds.or(filter.until.map(of_window)).or(filter
+        .relay
+        .as_ref()
+        .map(|_| "requests on other relays".to_owned()))
 }
 
 /// A filter in words: its kinds and its relay, and its window.
