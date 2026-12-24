@@ -14,7 +14,7 @@ use bigbrotr_core::{EventId, Kind, KindPolicy, Level};
 use bigbrotr_store::Error;
 use bigbrotr_store::chain::{Clock, Wall};
 use bigbrotr_store::config_log::policy;
-use bigbrotr_store::lookup::{self, EventRelayFilter, LookupError};
+use bigbrotr_store::lookup::{self, EventRelayFilter, FirstRelays, Head, LookupError, Plan, Seen};
 use bigbrotr_store::pg::rows::job::Raises;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
@@ -129,7 +129,83 @@ fn kinds_of(key: &str) -> String {
     )
 }
 
+/// An event that `Query::event_found` found. Its parts are two reads for a caller that puts them side by side, both in the
+/// time of its one request: `Query::event_seen` and `Query::event_marked`.
+pub struct FoundEvent {
+    head: Head,
+    rest: Rest,
+}
+
+/// What `input` names, for the problem of an event that is not found.
+fn sought(input: &Input) -> Sought {
+    match input {
+        Input::Address(_) => Sought::Coordinate,
+        _ => Sought::Event,
+    }
+}
+
+impl FoundEvent {
+    fn refused(&self, e: LookupError) -> ReadError {
+        let fix = vec![USE_SQL.to_owned()];
+        refused(e, Sought::Event, Some(self.rest.budget), fix)
+    }
+
+    /// The key of the author, in hex.
+    pub fn pubkey(&self) -> &str {
+        &self.head.doc().event.pubkey
+    }
+}
+
+/// Where an event was seen: the parts of its document that say so, and its first relays.
+pub struct SeenEvent {
+    parts: Seen,
+    pub relays: FirstRelays,
+}
+
+impl SeenEvent {
+    /// The document of `Query::event`, from `doc`, that of `Query::event_marked`, and the first relays.
+    pub fn complete(self, mut doc: EventDoc) -> (EventDoc, FirstRelays) {
+        self.parts.fill(&mut doc);
+        (doc, self.relays)
+    }
+}
+
 impl Query {
+    /// The event of `event` before its parts are read (`FoundEvent`).
+    pub async fn event_found(
+        &self,
+        input: &Input,
+        at_ms: Option<i64>,
+        budget: Budget,
+    ) -> Result<FoundEvent, ReadError> {
+        self.is_open(input)?;
+        let rest = Rest::of(budget);
+        let head = lookup::event_head(self.door(rest), input, at_ms, Wall.now_ms()).await;
+        let refused = |e| refused(e, sought(input), Some(budget), vec![USE_SQL.to_owned()]);
+        let head = head.map_err(|e| self.of_id(refused(e)))?;
+        Ok(FoundEvent { head, rest })
+    }
+
+    /// Where the event was seen, with its first `limit` relays, whatever their word, as `event_relays` gives them.
+    pub async fn event_seen(&self, found: &FoundEvent, limit: u16) -> Result<SeenEvent, ReadError> {
+        let FoundEvent { head, rest } = found;
+        let seen = lookup::event_seen(self.door(*rest), head, rows(limit)?).await;
+        let (parts, relays) = seen.map_err(|e| self.of_id(found.refused(e)))?;
+        Ok(SeenEvent {
+            parts,
+            relays: self.give(relays),
+        })
+    }
+
+    /// The document of the event with its marks and its references, without the parts of `event_seen`.
+    pub async fn event_marked(&self, found: &FoundEvent) -> Result<EventDoc, ReadError> {
+        let mut doc = found.head.doc().clone();
+        let by_key = found.head.plan() == Plan::Address;
+        let whole = self.complete(&mut doc, by_key, found.rest).await;
+        whole.map_err(|e| self.of_id(found.refused(e)))?;
+        Ok(doc)
+    }
+
     /// One event by id or address (`bigbrotr event`, `GET /v1/events/{id}`), with its presence at `at_ms`, by default
     /// `as_of`. An id that is not found is `404` with `id_index` complete, else `503 index-incomplete`; an unknown
     /// address is always `404`, as its body comes from the key of `events`. `references` is `null`, and
@@ -141,16 +217,19 @@ impl Query {
         budget: Budget,
     ) -> Result<EventDoc, ReadError> {
         let rest = Rest::of(budget);
-        let what = match input {
-            Input::Address(_) => Sought::Coordinate,
-            _ => Sought::Event,
+        self.is_open(input)?;
+        let refused = |e| {
+            self.of_id(refused(
+                e,
+                sought(input),
+                Some(budget),
+                vec![USE_SQL.to_owned()],
+            ))
         };
-        let refused = |e| self.of_id(refused(e, what, Some(budget), vec![USE_SQL.to_owned()]));
-        if matches!(input, Input::Address(coordinate) if self.hides(coordinate.kind)) {
-            return Err(ReadError::RestrictedKind);
-        }
-        let found = lookup::event(self.door(rest), input, at_ms, Wall.now_ms()).await;
-        let mut doc = found.map_err(refused)?.doc;
+        let mut doc = lookup::event(self.door(rest), input, at_ms, Wall.now_ms())
+            .await
+            .map_err(refused)?
+            .doc;
         // An address finds its event by the key of `events`, also while `id_index` lacks it.
         let by_key = matches!(input, Input::Address(_));
         let whole = self.complete(&mut doc, by_key, rest).await;
@@ -322,13 +401,19 @@ impl Query {
         ] {
             *mark = self.requested(found, kind, periods);
             if mark.is_none() {
-                let word = self.not_known(kind);
-                doc.missing.0.push((field.to_owned(), word));
+                doc.missing
+                    .0
+                    .push((field.to_owned(), self.unmarked(found, kind)));
             }
         }
-        for (field, mark, kind) in [
-            ("deletion_request", marks.deletion_requested, DELETION),
-            ("vanish_request", marks.vanish_requested, VANISH),
+        for (field, mark, found, kind) in [
+            (
+                "deletion_request",
+                marks.deletion_requested,
+                deletion,
+                DELETION,
+            ),
+            ("vanish_request", marks.vanish_requested, vanish, VANISH),
         ] {
             let request = match mark {
                 Some(true) => self.request(&doc.event, kind, rest).await?,
@@ -339,7 +424,7 @@ impl Query {
                 let word = match mark {
                     // the job has read it, and the record has it no more, or without its tags
                     Some(_) => MissingWord::NotMeasured,
-                    None => self.not_known(kind),
+                    None => self.unmarked(found, kind),
                 };
                 doc.missing.0.push((field.to_owned(), word));
             } else if kind == DELETION {
@@ -411,6 +496,16 @@ impl Query {
         periods: &Periods,
     ) -> Option<bool> {
         found.filter(|is_requested| *is_requested || self.has_tags(kind, periods))
+    }
+
+    /// Why the mark by a request of the kind `kind` is not known, with what the statistics job has: it has not closed a
+    /// day, or some request has no tags.
+    fn unmarked(&self, found: Option<bool>, kind: u16) -> MissingWord {
+        if found.is_none() && self.keeps_tags(kind) {
+            MissingWord::NotYet
+        } else {
+            self.not_known(kind)
+        }
     }
 
     /// The marks that are `null` in some item of a page, with the reason that they share.

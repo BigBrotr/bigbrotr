@@ -91,12 +91,12 @@ impl Place {
 }
 
 impl Author<'_> {
-    /// The place of the key, with the counts of a document whose last closed insert day is `day` when there is no run. A
+    /// The place of the key of `doc`, whose last closed insert day is `day`: the cut of the counts when there is no run. A
     /// one-time key has none: it is in no author statistic.
     pub(super) async fn place(
         &self,
         day: Option<u16>,
-        one_time_key: bool,
+        doc: &AuthorDoc,
         failed: impl Fn(LookupError) -> ReadError,
     ) -> Result<Place, ReadError> {
         let runs = if self.q.ranks {
@@ -121,20 +121,22 @@ impl Author<'_> {
         let periods = self.rest.within(self.q.periods(self.rest)).await;
         let periods = &periods.map_err(&failed)?;
         let counts = match run.map(|run| run.as_of).or(day) {
-            Some(cut) if !one_time_key => {
+            _ if doc.one_time_key => Err(MissingWord::NotMeasured),
+            Some(cut) => {
                 let from = ranked.as_ref().map(|(_, counted)| *counted);
-                let counts = self.counts(cut, run.is_some(), from, periods);
+                let counts = self.counts(cut, run.is_some(), from, doc.events.is_some(), periods);
                 self.fitting(counts).await.map_err(&failed)?
             }
-            _ => Err(MissingWord::NotMeasured),
+            None => Err(MissingWord::NotYet),
         };
         let follows_change = match day {
-            Some(day) if !one_time_key => {
+            _ if doc.one_time_key => Err(MissingWord::NotMeasured),
+            Some(day) => {
                 let change = self.follows_change(day, periods);
                 let change = self.fitting(change).await.map_err(&failed)?;
                 change.flatten()
             }
-            _ => Err(MissingWord::NotMeasured),
+            None => Err(MissingWord::NotYet),
         };
         let mut missing = Vec::new();
         let counts = match counts {
@@ -215,12 +217,14 @@ impl Author<'_> {
     }
 
     /// The counts at the end of the insert day `cut`, and the word of each that is not known. `ranked` has them for a
-    /// key of the graph; a key that the run left out can have followers when it was a one-time key at the cut.
+    /// key of the graph; a key that the run left out can have followers when it was a one-time key at the cut. With
+    /// `has_events` false every event of the key came after the last closed day, so none of its own is counted yet.
     async fn counts(
         &self,
         cut: u16,
         is_of_a_run: bool,
         ranked: Option<Counted>,
+        has_events: bool,
         periods: &Periods,
     ) -> Result<(AuthorCounts, Vec<(&'static str, MissingWord)>), LookupError> {
         let key = &self.key;
@@ -264,7 +268,7 @@ impl Author<'_> {
             }
             is_known.then_some(n)
         };
-        let counts = AuthorCounts {
+        let mut counts = AuthorCounts {
             as_of: date(cut.into()),
             followers: known("counts.followers", FOLLOWS, counted.followers),
             muted_by: known("counts.muted_by", MUTES, muted_by),
@@ -275,6 +279,15 @@ impl Author<'_> {
             reactions_recd: known("counts.reactions_recd", REACTION, counted.reactions_recd),
             first_created_at: Some(counted.first_ca).filter(|first| *first != NONE),
         };
+        if !has_events {
+            for (field, own) in [
+                ("counts.reports_sent", &mut counts.reports_sent),
+                ("counts.notes", &mut counts.notes),
+                ("counts.replies", &mut counts.replies),
+            ] {
+                words.extend(own.take().map(|_| (field, MissingWord::NotYet)));
+            }
+        }
         Ok((counts, words))
     }
 

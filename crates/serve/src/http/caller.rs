@@ -13,7 +13,7 @@ use axum::http::{HeaderMap, HeaderValue, header};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::CallerLimits;
+use bigbrotr_core::doc::{CallerLimits, SearchSurface};
 use bigbrotr_query::live::{Arrivals, Position};
 use bigbrotr_query::{Budget, Filter, Installation, Query, RowCount, meta};
 
@@ -174,7 +174,7 @@ impl App {
     }
 
     pub(crate) async fn has_search(&self) -> Result<bool, Problem> {
-        Ok(self.read.has_search().await?)
+        Ok(self.read.search_state().await? != SearchSurface::Disabled)
     }
 
     pub(crate) fn limits(&self) -> Limits {
@@ -325,6 +325,17 @@ impl Caller {
             .await?;
         *visit.pass() = Some(pass);
         Ok(())
+    }
+
+    /// The results of two reads of this request (`Shares::both`).
+    pub(crate) fn both<A, B>(
+        &self,
+        first: impl Future<Output = A>,
+        second: impl Future<Output = B>,
+    ) -> impl Future<Output = (A, B)> {
+        // on the heap: a page holds both reads
+        let (first, second) = (Box::pin(first), Box::pin(second));
+        self.visit.shares.both(self.has_token(), first, second)
     }
 
     /// Takes a place among the requests at once of its address, and no slot (`Unread`).

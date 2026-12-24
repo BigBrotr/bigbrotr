@@ -4,6 +4,7 @@
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::Sought;
 use bigbrotr_core::kinds::RESTRICTED;
+use bigbrotr_core::nip19::Input;
 
 use crate::{Filter, Query, ReadError};
 
@@ -35,6 +36,16 @@ impl Query {
     /// Whether this caller gets no event of `kind`.
     pub(crate) fn hides(&self, kind: Kind) -> bool {
         self.whole.is_some() && kind.is_restricted()
+    }
+
+    /// Refuses a coordinate of a kind that is hidden from this caller: its kind stands in it, so the refusal tells nothing.
+    pub(crate) fn is_open(&self, input: &Input) -> Result<(), ReadError> {
+        match input {
+            Input::Address(coordinate) if self.hides(coordinate.kind) => {
+                Err(ReadError::RestrictedKind)
+            }
+            _ => Ok(()),
+        }
     }
 
     /// `e`, the answer for an id, as this caller gets it: without a token an id that nothing has and the id of a hidden

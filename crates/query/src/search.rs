@@ -184,10 +184,10 @@ impl Query {
         }
     }
 
-    /// Whether the installation has a search, also while its index is built.
-    pub async fn has_search(&self) -> Result<bool, ReadError> {
+    /// Whether the search of the words of the events can run now.
+    pub async fn search_state(&self) -> Result<SearchSurface, ReadError> {
         let index = self.text_index().await?;
-        Ok(index.is_some_and(|i| i.state != SearchSurface::Disabled))
+        Ok(index.map_or(SearchSurface::Disabled, |index| index.state))
     }
 
     /// The text index as maintain last said it; `None` while search is off, or before the first tick of maintain.

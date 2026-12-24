@@ -139,7 +139,7 @@ async fn relay_doors_equal_lookup() {
     // no job has run, and no session asked for history
     let nothing = Collections {
         missing: ["events_30d", "days", "seen_on_no_other"]
-            .map(|field| (field, MissingWord::NotMeasured))
+            .map(|field| (field, MissingWord::NotYet))
             .to_vec(),
         ..Collections::default()
     };

@@ -79,7 +79,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
             _ => None,
         };
         let why = if newest.is_none() {
-            Some(MissingWord::NotMeasured)
+            Some(MissingWord::NotYet)
         } else if unread.is_some() {
             unread
         } else if with_items.contains(word) && !of_census {
@@ -88,11 +88,13 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
             cause(source, source.kinds)
         };
         let now = now(&log, built);
-        // the number of a question that cannot be answered is missing with it
+        // The number of a question that cannot be answered is missing with it. Once the log has a day, a number that it
+        // does not have is of periods with no event: no later day is sure to bring it.
         let no_now = built.headline.filter(|_| now.is_none() && why.is_none());
-        let no_now = no_now.map(|(_, args)| {
-            let word = cause(source, &kinds_of(args)).unwrap_or(MissingWord::NotMeasured);
-            (format!("{}.now", built.question.word()), word)
+        let no_now = no_now.and_then(|(_, args)| {
+            let word = cause(source, &kinds_of(args));
+            let word = word.or(log.is_empty().then_some(MissingWord::NotYet))?;
+            Some((format!("{}.now", built.question.word()), word))
         });
         let links = QuestionLinks {
             self_: (built.question != Question::Relay).then(|| format!("/v1/stats/{word}")),

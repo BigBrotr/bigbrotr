@@ -2,25 +2,29 @@
 //! with which result. The parameters are those of `/v1/coverage`: without `by` the page has its two lists, and with it
 //! the one that it names.
 
+use std::sync::Arc;
+
 use askama::Template;
-use axum::extract::RawQuery;
-use bigbrotr_core::doc::{CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, Window};
+use axum::extract::{RawQuery, State};
+use bigbrotr_core::doc::{
+    CoverageDoc, CoverageItems, MonthRelays, RelayCoverage, StatusDoc, Window,
+};
 use bigbrotr_core::session::Status;
-use bigbrotr_core::time::{self, Axis, End, Time};
-use bigbrotr_query::{By, CoverageFilter};
+use bigbrotr_core::time::{self, Axis, End, Time, created_day};
+use bigbrotr_query::{By, CoverageFilter, missing};
 
 use super::address::Address;
 use super::blocks::{Source, Title};
 use super::chart::{self, Band, Frame, Part, Share as Of, Tables};
 use super::fmt;
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::{Page, Place};
 use super::relay;
 use super::state::{self, Lens};
-use crate::http::Problem;
 use crate::http::api::coverage::filter;
 use crate::http::params::{self, Params};
+use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/coverage";
 const JSON: &str = "/v1/coverage";
@@ -43,6 +47,7 @@ const METHODS: [&str; 2] = ["req", "neg"];
 
 pub(super) async fn coverage(
     visit: Visit,
+    State(app): State<Arc<App>>,
     RawQuery(query): RawQuery,
     mut p: Params,
 ) -> Result<Html, Problem> {
@@ -54,32 +59,41 @@ pub(super) async fn coverage(
     // The cursor of a page with two lists is that of the relays, as the document has it.
     let by = by.or_else(|| asked.after().map(|_| By::Relay));
     let (q, budget) = (visit.query(), visit.budget());
-    // One after the other: a request has one slot of its ClickHouse user.
-    let months = match by {
-        Some(By::Relay) => None,
-        Some(By::Month) => {
-            let list = q.coverage(By::Month, &filter, asked.limit, asked.after(), budget);
-            Some(list.await?)
-        }
-        None => {
-            let times = CoverageFilter {
-                since: filter.since,
-                until: filter.until,
-                ..CoverageFilter::default()
-            };
-            let list = q.coverage(By::Month, &times, MONTHS, None, budget).await?;
-            Some(list)
-        }
+    let months = async {
+        let times = CoverageFilter {
+            since: filter.since,
+            until: filter.until,
+            ..CoverageFilter::default()
+        };
+        let list = match by {
+            Some(By::Relay) => return Ok(None),
+            Some(By::Month) => q.coverage(By::Month, &filter, asked.limit, asked.after(), budget),
+            None => q.coverage(By::Month, &times, MONTHS, None, budget),
+        };
+        list.await.map(Some)
     };
-    let relays = match by {
-        Some(By::Month) => None,
-        _ => {
-            let list = q.coverage(By::Relay, &filter, asked.limit, asked.after(), budget);
-            Some(list.await?)
+    let relays = async {
+        if by == Some(By::Month) {
+            return Ok(None);
         }
+        let list = q.coverage(By::Relay, &filter, asked.limit, asked.after(), budget);
+        list.await.map(Some)
+    };
+    let (months, relays) = visit.both(months, relays).await;
+    let (months, relays) = (months?, relays?);
+    let is_counted = |doc: &CoverageDoc| doc.complete_to.is_some();
+    let so_far = if months.iter().chain(&relays).any(is_counted) {
+        None
+    } else {
+        // the months are counted once a day: before the first time the status says how far history is
+        app.installation.status().await.ok()
     };
     let base = visit.page("Coverage");
-    let lists = Lists { months, relays };
+    let lists = Lists {
+        months,
+        relays,
+        so_far,
+    };
     Ok(Html::of(&CoveragePage::new(
         base, &address, &filter, &lists,
     )))
@@ -89,6 +103,21 @@ pub(super) async fn coverage(
 struct Lists {
     months: Option<CoverageDoc>,
     relays: Option<CoverageDoc>,
+    /// The status, before the first complete day.
+    so_far: Option<StatusDoc>,
+}
+
+/// How far the history is before a day is complete.
+fn so_far(status: &StatusDoc) -> Option<String> {
+    let relays = &status.roles.collect.as_ref()?.relays;
+    if relays.history == 0 {
+        return Some("No relay is asked for its past yet.".to_owned());
+    }
+    Some(format!(
+        "This installation has asked {} of {} relays for all that it wants of their past so far. It asks the others in turn.",
+        fmt::count(relays.history_done.into()),
+        fmt::count(relays.history.into())
+    ))
 }
 
 /// One month: the meter of its five parts, and the numbers beside it.
@@ -162,7 +191,7 @@ fn stopped(window: &Window) -> Stopped {
         _ => Lens::Part,
     };
     let month = |second: u64| {
-        let day = fmt::created_day(second);
+        let day = created_day(second);
         day.get(..7).unwrap_or(&day).to_owned()
     };
     let (from, to) = (month(window.t_from), month(window.t_to.saturating_sub(1)));
@@ -177,7 +206,11 @@ fn stopped(window: &Window) -> Stopped {
 }
 
 /// The rows of the relays with the bands of one axis, their key and the years over them.
-fn relays(items: &[RelayCoverage], axis: (u64, u64)) -> (Vec<Relay>, Html, Html) {
+fn relays(
+    context: &Context,
+    items: &[RelayCoverage],
+    axis: (u64, u64),
+) -> (Vec<Relay>, Html, Html) {
     let bands: Vec<Band<'_>> = items
         .iter()
         .map(|item| Band {
@@ -198,7 +231,7 @@ fn relays(items: &[RelayCoverage], axis: (u64, u64)) -> (Vec<Relay>, Html, Html)
         let windows = item.windows.iter().filter(|w| w.status != Status::Ok);
         let all: Vec<Stopped> = windows.map(stopped).collect();
         Relay {
-            relay: relay::link(&item.relay),
+            relay: relay::link(context, &item.relay),
             method: item.method.as_str(),
             band,
             covered: item.covered_share.map(fmt::share),
@@ -306,6 +339,7 @@ struct CoveragePage {
     title: Html,
     /// Some list has a complete day.
     is_ready: bool,
+    so_far: Option<String>,
     range: Option<(Option<Html>, Option<Html>)>,
     /// The page with every time.
     all_times: String,
@@ -333,17 +367,17 @@ impl CoveragePage {
             "network", "state", "method", "status", "relay", "limit", "cursor",
         ];
         // On a page of its own each list has the parameters of the reader.
-        let months_json = match lists.relays {
+        let months_json = base.context.json(match lists.relays {
             None => address.to(JSON, &[], &[]),
             Some(_) => {
                 let limit = MONTHS.to_string();
                 address.to(JSON, of_months, &[("by", "month"), ("limit", &limit)])
             }
-        };
-        let relays_json = address.to(JSON, &["by"], &[]);
+        });
+        let relays_json = base.context.json(address.to(JSON, &["by"], &[]));
         let json = [
-            lists.months.is_some().then(|| months_json.clone()),
-            lists.relays.is_some().then(|| relays_json.clone()),
+            months_json.clone().filter(|_| lists.months.is_some()),
+            relays_json.clone().filter(|_| lists.relays.is_some()),
         ];
         let months = lists.months.as_ref().map(|doc| match &doc.items {
             CoverageItems::Months(items) => items.iter().map(|m| month(m, address)).collect(),
@@ -359,7 +393,7 @@ impl CoveragePage {
             _ => &[],
         };
         let axis = axis(items, filter, complete_to.as_deref().unwrap_or_default());
-        let (rows, key, years) = relays(items, axis);
+        let (rows, key, years) = relays(&base.context, items, axis);
         let next = of_relays.and_then(|doc| doc.page.next.as_deref());
         CoveragePage {
             title: title(json.iter().flatten().next(), complete_to.as_deref()),
@@ -376,8 +410,9 @@ impl CoveragePage {
                 ..base
             },
             is_ready: complete_to.is_some(),
+            so_far: lists.so_far.as_ref().and_then(so_far),
             range: (filter.since.is_some() || filter.until.is_some()).then(|| {
-                let day = |second: Option<u64>| second.map(|s| Html::text(&fmt::created_day(s)));
+                let day = |second: Option<u64>| second.map(|s| Html::text(&created_day(s)));
                 (day(filter.since), day(filter.until))
             }),
             all_times: address.to(PATH, &["cursor", "month", "since", "until"], &[]),
@@ -385,7 +420,7 @@ impl CoveragePage {
             earlier: earlier
                 .map(|next| address.to(PATH, of_months, &[("by", "month"), ("cursor", next)])),
             months_source: Source {
-                json: Some(months_json),
+                json: months_json,
                 ..Source::new(&["bb.coverage_month"], as_of_ms)
             }
             .into(),
@@ -393,12 +428,12 @@ impl CoveragePage {
             choices: choices(address, filter),
             key,
             years,
-            from: fmt::created_day(axis.0),
+            from: created_day(axis.0),
             is_first: !address.has("cursor"),
             first: address.to(PATH, &["by", "cursor"], &[]),
             next: next.map(|next| address.to(PATH, &["by"], &[("cursor", next)])),
             relays_source: Source {
-                json: Some(relays_json),
+                json: relays_json,
                 sql: items.first().and_then(sql),
                 ..Source::new(&["bb.coverage"], as_of_ms)
             }
@@ -408,6 +443,10 @@ impl CoveragePage {
 
     fn unknown(&self, words: &str) -> Html {
         state::unknown(words)
+    }
+
+    fn first_count(&self) -> &'static str {
+        missing::FIRST_COUNT
     }
 }
 
@@ -424,7 +463,7 @@ fn sql(item: &RelayCoverage) -> Option<String> {
 }
 
 fn title(json: Option<&String>, complete_to: Option<&str>) -> Html {
-    let what = "what part of the past each collected relay was asked for, and with which result";
+    let what = "how much of its past each relay was asked for, and what came of it";
     let day = complete_to.map(|day| fmt::said(&format!("complete to {day}")));
     Title {
         kind: "Coverage".to_owned(),

@@ -6,49 +6,17 @@
 {%- let traffic = loaded.traffic %}
 {%- let filters = loaded.filters %}
 {{ title }}
-{%- if !roles.is_empty() %}
-<section class="block" id="roles" aria-labelledby="h-roles">
-  <div class="head"><h2 id="h-roles">Hash loaded by each role</h2></div>
-  <table class="tbl own rows mid"><thead><tr><th>Role</th><th>Loaded hash</th></tr></thead><tbody>
-  {%- for (role, hash) in roles -%}
-  <tr><td class="lead"><code>{{ role }}</code></td><td data-k="loaded hash"><span class="d">{{ hash }}</span></td></tr>
-  {%- endfor -%}
-  </tbody></table>
-  {{ source }}
-</section>
-{%- endif %}
-<section class="block" id="anonymous" aria-labelledby="h-anonymous">
-  <div class="head"><h2 id="h-anonymous">What an anonymous reader can open</h2><span class="aside"><code>{{ anonymous.mode() }}</code> mode</span></div>
-  {%- if !anonymous.is_public %}
-  <p class="say big"><b>Nothing.</b> Every page needs a token.</p>
-  <dl class="facts anon"><dt>access mode</dt><dd class="w"><code>private</code><span class="note">the default: a request with no token gets <code class="nowrap">401 token-required</code> on every page and resource</span></dd><dt>answer without a token</dt><dd class="w"><code>/login</code>, <code>/robots.txt</code>, the stylesheet, the font files and the icon<span class="note">they hold nothing of the record</span></dd></dl>
-  <h3 class="minor">What <code class="nowrap">[serve] access = "public"</code> would open</h3>
-  {%- endif %}
-  <dl class="facts anon">
-  {%- if anonymous.is_public %}<dt>access mode</dt><dd class="w"><code>public</code><span class="note"><code class="nowrap">[serve] access</code>: a reader with no token opens what is below; the operator view needs a token</span></dd>{% endif -%}
-  <dt>pages</dt><dd class="w">each page whose document is a resource below<span class="note">never: status and configuration</span></dd>
-  <dt>resources</dt><dd class="w">{% for path in anonymous.open %}{% if !loop.first %}, {% endif %}<code>{{ path }}</code>{% endfor %}<span class="note">never: {% for path in anonymous.closed %}<code>{{ path }}</code>, {% endfor %}<code>/metrics</code>, SQL, a token or another credential</span></dd>
-  <dt>the record</dt><dd class="w">as it is stored: every kind at its level but direct messages, gift wraps and the data of applications, which need a token, and an event that its author asked to delete or to vanish, or that expired, with its mark<span class="note">a kind at level <code>lean</code> has no content for any reader; {% if let Some(marked) = anonymous.marked %}<code class="nowrap">[collect] marked</code> is <code>{{ marked }}</code>: a marked event keeps at most that level{% else %}a mark takes nothing away{% endif %}</span></dd>
-  <dt>one request</dt><dd class="w">at most {{ fmt::chosen(anonymous.limits.anonymous_budget.max_rows_to_read) }} rows read&nbsp;· {{ anonymous.seconds() }}<span class="note"><span class="d">{{ anonymous.limits.anonymous_slots }}</span> anonymous requests read at once; a wider question answers <code>422</code>, a full queue <code class="nowrap">503 busy</code></span></dd>
-  <dt>one address</dt><dd class="w">{{ fmt::chosen(anonymous.limits.address_rows) }} rows read a minute&nbsp;· <span class="d">{{ anonymous.limits.address_open }}</span> requests at once<span class="note">an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above it: <code class="nowrap">429 rate-limited</code></span></dd>
-  <dt>all anonymous readers</dt><dd class="w">{{ fmt::chosen(anonymous.limits.anonymous_rows) }} rows read a minute, together<span class="note">so that many addresses cannot take more than this share</span></dd>
-  <dt>relay interface</dt><dd class="w"><code>{% if anonymous.relay %}on{% else %}off{% endif %}</code>{% if !anonymous.relay %}<span class="note"><code class="nowrap">[serve] surfaces</code> has no <code>relay</code>: no Nostr client can read this installation</span>{% endif %}</dd>
-  <dt>contact</dt><dd class="w">{% if let Some(contact) = anonymous.contact %}<code>{{ contact }}</code><span class="note">set: <a href="/about">About</a> and the <code>User-Agent</code> show it</span>{% else %}not set<span class="note">nobody can reach you: set <code class="nowrap">[identity] contact</code></span>{% endif %}</dd></dl>
-  <p class="cap">{% if !anonymous.is_public %}To open the installation: set the key, then the steps of “How to change it” below. {% endif %}The budgets and the quotas are start values of this release; a token has its own quota in <code>secrets/serve_tokens</code>.</p>
-  {{ source }}
-</section>
 <section class="block" id="keys" aria-labelledby="h-keys">
-  <div class="head"><h2 id="h-keys">The file in force</h2><span class="aside">the file of <code>serve</code>&nbsp;· hash <span class="d">{{ hash }}</span></span></div>
+  <div class="head"><h2 id="h-keys">The file</h2><span class="aside">the file of <code>serve</code>&nbsp;· hash <span class="d">{{ hash }}</span></span></div>
   <table class="tbl own rows mid dense"><thead><tr><th>Key</th><th>Value</th></tr></thead><tbody>
   {%- for (key, value) in values -%}
   <tr><td class="lead"><code>{{ key }}</code></td><td class="w br" data-k="value"><span class="say">{% if let Some(value) = value %}<code>{{ value }}</code>{% else %}not set{% endif %}</span></td></tr>
   {%- endfor -%}
   </tbody></table>
   <p class="cap">Secrets come from secret files under <code>secrets/</code>: a key that names one has its path here, and no page shows what is in it.</p>
-  {{ source }}
 </section>
 <section class="block" id="derived" aria-labelledby="h-derived">
-  <div class="head"><h2 id="h-derived">What the binary derived at start</h2><span class="aside">the same lines as <code class="nowrap">bigbrotr config check</code></span></div>
+  <div class="head"><h2 id="h-derived">What follows from it on this machine</h2><span class="aside">the same lines as <code class="nowrap">bigbrotr config check</code></span></div>
   <dl class="facts">
   <dt>memory</dt><dd class="w">{{ fmt::bytes(memory.memory_bytes) }} → clickhouse {{ fmt::bytes(memory.clickhouse_bytes) }}&nbsp;· collect {{ fmt::bytes(memory.collect_bytes) }}&nbsp;· serve {{ fmt::bytes(memory.serve_bytes) }}&nbsp;· postgres {{ fmt::bytes(memory.postgres_bytes) }}<span class="note">fixed first: census and maintain {{ fmt::bytes(self.helpers()) }}{% if memory.tor_bytes > 0 %}, Tor proxy {{ fmt::bytes(memory.tor_bytes) }}{% endif %}</span></dd>
   {%- if let Some(collect) = loaded.collect %}
@@ -74,4 +42,33 @@
   <ul class="marks"><li><span class="m"><span class="d">1</span></span><div><p>Edit <code>bigbrotr.toml</code> on the host.</p></div></li><li><span class="m"><span class="d">2</span></span><div><p>Check it: <code class="nowrap">bigbrotr config check</code>. It prints every effect, the rows already stored that change, and the roles that restart.</p></div></li><li><span class="m"><span class="d">3</span></span><div><p>Apply it: <code>bigbrotr config env &amp;&amp; docker compose up -d</code>. It writes one file for each role, and makes again exactly the roles whose keys changed.</p></div></li></ul>
   <p class="cap">Whether <code>bigbrotr.toml</code> is in force: <code class="nowrap">bigbrotr status</code> on the host says it.</p>
 </section>
+<section class="block" id="anonymous" aria-labelledby="h-anonymous">
+  <div class="head"><h2 id="h-anonymous">What an anonymous reader can open</h2><span class="aside"><code>{{ anonymous.mode() }}</code> mode</span></div>
+  {%- if !anonymous.is_public %}
+  <p class="say big"><b>Nothing.</b> Every page needs a token.</p>
+  <dl class="facts anon"><dt>access mode</dt><dd class="w"><code>private</code><span class="note">the default: a request with no token gets <code class="nowrap">401 token-required</code> on every page and resource</span></dd><dt>answer without a token</dt><dd class="w"><code>/login</code>, <code>/robots.txt</code>, the stylesheet, the font files and the icon<span class="note">they hold nothing of the record</span></dd></dl>
+  <h3 class="minor">What <code class="nowrap">[serve] access = "public"</code> would open</h3>
+  {%- endif %}
+  <dl class="facts anon">
+  {%- if anonymous.is_public %}<dt>access mode</dt><dd class="w"><code>public</code><span class="note"><code class="nowrap">[serve] access</code>: a reader with no token opens what is below; the operator view needs a token</span></dd>{% endif -%}
+  <dt>pages</dt><dd class="w">each page whose document is a resource below<span class="note">never: status and configuration</span></dd>
+  <dt>resources</dt><dd class="w">{% for path in anonymous.open %}{% if !loop.first %}, {% endif %}<code>{{ path }}</code>{% endfor %}<span class="note">never: {% for path in anonymous.closed %}<code>{{ path }}</code>, {% endfor %}<code>/metrics</code>, SQL, a token or another credential</span></dd>
+  <dt>the record</dt><dd class="w">as it is stored: every kind at its level but direct messages, gift wraps and the data of applications, which need a token, and an event that its author asked to delete or to vanish, or that expired, with its mark<span class="note">a kind at level <code>lean</code> has no content for any reader; {% if let Some(marked) = anonymous.marked %}<code class="nowrap">[collect] marked</code> is <code>{{ marked }}</code>: a marked event keeps at most that level{% else %}a mark takes nothing away{% endif %}</span></dd>
+  <dt>one request</dt><dd class="w">at most {{ fmt::chosen(anonymous.limits.anonymous_budget.max_rows_to_read) }} rows read&nbsp;· {{ anonymous.seconds() }}<span class="note"><span class="d">{{ anonymous.limits.anonymous_slots }}</span> anonymous requests read at once; a wider question answers <code>422</code>, a full queue <code class="nowrap">503 busy</code></span></dd>
+  <dt>one address</dt><dd class="w">{{ fmt::chosen(anonymous.limits.address_rows) }} rows read a minute&nbsp;· <span class="d">{{ anonymous.limits.address_open }}</span> requests at once<span class="note">an IPv4 address or an IPv6 /64. A page is one request; the rows of its reads count against the quota. Above it: <code class="nowrap">429 rate-limited</code></span></dd>
+  <dt>all anonymous readers</dt><dd class="w">{{ fmt::chosen(anonymous.limits.anonymous_rows) }} rows read a minute, together<span class="note">so that many addresses cannot take more than this share</span></dd>
+  <dt>relay interface</dt><dd class="w"><code>{% if anonymous.relay %}on{% else %}off{% endif %}</code>{% if !anonymous.relay %}<span class="note"><code class="nowrap">[serve] surfaces</code> has no <code>relay</code>: no Nostr client can read this installation</span>{% endif %}</dd>
+  <dt>contact</dt><dd class="w">{% if let Some(contact) = anonymous.contact %}<code>{{ contact }}</code><span class="note">set: {% if page.context.leads("/about") %}<a href="/about">About</a>{% else %}the about page{% endif %} and the <code>User-Agent</code> show it</span>{% else %}not set<span class="note">nobody can reach you: set <code class="nowrap">[identity] contact</code></span>{% endif %}</dd></dl>
+  <p class="cap">{% if !anonymous.is_public %}To open the installation: set the key, then the steps of “How to change it” below. {% endif %}The budgets and the quotas are start values of this release; a token has its own quota in <code>secrets/serve_tokens</code>.</p>
+</section>
+{%- if !roles.is_empty() %}
+<section class="block" id="roles" aria-labelledby="h-roles">
+  <div class="head"><h2 id="h-roles">Hash loaded by each role</h2></div>
+  <table class="tbl own rows mid"><thead><tr><th>Role</th><th>Loaded hash</th></tr></thead><tbody>
+  {%- for (role, hash) in roles -%}
+  <tr><td class="lead"><code>{{ role }}</code></td><td data-k="loaded hash"><span class="d">{{ hash }}</span></td></tr>
+  {%- endfor -%}
+  </tbody></table>
+</section>
+{%- endif %}
 {% endblock %}

@@ -1,7 +1,7 @@
 $ bigbrotr relay check wss://nos.lol/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 wss://nos.lol/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
            relay 4294967295 · clearnet
-  history  ✗ REQ until now−1h limit 1 → 4,294,967,295 events (9999-08-17
-           07:12:55), newer than asked
+  history  ✗ REQ until now−1h limit 1 → 4,294,967,295 events (after year 9999),
+           newer than asked
   class    live · auth required · page 500 · broad filters served
            not written: a collect runs and uses this relay

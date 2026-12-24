@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
 };
 use bigbrotr_core::nip19::{self, Coordinate, Input};
 use bigbrotr_core::url::{RelayUrl, UrlError, canonical, escape, relay_path};
-use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_core::{EventId, PubKey, kinds};
 use bigbrotr_store::lookup::LookupError;
 use bigbrotr_store::pg::rows::marked_day::Locator;
 
@@ -27,24 +27,37 @@ pub enum Target {
     NoEventNorAuthor,
     /// A relay of the registry, by its canonical URL.
     Relay(RelayUrl),
+    /// A URL that the census has not checked yet: it is no relay of the registry before that.
+    WaitingRelay(RelayUrl),
     /// A URL that the registry does not hold, as the URL rules write it.
     UnknownRelay(RelayUrl),
     /// A URL that no relay has: the rule that refuses it.
     NoRelay(UrlError),
-    Kind(u16),
+    /// One kind by its number, or each kind with this name.
+    Kinds(Vec<u16>),
     /// The events with this `t` tag, in lower case as NIP-24 writes it.
     Hashtag(String),
     /// A NIP-05 name. It is never resolved, as that would be a request to a host that a stranger chose.
     Nip05,
-    /// None of the forms.
+    /// One word that begins as a NIP-19 form and is none: a character is missing or wrong.
+    Broken,
+    /// None of the forms: words to search.
     Text,
+}
+
+/// What the registry has of a URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Registered {
+    Relay,
+    Waits,
+    No,
 }
 
 /// What the resolver asks of the record.
 pub(crate) trait Known {
     async fn event(&self, id: &EventId) -> Result<bool, ReadError>;
     async fn author(&self, key: &PubKey) -> Result<bool, ReadError>;
-    async fn relay(&self, url: &RelayUrl) -> Result<bool, ReadError>;
+    async fn relay(&self, url: &RelayUrl) -> Result<Registered, ReadError>;
 }
 
 impl Query {
@@ -80,9 +93,15 @@ impl Query {
                 let id = url.as_str().to_owned();
                 (stored(ResolvedType::Relay, id, path), None)
             }
+            Target::WaitingRelay(url) => return Err(ReadError::RelayWaits { url }),
             Target::UnknownRelay(url) => return Err(ReadError::NoRelay { url }),
             Target::NoRelay(e) => return Err(named(format!("not a relay URL: {e}"))),
-            Target::Kind(_) | Target::Hashtag(_) | Target::Nip05 | Target::Text => {
+            Target::Broken => {
+                return Err(named(
+                    "an id with a character that is missing or wrong".to_owned(),
+                ));
+            }
+            Target::Kinds(_) | Target::Hashtag(_) | Target::Nip05 | Target::Text => {
                 let forms = "not an event, a coordinate, an author or a relay";
                 return Err(named(forms.to_owned()));
             }
@@ -132,8 +151,11 @@ pub(crate) async fn resolve(input: &str, known: &impl Known) -> Result<Target, R
             Target::Text
         });
     }
-    if let Some(kind) = kind(input) {
-        return Ok(Target::Kind(kind));
+    if let Some(url) = with_scheme(input, &["ws", "wss"]) {
+        return relay(canonical(url), known).await;
+    }
+    if let Some(kinds) = kinds(input) {
+        return Ok(Target::Kinds(kinds));
     }
     // `decode` takes an id as every document writes it, in lower case
     let is_hex = input.len() == 64 && input.bytes().all(|b| b.is_ascii_hexdigit());
@@ -142,21 +164,51 @@ pub(crate) async fn resolve(input: &str, known: &impl Known) -> Result<Target, R
     } else {
         nip19::decode(input)
     };
-    match decoded {
-        Ok(Input::Event(id)) => return Ok(Target::Event(id)),
-        Ok(Input::Author(key)) => return Ok(Target::Author(key)),
-        Ok(Input::Address(coordinate)) => return Ok(Target::Address(coordinate)),
-        Ok(Input::Hex(id)) => return event_or_author(id, known).await,
-        Err(_) => {}
+    match decoded.ok().or_else(|| pasted(input)) {
+        Some(Input::Event(id)) => return Ok(Target::Event(id)),
+        Some(Input::Author(key)) => return Ok(Target::Author(key)),
+        Some(Input::Address(coordinate)) => return Ok(Target::Address(coordinate)),
+        Some(Input::Hex(id)) => return event_or_author(id, known).await,
+        None => {}
     }
-    relay(input, known).await
+    host_or_text(input, known).await
+}
+
+/// `input` when it is a URL of one of `schemes`, in any case.
+fn with_scheme<'a>(input: &'a str, schemes: &[&str]) -> Option<&'a str> {
+    let (scheme, _) = input.split_once("://")?;
+    let is_one = schemes.iter().any(|s| scheme.eq_ignore_ascii_case(s));
+    is_one.then_some(input)
+}
+
+/// The words that begin a public form of NIP-19.
+const FORMS: [&str; 5] = ["note1", "nevent1", "naddr1", "npub1", "nprofile1"];
+
+/// The first public form of NIP-19 that stands in `input`: after `nostr:`, in the address of a page of another site, or
+/// between other words.
+fn pasted(input: &str) -> Option<Input> {
+    let lower = input.to_ascii_lowercase();
+    let mut starts: Vec<usize> = FORMS
+        .iter()
+        .flat_map(|form| lower.match_indices(form).map(|(at, _)| at))
+        .collect();
+    starts.sort_unstable();
+    // the forms have letters and digits alone, and no `1` after the first, so the start of one is in no other
+    starts.into_iter().find_map(|at| {
+        let rest = input.get(at..)?;
+        let end = rest.find(|c: char| !c.is_ascii_alphanumeric());
+        nip19::decode(rest.get(..end.unwrap_or(rest.len()))?).ok()
+    })
 }
 
 /// Whether `input` holds what looks like a secret key: `nsec1` in any case, wherever it stands (`nostr:nsec1…`, a URL, a
-/// sentence), or 64 hex characters after `nsec`.
-fn is_secret(input: &str) -> bool {
+/// sentence), 64 hex characters after `nsec`, the encrypted form of NIP-49, or the `secret=` of the address of a remote
+/// signer or a wallet (NIP-46, NIP-47).
+pub fn is_secret(input: &str) -> bool {
     let input = input.to_ascii_lowercase();
     input.contains("nsec1")
+        || input.contains("ncryptsec1")
+        || input.contains("secret=")
         || input.split_once("nsec").is_some_and(|(_, after)| {
             after
                 .split(|c: char| !c.is_ascii_hexdigit())
@@ -164,8 +216,19 @@ fn is_secret(input: &str) -> bool {
         })
 }
 
-/// The kind of `kind 1`, `kind:1` or `1`.
-fn kind(input: &str) -> Option<u16> {
+/// The kinds that `input` names: `kind 1`, `kind:1`, `1`, or the name of a kind as the pages print it, `follow list`.
+fn kinds(input: &str) -> Option<Vec<u16>> {
+    if let Some(kind) = number(input) {
+        return Some(vec![kind]);
+    }
+    let named = kinds::LINES
+        .iter()
+        .filter(|line| line.first == line.last && line.name.eq_ignore_ascii_case(input));
+    let named: Vec<u16> = named.map(|line| line.first.0).collect();
+    (!named.is_empty()).then_some(named)
+}
+
+fn number(input: &str) -> Option<u16> {
     let number = match input.split_at_checked(4) {
         Some((word, rest)) if word.eq_ignore_ascii_case("kind") => {
             rest.strip_prefix([' ', ':'])?.trim_start()
@@ -189,31 +252,56 @@ async fn event_or_author(id: EventId, known: &impl Known) -> Result<Target, Read
     }
 }
 
-/// A relay by its URL or by its bare host name, else a NIP-05 name or a text.
-async fn relay(input: &str, known: &impl Known) -> Result<Target, ReadError> {
-    let has_scheme = input
-        .split_once("://")
-        .is_some_and(|(scheme, _)| ["ws", "wss"].iter().any(|s| scheme.eq_ignore_ascii_case(s)));
-    let url = if has_scheme {
-        canonical(input)
-    } else if input.contains(char::is_whitespace) || input.contains("://") {
+/// A relay by the address of its page for people, `https://nos.lol`, or by its bare host name, else a NIP-05 name or a
+/// text. The address is read for its host alone: no page of it is asked for.
+async fn host_or_text(input: &str, known: &impl Known) -> Result<Target, ReadError> {
+    let has_space = input.contains(char::is_whitespace);
+    if !has_space && let Some(url) = with_scheme(input, &["http", "https"]) {
+        let (scheme, rest) = url.split_once("://").unwrap_or_default();
+        let host = rest.split(['/', '\\', '?', '#']).next().unwrap_or_default();
+        let scheme = if scheme.eq_ignore_ascii_case("http") {
+            "ws"
+        } else {
+            "wss"
+        };
+        return relay(canonical(&format!("{scheme}://{host}")), known).await;
+    }
+    if has_space || input.contains("://") {
         return Ok(Target::Text);
-    } else if let Some((name, host)) = input.split_once('@') {
+    }
+    if let Some((name, host)) = input.split_once('@') {
         let is_name = !name.is_empty() && host.contains('.') && !host.contains('@');
         return Ok(if is_name { Target::Nip05 } else { Target::Text });
-    // `3.14` is a number, though the URL rules read an IPv4 address from it
-    } else if input.contains('.') && input.parse::<f64>().is_err() {
-        canonical(&format!("wss://{input}"))
-    } else {
-        return Ok(Target::Text);
-    };
-    match url {
-        Ok(url) if known.relay(&url).await? => Ok(Target::Relay(url)),
-        Ok(url) => Ok(Target::UnknownRelay(url)),
-        // `a..b`: a dot does not make a host name
-        Err(UrlError::Host(_)) if !has_scheme => Ok(Target::Text),
-        Err(e) => Ok(Target::NoRelay(e)),
     }
+    // `3.14` is a number, though the URL rules read an IPv4 address from it
+    if input.contains('.') && input.parse::<f64>().is_err() {
+        return match canonical(&format!("wss://{input}")) {
+            // `a..b`: a dot does not make a host name
+            Err(UrlError::Host(_)) => Ok(Target::Text),
+            url => relay(url, known).await,
+        };
+    }
+    let lower = input.to_ascii_lowercase();
+    let is_broken = FORMS.iter().any(|form| lower.starts_with(form))
+        && lower.bytes().all(|b| b.is_ascii_alphanumeric());
+    Ok(if is_broken {
+        Target::Broken
+    } else {
+        Target::Text
+    })
+}
+
+/// The one answer to "does this installation know this relay".
+async fn relay(url: Result<RelayUrl, UrlError>, known: &impl Known) -> Result<Target, ReadError> {
+    let url = match url {
+        Ok(url) => url,
+        Err(e) => return Ok(Target::NoRelay(e)),
+    };
+    Ok(match known.relay(&url).await? {
+        Registered::Relay => Target::Relay(url),
+        Registered::Waits => Target::WaitingRelay(url),
+        Registered::No => Target::UnknownRelay(url),
+    })
 }
 
 /// The record inside one request.
@@ -258,11 +346,12 @@ impl Known for Record<'_> {
         self.q.has_author(key, self.rest).await
     }
 
-    async fn relay(&self, url: &RelayUrl) -> Result<bool, ReadError> {
+    async fn relay(&self, url: &RelayUrl) -> Result<Registered, ReadError> {
         let found = self.q.canonical(url, self.rest);
         match self.rest.within(found).await {
-            Ok(_) => Ok(true),
-            Err(LookupError::NoRelay) => Ok(false),
+            Ok(_) => Ok(Registered::Relay),
+            Err(LookupError::NoRelay) if self.q.waits(url).await? => Ok(Registered::Waits),
+            Err(LookupError::NoRelay) => Ok(Registered::No),
             Err(e) => Err(self.refused(e, Sought::Relay)),
         }
     }
@@ -305,8 +394,12 @@ mod tests {
         async fn author(&self, key: &PubKey) -> Result<bool, ReadError> {
             Table::has(&key.0, AUTHOR, Locator::ByAuthor)
         }
-        async fn relay(&self, url: &RelayUrl) -> Result<bool, ReadError> {
-            Ok(url.as_str() == "wss://relay.example.com")
+        async fn relay(&self, url: &RelayUrl) -> Result<Registered, ReadError> {
+            Ok(match url.as_str() {
+                "wss://relay.example.com" => Registered::Relay,
+                "wss://new.example.com" => Registered::Waits,
+                _ => Registered::No,
+            })
         }
     }
 
@@ -320,7 +413,7 @@ mod tests {
         async fn author(&self, _: &PubKey) -> Result<bool, ReadError> {
             panic!("a read of an author")
         }
-        async fn relay(&self, _: &RelayUrl) -> Result<bool, ReadError> {
+        async fn relay(&self, _: &RelayUrl) -> Result<Registered, ReadError> {
             panic!("a read of a relay")
         }
     }
@@ -384,10 +477,72 @@ mod tests {
                 "wss://a..b".to_owned(),
                 Target::NoRelay(canonical("wss://a..b").unwrap_err()),
             ),
-            ("kind 1".to_owned(), Target::Kind(1)),
-            ("Kind:30023".to_owned(), Target::Kind(30_023)),
-            ("0".to_owned(), Target::Kind(0)),
-            ("65535".to_owned(), Target::Kind(65_535)),
+            (
+                "new.example.com".to_owned(),
+                Target::WaitingRelay(relay("wss://new.example.com")),
+            ),
+            (
+                "https://Relay.example.com/".to_owned(),
+                Target::Relay(relay("wss://relay.example.com")),
+            ),
+            (
+                "https://relay.example.com:8443/a/page?x=1#y".to_owned(),
+                Target::UnknownRelay(relay("wss://relay.example.com:8443")),
+            ),
+            (
+                "http://relay.example.com".to_owned(),
+                Target::UnknownRelay(relay("ws://relay.example.com")),
+            ),
+            (
+                "https://localhost".to_owned(),
+                Target::NoRelay(canonical("wss://localhost").unwrap_err()),
+            ),
+            // a relay can have a key in its path
+            (
+                format!("wss://relay.example.com/{}", encode(&Input::Author(author))),
+                Target::UnknownRelay(relay(&format!(
+                    "wss://relay.example.com/{}",
+                    encode(&Input::Author(author))
+                ))),
+            ),
+            (
+                format!("nostr:{}", encode(&Input::Event(event))),
+                Target::Event(event),
+            ),
+            (
+                format!("NOSTR:{}", encode(&Input::Author(author)).to_uppercase()),
+                Target::Author(author),
+            ),
+            (
+                format!("https://njump.example/{}?x=1", encode(&Input::Event(event))),
+                Target::Event(event),
+            ),
+            (
+                format!(
+                    "a footnote1 by {}, then {}.",
+                    encode(&Input::Author(author)),
+                    encode(&Input::Event(event))
+                ),
+                Target::Author(author),
+            ),
+            (
+                format!(
+                    "https://site.example/?q=nostr%3A{}",
+                    encode(&Input::Event(event))
+                ),
+                Target::Event(event),
+            ),
+            (
+                encode(&Input::Event(event))[..60].to_owned(),
+                Target::Broken,
+            ),
+            ("npub1".to_owned(), Target::Broken),
+            ("kind 1".to_owned(), Target::Kinds(vec![1])),
+            ("Kind:30023".to_owned(), Target::Kinds(vec![30_023])),
+            ("0".to_owned(), Target::Kinds(vec![0])),
+            ("65535".to_owned(), Target::Kinds(vec![65_535])),
+            ("Follow list".to_owned(), Target::Kinds(vec![3])),
+            ("short text note".to_owned(), Target::Kinds(vec![1])),
             ("#nostr".to_owned(), Target::Hashtag("nostr".to_owned())),
             ("#Größe".to_owned(), Target::Hashtag("größe".to_owned())),
             ("name@example.org".to_owned(), Target::Nip05),
@@ -396,7 +551,6 @@ mod tests {
         for (input, target) in rows {
             assert_eq!(resolve(&input, &Table).await.unwrap(), target, "{input}");
         }
-        let cut = encode(&Input::Event(event));
         for text in [
             "",
             " ",
@@ -413,13 +567,13 @@ mod tests {
             "#",
             "# a b",
             "hello.world and more",
-            "https://example.com",
+            "ftp://example.com",
+            "see https://example.com for more",
             "@example.org",
             "a@b",
             "a@b@example.org",
             "nsec",
             "how to keep an nsec safe",
-            &cut[..60],
             &hex_event[1..],
             "1:22:d",
             "\u{0}",
@@ -458,6 +612,11 @@ mod tests {
             nsec[..20].to_owned(),
             format!("{nsec}x"),
             "nsec1".to_owned(),
+            "ncryptsec1qgg9947rlpvqu76pj5ecreduf9jxhselq2nae2kghhvd5g7dgjtcxfqtd67p9m0w57"
+                .to_owned(),
+            format!(
+                "nostr+walletconnect://{hex_key}?relay=wss://relay.example.com&secret={hex_key}"
+            ),
             format!("nsec {hex_key}"),
             format!("nsec:{hex_key}"),
             format!("NSEC = 0x{}", hex_key.to_uppercase()),

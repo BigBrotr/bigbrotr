@@ -1,5 +1,6 @@
 //! The home (docs/spec/web.md#home): the universal box, the headline numbers of the last complete month, the last
-//! complete day, and the coverage of the month. Each number is a field of one document; the page computes none.
+//! complete day, and the coverage of the month; before the first of them, what the installation has so far, from its
+//! status. Each number is a field of one document; the page computes none.
 
 use std::sync::Arc;
 
@@ -7,26 +8,28 @@ use askama::Template;
 use axum::extract::State;
 use bigbrotr_core::doc::{
     AuthorsDoc, CollectionRole, CoverageDoc, CoverageItems, Health, MonthRelays, Period,
-    RelayCountsDoc, RelaysBy,
+    RelayCountsDoc, RelaysBy, RoleState, Seen, StatusDoc,
 };
-use bigbrotr_core::time::{Axis, End, Time, parse};
+use bigbrotr_core::time::{Axis, End, Time, created_day, parse};
 use bigbrotr_core::unix_ms;
 use bigbrotr_query::stats::{self, AuthorsAsk, Paging, Range, When};
-use bigbrotr_query::{By, CoverageFilter, ReadError, RelayFilter};
+use bigbrotr_query::{By, CoverageFilter, KindsSoFar, ReadError, RelayFilter};
 
 use super::blocks::{Notice, Source};
 use super::fmt::{self, To};
-use super::head::{Share, Visit};
+use super::head::{Context, Share, Visit};
 use super::html::Html;
 use super::page::Page;
 use super::state::{self, Lens};
-use super::{chart, coverage, go, status};
+use super::{chart, coverage, go};
 use crate::http::params::Params;
 use crate::http::{App, Problem};
 
 pub(super) const PATH: &str = "/";
 const TITLE: &str = "The Nostr network as this installation sees it";
 const DAY_MS: i64 = 86_400_000;
+/// The largest kinds that the page names.
+const KINDS: usize = 5;
 /// The statistics of a day are there half an hour after it.
 const JOB_MS: i64 = 30 * 60 * 1000;
 
@@ -38,46 +41,45 @@ pub(super) async fn home(
     p.done()?;
     let (q, budget) = (visit.query(), visit.budget());
     let now_ms = unix_ms(std::time::SystemTime::now());
-    let collects = q
-        .collection()
-        .await?
-        .roles
-        .contains(&CollectionRole::Collect);
-    // One after the other: a request has one slot of its ClickHouse user.
-    let up = q
-        .relay_counts(&RelayFilter::default(), RelaysBy::Health, budget)
-        .await;
+    let roles = q.collection().await?.roles;
+    let collects = roles.contains(&CollectionRole::Collect);
+    let collected = RelayFilter::default();
+    let up = q.relay_counts(&collected, RelaysBy::Health, budget);
+    let months = async {
+        if !collects {
+            return Ok(None);
+        }
+        let all = CoverageFilter::default();
+        q.coverage(By::Month, &all, 3, None, budget).await.map(Some)
+    };
+    let (up, months) = visit.both(up, months).await;
     let mut known = Known {
         collects,
+        checks: roles.contains(&CollectionRole::Census),
         up: there(up)?,
+        coverage: months?,
         ..Known::default()
     };
-    if collects {
-        let months = q
-            .coverage(By::Month, &CoverageFilter::default(), 3, None, budget)
-            .await?;
-        known.day = months.complete_to.clone();
-        let month = months.complete_to.as_deref().and_then(last_month);
-        if let (Some(month), Some(day)) = (&month, &known.day) {
-            known.keys_month = there(authors(&visit, Period::Month, month).await)?;
-            known.keys_day = there(authors(&visit, Period::Day, day).await)?;
-        }
-        known.month = month;
-        known.coverage = Some(months);
+    known.day = known
+        .coverage
+        .as_ref()
+        .and_then(|doc| doc.complete_to.clone());
+    known.month = known.day.as_deref().and_then(last_month);
+    if let (Some(month), Some(day)) = (&known.month, &known.day) {
+        let month = authors(&visit, Period::Month, month);
+        let (month, day) = visit.both(month, authors(&visit, Period::Day, day)).await;
+        (known.keys_month, known.keys_day) = (there(month)?, there(day)?);
     }
-    // Before the first complete day the operator reads how the start goes; before the first row of collect there is no
-    // status, and the page answers without it.
-    let mut start = None;
-    if collects && known.day.is_none() && visit.context().reader.is_ops() {
-        let doc = app.installation.status().await.ok();
-        start = doc.map(|doc| status::first_screen(&app.installation.screen(&doc), &doc));
+    if known.of_month().is_none() {
+        // Before the first complete month: what is here so far. A status that cannot be read takes no page away.
+        known.status = app.installation.status().await.ok();
+        known.kinds = match q.largest_kinds(KINDS, budget).await {
+            Ok(kinds) => Some(kinds),
+            Err(ReadError::QueryTooBroad { .. }) => None,
+            Err(e) => return Err(e.into()),
+        };
     }
-    Ok(Html::of(&HomePage::new(
-        visit.page(TITLE),
-        &known,
-        start,
-        now_ms,
-    )))
+    Ok(Html::of(&HomePage::new(visit.page(TITLE), &known, now_ms)))
 }
 
 /// The document, or `None` for one that is not there yet; any other error is the answer of the page.
@@ -119,7 +121,7 @@ fn last_month(day: &str) -> Option<String> {
     let Ok(Time::At(last)) = parse(day, Axis::CreatedAt, End::Last) else {
         return None;
     };
-    let next = fmt::created_day(last.saturating_add(1));
+    let next = created_day(last.saturating_add(1));
     let (next, this) = (next.get(..7)?, day.get(..7)?);
     if next != this {
         return Some(this.to_owned());
@@ -136,6 +138,8 @@ fn last_month(day: &str) -> Option<String> {
 #[derive(Default)]
 struct Known {
     collects: bool,
+    /// The census runs.
+    checks: bool,
     up: Option<RelayCountsDoc>,
     /// The last complete insert day.
     day: Option<String>,
@@ -144,14 +148,55 @@ struct Known {
     coverage: Option<CoverageDoc>,
     keys_month: Option<AuthorsDoc>,
     keys_day: Option<AuthorsDoc>,
+    /// Both only while there is no complete month.
+    status: Option<StatusDoc>,
+    kinds: Option<KindsSoFar>,
+}
+
+impl Known {
+    /// The coverage of the last complete month.
+    fn of_month(&self) -> Option<&MonthRelays> {
+        let month = self.month.as_deref()?;
+        match &self.coverage.as_ref()?.items {
+            CoverageItems::Months(items) => items.iter().find(|item| item.month == month),
+            CoverageItems::Relays(_) => None,
+        }
+    }
+
+    fn seen(&self) -> Option<&Seen> {
+        self.status.as_ref()?.seen.as_ref()
+    }
+
+    /// No event is stored.
+    fn is_empty(&self) -> bool {
+        let has_kinds = self.kinds.as_ref().is_some_and(|k| !k.kinds.is_empty());
+        self.of_month().is_none() && self.day.is_none() && self.seen().is_none() && !has_kinds
+    }
 }
 
 /// A headline number.
 struct Tile {
     label: Html,
-    href: String,
+    /// The page of the number, where this serve has it.
+    href: Option<String>,
     value: Html,
     lines: Vec<Html>,
+}
+
+/// What an installation with no complete month has so far.
+struct SoFar {
+    since: Option<Html>,
+    kinds: Vec<Kind>,
+    /// The numbers of the kinds are no exact counts.
+    is_about: bool,
+    history: Option<String>,
+}
+
+struct Kind {
+    kind: u16,
+    name: &'static str,
+    events: Html,
+    href: String,
 }
 
 /// The coverage of the month, in its five parts.
@@ -170,41 +215,44 @@ struct HomePage {
     field: Html,
     collects: bool,
     tiles: Vec<Tile>,
+    so_far: Option<SoFar>,
     /// The last complete day, and the keys that signed an event in it.
     day: Option<String>,
     keys_day: Option<Html>,
     covered: Option<Covered>,
     notice: Option<Html>,
-    start: Option<Html>,
     source: Html,
 }
 
 impl HomePage {
-    fn new(base: Page, known: &Known, start: Option<Html>, now_ms: i64) -> HomePage {
+    fn new(base: Page, known: &Known, now_ms: i64) -> HomePage {
         let month = known.month.as_deref();
-        let months = known.coverage.as_ref().map(|doc| &doc.items);
-        let of_month = match (months, month) {
-            (Some(CoverageItems::Months(items)), Some(month)) => {
-                items.iter().find(|item| item.month == month)
-            }
-            _ => None,
-        };
+        let of_month = known.of_month();
         let keys = |doc: &Option<AuthorsDoc>| {
             let items = doc.as_ref()?.items.as_ref()?;
             Some(items.first()?.authors)
         };
+        let context = &base.context;
+        let first = match (of_month, known.status.as_ref(), known.seen()) {
+            (Some(month), ..) => Some(events_tile(context, month)),
+            (None, Some(status), Some(seen)) => Some(stored_tile(context, status, seen)),
+            _ => None,
+        };
         let tiles = [
-            of_month.map(events_tile),
+            first,
             month
                 .zip(keys(&known.keys_month))
-                .map(|(m, n)| keys_tile(m, n)),
+                .map(|(m, n)| keys_tile(context, m, n)),
             known
                 .up
                 .as_ref()
-                .and_then(|doc| up_tile(doc, known.collects)),
+                .and_then(|doc| up_tile(context, doc, known.collects)),
         ];
         let as_of_ms = known.up.as_ref().map_or(now_ms, |doc| doc.as_of_ms);
         let mut json = vec!["/v1/relays/counts?by=health".to_owned()];
+        if known.status.is_some() && context.reader.is_ops() {
+            json.push("/v1/status".to_owned());
+        }
         if let (Some(month), Some(day)) = (month, &known.day) {
             json.push("/v1/coverage?by=month&limit=3".to_owned());
             for (period, start) in [("month", month), ("day", day)] {
@@ -213,6 +261,7 @@ impl HomePage {
                 ));
             }
         }
+        json.retain(|_| context.leads("/docs"));
         let views: &[&str] = if month.is_some() {
             &[
                 "PostgreSQL: relays",
@@ -220,14 +269,15 @@ impl HomePage {
                 "bb.active_authors",
             ]
         } else {
-            &["PostgreSQL: relays"]
+            &["PostgreSQL: relays, status rows"]
         };
+        let so_far = of_month.is_none().then(|| so_far(context, known)).flatten();
         HomePage {
             page: Page {
                 as_of_ms: Some(as_of_ms),
                 json: json.clone(),
                 own_box: true,
-                no_events: known.collects && known.day.is_none(),
+                no_events: known.is_empty(),
                 share: Some(Share {
                     path: PATH.to_owned(),
                     description: "How large and how alive the Nostr network is, as this \
@@ -239,11 +289,11 @@ impl HomePage {
             field: go::field("", Some("Open an event, an author, a relay or a kind")),
             collects: known.collects,
             tiles: tiles.into_iter().flatten().collect(),
+            so_far,
             day: known.day.clone(),
             keys_day: keys(&known.keys_day).map(fmt::number),
             covered: of_month.map(covered),
             notice: notice(known, now_ms),
-            start,
             source: Source {
                 json: json.into_iter().next(),
                 ..Source::new(views, as_of_ms)
@@ -253,26 +303,95 @@ impl HomePage {
     }
 }
 
-fn events_tile(m: &MonthRelays) -> Tile {
+/// The line under a number that is not of the network yet.
+fn since(seen: &Seen, as_of_ms: i64) -> Html {
+    #[derive(Template)]
+    #[template(source = "so far, since {{ at }}", ext = "html")]
+    struct Since {
+        at: Html,
+    }
+    let is_today = fmt::day_of(seen.since_ms) == fmt::day_of(as_of_ms);
+    let at = match is_today {
+        true => fmt::said(&format!("{} UTC", fmt::clock(seen.since_ms, To::Minute))),
+        false => fmt::instant(seen.since_ms, To::Minute),
+    };
+    Html::of(&Since { at })
+}
+
+/// The events that collect has written, with how fast they come.
+fn stored_tile(context: &Context, status: &StatusDoc, seen: &Seen) -> Tile {
+    let collect = status.roles.collect.as_ref();
+    let rate = collect
+        .filter(|collect| collect.state == RoleState::Running)
+        .map(|collect| {
+            let rate = collect.ingest.events_per_s;
+            fmt::said(&format!("{rate:.1} new events a second now"))
+        });
+    Tile {
+        label: Html::text("Events stored"),
+        href: context.to("/events", ""),
+        value: fmt::number(seen.events),
+        lines: [since(seen, status.as_of_ms)]
+            .into_iter()
+            .chain(rate)
+            .collect(),
+    }
+}
+
+/// The largest kinds and how far the past of the relays is read.
+fn so_far(context: &Context, known: &Known) -> Option<SoFar> {
+    let seen = known.seen();
+    let found = known.kinds.as_ref();
+    let kinds = found.into_iter().flat_map(|found| &found.kinds);
+    let kinds: Vec<Kind> = kinds
+        .map(|of| Kind {
+            kind: of.kind,
+            name: bigbrotr_core::Kind(of.kind).name(),
+            events: fmt::rounded(of.count),
+            href: context
+                .kind(of.kind)
+                .unwrap_or_else(|| format!("/events?kinds={}", of.kind)),
+        })
+        .collect();
+    let status = known.status.as_ref();
+    let collect = status.and_then(|status| status.roles.collect.as_ref());
+    let history = collect.map(|collect| &collect.relays);
+    let history = history.filter(|relays| relays.history > 0).map(|relays| {
+        format!(
+            "{} of {} relays are done",
+            fmt::count(relays.history_done.into()),
+            fmt::count(relays.history.into())
+        )
+    });
+    let as_of_ms = status.map_or(0, |status| status.as_of_ms);
+    (!kinds.is_empty() || seen.is_some()).then(|| SoFar {
+        since: seen.map(|seen| since(seen, as_of_ms)),
+        is_about: found.is_some_and(|found| found.is_about),
+        kinds,
+        history,
+    })
+}
+
+fn events_tile(context: &Context, m: &MonthRelays) -> Tile {
     Tile {
         label: fmt::said(&format!("Events seen, {}", m.month)),
-        href: "/stats/events?period=month".to_owned(),
+        href: context.to("/stats/events", "?period=month"),
         value: fmt::rounded(m.events),
         lines: Vec::new(),
     }
 }
 
-fn keys_tile(month: &str, keys: u64) -> Tile {
+fn keys_tile(context: &Context, month: &str, keys: u64) -> Tile {
     Tile {
         label: fmt::said(&format!("Keys that signed an event, {month}")),
-        href: "/stats/authors?period=month".to_owned(),
+        href: context.to("/stats/authors", "?period=month"),
         value: fmt::number(keys),
         lines: Vec::new(),
     }
 }
 
 /// `None` with the census off and before its first round: it has seen no relay, which is no zero.
-fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
+fn up_tile(context: &Context, doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
     let of = |health: Health| {
         let word = health.as_str();
         let item = doc
@@ -282,13 +401,14 @@ fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
         item.map_or(0, |item| item.relays)
     };
     let (up, down) = (of(Health::Up), of(Health::Down));
+    let unknown = doc.total.saturating_sub(up + down);
     if up + down == 0 {
         return None;
     }
     let total = if collects {
         #[derive(Template)]
         #[template(
-            source = r#"of {{ fmt::number(total) }} collected on {{ fmt::number(addresses) }} addresses{% if *cdn > 0 %} and {{ fmt::number(cdn) }} CDN addresses{% endif %}"#,
+            source = r#"of {{ fmt::number(total) }} collected{% if *addresses > 0 %} on {{ fmt::number(addresses) }} addresses{% if *cdn > 0 %} and {{ fmt::number(cdn) }} CDN addresses{% endif %}{% endif %}"#,
             ext = "html"
         )]
         struct Of<'a> {
@@ -309,22 +429,26 @@ fn up_tile(doc: &RelayCountsDoc, collects: bool) -> Option<Tile> {
     };
     #[derive(Template)]
     #[template(
-        source = r#"<a href="/relays?health=down">{{ lens }} {{ fmt::number(down) }}</a>"#,
+        source = r#"{% if let Some(href) = href %}<a href="{{ href }}">{{ lens }} {{ fmt::number(down) }}</a>{% else %}{{ lens }} {{ fmt::number(down) }}{% endif %}{% if unknown != 0 %}&nbsp;· not checked yet, or not sure: {{ fmt::number(unknown) }}{% endif %}"#,
         ext = "html"
     )]
-    struct Down {
+    struct Others {
         lens: Html,
+        href: Option<String>,
         down: u64,
+        unknown: u64,
     }
     Some(Tile {
         label: Html::text("Relays up, now"),
-        href: "/relays?health=up".to_owned(),
+        href: context.to("/relays", "?health=up"),
         value: fmt::number(up),
         lines: vec![
             total,
-            Html::of(&Down {
+            Html::of(&Others {
                 lens: state::lens(Lens::Down, Health::Down.as_str()),
+                href: context.to("/relays", "?health=down"),
                 down,
+                unknown,
             }),
         ],
     })
@@ -351,17 +475,25 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
         }
         .into()
     };
+    if !known.collects && !known.checks {
+        return Some(note(
+            "This installation holds imported events and reads no relay",
+            vec![state::words(
+                Lens::Unknown,
+                "not collected: relays, coverage and every number of the network",
+            )],
+        ));
+    }
     if !known.collects {
         return Some(note(
             "This installation checks relays and collects no events",
             vec![
                 state::words(
                     Lens::Unknown,
-                    "not collected: events, keys, coverage and every statistic of them",
+                    "not collected: events, keys, coverage and every number of them",
                 ),
                 fmt::said(
-                    "Every kind is skip in [collect]: a level for a kind starts collect, and the counts start at \
-                     its first complete insert day.",
+                    "Every kind is skip in [collect] of its configuration. With a level for a kind it collects.",
                 ),
             ],
         ));
@@ -369,12 +501,21 @@ fn notice(known: &Known, now_ms: i64) -> Option<Html> {
     if known.day.is_some() {
         return None;
     }
-    let (day, at) = first_day(now_ms);
+    let (_, at) = first_day(now_ms);
+    if known.is_empty() {
+        return Some(note(
+            "No event is stored yet",
+            vec![Html::text(
+                "The first events usually arrive within seconds of the first connection to a relay. Load this page \
+                 again in a minute.",
+            )],
+        ));
+    }
     Some(note(
-        "The overview appears after the first complete insert day",
+        "This installation has just started",
         vec![fmt::said(&format!(
-            "Expected {at} UTC: the statistics job closes the day {day} half an hour after midnight UTC. Until then no \
-             number of the network is complete, so none is shown."
+            "The numbers on this page are what it has so far, not yet numbers of the network. The first whole day is \
+             counted after midnight UTC: come back at {at} UTC."
         ))],
     ))
 }

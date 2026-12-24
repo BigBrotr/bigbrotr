@@ -253,7 +253,7 @@ pub(crate) fn references() -> Vec<Reference> {
         for item in doc["items"].as_array_mut().unwrap() {
             if !item["now"].is_null() {
                 let question = item["question"].as_str().unwrap();
-                missing[format!("{question}.now")] = "not_measured".into();
+                missing[format!("{question}.now")] = "not_yet".into();
             }
             (item["available"], item["now"], item["links"]["now"]) =
                 (true.into(), Value::Null, Value::Null);
@@ -828,7 +828,7 @@ fn first_screen_fits() {
             "relay",
         ];
         doc["missing"] = every
-            .map(|q| (q.to_owned(), json!("not_measured")))
+            .map(|q| (q.to_owned(), json!("not_yet")))
             .into_iter()
             .collect();
     });
@@ -910,7 +910,7 @@ fn headlines_in_words() {
     let index: StatsIndexDoc = changed("stats", |doc| {
         doc["items"][0]["now"]["coverage_changed"] = true.into();
         doc["items"][2]["now"] = Value::Null;
-        doc["missing"]["authors.now"] = "not_measured".into();
+        doc["missing"]["authors.now"] = "not_yet".into();
     });
     let text = stats::index(&index, &TTY);
     let line = |start: &str| text.lines().find(|l| l.starts_with(start)).unwrap();
@@ -940,14 +940,14 @@ fn headlines_in_words() {
             .skip_while(|l| !l.starts_with("missing"))
             .collect::<Vec<_>>(),
         [
-            "missing    authors.now: not measured by this installation",
+            "missing    authors.now: not yet: after the next closed day",
             "           delay: not recorded"
         ]
     );
     assert_eq!(
         stats::no_answer(&index),
         [
-            "missing\tauthors.now: not measured by this installation",
+            "missing\tauthors.now: not yet: after the next closed day",
             "missing\tdelay: not recorded"
         ]
     );

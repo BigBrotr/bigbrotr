@@ -341,15 +341,17 @@ impl Version {
         (self.kind, self.pk.clone(), d)
     }
 
-    /// The future rule: a version competes when its `created_at` is at most a day after its arrival,
-    /// `min(first_seen)` of its sightings (`arrivals`, by id), or the end of its insert day when it has none.
+    /// `competes`, with the arrivals by id.
     fn competes(&self, arrivals: &HashMap<String, i64>) -> bool {
-        let arrival = arrivals
-            .get(&self.id)
-            .copied()
-            .unwrap_or((i64::from(self.ins) + 1) * DAY_MS);
-        i128::from(self.created_at) * 1000 <= i128::from(arrival) + FUTURE_MS
+        competes(self.created_at, self.ins, arrivals.get(&self.id).copied())
     }
+}
+
+/// The future rule: a version of the insert day `ins` competes when its `created_at` is at most a day after its arrival,
+/// `min(first_seen)` of its sightings in ms, or the end of its insert day when it has none.
+pub(crate) fn competes(created_at: u64, ins: u16, arrival: Option<i64>) -> bool {
+    let arrival = arrival.unwrap_or((i64::from(ins) + 1) * DAY_MS);
+    i128::from(created_at) * 1000 <= i128::from(arrival) + FUTURE_MS
 }
 
 /// A version whose `created_at` is more than this after its arrival does not compete (docs/spec/data.md#current-state).

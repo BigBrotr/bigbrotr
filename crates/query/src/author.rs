@@ -1,5 +1,6 @@
 //! One author (docs/spec/api.md#res-author): the profile, the counts, the relays that the author declares with the
-//! outbox check, and the relays where the events are. The numbers of the statistics tables are of one insert day, the
+//! outbox check, and the relays where the events are. The profile, the follows and the list of relays are read from the
+//! events of the key, so one of a minute ago is there. The numbers of the statistics tables are of one insert day, the
 //! last that is whole in all of them. The outbox check is one statement (`sql/outbox.sql`), so a day that closes beside
 //! it changes no part of it alone.
 
@@ -27,6 +28,7 @@ use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
 use crate::presence::{DELETION, VANISH};
 use crate::provenance::{Days, is_in};
+use crate::walk::competes;
 use crate::{Budget, Query, ReadError};
 
 const PROFILE: u16 = 0;
@@ -59,6 +61,10 @@ struct Checked {
     declared_since: Option<u64>,
 }
 
+/// So many versions of a kind are looked at together for the current one: the newest one is, but for a version that is
+/// dated ahead.
+const VERSIONS: usize = 64;
+
 /// The current version of a kind of the author.
 #[derive(Debug, Row, Deserialize)]
 struct Winner {
@@ -70,8 +76,8 @@ struct Winner {
     /// The stored versions of the kind.
     versions: u64,
     follows: u64,
-    /// The values of the `r` tags.
-    urls: Vec<String>,
+    /// The value and the marker of each `r` tag.
+    relays: Vec<(String, String)>,
 }
 
 /// The reads of one author inside one request.
@@ -94,7 +100,7 @@ impl Query {
         let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
         let (mut doc, day) = doc.await.map_err(refused)?;
-        let place = author.place(day, doc.one_time_key, refused).await?;
+        let place = author.place(day, &doc, refused).await?;
         place.into_document(&mut doc);
         // Last, so that a count that takes the time of the request takes it from no other part.
         match author.months(doc.one_time_key).await.map_err(refused)? {
@@ -119,7 +125,7 @@ impl Query {
         let rest = Rest::of(budget);
         let author = Author::of(self, pubkey, rest);
         let one = async {
-            let mut winners = author.winners().await?;
+            let mut winners = author.winners(&[PROFILE]).await?;
             winners.remove(&PROFILE).map(profile).transpose()
         };
         let fix = vec![USE_SQL.to_owned()];
@@ -179,11 +185,11 @@ impl<'a> Author<'a> {
             last_created_at: a.last_created_at.max(b.last_created_at),
         });
         if events.is_none() {
-            missing.push(("events", MissingWord::NotMeasured));
-            missing.push(("kinds", MissingWord::NotMeasured));
+            missing.push(("events", MissingWord::NotYet));
+            missing.push(("kinds", MissingWord::NotYet));
         }
 
-        let mut winners = self.winners().await?;
+        let mut winners = self.winners(&[PROFILE, FOLLOWS, RELAY_LIST]).await?;
         let profile = match winners.remove(&PROFILE) {
             Some(w) => Some(profile(w)?),
             None => {
@@ -203,27 +209,28 @@ impl<'a> Author<'a> {
             }
         };
         let follows = with_tags("follows", FOLLOWS).map(|w| w.follows);
-        let relay_list = match (with_tags("relay_list", RELAY_LIST), day) {
-            (Some(list), Some(day)) => {
-                let relays = self.outbox(day, &off).await?;
-                // The table is made after `current`: until then it can lack the first list of an author.
-                let behind =
-                    relays.is_empty() && list.urls.iter().any(|u| url::canonical(u).is_ok());
-                (!behind).then_some(relays)
+        let relay_list = match with_tags("relay_list", RELAY_LIST) {
+            Some(list) => {
+                let checked = match day {
+                    Some(day) => self.outbox(day, &off).await?,
+                    None => Vec::new(),
+                };
+                Some(declared_relays(list.relays, checked)?)
             }
-            _ => None,
+            None => None,
         };
-        if relay_list.is_none() && !missing.iter().any(|(field, _)| *field == "relay_list") {
-            let list = stored.contains(&RELAY_LIST);
-            missing.extend(list.then_some(("relay_list", MissingWord::NotMeasured)));
-        }
 
         let found_on = match day {
-            // The job has no pair yet, or has none by its rule for a one-time key: `[]` would read as "found nowhere".
-            _ if events.is_none() || one_time_key => Err(MissingWord::NotMeasured),
-            Some(day) if !self.has_unrecorded(day, &off).await? => Ok(self.found_on(day).await?),
-            Some(_) => Err(MissingWord::NotRecorded),
-            None => Err(MissingWord::NotMeasured),
+            // the job has none by its rule: `[]` would read as "found nowhere"
+            _ if one_time_key => Err(MissingWord::NotMeasured),
+            Some(day) if events.is_some() => {
+                if self.has_unrecorded(day, &off).await? {
+                    Err(MissingWord::NotRecorded)
+                } else {
+                    Ok(self.found_on(day).await?)
+                }
+            }
+            _ => Err(MissingWord::NotYet),
         };
         let found_on = found_on
             .map_err(|word| missing.push(("found_on", word)))
@@ -259,19 +266,16 @@ impl<'a> Author<'a> {
         Ok((doc, day))
     }
 
-    /// Why no current version of `kind` is known, for `missing`; none when the author has no stored one.
+    /// Why no current version of `kind` is known, for `missing`; none when the author has none.
     fn absent(
         &self,
         field: &'static str,
         kind: u16,
         stored: &BTreeSet<u16>,
     ) -> Option<(&'static str, MissingWord)> {
-        if stored.contains(&kind) {
-            // it came after the last closed insert day
-            return Some((field, MissingWord::NotMeasured));
-        }
-        let skipped = self.q.kinds.level(Kind(kind)) == Level::Skip;
-        skipped.then_some((field, MissingWord::NotCollected))
+        // with a stored one, each is dated ahead, and such a version is not the current one
+        let is_skipped = self.q.kinds.level(Kind(kind)) == Level::Skip;
+        (is_skipped && !stored.contains(&kind)).then_some((field, MissingWord::NotCollected))
     }
 
     async fn look(&self) -> Result<Look, LookupError> {
@@ -356,9 +360,13 @@ impl<'a> Author<'a> {
         rows.collect()
     }
 
-    /// The current kind 0, 3 and 10002 by the rule of docs/spec/data.md#current-state, each with the parts of it that
-    /// the document reads. A follow is a `p` tag that `follows` takes (docs/spec/statistics.md#follows).
-    async fn winners(&self) -> Result<BTreeMap<u16, Winner>, LookupError> {
+    /// The current version of each of `kinds`, replaceable ones, by the rule of docs/spec/data.md#current-state, with the
+    /// parts of it that the document reads. A follow is a `p` tag that `follows` takes (docs/spec/statistics.md#follows).
+    async fn winners(&self, kinds: &[u16]) -> Result<BTreeMap<u16, Winner>, LookupError> {
+        let keys = self.current(kinds).await?;
+        if keys.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let key = &self.key;
         let sql = format!(
             "SELECT kind, lower(hex(e.id)) AS id, created_at, toString(e.level) AS level, \
@@ -368,18 +376,60 @@ impl<'a> Author<'a> {
                     toUInt64(length(arrayDistinct(arrayMap(t -> t[2], arrayFilter( \
                       t -> t[1] = 'p' AND length(t) >= 2 AND match(t[2], '^[0-9a-f]{{64}}$') \
                            AND t[2] != repeat('0', 64) AND t[2] != lower(hex(pubkey)), tags))))) AS follows, \
-                    arrayMap(t -> t[2], arrayFilter(t -> t[1] = 'r' AND length(t) >= 2, tags)) AS urls \
+                    arrayMap(t -> (t[2], t[3]), arrayFilter(t -> t[1] = 'r' AND length(t) >= 2, tags)) AS relays \
              FROM bigbrotr.events AS e FINAL \
-             WHERE pubkey = {key} AND (kind, created_at, e.id) IN ( \
-               SELECT kind, w.1, bitNot(w.2) FROM ( \
-                 SELECT kind, max(w) AS w FROM bigbrotr.current \
-                 WHERE kind IN ({PROFILE}, {FOLLOWS}, {RELAY_LIST}) AND pubkey = {key} GROUP BY kind))"
+             WHERE pubkey = {key} AND (kind, created_at, e.id) IN ({})",
+            keys.join(", ")
         );
         let rows: Vec<Winner> = self
             .q
             .read(&sql, "current versions of the author", self.rest)
             .await?;
         Ok(rows.into_iter().map(|w| (w.kind, w)).collect())
+    }
+
+    /// The key (`kind`, `created_at`, `id`) of the current version of each of `kinds`, as SQL. It reads the short columns
+    /// of the versions of these kinds alone, whatever else the author wrote, and the arrivals of the newest ones.
+    async fn current(&self, kinds: &[u16]) -> Result<Vec<String>, LookupError> {
+        let mut open = kinds.to_vec();
+        let mut found = Vec::new();
+        // An author can write any number of versions dated ahead, which do not count: each step reads more of them.
+        let (mut from, mut take) = (0, VERSIONS);
+        while !open.is_empty() {
+            let of: Vec<String> = open.iter().map(u16::to_string).collect();
+            let sql = format!(
+                "WITH newest AS ( \
+                   SELECT kind, created_at, id, min(ins) AS ins FROM bigbrotr.events \
+                   WHERE kind IN ({}) AND pubkey = {} GROUP BY kind, created_at, id \
+                   ORDER BY kind, created_at DESC, id LIMIT {from}, {take} BY kind) \
+                 SELECT n.kind, n.created_at, lower(hex(n.id)), n.ins, s.arrival FROM newest AS n \
+                 LEFT JOIN ( \
+                   SELECT created_at, id, toUnixTimestamp64Milli(min(first_seen)) AS arrival FROM bigbrotr.sightings \
+                   WHERE (created_at, id) IN (SELECT created_at, id FROM newest) GROUP BY created_at, id) AS s \
+                   ON s.created_at = n.created_at AND s.id = n.id \
+                 ORDER BY n.kind, n.created_at DESC, n.id",
+                of.join(", "),
+                self.key
+            );
+            let rows: Vec<(u16, u64, String, u16, i64)> = self
+                .q
+                .read(&sql, "versions of the author", self.rest)
+                .await?;
+            open.retain(|kind| {
+                let versions = rows.iter().filter(|(of, ..)| of == kind);
+                let current = versions.clone().find(|(_, created_at, _, ins, arrival)| {
+                    // the join writes 0 for a version with no sighting
+                    competes(*created_at, *ins, Some(*arrival).filter(|at| *at != 0))
+                });
+                if let Some((_, created_at, id, ..)) = current {
+                    found.push(format!("({kind}, {created_at}, unhex('{id}'))"));
+                }
+                current.is_none() && versions.count() == take
+            });
+            from += take;
+            take *= 16;
+        }
+        Ok(found)
     }
 
     /// The relays of the current list, each with its outbox check at the end of the insert day `day`; `off`: the days
@@ -462,7 +512,7 @@ impl<'a> Author<'a> {
         one_time_key: bool,
     ) -> Result<(Option<AuthorMarked>, Vec<(&'static str, MissingWord)>), LookupError> {
         let Some(day) = day else {
-            return Ok((None, vec![("marked", MissingWord::NotMeasured)]));
+            return Ok((None, vec![("marked", MissingWord::NotYet)]));
         };
         let sql = include_str!("../sql/author_marks.sql")
             .replace("{P}", &self.key)
@@ -543,11 +593,7 @@ fn profile(w: Winner) -> Result<Profile, LookupError> {
 
 /// The item of a relay, with the first reason of docs/spec/api.md#res-author that holds.
 fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
-    let marker = match c.marker.as_str() {
-        "read" => Marker::Read,
-        "write" => Marker::Write,
-        _ => Marker::None,
-    };
+    let marker = marker(&c.marker);
     let reason = match c {
         _ if marker == Marker::Read => Some(OutboxReason::NotDeclaredForWrites),
         Checked {
@@ -564,7 +610,7 @@ fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
         reason,
         Some(OutboxReason::NotDeclaredForWrites | OutboxReason::NotCollected)
     );
-    DeclaredRelay::try_from(DeclaredRelayFields {
+    item(DeclaredRelayFields {
         relay: c.url,
         marker,
         seen: is_counted.then_some(c.seen),
@@ -576,7 +622,61 @@ fn declared_relay(c: Checked) -> Result<DeclaredRelay, LookupError> {
         reason,
         declared_since: c.declared_since.filter(|_| marker != Marker::Read),
     })
-    .map_err(|e| LookupError::Row {
+}
+
+/// The relays of the current list, `(url, marker)` of each `r` tag, by URL, with the outbox check that the last closed
+/// day has of each: `checked` is of the list of that day, which can be an older one.
+fn declared_relays(
+    list: Vec<(String, String)>,
+    checked: Vec<DeclaredRelay>,
+) -> Result<Vec<DeclaredRelay>, LookupError> {
+    // as `write_relay_span` has them (docs/spec/statistics.md#write-relay-span)
+    let relays: BTreeSet<(String, &str)> = list
+        .iter()
+        .filter_map(|(url, marker)| {
+            let marker = match marker.as_str() {
+                "read" | "write" => marker.as_str(),
+                _ => "",
+            };
+            Some((url::canonical(url).ok()?.as_str().to_owned(), marker))
+        })
+        .collect();
+    let mut checked: BTreeMap<(String, Marker), DeclaredRelay> = checked
+        .into_iter()
+        .map(|relay| ((relay.relay.clone(), relay.marker), relay))
+        .collect();
+    let of = |(relay, word): (String, &str)| {
+        let marker = marker(word);
+        if let Some(checked) = checked.remove(&(relay.clone(), marker)) {
+            return Ok(checked);
+        }
+        let reason = match marker {
+            Marker::Read => OutboxReason::NotDeclaredForWrites,
+            _ => OutboxReason::NotYet,
+        };
+        item(DeclaredRelayFields {
+            relay,
+            marker,
+            seen: None,
+            expected: None,
+            share: None,
+            reason: Some(reason),
+            declared_since: None,
+        })
+    };
+    relays.into_iter().map(of).collect()
+}
+
+fn marker(word: &str) -> Marker {
+    match word {
+        "read" => Marker::Read,
+        "write" => Marker::Write,
+        _ => Marker::None,
+    }
+}
+
+fn item(fields: DeclaredRelayFields) -> Result<DeclaredRelay, LookupError> {
+    DeclaredRelay::try_from(fields).map_err(|e| LookupError::Row {
         view: "relay_list",
         detail: e.to_string(),
     })

@@ -106,7 +106,7 @@ pub(crate) fn ascii(text: &str) -> String {
 /// The ASCII form of a mark or of a sign that a sentence uses.
 fn sign(c: char) -> Option<&'static str> {
     Mark::ascii(c).or(match c {
-        '–' => Some("-"),
+        '–' | '−' => Some("-"),
         '←' => Some("<-"),
         '×' => Some("x"),
         '≥' => Some(">="),
@@ -234,8 +234,8 @@ mod tests {
     #[test]
     fn ascii_words() {
         assert_eq!(
-            ascii("✓ 10 ok · 0 warnings → … — █▁ ✗ ≥ 2"),
-            "+ 10 ok | 0 warnings -> ... - #. x >= 2"
+            ascii("✓ 10 ok · 0 warnings → … — █▁ ✗ ≥ 2 now−1h"),
+            "+ 10 ok | 0 warnings -> ... - #. x >= 2 now-1h"
         );
         assert_eq!(ascii("日本"), "\\u{65e5}\\u{672c}");
     }

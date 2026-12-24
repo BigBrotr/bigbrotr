@@ -24,6 +24,7 @@ mod rank;
 pub mod resolve;
 pub mod search;
 mod slice;
+mod so_far;
 pub mod stats;
 pub mod status;
 mod walk;
@@ -49,8 +50,8 @@ use bigbrotr_store::reading::Read;
 use tokio::sync::Mutex;
 
 pub use bigbrotr_store::lookup::{
-    CheckFilter, Collect, EventRelayFilter, RelayFilter, Relays, Requires, Scope, SessionFilter,
-    Sort,
+    CheckFilter, Collect, EventRelayFilter, FirstRelays, RelayFilter, Relays, Requires, Scope,
+    SessionFilter, Sort,
 };
 pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
@@ -62,7 +63,9 @@ pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
 pub use party::Party;
 pub use plan::{Path, Plan};
+pub use presence::{FoundEvent, SeenEvent};
 pub use rank::{MOST_ESTIMATED, RankAsk, Walked, Walks, walk};
+pub use so_far::KindsSoFar;
 
 use filter::invalid;
 use party::{Part, Share};
@@ -310,6 +313,28 @@ impl Query {
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
         self.count_by(f, by, None, budget).await
+    }
+
+    /// The events of `f`, up to `most`: an answer of `most` says that there are at least so many. A page of a list shows it
+    /// beside its rows, where the exact number (`count`) would read every row of the filter. `None`: this caller
+    /// gets no kind of `f`.
+    pub async fn count_to(
+        &self,
+        f: &Filter,
+        most: u64,
+        budget: Budget,
+    ) -> Result<Option<u64>, ReadError> {
+        let f = &Filter {
+            sort: EventSort::CreatedAt,
+            ..f.clone()
+        };
+        let (fixed, _, _) = self.admit(f, None)?;
+        let question = self.question(f).await?;
+        if no_kind_left(f, &self.skipped(f), &self.left_out(&f.kinds)).is_some() {
+            return Ok(None);
+        }
+        let reads = walk::Reads::new(self, first_plan(fixed, f), budget, question);
+        reads.count_to(&self.open_part(f), most).await.map(Some)
     }
 
     /// `count` by one of `plan::paths`, or by the cheapest: the number is the same on each.

@@ -11,8 +11,8 @@ use serde_json::{Value, json};
 
 use super::sync::set_of;
 use super::{Client, common, start, trust};
-use crate::record::fixture::{A2, A3, A4, Ev, TWIN1, TWIN2, bodies, fixture, id_of};
-use crate::record::{A1, T0, run};
+use crate::record::fixture::{A2, A3, A4, Ev, TWIN1, TWIN2, bodies, fixture, id_of, insert_events};
+use crate::record::{A1, ALL, T0, rebuild, run};
 
 /// The fixture, with a row of `current` for the kind 0 of `A1`: `id_of(44)` replaces the older ones. Its other keys
 /// have no row, so each of their versions stands.
@@ -194,6 +194,46 @@ async fn count_equals_req() {
     }
     // all of the 64 but body 8 (meta) and the two replaced profiles of A1
     assert_eq!((counts[0], counts[5]), (61, 0));
+}
+
+// Property: a filter with no `until` has no end: `REQ`, `COUNT` and a NIP-77 session give also an event that is dated
+// years ahead, first, and one with an `until` of now does not. A client that copies the record would never hear of it,
+// where a list for a person ends near now. Source of truth: the events written here.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_date_in_the_future() {
+    let db = world().await;
+    // the first second of the year 2100
+    const LATER: u64 = 4_102_444_800;
+    let later = Ev {
+        id: "2100".repeat(16),
+        pubkey: A4,
+        kind: 1,
+        created_at: LATER,
+        level: "full",
+        tags: vec![],
+    };
+    run(&db, &insert_events(&[later])).await;
+    rebuild(&db, &ALL).await;
+    let addr = start(common::app(&db).await).await;
+    let mut client = Client::open(addr).await;
+    let now = kept(&|e| e.pubkey == A4 && e.kind == 1);
+    assert!(!now.is_empty());
+    for (filter, n) in [
+        (json!({ "authors": [A4], "kinds": [1] }), now.len() + 1),
+        (
+            json!({ "authors": [A4], "kinds": [1], "until": LATER - 1 }),
+            now.len(),
+        ),
+        (json!({ "kinds": [1], "since": LATER }), 1),
+    ] {
+        let (mut ids, end) = client.req(&whole(std::slice::from_ref(&filter))).await;
+        assert_eq!((ids.len(), &end[2]), (n, &json!(["finish"])), "{filter}");
+        assert_eq!(ids[0].starts_with("2100"), n != now.len(), "{filter}");
+        let count = client.count(std::slice::from_ref(&filter)).await;
+        assert_eq!(count[2], json!({ "count": n }), "{filter}");
+        ids.sort();
+        assert_eq!(set_of(&mut client, &filter).await, ids, "{filter}");
+    }
 }
 
 /// 100 of the 180 filters over the kinds, authors, tags and times of the fixture.

@@ -4,10 +4,11 @@
 use std::collections::HashSet;
 use std::fmt::Write;
 
-use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy};
+use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy, thousands};
+use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::content;
-use super::form::{Columns, DASH, Listing, count as number, or_dash, second, secs_ms, table, word};
+use super::form::{Columns, DASH, Listing, count as number, or_dash, second, table, word};
 use super::inert::inert;
 use super::screen::{WIDTH, words};
 use crate::cli::Style;
@@ -29,7 +30,7 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|i| {
-            let created = second(secs_ms(i.event.created_at));
+            let created = created(i.event.created_at);
             let mut row = vec![created, i.event.kind.to_string(), word(&i.level)];
             if by_arrival {
                 row.insert(0, or_dash(i.arrived_ms, second));
@@ -106,11 +107,32 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
     s
 }
 
+/// What a list of the newest events leaves out: the events dated after now, counted in `doc`, and how to see them from
+/// `since`, in the lines of a terminal. `None` without one.
+pub(crate) fn later(doc: &CountDoc, since: Option<u64>, style: &Style) -> Option<String> {
+    let n = doc.count.filter(|n| *n > 0)?;
+    let (events, them) = if n == 1 {
+        ("event is", "it")
+    } else {
+        ("events are", "them")
+    };
+    let said = format!(
+        "{} {events} dated later than now and not in this list; --since {} --until {} shows {them}",
+        thousands(n),
+        since?,
+        u64::MAX
+    );
+    Some(match style.tty {
+        true => words(&said, WIDTH).join("\n"),
+        false => said,
+    })
+}
+
 /// What a page says that its budget ended before it had `limit` events; `None` for any other page.
 pub(crate) fn short(doc: &EventsDoc, limit: u16) -> Option<String> {
     let n = doc.items.as_ref().map_or(0, Vec::len);
     let to = doc.read_to.filter(|_| n < usize::from(limit))?;
-    let to = second(secs_ms(to));
+    let to = created(to);
     let read = if n == 0 { "no events" } else { "read" };
     Some(format!(
         "{read} down to {to}, where the budget of the request ended; the walk goes on"
@@ -162,7 +184,7 @@ pub(crate) fn count(doc: &CountDoc, style: &Style) -> String {
 fn group_cells(group: &CountGroup, style: &Style) -> Vec<String> {
     let (of, count) = match group {
         CountGroup::Day(day) => {
-            let after = || "after 9999".to_owned();
+            let after = || AFTER_9999.to_owned();
             (day.start.clone().unwrap_or_else(after), day.count)
         }
         CountGroup::Kind(kind) => (kind.kind.to_string(), kind.count),
@@ -351,7 +373,10 @@ mod tests {
             json!([{ "start": "2026-11-01", "count": 1_230 }, { "start": null, "count": 4 }]),
         );
         let pipe = Style { tty: false, ..TTY };
-        assert_eq!(count(&days, &pipe), "2026-11-01\t1230\nafter 9999\t4\n");
+        assert_eq!(
+            count(&days, &pipe),
+            "2026-11-01\t1230\nafter year 9999\t4\n"
+        );
         let text = count(&days, &TTY);
         assert!(text.starts_with("FROM (UTC)"), "{text}");
         let whole = "1,234  events that arrived up to 2026-12-09, from the statistics\n";

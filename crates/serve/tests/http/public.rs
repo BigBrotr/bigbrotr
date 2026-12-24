@@ -385,6 +385,22 @@ async fn no_restricted_event_without_a_token() {
     assert_eq!(named["items"], json!([]));
     assert_eq!(named["not_found"], json!([]));
     assert_eq!(named["restricted"], json!([coordinate, none]));
+    let pages = [coordinate, none].map(|coordinate| {
+        let names = |path: &str| Request {
+            method: "GET",
+            target: format!("{path}/{coordinate}"),
+            body: String::new(),
+        };
+        [names("/v1/events"), names("/events")]
+    });
+    for answer in answers(addr, pages.as_flattened(), None).await {
+        assert_eq!(answer.status, 401, "{}", answer.text());
+        assert!(
+            answer.text().contains("only with a token"),
+            "{}",
+            answer.text()
+        );
+    }
 }
 
 // Property: without a token every route and page answers an id of a restricted event as an id that nothing has: the same
