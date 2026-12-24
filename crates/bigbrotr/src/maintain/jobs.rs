@@ -150,8 +150,8 @@ impl Job {
 /// goes between two steps of it. The marked days, seconds each, are before the whole rebuilds, so the marks of a whole
 /// locator wait for no more than the run of `locators` that goes on. `keep` waits for the go-ahead itself, but not
 /// under a disk guard, which only a removal ends: so it never waits behind a heavy job that the guard holds. The
-/// rewrite of a heavy migration and the build of the text index are the last heavy ones: each runs one partition at a
-/// time for hours or days, and each other job that is due goes before the next one. `refetch` is last, as it is due
+/// compaction, the rewrite of a heavy migration and the build of the text index each run one partition at a time, for
+/// hours or days, and each job before them that is due goes before the next one. `refetch` is last, as it is due
 /// again at the tick after each step: before the others it would take the start of every tick from them.
 pub(crate) const TABLE: [Job; 16] = [
     Job {
@@ -1075,15 +1075,23 @@ async fn run(work: Work, with: &With, now: SystemTime) -> Result<End, Error> {
         },
         Work::Compaction => {
             let r = compact::run(store, config.disk_free_min).await?;
+            // The replaced parts of a rewrite are on disk for about 10 minutes, and the other jobs go meanwhile.
+            if r.replaced.is_some() {
+                return Ok(End::Again(MINUTE_MS));
+            }
+            let rewritten = r.done.as_ref().map(|t| &t.partition);
             tracing::info!(
                 busy = r.busy,
-                rewritten = r.done.len(),
+                table = rewritten.map(|p| p.table.as_str()),
+                partition = rewritten.map(|p| p.part),
                 waiting = r.waiting.len(),
                 no_room = r.no_room.len(),
                 held = r.held.len(),
-                "compaction ended"
+                "a run of the compaction ended"
             );
-            Ok(if r.busy || !r.waiting.is_empty() {
+            Ok(if r.goes_on() {
+                End::Again(0)
+            } else if r.busy || !r.waiting.is_empty() {
                 End::Again(AGAIN_MS)
             } else {
                 End::Done

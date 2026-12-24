@@ -60,25 +60,47 @@ async fn setup() -> TempDb {
     db
 }
 
-/// The wait for the replaced parts in a run of a test: far above the 2 s of `setup`, and one read every 0.67 s.
+/// The wait for the replaced parts in a run of a test: far above the 2 s of `setup`.
 const LIMIT: Duration = Duration::from_secs(60);
 
-/// `compact::run` with the wait `LIMIT`.
-async fn run(store: &Store, min: DiskFreeMin) -> Result<Report, Error> {
+/// The runs of a round, as maintain makes them one after the other: what all of them rewrote and held, and the last
+/// one, which ended or stopped the round.
+struct Round {
+    done: Vec<Target>,
+    held: Vec<Target>,
+    last: Report,
+}
+
+impl std::ops::Deref for Round {
+    type Target = Report;
+
+    fn deref(&self) -> &Report {
+        &self.last
+    }
+}
+
+/// A round with the wait `LIMIT`.
+async fn run(store: &Store, min: DiskFreeMin) -> Result<Round, Error> {
     run_with(store, min, Hooks::default()).await
 }
 
-/// `compact::run_with` with the wait `LIMIT`.
-async fn run_with(
-    store: &Store,
-    min: DiskFreeMin,
-    hooks: Hooks<'_, Step>,
-) -> Result<Report, Error> {
+/// `run` with `hooks` in its first run.
+async fn run_with(store: &Store, min: DiskFreeMin, hooks: Hooks<'_, Step>) -> Result<Round, Error> {
     let hooks = Hooks {
         bound: Some(LIMIT),
         ..hooks
     };
-    compact::run_with(store, min, hooks).await
+    let (mut done, mut held) = (Vec::new(), Vec::new());
+    let mut last = compact::run_with(store, min, hooks).await?;
+    loop {
+        let goes_on = last.goes_on();
+        done.extend(last.done.take());
+        held.append(&mut last.held);
+        if !goes_on {
+            return Ok(Round { done, held, last });
+        }
+        last = compact::run_with(store, min, Hooks::bounded(LIMIT)).await?;
+    }
 }
 
 /// One part of `table`: the keys `from..from + n` at `created_at` = `at` + key. The same keys written again repeat
@@ -674,8 +696,8 @@ async fn user_without_grant() {
     assert_eq!(report.done.len(), 1);
 }
 
-// Property: after the first rewrite the governor gives `pause`; the run reads the go-ahead again before its second
-// `OPTIMIZE`, so the second partition is not rewritten and waits, and the run says `pause`. Source of truth: the go-ahead
+// Property: after the first rewrite the governor gives `pause`; the round reads the go-ahead again before its second
+// `OPTIMIZE`, so the second partition is not rewritten and waits, and the round says `pause`. Source of truth: the go-ahead
 // before each `OPTIMIZE` of docs/spec/data.md#compaction, the governor row written here, `system.parts`.
 #[tokio::test]
 async fn pause_after_a_rewrite() {
@@ -745,8 +767,8 @@ async fn run_outlasts_a_row() {
     }
 }
 
-// Property: a partition that prune marks after the first rewrite is rewritten in the same run, before the one that
-// waited with less harm: the run reads the parts and the counters again before each `OPTIMIZE`. Source of truth: the
+// Property: a partition that prune marks after the first rewrite is rewritten in the same round, before the one that
+// waited with less harm: the parts and the counters are read again before each `OPTIMIZE`. Source of truth: the
 // re-read and the order (pruned first) of docs/spec/data.md#compaction, the marks written here, `system.parts`.
 #[tokio::test]
 async fn plan_read_again() {
@@ -1205,14 +1227,121 @@ async fn old_parts(db: &TempDb, p: i32) -> (u64, u64) {
         .unwrap()
 }
 
-// Property: with two partitions to rewrite, the `OPTIMIZE` of the second starts only after the engine removed
-// the last part that the rewrite of the first replaced, so the old parts of one rewrite and the new part of the next
-// are never on disk together: when the wait is over, no old part is on disk and the second partition is as it was. The
-// hard moment is the removal itself, so the run that waits starts in it: the run before it ends as by a kill after the
-// first rewrite, and the test goes on once the engine removes the old parts, for far longer than the run takes to its
-// first read. No verdict comes from a clock: on an engine that ends the removal before that read, the run passes. The
-// checkpoint of the job row `compact` names the last rewrite. Source of truth: docs/spec/data.md#replaced-parts, the
-// state of each part in `system.parts` (`_state`), the names of the parts of the second partition before the runs.
+/// The rewrite of a run, and the partitions that it leaves to the next ones.
+fn step(report: &Report) -> (Option<(Table, i32)>, Vec<(Table, i32)>) {
+    let done = report.done.as_slice();
+    (keys(done).first().copied(), keys(&report.waiting))
+}
+
+// Property: a run rewrites one partition, the most harm first, and leaves the others to the next runs, so another job can
+// go between two. The run after the last one rewrites nothing, ends the round and writes the part snapshot. A partition
+// that has harm again after its rewrite waits for the next round, which begins when this one has ended, or a day after its
+// start. A run after that, with nothing new, rewrites nothing and leaves the row `compact` as it is. Source of truth:
+// docs/spec/data.md#compaction and the names of the parts.
+#[tokio::test]
+async fn one_partition_a_run() {
+    let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let (a, b) = ("2025-01", "2025-02");
+    let ev = |m: &str| (Table::Events, part(m));
+    parts_of_keys(&db, Table::Events, a, 32, 10).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    let other = parts(&db, Table::Events, part(b)).await;
+    let run = || {
+        // With a wait of 0 no run waits for the replaced parts.
+        let run = compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::ZERO));
+        with_go_ahead(&db, &collect, run)
+    };
+    let first = run().await.unwrap();
+    assert_eq!(step(&first), (Some(ev(a)), vec![ev(b)]));
+    assert!(first.goes_on() && first.snapshot == 0);
+    assert_eq!(parts(&db, Table::Events, part(b)).await, other);
+    let prune = async || {
+        repeats::mark_pruned(db.postgres(), Table::Events, part(a), SystemTime::now())
+            .await
+            .unwrap();
+    };
+    prune().await;
+    let second = run().await.unwrap();
+    assert_eq!(step(&second), (Some(ev(b)), vec![]));
+    let end = run().await.unwrap();
+    assert_eq!(step(&end), (None, vec![]));
+    assert!(!end.goes_on() && end.snapshot > 0);
+
+    let next = run().await.unwrap();
+    assert_eq!(step(&next), (Some(ev(a)), vec![]));
+    prune().await;
+    let day_ago = "UPDATE job SET checkpoint = jsonb_set(checkpoint, '{began}', \
+        to_jsonb((checkpoint ->> 'began')::int8 - 86400000)) WHERE name = 'compact'";
+    assert_eq!(db.postgres().execute(day_ago, &[]).await.unwrap(), 1);
+    let after_a_day = run().await.unwrap();
+    assert_eq!(step(&after_a_day), (Some(ev(a)), vec![]));
+    run().await.unwrap();
+
+    let row = async || -> String {
+        let sql = "SELECT concat(xmin, job::text) FROM job WHERE name = 'compact'";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let before = (row().await, parts(&db, Table::Events, part(a)).await);
+    assert_eq!(step(&run().await.unwrap()), (None, vec![]));
+    let after = (row().await, parts(&db, Table::Events, part(a)).await);
+    assert_eq!(after, before);
+}
+
+// Property: a partition whose `OPTIMIZE` fails ends its run with the error, keeps its parts and its counters, and holds
+// back no other one: the next run rewrites the others, though this one has the most harm, and the run after them tries it
+// again. `waits_since` stays until it is rewritten. Source of truth: docs/spec/data.md#compaction; the error of the
+// engine for an index whose expression divides by zero for the rows of that month alone.
+#[tokio::test]
+async fn a_failed_partition_holds_back_no_other() {
+    let db = setup().await;
+    let collect = db.store().collect_lock().await.unwrap();
+    let (a, b) = ("2025-01", "2025-02");
+    parts_of_keys(&db, Table::Events, a, 40, 10).await;
+    parts_of_keys(&db, Table::Events, b, 31, 10).await;
+    let index = async |sql: &str| {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    };
+    index(&format!(
+        "ALTER TABLE events ADD INDEX fails intDiv(1, toUInt8(created_at >= {})) TYPE minmax",
+        start(b)
+    ))
+    .await;
+    let before = parts(&db, Table::Events, part(a)).await;
+    let run = || {
+        let run = compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::ZERO));
+        with_go_ahead(&db, &collect, run)
+    };
+    let waits = async || -> bool {
+        let sql = "SELECT checkpoint ->> 'waits_since' IS NOT NULL FROM job WHERE name = 'compact'";
+        db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+    };
+    let failed = |of: Result<Report, Error>| {
+        let error = std::error::Error::source(&of.unwrap_err())
+            .unwrap()
+            .to_string();
+        assert!(error.contains("Code: 153"), "{error}");
+    };
+    failed(run().await);
+    let next = run().await.unwrap();
+    assert_eq!(step(&next).0, Some((Table::Events, part(b))));
+    assert_eq!(keys(&next.waiting), [(Table::Events, part(a))]);
+    failed(run().await);
+    assert_eq!(parts(&db, Table::Events, part(a)).await, before);
+    assert!(waits().await);
+
+    index("ALTER TABLE events DROP INDEX fails").await;
+    let last = run().await.unwrap();
+    assert_eq!(step(&last), (Some((Table::Events, part(a))), vec![]));
+    assert!(run().await.unwrap().snapshot > 0);
+    assert!(!waits().await);
+}
+
+// Property: with two partitions to rewrite, the `OPTIMIZE` of the second starts only after the engine removed the last
+// part that the rewrite of the first replaced, so the old parts of one rewrite and the new part of the next are never on
+// disk together. A run that finds one says so and rewrites nothing, also one in the removal itself: the engine then lists
+// the part in the state `Deleting` alone. The checkpoint of the job row `compact` names the last rewrite. Source of truth:
+// docs/spec/data.md#replaced-parts, the state of each part in `system.parts` (`_state`) before and after each run.
 #[tokio::test]
 async fn waits_for_replaced_parts() {
     let db = setup().await;
@@ -1222,57 +1351,44 @@ async fn waits_for_replaced_parts() {
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
     let other = parts(&db, Table::Events, part(b)).await;
     let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
-    let mut end = None;
-    let report = held
+    let done = held
         .during(async {
-            run_with(db.store(), ROOM, Hooks::killed(Step::Rewritten))
-                .await
-                .unwrap();
-            assert_eq!(checkpoints(&db).await[0].1, part(a));
-            within("the engine removes the replaced parts", async {
-                while old_parts(&db, part(a)).await.0 > 0 {}
-            })
-            .await;
             // A wait of 5 min: far above the removal on a slow host too.
-            compact::run_with(
-                db.store(),
-                ROOM,
-                Hooks {
-                    bound: Some(Duration::from_secs(300)),
-                    ..Hooks::awaiting(Step::Gone, async {
-                        end = Some((
-                            old_parts(&db, part(a)).await,
-                            parts(&db, Table::Events, part(b)).await,
-                        ));
-                    })
-                },
-            )
-            .await
-            .unwrap()
+            let run =
+                || compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::from_secs(300)));
+            let first = run().await.unwrap();
+            assert_eq!(step(&first).0, Some((Table::Events, part(a))));
+            assert_eq!(checkpoints(&db).await[0].1, part(a));
+            loop {
+                let before = old_parts(&db, part(a)).await;
+                let next = run().await.unwrap();
+                let after = old_parts(&db, part(a)).await;
+                let Some(done) = next.done else {
+                    // A part that is there at the read was there before it.
+                    assert_ne!(before, (0, 0));
+                    assert_eq!(next.replaced.unwrap().part, part(a));
+                    assert_eq!(keys(&next.waiting), [(Table::Events, part(b))]);
+                    assert_eq!(parts(&db, Table::Events, part(b)).await, other);
+                    continue;
+                };
+                assert_eq!(
+                    after,
+                    (0, 0),
+                    "a rewrite beside the old parts of the last one"
+                );
+                break done;
+            }
         })
         .await;
-    assert_eq!(end, Some(((0, 0), other)));
-    assert_eq!(keys(&report.done), vec![(Table::Events, part(b))]);
-    assert_eq!(report.replaced_left, None);
-    let saved = checkpoints(&db).await;
-    assert_eq!(
-        saved
-            .iter()
-            .map(|(t, p, _)| (t.as_str(), *p))
-            .collect::<Vec<_>>(),
-        vec![("events", part(b))]
-    );
+    assert_eq!(keys(&[done]), [(Table::Events, part(b))]);
+    assert_eq!(checkpoints(&db).await.len(), 1);
+    assert_eq!(checkpoints(&db).await[0].1, part(b));
 }
 
-// Property (restricted: a read holds the old parts): a read that started before the run holds the parts that the first
-// rewrite replaces. With a wait of 0 the run finds them at its first read and ends there with `replaced_left` (that
-// partition and the bytes of its old parts); the second partition waits and is not rewritten, and the part snapshot is
-// still written. A checkpoint whose end is as old as the wait is not waited for: the next run, with the read still on,
-// rewrites the second partition at once and ends on its own replaced parts. No verdict comes from a clock: a wait of 0
-// is over at the first read. Source of truth: docs/spec/data.md#replaced-parts (at the limit the run ends and its
-// partitions wait; a later run waits for the partition of the checkpoint the same way, so not past that limit after the
-// end of its rewrite), the bytes of the active parts in `system.parts` before the runs, `system.parts` of the second
-// partition.
+// Property (restricted: a read holds the old parts): while a read holds the parts that the first rewrite replaced, each run
+// says so, with the bytes of them, and rewrites nothing; a run with no go-ahead too. Once the wait is over, here one of 0,
+// a run rewrites the second partition beside them. Source of truth: docs/spec/data.md#replaced-parts, the bytes of the
+// active parts in `system.parts` before the runs, `system.parts` of the second partition.
 #[tokio::test]
 async fn replaced_wait_limit() {
     let db = setup().await;
@@ -1280,174 +1396,93 @@ async fn replaced_wait_limit() {
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
-    let (old_a, old_b, other) = (
+    let (old, other) = (
         bytes(&db, Table::Events, part(a)).await,
-        bytes(&db, Table::Events, part(b)).await,
         parts(&db, Table::Events, part(b)).await,
     );
     let read = HeldRead::start(&db).await;
-    let at_once = || {
-        with_go_ahead(
-            &db,
-            &collect,
-            compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::ZERO)),
-        )
-    };
-    let first = at_once().await.unwrap();
-    let after_first = parts(&db, Table::Events, part(b)).await;
-    let second = at_once().await.unwrap();
+    let run = |wait: Duration| compact::run_with(db.store(), ROOM, Hooks::bounded(wait));
+    let long = Duration::from_secs(600);
+    let first = with_go_ahead(&db, &collect, run(long)).await.unwrap();
+    assert_eq!(step(&first).0, Some((Table::Events, part(a))));
+    let left = Some(Replaced {
+        table: "events".to_owned(),
+        part: part(a),
+        bytes: old,
+    });
+    let second = with_go_ahead(&db, &collect, run(long)).await.unwrap();
+    let paused = Held::new(&db, &collect, Disk::History, Bulk::Pause).await;
+    let third = paused.during(run(long)).await.unwrap();
+    for waits in [second, third] {
+        assert_eq!(waits.replaced, left);
+        assert_eq!(step(&waits), (None, vec![(Table::Events, part(b))]));
+        assert!(waits.goes_on());
+    }
+    assert_eq!(parts(&db, Table::Events, part(b)).await, other);
+    let over = with_go_ahead(&db, &collect, run(Duration::ZERO))
+        .await
+        .unwrap();
+    assert_eq!(step(&over).0, Some((Table::Events, part(b))));
     read.release(&db).await;
-    assert_eq!(keys(&first.done), vec![(Table::Events, part(a))]);
-    assert_eq!(
-        first.replaced_left,
-        Some(Replaced {
-            table: Table::Events,
-            part: part(a),
-            bytes: old_a
-        })
-    );
-    assert_eq!(keys(&first.waiting), vec![(Table::Events, part(b))]);
-    assert_eq!(first.stopped, None);
-    assert!(first.snapshot > 0);
-    assert_eq!(after_first, other);
-    assert_eq!(keys(&second.done), vec![(Table::Events, part(b))]);
-    assert_eq!(
-        second.replaced_left,
-        Some(Replaced {
-            table: Table::Events,
-            part: part(b),
-            bytes: old_b
-        })
-    );
-    assert!(second.waiting.is_empty());
 }
 
-// Property (race: a pause during the wait): a `governor` row with `bulk = pause` written while the run waits for the
-// replaced parts of its first rewrite ends the run with `stopped`, the second partition waiting and not rewritten, and
-// the job lock free: a second run is not busy. The next run with the go-ahead first waits for the old parts of the
-// partition of the checkpoint: when its wait finds them, the second partition is not rewritten yet; the test then ends
-// the read, and the run rewrites the second partition. A read holds the old parts, so each wait finds them. Source of
-// truth: docs/spec/data.md#replaced-parts (a pause in the wait stops the run; a run after a kill first waits for the
-// partition of the checkpoint), the governor rows written here, the job lock of docs/spec/data.md#postgresql,
-// `system.parts`.
+// Property (hostile: a merge in the partition during the wait): parts of the rewritten partition that a later merge
+// replaces do not count, even when a read keeps them on disk: the next run waits only for the parts that the rewrite
+// replaced, and finds none, while the 3 later parts are on disk all along: the read that holds them still runs when the
+// test counts them and kills it. The later merge is an `OPTIMIZE` of the test, once the parts that the rewrite replaced
+// are gone and the clock of the engine is past the end of the rewrite, while a read holds the parts that it replaces.
+// Source of truth: docs/spec/data.md#replaced-parts (`remove_time` at or before the end of the rewrite), the names of the
+// parts listed before the run, `system.parts` after the run.
 #[tokio::test]
-async fn pause_in_replaced_wait() {
+async fn later_merge_not_waited() {
     let db = setup().await;
     let collect = db.store().collect_lock().await.unwrap();
     let (a, b) = ("2025-01", "2025-02");
     parts_of_keys(&db, Table::Events, a, 32, 10).await;
     parts_of_keys(&db, Table::Events, b, 31, 10).await;
-    let other = parts(&db, Table::Events, part(b)).await;
+    let replaced = parts(&db, Table::Events, part(a)).await;
+    let run = || {
+        let run = compact::run_with(db.store(), ROOM, Hooks::bounded(Duration::from_secs(600)));
+        with_go_ahead(&db, &collect, run)
+    };
+    let first = run().await.unwrap();
+    assert_eq!(step(&first).0, Some((Table::Events, part(a))));
+    let end = checkpoints(&db).await[0].2;
+    within(
+        "the replaced parts are gone and the clock of the engine is past the end",
+        async {
+            loop {
+                let (left, past): (u64, u8) = db
+                    .clickhouse()
+                    .query(
+                        "SELECT count(), toUInt8(toUnixTimestamp(now()) > ?) FROM system.parts \
+                         WHERE database = currentDatabase() AND table = 'events' AND _state != 'Active' \
+                           AND has(?, name)",
+                    )
+                    .bind(end)
+                    .bind(&replaced)
+                    .fetch_one()
+                    .await
+                    .unwrap();
+                if left == 0 && past == 1 {
+                    break;
+                }
+            }
+        },
+    )
+    .await;
+    write(&db, Table::Events, start(a), 1_000, 10).await;
+    write(&db, Table::Events, start(a), 2_000, 10).await;
     let read = HeldRead::start(&db).await;
-    let held = Held::new(&db, &collect, Disk::None, Bulk::MayStart).await;
-    let report = held
-        .during(run_with(
-            db.store(),
-            ROOM,
-            Hooks::awaiting(Step::Waiting, held.set(Disk::History, Bulk::Pause)),
+    db.clickhouse()
+        .query(&format!(
+            "OPTIMIZE TABLE events PARTITION ID '{}' FINAL",
+            part(a)
         ))
+        .execute()
         .await
         .unwrap();
-    assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
-    assert_eq!(report.stopped, Some(Bulk::Pause));
-    assert_eq!(keys(&report.waiting), vec![(Table::Events, part(b))]);
-    assert_eq!(report.replaced_left, None);
-    assert_eq!(parts(&db, Table::Events, part(b)).await, other);
-    let second = run(&another_store(&db).await, ROOM).await.unwrap();
-    assert!(!second.busy);
-    assert!(second.done.is_empty());
-    // A wait of 10 min: the checkpoint is far younger than that on a slow host too.
-    let report = with_go_ahead(
-        &db,
-        &collect,
-        compact::run_with(
-            db.store(),
-            ROOM,
-            Hooks {
-                bound: Some(Duration::from_secs(600)),
-                ..Hooks::awaiting(Step::Waiting, async {
-                    assert_eq!(
-                        parts(&db, Table::Events, part(b)).await,
-                        other,
-                        "the second partition was rewritten beside the old parts of the first"
-                    );
-                    read.release(&db).await;
-                })
-            },
-        ),
-    )
-    .await
-    .unwrap();
-    assert_eq!(keys(&report.done), vec![(Table::Events, part(b))]);
-    assert_eq!(report.replaced_left, None);
-}
-
-// Property (hostile: a merge in the partition during the wait): parts of the rewritten partition that a later merge
-// replaces do not count, even when a read keeps them on disk: the run waits only for the parts that its own rewrite
-// replaced and ends with no `replaced_left`, while the 3 later parts are on disk all along: the read that holds them
-// still runs when the test counts them and kills it. With a wait of 0 a counted part ends the run at the first read, so
-// the verdict is the filter, not a clock. The later merge is an `OPTIMIZE` of the test, once the parts that the rewrite
-// replaced are gone and the clock of the engine is past the end of the rewrite, while a read holds the parts that it
-// replaces. Source of truth: docs/spec/data.md#replaced-parts (`remove_time` at or before the end of the rewrite), the
-// names of the parts listed before the run, `system.parts` after the run.
-#[tokio::test]
-async fn later_merge_not_waited() {
-    let db = setup().await;
-    let collect = db.store().collect_lock().await.unwrap();
-    let a = "2025-01";
-    parts_of_keys(&db, Table::Events, a, 32, 10).await;
-    let replaced = parts(&db, Table::Events, part(a)).await;
-    let mut read = None;
-    let report = with_go_ahead(
-        &db,
-        &collect,
-        compact::run_with(
-            db.store(),
-            ROOM,
-            Hooks {
-                bound: Some(Duration::ZERO),
-                ..Hooks::awaiting(Step::Rewritten, async {
-                    let end = checkpoints(&db).await[0].2;
-                    within(
-                        "the replaced parts are gone and the clock of the engine is past the end",
-                        async {
-                            loop {
-                                let (left, past): (u64, u8) = db
-                                    .clickhouse()
-                                    .query(
-                                        "SELECT count(), toUInt8(toUnixTimestamp(now()) > ?) \
-                                         FROM system.parts WHERE database = currentDatabase() \
-                                           AND table = 'events' AND _state != 'Active' AND has(?, name)",
-                                    )
-                                    .bind(end)
-                                    .bind(&replaced)
-                                    .fetch_one()
-                                    .await
-                                    .unwrap();
-                                if left == 0 && past == 1 {
-                                    break;
-                                }
-                            }
-                        },
-                    )
-                    .await;
-                    write(&db, Table::Events, start(a), 1_000, 10).await;
-                    write(&db, Table::Events, start(a), 2_000, 10).await;
-                    read = Some(HeldRead::start(&db).await);
-                    db.clickhouse()
-                        .query(&format!(
-                            "OPTIMIZE TABLE events PARTITION ID '{}' FINAL",
-                            part(a)
-                        ))
-                        .execute()
-                        .await
-                        .unwrap();
-                })
-            },
-        ),
-    )
-    .await
-    .unwrap();
+    let second = run().await.unwrap();
     let later: u64 = db
         .clickhouse()
         .query(
@@ -1458,10 +1493,9 @@ async fn later_merge_not_waited() {
         .fetch_one()
         .await
         .unwrap();
-    read.unwrap().release(&db).await;
-    assert_eq!(keys(&report.done), vec![(Table::Events, part(a))]);
-    assert_eq!(report.replaced_left, None);
-    assert_eq!(report.stopped, None);
+    read.release(&db).await;
+    assert_eq!(second.replaced, None);
+    assert_eq!(step(&second).0, Some((Table::Events, part(b))));
     // The part of the rewrite and the two written after it.
     assert_eq!(later, 3);
 }
