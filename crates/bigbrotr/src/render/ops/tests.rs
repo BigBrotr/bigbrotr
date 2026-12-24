@@ -95,7 +95,8 @@ fn first_doctor() -> Value {
             "data": { "exact": true, "events": 0, "sightings": 0, "relays_with_sightings": 0, "first_seen_min": null,
                       "first_seen_max": null, "span_s": null },
             "setup": [ { "id": "backup", "state": "none", "fix": [] }, { "id": "notify", "state": "off", "fix": [] },
-                       { "id": "heartbeat", "state": "off", "fix": [] } ],
+                       { "id": "heartbeat", "state": "off", "fix": [] },
+                       { "id": "ranking", "state": "off", "fix": [] } ],
             "summary": { "ok": 11, "warn": 0, "fail": 0 }
         }),
     );

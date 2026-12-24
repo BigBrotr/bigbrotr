@@ -15,4 +15,5 @@ The record is whole: 11 checks passed. Nothing to do.
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
   setup       backup none · notify off · heartbeat off
+              ranking off: set [rank] seeds, for example your own key
               how: https://bigbrotr.com/docs/0.1/setup

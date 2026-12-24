@@ -384,7 +384,7 @@ async fn tick_writes_its_row() {
             .iter()
             .map(|g| g["id"].as_str().unwrap())
             .collect();
-        assert_eq!(gaps, ["backup", "notify", "heartbeat"]);
+        assert_eq!(gaps, ["backup", "notify", "heartbeat", "ranking"]);
         let r = stored_row(&db, "RoleDown").await;
         match down {
             None => assert_eq!((r.state, r.since), (alert_state::State::Resolved, None)),
@@ -2017,7 +2017,7 @@ async fn setup_gaps_do_not_set_verdict() {
             shown.split_whitespace().collect::<Vec<_>>(),
             status.split_whitespace().collect::<Vec<_>>()
         );
-        for gap in ["backup none", "notify off", "heartbeat off"] {
+        for gap in ["backup none", "notify off", "heartbeat off", "ranking off"] {
             assert!(shown.contains(gap), "{shown}");
         }
         assert_eq!(line(render::doctor::doctor(&whole, style)), None);
