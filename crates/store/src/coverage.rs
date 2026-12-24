@@ -39,7 +39,7 @@ pub const HISTORY: &str =
 /// A revisit of the recent window, by the note of its `filter` (docs/spec/collect.md#sessions). It is no part of the
 /// history of its relay: it stops nothing and counts in no sum, and only what it covers history does not ask again. No
 /// window and no clock tells it apart: a revisit that a relay refused in a live gap has its top inside the window of the
-/// recovery that follows, and a history session lies above the cursor that it moved.
+/// recovery that follows.
 pub const REVISIT: &str = "JSONExtractBool(filter, 'revisit')";
 
 /// The window `[asked.1, asked.2)` of `created_at` that a closed `req` or `neg` row of `sessions` stands for: the

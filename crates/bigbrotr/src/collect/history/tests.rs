@@ -2190,9 +2190,16 @@ async fn no_wanted_left() {
     assert_eq!(pg_count(&db, rows, b).await, 0);
     assert!(november_neg(&db, a).await.is_none());
 
+    // A session of B with an empty need list can have ended before. An id whose body comes while the session runs is
+    // in its need sample: B does not serve it, so it would get no sighting (docs/spec/collect.md#spot-checks).
+    let ends_of_b = || {
+        let t = tapped.lock().unwrap();
+        t.compared.iter().filter(|of| **of == b).count()
+    };
+    let before = ends_of_b();
     role.release(b);
-    role.until("the end of B's session", || async {
-        tapped.lock().unwrap().compared.contains(&b)
+    role.until("the end of B's session with the need list", || async {
+        ends_of_b() > before
     })
     .await;
     role.release(a);
