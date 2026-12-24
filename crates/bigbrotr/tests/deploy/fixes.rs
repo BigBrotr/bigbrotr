@@ -80,7 +80,7 @@ fn installed() -> Release {
     release
 }
 
-/// Property (#2735, rows 5, 6 and 8): with the roles or an engine stopped, and with a role that ended with no clean
+/// Property: with the roles or an engine stopped, and with a role that ended with no clean
 /// stop, the first repair that the command prints, typed as printed in the install folder, ends that fault, and no
 /// container of the installation has another id: not one of an engine, whose start again ends every other role. Source
 /// of truth: the ids that Docker gives, and docs/spec/cli.md#repairs.

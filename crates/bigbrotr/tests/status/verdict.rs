@@ -33,7 +33,7 @@ fn text(f: &Folder, args: &[&str]) -> String {
     stdout(&f.command(args).output().unwrap())
 }
 
-// status::answers_beside_a_wrong_file (#2735, row 10). Property: a wrong character in `bigbrotr.toml`, saved and not
+// status::answers_beside_a_wrong_file. Property: a wrong character in `bigbrotr.toml`, saved and not
 // applied, changes no word of what an installation does: each screen has the verdict, the roles and the numbers that it
 // had, and `health` its exit code; the first screen adds one line with the error and its fix, `config check`. Race: an
 // editor that saves by a new file takes the old one away for a moment: the same holds with no file. Hostile: the bytes
@@ -88,7 +88,7 @@ async fn answers_beside_a_wrong_file() {
     assert_eq!(json_of(&out)["type"], "/docs/problems#config");
 }
 
-// status::refused_schema_is_the_verdict (#2735, row 11). Property: with a record that this release cannot use, the
+// status::refused_schema_is_the_verdict. Property: with a record that this release cannot use, the
 // verdict of each screen is that, with the way back, whatever the roles do: no word of `RoleDown` and no command that
 // starts a role which would end again. `health` is not ready, `config env` exits 2 and changes no file, so an upgrade
 // stops before a container does. A ledger with the files of this release changes nothing. Source of truth:
@@ -137,7 +137,7 @@ async fn refused_schema_is_the_verdict() {
     assert!(compose() == before, "config env wrote a file");
 }
 
-// status::dead_engine_answers_in_5_s (#2735, row 6). Property: with an engine that refuses the connection, and with one
+// status::dead_engine_answers_in_5_s. Property: with an engine that refuses the connection, and with one
 // that takes it and says nothing, each command that says how the installation is ends within 5 s. Without ClickHouse
 // `status` and its parts of PostgreSQL answer as ever; without PostgreSQL each one names it, and the first way forward
 // starts it. No way forward is the command that has just failed, and none is `doctor`, which needs the engine too.

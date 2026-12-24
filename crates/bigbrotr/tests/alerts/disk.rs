@@ -29,7 +29,7 @@ async fn evaluated(db: &TempDb) -> i64 {
     db.postgres().query_one(sql, &[]).await.unwrap().get(0)
 }
 
-// alerts::full_disk_is_one_message (#2735, row 7). Property: when the disk of the data folder is full, one message goes
+// alerts::full_disk_is_one_message. Property: when the disk of the data folder is full, one message goes
 // out in the first minute and it names the disk, while PostgreSQL takes no row either. Through the full disk, with a
 // collect that gives no tick any more, no other message follows; once there is room and collect goes on, one message
 // ends it. `status` gives the disk as the verdict. Hostile: the row of collect says all the time that 60 MB are free,

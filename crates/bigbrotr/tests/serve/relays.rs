@@ -16,7 +16,7 @@ const RELAYS: [(&str, &str); 7] = [
     ("wss://asleep.example.com", "down"),
 ];
 
-/// Property (#2735, row 13): `status`, `/v1/status`, `status census`, `relay list --count-by health`,
+/// Property: `status`, `/v1/status`, `status census`, `relay list --count-by health`,
 /// `/v1/relays/counts` and the home give the same number of relays up, down and unknown, and the three add up to the
 /// active relays that the census measures. Hostile: a relay that refuses since 8 days and one whose evidence is too old
 /// are `unknown` everywhere, whatever word their row holds. Race: with the heartbeat of the census too old every relay

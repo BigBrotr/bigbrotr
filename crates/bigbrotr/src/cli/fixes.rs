@@ -386,7 +386,7 @@ fn exist_where_printed() {
     assert!(starts.is_empty(), "no --no-recreate: {starts:#?}");
 }
 
-// fixes::rank_has_its_own_repair (#2735). Property: an installation with no ranking says what to set and how to apply
+// fixes::rank_has_its_own_repair. Property: an installation with no ranking says what to set and how to apply
 // it, with the steps that the setup gap of `status` gives; each of its commands is one that this build runs, and no
 // problem of `rank` offers `rank`, which has just failed. Source of truth: docs/spec/deploy.md#setup-gaps,
 // docs/spec/cli.md#repairs, and the command tree of clap.

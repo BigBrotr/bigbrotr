@@ -133,7 +133,7 @@ fn none(word: &str) -> Value {
                                             "span_s": word } })
 }
 
-/// Property (#2735, row 12): `status`, `/v1/status`, its page, the home and `doctor` give one number of sightings with
+/// Property: `status`, `/v1/status`, its page, the home and `doctor` give one number of sightings with
 /// one day, and the relays, the first and the last arrival and the span of the same day, whatever rows the table
 /// `sightings` has: the numbers here are none of its counts. A later day replaces all of it together. An installation
 /// whose provenance was always off says `not_recorded`, never 0; an import has relays and no time. Race: while
@@ -214,7 +214,7 @@ async fn sightings_are_one_count() {
     assert!(text.contains(line), "{text}");
 }
 
-/// Property (#2735, row 12): before the first closed day each surface gives the number so far, with the time of its
+/// Property: before the first closed day each surface gives the number so far, with the time of its
 /// read: each event once for each relay, by whatever methods it came, an alias counted as its relay and the pseudo
 /// relay of an import not at all; an empty record has 0. Restricted: with more rows than that read takes, each says
 /// `not_yet`. After the first closed day the number is that of the statistics. Source of truth: the pairs written here

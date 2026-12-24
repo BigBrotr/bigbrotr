@@ -526,7 +526,7 @@ const JUDGED: [&str; 8] = [
     "bigbrotr.status/1",
 ];
 
-// screens::no_calm_beside_an_alert (#2735, rows 1 to 4). Property: with a verdict that is not `ok`, whatever rule gave
+// screens::no_calm_beside_an_alert. Property: with a verdict that is not `ok`, whatever rule gave
 // it and however calm the numbers of a screen are, each screen that says how the installation is starts with that
 // verdict and its reason, prints its way forward, and nowhere says that there is nothing to do; with `-q` too the
 // verdict stands first. Hostile: a value with a control character prints inert. Restricted: a verdict with no reason
