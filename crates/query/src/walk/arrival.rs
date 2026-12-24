@@ -221,6 +221,7 @@ impl Reads<'_> {
             not_found,
             items: out.items,
             next: out.at,
+            matching_at_most: None,
             plan: self.plan,
         })
     }
@@ -399,7 +400,7 @@ impl Reads<'_> {
         let (mut asked, mut room) = (rows.len(), self.room());
         let (n, found, is_all) = loop {
             let bodies =
-                |n: usize| body_reads::<Body>(f, None, &locs[..n], &member, (room, settings));
+                |n: usize| body_reads::<Body>(f, None, "", &locs[..n], &member, (room, settings));
             let n = self
                 .fitting(f, &groups[..asked], |n| {
                     bodies(n).into_iter().chain(seen(n)).collect()

@@ -16,6 +16,9 @@ blake3.workspace = true
 clickhouse.workspace = true
 futures-util.workspace = true
 hex.workspace = true
+# The search analyzer (docs/spec/api.md#search).
+icu_normalizer.workspace = true
+regex.workspace = true
 # The parts of a status row, in the documents of `bigbrotr status collect`.
 schemars.workspace = true
 serde.workspace = true

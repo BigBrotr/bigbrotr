@@ -354,6 +354,11 @@ async fn problem_types() {
         .await
         .unwrap();
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
+    // no search runs before the end of the build of the text index
+    let building = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', \
+        now(), '{\"text_index\": {\"state\": \"building\", \"progress\": 41, \"kinds\": [[1, 1]], \"stop\": null}}')";
+    db.postgres().batch_execute(building).await.unwrap();
+    answers.push(get(addr, "/v1/probe/events?kinds=1&search=nostr").await);
     // the engine refuses a read of a table that is gone
     let gone = "DROP TABLE events SYNC";
     db.clickhouse().query(gone).execute().await.unwrap();
@@ -391,7 +396,13 @@ async fn problem_types() {
             Some("authorization, cookie, accept-encoding, origin"),
             "{name}"
         );
-        let waits = ["rate-limited", "index-incomplete", "busy"].contains(&name);
+        let waits = [
+            "rate-limited",
+            "index-incomplete",
+            "search-building",
+            "busy",
+        ]
+        .contains(&name);
         assert_eq!(answer.header("retry-after").is_some(), waits, "{name}");
         let wait = doc["retry_after_s"].as_u64().map(|s| s.to_string());
         assert_eq!(answer.header("retry-after"), wait.as_deref(), "{name}");
@@ -405,13 +416,9 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // no answer has these types yet: there is no text index, no ranking and no route of a statistic
+    // no answer has these types yet: there is no ranking and no route of a statistic
     let mut documented = documented_types();
-    for (later, status) in [
-        ("search-building", 503),
-        ("rank-unavailable", 503),
-        ("statistics-unavailable", 503),
-    ] {
+    for (later, status) in [("rank-unavailable", 503), ("statistics-unavailable", 503)] {
         assert!(
             documented.remove(&(later.to_owned(), status)),
             "{later} has no row"

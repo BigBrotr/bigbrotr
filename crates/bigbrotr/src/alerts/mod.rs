@@ -12,9 +12,10 @@ pub(crate) mod rules_file;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
-use bigbrotr_core::doc::{Health, RoleState};
+use bigbrotr_core::doc::{Health, RoleState, TextIndex, TextIndexStop};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
+use bigbrotr_query::search::TEXT_INDEX;
 use bigbrotr_store::lookup::{LISTED_DOWN_HOLD_S, SEEN_ON_NO_OTHER_HIGH};
 use bigbrotr_store::pg::rows::alert_state::Alert;
 use bigbrotr_store::pg::rows::governor::Live;
@@ -170,6 +171,8 @@ pub(crate) struct Inputs {
     pub(crate) record_parts_broken: Option<u64>,
     /// The events of maintain's last weekly scrub sample whose id or signature does not verify; `None` before one.
     pub(crate) scrub_failed: Option<u64>,
+    /// Why maintain stopped the text index; `None` while it runs, or with the key off.
+    pub(crate) index_stop: Option<TextIndexStop>,
 }
 
 impl Inputs {
@@ -580,6 +583,20 @@ pub(crate) const RULES: &[Rule] = &[
         fix: "`bigbrotr status collect -v` (chain line); check the disk and the load of PostgreSQL",
     },
     Rule {
+        name: "TextIndexStopped",
+        severity: Severity::Warn,
+        when: "maintain stopped the text index, because an insert, a merge or its build failed on memory, and the key \
+               is still on",
+        condition: |i| i.index_stop.as_ref().map(status::index_stopped),
+        hold_s: 0,
+        at_once: None,
+        exists: always,
+        read: in_rows,
+        says: "search answers as off; collection and merges go on without the index",
+        fix: "`bigbrotr config env && docker compose up -d`, after enabled = false in [search], ends the alert; after \
+              enabled = true, with more memory in [resources], the same command builds the index again",
+    },
+    Rule {
         name: "PartsHigh",
         severity: Severity::Warning,
         when: "the parts of one partition above 300 for 10 min",
@@ -832,6 +849,11 @@ pub(crate) fn inputs(
         map_broken: beside.map_broken.clone(),
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,
+        index_stop: rows
+            .roles
+            .iter()
+            .find(|r| r.role == Role::Maintain)
+            .and_then(|r| status::field::<TextIndex>(r, TEXT_INDEX)?.stop),
     })
 }
 

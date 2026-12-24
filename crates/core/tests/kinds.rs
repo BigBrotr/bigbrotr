@@ -1,5 +1,6 @@
 //! The kind registry (docs/spec/data.md#kind-registry). Sources of truth: the file `config/kinds.tsv`, read here again
-//! by its rules of form, and the kind tables of docs/spec/config.md#encrypted and docs/spec/collect.md#restricted.
+//! by its rules of form, and the kind tables of docs/spec/config.md#encrypted, #search-kinds and
+//! docs/spec/collect.md#restricted.
 
 // clippy.toml allows unwrap in #[test] functions only; the helpers below are test code too.
 #![allow(clippy::unwrap_used, clippy::panic)]
@@ -8,7 +9,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::Kind;
-use bigbrotr_core::kinds::{ENCRYPTED, Family, LINES, RESTRICTED};
+use bigbrotr_core::kinds::{ENCRYPTED, Family, LINES, READABLE, RESTRICTED};
 
 const FAMILIES: [&str; 13] = [
     "profile",
@@ -45,7 +46,7 @@ fn table(file: &str, anchor: &str) -> BTreeSet<u16> {
 }
 
 /// Every line has five fields: a kind or a range, a name in lower case, a NIP of two characters or none, a family of
-/// the list, and marks of the two words; no kind is named by two lines of one kind; and each kind reads as its own
+/// the list, and marks of the three words; no kind is named by two lines of one kind; and each kind reads as its own
 /// line says, or, without one, as the range that holds it.
 #[test]
 fn file_parses() {
@@ -77,7 +78,7 @@ fn file_parses() {
         assert!(
             marks
                 .iter()
-                .all(|m| ["encrypted", "restricted"].contains(m)),
+                .all(|m| ["encrypted", "restricted", "text"].contains(m)),
             "{line:?}: the marks"
         );
         let want = (name, nip, family, marks);
@@ -118,13 +119,14 @@ fn read(kind: u16) -> (&'static str, &'static str, &'static str, Vec<&'static st
     (k.name(), k.nip(), k.family().as_str(), marks)
 }
 
-/// The two sets are the tables of the specification, and the code holds neither as a list of its own.
+/// The three sets are the tables of the specification, and the code holds none as a list of its own.
 #[test]
 fn one_list() {
     let numbers = |set: &[Kind]| set.iter().map(|k| k.0).collect::<BTreeSet<u16>>();
     assert_eq!(numbers(&ENCRYPTED), table("config.md", "encrypted"));
     assert_eq!(numbers(&RESTRICTED), table("collect.md", "restricted"));
     assert_eq!(numbers(&RESTRICTED), BTreeSet::from([4, 78, 1059, 30078]));
+    assert_eq!(numbers(&READABLE), table("config.md", "search-kinds"));
     for k in 0..=u16::MAX {
         assert_eq!(Kind(k).is_encrypted(), ENCRYPTED.contains(&Kind(k)), "{k}");
         assert_eq!(
@@ -134,7 +136,7 @@ fn one_list() {
         );
     }
 
-    let sets = [&ENCRYPTED[..], &RESTRICTED[..]].map(numbers);
+    let sets = [&ENCRYPTED[..], &RESTRICTED[..], &READABLE[..]].map(numbers);
     let mut read = 0;
     for file in code() {
         let text = std::fs::read_to_string(&file).unwrap();
@@ -225,7 +227,7 @@ fn code() -> Vec<PathBuf> {
 /// A kind with no line has the family `other`, no name, no NIP and no mark; the first and the last kind of all are read.
 #[test]
 fn unknown_is_other() {
-    assert_eq!(read(0), ("user metadata", "01", "profile", vec![]));
+    assert_eq!(read(3), ("follow list", "02", "list", vec![]));
     let unnamed: Vec<u16> = (0..=u16::MAX)
         .filter(|k| !LINES.iter().any(|l| (l.first.0..=l.last.0).contains(k)))
         .collect();

@@ -351,6 +351,14 @@ pub struct ProblemDoc {
     )]
     #[schemars(with = "Quota")]
     pub quota: Option<Quota>,
+    /// `search-building`: the share of the text index that is built, 0 to 100.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    #[schemars(with = "u8")]
+    pub progress: Option<u8>,
     /// The seconds after which the same request can pass; the value of `Retry-After` over HTTP.
     #[serde(
         default,
@@ -389,6 +397,7 @@ impl ProblemDoc {
             address: None,
             needs: None,
             quota: None,
+            progress: None,
             retry_after_s: None,
             fix,
             request_id: None,

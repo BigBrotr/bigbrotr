@@ -8,7 +8,7 @@ use bigbrotr_core::doc::{
     AccessMode, BudgetLimits, CallerLimits, CensusSurface, CollectPeriod, CollectionOf,
     CollectionRole, CollectionScope, EngineSchemas, IdentityWords, ImportRun, MetaDoc, MetaFormat,
     Network, Nip85Surface, PageLimits, Provenance, QuotaLimits, QuotaUnit, RankSurface, RecordSpan,
-    SearchSurface, Software, Sought, StatisticsState, Surfaces,
+    SearchAnalyzer, SearchSurface, Software, Sought, StatisticsState, Surfaces,
 };
 use bigbrotr_store::Engine;
 use bigbrotr_store::chain::{Clock, Wall};
@@ -95,6 +95,9 @@ impl Query {
         budget: Budget,
     ) -> Result<MetaDoc, ReadError> {
         let collection = self.collection().await?;
+        let index = self.text_index().await?;
+        let search = index.as_ref().map_or(SearchSurface::Disabled, |i| i.state);
+        let index = index.filter(|_| search != SearchSurface::Disabled);
         let rest = Rest::of(budget);
         let recorded = match rest.within(self.recorded(rest)).await {
             Ok(recorded) => Some(recorded),
@@ -135,7 +138,7 @@ impl Query {
                 census,
                 geo: about.geo,
                 relay: false,
-                search: SearchSurface::Disabled,
+                search,
                 nip66: about.nip66,
                 nip85: Nip85Surface::Off,
                 rank: if about.has_seeds {
@@ -147,8 +150,15 @@ impl Query {
             collection,
             statistics: complete_to,
             limits,
-            search_analyzer: None,
-            search_progress: None,
+            search_analyzer: index.as_ref().map(|_| SearchAnalyzer {
+                name: "bigbrotr".to_owned(),
+                version: 1,
+            }),
+            search_progress: index
+                .as_ref()
+                .filter(|i| i.state == SearchSurface::Building)
+                .map(|i| i.progress),
+            search_kinds: index.map(|i| i.kinds),
             as_of_ms: Wall.now_ms(),
         })
     }

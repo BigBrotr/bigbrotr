@@ -27,11 +27,11 @@ use bigbrotr_core::doc::{
     Nip85Surface, NoHolderLeft, NoHolderLeftDoc, NoParams, NotRecorded, OverlapDoc, Pace,
     PaceFields, Page, Phases, Presence, PresenceCounts, ProblemDoc, ProblemType, Proof, Question,
     RankDoc, RankState, RankSurface, RelayCountsDoc, RelayDoc, RelayReachDoc, RelayReachParams,
-    RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SelectiveAbsence,
-    SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source, SpotChecksDoc,
-    SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc, StatsPage,
-    StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc, keys,
-    params_slot,
+    RelaysDoc, RemovalCause, Removals, Replication, ReplicationDoc, ResolveDoc, SearchSurface,
+    SelectiveAbsence, SelectiveAbsenceDoc, SelectiveAbsenceParams, SessionsDoc, Source,
+    SpotChecksDoc, SpotChecksParams, SpreadBucket, StatedLimit, StatsDelayDoc, StatsEventsDoc,
+    StatsPage, StatsRelayDoc, StatusDoc, UnknownByReason, WriteRelayCounts, WriteRelays, ZapsDoc,
+    keys, params_slot,
 };
 use bigbrotr_core::nip19;
 use bigbrotr_core::rank::{WALKS, scale};
@@ -710,7 +710,10 @@ fn no_value_absent_zero() {
         ("relay", vec!["reason", "reason_text"]),
         ("sessions", vec![]),
         ("checks", vec!["reason", "reason_text"]),
-        ("events", vec!["arrived_ms", "not_found"]),
+        (
+            "events",
+            vec!["arrived_ms", "matching_at_most", "not_found"],
+        ),
         ("count", vec!["by", "complete_to", "cut", "items"]),
         ("author", vec!["rank_state"]),
         ("coverage", vec![]),
@@ -4999,7 +5002,7 @@ fn quoted_words(anchor: &str, marker: &str, until: &str) -> Vec<String> {
         .collect()
 }
 
-/// Property: `rank_state` of the author and `surfaces.rank` and `surfaces.nip85` of the meta document are the words of
+/// Property: `rank_state` of the author and `surfaces.rank`, `search` and `nip85` of the meta document are the words of
 /// the specification, each one reads and is written back, and no other string reads; an author without a rank keeps
 /// `"rank": null` and says its state, and one with a rank has no `rank_state`. Source of truth: the lists of words in
 /// api.md#res-author and api.md#res-meta, parsed here.
@@ -5028,6 +5031,9 @@ fn rank_state_words() {
     let ranks = quoted_words("res-meta", "; `rank` is ", "; `nip66`");
     assert_eq!(ranks.len(), 4, "{ranks:?}");
     words::<RankSurface>(&ranks);
+    let search = quoted_words("res-meta", "`search` is ", ";");
+    assert_eq!(search.len(), 3, "{search:?}");
+    words::<SearchSurface>(&search);
     let nip85 = quoted_words("res-meta", "; `nip85` is ", ". Provenance");
     assert_eq!(nip85.len(), 4, "{nip85:?}");
     words::<Nip85Surface>(&nip85);

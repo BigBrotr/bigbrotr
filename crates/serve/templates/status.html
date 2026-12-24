@@ -124,7 +124,7 @@
 <dt>migration</dt><dd class="w"><code>{{ fmt::visible(g.name) }}</code> {{ self.word(g.state) }}&nbsp;· {{ fmt::number(g.partitions_done) }} of {{ fmt::number(g.partitions) }} partitions&nbsp;· {{ self.size(g.bytes) }}{% if let Some(more) = g.missing_free_bytes %}<span class="note">needs {{ self.size(more) }} more free space</span>{% endif %}{% if self.asks(g.state) %}<span class="note">fix: <code class="sel">bigbrotr migrate --confirm={{ fmt::visible(g.name) }}</code></span>{% endif %}</dd>
 {%- endif -%}
 {%- if let Some(index) = m.text_index -%}
-<dt>text index</dt><dd class="w">{{ index.state }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">stopped at {{ self.at(stop.at_ms) }}: {{ fmt::visible(stop.reason) }}&nbsp;· the text of the partition <code>{{ fmt::visible(stop.largest_part.partition) }}</code> is {{ self.size(stop.largest_part.text_bytes) }}, the share of ClickHouse {{ self.size(stop.clickhouse_share_bytes) }}</span>{% endif %}</dd>
+<dt>text index</dt><dd class="w">{{ self.word(index.state) }}&nbsp;· {{ fmt::number(index.progress) }} %{% if let Some(stop) = index.stop %}<span class="note">{{ bigbrotr_query::status::index_stopped(stop) }}&nbsp;· {{ self.at(stop.at_ms) }}</span>{% endif %}</dd>
 {%- endif -%}
 {%- if let Some(run) = m.rank -%}
 <dt>rank</dt><dd class="w">run {{ fmt::number(run.run) }} of <span class="d nowrap">{{ run.as_of }}</span>&nbsp;· {% if run.converged %}converged{% else %}not converged{% endif %} after {{ fmt::number(run.passes) }} passes</dd>

@@ -7,6 +7,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{AccessMode, Network, Provenance, Source, every_key_required};
+use crate::policy::KindRuns;
 
 format_word!(MetaFormat, "bigbrotr.meta/1");
 
@@ -32,6 +33,8 @@ pub struct MetaDoc {
     pub limits: CallerLimits,
     /// The analyzer of the text index; null while `surfaces.search` is `disabled`.
     pub search_analyzer: Option<SearchAnalyzer>,
+    /// The kinds that a search reads, as closed runs: `[[0,1],[30023,30023]]`; null while `surfaces.search` is `disabled`.
+    pub search_kinds: Option<KindRuns>,
     /// The share of the text index that is built, 0 to 100; null unless `surfaces.search` is `building`.
     pub search_progress: Option<u8>,
     /// The time of the answer, Unix ms.
@@ -140,11 +143,14 @@ pub enum CensusSurface {
     Full,
 }
 
-/// `surfaces.search`: the text index. An open list.
+// docs/spec/config.md#search.
+/// `surfaces.search`: whether a search runs. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum SearchSurface {
+    /// `[search] enabled = false`, or maintain stopped the text index for memory.
     Disabled,
+    /// A part of the archive has no text index yet: no search runs.
     Building,
     Ready,
 }

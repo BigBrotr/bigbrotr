@@ -10,10 +10,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{
     AccessMode, Alert as AlertDoc, AlertSeverity, BackupStatus as BackupStatusDoc, CensusStatus,
-    CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft, Lag,
-    MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles, SchemaVersions, Seen,
-    ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat, Traffic, Verdict,
-    VerdictState, VerifyCycle,
+    CollectRelays, CollectStatus, Delivery, EndedAlert, Governor as GovernorDoc, HistoryLeft,
+    IndexStep, Lag, MaintainStatus, Memory, MemoryLimit, MemoryUse, RoleState, Roles,
+    SchemaVersions, Seen, ServeStatus, SetupGap, SetupId, SetupState, StatusDoc, StatusFormat,
+    TextIndexStop, Traffic, Verdict, VerdictState, VerifyCycle,
 };
 use bigbrotr_core::num::{float, whole};
 use bigbrotr_core::time::{Date, age};
@@ -36,6 +36,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::search::TEXT_INDEX;
 use crate::{Query, ReadError};
 pub use roles::PRUNE;
 use roles::{Life, ROLE_DOWN, ROLE_LATE, RoleRow, role_fix};
@@ -177,6 +178,16 @@ pub fn field<T: serde::de::DeserializeOwned>(row: &RoleStatus, key: &str) -> Opt
     serde_json::from_value(row.fields.get(key)?.clone()).ok()
 }
 
+/// The words of a stop of the text index, for `status`, for its page and for the alert.
+pub fn index_stopped(stop: &TextIndexStop) -> String {
+    let step = match stop.step {
+        IndexStep::Insert => "an insert",
+        IndexStep::Merge => "a merge",
+        IndexStep::Build => "its build",
+    };
+    format!("text index stopped: not enough memory for {step}")
+}
+
 /// The state of `role`: `own` is the one that it wrote. One that does not tick is late for as long as its process
 /// lives, also when that is long enough to be down: a start does nothing for it.
 fn state_of(role: Option<&RoleRow>, own: RoleState) -> RoleState {
@@ -242,7 +253,7 @@ fn maintain(row: &RoleStatus, role: Option<&RoleRow>, now_ms: i64) -> MaintainSt
         heartbeat_age_s,
         next: field(row, "next").unwrap_or_default(),
         keep: field(row, KEEP),
-        text_index: None,
+        text_index: field(row, TEXT_INDEX),
         rank: None,
         migration: field(row, MIGRATION),
     }

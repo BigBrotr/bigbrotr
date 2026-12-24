@@ -509,8 +509,8 @@ mod schema {
     /// Property: `schema alerts` has one row for each alert and each warning of the specification that this build
     /// evaluates, with the severity, what it says and the fix of the row, a condition, and the page of the rule; a
     /// warning posts nothing; the text has the rows of the document. Source of truth: the two tables of
-    /// docs/spec/flow.md#alerts, read from the text, without the rules that their issues build: `DerivedLag` (v0.4),
-    /// `CollectionPaused` (v0.3), `TextIndexStopped` (v0.9).
+    /// docs/spec/flow.md#alerts, read from the text, without the rules that their issues build: `DerivedLag` (v0.4) and
+    /// `CollectionPaused` (v0.3).
     #[test]
     fn alerts_lists_every_rule() {
         let doc = json(&["--json", "schema", "alerts"]);
@@ -520,9 +520,7 @@ mod schema {
             .into_iter()
             .filter(|row| row[0].starts_with('`'))
             .map(|row| (row[0].trim_matches('`').to_owned(), row))
-            .filter(|(name, _)| {
-                !["DerivedLag", "CollectionPaused", "TextIndexStopped"].contains(&name.as_str())
-            })
+            .filter(|(name, _)| !["DerivedLag", "CollectionPaused"].contains(&name.as_str()))
             .collect();
         let text = |rule: &Value, key: &str| rule[key].as_str().unwrap().to_owned();
         let names: BTreeSet<String> = rules.iter().map(|r| text(r, "name")).collect();

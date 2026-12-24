@@ -75,6 +75,11 @@ pub(crate) struct Seeds {
     /// `# bytes:`. `Err` names the line that is missing or wrong: the estimates of the disk are not known then, and
     /// no other number depends on it.
     pub(crate) bytes: Result<Bytes, String>,
+    /// `# text:` and `# text_all:`, the bytes of content per stored event, uncompressed and compressed: of the kinds of
+    /// `[search] kinds = "text"`, and of every kind. `Err` says why there is none; only the cost of the text index needs
+    /// them.
+    pub(crate) text: Result<[u64; 2], String>,
+    pub(crate) text_all: Result<[u64; 2], String>,
     pub(crate) lines: Vec<Line>,
     /// The 1-based line of each URL: a list of thousands of relays is matched against the seed list at once.
     index: HashMap<String, usize>,
@@ -150,6 +155,15 @@ fn range(n: usize, value: &str) -> Result<[u64; 2], String> {
     }
 }
 
+/// The two values of `# text:` or `# text_all:` on line `n`.
+fn content(n: usize, value: &str) -> Result<[u64; 2], String> {
+    let mut values = value.split_whitespace().map(str::parse);
+    match (values.next(), values.next(), values.next()) {
+        (Some(Ok(plain)), Some(Ok(compressed)), None) => Ok([plain, compressed]),
+        _ => Err(format!("line {n} of the seed list is no bytes of text")),
+    }
+}
+
 /// The five `bytes` lines, each `<group> <share> <bytes>` with its line number.
 fn bytes(lines: &[(usize, &str)]) -> Result<Bytes, String> {
     let read = |name: &str| -> Result<(usize, u64, u64), String> {
@@ -207,6 +221,8 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
     let mut network_rate = None;
     let mut relays_per_event = None;
     let mut nip77_share = Err("the seed list has no NIP-77 share".to_owned());
+    let mut text_bytes = Err("the seed list has no bytes of text".to_owned());
+    let mut text_all = Err("the seed list has no bytes of the text of every kind".to_owned());
     let mut bytes_lines = Vec::new();
     let mut lines = Vec::new();
     for (i, raw) in text.lines().enumerate() {
@@ -235,6 +251,8 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
                     }
                     "nip77_share" => nip77_share = range(n, value),
                     "bytes" => bytes_lines.push((n, value)),
+                    "text" => text_bytes = content(n, value),
+                    "text_all" => text_all = content(n, value),
                     _ => {}
                 }
             }
@@ -279,6 +297,8 @@ pub(crate) fn parse(text: &str) -> Result<Seeds, String> {
         relays_per_event: relays_per_event.ok_or_else(|| missing("relays_per_event"))?,
         nip77_share,
         bytes: bytes(&bytes_lines),
+        text: text_bytes,
+        text_all,
         lines,
     })
 }

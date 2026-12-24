@@ -9,7 +9,8 @@
 use schemars::{JsonSchema, Schema};
 use serde::{Deserialize, Serialize};
 
-use super::RankSurface;
+use super::{RankSurface, SearchSurface};
+use crate::policy::KindRuns;
 
 /// Makes every key of an object schema required. schemars leaves a field of type `Option` out of `required`, and
 /// `#[schemars(required)]` drops its `null`; the key of a value not read stays, so the schema requires it as `T` or
@@ -400,32 +401,41 @@ pub struct NextJob {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TextIndex {
     /// The word of `surfaces.search` of `bigbrotr.meta/1`.
-    pub state: String,
+    pub state: SearchSurface,
     /// The share built, 0 to 100.
     pub progress: u8,
+    /// The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.
+    pub kinds: KindRuns,
     pub stop: Option<TextIndexStop>,
 }
 
-/// The build stopped for memory.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct TextIndexStop {
-    /// Why the build stopped, for people.
-    pub reason: String,
-    /// When the build stopped, in Unix milliseconds.
-    pub at_ms: i64,
-    /// The memory of ClickHouse in the configuration, in bytes.
-    pub clickhouse_share_bytes: u64,
-    /// The part that needs the most memory.
-    pub largest_part: LargestPart,
+/// Why maintain stopped the text index. An open list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum StopReason {
+    #[serde(rename = "memory")]
+    Memory,
 }
 
+/// A write of the text index. An open list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub enum IndexStep {
+    #[serde(rename = "insert")]
+    Insert,
+    #[serde(rename = "merge")]
+    Merge,
+    /// The build over a partition that has no index yet.
+    #[serde(rename = "build")]
+    Build,
+}
+
+/// maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct LargestPart {
-    /// The name of the partition.
-    pub partition: String,
-    pub rows: u64,
-    /// The bytes of the text of its events.
-    pub text_bytes: u64,
+pub struct TextIndexStop {
+    pub reason: StopReason,
+    /// The write that failed.
+    pub step: IndexStep,
+    /// The time of the failure.
+    pub at_ms: i64,
 }
 
 // docs/spec/statistics.md#rank.

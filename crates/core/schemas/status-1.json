@@ -938,6 +938,23 @@
         "end"
       ]
     },
+    "IndexStep": {
+      "description": "A write of the text index. An open list.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "insert",
+            "merge"
+          ]
+        },
+        {
+          "description": "The build over a partition that has no index yet.",
+          "type": "string",
+          "const": "build"
+        }
+      ]
+    },
     "Ingest": {
       "description": "1-minute averages, the share that the dedupe map answered since collect started, and the share of repeated bodies since its chain started: a pause starts a new chain.",
       "type": "object",
@@ -1001,6 +1018,21 @@
         "keep"
       ]
     },
+    "KindRuns": {
+      "description": "A set of kinds as sorted closed runs that never touch: `[[0,1],[30023,30023]]`.",
+      "type": "array",
+      "items": {
+        "type": "array",
+        "items": {
+          "type": "integer",
+          "format": "uint16",
+          "maximum": 65535,
+          "minimum": 0
+        },
+        "maxItems": 2,
+        "minItems": 2
+      }
+    },
     "Lag": {
       "description": "Seconds per stage, each its own p95; `live_p95_s` is measured end to end, so the stages do not add up to it. A stage with no sample is null.",
       "type": "object",
@@ -1057,35 +1089,6 @@
         "chain_s",
         "derived_s",
         "live_p95_s"
-      ]
-    },
-    "LargestPart": {
-      "type": "object",
-      "properties": {
-        "partition": {
-          "title": "Partition",
-          "description": "The name of the partition.",
-          "type": "string"
-        },
-        "rows": {
-          "title": "Rows",
-          "description": "The number of rows.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "text_bytes": {
-          "title": "Text",
-          "description": "The bytes of the text of its events.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        }
-      },
-      "required": [
-        "partition",
-        "rows",
-        "text_bytes"
       ]
     },
     "MaintainStatus": {
@@ -1434,6 +1437,27 @@
         "postgres"
       ]
     },
+    "SearchSurface": {
+      "description": "`surfaces.search`: whether a search runs. An open list.",
+      "oneOf": [
+        {
+          "type": "string",
+          "enum": [
+            "ready"
+          ]
+        },
+        {
+          "description": "`[search] enabled = false`, or maintain stopped the text index for memory.",
+          "type": "string",
+          "const": "disabled"
+        },
+        {
+          "description": "A part of the archive has no text index yet: no search runs.",
+          "type": "string",
+          "const": "building"
+        }
+      ]
+    },
     "Seen": {
       "description": "The counts that the writer keeps at each acknowledged epoch; an import is not in them.",
       "type": "object",
@@ -1616,10 +1640,22 @@
         "bigbrotr.status/1"
       ]
     },
+    "StopReason": {
+      "description": "Why maintain stopped the text index. An open list.",
+      "type": "string",
+      "enum": [
+        "memory"
+      ]
+    },
     "TextIndex": {
       "description": "The build of the text index.",
       "type": "object",
       "properties": {
+        "kinds": {
+          "title": "Kinds",
+          "description": "The kinds that the index holds, or will hold after its build, as closed runs: `[[0,1],[30023,30023]]`.",
+          "$ref": "#/$defs/KindRuns"
+        },
         "progress": {
           "title": "Progress",
           "description": "The share built, 0 to 100.",
@@ -1631,11 +1667,11 @@
         "state": {
           "title": "State",
           "description": "The word of `surfaces.search` of `bigbrotr.meta/1`.",
-          "type": "string"
+          "$ref": "#/$defs/SearchSurface"
         },
         "stop": {
           "title": "Stop",
-          "description": "The build stopped for memory.",
+          "description": "maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.",
           "anyOf": [
             {
               "$ref": "#/$defs/TextIndexStop"
@@ -1649,42 +1685,35 @@
       "required": [
         "state",
         "progress",
+        "kinds",
         "stop"
       ]
     },
     "TextIndexStop": {
-      "description": "The build stopped for memory.",
+      "description": "maintain took the index out because a write of it failed on memory; it stays out until the key goes off and on.",
       "type": "object",
       "properties": {
         "at_ms": {
           "title": "At",
-          "description": "When the build stopped, in Unix milliseconds.",
+          "description": "The time of the failure.",
           "type": "integer",
           "format": "int64"
         },
-        "clickhouse_share_bytes": {
-          "title": "ClickHouse share",
-          "description": "The memory of ClickHouse in the configuration, in bytes.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "largest_part": {
-          "title": "Largest part",
-          "description": "The part that needs the most memory.",
-          "$ref": "#/$defs/LargestPart"
-        },
         "reason": {
           "title": "Reason",
-          "description": "Why the build stopped, for people.",
-          "type": "string"
+          "description": "Why maintain stopped the text index. An open list.",
+          "$ref": "#/$defs/StopReason"
+        },
+        "step": {
+          "title": "Step",
+          "description": "The write that failed.",
+          "$ref": "#/$defs/IndexStep"
         }
       },
       "required": [
         "reason",
-        "at_ms",
-        "clickhouse_share_bytes",
-        "largest_part"
+        "step",
+        "at_ms"
       ]
     },
     "Traffic": {

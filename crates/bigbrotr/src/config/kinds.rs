@@ -1,11 +1,12 @@
 //! `default` and `[collect.kinds]` (docs/spec/config.md#kinds, #encrypted): the rules as written, the level of every
-//! kind, and which rule decides it. The levels come from the one resolver of core, `KindPolicy`; this module adds the
-//! explanation of `--kinds`.
+//! kind, and which rule decides it; and the kinds of `[search]` (#search-kinds). The levels come from the one resolver
+//! of core, `KindPolicy`; this module adds the explanation of `--kinds`.
 
 use std::fmt::Write;
 
 use bigbrotr_core::policy::{ENCRYPTED, EPHEMERAL, KindClass, Selector};
-use bigbrotr_core::{Kind, KindPolicy, Level};
+use bigbrotr_core::{Kind, KindPolicy, KindRuns, Level};
+use serde_json::{Value, json};
 
 /// The left side of a rule of `[collect.kinds]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,6 +46,75 @@ impl Left {
             Left::Kind(k) => Some((k, k)),
             Left::Range(a, b) => Some((a, b)),
             Left::Encrypted | Left::Class(_) | Left::Default => None,
+        }
+    }
+}
+
+/// `[search]`: the text index.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Search {
+    /// maintain builds and keeps the index.
+    pub(crate) enabled: bool,
+    pub(crate) kinds: SearchKinds,
+}
+
+impl Default for Search {
+    fn default() -> Search {
+        Search {
+            enabled: true,
+            kinds: SearchKinds::Text,
+        }
+    }
+}
+
+/// `[search] kinds`: the kinds that the index holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SearchKinds {
+    /// The kinds that the kind registry marks as text.
+    Text,
+    All,
+    /// Numbers and ranges, at least one.
+    List(Vec<Left>),
+}
+
+impl SearchKinds {
+    pub(crate) fn runs(&self) -> KindRuns {
+        match self {
+            SearchKinds::Text => KindRuns::readable(),
+            SearchKinds::All => KindRuns::all(),
+            SearchKinds::List(list) => list
+                .iter()
+                .filter_map(|left| left.span())
+                .flat_map(|(a, b)| (a..=b).map(Kind))
+                .collect(),
+        }
+    }
+
+    /// `"text"`, `[1,"30000-30009"]`.
+    pub(crate) fn json(&self) -> Value {
+        match self {
+            SearchKinds::Text => json!("text"),
+            SearchKinds::All => json!("all"),
+            SearchKinds::List(list) => list
+                .iter()
+                .map(|left| match left {
+                    Left::Kind(k) => json!(k),
+                    range => json!(range.key().trim_matches('"')),
+                })
+                .collect(),
+        }
+    }
+}
+
+/// As the file writes it: `"text"`, `[1, "30000-30009"]`.
+impl std::fmt::Display for SearchKinds {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.json() {
+            Value::Array(list) => {
+                let list: Vec<String> = list.iter().map(Value::to_string).collect();
+                write!(f, "[{}]", list.join(", "))
+            }
+            word => write!(f, "{word}"),
         }
     }
 }

@@ -89,6 +89,7 @@
     }
   },
   "search_analyzer": null,
+  "search_kinds": null,
   "search_progress": null,
   "as_of_ms": 1796812937104
 }

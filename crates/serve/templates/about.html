@@ -122,7 +122,7 @@
   {%- when SearchSurface::Building %}<code>building</code>{% if let Some(done) = doc.search_progress %}: {{ fmt::quantity(done.to_string().as_str(), "%") }}{% endif %}
   {%- when SearchSurface::Ready %}<code>ready</code>
   {%- endmatch -%}
-  {% if let Some(a) = doc.search_analyzer %}<span class="note">analyzer <code>{{ a.name }}</code>, version <span class="d">{{ a.version }}</span></span>{% endif %}</dd>
+  {% if let Some(a) = doc.search_analyzer %}<span class="note">analyzer <code>{{ a.name }}</code>, version <span class="d">{{ a.version }}</span></span>{% endif %}{% if let Some(kinds) = doc.search_kinds %}<span class="note">a search reads the kinds <span class="d">{{ kinds }}</span></span>{% endif %}</dd>
   <dt>request budget</dt><dd class="w">{{ fmt::chosen(doc.limits.budget.max_rows_to_read) }} rows read&nbsp;· {{ self.milliseconds() }}<span class="note">for one request of yours; a wider filter answers <code>422</code></span></dd>
   <dt>quota</dt><dd class="w">{% if let Some(rows) = doc.limits.quota.per_minute %}{{ fmt::chosen(rows) }} rows read a minute{% else %}no limit a minute{% endif %}{% if let Some(n) = doc.limits.quota.requests_at_once %}&nbsp;· {{ fmt::number(n) }} requests at once{% endif %}{% if doc.limits.quota.per_minute.is_some() %}<span class="note">above it: <code class="nowrap">429 rate-limited</code></span>{% endif %}</dd>
   <dt>one page</dt><dd class="w">{{ fmt::number(doc.limits.page.default) }} items, at most {{ fmt::number(doc.limits.page.max) }}<span class="note">a list of a filter takes {{ fmt::number(doc.limits.ids) }} values, the body of a request {{ fmt::bytes(doc.limits.body_bytes) }}</span></dd></dl>

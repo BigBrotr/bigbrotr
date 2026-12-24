@@ -134,7 +134,7 @@ stored    about 857 M events <span class="dim">·</span> 8.30 billion sightings
           on 1,688 relays <span class="dim">·</span> today 1.2 M <span class="dim">·</span> yesterday 3.0 M
 history   1,211 of 1,812 relays done <span class="dim">·</span> about 9 days left
 disk      412 GB used <span class="dim">·</span> 3.19 TB free <span class="dim">·</span> about 6 years left
-backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> verified 41 of 112 partitions
+backup    s3 <span class="dim">·</span> last ok 3 h ago <span class="dim">·</span> last proven 12 d ago
 alerts    none <span class="dim">·</span> ended in the last 24 h: none
 notify    on <span class="dim">·</span> heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:status:plain -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
@@ -150,7 +150,7 @@ stored    about 857 M events · 8.30 billion sightings
           on 1,688 relays · today 1.2 M · yesterday 3.0 M
 history   1,211 of 1,812 relays done · about 9 days left
 disk      412 GB used · 3.19 TB free · about 6 years left
-backup    s3 · last ok 3 h ago · verified 41 of 112 partitions
+backup    s3 · last ok 3 h ago · last proven 12 d ago
 alerts    none · ended in the last 24 h: none
 notify    on · heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:status:ascii -->76 of 80 columns<!-- /cols --></span></div><!-- term:status:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr status
@@ -166,7 +166,7 @@ stored    about 857 M events | 8.30 billion sightings
           on 1,688 relays | today 1.2 M | yesterday 3.0 M
 history   1,211 of 1,812 relays done | about 9 days left
 disk      412 GB used | 3.19 TB free | about 6 years left
-backup    s3 | last ok 3 h ago | verified 41 of 112 partitions
+backup    s3 | last ok 3 h ago | last proven 12 d ago
 alerts    none | ended in the last 24 h: none
 notify    on | heartbeat off
 more      bigbrotr status collect|history|relays|census|disk|backup</pre><!-- /term --></div></details></div><div class="notes">
@@ -548,7 +548,7 @@ unknown  not asked: no ok session covers that time yet
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 <span class="dim">·</span> 2 keys set, every other one a default
+file        hash 33fbeee7 <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -564,15 +564,19 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event <span class="dim">·</span> history about 673 GB once
-            then about 44 GB a month <span class="dim">·</span> history guard in about 5 years
+            then about 44 GB a month <span class="dim">·</span> history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
@@ -584,7 +588,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:53
 <span class="p">$</span> bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -640,6 +644,7 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
 publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
@@ -656,7 +661,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 · 2 keys set, every other one a default
+file        hash 33fbeee7 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -672,15 +677,19 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event · history about 673 GB once
-            then about 44 GB a month · history guard in about 5 years
+            then about 44 GB a month · history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
@@ -692,7 +701,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:53
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -748,6 +757,7 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
 publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
@@ -764,7 +774,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash a9b3a445 | 2 keys set, every other one a default
+file        hash 33fbeee7 | 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -780,15 +790,19 @@ collect     needs 2.46 of its 2.48 GB
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
-            at 3.0 M events a day the guard grows to about 31 GB:
-            history stops at about 52 GB free (estimate)
+            at 3.0 M events a day the guard grows to about 41 GB:
+            history stops at about 68 GB free (estimate)
 traffic     live about 2.2 TB a month (estimate)
             history at most 5MB/s
             at most 37 to 74 TB once, about 20 to 33 days,
             set by the largest hosts (estimate)
 estimate    about 481 B per event | history about 673 GB once
-            then about 44 GB a month | history guard in about 5 years
+            then about 44 GB a month | history guard in about 4 years
             (estimate; seeds.txt 2027-01-20)
+search      text index about 120 GB once, then about 7.8 GB a month
+            memory 0.65 GB of the clickhouse share 5.49 GB,
+            for 13 GB of text in a month
+            (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
@@ -800,7 +814,7 @@ files       .env generated block matches
 [collect]
   relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:49
+  memory        11GB                                      bigbrotr.toml:53
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -856,6 +870,7 @@ traffic     live about 41 GB a month (estimate)
 estimate    at most 421 B per event
             size unknown until 24 h of collection
             (estimate; seeds.txt 2027-01-20)
+search      the cost of the text index: unknown until 24 h of collection
 publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
@@ -930,9 +945,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -941,7 +957,9 @@ summary
   relays    discovered <span class="dim">·</span> 1,812 now
   store     full <span class="dim">·</span> provenance all <span class="dim">·</span> encrypted content not stored
   history   all <span class="dim">·</span> about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) <span class="dim">·</span> 3.6 TB free
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month <span class="dim">·</span> history 37 to 74 TB once (estimate)
@@ -950,7 +968,7 @@ summary
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 56c18184
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 319c7c37
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
 <span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -994,9 +1012,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   → 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   → live first: 1,812 live sockets, then 400 for history
@@ -1005,7 +1024,9 @@ summary
   relays    discovered · 1,812 now
   store     full · provenance all · encrypted content not stored
   history   all · about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
@@ -1014,7 +1035,7 @@ summary
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 56c18184
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 319c7c37
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
 ✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1058,9 +1079,10 @@ To try it small first, answer 2 with 20 relays, then 7d.
 ? 3/4 How far back should history go?
       all, a duration (180d), a month (2025-01), or none              [all]
   -&gt; 1.4 billion events: about 673 GB once, then 44 GB a month
+    text index about 120 GB once, then about 7.8 GB a month
     download: at most 37 to 74 TB once, about 20 to 33 days
     (the largest hosts set the end)
-    this disk reaches the history guard in about 5 years
+    this disk reaches the history guard in about 4 years
 
 ? 4/4 Memory for the whole installation (need: 10.9 GB)              [11GB]
   -&gt; live first: 1,812 live sockets, then 400 for history
@@ -1069,7 +1091,9 @@ summary
   relays    discovered | 1,812 now
   store     full | provenance all | encrypted content not stored
   history   all | about 673 GB once, then about 44 GB a month
-  disk      history guard in about 5 years (estimate)
+  disk      history guard in about 4 years (estimate)
+            text index about 120 GB once, then about 7.8 GB a month
+            none with --search off
   data      ./data on /dev/nvme0n1p2 (ext4, NVMe) | 3.6 TB free
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month | history 37 to 74 TB once (estimate)
@@ -1078,7 +1102,7 @@ summary
   setup     backup none | notify off | heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 56c18184
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 319c7c37
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
 + wrote secrets/        6 engine passwords and the identity key, mode 0600
@@ -1198,7 +1222,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC
 <span class="p">$</span> bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1233,7 +1257,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free <span class="dim">·</span> 88.6 % of the volume
               history stops at 52 GB <span class="dim">·</span> live stops at 41 GB
               inserts refused at 31 GB
-<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> verified 41 of 112 partitions</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+<span class="ok">✓</span> backup      s3 <span class="dim">·</span> last 2027-05-18 07:10 UTC <span class="dim">·</span> last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:doctor:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 ✓ engines     clickhouse 26.8.59.11 · postgres 18.1
 ✓ schema      clickhouse 0014 · postgres 0009 · hashes match
@@ -1251,7 +1275,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1286,7 +1310,7 @@ $ bigbrotr doctor
   disk        3.19 TB free · 88.6 % of the volume
               history stops at 52 GB · live stops at 41 GB
               inserts refused at 31 GB
-✓ backup      s3 · last 2027-05-18 07:10 UTC · verified 41 of 112 partitions</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
+✓ backup      s3 · last 2027-05-18 07:10 UTC · last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:doctor:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:doctor:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr doctor
 The record is whole: 13 checks passed. Nothing to do.
 + engines     clickhouse 26.8.59.11 | postgres 18.1
 + schema      clickhouse 0014 | postgres 0009 | hashes match
@@ -1304,7 +1328,7 @@ The record is whole: 13 checks passed. Nothing to do.
   disk        3.19 TB free | 88.6 % of the volume
               history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions
++ backup      s3 | last 2027-05-18 07:10 UTC | last proven 2027-05-06 07:10 UTC
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
@@ -1339,7 +1363,7 @@ x invariants  checked to insert day 2027-05-17, and the open days now
   disk        3.19 TB free | 88.6 % of the volume
               history stops at 52 GB | live stops at 41 GB
               inserts refused at 31 GB
-+ backup      s3 | last 2027-05-18 07:10 UTC | verified 41 of 112 partitions</pre><!-- /term --></div></details></div><div class="notes">
++ backup      s3 | last 2027-05-18 07:10 UTC | last proven 2027-05-06 07:10 UTC</pre><!-- /term --></div></details></div><div class="notes">
 <p class="first">One mark per area at the left edge, the summary line, then each finding in the message form. <span class="tag mock">mockup</span></p>
 <ul>
 <li>A finding is a problem (<code>✗</code>) or a warning (<code>!</code>). Exit 3 on a problem. A warning alone keeps exit 0; <code>--strict</code> counts it.</li>
@@ -2303,7 +2327,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2331,7 +2355,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used · 41 GB free of 466 GB ✗
           history stops below 52 GB · live below 41 GB · inserts below 31 GB
 backup    s3 · last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused · critical · since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow · warn · since 2027-07-06 11:20 UTC · 41 GB free, below 62 GB
@@ -2359,7 +2383,7 @@ history   stopped: the disk is almost full !
 disk      412 GB used | 41 GB free of 466 GB x
           history stops below 52 GB | live below 41 GB | inserts below 31 GB
 backup    s3 | last ok 31 h ago !
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused | critical | since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow | warn | since 2027-07-06 11:20 UTC | 41 GB free, below 62 GB
@@ -2639,7 +2663,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2667,7 +2691,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2695,7 +2719,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2723,7 +2747,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2751,7 +2775,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB
@@ -2779,7 +2803,7 @@ history   stopped: the disk is almost full <span class="warn">!</span>
 disk      412 GB used <span class="dim">·</span> 41 GB free of 466 GB <span class="err">✗</span>
           history stops below 52 GB <span class="dim">·</span> live below 41 GB <span class="dim">·</span> inserts below 31 GB
 backup    s3 <span class="dim">·</span> last ok 31 h ago <span class="warn">!</span>
-          verified 41 of 112 partitions
+          last proven 12 d ago
 alerts    CollectionPaused <span class="dim">·</span> critical <span class="dim">·</span> since 09:12 UTC
             fix: bigbrotr status disk
           DiskLow <span class="dim">·</span> warn <span class="dim">·</span> since 2027-07-06 11:20 UTC <span class="dim">·</span> 41 GB free, below 62 GB

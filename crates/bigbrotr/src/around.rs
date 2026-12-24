@@ -5,28 +5,28 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use bigbrotr_core::Level;
 use bigbrotr_core::doc::KeepNext;
 use bigbrotr_core::nip19::{Input, decode};
 use bigbrotr_core::sign::RANK_ALGORITHM;
 use bigbrotr_core::url::{RelayUrl, canonical};
-use bigbrotr_core::{PubKey, RelayId};
+use bigbrotr_core::{Kind, Level, PubKey, RelayId};
 use bigbrotr_jobs::io::keep::{self, Limit, NEWEST};
 use bigbrotr_jobs::stats::run::Job;
 use bigbrotr_store::applied::{Applied, Installed};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::prune::{self, Action, KindList, Poorer};
+use bigbrotr_store::ops::text_index;
 use bigbrotr_store::pg::{Registered, State};
 use bigbrotr_store::rank::LastRuns;
 use bigbrotr_store::{Store, disk};
 
 use crate::config::edit::{Change, Lowered, Stored, changes};
-use crate::config::{Checked, Config, DiskFreeMin, Finding, Relays, kinds};
+use crate::config::{Checked, Config, DiskFreeMin, Finding, IndexRow, Relays, kinds, size};
 use crate::date::now_ms;
-use crate::doc::{KeepPlan, PublishPlan, RankPlan, RankPublishPlan};
+use crate::doc::{KeepPlan, PublishPlan, RankPlan, RankPublishPlan, SearchPlan, SearchSource};
 use crate::key::{KeyFile, file_mode, identity, npub_text};
 use crate::login::{self, User};
-use crate::render::form::{disk_size, gb1, thousands};
+use crate::render::form::{disk_size, gb, gb1, thousands};
 
 mod publication;
 
@@ -43,6 +43,8 @@ pub(crate) struct Around {
     pub(crate) publish: Option<PublishPlan>,
     /// `None`: there is no seed, or the file has an error.
     pub(crate) rank: Option<RankPlan>,
+    /// The cost of the text index by the text of the archive; `None`: search is off, or no text was read.
+    pub(crate) search: Option<SearchPlan>,
 }
 
 /// The bytes of one assertion with its nine tags (docs/spec/nip85.md#signing, measured).
@@ -64,6 +66,7 @@ pub(crate) fn compare(
     let clickhouse = login::clickhouse(User::Admin, &env).map_err(|refused| refused.to_string());
     let urls = clickhouse.and_then(|clickhouse| Ok(clickhouse.zip(postgres?)));
     let keep = keep(checked, urls.clone());
+    let search = search(checked, urls.clone());
     let publish = publication::publication(checked, &urls, &env);
     let rank = rank(checked, &urls, env);
     memory(checked, root);
@@ -72,7 +75,59 @@ pub(crate) fn compare(
         keep,
         publish,
         rank,
+        search,
     }
+}
+
+/// The cost of the text index by the text of the archive in the engines at `urls`, ClickHouse then PostgreSQL, and a
+/// warning when `memory` is below the one that holds the index, by the archive or, before it has text, by the seed list.
+fn search(checked: &mut Checked, urls: Urls) -> Option<SearchPlan> {
+    let (config, derived) = checked.valid.as_ref()?;
+    let estimate = derived.text.as_ref()?.as_ref().ok().copied();
+    let kinds = config.search.kinds.runs();
+    let is_stored = |k: Kind| config.kinds.level(k.0) == Level::Full;
+    let memory = derived.memory;
+    let stored = urls.transpose().map(|urls| {
+        let (clickhouse, postgres) = urls?;
+        read(async {
+            let store = Store::connect_once(&clickhouse, &postgres).await;
+            let stored = async { text_index::content(&store?, &kinds, is_stored).await };
+            stored.await.map_err(|e| e.problem().title)
+        })
+    });
+    let content = match stored {
+        Some(Ok(content)) => content,
+        Some(Err(why)) => {
+            checked.notes.push(format!(
+                "the text of the record is not read: {why}; the cost of the text index is that of the seed list"
+            ));
+            None
+        }
+        None => None,
+    };
+    let plan =
+        content.map(|c| SearchPlan::of(SearchSource::Archive, c.compressed, None, c.largest));
+    let largest = content.map(|c| c.largest).or(estimate.map(|t| t.largest));
+    if let Some(row) = largest.map(IndexRow::of)
+        && row.memory > memory
+    {
+        let message = format!(
+            "the text index of the search can take {} GB of memory for {} of text in one part of events ({}), and \
+             memory = \"{}\" may not hold it: the index then stops by itself, and collection goes on. Write memory = \
+             \"{}\", or enabled = false in [search]",
+            gb(row.index),
+            disk_size(largest.unwrap_or_default()),
+            if content.is_some() {
+                "the archive"
+            } else {
+                "estimate"
+            },
+            size::text(memory),
+            size::text(row.memory),
+        );
+        warn(checked, "resources.memory", "search-memory", message);
+    }
+    plan
 }
 
 /// The time in which `changed` counts the stored rows (start value): a large kind of the whole network takes minutes,
