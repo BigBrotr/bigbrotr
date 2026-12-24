@@ -34,6 +34,8 @@ const LATER: [&str; 7] = [
 ];
 
 const HOST: &str = "relay.example.com";
+/// A seed is a point of the curve, which the keys of the record here are not.
+const SEED: &str = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
 
 fn sha256(byte: &str) -> String {
     byte.repeat(32)
@@ -516,7 +518,7 @@ fn pair_list_complete() {
 async fn cli_equals_http() {
     let db = record::database().await;
     let [event, author] = world(&db).await;
-    let (folder, env) = installed(&db, &format!("[rank]\nseeds = [\"{author}\"]")).await;
+    let (folder, env) = installed(&db, &format!("[rank]\nseeds = [\"{SEED}\"]")).await;
     let (role, addr, _) = serving(&env).await;
     // the first heartbeat of the role is a row of the status document
     wait_until("serve has its row", &role, || async {

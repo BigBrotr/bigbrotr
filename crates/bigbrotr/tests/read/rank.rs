@@ -8,7 +8,7 @@ use super::common::terminal;
 use super::pages::{self, Env, printed};
 use super::{bigbrotr, config, env, problem, record, text};
 
-const SEED: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
+const SEED: &str = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
 
 /// A record with no event, and the command of an installation with the seeds of `seeds`.
 async fn installed(seeds: &[&str]) -> (TempDb, Env) {
