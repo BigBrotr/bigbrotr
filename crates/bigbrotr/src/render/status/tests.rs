@@ -770,7 +770,7 @@ fn largest_first_screen() -> StatusDoc {
     census.clock_offset_s = Some(-1_815_125_760);
     let c = &mut census.relays;
     let most = Some(u32s);
-    (c.up, c.flaky, c.down, c.unknown, c.refusing) = (most, most, most, most, most);
+    (c.up, c.down, c.unknown, c.refusing) = (most, most, most, most);
     // A graph over the bound, behind it the run that stays in force.
     let over = json!({ "as_of": "2027-07-08", "nodes": u32s, "edges": u32s, "need_bytes": LARGEST, "bound_bytes": LARGEST });
     let rank = json!({ "state": "ready", "in_force": u32s, "last": null, "over": over });
@@ -838,7 +838,7 @@ fn largest_census() -> CensusStatusDoc {
     (a.limited_rounds_24h, a.limited_relays_24h) = (LARGEST, LARGEST);
     (doc.dormant.addresses, doc.dormant.addresses_cdn) = (LARGEST, LARGEST);
     for n in &mut doc.networks {
-        (n.up, n.flaky, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST, LARGEST);
+        (n.up, n.down, n.unknown) = (LARGEST, LARGEST, LARGEST);
         (n.refusing, n.dormant, n.open_p50_ms) = (LARGEST, LARGEST, Some(u32::MAX));
     }
     let day = &mut doc.last_24h;

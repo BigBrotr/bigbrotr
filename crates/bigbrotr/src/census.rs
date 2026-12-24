@@ -120,6 +120,7 @@ pub(crate) fn role(global: &Global, out: &Out) -> u8 {
             let clock: Arc<dyn Clock> = Arc::new(TokioClock::default());
             let guard = config.guard(engines, tor);
             let net = net(guard, resolver, clock, &handles.net, coordination, gap)
+                .in_role(config.collects())
                 .with_probe(probe)
                 .with_publication(monitor)
                 .with_ranks(ranks);

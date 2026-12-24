@@ -156,7 +156,7 @@ mod tests {
             relay(1, onion('a'), Health::Up),
             relay(2, onion('b'), Health::Down),
             relay(3, onion('c'), Health::Up),
-            relay(4, onion('e'), Health::Flaky),
+            relay(4, onion('e'), Health::Unknown),
         ];
         let seeds = [
             onion('a'),

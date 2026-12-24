@@ -554,7 +554,7 @@ async fn open_row_fields() {
             Some("::ffff:127.0.1.4"),
             "testcdn",
         ),
-        (8, "dns", None, [None; 4], None, ""),
+        (8, "no-name", None, [None; 4], None, ""),
     ];
     for (k, reason, status, kept, ip, cdn) in failures {
         let r = &first[k];

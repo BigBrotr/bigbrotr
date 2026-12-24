@@ -243,6 +243,8 @@ pub async fn rounds<R: Resolve + Sync>(
                 publish().await;
             }
             let mut found = judge.read(store, &span, rows).await?;
+            let live = found.iter().filter(|(_, e)| !e.live.is_empty());
+            checked.seen.live = (started, live.map(|(id, _)| *id).collect());
             if let Some(lost) = probe.lost() {
                 judge.without(net, lost, &mut found).await;
             }
@@ -280,7 +282,7 @@ pub async fn rounds<R: Resolve + Sync>(
                 );
                 // What is known of the rounds before has the times of the clock before.
                 (judge, right) = (Judge::default(), true);
-                net.clock_set_back();
+                checks.clock_set_back(clock.now_ms());
                 probed.clear();
                 started = clock.now_ms();
                 continue;

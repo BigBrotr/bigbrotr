@@ -434,20 +434,20 @@ async fn tables_match_data_md() {
             ],
         ),
         (
-            "               'unsupported' = 27) CODEC(LZ4),",
-            "               'unsupported' = 28) CODEC(LZ4),",
+            "               'unsupported' = 27, 'no-name' = 28) CODEC(LZ4),",
+            "               'unsupported' = 27, 'no-name' = 29) CODEC(LZ4),",
             &[
                 "checks.reason: type Enum8('' = 0, 'timeout' = 1, 'dns' = 2, 'port-closed' = 3, 'unreachable' = 4, \
                  'tls' = 5, 'http' = 6, 'protocol' = 7, 'auth-required' = 8, 'payment-required' = 9, 'pow' = 10, \
                  'restricted' = 11, 'blocked' = 12, 'rate-limited' = 13, 'invalid' = 14, 'duplicate' = 15, \
                  'error' = 16, 'disabled' = 17, 'not-applicable' = 18, 'no-database' = 19, 'dependency' = 20, \
                  'monitor' = 21, 'missing' = 22, 'replaced' = 23, 'after-auth' = 24, 'blocked-address' = 25, \
-                 'mute' = 26, 'unsupported' = 27) in the migrated table, Enum8('' = 0, 'timeout' = 1, 'dns' = 2, \
+                 'mute' = 26, 'unsupported' = 27, 'no-name' = 28) in the migrated table, Enum8('' = 0, 'timeout' = 1, 'dns' = 2, \
                  'port-closed' = 3, 'unreachable' = 4, 'tls' = 5, 'http' = 6, 'protocol' = 7, 'auth-required' = 8, \
                  'payment-required' = 9, 'pow' = 10, 'restricted' = 11, 'blocked' = 12, 'rate-limited' = 13, \
                  'invalid' = 14, 'duplicate' = 15, 'error' = 16, 'disabled' = 17, 'not-applicable' = 18, \
                  'no-database' = 19, 'dependency' = 20, 'monitor' = 21, 'missing' = 22, 'replaced' = 23, \
-                 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26, 'unsupported' = 28) in data.md",
+                 'after-auth' = 24, 'blocked-address' = 25, 'mute' = 26, 'unsupported' = 27, 'no-name' = 29) in data.md",
             ],
         ),
         (

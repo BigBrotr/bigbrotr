@@ -320,14 +320,6 @@
           "format": "uint32",
           "minimum": 0
         },
-        "flaky": {
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint32",
-          "minimum": 0
-        },
         "refusing": {
           "type": [
             "integer",
@@ -355,7 +347,6 @@
       },
       "required": [
         "up",
-        "flaky",
         "down",
         "unknown",
         "refusing",

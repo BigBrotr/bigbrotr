@@ -241,20 +241,20 @@ async fn relay_state_apply_is_atomic() {
             .unwrap(),
         Judgement::Written
     );
-    let flaky = Change {
+    let failed_one = Change {
         round_outcome: Some(Outcome::Failed),
         round: Some(8),
-        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Flaky)
+        ..change(r, t(DAY_START + 120), RelayState::Active, Health::Down)
     };
     assert_eq!(
-        relay_state::apply(pg, &judged(flaky, RelayState::Active, Health::Up))
+        relay_state::apply(pg, &judged(failed_one, RelayState::Active, Health::Up))
             .await
             .unwrap(),
         Judgement::Written
     );
     assert_eq!(
         relay_row(pg, r).await,
-        (s("active"), s("flaky"), None, t(DAY_START + 60))
+        (s("active"), s("down"), None, t(DAY_START + 60))
     );
     let logged = log_rows(pg, r).await;
     assert_eq!(logged.len(), 3);
@@ -264,7 +264,7 @@ async fn relay_state_apply_is_atomic() {
             t(DAY_START + 120),
             Some(s("active")),
             s("active"),
-            Some(s("flaky")),
+            Some(s("down")),
             Some(s("failed")),
             None,
             s("round"),
@@ -277,7 +277,7 @@ async fn relay_state_apply_is_atomic() {
     let (relay_before, log_before) = (dump(pg, "relay").await, dump(pg, "relay_state_log").await);
     let again = change(r, t(DAY_START + 120), RelayState::Dormant, Health::Unknown);
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Flaky)).await),
+        sqlstate(&relay_state::apply(pg, &judged(again, RelayState::Active, Health::Down)).await),
         Some(s("23505"))
     );
     let nul = Change {
@@ -285,7 +285,7 @@ async fn relay_state_apply_is_atomic() {
         ..change(r, t(DAY_START + 180), RelayState::Dormant, Health::Unknown)
     };
     assert_eq!(
-        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Flaky)).await),
+        sqlstate(&relay_state::apply(pg, &judged(nul, RelayState::Active, Health::Down)).await),
         Some(s("22021"))
     );
     let unknown = change(r + 1000, t(DAY_START + 180), RelayState::Active, Health::Up);
@@ -313,7 +313,7 @@ async fn relay_state_apply_is_atomic() {
         let gone = judged(
             change(r, held, RelayState::Dormant, Health::Unknown),
             RelayState::Active,
-            Health::Flaky,
+            Health::Down,
         );
         let mut call = pin!(relay_state::apply(&killed, &gone));
         until_blocked(pg, &mut call).await;
@@ -337,25 +337,25 @@ async fn relay_state_apply_is_atomic() {
     // before it, waits on it and then is Stale; judged again from the row the first wrote, it logs that state.
     let other = second(&db).await;
     pg.batch_execute("BEGIN").await.unwrap();
-    let down = change(r, t(DAY_START + 300), RelayState::Active, Health::Down);
+    let up = change(r, t(DAY_START + 300), RelayState::Active, Health::Up);
     assert_eq!(
-        relay_state::apply(pg, &judged(down, RelayState::Active, Health::Flaky))
+        relay_state::apply(pg, &judged(up, RelayState::Active, Health::Down))
             .await
             .unwrap(),
         Judgement::Written
     );
     let dormant = change(r, t(DAY_START + 301), RelayState::Dormant, Health::Unknown);
-    let late = judged(dormant.clone(), RelayState::Active, Health::Flaky);
+    let late = judged(dormant.clone(), RelayState::Active, Health::Down);
     let mut call = pin!(relay_state::apply(&other, &late));
     until_blocked(pg, &mut call).await;
     pg.batch_execute("COMMIT").await.unwrap();
     assert_eq!(call.await.unwrap(), Judgement::Stale);
     assert_eq!(
         relay_row(pg, r).await,
-        (s("active"), s("down"), None, t(DAY_START + 60))
+        (s("active"), s("up"), None, t(DAY_START + 60))
     );
     assert_eq!(
-        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Down))
+        relay_state::apply(&other, &judged(dormant, RelayState::Active, Health::Up))
             .await
             .unwrap(),
         Judgement::Written
@@ -367,7 +367,7 @@ async fn relay_state_apply_is_atomic() {
             .map(|l| (l.1.clone(), l.2.clone(), l.3.clone()))
             .collect::<Vec<_>>(),
         [
-            (Some(s("active")), s("active"), Some(s("down"))),
+            (Some(s("active")), s("active"), Some(s("up"))),
             (Some(s("active")), s("dormant"), Some(s("unknown")))
         ]
     );
@@ -650,7 +650,9 @@ async fn due_urls(
     networks: &[Network],
     limit: i64,
 ) -> Vec<String> {
-    let rows = candidate::due(pg, t(at), networks, limit).await.unwrap();
+    let rows = candidate::due(pg, t(at), networks, &[], limit)
+        .await
+        .unwrap();
     rows.iter().map(|c| c.url.as_str().to_owned()).collect()
 }
 
@@ -773,7 +775,21 @@ async fn candidate_rows() {
     assert_eq!(due(DAY_START + 299, 10).await, Vec::<String>::new());
     assert_eq!(due(DAY_START + 600, 10).await, [B, A]);
     assert_eq!(due(DAY_START + 600, 1).await, [B]);
-    let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10)
+    // A host is that of the URL rules, whatever port or path follows it.
+    for url in ["ws://[2606:4700::1111]:81/a", "ws://1.1.1.1:81"] {
+        let d = Candidate {
+            next_attempt_at: Some(t(DAY_START + 100)),
+            ..cand(url, DAY_START)
+        };
+        candidate::upsert(pg, &d).await.unwrap();
+        let host = [d.url.host().to_owned()];
+        assert_eq!(due(DAY_START + 100, 10).await, [url]);
+        let rest = candidate::due(pg, t(DAY_START + 100), &[Network::Clearnet], &host, 10);
+        assert_eq!(rest.await.unwrap(), []);
+        let sql = "DELETE FROM candidate WHERE url = $1";
+        pg.execute(sql, &[&url]).await.unwrap();
+    }
+    let read = candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], &[], 10)
         .await
         .unwrap();
     assert_eq!(read.len(), 1);
@@ -905,7 +921,7 @@ async fn candidate_rows() {
     .await
     .unwrap();
     assert!(matches!(
-        candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], 10).await,
+        candidate::due(pg, t(DAY_START + 600), &[Network::Clearnet], &[], 10).await,
         Err(Error::Postgres { .. })
     ));
 }

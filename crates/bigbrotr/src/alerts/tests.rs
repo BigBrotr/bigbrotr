@@ -280,7 +280,7 @@ const BY_HAND: [(&str, Edit, Edit); 12] = [
         |i| {
             i.listed_down = vec![RelayDown {
                 relay: 9,
-                health: "flaky",
+                word: "failing",
             }]
         },
     ),
@@ -1187,19 +1187,22 @@ fn rules_file_matches_code() {
     assert!(file.contains("(`timedatectl status`)"));
 }
 
-// Property: `ListedRelayDown` names each listed relay that is `flaky` or `down` by its id and health, and no input of the
-// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte; an `up` or
-// `unknown` relay holds nothing. Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
+// Property: `ListedRelayDown` names each listed relay with no answer by its id and its word, and no input of the
+// rule carries a host or a URL, so its value, which maintain writes into its log, holds no relay byte.
+// Source of truth: docs/spec/security.md#logs (a relay is its id in a log line),
 // docs/spec/flow.md#alerts (`ListedRelayDown`).
 #[test]
 fn listed_relay_down_names_the_id() {
-    use bigbrotr_core::doc::Health;
     let beside = Beside {
         listed: vec![
-            (912, Health::Flaky),
-            (7, Health::Up),
-            (13, Health::Down),
-            (5, Health::Unknown),
+            RelayDown {
+                relay: 912,
+                word: "failing",
+            },
+            RelayDown {
+                relay: 13,
+                word: "down",
+            },
         ],
         ..Beside::default()
     };
@@ -1213,7 +1216,7 @@ fn listed_relay_down_names_the_id() {
     .unwrap();
     assert_eq!(
         (rule("ListedRelayDown").condition)(&i).as_deref(),
-        Some("relay 912 flaky, relay 13 down")
+        Some("relay 912 failing, relay 13 down")
     );
 }
 

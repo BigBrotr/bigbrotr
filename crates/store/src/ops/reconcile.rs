@@ -237,7 +237,7 @@ pub async fn relays(store: &Store) -> Result<Copied, Error> {
     let in_postgres: Vec<RelayCopy> = pg
         .query(
             "SELECT id, url, network, coalesce(host, 0), norm_version, secret_path, \
-             (extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source FROM relay ORDER BY id",
+             floor(extract(epoch FROM discovered_at) * 1000)::bigint, discovered_source FROM relay ORDER BY id",
             &[],
         )
         .await

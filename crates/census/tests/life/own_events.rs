@@ -299,13 +299,20 @@ async fn one_per_address() {
 /// 12 relays of `net` from the one with the number `from` on, each on a host of its own, registered now: each answers a
 /// NIP-11 `GET` with a time that is `off_s` behind the clock of the census.
 async fn hosts_behind(w: &World, net: &Handle, from: usize, off_s: i64) {
+    say_behind(w, net, from, off_s);
+    for i in from..from + 12 {
+        net.set_nip11(i, Some(serde_json::json!({"supported_nips": [1]})));
+        w.relay(&url(net, i, &format!("h{i}.test")), 0, T0 - MIN)
+            .await;
+    }
+}
+
+/// The 12 hosts from `from` on say from now on a time `off_s` behind the clock of the test.
+fn say_behind(w: &World, net: &Handle, from: usize, off_s: i64) {
     for i in from..from + 12 {
         let clock = w.clock.clone();
         let says = move || (clock.now() / 1_000 - off_s).cast_unsigned();
-        net.set_nip11(i, Some(serde_json::json!({"supported_nips": [1]})));
         net.set_date(i, Some(Arc::new(says)));
-        w.relay(&url(net, i, &format!("h{i}.test")), 0, T0 - MIN)
-            .await;
     }
 }
 
@@ -386,18 +393,24 @@ async fn a_wrong_time_is_never_signed() {
     w.judge(T0 + SLICE_MS).await;
     assert!(stored(&w, key(KEY)).await.is_empty(), "the clock is off");
 
-    // A new relay is checked at once, the first 12 at their next point, 25 min later.
+    // 12 new relays are checked at once and say that the clock is right now. No event tells this round, as the one
+    // before it had the wrong clock: each relay has its event after its next point, 25 min later.
     let right = T0 + 2 * HOUR + SLICE_MS;
+    say_behind(&w, &net, 0, 0);
     hosts_behind(&w, &net, 12, 0).await;
     w.judge(right).await;
     w.judge(right + SLICE_MS).await;
+    let point = T0 + 2 * HOUR + 30 * MIN;
+    w.judge(point).await;
+    assert!(reports(&w).await.is_empty(), "a relay told early");
+    w.judge(point + SLICE_MS).await;
     let signed = reports(&w).await;
     let old: Vec<_> = signed
         .iter()
         .filter(|(_, at)| *at < right / 1_000)
         .collect();
     assert!(old.is_empty(), "signed with a time 2 h ago: {old:?}");
-    assert_eq!(signed.len(), 12);
+    assert_eq!(signed.len(), 24);
     w.stop().await;
 }
 
@@ -417,6 +430,7 @@ async fn signs_again_once_the_clock_is_set_back() {
     assert!(stored(&w, key(KEY)).await.is_empty(), "the clock is off");
 
     let right = T0 + SLICE_MS + MIN - 2 * HOUR;
+    say_behind(&w, &net, 0, 0);
     hosts_behind(&w, &net, 12, 0).await;
     w.clock.set(right);
     w.opened(T0 + 2 * SLICE_MS - 2 * HOUR).await;

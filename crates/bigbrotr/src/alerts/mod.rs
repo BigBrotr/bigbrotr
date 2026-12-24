@@ -11,7 +11,7 @@ pub(crate) mod rules_file;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bigbrotr_core::doc::{Health, RoleState, TextIndex, TextIndexStop};
+use bigbrotr_core::doc::{RoleState, TextIndex, TextIndexStop};
 use bigbrotr_core::sign::may_sign;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::search::TEXT_INDEX;
@@ -197,13 +197,13 @@ impl RoleRow {
     }
 }
 
-/// One listed relay that is not `up` now, by its id alone: the value of a rule goes into the log of maintain, which
-/// names a relay by its id (docs/spec/security.md#logs).
+/// One listed relay with no answer since a failed round, by its id alone: the value of a rule goes into the log of
+/// maintain, which names a relay by its id (docs/spec/security.md#logs).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RelayDown {
     pub(crate) relay: u32,
-    /// `flaky` or `down`.
-    pub(crate) health: &'static str,
+    /// `failing` or `down`.
+    pub(crate) word: &'static str,
 }
 
 /// The backup facts of an installation with a backup target.
@@ -274,7 +274,7 @@ pub(crate) struct Inputs {
     pub(crate) commit_limit_ms: Option<u64>,
     /// `None`: no backup target, so the backup rules do not exist.
     pub(crate) backup: Option<Backup>,
-    /// With an explicit `[collect] relays` list, its relays that are `flaky` or `down`; empty without a list.
+    /// With an explicit `[collect] relays` list, its relays with no answer since a failed round; empty without a list.
     pub(crate) listed_down: Vec<RelayDown>,
     /// The addresses that the relay map gives themselves although they are aliases, by id: a cycle, or a chain that is
     /// too long.
@@ -301,8 +301,8 @@ pub(crate) struct Beside {
     pub(crate) engine_silent_ms: i64,
     /// `None`: no backup target.
     pub(crate) backup: Option<Backup>,
-    /// With an explicit `[collect] relays` list: each listed relay of the registry with its id and health.
-    pub(crate) listed: Vec<(u32, Health)>,
+    /// With an explicit `[collect] relays` list: its relays with no answer since a failed round.
+    pub(crate) listed: Vec<RelayDown>,
     /// The relays that collect asks: `active`, and of the list when there is one. The row of another relay can hold its
     /// last share until the next tick of collect.
     pub(crate) collected: BTreeSet<i32>,
@@ -586,12 +586,12 @@ pub(crate) const RULES: &[Rule] = &[
     Rule {
         name: "ListedRelayDown",
         severity: Severity::Warn,
-        when: "with an explicit `[collect] relays` list: a listed relay is `flaky` or `down` for 5 min",
+        when: "with an explicit `[collect] relays` list: a listed relay gives no answer for 5 min",
         condition: |i| {
             let down: Vec<String> = i
                 .listed_down
                 .iter()
-                .map(|r| format!("relay {} {}", r.relay, r.health))
+                .map(|r| format!("relay {} {}", r.relay, r.word))
                 .collect();
             (!down.is_empty()).then(|| down.join(", "))
         },
@@ -1056,21 +1056,6 @@ pub(crate) fn inputs(
         .map(|r| (*r, share(r)))
         .filter(|(r, share)| !(enough && share.is_none() && barred.contains(r)))
         .collect();
-    let listed_down = beside
-        .listed
-        .iter()
-        .filter_map(|(relay, health)| {
-            let word = match health {
-                Health::Flaky => "flaky",
-                Health::Down => "down",
-                Health::Up | Health::Unknown => return None,
-            };
-            Some(RelayDown {
-                relay: *relay,
-                health: word,
-            })
-        })
-        .collect();
     let open = rows
         .governor
         .as_ref()
@@ -1122,7 +1107,7 @@ pub(crate) fn inputs(
         chain: g.and_then(|g| g.chain),
         commit_limit_ms: g.and_then(|g| g.commit_limit_ms),
         backup: beside.backup.clone(),
-        listed_down,
+        listed_down: beside.listed.clone(),
         map_broken: beside.map_broken.clone(),
         record_parts_broken: beside.record_parts_broken,
         scrub_failed: beside.scrub_failed,

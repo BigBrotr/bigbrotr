@@ -21,7 +21,7 @@ CREATE TABLE relay (
   host              integer REFERENCES host(id),   -- NULL for import pseudo relays
   network           text NOT NULL CHECK (network IN ('clearnet', 'tor', 'i2p', 'loki', 'import')),
   state             text NOT NULL CHECK (state IN ('active', 'dormant', 'alias', 'blocked')),
-  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'flaky', 'down', 'unknown')),
+  health            text NOT NULL DEFAULT 'unknown' CHECK (health IN ('up', 'down', 'unknown')),
   state_at          timestamptz NOT NULL,
   alias_of          integer REFERENCES relay(id),  -- set only when state = 'alias'
   alias_method      text CHECK (alias_method IN ('live-v1', 'import', 'operator')),  -- import: an alias state an import brought; operator: bigbrotr relay alias
@@ -134,7 +134,7 @@ CREATE TABLE relay_status (              -- one row per relay, upserted at the 1
   day            date,                   -- the UTC day of the counters below
   conns_day      integer NOT NULL DEFAULT 0,   -- new connection attempts of all roles and the CLI that day, refused and failed ones included
   requests_day   integer NOT NULL DEFAULT 0,   -- REQ, COUNT, NEG-OPEN, requests by ids, all roles
-  refusals_day   jsonb,                  -- refusals by answer: 429, 403, 503, rate-limited, notice
+  refusals_day   jsonb,                  -- refusals by answer: the HTTP status, rate-limited, notice
   spot_checks_day jsonb,                 -- spot checks by claim and result (collect.md#spot-checks)
   broad_filters_refused boolean,         -- the probe flag of collect.md#class; NULL = not probed
   attempts       integer NOT NULL,
@@ -180,6 +180,14 @@ CREATE TABLE candidate (                 -- URLs waiting for validation; no rela
   next_attempt_at   timestamptz,
   last_reason       text,
   status            text NOT NULL CHECK (status IN ('waiting', 'expired'))
+);
+
+CREATE TABLE candidate_day (             -- the URLs found to be no relay: how many each UTC day, and why
+  day     date NOT NULL,                       -- of the last attempt
+  network text NOT NULL,
+  reason  text NOT NULL,                       -- candidate.last_reason of that attempt
+  urls    integer NOT NULL,                    -- the candidates that it made 'expired'
+  PRIMARY KEY (day, network, reason)
 );
 
 CREATE TABLE relay_state_log (           -- every change of state, health or round outcome

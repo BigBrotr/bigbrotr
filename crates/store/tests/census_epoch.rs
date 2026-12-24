@@ -14,8 +14,8 @@ use bigbrotr_store::chain::{self, Inputs};
 use bigbrotr_store::testkit::{self, Manual, TempDb};
 use bigbrotr_store::writer::{
     CensusEpoch, CertRow, CheckKind, CheckRow, Checked, DocRow, Families, Family, HostCopy,
-    IpInfoRow, ProbeSlot, Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow,
-    StateLogRow, Tcp, Verify,
+    IpInfoRow, Refused, RelayCopy, Round, RoundRow, SessionMethod, SessionRow, StateLogRow, Tcp,
+    Verify,
 };
 
 /// 2026-12-09 22:13:20 UTC: the time of the measured rows.
@@ -1229,12 +1229,11 @@ async fn check_columns_read_back() {
     c.tls_version = Some("TLSv1.3".to_owned());
     c.ip_edition = Some("2026-12".to_owned());
     c.probe_event = Some([0x01; 32]);
-    c.probe_slot = Some(ProbeSlot::D);
     c.probe_age_s = Some(3_600);
     c.conformance = vec!["cors".to_owned(), "legacy:tags".to_owned()];
     c.rule_version = 1;
     let checked = e.push_check(&Round::open(7, 3), c).unwrap();
-    e.push_latest(checked, Some(Health::Flaky));
+    e.push_latest(checked, Some(Health::Down));
     let eight = Round::open(8, 1);
     let reasons = [
         CheckReason::Timeout,
@@ -1296,7 +1295,7 @@ async fn check_columns_read_back() {
              toString(events), toString(toUnixTimestamp64Milli(last_at)), hex(assumeNotNull(doc)), \
              hex(assumeNotNull(doc_norm)), toString(a), toString(aaaa), toString(cname), toString(ns), \
              toString(ptr), hex(assumeNotNull(cert)), toString(verify), toString(tls_version), \
-             toString(ip_edition), hex(assumeNotNull(probe_event)), toString(probe_slot), toString(probe_age_s), \
+             toString(ip_edition), hex(assumeNotNull(probe_event)), toString(probe_age_s), \
              toString(conformance), toString(rule_version)]) FROM checks WHERE type = 'ssl'",
         )
         .fetch_one()
@@ -1342,7 +1341,6 @@ async fn check_columns_read_back() {
         "TLSv1.3",
         "2026-12",
         &"01".repeat(32),
-        "d",
         "3600",
         "['cors','legacy:tags']",
         "1",
@@ -1369,7 +1367,7 @@ async fn check_columns_read_back() {
             Some(120),
             "AB".repeat(32),
             "EF".repeat(32),
-            "flaky".to_owned()
+            "down".to_owned()
         )
     );
     let stored: Vec<(String, String)> = db

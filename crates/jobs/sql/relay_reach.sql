@@ -27,7 +27,7 @@ SELECT relay, toDate({d1:UInt16}) AS day, sum(up) AS reachable, sum(down) AS unr
        86400 - reachable - unreachable - refused, sum(no) AS refused, sum(n),
        arraySort(groupArrayArray(opens)), arraySort(groupArrayArray(reads))
 FROM (
-  SELECT relay, sumIf(judged, health IN ('up', 'flaky') AND outcome NOT IN ('refused', 'unknown')) AS up,
+  SELECT relay, sumIf(judged, health = 'up' AND outcome NOT IN ('refused', 'unknown')) AS up,
          sumIf(judged, health = 'down' AND outcome NOT IN ('refused', 'unknown')) AS down,
          sumIf(judged, outcome = 'refused') AS no,
          toUInt64(0) AS n, CAST([], 'Array(UInt32)') AS opens, CAST([], 'Array(UInt32)') AS reads

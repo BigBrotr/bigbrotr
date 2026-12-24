@@ -29,7 +29,7 @@ mod probe {
     use bigbrotr_store::Store;
     use bigbrotr_store::coordination::Coordination;
     use bigbrotr_store::testkit::{Manual, TempDb};
-    use bigbrotr_store::writer::{CheckKind, CheckRow, ProbeSlot, RoundRow};
+    use bigbrotr_store::writer::{CheckKind, CheckRow, RoundRow};
     use serde_json::{Value, json};
     use tokio::sync::{mpsc, watch};
 
@@ -38,9 +38,10 @@ mod probe {
     /// 2026-12-09 22:00:00 UTC: an hour boundary and a slice boundary.
     pub(super) const T0: i64 = 1_796_853_600_000;
     pub(super) const HOUR: i64 = 3_600_000;
-    pub(super) const HALF: i64 = HOUR / 2;
+    const HALF: i64 = HOUR / 2;
     const DAY: i64 = 24 * HOUR;
-    const SLOT: i64 = 6 * HOUR;
+    /// The interval of the NIP-11 `GET` of a relay.
+    const DOCUMENT: i64 = 6 * HOUR;
 
     type Got = (CheckKind, CheckStatus, Option<CheckReason>);
 
@@ -184,7 +185,8 @@ mod probe {
                 let mut writer = self.db.census_writer().await;
                 writer.commit_census(&mut epoch).await.unwrap();
                 checks.stored(checked.seen);
-                probes.extend(rows.into_iter().filter(|r| r.probe_slot.is_some()));
+                let probe = [CheckKind::Write, CheckKind::Stored, CheckKind::Retained];
+                probes.extend(rows.into_iter().filter(|r| probe.contains(&r.kind)));
             }
             probes
         }
@@ -212,6 +214,13 @@ mod probe {
             out.into_values().collect()
         }
 
+        /// The `open` rows of `relay` in the store.
+        async fn opens(&self, relay: usize) -> usize {
+            let sql = "SELECT count() FROM checks WHERE type = 'open' AND relay = ?";
+            let opens = self.db.clickhouse().query(sql).bind(self.ids[relay].0);
+            usize::try_from(opens.fetch_one::<u64>().await.unwrap()).unwrap()
+        }
+
         fn events(&self, relay: usize) -> Vec<Event> {
             self.relays.counters(relay).events
         }
@@ -228,18 +237,15 @@ mod probe {
         Some(tag[1].as_str())
     }
 
-    /// `n` rows of each fact of a relay with these results of `stored` and `retained`; the last fact has its own
-    /// number.
+    /// The rows of two days of a relay with these results of `stored` and `retained`.
     fn facts(
         written: Option<CheckReason>,
         read: (CheckStatus, Option<CheckReason>),
-        n: usize,
-        retained: usize,
-    ) -> Vec<(Got, usize)> {
-        vec![
-            ((CheckKind::Retained, read.0, read.1), retained),
-            ((CheckKind::Stored, read.0, read.1), n),
-            ((CheckKind::Write, CheckStatus::Ok, written), n),
+    ) -> [(Got, usize); 3] {
+        [
+            ((CheckKind::Retained, read.0, read.1), 1),
+            ((CheckKind::Stored, read.0, read.1), 2),
+            ((CheckKind::Write, CheckStatus::Ok, written), 2),
         ]
     }
 
@@ -266,47 +272,41 @@ mod probe {
             form(WriteGate::AfterAuth, false),
         ])
         .await;
-        // The slots of a day are three `h` and one `d`: with the reads 1 h after, a day and an hour have each `h` read.
+        // The second probe reads the event of the first again.
         let mut checks = w.checks();
-        let rows = w.play(&mut checks, T0, T0 + DAY, HALF).await;
-        let read = |relay: usize| {
-            let retained = |r: &&&CheckRow| r.kind == CheckKind::Retained;
-            w.of(&rows, relay).iter().filter(retained).count()
-        };
-        for relay in 0..4 {
-            assert!((2..=3).contains(&read(relay)), "{relay}: {}", read(relay));
-        }
+        let rows = w.play(&mut checks, T0, T0 + 2 * DAY, HALF).await;
         let ok = (CheckStatus::Ok, None);
-        assert_eq!(w.results(&rows, 0), facts(None, ok, 4, read(0)));
-        assert_eq!(w.results(&rows, 1), facts(None, ok, 4, read(1)));
-        assert_eq!(w.results(&rows, 2), facts(None, MISSING, 4, read(2)));
+        assert_eq!(w.results(&rows, 0), facts(None, ok));
+        assert_eq!(w.results(&rows, 1), facts(None, ok));
+        assert_eq!(w.results(&rows, 2), facts(None, MISSING));
         let after = Some(CheckReason::AfterAuth);
-        assert_eq!(w.results(&rows, 3), facts(after, HIDDEN, 4, read(3)));
+        assert_eq!(w.results(&rows, 3), facts(after, HIDDEN));
         for r in rows.iter().filter(|r| r.kind == CheckKind::Write) {
             // The row of a write after AUTH says that the relay asked for it.
             assert_eq!(r.auth_challenge, r.relay == w.ids[3].0);
         }
         // `AuthorOnly`: one `AUTH` for each read; the last relay: one for each write, none for a read.
         let auths = |i: usize| w.relays.counters(i).auths;
-        assert_eq!(auths(0).len(), 4 + read(0));
+        assert_eq!(auths(0).len(), 3);
         assert_eq!((auths(1).len(), auths(2).len()), (0, 0));
-        assert_eq!(auths(3).len(), 4);
+        assert_eq!(auths(3).len(), 2);
         for e in auths(0).iter().chain(&auths(3)) {
             assert_eq!((e.pubkey, e.kind), (signer().public_key(), Kind(22242)));
         }
         // The event goes out again after the AUTH, the same one.
         let sent = w.events(3);
-        assert_eq!(sent.len(), 8);
+        assert_eq!(sent.len(), 4);
         assert!(sent.chunks(2).all(|two| two[0] == two[1]));
     }
 
-    // Property: in 48 h a relay gets four writes a day, 6 h apart: three of slot `h` and one of slot `d`. The `h` event
-    // is read again 1 h after its write and the `d` event before the next `d` write, with the age of the event. Each
-    // event is of kind 30078 with the probe key, the `d` tag of its slot and a text that names no key; it has an
-    // `expiration` (3 h, 3 days) only on the relay whose NIP-11 document lists NIP-40. The relays keep one event per
-    // slot. An event of another program at the address of a slot is `replaced`.
+    // Property: a relay gets one probe a day, at one time of the day and on three connections: a read of the event of
+    // the day before, with its age, then the one write, then a read of the new event; the first day has nothing to read
+    // again. Each event is of kind 30078 with the probe key, one `d` tag and a text that names no key; it has an
+    // `expiration` (3 days) only on the relay whose NIP-11 document lists NIP-40. An event of another program at its
+    // address is `replaced`. The connections are those that the relay counts, without the `open` checks of the census.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn slots() {
+    async fn once_a_day() {
+        const DAYS: usize = 3;
         let w = World::new(vec![
             (None, Some(json!({"supported_nips": [1, 40]}))),
             (None, Some(json!({"supported_nips": [1]}))),
@@ -314,56 +314,35 @@ mod probe {
         ])
         .await;
         let mut checks = w.checks();
-        let mut rows = w.play(&mut checks, T0, T0 + 2 * DAY, HALF).await;
+        let end = T0 + 3 * DAY;
+        let rows = w.play(&mut checks, T0, end, HALF).await;
         for relay in 0..3 {
             let of = w.of(&rows, relay);
-            let at = writes(&of);
-            assert_eq!(at.len(), 8, "{relay}");
-            // The time of a slot is fixed; the pace of the host can move a write by the seconds before it.
-            assert!(at.windows(2).all(|t| (t[1] - t[0] - SLOT).abs() < 60_000));
-            let slots: Vec<ProbeSlot> = of
-                .iter()
-                .filter(|r| r.kind == CheckKind::Write)
-                .map(|r| r.probe_slot.unwrap())
-                .collect();
-            let first = slots.iter().position(|s| *s == ProbeSlot::D).unwrap();
-            for (i, slot) in slots.iter().enumerate() {
-                assert_eq!(*slot == ProbeSlot::D, i % 4 == first, "{relay} {slots:?}");
-            }
             assert!(of.iter().all(|r| r.status == CheckStatus::Ok), "{of:?}");
-
-            // Each read names the event of an earlier write of its slot.
-            let mut kept = 0;
-            for r in of.iter().filter(|r| r.kind == CheckKind::Retained) {
-                let of_write =
-                    |x: &&&CheckRow| x.kind == CheckKind::Write && x.probe_event == r.probe_event;
-                let write = of.iter().find(of_write).unwrap();
-                assert_eq!(write.probe_slot, r.probe_slot);
-                let age = i64::from(r.probe_age_s.unwrap()) * 1000;
-                assert!((r.at_ms - write.at_ms - age).abs() < 1000);
-                let after = match r.probe_slot.unwrap() {
-                    ProbeSlot::H => HOUR,
-                    ProbeSlot::D => {
-                        // In the same minute, before the write that replaces the event.
-                        assert!(at.iter().any(|t| (0..60_000).contains(&(t - r.at_ms))));
-                        DAY
-                    }
-                };
-                assert!((age - after).abs() < 60_000, "{relay}: {age}");
-                kept += 1;
+            let kinds: Vec<CheckKind> = of.iter().map(|r| r.kind).collect();
+            let day = [CheckKind::Retained, CheckKind::Write, CheckKind::Stored];
+            assert_eq!(kinds, day.repeat(DAYS)[1..], "{relay}");
+            // The time is fixed; the pace of the host can move a write by the seconds before it.
+            let at = writes(&of);
+            assert!(at.windows(2).all(|t| (t[1] - t[0] - DAY).abs() < 60_000));
+            // From one `write` to the next: `write`, `stored`, `retained`, all of one event.
+            for one in of.chunks(3) {
+                assert!(one.iter().all(|r| r.probe_event == one[0].probe_event));
+                if let [write, _, retained] = one {
+                    let age = i64::from(retained.probe_age_s.unwrap()) * 1000;
+                    assert!((retained.at_ms - write.at_ms - age).abs() < 1000);
+                    assert!((age - DAY).abs() < 60_000, "{relay}: {age}");
+                }
             }
-            assert!((6..=7).contains(&kept), "{relay}: {kept}");
+            let dialled = w.relays.counters(relay).upgrades.len();
+            assert_eq!(dialled - w.opens(relay).await, 3 * DAYS - 1, "{relay}");
 
             let sent = w.events(relay);
-            assert_eq!(sent.len(), 8);
-            for (e, slot) in sent.iter().zip(&slots) {
-                let (d, life) = match slot {
-                    ProbeSlot::H => ("nip66-probe:h", 3 * 3_600),
-                    ProbeSlot::D => ("nip66-probe:d", 3 * 86_400),
-                };
+            assert_eq!(sent.len(), DAYS);
+            for e in &sent {
                 assert_eq!((e.kind, e.pubkey), (Kind(30078), signer().public_key()));
-                assert_eq!(tag(e, "d"), Some(d));
-                let end = (e.created_at + life).to_string();
+                assert_eq!(tag(e, "d"), Some("nip66-probe"));
+                let end = (e.created_at + 3 * 86_400).to_string();
                 let want = (relay == 0).then_some(end.as_str());
                 assert_eq!(tag(e, "expiration"), want);
                 assert!(e.content.starts_with("BigBrotr write probe."));
@@ -371,39 +350,27 @@ mod probe {
             }
         }
 
-        // The key of the probe writes at the address of `h` elsewhere, with a later time than the event of the slot.
-        let mut now = T0 + 2 * DAY;
-        while w
-            .results(&rows, 1)
-            .iter()
-            .all(|((k, s, _), _)| (*k, *s) != (CheckKind::Retained, CheckStatus::Fail))
-        {
-            assert!(now < T0 + 3 * DAY, "no `h` event was read again");
-            let next = w.play(&mut checks, now, now + HALF, HALF).await;
-            now += HALF;
-            let of = w.of(&next, 1);
-            let write = of.iter().find(|r| r.kind == CheckKind::Write);
-            if write.is_some_and(|r| r.probe_slot == Some(ProbeSlot::H)) {
-                let other = signer().sign(
-                    Template {
-                        created_at: u64::try_from(now / 1000).unwrap(),
-                        kind: Kind(30078),
-                        tags: vec![vec!["d".to_owned(), "nip66-probe:h".to_owned()]],
-                        content: "another".to_owned(),
-                    },
-                    [0; 32],
-                );
-                w.relays.publish(1, other);
-            }
-            rows = next;
-        }
-        let bad: Vec<Option<CheckReason>> = w
-            .of(&rows, 1)
-            .iter()
-            .filter(|r| r.kind == CheckKind::Retained)
-            .map(|r| r.reason)
-            .collect();
-        assert_eq!(bad, [Some(CheckReason::Replaced)]);
+        // The key of the probe writes at the same address elsewhere, with a later time than the last event.
+        let other = signer().sign(
+            Template {
+                created_at: u64::try_from(end / 1000).unwrap(),
+                kind: Kind(30078),
+                tags: vec![vec!["d".to_owned(), "nip66-probe".to_owned()]],
+                content: "another".to_owned(),
+            },
+            [0; 32],
+        );
+        w.relays.publish(1, other);
+        let rows = w.play(&mut checks, end, end + DAY, HALF).await;
+        let retained = w.of(&rows, 1)[0];
+        assert_eq!(
+            (retained.kind, retained.status, retained.reason),
+            (
+                CheckKind::Retained,
+                CheckStatus::Fail,
+                Some(CheckReason::Replaced)
+            )
+        );
     }
 
     // Property: a relay that serves an event some time after its `OK` gives `stored` `missing` and then `retained`
@@ -413,36 +380,26 @@ mod probe {
         let w = World::new(vec![(Some(Hostile::LateRead), None)]).await;
         let mut checks = w.checks();
         let mut rows = Vec::new();
-        for started in (T0..T0 + DAY).step_by(usize::try_from(HALF).unwrap()) {
+        for started in (T0..T0 + 2 * DAY).step_by(usize::try_from(HALF).unwrap()) {
             rows.extend(w.play(&mut checks, started, started + HALF, HALF).await);
             // Every event is there for the readers at the end of the round of its write.
             w.relays.index(0);
         }
-        let of = w.of(&rows, 0);
-        let read = of.iter().filter(|r| r.kind == CheckKind::Retained).count();
-        assert!((2..=3).contains(&read));
-        let got = w.results(&rows, 0);
+        let missing = (CheckStatus::Fail, Some(CheckReason::Missing));
         assert_eq!(
-            got,
+            w.results(&rows, 0),
             [
-                ((CheckKind::Retained, CheckStatus::Ok, None), read),
-                (
-                    (
-                        CheckKind::Stored,
-                        CheckStatus::Fail,
-                        Some(CheckReason::Missing)
-                    ),
-                    4
-                ),
-                ((CheckKind::Write, CheckStatus::Ok, None), 4),
+                ((CheckKind::Retained, CheckStatus::Ok, None), 1),
+                ((CheckKind::Stored, missing.0, missing.1), 2),
+                ((CheckKind::Write, CheckStatus::Ok, None), 2),
             ]
         );
     }
 
-    // Property: a census that stopped after an `h` write and starts again reads the event of that write from the store:
-    // `retained` is `skip` `not-applicable` once its `expiration` passed, never `missing`, and nothing is asked; with no
-    // `expiration` the read is made, with the age of the event. A slot that passed while the census was stopped, or whose
-    // time came before the restart, has no write: a restart inside the hour of a slot writes no second event.
+    // Property: a census that starts again at each round still writes once a day. After a stop of four days it reads the
+    // event of the last write from the store: `retained` is `skip` `not-applicable` once its `expiration` passed, never
+    // `missing`, and the relay is not asked; with no `expiration` the read is made, with the age of the event. The new
+    // write follows in both, and the days of the stop have none.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn retained_after_expiration() {
         let w = World::new(vec![
@@ -450,42 +407,24 @@ mod probe {
             (None, None),
         ])
         .await;
-        // Up to the first `h` write of each relay, in a run of its own for each: the other relay is then paused.
-        let mut at = T0;
-        for relay in [0, 1] {
-            let other = 1 - relay;
-            w.sql("UPDATE relay SET health = 'down' WHERE id = $1", other)
-                .await;
-            w.sql("UPDATE relay SET health = 'up' WHERE id = $1", relay)
-                .await;
+        let mut first = Vec::new();
+        for started in (T0..T0 + DAY).step_by(usize::try_from(HALF).unwrap()) {
             let mut checks = w.checks();
-            let from = at;
-            let written = loop {
-                assert!(at < from + DAY, "no `h` write");
-                let rows = w.play(&mut checks, at, at + HALF, HALF).await;
-                at += HALF;
-                let h = |r: &&CheckRow| {
-                    r.kind == CheckKind::Write && r.probe_slot == Some(ProbeSlot::H)
-                };
-                if let Some(write) = rows.iter().find(h) {
-                    break write.clone();
-                }
+            first.extend(w.play(&mut checks, started, started + HALF, HALF).await);
+        }
+        let back = T0 + 4 * DAY;
+        let mut checks = w.checks();
+        let rows = w.play(&mut checks, back, back + DAY, HALF).await;
+        for relay in 0..2 {
+            let kinds = |rows: &[CheckRow]| -> Vec<CheckKind> {
+                w.of(rows, relay).iter().map(|r| r.kind).collect()
             };
-            // A restart in the next round: the slot has its write.
-            let sent = w.events(relay).len();
-            let mut checks = w.checks();
-            assert_eq!(w.play(&mut checks, at, at + HALF, HALF).await, []);
-            assert_eq!(w.events(relay).len(), sent);
-            // Stopped for 4 h, with the slot of `h` still open.
-            let back = at + 4 * HOUR;
-            let mut checks = w.checks();
-            let rows = w.play(&mut checks, back, back + HALF, HALF).await;
-            assert_eq!(rows.len(), 1, "{rows:?}");
-            let r = &rows[0];
-            assert_eq!(
-                (r.kind, r.probe_event),
-                (CheckKind::Retained, written.probe_event)
-            );
+            let day = [CheckKind::Retained, CheckKind::Write, CheckKind::Stored];
+            assert_eq!(kinds(&first), day[1..], "{relay}");
+            assert_eq!(kinds(&rows), day, "{relay}");
+            let (written, r) = (w.of(&first, relay)[0], w.of(&rows, relay)[0]);
+            assert_eq!(r.probe_event, written.probe_event);
+            let not_asked = usize::from(relay == 0);
             if relay == 0 {
                 let want = (CheckStatus::Skip, Some(CheckReason::NotApplicable));
                 assert_eq!((r.status, r.reason), want);
@@ -495,14 +434,14 @@ mod probe {
                 let age = i64::from(r.probe_age_s.unwrap()) * 1000;
                 assert!((r.at_ms - written.at_ms - age).abs() < 1000);
             }
-            assert_eq!(w.events(relay).len(), sent);
-            at = back + HALF;
+            let dialled = w.relays.counters(relay).upgrades.len();
+            assert_eq!(dialled - w.opens(relay).await, 5 - not_asked, "{relay}");
+            assert_eq!(w.events(relay).len(), 2);
         }
     }
 
-    // Property: a relay that is `dormant`, `down` or refuses this installation gets no probe in a day; a `flaky` one gets
-    // its four. A relay that answers a write with `rate-limited:` gets no probe for 24 h, after a restart too, and
-    // then one again.
+    // Property: a relay that is `dormant`, `down` or refuses this installation gets no probe in two days; an `up` one
+    // gets its two. One that answers a write with `rate-limited:` gets the next a day later, after a restart too.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn limits() {
         let limited = Hostile::RefuseWrites("rate-limited: slow down");
@@ -524,8 +463,6 @@ mod probe {
             2,
         )
         .await;
-        w.sql("UPDATE relay SET health = 'flaky' WHERE id = $1", 3)
-            .await;
         let mut rows = Vec::new();
         for half in 0..4 {
             let from = T0 + half * DAY / 2;
@@ -533,7 +470,7 @@ mod probe {
             rows.extend(w.play(&mut checks, from, from + DAY / 2, HALF).await);
         }
         let written: Vec<usize> = (0..5).map(|i| w.events(i).len()).collect();
-        assert_eq!(written, [0, 0, 0, 8, 2]);
+        assert_eq!(written, [0, 0, 0, 2, 2]);
         for silent in 0..3 {
             assert_eq!(w.results(&rows, silent), []);
         }
@@ -541,14 +478,13 @@ mod probe {
         let why = (CheckStatus::Fail, Some(CheckReason::RateLimited));
         assert!(limited.iter().all(|r| (r.status, r.reason) == why));
         assert_eq!(limited[0].reason_text, "rate-limited: slow down");
-        let at = writes(&limited);
-        assert!((DAY..DAY + SLOT).contains(&(at[1] - at[0])), "{at:?}");
+        assert_eq!(gaps(&w, &rows, 4), [24]);
     }
 
     // Property: while the clock of this host is 61 s ahead of the hosts that it asks, no `EVENT` and no `AUTH` goes out:
-    // each slot of a relay has one `write` row, `skip` `monitor`, that names no event, and no event of before is read
-    // back. At 60 s the next slot of each relay has its write again. Source of truth: docs/spec/nip66.md#enable ("The
-    // clock"), docs/spec/census.md#write-probe ("Limits", "Slots": one in 6 h); what the replay relays received.
+    // the day of a relay has one `write` row, `skip` `monitor`, that names no event, and no event of before is read
+    // back. At 60 s the next day of each relay has its write again. Source of truth: docs/spec/nip66.md#enable ("The
+    // clock"), docs/spec/census.md#write-probe ("Limits"); what the replay relays received.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn no_write_when_clock_off() {
         const RELAYS: usize = 12;
@@ -563,17 +499,17 @@ mod probe {
         };
         let mut checks = w.checks();
         let mut from = T0;
-        // Each relay gives its document once an hour, so the clock is known 2 h after a change.
+        // Each relay gives its document once in 6 h, so each said a time in the first `DOCUMENT` after a change.
         for (off_s, status, reason) in [
             (61, CheckStatus::Skip, Some(CheckReason::Monitor)),
             (60, CheckStatus::Ok, None),
         ] {
             behind(off_s);
-            w.play(&mut checks, from, from + 2 * HOUR, HALF).await;
+            w.play(&mut checks, from, from + DOCUMENT, HOUR).await;
             let before: Vec<usize> = (0..RELAYS).map(|i| w.events(i).len()).collect();
-            from += 2 * HOUR;
-            let rows = w.play(&mut checks, from, from + SLOT, HALF).await;
-            from += SLOT;
+            from += DOCUMENT;
+            let rows = w.play(&mut checks, from, from + DAY, HOUR).await;
+            from += DAY;
             let signs = status == CheckStatus::Ok;
             for (i, before) in before.into_iter().enumerate() {
                 let rows = w.of(&rows, i);
@@ -599,20 +535,20 @@ mod probe {
     const BLOCKED: Hostile = Hostile::RefuseWrites("blocked: not on the list");
 
     // Property: after three writes in a row that got one fixed answer a relay gets one write each 7 days; one `OK true`
-    // gives it its slots back. The relay refuses each write, so nothing is read again and a round of 6 h holds what
-    // its rounds of 5 min do.
+    // gives it its days back. The relay refuses each write, so nothing is read again and a round of 6 h holds what its
+    // rounds of 5 min do.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fixed_refusal_weekly() {
         let w = World::new(vec![(Some(BLOCKED), None)]).await;
         let mut checks = w.checks();
-        let mut rows = w.play(&mut checks, T0, T0 + 21 * DAY, SLOT).await;
-        assert_eq!(gaps(&w, &rows, 0), [6, 6, 168, 168]);
+        let end = T0 + 17 * DAY;
+        let mut rows = w.play(&mut checks, T0, end, 6 * HOUR).await;
+        assert_eq!(gaps(&w, &rows, 0), [24, 24, 168, 168]);
         let why = (CheckStatus::Fail, Some(CheckReason::Blocked));
         assert!(rows.iter().all(|r| (r.status, r.reason) == why));
         w.relays.set_hostile(0, None).unwrap();
-        let from = T0 + 21 * DAY;
-        rows.extend(w.play(&mut checks, from, from + 30 * HOUR, HALF).await);
-        assert_eq!(gaps(&w, &rows, 0)[4..], [168, 6, 6]);
+        rows.extend(w.play(&mut checks, end, end + 9 * DAY, 6 * HOUR).await);
+        assert_eq!(gaps(&w, &rows, 0)[4..], [168, 24, 24]);
     }
 
     // Property: a census that starts again in the weekly state of a relay reads the run of refusals from the store: the
@@ -621,18 +557,18 @@ mod probe {
     async fn fixed_refusal_run_from_checks() {
         let w = World::new(vec![(Some(BLOCKED), None)]).await;
         let mut rows = Vec::new();
-        for (from, to) in [(0, 2), (2, 5), (5, 30), (30, 34)] {
+        for (from, to) in [(0, 2), (2, 4), (4, 8), (8, 10)] {
             let mut checks = w.checks();
-            let (from, to) = (T0 + from * SLOT, T0 + to * SLOT);
-            rows.extend(w.play(&mut checks, from, to, SLOT).await);
+            let (from, to) = (T0 + from * DAY, T0 + to * DAY);
+            rows.extend(w.play(&mut checks, from, to, 6 * HOUR).await);
         }
-        assert_eq!(gaps(&w, &rows, 0), [6, 6, 168]);
+        assert_eq!(gaps(&w, &rows, 0), [24, 24, 168]);
     }
 
-    // Property: only one answer that says who may write or what makes a run. `invalid:` keeps the four writes a day, and
-    // so do `blocked:` and `restricted:` in turns; `rate-limited:` gives its 24 h and no week.
+    // Property: only one answer that says who may write or what makes a run. `invalid:` and `rate-limited:` keep the
+    // write of each day, and so do `blocked:` and `restricted:` in turns.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn other_answers_keep_slots() {
+    async fn other_answers_keep_the_day() {
         let says = |text| (Some(Hostile::RefuseWrites(text)), None);
         let w = World::new(vec![
             says("rate-limited: slow down"),
@@ -642,17 +578,16 @@ mod probe {
         .await;
         let mut checks = w.checks();
         let mut rows = Vec::new();
-        for i in 0..16 {
+        for i in 0..6 {
             let turn = ["blocked: not on the list", "restricted: members only"][i % 2];
             let mode = Hostile::RefuseWrites(turn);
             w.relays.set_hostile(2, Some(mode)).unwrap();
-            let from = T0 + i64::try_from(i).unwrap() * SLOT;
-            rows.extend(w.play(&mut checks, from, from + SLOT, SLOT).await);
+            let from = T0 + i64::try_from(i).unwrap() * DAY;
+            rows.extend(w.play(&mut checks, from, from + DAY, 6 * HOUR).await);
         }
-        // The slot 24 h after a `rate-limited:` starts in a round that began before the 24 h ended.
-        assert_eq!(gaps(&w, &rows, 0), [30, 30, 30]);
-        assert_eq!(gaps(&w, &rows, 1), [6; 15]);
-        assert_eq!(gaps(&w, &rows, 2), [6; 15]);
+        for relay in 0..3 {
+            assert_eq!(gaps(&w, &rows, relay), [24; 5], "{relay}");
+        }
     }
 }
 
@@ -670,7 +605,7 @@ mod nip66 {
     use bigbrotr_replay::Hostile;
     use bigbrotr_store::writer::CheckKind;
 
-    use super::probe::{HALF, HOUR, T0, World};
+    use super::probe::{HOUR, T0, World};
     use crate::clock::STILL;
 
     /// The event of `relay` after its newest check, with the reason of its refused `write`.
@@ -728,7 +663,7 @@ mod nip66 {
     async fn r_auth_write_only() {
         let relays = [false, true].map(|challenge| Hostile::WriteAuth { challenge });
         let w = World::new(relays.map(|mode| (Some(mode), None)).to_vec()).await;
-        w.play(&mut w.checks(), T0, T0 + 6 * HOUR, HALF).await;
+        w.play(&mut w.checks(), T0, T0 + 24 * HOUR, HOUR).await;
         for relay in 0..2 {
             let (event, refused) = event(&w, relay).await;
             assert_eq!(refused, Some(CheckReason::AuthRequired), "{relay}");
@@ -743,7 +678,7 @@ mod nip66 {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn r_writes_kind_refusal() {
         let w = World::new(vec![(Some(Hostile::KindAllowList), None)]).await;
-        w.play(&mut w.checks(), T0, T0 + 6 * HOUR, HALF).await;
+        w.play(&mut w.checks(), T0, T0 + 24 * HOUR, HOUR).await;
         let (event, refused) = event(&w, 0).await;
         assert_eq!(refused, Some(CheckReason::Blocked));
         let r = requirements(&event);

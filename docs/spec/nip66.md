@@ -186,7 +186,7 @@ Check vocabulary (the same names as the `c` values of 10166):
 | `read` | `REQ` with `limit:1` until `EVENT` or `EOSE` | `rtt-read` |
 | `write` | the probe event is accepted (`OK true`) | `rtt-write`; informs `R` |
 | `stored` | the accepted probe event is read back on a second connection | none |
-| `retained` | the probe event is still there 1 h (slot `h`) or about 24 h (slot `d`) after its write | none (extended: `write-age`) |
+| `retained` | the probe event of the day before is still there, about 24 h after its write | none (extended: `write-age`) |
 | `nip11` | GET with `Accept: application/nostr+json` | `content`, `N`, `R`, `t`, `l` |
 | `ssl` | TLS handshake with chain verification for the host name | none (extended: `ssl-*`) |
 | `dns` | A, AAAA, CNAME, NS | none (extended: `dns-*`) |
@@ -200,7 +200,7 @@ Reason vocabulary:
 
 | Group | Values |
 |---|---|
-| connection | `timeout`, `dns`, `port-closed`, `unreachable`, `tls`, `http`, `protocol` |
+| connection | `timeout`, `no-name`, `dns`, `port-closed`, `unreachable`, `tls`, `http`, `protocol` |
 | NIP-01 `OK` and `CLOSED` prefixes, as written (NIP-42 adds `auth-required`) | `auth-required`, `payment-required`, `pow`, `restricted`, `blocked`, `rate-limited`, `invalid`, `unsupported`, `mute`, `error` |
 | probe | `missing`, `replaced` |
 | `ssl` verification | `expired`, `not-yet-valid`, `hostname`, `untrusted`, `self-signed`, `incomplete-chain`, `revoked` (and `tls` when the handshake itself failed) |
@@ -217,7 +217,7 @@ Release: v0.5
   `c open` and `c read` come from one census check, the newest one that ran, and carry its time. A check that is `skip` (its host is paused, for example), `unknown` or in an unknown round did not run: the health rule takes nothing from it, and the check before it counts. `c open` is `ok` or left out. `c read` is written when the health rule takes the `read` as an answer (`ok`, or `fail` with a reason such as `auth-required`), and left out after a refusal (`rate-limited`, `blocked`) or no answer (`timeout`, `protocol`); a `c open` that is `ok` stays. Why left out: a reader takes `c open` `fail` as "down", and this relay has answered since.
 - **G2. Values** are strings. Integers are decimal, without sign or leading zeros. Times are Unix seconds. Durations are integer milliseconds. A failed or not-run measurement never appears as `0`.
 - **G3. Absence.** No `c` tag for a check: not run, or not reported. `c … ok` and no value tag: it ran and there is no such value (for example no AAAA record). `c … fail`: it ran and failed, and the reason says why. Local faults and unknown rounds are never published.
-- **G4. Age.** A value observed before `created_at` carries its time in its `c` tag. A monitor never re-dates a value. BigBrotr publishes no value older than 28,800 s; a value tag appears only when its `c` tag is `ok` and within that age, and a `c` tag older than that age is left out too. So a relay on the weekly write probe ([census.md#write-probe](census.md#write-probe)) has its `write` outcome in its 30166 for 28,800 s after each probe and no `c write` tag between two probes: the refusal stays in SQL, the API and the CLI. `rtt-open` and `rtt-read` are the medians of the 24 h before `created_at` (start value). Their time is that of the newest check, which `c open` and `c read` carry, and each is left out when its `c` tag is left out or `fail`, also when the 24 h hold older `ok` checks.
+- **G4. Age.** A value observed before `created_at` carries its time in its `c` tag. A monitor never re-dates a value. BigBrotr publishes no value older than 28,800 s, but the facts of the write probe, `write`, `stored` and `retained`, which it takes once a day: they hold for 90,000 s (25 h). A value tag appears only when its `c` tag is `ok` and within that age, and a `c` tag older than that age is left out too. So a relay on the weekly write probe ([census.md#write-probe](census.md#write-probe)) has its `write` outcome in its 30166 for 25 h after each probe and no `c write` tag between two probes: the refusal stays in SQL, the API and the CLI. `rtt-open` and `rtt-read` are the medians of the 24 h before `created_at` (start value). Their time is that of the newest check, which `c open` and `c read` carry, and each is left out when its `c` tag is left out or `fail`, also when the 24 h hold older `ok` checks.
 - **G5. Unknown tags** are ignored by readers (NIP-01). A tag never changes meaning, unit or form; a change needs a new tag name. No version numbers in layers 1 and 2.
 - **G6. Detection.** A 30166 with at least one `c` tag carries outcomes.
 
@@ -274,7 +274,7 @@ Principles: flat two-element tags (except the NIP-32 labels), one fact per tag, 
 | `L` / `l`, country namespace | alpha-2 country of `net-ip`; never for an address in the CDN ranges | | `geo` | `["L","ISO-3166-1"]`, `["l","DE","ISO-3166-1"]` |
 | `net-cdn` | the CDN provider when `net-ip` is in the shipped CDN ranges: the ASN and the prefix are then those of the edge network, not of the relay's host | | `net` | `["net-cdn","cloudflare"]` |
 | `http-server` | `Server` header of the upgrade response, at most 64 characters | | `http` | `["http-server","nginx/1.26.2"]` |
-| `write-age` | age of the probe event that `retained` found | s | `retained` | `["write-age","3594"]` |
+| `write-age` | age of the probe event that `retained` found | s | `retained` | `["write-age","86390"]` |
 | `read-empty` | `1` when `read` got `EOSE` with no event | | `read` | `["read-empty","1"]` |
 
 With the extension on, the 10166 also carries one `source` tag per database: `["source", <check>, <edition>]`, from the `.mmdb` metadata (`["source","geo","DBIP-Country-Lite 2026-12-01"]`).
@@ -322,13 +322,13 @@ Release: v0.5.
 <a id="cadence"></a>
 ## When a 30166 is published
 
-- Every 3,600 s per relay (start value): each relay has a fixed point in the hour, `hash(installation value, relay id) mod 3,600 s` ([census.md#pace](census.md#pace), rule 1), and the first answered round that starts after it gives the event of that hour, so the events of all relays are spread over the hour. A change of the tag set goes out with the next event. About 43,200 events per day at 1,800 relays (arithmetic: 1,800 × 24). Why 3,600 and not the 14,400 s of the crawler of the test corpus: the main readers judge freshness by the hour ([readers](#readers)), and the census measures every 30 min anyway, so a monitor that reports every 4 h reads as stale there for most of each cycle.
-- **A relay that the census checks less often than every 2 h is announced only while collect holds a live socket to it** (socket state `connected`, [collect.md#backoff](collect.md#backoff), while the `collect` part of the `governor` row is fresh, [flow.md#governor](flow.md#governor): a collect that stopped leaves its last state in the rows). That is a relay on a host with more than 10 `active` relays where collect runs, or more than 53 in a monitor-only installation, which has no live socket ([census.md#host-part](census.md#host-part)). A live socket gets a pong every 60 s, so each 5-min round has a `live` row, and the event comes each hour, with `c open` at the time of its check or without it.
+- Every 3,600 s per relay (start value): each relay has a fixed point in the hour, `hash(installation value, relay id) mod 3,600 s` ([census.md#pace](census.md#pace), rule 1), and the first answered round that starts after it gives the event of that hour, so the events of all relays are spread over the hour. A change of the tag set goes out with the next event. About 43,200 events per day at 1,800 relays (arithmetic: 1,800 × 24). Why 3,600 and not the 14,400 s of the crawler of the test corpus: the main readers judge freshness by the hour ([readers](#readers)), and each round of 5 min brings evidence of a relay that collect reads, so a monitor that reports every 4 h reads as stale there for most of each cycle.
+- **A relay that the census checks less often than every 2 h is announced only while collect holds a live socket to it** (socket state `connected`, [collect.md#backoff](collect.md#backoff), while the `collect` part of the `governor` row is fresh, [flow.md#governor](flow.md#governor): a collect that stopped leaves its last state in the rows). That is a relay on a host with more than 12 `active` relays where collect runs, or more than 60 in a monitor-only installation, which has no live socket ([census.md#host-part](census.md#host-part)). A live socket gets a pong every 60 s, so each 5-min round has a `live` row, and the event comes each hour, with `c open` at the time of its check or without it.
 - About the other relays of such a host BigBrotr says nothing, also when a check answers or a history session leaves a `live` row (the daily walk of a relay in `revisit`). Their event would expire hours before the next one, and a reader would take a relay that is up for one not reached; a missing event is no claim ([readers](#readers)). `status census` prints how many they are ([census.md#reading](census.md#reading)). A relay whose live socket is gone for 3 h reads as not reached: collect could not connect again, or does not run. When a host grows past the bound, the last event of each relay with no live socket expires once.
 - Up to an interval of 2 h each answered round counts. Two checks are at most the interval + 1 h apart, so at 2 h the next event comes when the last one expires at the latest (3 h, [expiration](#expiration)).
 - Only for relays that are up by rule G1 ([rules](#rules)).
-- Never for `flaky`, `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
-- Never re-dated: a value older than 28,800 s is left out, not refreshed.
+- Never for `down`, `dormant`, `alias`, `blocked` or `secret_path` relays, never for candidates, never from a failed, refused, `limited` or unknown round. While no round of the relay is answered it gets no new event: the detail stays in SQL, the API and the CLI, and the old event expires.
+- Never re-dated: a value older than the age of [G4](#rules) is left out, not refreshed.
 
 Release: v0.5.
 
@@ -367,7 +367,7 @@ Release: v0.5 (pushed: the table, delivery, NIP-66); v0.9 (served); v0.10 (NIP-8
 
 | Tag | Value | Required | Rule | Example |
 |---|---|---|---|---|
-| `frequency` | seconds | yes | the real interval between two 30166 of an up relay (longer, up to 2 h, for a relay with no live socket on a host with 6 to 10 `active` relays, or 27 to 53 in a monitor-only installation, [cadence](#cadence)); readers use 2 × `frequency` for monitor liveness ([readers](#readers)) | `["frequency","3600"]` |
+| `frequency` | seconds | yes | the real interval between two 30166 of an up relay (longer, up to 2 h, for a relay with no live socket on a host with 7 to 12 `active` relays, or 35 to 60 in a monitor-only installation, [cadence](#cadence)); readers use 2 × `frequency` for monitor liveness ([readers](#readers)) | `["frequency","3600"]` |
 | `timeout` | check name, then ms | per check | written `["timeout", <check>, <ms>]` (the NIP example; 44 of 60 live monitors, measured). A reader accepts both orders: the integer element is the ms. The values are the clearnet values. | `["timeout","open","10000"]` |
 | `c` | check name | per check | only the checks that really run, from the [vocabulary](#layer-2). `write`, `stored`, `retained` only with the write probe; `net`, `geo` only with their database. | `["c","ssl"]` |
 | `extension` | format name, then the URL of its page | only with `extended = true` | [extended tags](#extended) | `["extension","bigbrotr-1","https://bigbrotr.com/nip66/bigbrotr-1"]` |
@@ -430,8 +430,8 @@ Release: v0.5.
     ["g", "u0yj"], ["g", "u0y"], ["g", "u0"], ["g", "u"],
 
     ["c", "open", "ok"], ["c", "read", "ok"],
-    ["c", "write", "ok", "1796821400"], ["c", "stored", "ok", "1796821400"],
-    ["c", "retained", "ok", "1796824994"],
+    ["c", "write", "ok", "1796821400"], ["c", "stored", "ok", "1796821401"],
+    ["c", "retained", "ok", "1796821399"],
     ["c", "nip11", "ok", "1796824803"], ["c", "http", "ok", "1796817641"],
     ["c", "ssl", "ok", "1796817641"], ["c", "dns", "ok", "1796817641"],
     ["c", "net", "ok", "1796817641"], ["c", "geo", "ok", "1796817641"]
@@ -439,7 +439,7 @@ Release: v0.5.
 }
 ```
 
-An old reader sees today's fields. A new reader also knows that every check ran and passed, when each one ran, that the probe event was accepted, stored, and still there 1 h after its write. With the `frequency` of the 10166, 3,600 s, the event expires 3 h after the `open`.
+An old reader sees today's fields. A new reader also knows that every check ran and passed, when each one ran, that the probe event was accepted and stored, and that the one of the day before was still there. With the `frequency` of the 10166, 3,600 s, the event expires 3 h after the `open`.
 
 **2. The same relay with `extended = true`** (52 tags): example 1, plus these tags after the `c` tags:
 
@@ -449,7 +449,7 @@ An old reader sees today's fields. A new reader also knows that every check ran 
     ["dns-a", "203.0.113.45"], ["net-ip", "203.0.113.45"], ["net-prefix", "203.0.113.0/24"],
     ["net-asn-org", "Hetzner Online GmbH"], ["L", "IANA-asn"], ["l", "24940", "IANA-asn"],
     ["L", "ISO-3166-1"], ["l", "DE", "ISO-3166-1"],
-    ["http-server", "nginx/1.26.2"], ["write-age", "3594"]
+    ["http-server", "nginx/1.26.2"], ["write-age", "86390"]
 ```
 
 **3. Reachable; reads need AUTH; writes only after AUTH; certificate expired; NIP-11 returns 404:**

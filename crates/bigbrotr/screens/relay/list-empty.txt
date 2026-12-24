@@ -1,4 +1,4 @@
-$ bigbrotr relay list --health flaky
+$ bigbrotr relay list --health unknown
 URL  STATE  HEALTH  CLASS  OPEN P50
 0 matching
 collected 1,482 on 1,103 addresses and 58 CDN addresses · known 21,604

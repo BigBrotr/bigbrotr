@@ -9,7 +9,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{CheckStatus, GoneByCause, Health, Missing, Network, RelayState, present};
-use crate::relay_state::{CheckReason, Words};
+use crate::relay_state::{CheckReason, Failing, Words};
 use crate::session::Status;
 use crate::{Access, Class, Method};
 
@@ -64,8 +64,10 @@ pub struct RelayItem {
     /// The reason of the latest state change (`validated`, `down-7d`, `refused-30d`, …).
     pub state_reason: String,
     pub health: Health,
-    /// Since when `health` is `down`; null for any other health.
+    /// The first failed round of a relay that is `down`, with no answer since; null for any other health.
     pub down_since_ms: Option<i64>,
+    /// The failed checks of the last 24 h of a relay that is `up`; null with none.
+    pub failing: Option<Failing>,
     /// Collect reads the relay now.
     pub collected: bool,
     /// Null for a relay that is not collected and that collect has no status of.
@@ -266,6 +268,13 @@ pub struct RelayDoc {
     pub state: RelayState,
     pub state_reason: String,
     pub health: Health,
+    /// The first failed round of a relay that is `down` or `dormant`, with no answer since; null for any other relay.
+    pub down_since_ms: Option<i64>,
+    /// The failed checks of the last 24 h of a relay that is `up`; null with none.
+    pub failing: Option<Failing>,
+    /// Of a relay that is `down`: the other monitors that saw it up in the last 24 h (docs/spec/census.md#seen-by). Null
+    /// for any other relay.
+    pub seen_up_by: Option<u64>,
     pub collected: bool,
     pub class: Option<Class>,
     /// The addresses that the relay map counts under this relay.
@@ -409,8 +418,8 @@ pub struct PaceFields {
     /// The interval of the `open` + `read` check of this relay.
     pub interval_s: u32,
     /// The interval that docs/spec/census.md#cadence gives the relay before the host ceiling: 1800 for an `active`
-    /// relay that is up or flaky, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
-    /// an `active` one that refuses with HTTP 403 for 7 days.
+    /// relay that is not down, the step of the retry ladder for a `down` one, 86400 for a `dormant` relay and for
+    /// an `active` one under the 403 rule (docs/spec/census.md#refusals).
     pub base_interval_s: u32,
     /// The host ceiling of the connection budget lengthened the interval.
     pub stretched: bool,
@@ -587,7 +596,7 @@ pub struct ReadCheck {
 /// when that check has no row yet.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct WriteProbe {
-    /// `retained`: the previous probe event of the slot is still served, with its age.
+    /// `retained`: the probe event of the day before is still served, with its age.
     pub retained: Option<ProbeCheck>,
     /// `write`: the relay's answer to the new probe event.
     pub accepted: Option<ProbeCheck>,
@@ -610,17 +619,8 @@ pub struct ProbeCheck {
     pub ms: Option<u64>,
     /// The id of the probe event, lower-case hex.
     pub probe_event: Option<String>,
-    pub probe_slot: Option<ProbeSlot>,
     /// `retained`: the age of the event found; null for the other two.
     pub probe_age_s: Option<u32>,
-}
-
-/// The slot of a probe event: `h` is read about 1 h after its write, `d` about 24 h after.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "lowercase")]
-pub enum ProbeSlot {
-    H,
-    D,
 }
 
 /// The NIP-11 fields as the relay states them, and the conformance errors of the rules (v0.5).
@@ -992,7 +992,6 @@ pub struct CheckItem {
     pub events: Option<u32>,
     /// `write`, `stored`, `retained`: the facts of [`ProbeCheck`].
     pub probe_event: Option<String>,
-    pub probe_slot: Option<ProbeSlot>,
     pub probe_age_s: Option<u32>,
     /// `nip11`: the facts of [`Nip11Check`].
     pub software: Option<String>,

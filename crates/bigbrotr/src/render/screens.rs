@@ -563,7 +563,7 @@ const SILENT: &[(&str, &str, &str)] = &[
         "/items/*/a /items/*/aaaa /items/*/as_org /items/*/asn /items/*/cdn /items/*/conformance_errors \
          /items/*/country /items/*/declared_nips /items/*/edge /items/*/events /items/*/http_status \
          /items/*/issuer /items/*/limitation /items/*/not_after_ms /items/*/prefix /items/*/probe_age_s \
-         /items/*/probe_event /items/*/probe_slot /items/*/retention /items/*/rule_version /items/*/server \
+         /items/*/probe_event /items/*/retention /items/*/rule_version /items/*/server \
          /items/*/software /items/*/verify /items/*/version",
     ),
     (
@@ -771,7 +771,7 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status.census/1",
         "the lines of v0.5",
-        "/networks /last_24h /probe /publish",
+        "/networks /last_24h /no_relay_30d /probe /publish",
     ),
     (
         "bigbrotr.status.relays/1",

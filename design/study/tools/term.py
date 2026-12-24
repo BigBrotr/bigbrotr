@@ -83,7 +83,7 @@ TOKENS = STUDY / "system" / "tokens.css"
 # (mark, ASCII fallback, meaning, colour). "!" is ASCII; it is listed because it is a mark.
 SYMBOLS = [
     ("●", "*", "Full lens: served, up, ok, running.", "green"),
-    ("◐", "~", "Half lens: partly: flaky, warn, interrupted; announced, an open session.",
+    ("◐", "~", "Half lens: partly: up with failed checks, warn, interrupted; announced, an open session.",
      "yellow; none for announced and an open session"),
     ("○", "o", "Ring: looked and found nothing, or failed. Down, fail, refused_auth; absent, not found.",
      "red for down, fail and the refusals of a session; none for absent and not found; faint for skip and stopped"),

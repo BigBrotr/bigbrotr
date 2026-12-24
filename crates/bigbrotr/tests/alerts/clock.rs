@@ -63,7 +63,7 @@ fn status(env: &[(&'static str, String)], args: &[&str]) -> String {
 
 // Property: a clock that is 90 s ahead is found from the times that 30 hosts say, 3 of them a wrong one: `ClockOffset`
 // fires and is posted, and `status` names the stop of the signing with the offset. The times of 9 hosts give none:
-// `status` says so, and no alert fires. Once the hosts of the next hour agree with the clock, the alert ends and
+// `status` says so, and no alert fires. Once the hosts of the next 6 h agree with the clock, the alert ends and
 // `status` names nothing. Source of truth: docs/spec/census.md#clock, docs/spec/nip66.md#enable ("The clock"),
 // docs/spec/flow.md#alerts (`ClockOffset`); the times that the replay relays say.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -118,13 +118,16 @@ async fn offset_from_dates() {
     let store: Store = db.store_as("census").await;
     let mut checks = Checks::new(&net, STILL, None);
     let mut from = t0;
-    // The checks of `n` half hours: a relay gives its document with each second one. The fields of the role row then.
+    // The checks of `n` half hours: a relay gives its document with the first one of each 6 h. The fields of the role
+    // row then.
     let mut measured = async |n: usize| {
         for _ in 0..n {
             clock.set(from);
             let to = from + HALF;
             let checked = checks.round(&store, &Going(&clock), from, to).await;
-            checks.stored(checked.unwrap().seen);
+            let mut checked = checked.unwrap();
+            checks.settle(&store, &mut checked).await.unwrap();
+            checks.stored(checked.seen);
             from = to;
         }
         let offset = net.clock_offset_s();
@@ -194,7 +197,7 @@ async fn offset_from_dates() {
     );
 
     ahead_s.store(0, SeqCst);
-    let right = measured(2).await;
+    let right = measured(12).await;
     assert_eq!(right["clock_offset_s"], 0);
     wait_until("the alert ends", &maintain, || async {
         ticks(&right).await;

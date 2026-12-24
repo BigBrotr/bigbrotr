@@ -752,10 +752,9 @@ impl Silent {
 }
 
 // Property: a census run with `relays = "discovered"` keeps at most 2 connections to one host at a time, when a round
-// checks a relay of the host, two candidates of the host are due, and step 1 is due on its endpoint, each connection
-// held open by a host that never answers its `REQ`; and it does hold 2 at once, so a third would show. A candidate
-// holds the turn of the host for its 10 s, in which every pass that runs comes to wait for it: a step 1 that ran beside
-// the validation would then open there next to the round, and the next candidate would be the third connection. Source
+// checks a new relay of the host, two candidates of the host are due, and step 1 is due on its endpoint, each connection
+// held open by a host that never answers its `REQ`; and it does hold 2 at once, the check of the round beside one of the
+// others, so a third would show: the candidates and step 1 have one connection for all of them. Source
 // of truth: docs/spec/census.md#pace, rule 2 ("at most 2 connections to one host at the same time"); the connections
 // counted by the listener of the test.
 #[tokio::test]
@@ -765,16 +764,12 @@ async fn two_connections_per_host_at_most() {
     let port = addr.port();
     let mut hosts = Fixed::default();
     hosts.name("held.test");
-    // `/a` and `/b` make step 1 due; `/d` is `dormant` and due in the first round; `/c` and `/e` are due candidates.
+    // `/a` and `/b` make step 1 due; `/d` is new, so due in the first round; `/c` and `/e` are due candidates.
     pair(&db, "held.test", port).await;
-    relay(&db, &format!("ws://held.test:{port}/d"), "dormant").await;
-    db.postgres()
-        .execute(
-            "UPDATE relay SET recheck_at = $1 WHERE url = $2",
-            &[&at(T0 - MIN), &format!("ws://held.test:{port}/d")],
-        )
-        .await
-        .unwrap();
+    let new = relay(&db, &format!("ws://held.test:{port}/d"), "active").await;
+    let sql = "UPDATE relay SET health = 'unknown' WHERE id = $1";
+    let id = new.0.cast_signed();
+    db.postgres().execute(sql, &[&id]).await.unwrap();
     let clock = Manual::new(T0);
     let dialer = dialer(&db, &clock, hosts).await;
     let store = db.store_as("census").await;

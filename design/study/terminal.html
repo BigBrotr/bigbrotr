@@ -289,7 +289,8 @@ wss://relay.damus.io        active  <span class="ok">●</span> up        nip77 
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  <span class="ok">●</span> up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  <span class="ok">●</span> up        paged   132 ms  21,063,420
-wss://offchain.pub          active  <span class="warn">◐</span> flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  <span class="warn">◐</span> up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  <span class="ok">●</span> up        paged    96 ms  11,730,180
 wss://nostr.mom             active  <span class="ok">●</span> up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
@@ -302,7 +303,8 @@ next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  <span class="ok">●</span> up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  <span class="ok">●</span> up        paged 3,122 ms     186,450
 <span class="dim">…</span> 37 more
 41 matching <span class="dim">·</span> network tor
@@ -312,7 +314,8 @@ wss://relay.damus.io        active  ● up        nip77    88 ms  52,204,118
 wss://nos.lol               active  ● up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  ● up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  ● up        paged   132 ms  21,063,420
-wss://offchain.pub          active  ◐ flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  ◐ up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  ● up        paged    96 ms  11,730,180
 wss://nostr.mom             active  ● up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  ● up        nip77 1,940 ms   1,236,090
@@ -325,7 +328,8 @@ $ bigbrotr relay list --network tor --limit 4
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  ● up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  ● up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  ◐ flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  ◐ up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  ● up        paged 3,122 ms     186,450
 … 37 more
 41 matching · network tor
@@ -335,7 +339,8 @@ wss://relay.damus.io        active  * up        nip77    88 ms  52,204,118
 wss://nos.lol               active  * up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  * up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  * up        paged   132 ms  21,063,420
-wss://offchain.pub          active  ~ flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  ~ up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  * up        paged    96 ms  11,730,180
 wss://nostr.mom             active  * up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x...  active  * up        nip77 1,940 ms   1,236,090
@@ -348,12 +353,13 @@ $ bigbrotr relay list --network tor --limit 4
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x...  active  * up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3d...  active  * up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6...  active  ~ flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6...  active  ~ up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzz...  active  * up        paged 3,122 ms     186,450
 ... 37 more
 41 matching | network tor
 the full URLs: bigbrotr relay list --network tor -q</pre><!-- /term --></div></details></div><div class="notes">
-<p class="first">State and health are two columns, so a scan of the health column finds the flaky and down relays. <span class="tag mock">mockup</span></p>
+<p class="first">State and health are two columns, so a scan of the health column finds the relays that are down. <span class="tag mock">mockup</span></p>
 <ul>
 <li>78 columns: URL, state, health with its lens, relay class, the median open time of 24 h, the events of 30 days. Two spaces between columns; no rules, no boxes.</li>
 <li>The URL column holds 26 cells. A longer URL is cut at its end with <code>…</code>. For an onion address the start is the part that differs, so the cut keeps it. <code>-q</code> and <code>--json</code> give the full URLs.</li>
@@ -384,7 +390,7 @@ alerts      none
 health by day <span class="dim">·</span> one mark a day
   2027-05-12  <span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="warn">◐</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="ok">●</span><span class="dim">◌</span>  2027-06-03
   <span class="dim">◌</span> 2027-05-20  unknown 02:00 → 06:00 UTC <span class="dim">·</span> the canary failed
-  <span class="warn">◐</span> 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  <span class="warn">◐</span> 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   <span class="dim">◌</span> 2027-06-03  unknown 02:40 → 03:25 UTC <span class="dim">·</span> the host restarted
 
 sessions <span class="dim">·</span> the last 4 of 1,204 <span class="dim">·</span> started on 2027-06-03 (UTC)
@@ -415,7 +421,7 @@ alerts      none
 health by day · one mark a day
   2027-05-12  ●●●●●●●●◌●●●●●●◐●●●●●●◌  2027-06-03
   ◌ 2027-05-20  unknown 02:00 → 06:00 UTC · the canary failed
-  ◐ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  ◐ 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   ◌ 2027-06-03  unknown 02:40 → 03:25 UTC · the host restarted
 
 sessions · the last 4 of 1,204 · started on 2027-06-03 (UTC)
@@ -446,7 +452,7 @@ alerts      none
 health by day | one mark a day
   2027-05-12  ********?******~******?  2027-06-03
   ? 2027-05-20  unknown 02:00 -&gt; 06:00 UTC | the canary failed
-  ~ 2027-05-27  flaky for 10 min: the open check failed in 2 rounds
+  ~ 2027-05-27  up, with failed checks: 2 of 288 rounds failed
   ? 2027-06-03  unknown 02:40 -&gt; 03:25 UTC | the host restarted
 
 sessions | the last 4 of 1,204 | started on 2027-06-03 (UTC)
@@ -1747,7 +1753,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
 <b>Options of list:</b>
       --scope &lt;S&gt;     collected, known [default: collected]
       --state &lt;S&gt;     active, dormant, alias, blocked
-      --health &lt;H&gt;    up, flaky, down, unknown
+      --health &lt;H&gt;    up, down, unknown
       --network &lt;N&gt;   clearnet, tor, i2p, loki
       --nip &lt;N&gt;       Only relays that support this NIP
       --sort &lt;S&gt;      events_30d, url, open_p50_ms, last_check_ms
@@ -1755,7 +1761,7 @@ The registry: every relay BigBrotr knows, with its state and its health.
       --cursor &lt;C&gt;    The next page: the cursor printed under the last one
 
 <b>Examples:</b>
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:help-relay:plain -->77 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:plain --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay --help
@@ -1777,7 +1783,7 @@ Commands:
 Options of list:
       --scope &lt;S&gt;     collected, known [default: collected]
       --state &lt;S&gt;     active, dormant, alias, blocked
-      --health &lt;H&gt;    up, flaky, down, unknown
+      --health &lt;H&gt;    up, down, unknown
       --network &lt;N&gt;   clearnet, tor, i2p, loki
       --nip &lt;N&gt;       Only relays that support this NIP
       --sort &lt;S&gt;      events_30d, url, open_p50_ms, last_check_ms
@@ -1785,7 +1791,7 @@ Options of list:
       --cursor &lt;C&gt;    The next page: the cursor printed under the last one
 
 Examples:
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:help-relay:ascii -->77 of 80 columns<!-- /cols --></span></div><!-- term:help-relay:ascii --><pre class="term cols-80 l77" tabindex="0">$ bigbrotr relay --help
@@ -1807,7 +1813,7 @@ Commands:
 Options of list:
       --scope &lt;S&gt;     collected, known [default: collected]
       --state &lt;S&gt;     active, dormant, alias, blocked
-      --health &lt;H&gt;    up, flaky, down, unknown
+      --health &lt;H&gt;    up, down, unknown
       --network &lt;N&gt;   clearnet, tor, i2p, loki
       --nip &lt;N&gt;       Only relays that support this NIP
       --sort &lt;S&gt;      events_30d, url, open_p50_ms, last_check_ms
@@ -1815,7 +1821,7 @@ Options of list:
       --cursor &lt;C&gt;    The next page: the cursor printed under the last one
 
 Examples:
-  bigbrotr relay list --health down,flaky --network tor
+  bigbrotr relay list --health down --network tor
   bigbrotr relay show relay.damus.io
   bigbrotr relay block spam.example.net --confirm=spam.example.net
   bigbrotr relay list --health down -q | xargs -n1 bigbrotr relay check</pre><!-- /term --></div></details></div><div class="notes">
@@ -2466,8 +2472,8 @@ ws://oxtrdevav64z64yb7x6rjg4ntzqjhedm5b5zjqulugknhzr46ny2qbad.onion	1940
 ws://ujzdegxdncf32epf3dhodzdocis2jhtlgmxgedn73u55xtplpft7v4se.onion	4800
 <span class="p">$</span> bigbrotr relay list --state blocked --limit 1
 wss://spam.example.net	blocked	null	null	null	null	null
-<span class="p">$</span> bigbrotr relay list --health flaky -q | head -1
-wss://offchain.pub
+<span class="p">$</span> bigbrotr relay list --health down -q | head -1
+wss://relay.nostr.bg
 <span class="p">$</span> bigbrotr relay list --limit 1 --json | jq -c '{format, n: (.items | length), next}'
 {"format":"bigbrotr.relays/1","n":1,"next":"eyJrIjpbNTIyMDQxMTgsIndzczovL3JlbGF5LmRhbXVzLmlvIl0sImYiOiJhMGZmNWY3ZDQ2ODYwN2YzIn0"}
 <span class="p">$</span> bigbrotr relay show relay.damus.io --json | jq .
@@ -2529,11 +2535,11 @@ wss://offchain.pub
 
   <h3 id="marks">5.2 Marks: one meaning each, and an ASCII fallback</h3>
   <p>Thirteen marks, all one cell wide in the mono face and in common terminal fonts. The table is written by the generator from its declared set, the same set it checks every session against.</p>
-  <!-- gen:symbols --><table class="spec symbols"><thead><tr><th>Mark</th><th>ASCII</th><th>Meaning</th><th>Colour</th><th>Code point</th><th>Cells</th></tr></thead><tbody><tr><td class="mk"><span class="glyph">●</span></td><td data-label="ASCII"><code>*</code></td><td data-label="Meaning">Full lens: served, up, ok, running.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+25CF</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◐</span></td><td data-label="ASCII"><code>~</code></td><td data-label="Meaning">Half lens: partly: flaky, warn, interrupted; announced, an open session.</td><td data-label="Colour">yellow; none for announced and an open session</td><td data-label="Code point"><code>U+25D0</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">○</span></td><td data-label="ASCII"><code>o</code></td><td data-label="Meaning">Ring: looked and found nothing, or failed. Down, fail, refused_auth; absent, not found.</td><td data-label="Colour">red for down, fail and the refusals of a session; none for absent and not found; faint for skip and stopped</td><td data-label="Code point"><code>U+25CB</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◌</span></td><td data-label="ASCII"><code>?</code></td><td data-label="Meaning">Dotted lens: cannot say. Unknown, with its reason.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+25CC</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✓</span></td><td data-label="ASCII"><code>+</code></td><td data-label="Meaning">Done; a check passed.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+2713</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">!</span></td><td data-label="ASCII"><code>!</code></td><td data-label="Meaning">Warning: it goes on, but there is something to know.</td><td data-label="Colour">yellow</td><td data-label="Code point"><code>U+0021</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✗</span></td><td data-label="ASCII"><code>x</code></td><td data-label="Meaning">Error or refusal; a check found a problem.</td><td data-label="Colour">red</td><td data-label="Code point"><code>U+2717</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">…</span></td><td data-label="ASCII"><code>...</code></td><td data-label="Meaning">Cut here: the value goes on. Never inside an id, only at its end. Alone on a line: lines left out.</td><td data-label="Colour">none; faint alone on a line</td><td data-label="Code point"><code>U+2026</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">·</span></td><td data-label="ASCII"><code>|</code></td><td data-label="Meaning">Separates facts on one line.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+00B7</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">→</span></td><td data-label="ASCII"><code>-&gt;</code></td><td data-label="Meaning">From, to: a range, a change, a merge.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2192</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">—</span></td><td data-label="ASCII"><code>-</code></td><td data-label="Meaning">No value: not measured, or not applicable.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2014</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">█</span></td><td data-label="ASCII"><code>#</code></td><td data-label="Meaning">A filled cell of a progress bar.</td><td data-label="Colour">none; faint when the phase is done</td><td data-label="Code point"><code>U+2588</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">▁</span></td><td data-label="ASCII"><code>.</code></td><td data-label="Meaning">An empty cell of a progress bar. Never the hatch: the hatch means did not look.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+2581</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr></tbody></table><!-- /gen -->
+  <!-- gen:symbols --><table class="spec symbols"><thead><tr><th>Mark</th><th>ASCII</th><th>Meaning</th><th>Colour</th><th>Code point</th><th>Cells</th></tr></thead><tbody><tr><td class="mk"><span class="glyph">●</span></td><td data-label="ASCII"><code>*</code></td><td data-label="Meaning">Full lens: served, up, ok, running.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+25CF</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◐</span></td><td data-label="ASCII"><code>~</code></td><td data-label="Meaning">Half lens: partly: up with failed checks, warn, interrupted; announced, an open session.</td><td data-label="Colour">yellow; none for announced and an open session</td><td data-label="Code point"><code>U+25D0</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">○</span></td><td data-label="ASCII"><code>o</code></td><td data-label="Meaning">Ring: looked and found nothing, or failed. Down, fail, refused_auth; absent, not found.</td><td data-label="Colour">red for down, fail and the refusals of a session; none for absent and not found; faint for skip and stopped</td><td data-label="Code point"><code>U+25CB</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">◌</span></td><td data-label="ASCII"><code>?</code></td><td data-label="Meaning">Dotted lens: cannot say. Unknown, with its reason.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+25CC</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✓</span></td><td data-label="ASCII"><code>+</code></td><td data-label="Meaning">Done; a check passed.</td><td data-label="Colour">green</td><td data-label="Code point"><code>U+2713</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">!</span></td><td data-label="ASCII"><code>!</code></td><td data-label="Meaning">Warning: it goes on, but there is something to know.</td><td data-label="Colour">yellow</td><td data-label="Code point"><code>U+0021</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">✗</span></td><td data-label="ASCII"><code>x</code></td><td data-label="Meaning">Error or refusal; a check found a problem.</td><td data-label="Colour">red</td><td data-label="Code point"><code>U+2717</code></td><td data-label="Cells">1</td></tr><tr><td class="mk"><span class="glyph">…</span></td><td data-label="ASCII"><code>...</code></td><td data-label="Meaning">Cut here: the value goes on. Never inside an id, only at its end. Alone on a line: lines left out.</td><td data-label="Colour">none; faint alone on a line</td><td data-label="Code point"><code>U+2026</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">·</span></td><td data-label="ASCII"><code>|</code></td><td data-label="Meaning">Separates facts on one line.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+00B7</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">→</span></td><td data-label="ASCII"><code>-&gt;</code></td><td data-label="Meaning">From, to: a range, a change, a merge.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2192</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">—</span></td><td data-label="ASCII"><code>-</code></td><td data-label="Meaning">No value: not measured, or not applicable.</td><td data-label="Colour">none</td><td data-label="Code point"><code>U+2014</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">█</span></td><td data-label="ASCII"><code>#</code></td><td data-label="Meaning">A filled cell of a progress bar.</td><td data-label="Colour">none; faint when the phase is done</td><td data-label="Code point"><code>U+2588</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr><tr><td class="mk"><span class="glyph">▁</span></td><td data-label="ASCII"><code>.</code></td><td data-label="Meaning">An empty cell of a progress bar. Never the hatch: the hatch means did not look.</td><td data-label="Colour">faint</td><td data-label="Code point"><code>U+2581</code></td><td data-label="Cells">1&nbsp;· ambiguous</td></tr></tbody></table><!-- /gen -->
   <p class="cap">Most fallbacks are one cell, so columns stay aligned. Two are wider: <code>…</code> becomes <code>...</code> and takes the two characters before it, so a cut value keeps its width; <code>→</code> becomes <code>-&gt;</code> and takes one space from the gap that ends its cell. A mark with the East Asian width "ambiguous" is drawn two cells wide by a terminal set to treat ambiguous characters as wide (some CJK setups); there, <code>LC_ALL=C</code> gives the ASCII form. No box drawing, no emoji, no spinner, no banner.</p>
   <h4>The lens and the closed lists</h4>
   <p>The four lens marks say what BigBrotr saw. The word beside them is always the closed-list value, printed exactly as stored: <code>absent</code>, <code>not_asked</code>, <code>refused_size</code>. Only a heading sentence uses plain words ("absent at the last check on 12").</p>
-  <!-- gen:lists --><div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th><th><span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg></span>full, green</th><th><span class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, yellow</th><th><span class="state open"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, no colour</th><th><span class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, red</th><th><span class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, no colour</th><th><span class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span>dotted, faint</th><th>Other</th></tr></thead><tbody><tr><td>relay <code>state</code></td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>: the word alone</td></tr><tr><td>relay <code>health</code></td><td data-label="full, green"><code>up</code></td><td data-label="half, yellow"><code>flaky</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>down</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td><code>presence</code></td><td data-label="full, green"><code>served</code></td><td class="na" data-label="half, yellow">–</td><td data-label="half, no colour"><code>announced</code></td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour"><code>absent</code></td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td>check <code>status</code></td><td data-label="full, green"><code>ok</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"><code>skip</code>: faint ring</td></tr><tr><td>session <code>status</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>interrupted</code>, <code>saturated</code>, <code>refused</code>, <code>no_credit</code></td><td data-label="half, no colour"><code>open</code></td><td data-label="ring, red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code>, <code>inconsistent</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>role <code>state</code></td><td data-label="full, green"><code>running</code>, <code>idle</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>stale</code>, <code>paused</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr><tr><td><code>verdict</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>warn</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>a lookup</td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour">Not found (exit 4)</td><td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr></tbody></table></div><!-- /gen -->
+  <!-- gen:lists --><div class="scroll-x"><table class="spec lists"><thead><tr><th>List</th><th><span class="state ok"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-full"/></svg></span>full, green</th><th><span class="state part"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, yellow</th><th><span class="state open"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-half"/></svg></span>half, no colour</th><th><span class="state down"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, red</th><th><span class="state none"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-ring"/></svg></span>ring, no colour</th><th><span class="state unknown"><svg class="sign lens" viewBox="0 0 12 12" width="12" height="12" aria-hidden="true" focusable="false"><use href="#s-lens-dots"/></svg></span>dotted, faint</th><th>Other</th></tr></thead><tbody><tr><td>relay <code>state</code></td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>active</code>, <code>dormant</code>, <code>alias</code>, <code>blocked</code>: the word alone</td></tr><tr><td>relay <code>health</code></td><td data-label="full, green"><code>up</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>down</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td><code>presence</code></td><td data-label="full, green"><code>served</code></td><td class="na" data-label="half, yellow">–</td><td data-label="half, no colour"><code>announced</code></td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour"><code>absent</code></td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"></td></tr><tr><td>check <code>status</code></td><td data-label="full, green"><code>ok</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td data-label="dotted, faint"><code>unknown</code></td><td data-label="Other"><code>skip</code>: faint ring</td></tr><tr><td>session <code>status</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>interrupted</code>, <code>saturated</code>, <code>refused</code>, <code>no_credit</code></td><td data-label="half, no colour"><code>open</code></td><td data-label="ring, red"><code>refused_auth</code>, <code>refused_size</code>, <code>refused_age</code>, <code>violation</code>, <code>inconsistent</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>role <code>state</code></td><td data-label="full, green"><code>running</code>, <code>idle</code></td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>stale</code>, <code>paused</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"><code>stopped</code>: faint ring</td></tr><tr><td><code>verdict</code></td><td data-label="full, green"><code>ok</code></td><td data-label="half, yellow"><code>warn</code></td><td class="na" data-label="half, no colour">–</td><td data-label="ring, red"><code>fail</code></td><td class="na" data-label="ring, no colour">–</td><td class="na" data-label="dotted, faint">–</td><td data-label="Other"></td></tr><tr><td>a lookup</td><td class="na" data-label="full, green">–</td><td class="na" data-label="half, yellow">–</td><td class="na" data-label="half, no colour">–</td><td class="na" data-label="ring, red">–</td><td data-label="ring, no colour">Not found (exit 4)</td><td data-label="dotted, faint">Cannot say now (exit 1)</td><td data-label="Other"></td></tr></tbody></table></div><!-- /gen -->
 
   <h3 id="width">5.3 Width: 80 columns always fit</h3>
   <div class="ex">
@@ -2546,7 +2552,8 @@ wss://relay.damus.io        active  <span class="ok">●</span> up        nip77 
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005
 wss://relay.primal.net      active  <span class="ok">●</span> up        paged    71 ms  44,880,417
 wss://relay.snort.social    active  <span class="ok">●</span> up        paged   132 ms  21,063,420
-wss://offchain.pub          active  <span class="warn">◐</span> flaky     nip77   612 ms  17,413,260
+wss://offchain.pub          active  <span class="warn">◐</span> up        nip77   612 ms  17,413,260
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  <span class="ok">●</span> up        paged    96 ms  11,730,180
 wss://nostr.mom             active  <span class="ok">●</span> up        nip77   143 ms   8,655,510
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
@@ -2559,7 +2566,8 @@ next page: bigbrotr relay list --limit 8 --cursor eyJrIjpbMTIzNjA5MCwid3M6…
 URL                         STATE   HEALTH      CLASS  OPEN P50  SEEN 30D
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090
 ws://ujzdegxdncf32epf3dho…  active  <span class="ok">●</span> up        paged 4,800 ms     932,310
-ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> flaky     nip77 2,604 ms     282,300
+ws://h2kvj72ceuvw75efr6ed…  active  <span class="warn">◐</span> up        nip77 2,604 ms     282,300
+  it answers, but 1 of 2 checks failed since 2027-06-03 08:35 UTC
 ws://oa7lqsaj2xuid5zzzzg6…  active  <span class="ok">●</span> up        paged 3,122 ms     186,450
 <span class="dim">…</span> 37 more
 41 matching <span class="dim">·</span> network tor
@@ -2826,7 +2834,8 @@ wss://relay.damus.io        active  <span class="ok">●</span> up        nip77 
 wss://nos.lol               active  <span class="ok">●</span> up        nip77   104 ms  48,912,005  1.9 % (of 1,861 covering)
 wss://relay.primal.net      active  <span class="ok">●</span> up        paged    71 ms  44,880,417  4.4 % (of 1,861 covering)
 wss://relay.snort.social    active  <span class="ok">●</span> up        paged   132 ms  21,063,420  0.6 % (of 1,861 covering)
-wss://offchain.pub          active  <span class="warn">◐</span> flaky     nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+wss://offchain.pub          active  <span class="warn">◐</span> up        nip77   612 ms  17,413,260  0.8 % (of 1,861 covering)
+  it answers, but 2 of 3 checks failed since 2027-06-03 08:40 UTC
 wss://nostr.wine            active  <span class="ok">●</span> up        paged    96 ms  11,730,180  2.2 % (of 1,861 covering)
 wss://nostr.mom             active  <span class="ok">●</span> up        nip77   143 ms   8,655,510  0.3 % (of 1,861 covering)
 ws://oxtrdevav64z64yb7x6r…  active  <span class="ok">●</span> up        nip77 1,940 ms   1,236,090  5.0 % (of 1,861 covering)

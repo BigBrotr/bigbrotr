@@ -963,7 +963,7 @@ fn v03_tree() {
             "--state",
             "active,dormant,alias,blocked",
             "--health",
-            "down,flaky",
+            "down,up",
             "--socket",
             "probe,connected,backoff,refused,revisit",
             "--network",
