@@ -17,7 +17,8 @@ pub struct Denominators {
     pub relays_collected: u64,
     /// Those of them that could have held events of the month and whose sessions covered it.
     pub relays_covered: u64,
-    /// The share of the covered relays, each weighted by its events of the 3 months before; `None`: they had none.
+    /// The share of the covered relays, each weighted by its events of the 3 months before; `None`: they had none, or
+    /// the share was not asked for.
     pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
@@ -46,6 +47,18 @@ pub async fn denominators(
     counts: &[Count],
     cut: u16,
 ) -> Result<BTreeMap<Count, Denominators>, LookupError> {
+    let months: Vec<u32> = counts.iter().map(|(month, _)| *month).collect();
+    weighed(door, counts, &months, cut).await
+}
+
+/// `denominators` with the `weighted_share` of the months `weights` alone. The weights are the most of the cost: they
+/// read `relay_day` from 3 months before the first of these months to the last one.
+pub async fn weighed(
+    door: impl Into<Door<'_>>,
+    counts: &[Count],
+    weights: &[u32],
+    cut: u16,
+) -> Result<BTreeMap<Count, Denominators>, LookupError> {
     let door = door.into();
     door.within(async {
         let asked = config_log::asked_at(&door.clickhouse(), cut).await?;
@@ -72,6 +85,7 @@ pub async fn denominators(
             .clickhouse()
             .query(include_str!("../../sql/denominators.sql"))
             .param("of", of)
+            .param("weighed", weights)
             .param("read", read)
             .param("T", cut)
             .param("since", asked.since)

@@ -72,6 +72,10 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
     if args.candidates {
         return candidates(&args.page, out);
     }
+    let is_csv = match args.file.is_csv(out.json()) {
+        Ok(is_csv) => is_csv,
+        Err(failure) => return failure.print(out),
+    };
     if args.sort == Some(Sort::UnexplainedShare) {
         return Failure::unbuilt("relay list --sort unexplained_share").print(out);
     }
@@ -90,17 +94,16 @@ pub(crate) fn list(args: &RelayListArgs, global: &Global, out: &Out) -> u8 {
         render::relay::relays
     };
     with_core(&config, out, async |core| {
-        out.pages(
-            &args.page,
-            async |cursor| {
-                core.relays(&filter, limit(&args.page), cursor, Budget::OPERATOR)
-                    .await
-                    .map_err(|e| unread(&e))
-            },
-            |page| page.next.as_ref(),
-            text,
-        )
-        .await
+        let read = async |cursor: Option<&str>| {
+            core.relays(&filter, limit(&args.page), cursor, Budget::OPERATOR)
+                .await
+                .map_err(|e| unread(&e))
+        };
+        if is_csv {
+            return out.csv(&args.page, read, |page| page.next.as_ref()).await;
+        }
+        out.pages(&args.page, read, |page| page.next.as_ref(), text)
+            .await
     })
 }
 
@@ -173,7 +176,7 @@ pub(crate) fn filter(args: &RelayListArgs) -> RelayFilter {
     }
 }
 
-fn relay_state(s: State) -> RelayState {
+pub(crate) fn relay_state(s: State) -> RelayState {
     match s {
         State::Active => RelayState::Active,
         State::Dormant => RelayState::Dormant,
@@ -200,7 +203,7 @@ fn socket(s: Socket) -> relay_status::Socket {
     }
 }
 
-fn network(n: Network) -> d::Network {
+pub(crate) fn network(n: Network) -> d::Network {
     match n {
         Network::Clearnet => d::Network::Clearnet,
         Network::Tor => d::Network::Tor,
