@@ -133,8 +133,9 @@ async fn rows(db: &TempDb, at: SystemTime, at_ms: i64) {
         .unwrap();
 }
 
-/// The rows of a census with no round yet, of a serve, and of an idle maintain that evaluated the rules at `at`, with an
-/// `s3` backup target; and the alert rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for each, and of a sent alert.
+/// The rows of a census with no round yet, of a serve, and of an idle maintain that evaluated the rules at `at`, with
+/// an `s3` backup target; and the alert rows of a `BackupLate` that fires, of a rule that ended `ended_h` hours ago for
+/// each, and of a sent alert.
 async fn other_roles(db: &TempDb, at: SystemTime, ended_h: [(&str, u64); 2]) {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let hours = |h: u64| at - Duration::from_secs(h * 3_600);

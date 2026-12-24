@@ -54,8 +54,8 @@ fn first_fix(doc: &Value, services: &[&str]) -> Option<String> {
     Some(of["fix"][0].as_str().unwrap().to_owned())
 }
 
-/// Ends `services` by `docker compose HOW`, waits until `command` says so, and types the first repair that it prints, in
-/// a shell of the install folder: the fault ends, and every container is the one that it was.
+/// Ends `services` by `docker compose HOW`, waits until `command` says so, and types the first repair that it prints,
+/// in a shell of the install folder: the fault ends, and every container is the one that it was.
 fn ended_and_repaired(release: &Release, how: &str, services: &[&str], command: &str) {
     let before = containers(release);
     text(&release.compose(&[&[how], services].concat()), how);
@@ -80,10 +80,10 @@ fn installed() -> Release {
     release
 }
 
-/// Property (#2735, rows 5, 6 and 8): with the roles or an engine stopped, and with a role that ended with no clean stop,
-/// the first repair that the command prints, typed as printed in the install folder, ends that fault, and no container
-/// of the installation has another id: not one of an engine, whose start again ends every other role. Source of truth:
-/// the ids that Docker gives, and docs/spec/cli.md#repairs.
+/// Property (#2735, rows 5, 6 and 8): with the roles or an engine stopped, and with a role that ended with no clean
+/// stop, the first repair that the command prints, typed as printed in the install folder, ends that fault, and no
+/// container of the installation has another id: not one of an engine, whose start again ends every other role. Source
+/// of truth: the ids that Docker gives, and docs/spec/cli.md#repairs.
 #[test]
 fn each_printed_repair_repairs() {
     let release = installed();
@@ -106,7 +106,8 @@ fn each_printed_repair_repairs_beside_a_change_that_waits() {
         ended_and_repaired(&release, "stop", services, command);
     }
 
-    // maintain reads what an engine started with at its tick: ClickHouse, which was down, is compared from the next one.
+    // maintain reads what an engine started with at its tick: ClickHouse, which was down, is compared from the next
+    // one.
     let mut doc = Value::Null;
     until("status names both engines", || {
         doc = answer(&release, "status");
