@@ -52,7 +52,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
         let written: Vec<&str> = written.copied().collect();
         let mut needed = source.tables.needed.iter().chain(&written);
         let newest = source.tables.newest(built.question, &written, done);
-        let newest = Some(newest).filter(|_| needed.all(|table| done(table) > 0));
+        let newest = needed.all(|table| done(table) > 0).then_some(newest);
         let why = if newest.is_none() {
             Some(MissingWord::NotMeasured)
         } else if with_items.contains(word) {

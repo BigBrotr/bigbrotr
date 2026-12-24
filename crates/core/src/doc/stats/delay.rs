@@ -18,11 +18,12 @@ pub struct StatsDelayDoc {
     pub meaning: DelayMeaning,
     /// The question has no read parameter: `{}`.
     pub params: NoParams,
+    // docs/spec/statistics.md#rules, rule 7.
     /// The months of the filter that are not recorded: provenance was off on an insert day that wrote an event of the
-    /// month (docs/spec/statistics.md#rules, rule 7), so no number of it is in the answer; `[]` when none.
+    /// month, so no number of it is in the answer; `[]` when none.
     pub not_recorded: Vec<String>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<Delay>>,
     pub missing: Missing,
     #[serde(flatten)]
@@ -57,6 +58,8 @@ pub struct Delay {
 pub struct DelayBoundsFields {
     /// `from_s ≤ delay < to_s`, in whole seconds; null with `to_s` 0 for the arrivals before `created_at`.
     pub from_s: Option<u64>,
+    /// The end of the bucket in seconds, not included.
+    #[schemars(title = "Delay below")]
     pub to_s: u64,
 }
 
@@ -119,6 +122,7 @@ pub struct DelayBucket {
     #[serde(flatten)]
     pub bounds: DelayBounds,
     pub late: Late,
+    /// The events of the bucket.
     pub events: u64,
 }
 
@@ -161,10 +165,10 @@ impl Delay {
     }
 }
 
-/// The class of a first live arrival (docs/spec/statistics.md#delay-first): `no` under 1 h (start value); a late one is
-/// `sync` (the relay of the first live arrival delivered at least 20 late first live arrivals in the same UTC minute),
-/// `backdated` (a history session of another relay covered `created_at` and ended before the event's insert day), or
-/// `unclassified`.
+// docs/spec/statistics.md#delay-first.
+/// The class of a first live arrival: `no` under 1 h (start value); a late one is `sync` (the relay of the first live
+/// arrival delivered at least 20 late first live arrivals in the same UTC minute), `backdated` (a history session of
+/// another relay covered `created_at` and ended before the event's insert day), or `unclassified`. A closed list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, JsonSchema,
 )]

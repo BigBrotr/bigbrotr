@@ -6,8 +6,8 @@ use serde::{Deserialize, Serialize, Serializer};
 
 use crate::doc::{Citation, Complete, Missing, StatsPage};
 
-/// A number that the job writes down after each closed insert day, in the order of the list of
-/// docs/spec/statistics.md#headline-log.
+// In the order of the list of docs/spec/statistics.md#headline-log.
+/// A number that the job writes down after each closed insert day. An open list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, JsonSchema,
 )]
@@ -44,7 +44,7 @@ pub enum Grain {
     Month,
 }
 
-/// What a headline counts.
+/// What a headline counts. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Unit {
@@ -150,13 +150,15 @@ pub struct StatsSummaryDoc {
     pub page: StatsPage,
 }
 
+/// What was asked for, and the two thresholds of `changes`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct SummaryParams {
     /// Null: every headline.
     pub name: Option<Vec<Headline>>,
-    /// The first and the last `start` that were asked for, each a day or a month; null for none. A headline of all time
-    /// has no period, so an answer with one of the two leaves it out.
+    /// The first `start` that was asked for, a day or a month; null for none. A headline of all time has no period, so an
+    /// answer with `since` or `until` leaves it out.
     pub since: Option<String>,
+    /// The last `start` that was asked for, a day or a month; null for none.
     pub until: Option<String>,
     /// A value that moved by this part of itself or more is `revised`.
     pub revised_share: f64,
@@ -186,11 +188,13 @@ impl Serialize for Number {
 /// A value of the log.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Shown {
+    /// The value, in the unit of its headline.
     pub value: Number,
     /// The insert day of its cut, `YYYY-MM-DD`.
     pub as_of: String,
 }
 
+/// What kind of change it is. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Moved {
@@ -253,6 +257,7 @@ pub struct ShownCoverage {
     pub low_coverage: bool,
 }
 
+/// The request of the number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SummaryLinks {
     /// The request whose one item holds the number as it is now; null for a headline that stands for no question.

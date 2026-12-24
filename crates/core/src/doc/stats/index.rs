@@ -60,7 +60,7 @@ pub enum Axis {
     CreatedAt,
 }
 
-/// Whether an answer at an earlier insert day can be asked.
+/// Whether an answer at an earlier insert day can be asked. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum KeptState {
@@ -72,6 +72,7 @@ pub enum KeptState {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct IndexParam {
+    /// The name of the parameter; the flag of the command has hyphens in place of `_`.
     pub name: String,
     /// Null: with none given the answer is of everything.
     pub default: Option<ParamValue>,
@@ -124,6 +125,7 @@ pub struct Now {
     pub low_coverage: Option<bool>,
 }
 
+/// The requests of the question.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct QuestionLinks {
     /// The question with no parameter; null for `relay`, which is about one relay.
@@ -135,8 +137,10 @@ pub struct QuestionLinks {
     pub methods: String,
 }
 
+/// Where to read on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct IndexOfStatsLinks {
+    /// The path of this list.
     #[serde(rename = "self")]
     pub self_: String,
     /// The headline numbers over time.

@@ -1,17 +1,21 @@
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::fs::Permissions;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroUsize};
 use std::os::unix::fs::PermissionsExt as _;
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use bigbrotr_core::doc::HeavyState;
-use bigbrotr_core::nip19::Input;
+use bigbrotr_core::nip19::{self, Input};
+use bigbrotr_core::rank::Stop;
+use bigbrotr_core::sign::{Nip85Secret, SecretKey};
 use bigbrotr_core::url::canonical;
 use bigbrotr_core::{
-    Access, Event, EventId, Kind, KindPolicy, KindRuns, Level, Method, RelayId, verify,
+    Access, Event, EventId, Kind, KindPolicy, KindRuns, Level, Method, PubKey, RelayId, verify,
 };
+use bigbrotr_jobs::nip85::Publishing;
+use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_replay::fixtures::{keys, received, signed, synthetic_at};
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::disk::DiskFreeMin;
@@ -23,7 +27,7 @@ use bigbrotr_store::ops::restore;
 use bigbrotr_store::pg::rows::alert_state;
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::role_status::{Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::{Manual, TempDb};
 use bigbrotr_store::writer::{Block, Checkpoint, ImportSighting};
 use prometheus_client::registry::Registry;
@@ -31,7 +35,7 @@ use prometheus_client::registry::Registry;
 use super::*;
 use crate::alerts::notify::tests::courier;
 use crate::maintain::tick::Maintain;
-use crate::maintain::tick::tests::{checked, maintain, stored_row, unlock};
+use crate::maintain::tick::tests::{checked, log_lines, maintain, stored_row, unlock};
 use crate::status::tests::{NOW, at, derived_of, governor, part};
 
 const TICK_MS: i64 = 10_000;
@@ -69,8 +73,10 @@ async fn keeping<'a>(db: &'a TempDb, facts: Facts, keep: Keep) -> Maintain<'a> {
         url,
         checked(),
         facts,
-        (keep, QuietHour::default()),
-        None,
+        Settings {
+            keep,
+            ..Settings::default()
+        },
     );
     m
 }
@@ -613,8 +619,7 @@ async fn with_table<'a>(
             ..checked()
         },
         facts.clone(),
-        (Keep::default(), QuietHour::default()),
-        None,
+        Settings::default(),
     );
     m
 }
@@ -762,7 +767,14 @@ async fn backup_under_a_disk_guard() {
 #[tokio::test]
 async fn a_disk_guard_in_a_pass_holds_back_no_backup() {
     let in_turns = TABLE.iter().filter(|j| j.turns).map(|j| j.name);
-    let waits = ["statistics", "locators", "rebuilds", "monthly"];
+    let waits = [
+        "statistics",
+        "rank",
+        "nip85",
+        "locators",
+        "rebuilds",
+        "monthly",
+    ];
     assert_eq!(in_turns.collect::<Vec<_>>(), waits);
 
     let db = TempDb::new().await;
@@ -898,15 +910,7 @@ async fn a_lost_lock_holds_back_no_alert() {
     let mut m = maintain(&db, &url, courier(None, None)).await;
     let store = db.store_as("census").await;
     assert!(bulk::cancel(&store).await.is_err());
-    m.jobs = Jobs::new(
-        &[],
-        store,
-        url,
-        checked(),
-        no_target(),
-        (Keep::default(), QuietHour::default()),
-        None,
-    );
+    m.jobs = Jobs::new(&[], store, url, checked(), no_target(), Settings::default());
     collect(&db, 0, Bulk::MayStart, NOW).await;
     m.tick(at(NOW)).await;
     let row = stored_row(&db, "RoleDown").await;
@@ -1744,6 +1748,387 @@ async fn statistics_jobs() {
     }
 }
 
+/// A kind 3 list of the test key `author` that names the test keys `follows`.
+fn list(author: usize, created_at: u64, follows: &[usize]) -> Event {
+    let keys = keys();
+    let of = |key: usize| hex::encode(keys[key].x_only_public_key().0.to_byte_array());
+    let tags = follows
+        .iter()
+        .map(|&key| vec!["p".to_owned(), of(key)])
+        .collect();
+    signed(&keys[author], created_at, Kind(3), tags, String::new())
+}
+
+/// The ranking from the test key `seed`, with room for every graph of a test.
+fn seed(seed: usize) -> View {
+    View {
+        seeds: vec![PubKey(keys()[seed].x_only_public_key().0.to_byte_array())],
+        publish: None,
+        bound: 1 << 30,
+        threads: NonZeroUsize::MIN,
+        stop: Stop::RUN,
+    }
+}
+
+/// `working` at `now` with the day job, the ranking and its signing alone, and with only the two tables that a run of the
+/// ranking reads, whole up to the last closed insert day: the other tables would cost the test most of its time.
+async fn ranking_alone(db: &TempDb, now: i64) -> Maintain<'_> {
+    let url = db.postgres_url();
+    let mut m = maintain(db, &url, courier(None, None)).await;
+    let jobs = TABLE
+        .into_iter()
+        .filter(|job| ["statistics", "rank", "nip85"].contains(&job.name));
+    m.jobs = Jobs::new(
+        jobs.collect::<Vec<Job>>().leak(),
+        db.store_as(&name(db)).await,
+        url,
+        checked(),
+        no_target(),
+        Settings::default(),
+    );
+    graph_tables(&m.jobs.with, now).await;
+    m
+}
+
+/// Makes the two tables that a run of the ranking reads whole up to the last insert day that is closed at `now`.
+async fn graph_tables(with: &With, now: i64) {
+    let reads = ["list_span", "author_counts"];
+    let made = rebuild::run(
+        with.job(&with.store),
+        &reads,
+        Removed::Keep,
+        at(now),
+        with.k(),
+    );
+    let made = Box::pin(made).await.unwrap().unwrap();
+    assert!(made.failed.is_empty(), "{:?}", made.failed);
+}
+
+// maintain::backup_between_steps_of_the_ranking. Property: a backup that becomes due while the ranking runs starts beside
+// it and goes between two of its steps: the followed keys of the graph were written before the first `BACKUP`, no
+// statement of the run writes until the last one has ended, and the scores and the keys of the run come after it. The
+// run goes on where it was and ends whole. Sources of truth: the statements of maintain in the log of the engine with
+// their times, the rows of `rank_runs` and `rank`, and the manifest at the target.
+#[tokio::test]
+async fn backup_between_steps_of_the_ranking() {
+    const JOBS: &[Job] = &[
+        Job {
+            every: Every::Checks,
+            turns: true,
+            ..daily("rank", Work::Rank)
+        },
+        daily("backup", Work::Backup),
+    ];
+    let db = TempDb::new().await;
+    let s3 = s3(&db).await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let follows = list(0, u64::try_from(JUNE / 1000).unwrap() - 1, &[1, 2]);
+    Box::pin(import_at(&db, JUNE - DAY_MS, [seen(&[follows], relay)])).await;
+    let now = JUNE + 4 * HOUR_MS;
+    let mut m = with_table(&db, &s3.facts, JOBS, 1).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
+    graph_tables(&m.jobs.with, now).await;
+
+    let with = Arc::clone(&m.jobs.with);
+    let mut turn = with.turns.take().await;
+    m.tick(at(now)).await;
+    assert_eq!(running(&m), ["rank"]);
+    // The first that asks for a turn gets it, so this loop lets the run do one step at a time.
+    let ch = db.clickhouse();
+    let targets = "SELECT count() FROM rank_targets";
+    let turn = within("the followed keys", async {
+        while ch.query(targets).fetch_one::<u64>().await.unwrap() == 0 {
+            drop(turn);
+            turn = with.turns.take().await;
+        }
+        turn
+    })
+    .await;
+    m.tick(at(now + TICK_MS)).await;
+    assert_eq!(running(&m), ["rank", "backup"]);
+    drop(turn);
+    ended(&mut m).await;
+
+    let heavy = logged(&db, HEAVY).await;
+    let (backups, others): (Vec<_>, Vec<_>) = heavy.iter().partition(|h| h.0 == "Backup");
+    let first = backups.iter().map(|h| h.1).min().unwrap();
+    let last = backups.iter().map(|h| h.2).max().unwrap();
+    let apart = others.iter().all(|h| h.2 <= first || h.1 >= last);
+    assert!(apart, "{heavy:?}");
+    let of = |table: &str| format!("query_kind = 'Insert' AND query LIKE '%INSERT INTO {table}%'");
+    for (table, is_before) in [
+        ("rank_targets_slice", true),
+        ("rank_scores ", false),
+        ("rank_slice", false),
+    ] {
+        let fills = logged(&db, &of(table)).await;
+        assert_eq!(fills.len(), 1, "{table}: {fills:?}");
+        let before = fills[0].2 <= first;
+        assert_eq!(before, is_before, "{table}: {fills:?}, {heavy:?}");
+    }
+    let sql = "SELECT toUInt64(converged), assumeNotNull((SELECT count() FROM rank)) FROM rank_runs FINAL";
+    let runs: Vec<(u64, u64)> = ch.query(sql).fetch_all().await.unwrap();
+    assert_eq!(runs, [(1, 3)]);
+    let ids = s3.target.children("backups").await.unwrap();
+    assert_eq!(ids.len(), 1, "{ids:?}");
+    let manifest = format!("backups/{}/BACKUP.json", ids[0]);
+    assert!(s3.target.get(&manifest).await.unwrap().is_some());
+    m.stop(at(now + HOUR_MS)).await;
+    s3.clean().await;
+}
+
+// maintain::rank_daily_after_follow_span. Property: the ranking runs once for each closed insert day, right after the
+// step of the day in `list_span`; no run starts while the governor says stop, and it starts when that ends. The status
+// row says which run is in force, and with a bound below its graph the job loads nothing and the line of `status` has
+// the nodes, the edges, the need and the bound. Without seeds it is no job. Source of truth:
+// docs/spec/statistics.md#rank ("The job"), docs/spec/api.md#res-status (`maintain.rank`), docs/spec/cli.md#status; 4
+// bytes an edge and 24 a node.
+#[tokio::test]
+async fn rank_daily_after_follow_span() {
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let bring = async |event: Event, n: i64| {
+        Box::pin(import_at(
+            &db,
+            day(n) + 12 * HOUR_MS,
+            [seen(&[event], relay)],
+        ))
+        .await;
+    };
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    bring(list(0, second(-1), &[1, 2]), -1).await;
+
+    let mut m = ranking_alone(&db, day(0) + MINUTE_MS).await;
+    until_idle(&mut m, day(0) + MINUTE_MS).await;
+    assert!(next(&db).await.iter().all(|(job, _)| job != "rank"));
+    let with = Arc::get_mut(&mut m.jobs.with).unwrap();
+    with.rank = Some(seed(0));
+    let watch = async |m: &mut Maintain<'_>, from: i64| {
+        let mut starts = Vec::new();
+        for minute in [14, 15, 25, 1430] {
+            let (names, _) = until_idle(m, from + minute * MINUTE_MS).await;
+            starts.extend(names.into_iter().map(|name| (minute, name)));
+        }
+        starts
+    };
+    let runs = async || {
+        let sql = "SELECT toInt64(as_of), toUInt64(nodes), edges FROM rank_runs FINAL ORDER BY run";
+        let rows: Vec<(i64, u64, u64)> = db.clickhouse().query(sql).fetch_all().await.unwrap();
+        rows
+    };
+    let once = [(15, "statistics"), (15, "rank")];
+    assert_eq!(watch(&mut m, day(0)).await, once);
+    let one = (day(-1) / DAY_MS, 3, 2);
+    assert_eq!(runs().await, [one]);
+
+    bring(list(1, second(0), &[0]), 0).await;
+    assert_eq!(watch(&mut m, day(1)).await, once);
+    let two = (day(0) / DAY_MS, 3, 3);
+    assert_eq!(runs().await, [one, two]);
+
+    // The third day: the governor stops the bulk work when the day job has ended.
+    bring(list(2, second(1), &[0]), 1).await;
+    let _lock = db.store().collect_lock().await.unwrap();
+    let epoch = "INSERT INTO batch (epoch, writer, w, ins, rows, chain_ms) VALUES ($1, 'collect', now(), $2, 0, 1)";
+    let today = i32::try_from(day(2) / DAY_MS).unwrap();
+    db.postgres()
+        .execute(epoch, &[&(NOW + 400 * DAY_MS), &today])
+        .await
+        .unwrap();
+    let from = day(2) + 15 * MINUTE_MS;
+    let started = with_go_ahead(&db, step(&mut m, from)).await;
+    assert_eq!(started, Some("statistics"));
+    collect(&db, 0, Bulk::Stop, NOW).await;
+    assert_eq!(step(&mut m, from + TICK_MS).await, None);
+    assert_eq!(runs().await, [one, two]);
+    let started = with_go_ahead(&db, step(&mut m, from + 2 * TICK_MS)).await;
+    assert_eq!(started, Some("rank"));
+    let three = (day(1) / DAY_MS, 3, 4);
+    assert_eq!(runs().await, [one, two, three]);
+
+    let shown = async |m: &mut Maintain<'_>, now: i64| -> RankStatus {
+        ended(m).await;
+        m.tick(at(now)).await;
+        let fields = status(&db).await.fields;
+        serde_json::from_value(fields["rank"].clone()).unwrap()
+    };
+    let last = RankRun {
+        run: 3,
+        as_of: "2027-06-02".to_owned(),
+        passes: 0,
+        converged: true,
+    };
+    let now = from + 3 * TICK_MS;
+    let mut ready = shown(&mut m, now).await;
+    ready.last.as_mut().unwrap().passes = 0;
+    assert_eq!(
+        ready,
+        RankStatus {
+            state: RankSurface::Ready,
+            in_force: Some(3),
+            last: Some(last),
+            over: None
+        }
+    );
+
+    ended(&mut m).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(View {
+        bound: 87,
+        ..seed(1)
+    });
+    let started = with_go_ahead(&db, until_idle(&mut m, now + 5 * MINUTE_MS))
+        .await
+        .0;
+    assert_eq!(started, ["rank"]);
+    let over = shown(&mut m, now + 6 * MINUTE_MS).await;
+    assert_eq!(over.in_force, Some(3));
+    let need = RankOver {
+        as_of: "2027-06-02".to_owned(),
+        nodes: 3,
+        edges: 4,
+        need_bytes: 88,
+        bound_bytes: 87,
+    };
+    assert_eq!(over.over, Some(need));
+    assert_eq!(runs().await.len(), 3);
+}
+
+/// Every byte that a signing leaves in the database and in the status row, as text and in hex.
+async fn left_by_signing(db: &TempDb) -> String {
+    let sql = "SELECT concat_ws(' ', \
+                 (SELECT string_agg(o::text || convert_from(event, 'UTF8'), ' ') FROM own_events o), \
+                 (SELECT string_agg(j::text, ' ') FROM job j), \
+                 (SELECT string_agg(r::text, ' ') FROM role_status r))";
+    db.postgres().query_one(sql, &[]).await.unwrap().get(0)
+}
+
+// maintain::nip85_after_converged_run_only, nip85_derived_not_logged. Property: with the publication on, the events of
+// the view are there right after a run that converged, and none before; while the clock of the host is off by more than
+// the bound nothing is signed, and the run is signed when the clock is right again; a run that does not converge signs
+// nothing, the run before stays in force, the status row says both, and no alert fires. The derived secret and the one
+// of the file are in no event, no row, no line of the log. Source of truth: docs/spec/nip85.md#signing,
+// docs/spec/nip66.md#enable (60 s), the fourth row of the derivation vectors, `own_events` read with SQL.
+#[tokio::test]
+async fn nip85_after_converged_run_only() {
+    let vectors = include_str!("../../../../core/tests/data/nip85-derivation.json");
+    let vectors: Value = serde_json::from_str(vectors).unwrap();
+    let vector = &vectors["rows"][3];
+    let bytes = |text: &Value| -> [u8; 32] {
+        hex::decode(text.as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap()
+    };
+    let db = TempDb::new().await;
+    admin(&db, 0).await;
+    let relay = relay(&db, "a").await;
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    let bring = async |event: Event, n: i64| {
+        Box::pin(import_at(
+            &db,
+            day(n) + 12 * HOUR_MS,
+            [seen(&[event], relay)],
+        ))
+        .await;
+    };
+    let view = |stop: Stop| {
+        let seeds = vector["seeds"].as_array().unwrap().iter();
+        View {
+            seeds: seeds.map(|seed| PubKey(bytes(seed))).collect(),
+            publish: Some(Publishing {
+                secret: Nip85Secret::from_bytes(bytes(&vector["nip85_key"])),
+                relays: vec![canonical("wss://out.example.com").unwrap()],
+                controller: None,
+                name: None,
+            }),
+            bound: 1 << 30,
+            threads: NonZeroUsize::MIN,
+            stop,
+        }
+    };
+    let clock = async |now: i64, offset_s: i64| {
+        let row = RoleStatus {
+            role: Role::Census,
+            at: at(now),
+            state: State::Running,
+            since: at(now),
+            fields: json!({ "clock_offset_s": offset_s })
+                .as_object()
+                .unwrap()
+                .clone(),
+        };
+        role_status::upsert(db.postgres(), &row).await.unwrap();
+    };
+    let signed = async || -> (i64, i64) {
+        let sql = "SELECT count(*), coalesce(max(created_at), 0) FROM own_events";
+        let row = db.postgres().query_one(sql, &[]).await.unwrap();
+        (row.get(0), row.get(1))
+    };
+    log_lines();
+    bring(list(0, second(-1), &[1, 2]), -1).await;
+    let mut m = ranking_alone(&db, day(0) + MINUTE_MS).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(view(Stop::RUN));
+
+    let now = day(0) + 15 * MINUTE_MS;
+    clock(now, -61).await;
+    assert_eq!(until_idle(&mut m, now).await.0, ["statistics", "rank"]);
+    assert_eq!(signed().await, (0, 0));
+    let now = now + 6 * MINUTE_MS;
+    clock(now, 60).await;
+    assert_eq!(until_idle(&mut m, now).await.0, ["nip85"]);
+    let one = signed().await;
+    assert_eq!(one.1, day(0) / 1000);
+    let keys = "SELECT count(*) FROM own_events WHERE pubkey = $1 AND addr <> '0:'";
+    let service = bytes(&vector["service_key"]);
+    let row = db
+        .postgres()
+        .query_one(keys, &[&&service[..]])
+        .await
+        .unwrap();
+    // The two seeds share a score far above 1/n; the three keys of the list have none.
+    assert_eq!((row.get::<_, i64>(0), one.0), (2, 3));
+
+    bring(list(1, second(0), &[0]), 0).await;
+    ended(&mut m).await;
+    let never = Stop {
+        below: 0.0,
+        passes: 1,
+    };
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(view(never));
+    let now = day(1) + 15 * MINUTE_MS;
+    clock(now, 0).await;
+    let (ran, now) = until_idle(&mut m, now).await;
+    assert_eq!(ran, ["statistics", "rank"]);
+    let (ran, _) = until_idle(&mut m, now + 6 * MINUTE_MS).await;
+    assert_eq!(ran, Vec::<&str>::new());
+    assert_eq!(signed().await, one);
+    let rank: RankStatus =
+        serde_json::from_value(status(&db).await.fields["rank"].clone()).unwrap();
+    assert_eq!((rank.state, rank.in_force), (RankSurface::Ready, Some(1)));
+    let last = rank.last.unwrap();
+    assert_eq!((last.run, last.passes, last.converged), (2, 1, false));
+    let firing = "SELECT string_agg(alert, ' ') FROM alert_state WHERE resolved_at IS NULL";
+    let firing: Option<String> = db.postgres().query_one(firing, &[]).await.unwrap().get(0);
+    assert!(!firing.unwrap_or_default().contains("ank"));
+
+    let text = left_by_signing(&db).await + &log_lines().join("\n");
+    assert!(
+        text.contains("the assertions of the ranking are signed"),
+        "{text}"
+    );
+    for secret in ["secret", "nip85_key"] {
+        let secret = bytes(&vector[secret]);
+        let nsec = nip19::nsec::encode(&SecretKey::from_bytes(secret).unwrap());
+        for byte_form in [hex::encode(secret), nsec] {
+            assert!(!text.to_lowercase().contains(&byte_form));
+        }
+    }
+}
+
 /// The rows of the statistics table `table` as a reader sees them, without the day of their last write.
 async fn table_rows(db: &TempDb, table: &str) -> Vec<String> {
     let read = async |sql: &str| -> Vec<String> {
@@ -1903,8 +2288,7 @@ async fn slice_size_from_shares() {
             db.postgres_url(),
             config,
             no_target(),
-            (Keep::default(), QuietHour::default()),
-            None,
+            Settings::default(),
         );
         let k = jobs.with.k();
         assert_eq!(k, split.clickhouse / 3 / 400, "{memory}");
@@ -2448,9 +2832,12 @@ async fn text_index_follows_the_key() {
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
-        let keep = (Keep::default(), QuietHour::default());
+        let settings = Settings {
+            search,
+            ..Settings::default()
+        };
         let url = db.postgres_url();
-        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
+        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), settings);
     };
     let shown = async || status(&db).await.fields["text_index"].clone();
     let bytes = async || -> u64 {
@@ -2515,9 +2902,12 @@ async fn search_memory_stop() {
     admin(&db, 0).await;
     let with_key = async |m: &mut Maintain<'_>, search: Option<KindRuns>| {
         let store = db.store_as(&name(&db)).await;
-        let keep = (Keep::default(), QuietHour::default());
+        let settings = Settings {
+            search,
+            ..Settings::default()
+        };
         let url = db.postgres_url();
-        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), keep, search);
+        m.jobs = Jobs::new(&TABLE, store, url, checked(), no_target(), settings);
     };
     let shown = async || status(&db).await.fields["text_index"].clone();
     let reading = async || {

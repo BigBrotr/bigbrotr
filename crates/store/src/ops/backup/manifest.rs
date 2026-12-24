@@ -22,6 +22,7 @@ pub struct Manifest {
     pub format: ManifestFormat,
     /// The UTC start time to the minute, `2027-05-16T0911Z`.
     pub id: String,
+    /// The tag of the backup; null with none.
     pub tag: Option<String>,
     /// The version of the binary that wrote it.
     pub bigbrotr: String,
@@ -38,7 +39,9 @@ pub struct Manifest {
     #[serde(default)]
     pub schema_files: SchemaFiles,
     pub epoch: Cut,
+    /// The partitions of the tables of the record.
     pub tables: Vec<TableEntry>,
+    /// The files of the PostgreSQL tables.
     pub postgres: Vec<PostgresFile>,
     /// The config files, paths under the backup's folder.
     pub config: Vec<String>,
@@ -53,15 +56,20 @@ pub enum ManifestFormat {
 /// The highest `version` of each engine's ledger.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaVersions {
+    /// The number of the last migration of ClickHouse.
     pub clickhouse: u32,
+    /// The number of the last migration of PostgreSQL.
     pub postgres: u32,
 }
 
+// docs/spec/data.md#migrations.
 /// The fingerprint of each applied migration file of an engine, in the order of the versions: the `sha256` column of
-/// its ledger (docs/spec/data.md#migrations).
+/// its ledger.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SchemaFiles {
+    /// The hash of each migration file of ClickHouse, in their order.
     pub clickhouse: Vec<String>,
+    /// The hash of each migration file of PostgreSQL, in their order.
     pub postgres: Vec<String>,
 }
 
@@ -152,6 +160,7 @@ impl Manifest {
 /// The last acknowledged epoch and its insert day; `null` before the first epoch.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
+    /// The last acknowledged epoch, in Unix milliseconds; null before the first.
     pub last_acked: Option<i64>,
     /// `YYYY-MM-DD`. A manifest without this key does not read: a restore that did not know the cut would leave the
     /// events without a sighting of that day unrepaired.
@@ -171,7 +180,9 @@ pub struct TableEntry {
     /// The bytes of the partition that a restore of the piece with its chain writes (`system.backups.total_size` of
     /// its `BACKUP`, base files included): the room that `backup verify` needs for it.
     pub bytes: u64,
+    /// The piece that holds the partition.
     pub piece: String,
+    /// The pieces that the piece stands on, the oldest first.
     pub chain: Vec<String>,
 }
 

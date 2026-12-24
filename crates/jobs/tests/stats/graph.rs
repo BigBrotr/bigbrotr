@@ -18,21 +18,14 @@ pub(crate) fn open(kind: u16) -> String {
 /// The edges of the graph at the cut `cut` (docs/spec/statistics.md#rank).
 fn at_cut(cut: i32) -> String {
     format!(
-        "WITH toUInt64(toUnixTimestamp(toDateTime(toDate({cut}) + 1, 'UTC'))) AS T, \
-         w AS (SELECT author, argMax((list, tags_known, t_from, t_to), (t_from, bitNot(list))) AS win \
-               FROM list_span FINAL \
-               WHERE kind = 3 AND target = toFixedString('', 32) AND t_from < T AND ins <= {cut} GROUP BY author) \
-         SELECT lower(hex(f.author)) AS src, lower(hex(f.target)) AS dst \
-         FROM list_span AS f FINAL INNER JOIN w ON w.author = f.author \
-         WHERE f.kind = 3 AND f.target != toFixedString('', 32) AND w.win.2 = 1 \
-           AND if(w.win.4 > w.win.3, f.t_from <= w.win.3 AND w.win.3 < f.t_to, f.list = w.win.1) ORDER BY src, dst"
+        "SELECT lower(hex(author)) AS src, lower(hex(target)) AS dst FROM follows_at(cut = {cut}) ORDER BY src, dst"
     )
 }
 
 /// The same edges from the record: of the versions that came up to `cut`, are older than its end and are not dated more
 /// than a day after their arrival, the newest of each author, at an equal `created_at` that with the lowest id. The
 /// arrival is the first sighting on the first insert day, by a relay other than 4.
-fn direct_at(cut: i32) -> String {
+pub(crate) fn direct_at(cut: i32) -> String {
     format!(
         "WITH arrived AS (
            SELECT id, min(first_seen) AS fs FROM sightings

@@ -7,6 +7,8 @@ use std::collections::BTreeSet;
 use bigbrotr_core::Kind;
 use bigbrotr_core::doc::{By, KindGroup};
 use bigbrotr_core::kinds::{Family, LINES, rows};
+use schemars::JsonSchema;
+use serde::Deserialize;
 
 use super::ask::{self, Filter};
 use super::events::of_kinds;
@@ -14,7 +16,8 @@ use super::frame::bad;
 use crate::ReadError;
 
 /// The order of the items of a page.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
 pub enum Sort {
     /// The oldest period first, then the group.
     #[default]

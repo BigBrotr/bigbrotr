@@ -18,6 +18,10 @@ Options:
                              the declared one
       --software <SOFTWARE>  The software of NIP-11
       --requires <REQUIRES>  Relays that require it [auth, payment]
+      --country <CODE>       Countries, comma-separated: the code of two
+                             letters, as DE
+      --count-by <FIELD>     Count the relays per value of this field instead
+                             [state, health, network, country]
       --sort <SORT>          The order [events_30d, url, open_p50_ms,
                              last_check_ms]
       --limit <LIMIT>        Rows of one page, 1 to 500 (default 100)

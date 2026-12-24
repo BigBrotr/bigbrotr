@@ -32,7 +32,7 @@ pub const LISTED_MAX: usize = 2_000;
 /// requests and results are mostly unused, and one that the record holds is listed as any other kind.
 const RANGE_MAX: u16 = 100;
 
-/// The class of a kind by NIP-01.
+/// The class of a kind by NIP-01. A closed list.
 #[derive(
     Clone,
     Copy,

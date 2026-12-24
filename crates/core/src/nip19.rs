@@ -23,8 +23,8 @@ pub enum Input {
     Author(PubKey),
     /// `naddr1…` or `kind:pubkey:d`.
     Address(Coordinate),
-    /// 64 lowercase hex: an event id on an event route; the web box tries it as an author too
-    /// (docs/spec/api.md#conventions).
+    // docs/spec/api.md#conventions.
+    /// 64 lowercase hex: an event id on an event route; the web box tries it as an author too.
     Hex(EventId),
 }
 

@@ -14,6 +14,10 @@ use common::role::{Collect as Role, clickhouse_url, get, listening, postgres_url
 use serde_json::Value;
 
 mod common;
+#[path = "serve/conformance.rs"]
+mod conformance;
+#[path = "common/record.rs"]
+mod record;
 #[path = "serve/token.rs"]
 mod token;
 
@@ -338,11 +342,21 @@ fn status_of(addr: SocketAddr, path: &str, secret: &str) -> u16 {
     page(addr, path, &[&format!("Authorization: Bearer {secret}")]).0
 }
 
+/// The status row of serve: its state, its address, its access mode and the requests that it counts.
+async fn status_row(db: &TempDb) -> Option<(String, String, String, i64)> {
+    let sql = "SELECT state, fields->>'listen', fields->>'access_mode', (fields->>'requests')::bigint \
+               FROM role_status WHERE role = 'serve'";
+    let row = db.postgres().query_opt(sql, &[]).await.unwrap()?;
+    Some((row.get(0), row.get(1), row.get(2), row.get(3)))
+}
+
 /// Property: `serve` starts from the file, the tokens and the cookie key of an installation; its start line names the
-/// access mode and the tokens; it answers the API document on its address to a token and to nobody else, and `/readyz`
-/// and `health serve` say that it is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it with exit 0 and SIGINT with
-/// 130, and no line of its log holds a secret. Source of truth: docs/spec/api.md#access (the session),
-/// docs/spec/deploy.md#monitoring (`/readyz`), docs/spec/config.md#serve (`surfaces`).
+/// access mode and the tokens; it answers the API document on its address to a token and to nobody else, the bytes of `schema openapi`, and `/readyz`
+/// and `health serve` say that it is ready. A surface that `[serve] surfaces` leaves out answers nothing. SIGTERM ends it
+/// with exit 0 and SIGINT with 130, and no line of its log and no part of `/v1/config` or `/config` holds a secret. Its status row says
+/// `running` with the address, the access mode and the requests while it runs, and `stopped` after both signals. Source
+/// of truth: docs/spec/api.md#access (the session), docs/spec/deploy.md#monitoring (`/readyz`), docs/spec/config.md#serve
+/// (`surfaces`), docs/spec/data.md#postgresql (`role_status`).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_starts_and_stops() {
     let db = TempDb::new().await;
@@ -362,8 +376,35 @@ async fn serve_starts_and_stops() {
         assert_eq!(status, document, "{body}");
         if document == 200 {
             assert!(serde_json::from_str::<Value>(&body).unwrap()["openapi"].is_string());
+            // the command reads no engine: it has no environment that names one
+            let printed = folder.run(&["schema", "openapi"], &[]);
+            assert_eq!(printed, (Some(0), body, String::new()));
         }
         assert_eq!(status_of(addr, "/v1/nothing", &ops()), 404);
+        assert_eq!(status_of(addr, "/v1/meta", &ops()), document);
+        if document == 200 {
+            wait_until("the status row of serve", &role, || async {
+                status_row(&db).await.is_some_and(|row| row.3 > 0)
+            })
+            .await;
+            let (state, listen, access, _) = status_row(&db).await.unwrap();
+            let shown = [state, listen, access].map(Value::from);
+            assert_eq!(
+                shown,
+                ["running".into(), line["addr"].clone(), "private".into()]
+            );
+            for path in ["/v1/config", "/config"] {
+                let (status, _, config) = page(addr, path, &[&bearer]);
+                assert_eq!(status, 200, "{config}");
+                clean(&config);
+                for file in fs::read_dir(folder.0.join("secrets")).unwrap() {
+                    let text = fs::read_to_string(file.unwrap().path()).unwrap();
+                    for word in text.split_whitespace().filter(|w| w.len() > 10) {
+                        assert!(!config.contains(word), "{path}");
+                    }
+                }
+            }
+        }
         assert_eq!(get(listening(&role).await, "/readyz").await.unwrap().0, 200);
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         assert_eq!(
@@ -372,6 +413,7 @@ async fn serve_starts_and_stops() {
         );
         let (status, log) = role.signal(signal).await;
         assert_eq!(status.code(), Some(exit), "{log}");
+        assert_eq!(status_row(&db).await.unwrap().0, "stopped");
         clean(&log);
         assert!(!log.contains("\"level\":\"warn\""), "{log}");
     }

@@ -273,10 +273,10 @@ def cell(text):
     return re.sub(r"^https://[a-z0-9./#-]+$", lambda m: '<a href="%s">%s</a>' % (m.group(0), m.group(0)), text)
 
 
-def tables(binary, name):
-    """The tables that bigbrotr schema <name> prints as Markdown, each a (title, head, rows): the title is the "## "
-    line above the table, None with no such line."""
-    out, title, lines = [], None, run(binary, "schema", name).split("\n") + [""]
+def tables(name, text):
+    """The Markdown tables of text, what bigbrotr schema <name> prints, each a (title, head, rows): the title is the
+    "## " line above the table, None with no such line."""
+    out, title, lines = [], None, text.split("\n") + [""]
     block = []
     for line in lines:
         if line.startswith("|"):
@@ -300,10 +300,16 @@ def tables(binary, name):
 
 
 def reference(binary, name, title, text, row_id):
-    """The page of bigbrotr schema <name>: its tables, read as rows and written again as escaped HTML. text names the
-    columns that hold sentences, whose lines wrap; row_id(title of the table, cells) is the anchor of a row."""
-    parts = ["# " + title, "", "Generated from `bigbrotr schema %s` by the binary of this version." % name, ""]
-    for heading, head, rows in tables(binary, name):
+    """The page of bigbrotr schema <name>, from the tables that it prints."""
+    head = "# %s\n\nGenerated from `bigbrotr schema %s` by the binary of this version.\n\n" % (title, name)
+    return head + tables_html(tables(name, run(binary, "schema", name)), text, row_id)
+
+
+def tables_html(tables, text, row_id):
+    """Tables as escaped HTML. text names the columns that hold sentences, whose lines wrap; row_id(title of the table,
+    cells) is the anchor of a row."""
+    parts = []
+    for heading, head, rows in tables:
         if heading:
             parts += ["## " + html.escape(heading), ""]
         tds = ['<td class="w">%s</td>' if h in text else "<td>%s</td>" for h in head]
@@ -332,6 +338,63 @@ def reference_alerts(binary):
     """The page that each alert names, docs/<version>/alerts#disk-low: the anchor of a rule is the one that it prints."""
     return reference(binary, "alerts", "Alerts", {"Condition", "What it says", "Fix"},
                      lambda _, r: r[-1].rpartition("#")[2])
+
+
+def kind(schema, defs):
+    """The JSON types that a value of the schema can have, the words of a list in place of its type."""
+    if "$ref" in schema:
+        return kind(defs[schema["$ref"].rpartition("/")[2]], defs)
+    if "const" in schema or "enum" in schema:
+        return ["`%s`" % (v if isinstance(v, str) else json.dumps(v)) for v in schema.get("enum", [schema.get("const")])]
+    types = schema.get("type", [])
+    found = [types] if isinstance(types, str) else list(types)
+    for part in ("anyOf", "oneOf", "allOf"):
+        for variant in schema.get(part, []):
+            found += [k for k in kind(variant, defs) if k not in found]
+    return found
+
+
+def fields(schema, defs, at=""):
+    """Every key of a JSON Schema: its path, `[]` for the items of an array and `*` for a key of any name, and its
+    schema."""
+    if "$ref" in schema:
+        yield from fields(defs[schema["$ref"].rpartition("/")[2]], defs, at)
+    for name, field in schema.get("properties", {}).items():
+        path = at + "." + name if at else name
+        yield path, field
+        yield from fields(field, defs, path)
+    for part in ("anyOf", "oneOf", "allOf"):
+        for variant in schema.get(part, []):
+            yield from fields(variant, defs, at)
+    if isinstance(schema.get("items"), dict):
+        yield from fields(schema["items"], defs, at + "[]")
+    if isinstance(schema.get("additionalProperties"), dict):
+        yield from fields(schema["additionalProperties"], defs, at + ".*")
+
+
+def reference_dictionary(binary, root):
+    """Every field of every document and every column of every view, each with its meaning."""
+    parts = ["# Data dictionary", "",
+             "Every field of the JSON documents and every column of the SQL views `bb.*`, generated from `bigbrotr schema "
+             "json` and `bigbrotr schema docs` of this version. The label is the word for the field on a page and at the "
+             "head of a column.", ""]
+    found = []
+    for name in documents(binary):
+        schema = json.loads(run(binary, "schema", "json", name))
+        rows, defs = {}, schema.get("$defs", {})
+        for path, field in fields(schema, defs):
+            # the items of a list can have more than one form, and a key a meaning in each
+            _, types, meanings = rows.setdefault(path, (field["title"], [], []))
+            types += [k for k in kind(field, defs) if k not in types]
+            meanings += [m for m in [field["description"]] if m not in meanings]
+        found.append(("bigbrotr." + name, ["Field", "Label", "Type", "Meaning"], [
+            [path, label, " or ".join(types) or "any", " Or: ".join(meanings)]
+            for path, (label, types, meanings) in rows.items()]))
+    views = (root / "migrations/clickhouse/SCHEMA.md").read_text(encoding="utf-8")
+    found += tables("docs", views)
+    parts.append(tables_html(found, {"Type", "Meaning", "Comment"},
+                             lambda table, r: "%s-%s" % (table, r[0].replace("[]", ""))))
+    return "\n".join(parts)
 
 
 def documents(binary):
@@ -487,6 +550,7 @@ def build_book(root, binary, out, label, commit, work, mdbook_bin):
     (ref / "configuration.md").write_text(reference_configuration(binary), encoding="utf-8")
     (ref / "metrics.md").write_text(reference_metrics(binary), encoding="utf-8")
     (ref / "schemas.md").write_text(reference_schemas(binary, ref), encoding="utf-8")
+    (ref / "dictionary.md").write_text(reference_dictionary(binary, root), encoding="utf-8")
     (ref / "screens.md").write_text(reference_screens(root), encoding="utf-8")
     (src / "alerts.md").write_text(reference_alerts(binary), encoding="utf-8")
     assets(src / "assets", root)

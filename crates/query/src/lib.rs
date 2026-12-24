@@ -3,13 +3,17 @@
 //! answer: a page with a cursor bound to the filter, the plan and the time of the data. The adapters hold no query.
 
 mod author;
+pub mod config;
 mod coverage;
 pub mod cursor;
 pub mod denominator;
 mod doors;
 mod error;
 pub mod filter;
+mod installation;
 mod kinds;
+pub mod meta;
+pub mod missing;
 pub mod plan;
 mod presence;
 mod provenance;
@@ -17,6 +21,7 @@ pub mod resolve;
 pub mod search;
 mod slice;
 pub mod stats;
+pub mod status;
 mod walk;
 mod windows;
 
@@ -46,17 +51,19 @@ pub use bigbrotr_store::lookup::{
 pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
-pub use doors::Rest;
+pub use doors::{Rest, country_code};
 pub use error::{Estimate, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
+pub use installation::{Frame, Installation};
 pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
 
 use filter::invalid;
 use search::Question;
 
-/// The limits of one request (docs/spec/api.md#budget). ClickHouse holds the same values as hard limits on each
-/// statement. Memory is the `max_memory_usage` of the user's profile, which a query cannot lower (`CONST`).
+// docs/spec/api.md#budget.
+/// The limits of one request. ClickHouse holds the same values as hard limits on each statement. Memory is the
+/// `max_memory_usage` of the user's profile, which a query cannot lower (`CONST`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Budget {
     pub max_rows_to_read: u64,
@@ -314,6 +321,12 @@ impl Query {
     fn skipped(&self, f: &Filter) -> Vec<u16> {
         let is_skipped = |k: &u16| self.kinds.level(Kind(*k)) == Level::Skip;
         f.kinds.iter().copied().filter(is_skipped).collect()
+    }
+
+    /// The time of the data for a page whose document is of a cut and has no `as_of_ms`: W of collect, 0 before its
+    /// first epoch.
+    pub async fn data_time(&self) -> Result<i64, ReadError> {
+        self.as_of().await
     }
 
     /// W of collect, 0 before its first epoch.

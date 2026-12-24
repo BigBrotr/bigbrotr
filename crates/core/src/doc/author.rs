@@ -45,15 +45,15 @@ pub struct AuthorDoc {
     /// The author's events per `created_at` month (`by_author`); null, and it alone, when they do not fit the budget of
     /// the request (`over_budget`) and while the locator is incomplete (`not_measured`).
     pub months: Option<Vec<MonthEvents>>,
-    /// The rank in the newest converged run; null with a `rank_state`, and before v0.10.
+    /// The rank in the newest converged run; null with a `rank_state`.
     pub rank: Option<AuthorRank>,
-    /// Why `rank` is null; absent beside a rank, and before v0.10.
+    /// Why `rank` is null; absent beside a rank.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "RankState")]
     pub rank_state: Option<RankState>,
-    /// The measured counts at the cut of the same run, or at the last closed day without one; null before v0.10.
+    /// The measured counts at the cut of the same run, or at the last closed day without one; null before the first.
     pub counts: Option<AuthorCounts>,
-    /// Null before v0.10, and when no kind 3 is stored with its tags.
+    /// What changed in the follow list; null when no list is stored with its tags.
     pub follows_change: Option<FollowsChange>,
     /// The last insert day, `YYYY-MM-DD`, that is whole in each statistics table of the document: the cut of its counts
     /// and of the outbox check; null before the first one.
@@ -77,18 +77,23 @@ impl AuthorDoc {
 /// The current kind 0; `content` is null at `lean` and `meta`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Profile {
+    /// The event id, lower-case hex.
     pub id: String,
     pub created_at: u64,
     /// The stored versions of the kind 0, the current one included, so never 0.
     pub versions: NonZeroU64,
+    /// The content of the event as signed, a JSON text; null at a level that does not keep it.
     pub content: Option<String>,
     pub level: Stored,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorEvents {
+    /// The stored events that the key signed.
     pub total: u64,
+    /// The oldest `created_at` of the events of the key, in Unix seconds.
     pub first_created_at: u64,
+    /// The newest `created_at` of the events of the key, in Unix seconds.
     pub last_created_at: u64,
 }
 
@@ -107,6 +112,7 @@ pub struct AuthorMarked {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindEvents {
+    /// The kind number.
     pub kind: u16,
     pub events: u64,
     /// The level at which the newest of these events is stored; null when a prune took that event.
@@ -139,13 +145,15 @@ pub struct FoundOn {
 pub struct AuthorRank {
     /// The scaled rank, 0 to 100.
     pub rank: u8,
+    /// The share of the ranking mass that the key holds, 0 to 1.
     pub score: f64,
     /// 1: the largest score of the run.
     pub position: u32,
     pub run: AuthorRankRun,
 }
 
-/// The run: its cut, its seeds and the coverage of its graph (`rank_runs`, docs/spec/statistics.md#rank).
+// docs/spec/statistics.md#rank.
+/// The run: its cut, its seeds and the coverage of its graph (`rank_runs`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AuthorRankRun {
     pub run: u32,
@@ -155,17 +163,21 @@ pub struct AuthorRankRun {
     pub seeds: Vec<String>,
     /// SHA-256 of the concatenated seed keys in that order, hex.
     pub seeds_hash: String,
+    /// The keys of the graph.
     pub nodes: u32,
     /// The nodes whose follow list at the cut has known tags.
     pub listed: u32,
     /// The nodes with no out-edge.
     pub dangling: u32,
+    /// The follows between the keys of the graph.
     pub edges: u64,
+    /// The passes that the run made over the graph.
     pub passes: u16,
+    /// The run ended because the scores no longer moved, not at the limit of passes.
     pub converged: bool,
 }
 
-/// Why an author has no rank.
+/// Why an author has no rank. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum RankState {
     /// `[rank] seeds` is empty.
@@ -187,31 +199,39 @@ pub enum RankState {
 pub struct AuthorCounts {
     /// `YYYY-MM-DD`.
     pub as_of: String,
+    /// The authors whose current follow list names the key.
     pub followers: Option<u64>,
     /// The current public kind 10000 lists that name the key.
     pub muted_by: Option<u64>,
+    /// The reports that name the key.
+    #[schemars(title = "Reports received")]
     pub reports_recd: Option<u64>,
+    /// The reports that the key signed.
     pub reports_sent: Option<u64>,
     /// Every kind 1 event.
     pub notes: Option<u64>,
     /// The part of `notes` that answers another event.
     pub replies: Option<u64>,
+    /// The reactions to the events of the key.
+    #[schemars(title = "Reactions received")]
     pub reactions_recd: Option<u64>,
     /// Null as well when the key has no stored event.
     pub first_created_at: Option<u64>,
 }
 
-/// The follows that the author gained and lost since a day (`follow_span`); only the stored versions of its kind 3
+/// The followers that the author gained and lost since a day (`follow_span`); only the stored versions of a kind 3
 /// count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct FollowsChange {
     /// `YYYY-MM-DD`.
     pub since: String,
+    /// The keys that the author follows now and did not follow then.
     pub gained: u64,
+    /// The keys that the author followed then and does not follow now.
     pub lost: u64,
 }
 
-/// The marker of a relay in a kind 10002 (NIP-65); `""` is no marker: read and write.
+/// The marker of a relay in a kind 10002 (NIP-65); `""` is no marker: read and write. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub enum Marker {
     #[serde(rename = "")]
@@ -222,7 +242,7 @@ pub enum Marker {
     Write,
 }
 
-/// Why `share` is null, in the order of the outbox check: the first that holds.
+/// Why `share` is null, in the order of the outbox check: the first that holds. An open list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum OutboxReason {
@@ -244,7 +264,8 @@ pub enum OutboxReason {
     BelowRetention,
 }
 
-/// One relay of the current `relay_list` as given; `DeclaredRelay::try_from` checks the outbox check against its
+// docs/spec/api.md#res-author.
+/// One relay of the current relay list of the author. A null count, a count of 0 and a null share each come with their
 /// reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct DeclaredRelayFields {
@@ -263,8 +284,9 @@ pub struct DeclaredRelayFields {
     pub declared_since: Option<u64>,
 }
 
-/// One relay of the current `relay_list` whose counts are never a bare 0 or a bare null: a null count, a count of 0
-/// and a null share each come with the reason of the table of docs/spec/api.md#res-author.
+// docs/spec/api.md#res-author.
+/// One relay of the current relay list of the author. A null count, a count of 0 and a null share each come with their
+/// reason.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(try_from = "DeclaredRelayFields", into = "DeclaredRelayFields")]
 pub struct DeclaredRelay(DeclaredRelayFields);

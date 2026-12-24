@@ -2,6 +2,7 @@
 //! as the `cite` line prints it.
 
 use bigbrotr_core::doc::ProblemField;
+use bigbrotr_core::time::{Date, DayOrMonth};
 
 use crate::ReadError;
 use crate::denominator::{month_name, month_of};
@@ -24,6 +25,18 @@ pub enum When {
 }
 
 impl When {
+    /// A day `2026-11-28` or a month `2026-11`, the two forms of a statistic (docs/spec/api.md#time-values).
+    pub fn parse(text: &str) -> Result<When, String> {
+        When::of(DayOrMonth::parse(text)?)
+    }
+
+    pub fn of(period: DayOrMonth) -> Result<When, String> {
+        match period {
+            DayOrMonth::Day(day) => day_number(day).map(When::Day),
+            DayOrMonth::Month(first) => day_number(first).map(|day| When::Month(month_of(day))),
+        }
+    }
+
     fn is_valid(self) -> bool {
         match self {
             When::Day(_) => true,
@@ -108,6 +121,17 @@ impl Range {
             month_of(to),
         )
     }
+}
+
+/// The insert day of `as_of`, `2026-12-09`, in days since 1970-01-01.
+pub fn insert_day(text: &str) -> Result<u16, String> {
+    let day = Date::parse_day(text).ok_or("not an insert day 2026-12-09")?;
+    day_number(day)
+}
+
+/// The days since 1970-01-01 of a day that the statistics can hold.
+pub fn day_number(day: Date) -> Result<u16, String> {
+    u16::try_from(day.days()).map_err(|_| "not a day from 1970-01-01 to 2149-06-06".to_owned())
 }
 
 /// The page of an answer.
@@ -250,6 +274,34 @@ mod tests {
             When::Month(202_402).last() - When::Month(202_402).first(),
             28
         );
+    }
+
+    // Property: a day and a month read as the period they name, and no other time value is a period of a statistic: seconds,
+    // an instant, a span, `now`, a day before 1970 or after the last day number. Source of truth:
+    // docs/spec/api.md#time-values; the day numbers are `date -u -d <day> +%s` / 86400.
+    #[test]
+    fn day_or_month() {
+        assert_eq!(When::parse("2026-11-28"), Ok(When::Day(20_785)));
+        assert_eq!(When::parse("2026-11"), Ok(When::Month(202_611)));
+        assert_eq!(When::parse("1970-01-01"), Ok(When::Day(0)));
+        assert_eq!(When::parse("2149-06-06"), Ok(When::Day(u16::MAX)));
+        assert_eq!(insert_day("2026-12-09"), Ok(20_796));
+        for text in [
+            "1795874591",
+            "2026-11-28T14:03:11Z",
+            "24h",
+            "now",
+            "",
+            "1969-12-31",
+            "1969-12",
+            "2149-06-07",
+            "2026-02-30",
+            "2026-13",
+        ] {
+            assert!(When::parse(text).is_err(), "{text}");
+            assert!(insert_day(text).is_err(), "{text}");
+        }
+        assert!(insert_day("2026-11").is_err(), "a month is no insert day");
     }
 
     // Property: a range holds the periods that begin in it: a month belongs to it when its first day does, so a range

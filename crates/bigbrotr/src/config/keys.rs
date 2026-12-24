@@ -3,8 +3,11 @@
 //! file and the hash of a role, `config check` and `schema config` take the keys from here, so a key without a row
 //! exists for none of them.
 
+use std::collections::HashMap;
+
 use bigbrotr_core::Level;
 use bigbrotr_core::url::RelayUrl;
+use serde_json::Value;
 
 use super::kinds::{self, Rule};
 use super::{
@@ -719,7 +722,7 @@ pub(super) fn names(table: &str) -> Vec<&'static str> {
 /// The default of the key at `path` as the file writes it, with no quotes; `None` for a path that is no key of `KEYS`
 /// and for `memory`, which has no default.
 pub(super) fn default_text(path: &str) -> Option<String> {
-    let text = value(path, &Config::default())?;
+    let text = value(path, super::defaults())?;
     Some(text.trim_matches('"').to_owned())
 }
 
@@ -727,6 +730,14 @@ pub(super) fn default_text(path: &str) -> Option<String> {
 pub(super) fn value(path: &str, config: &Config) -> Option<String> {
     let key = KEYS.iter().find(|k| k.path() == path)?;
     (key.write)(config)
+}
+
+/// The value of `key` in `config` as JSON, in the words of the file; `null` for a key that is not set.
+pub(super) fn json(key: &Key, config: &Config) -> Value {
+    let line = (key.write)(config).map(|text| format!("value = {text}"));
+    line.and_then(|line| toml::from_str::<HashMap<String, Value>>(&line).ok())
+        .and_then(|mut table| table.remove("value"))
+        .unwrap_or_default()
 }
 
 /// Whether the service `service` reads the key at `path`; the whole file (`None`) reads every key.
@@ -737,7 +748,7 @@ pub(super) fn reads(service: Option<Service>, path: &str) -> bool {
 /// A string of TOML. JSON writes a subset of its basic strings for every text without the character DEL, which no value
 /// of a checked file holds.
 fn string(text: &str) -> String {
-    serde_json::Value::from(text).to_string()
+    Value::from(text).to_string()
 }
 
 fn list<'a>(items: impl Iterator<Item = &'a str>) -> String {

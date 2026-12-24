@@ -29,8 +29,8 @@ pub struct DeletionComplianceDoc {
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
-    /// The months that a removal of their source kept as they were (docs/spec/statistics.md#month-kept); `[]` when
-    /// none.
+    // docs/spec/statistics.md#month-kept.
+    /// The months that a removal of their source kept as they were; `[]` when none.
     pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,

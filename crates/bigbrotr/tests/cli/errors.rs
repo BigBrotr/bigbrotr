@@ -51,9 +51,10 @@ async fn engine_down_names_address_and_cause() {
     let no_pg = format!("postgres://bigbrotr:pw-marker@{at}/{}", db.name());
     let file = example();
     let status = ["status", "-c", file.as_str()];
+    let event = ["event", EVENT, "-c", file.as_str()];
     std::thread::scope(|s| {
         for (args, ch, pg, engine) in [
-            (&["event", EVENT][..], &no_ch, &pg, "clickhouse"),
+            (&event[..], &no_ch, &pg, "clickhouse"),
             (&["doctor"], &no_ch, &pg, "clickhouse"),
             // Status needs PostgreSQL alone.
             (&status, &ch, &no_pg, "postgres"),

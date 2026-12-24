@@ -3,6 +3,7 @@
 use bigbrotr_core::doc::KindsDoc;
 
 use super::form::{Columns, or_dash, table, word};
+use super::inert::inert_line;
 use crate::cli::Style;
 
 pub(crate) fn kinds(doc: &KindsDoc, style: &Style) -> String {
@@ -18,8 +19,8 @@ pub(crate) fn kinds(doc: &KindsDoc, style: &Style) -> String {
             let marks: Vec<&str> = i.marks.iter().map(|m| m.as_str()).collect();
             vec![
                 kinds,
-                or_dash(i.name.as_deref(), str::to_owned),
-                or_dash(i.nip.as_deref(), str::to_owned),
+                or_dash(i.name.as_deref(), inert_line),
+                or_dash(i.nip.as_deref(), inert_line),
                 i.family.as_str().to_owned(),
                 or_dash(i.class, |class| word(&class)),
                 word(&i.level),

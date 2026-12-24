@@ -17,13 +17,14 @@ use super::progress::{self, Bar};
 use super::stop::Stop;
 use crate::{Error, Store, ch_error};
 
-/// `bigbrotr.scrub/1` (docs/spec/api.md#documents).
+// docs/spec/api.md#documents.
+/// `bigbrotr.scrub/1`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ScrubDoc {
     pub format: ScrubFormat,
     /// No bad row.
     pub ok: bool,
-    /// Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore (v0.3).
+    /// Whether a person may stop the run, and what a stop leaves; absent in the sample of a restore.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     /// The rows checked.

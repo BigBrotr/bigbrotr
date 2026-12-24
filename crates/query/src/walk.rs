@@ -18,6 +18,7 @@ mod estimate;
 mod marks;
 mod seen;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -53,6 +54,11 @@ pub(crate) const TERMS: u16 = 502;
 /// buffering and blocks of one granule, a read in key order stops near its last row, never reading the whole kind. The
 /// profile `bb_public` has them for the user who may set none (`Query::settings`).
 const IN_ORDER: &str = "SETTINGS read_in_order_use_buffering = 0, max_block_size = 1024";
+/// The most bytes of the events of a page, as JSON (start value, docs/spec/api.md#pagination): serve holds a page until
+/// its client has read it.
+const PAGE_BYTES: u64 = 1 << 20;
+/// The bytes of an item beside its content and its tags, at most.
+const ITEM_BYTES: u64 = 512;
 /// The steps of `log_comment`: `query <plan> estimate` and `query <plan> read`.
 const ESTIMATE: &str = "estimate";
 const READ: &str = "read";
@@ -66,9 +72,23 @@ const FINAL: &str = "SETTINGS do_not_merge_across_partitions_select_final = 1";
 pub(crate) trait Item: clickhouse::RowOwned + clickhouse::RowRead {
     /// The columns of the row, read from `events AS e`.
     const COLUMNS: &'static str;
+    /// Whether a statement ends at the bytes that it may give. Its rows are then the first ones, at least one.
+    const IS_CUT: bool;
     fn created_at(&self) -> u64;
     /// Lower-case hex.
     fn id(&self) -> &str;
+    /// Its bytes on a page.
+    fn bytes(&self) -> u64;
+    /// The rows that its statement found, also those behind the end.
+    fn found(&self) -> u64;
+
+    /// The position of this row on its page.
+    fn key(&self) -> Result<Key, ReadError> {
+        Ok(Key {
+            at: self.created_at(),
+            id: event_id(self.id())?,
+        })
+    }
 }
 
 /// One body as a page gives it.
@@ -84,6 +104,8 @@ pub(crate) struct Body {
     level: String,
     /// The insert day.
     ins: u16,
+    bytes: u64,
+    found: u64,
 }
 
 /// What an item of a page has beside its body.
@@ -97,24 +119,24 @@ impl Item for Body {
     const COLUMNS: &'static str = "lower(hex(e.id)) AS id, lower(hex(e.pubkey)) AS pubkey, e.kind AS kind, \
         e.created_at AS created_at, e.tags AS tags, if(e.level = 'full', e.content, NULL) AS content, \
         if(e.level = 'meta', NULL, lower(hex(e.sig))) AS sig, toString(e.level) AS level, \
-        e.ins AS ins";
+        e.ins AS ins, \
+        length(toJSONString(e.content)) + length(toJSONString(e.tags)) AS bytes, count() OVER () AS found";
+    const IS_CUT: bool = true;
     fn created_at(&self) -> u64 {
         self.created_at
     }
     fn id(&self) -> &str {
         &self.id
     }
+    fn bytes(&self) -> u64 {
+        self.bytes.saturating_add(ITEM_BYTES)
+    }
+    fn found(&self) -> u64 {
+        self.found
+    }
 }
 
 impl Body {
-    /// The position of this body on its page.
-    pub(crate) fn key(&self) -> Result<Key, ReadError> {
-        Ok(Key {
-            at: self.created_at,
-            id: event_id(&self.id)?,
-        })
-    }
-
     /// The item of a page: `lean` has no content, `meta` neither tags nor signature
     /// (docs/spec/api.md#conventions).
     pub(crate) fn item(
@@ -162,11 +184,55 @@ pub(crate) struct Id {
 impl Item for Id {
     const COLUMNS: &'static str =
         "lower(hex(e.id)) AS id, e.created_at AS created_at, e.kind AS kind";
+    const IS_CUT: bool = false;
     fn created_at(&self) -> u64 {
         self.created_at
     }
     fn id(&self) -> &str {
         &self.id
+    }
+    fn bytes(&self) -> u64 {
+        0
+    }
+    fn found(&self) -> u64 {
+        0
+    }
+}
+
+/// The bodies of a batch that its page has room for.
+struct Fetched<T> {
+    /// In page order.
+    rows: Vec<T>,
+    /// The batch has more of them.
+    is_cut: bool,
+}
+
+/// What the reads that follow a batch say of it.
+struct Decided<T> {
+    /// The bodies of the page.
+    rows: Vec<T>,
+    /// The position after what is decided; `None` when the page has no room for the first body.
+    last: Option<Key>,
+    /// The rows of the batch that were read.
+    n: usize,
+    /// They have more bodies than the page has room for.
+    is_cut: bool,
+}
+
+impl<T: Item> Decided<T> {
+    /// `groups`: the rows of the batch that `fetched` was read for.
+    fn of(fetched: Fetched<T>, groups: &[Group]) -> Result<Decided<T>, ReadError> {
+        let Fetched { rows, is_cut } = fetched;
+        Ok(Decided {
+            last: if is_cut {
+                rows.last().map(Item::key).transpose()?
+            } else {
+                groups.last().map(end_of)
+            },
+            rows,
+            n: groups.len(),
+            is_cut,
+        })
     }
 }
 
@@ -259,9 +325,7 @@ fn current<'v>(versions: &'v [Version], arrivals: &HashMap<String, i64>) -> Vec<
     let mut best: HashMap<Coordinates, &Version> = HashMap::new();
     for v in versions.iter().filter(|v| v.competes(arrivals)) {
         // ids are lower-case hex of one length: their text order is their byte order
-        let wins = |b: &Version| {
-            (v.created_at, std::cmp::Reverse(&v.id)) > (b.created_at, std::cmp::Reverse(&b.id))
-        };
+        let wins = |b: &Version| (v.created_at, Reverse(&v.id)) > (b.created_at, Reverse(&b.id));
         best.entry(v.coordinate())
             .and_modify(|b| {
                 if wins(b) {
@@ -606,8 +670,8 @@ impl Source {
         sql
     }
 
-    /// The newest `n` rows of that range, and the others of the last group of a prefix.
-    /// `settings`: those of a read in key order.
+    /// The newest `n` rows of that range, and the others of the last group of a prefix, with the `settings` of a read
+    /// in key order.
     fn newest(&self, slice: &Slice, start: &Start, n: usize, settings: &str) -> String {
         let id = self.main.id;
         let position = match self.main.pk {
@@ -703,6 +767,10 @@ pub(crate) struct Reads<'q> {
     kept: (u64, Duration),
     /// The position that a walk by `created_at` has reached: each event of the filter up to it was given or is none.
     at: Option<Key>,
+    /// The bytes of the bodies on the page.
+    held: u64,
+    /// The position where the bytes ended a page by `created_at`.
+    full: Option<Key>,
     /// The addresses of the relay of the filter (the relay map), read once.
     relay: Vec<u32>,
     /// What `current_versions` found, read once.
@@ -804,6 +872,8 @@ impl<'q> Reads<'q> {
             spent: 0,
             kept: (0, Duration::ZERO),
             at: None,
+            held: 0,
+            full: None,
             relay: Vec::new(),
             current: None,
             question,
@@ -812,7 +882,8 @@ impl<'q> Reads<'q> {
     }
 
     /// The page of `f` after `page`, newest first, on `path` or on the cheapest ones. A request that a limit of its budget
-    /// ends keeps what it has once its position moved, and `next` goes on from there.
+    /// ends keeps what it has once its position moved, and `next` goes on from there, as after a page that its bytes
+    /// ended.
     pub(crate) async fn by_created_at(
         mut self,
         f: &Filter,
@@ -828,11 +899,15 @@ impl<'q> Reads<'q> {
             let walk = self.walk(f, page, path, Some(limit + 1), |more| rows.extend(more));
             match walk.await {
                 Err(ReadError::QueryTooBroad { .. }) if self.at.is_some() => next = self.at,
-                walked => walked?,
+                walked => {
+                    walked?;
+                    next = self.full;
+                }
             }
         }
         let shown: HashSet<&str> = rows.iter().map(|b| b.id.as_str()).collect();
-        let absent = if limit > 0 && page.is_none() && f.is_of_ids_alone() {
+        let is_whole = limit > 0 && page.is_none() && self.full.is_none();
+        let absent = if is_whole && f.is_of_ids_alone() {
             // The walk read all of them, and proved each miss: an event that arrives now is no part of this page.
             Some(Absent {
                 ids: not_in(&f.ids, &shown).copied().collect(),
@@ -1094,32 +1169,42 @@ impl<'q> Reads<'q> {
                 }
                 let after = start.key();
                 let mut decided = 0;
-                let last = loop {
+                // The position after the rows that are decided, and whether the slice can have more.
+                let (last, has_more) = loop {
                     // The rows of a search are many more than its page lacks.
                     let to = if by_words { decided + n } else { groups.len() };
                     let part = decided..to.min(groups.len());
                     let of = (batch.part(part.clone()), &groups[part]);
                     let read = self.decide(f, way, after, index.as_ref(), of);
-                    let (rows, more) = read.await?;
+                    let Decided {
+                        rows,
+                        last,
+                        n: read,
+                        is_cut,
+                    } = read.await?;
                     have += rows.len();
+                    self.held += rows.iter().map(Item::bytes).sum::<u64>();
                     take(rows);
-                    decided += more;
-                    let last = end_of(&groups[decided - 1]);
-                    self.at = Some(last);
+                    self.at = last.or(self.at);
                     if want.is_some_and(|want| have >= want) {
                         return Ok(());
                     }
-                    if !by_words || decided == groups.len() {
-                        break last;
+                    if is_cut && have > 0 {
+                        self.full = self.at;
+                        return Ok(());
+                    }
+                    decided += read;
+                    if is_cut || !by_words || decided == groups.len() {
+                        break (last, is_cut || decided < groups.len() || is_full);
                     }
                     n = BATCH;
                 };
-                more = decided < groups.len() || is_full;
+                more = has_more;
                 // For a rare match the next statement is longer. A sorted one costs its range whatever its rows; one in
                 // key order costs its rows, so it grows by steps.
                 n = if way.source.is_lazy() { n * 2 } else { BATCH }.min(BATCH);
                 n = want.map_or(n, |want| n.max(want.saturating_sub(have)));
-                if more {
+                if let (true, Some(last)) = (more, last) {
                     start = Start::after(last);
                     // A sorted read reads its whole range with each statement, so each is a slice of its own.
                     if !way.source.is_lazy() {
@@ -1249,8 +1334,7 @@ impl<'q> Reads<'q> {
     }
 
     /// Makes every read that follows the rows of `batch` (their `id_index` rows, their bodies, the sightings of the
-    /// bodies for a `relay` condition), for as many of the rows as fit: the bodies that `f` holds, and how many rows
-    /// are decided.
+    /// bodies for a `relay` condition), for as many of the rows as fit: the bodies that `f` holds.
     async fn decide<T: Item>(
         &mut self,
         f: &Filter,
@@ -1258,8 +1342,9 @@ impl<'q> Reads<'q> {
         after: Option<Key>,
         index: Option<&Look>,
         (batch, groups): (Batch, &[Group]),
-    ) -> Result<(Vec<T>, usize), ReadError> {
+    ) -> Result<Decided<T>, ReadError> {
         let relay = self.relay.clone();
+        let room = self.room();
         // The sightings of the first n rows, for a `relay` condition on the path of another field.
         let has_open_relay = way.path.has_open_relay;
         let seen = |n: usize| has_open_relay.then(|| sightings(&relay, &groups[..n]));
@@ -1268,15 +1353,18 @@ impl<'q> Reads<'q> {
                 let member = Member::Prefix(way.source.main.bytes);
                 let words = self.words(f, way.path.main == Table::Text);
                 let settings = self.q.settings(FINAL);
-                let bodies =
-                    |n: usize| body_reads::<T>(f, after, &words, &locs[..n], &member, settings);
+                let bodies = |n: usize| {
+                    body_reads::<T>(f, after, &words, &locs[..n], &member, (room, settings))
+                };
                 let n = self
                     .fitting(f, groups, |n| {
                         bodies(n).into_iter().chain(seen(n)).collect()
                     })
                     .await?;
-                let rows = self.fetch_bodies(f, &bodies(n)).await?;
-                Ok((self.seen_on_relay(f, rows).await?, n))
+                let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
+                let mut decided = Decided::of(fetched, &groups[..n])?;
+                decided.rows = self.seen_on_relay(f, decided.rows).await?;
+                Ok(decided)
             }
             Batch::Seen(_) => {
                 let ids: Vec<String> = groups.iter().map(|(_, id)| id.clone()).collect();
@@ -1300,10 +1388,12 @@ impl<'q> Reads<'q> {
                         .filter(|l| of.contains(l.idp.as_str()))
                         .cloned()
                         .collect();
-                    body_reads::<T>(f, after, &words, &locs, &Member::Ids(&ids[..n]), settings)
+                    let member = Member::Ids(&ids[..n]);
+                    body_reads::<T>(f, after, &words, &locs, &member, (room, settings))
                 };
                 let n = self.fitting(f, &groups[..n], bodies).await?;
-                Ok((self.fetch_bodies(f, &bodies(n)).await?, n))
+                let fetched = self.fetch_bodies(f, &bodies(n), room).await?;
+                Decided::of(fetched, &groups[..n])
             }
         }
     }
@@ -1464,8 +1554,13 @@ impl<'q> Reads<'q> {
         Ok(current)
     }
 
-    /// The bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`, in page order, each read
-    /// after its own estimate.
+    /// The bytes that the page has left.
+    fn room(&self) -> u64 {
+        PAGE_BYTES.saturating_sub(self.held)
+    }
+
+    /// The bodies of the key ranges of `locs` that `member` takes and `f` holds, after `page`, in page order, up to the
+    /// bytes of the page (`full`), read after the estimate of each statement.
     async fn bodies<T: Item>(
         &mut self,
         f: &Filter,
@@ -1473,13 +1568,17 @@ impl<'q> Reads<'q> {
         locs: &[Loc],
         member: &Member<'_>,
     ) -> Result<Vec<T>, ReadError> {
-        let mut out: Vec<T> = Vec::new();
+        let room = self.room();
         let (words, settings) = (self.words(f, false), self.q.settings(FINAL));
-        for sql in body_reads::<T>(f, page, &words, locs, member, settings) {
-            self.estimate(&sql, f).await?;
-            out.extend(self.fetch::<T>(&sql, f).await?);
+        let reads = body_reads::<T>(f, page, &words, locs, member, (room, settings));
+        for sql in &reads {
+            self.estimate(sql, f).await?;
         }
-        Ok(in_page_order(out))
+        let Fetched { rows, is_cut } = self.fetch_bodies(f, &reads, room).await?;
+        if is_cut {
+            self.full = rows.last().map(Item::key).transpose()?;
+        }
+        Ok(rows)
     }
 
     /// The condition of the search of `f` on a body, after others; `found`: the index has found its id by the words. An id
@@ -1494,17 +1593,41 @@ impl<'q> Reads<'q> {
         })
     }
 
-    /// The rows of `reads`, statements of `body_reads` that `fitting` counted, in page order.
+    /// The rows of `reads`, statements of `body_reads` for `room` that were counted, in page order: the first ones that
+    /// `room` holds. A page with no body yet takes one of any size.
     async fn fetch_bodies<T: Item>(
         &self,
         f: &Filter,
         reads: &[String],
-    ) -> Result<Vec<T>, ReadError> {
-        let mut out: Vec<T> = Vec::new();
+        room: u64,
+    ) -> Result<Fetched<T>, ReadError> {
+        let mut rows: Vec<T> = Vec::new();
+        // Behind the last row of a statement that found more, the others have rows that come too early.
+        let mut end: Option<(Reverse<u64>, String)> = None;
         for sql in reads {
-            out.extend(self.fetch::<T>(sql, f).await?);
+            let of: Vec<T> = self.fetch(sql, f).await?;
+            let is_whole = |last: &&T| last.found() <= u64::try_from(of.len()).unwrap_or(u64::MAX);
+            if let Some(last) = of.last().filter(|last| !is_whole(last)) {
+                let last = (Reverse(last.created_at()), last.id().to_owned());
+                end = Some(end.map_or(last.clone(), |end| end.min(last)));
+            }
+            rows.extend(of);
         }
-        Ok(in_page_order(out))
+        let mut rows = in_page_order(rows);
+        if let Some((at, id)) = &end {
+            rows.retain(|r| (Reverse(r.created_at()), r.id()) <= (*at, id.as_str()));
+        }
+        let (all, mut sum) = (rows.len(), 0u64);
+        let fits = |r: &&T| {
+            sum = sum.saturating_add(r.bytes());
+            sum <= room
+        };
+        let n = rows.iter().take_while(fits).count();
+        rows.truncate(n.max(usize::from(self.held == 0)));
+        Ok(Fetched {
+            is_cut: end.is_some() || rows.len() < all,
+            rows,
+        })
     }
 
     /// Whether `rows` are filtered by `seen_on_relay`: a `relay` condition on a path that is not the relay's own.
@@ -1701,8 +1824,16 @@ fn body_reads<T: Item>(
     words: &str,
     locs: &[Loc],
     member: &Member<'_>,
-    settings: &str,
+    (room, settings): (u64, &str),
 ) -> Vec<String> {
+    let cut = if T::IS_CUT {
+        format!(
+            " WINDOW w AS (ORDER BY e.created_at DESC, e.id ROWS UNBOUNDED PRECEDING) \
+             QUALIFY sum(bytes + {ITEM_BYTES}) OVER w <= {room} OR row_number() OVER w = 1"
+        )
+    } else {
+        String::new()
+    };
     let read = |chunk: &[Loc]| {
         let terms: Vec<String> = chunk
             .iter()
@@ -1735,7 +1866,7 @@ fn body_reads<T: Item>(
             Member::Filter => String::new(),
         };
         format!(
-            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {}{words} \
+            "SELECT {} FROM bigbrotr.events AS e FINAL {member}WHERE ({}) AND {}{words}{cut} \
              ORDER BY created_at DESC, id {settings}",
             T::COLUMNS,
             terms.join(" OR "),

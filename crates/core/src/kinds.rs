@@ -42,8 +42,8 @@ pub struct Line {
     pub marks: &'static [Mark],
 }
 
-/// What a NIP says of a kind: `encrypted`, its content is ciphertext; `restricted`, relays serve it only to a party of
-/// the event.
+/// What sets a kind apart: `encrypted`, its content is ciphertext; `restricted`, relays serve it only to a party of the
+/// event; `text`, a person writes its content to be read. An open list.
 #[derive(
     Clone,
     Copy,
@@ -62,7 +62,7 @@ pub enum Mark {
     Text,
 }
 
-/// The group of a kind, for a readable picture of the traffic.
+/// The group of a kind, for a readable picture of the traffic. An open list.
 #[derive(
     Clone,
     Copy,

@@ -6,7 +6,8 @@ use super::Period;
 use super::headline::Headline;
 use crate::doc::{CountBy, Question};
 
-/// The group of a question on a page: the tokens of docs/spec/web.md#stats-index.
+// The tokens of docs/spec/web.md#stats-index.
+/// The group of a question on a page. An open list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]
@@ -23,7 +24,8 @@ pub enum Theme {
     Money,
 }
 
-/// Which events a count takes (docs/spec/api.md#denominators). The sentence of the question says the same word.
+// docs/spec/api.md#denominators.
+/// Which events a count takes. The sentence of the question says the same word. A closed list.
 #[derive(
     Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
 )]

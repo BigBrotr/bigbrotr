@@ -15,7 +15,8 @@ use bigbrotr_core::{EventId, unix_ms};
 
 use crate::{lock, wire};
 
-/// How a copy left: the method values of the record (docs/spec/collect.md, "Words used in this file").
+// docs/spec/collect.md, "Words used in this file".
+/// How a copy left: the method values of the record.
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Method {
     /// An `EVENT` after the `EOSE` of its subscription.
@@ -24,8 +25,9 @@ pub(crate) enum Method {
     Req,
     /// An id in an `IdList` of a `NEG-MSG`.
     Neg,
-    /// An `EVENT` before the `EOSE` of step 3 of the probe of collect, `REQ {"until": now − 1 h, "limit": 1}`
-    /// (docs/spec/collect.md#class): a measurement, of which collect writes no copy.
+    // docs/spec/collect.md#class.
+    /// An `EVENT` before the `EOSE` of step 3 of the probe of collect, `REQ {"until": now − 1 h, "limit": 1}`: a
+    /// measurement, of which collect writes no copy.
     Probe,
 }
 

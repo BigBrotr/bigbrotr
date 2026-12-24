@@ -9,6 +9,7 @@ use clap::error::ErrorKind;
 
 use super::Cli;
 use crate::alerts;
+use crate::status::roles;
 
 /// What a placeholder of a command can stand for.
 const VALUES: [&str; 14] = [
@@ -331,11 +332,11 @@ fn exist_where_printed() {
         for (rule, value) in [
             ("RoleDown", format!("{role} status row 40 s old")),
             ("RoleDown", format!("{role} restarted 4 times in 10 min")),
-            ("RoleDown", format!("{role} {}", alerts::NO_ROW)),
-            ("RoleDown", format!("{role}{}700 s", alerts::LATE)),
-            ("RoleLate", format!("{role}{}40 s, census", alerts::LATE)),
+            ("RoleDown", format!("{role} {}", roles::NO_ROW)),
+            ("RoleDown", format!("{role}{}700 s", roles::LATE)),
+            ("RoleLate", format!("{role}{}40 s, census", roles::LATE)),
         ] {
-            let fix = alerts::role_fix(rule, &value);
+            let fix = roles::role_fix(alerts::said(), rule, &value);
             assert!(fix.iter().any(|c| c.contains(role)), "{value}: {fix:?}");
             for command in fix {
                 assert!(!command.contains('<'), "{value}: {command}");

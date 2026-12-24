@@ -23,8 +23,9 @@ pub struct KindsDoc {
 /// One kind, or the kinds of one line of the registry with one class and one storage level.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct KindItem {
+    /// The first kind number of the item.
     pub kind_min: u16,
-    /// Included; equal to `kind_min` for one kind.
+    /// The last kind number of the item, included; equal to `kind_min` for one kind.
     pub kind_max: u16,
     /// The name of the kind in its NIP, in lower case; null for a kind that no line of the registry names.
     pub name: Option<String>,
@@ -36,6 +37,7 @@ pub struct KindItem {
     /// The level at which the running configuration stores the kind; `skip`: it is not collected. The level of a stored
     /// event is in its own document.
     pub level: Level,
+    /// What sets the kind apart for this installation; `[]` for most kinds.
     pub marks: Vec<Mark>,
 }
 

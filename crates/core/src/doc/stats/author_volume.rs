@@ -15,16 +15,16 @@ pub struct AuthorVolumeDoc {
     pub format: AuthorVolumeFormat,
     pub meaning: AuthorVolumeMeaning,
     pub params: ByParams,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<AuthorVolume>>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
     pub missing: Missing,
     #[serde(flatten)]
     pub complete: Complete,
-    /// The months of the answer that a removal of their source kept as they were (docs/spec/statistics.md#month-kept);
-    /// `[]` when none.
+    // docs/spec/statistics.md#month-kept.
+    /// The months of the answer that a removal of their source kept as they were; `[]` when none.
     pub kept: Vec<KeptMonth>,
     #[serde(flatten)]
     pub citation: Citation,
@@ -47,6 +47,8 @@ pub struct AuthorVolume {
     pub as_of: String,
     #[serde(flatten)]
     pub group: KindGroup,
+    /// The authors with an event of the group in the month.
+    #[schemars(title = "Authors")]
     pub authors: u64,
     /// Their events of the group.
     pub events: u64,
@@ -65,8 +67,11 @@ pub struct AuthorVolume {
 /// The authors with `events_min` to `events_max` events of the group, both included.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct VolumeBucket {
+    /// The fewest events of an author of the bucket.
     pub events_min: u64,
+    /// The most events of an author of the bucket.
     pub events_max: u64,
+    /// The authors of the bucket.
     pub authors: u64,
     /// Their events of the group.
     pub events: u64,

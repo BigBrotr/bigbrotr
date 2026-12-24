@@ -310,6 +310,8 @@ mod tests {
                 "prune/",
                 "scrub/",
                 "key/",
+                "stats/stats",
+                "stats/first",
             ]
             .iter()
             .any(|n| screen.name.starts_with(n));

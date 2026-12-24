@@ -38,7 +38,7 @@ pub enum EventSort {
 }
 
 impl EventSort {
-    const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
+    pub const ALL: [EventSort; 2] = [EventSort::CreatedAt, EventSort::ArrivedMs];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -100,7 +100,8 @@ impl Bound {
 pub struct Filter {
     /// In the order of the request, as `coordinates`: `not_found` keeps it.
     pub ids: Vec<EventId>,
-    /// The current version of each coordinate (docs/spec/data.md#current-state).
+    // docs/spec/data.md#current-state.
+    /// The current version of each coordinate.
     pub coordinates: Vec<Coordinate>,
     pub authors: Vec<PubKey>,
     pub kinds: Vec<u16>,

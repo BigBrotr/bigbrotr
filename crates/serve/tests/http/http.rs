@@ -23,20 +23,13 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common::{Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
+use crate::api::{answer, in_time};
+use crate::common::{ANSWER, Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
 
 /// The insert day of the fixture: 2026-11-28.
 const INS: i32 = 20_785;
 const AUTHOR: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const MISSING: &str = "eeeeeeeeeeeeeeee00000000000000000000000000000000000000000000000e";
-
-/// The budget of a test whose property is an answer: the rows of the operator, and the longest time that `reader` may set
-/// for a statement (`max_execution_time`, migrations/clickhouse/0001_record.sql). While a disk sync stalls, the whole
-/// shared server waits, and `Budget::OPERATOR` gives a request 10 s.
-const ANSWER: Budget = Budget {
-    max_time: Duration::from_secs(3_600),
-    ..Budget::OPERATOR
-};
 
 /// Three events of one author, one second apart, with their locators.
 async fn events(db: &TempDb) {
@@ -361,6 +354,11 @@ async fn problem_types() {
         .await
         .unwrap();
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
+    // no search runs before the end of the build of the text index
+    let building = "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', \
+        now(), '{\"text_index\": {\"state\": \"building\", \"progress\": 41, \"kinds\": [[1, 1]], \"stop\": null}}')";
+    db.postgres().batch_execute(building).await.unwrap();
+    answers.push(get(addr, "/v1/probe/events?kinds=1&search=nostr").await);
     // the engine refuses a read of a table that is gone
     let gone = "DROP TABLE events SYNC";
     db.clickhouse().query(gone).execute().await.unwrap();
@@ -398,7 +396,13 @@ async fn problem_types() {
             Some("authorization, cookie, accept-encoding, origin"),
             "{name}"
         );
-        let waits = ["rate-limited", "index-incomplete", "busy"].contains(&name);
+        let waits = [
+            "rate-limited",
+            "index-incomplete",
+            "search-building",
+            "busy",
+        ]
+        .contains(&name);
         assert_eq!(answer.header("retry-after").is_some(), waits, "{name}");
         let wait = doc["retry_after_s"].as_u64().map(|s| s.to_string());
         assert_eq!(answer.header("retry-after"), wait.as_deref(), "{name}");
@@ -412,13 +416,9 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // no answer has these types yet: there is no text index, no ranking and no route of a statistic
+    // no answer has these types yet: there is no ranking and no route of a statistic
     let mut documented = documented_types();
-    for (later, status) in [
-        ("search-building", 503),
-        ("rank-unavailable", 503),
-        ("statistics-unavailable", 503),
-    ] {
+    for (later, status) in [("rank-unavailable", 503), ("statistics-unavailable", 503)] {
         assert!(
             documented.remove(&(later.to_owned(), status)),
             "{later} has no row"
@@ -521,7 +521,7 @@ async fn etag_304() {
 
 /// Every log line of the process as JSON text, at every level: one subscriber for the binary, because tracing asks
 /// each callsite once which subscriber wants it.
-fn log() -> Arc<Mutex<Vec<u8>>> {
+pub(crate) fn log() -> Arc<Mutex<Vec<u8>>> {
     #[derive(Clone)]
     struct Lines(Arc<Mutex<Vec<u8>>>);
     impl Write for Lines {
@@ -663,47 +663,44 @@ async fn log_has_route_template() {
     }
 }
 
-// Property: a filter as parameters and as a JSON body gives one page and one cursor, on the engines. Source of truth:
-// docs/spec/api.md#query-encoding (a tag value with a comma stays one value) and the three rows of the fixture.
+// Property (`http::post_equals_get`): a filter as parameters and as a JSON body gives one page: the same items, `next` and
+// `plan`. Source of truth: docs/spec/api.md#query-encoding (a tag value with a comma stays one value) and the three rows
+// of the fixture.
 #[tokio::test]
-async fn get_and_post_ask_the_same() {
+async fn post_equals_get() {
     let db = TempDb::new().await;
     events(&db).await;
-    let addr = start(
-        app(&db).await,
-        Routes::default().public(__path_list, list),
-        Pages::default(),
-    )
-    .await;
-    let id = |i: u8| format!("{i:064x}");
-    let post = async |target: &str, body: &str| send(addr, "POST", target, &[], body).await;
+    let addr = start(app(&db).await, http::api(), Pages::default()).await;
+    let ids = |page: &Value| -> Vec<Value> {
+        let items = page["items"].as_array().unwrap().iter();
+        items.map(|item| item["event"]["id"].clone()).collect()
+    };
+    let id = |i: u8| json!(format!("{i:064x}"));
+    let post = async |target: &str, body: &str| {
+        in_time(async || send(addr, "POST", target, &[], body).await).await
+    };
 
-    let first = get(addr, "/v1/probe/events?%23t=a,b&limit=2").await.ok();
-    assert_eq!(first["ids"], json!([id(3), id(2)]));
+    let first = answer(addr, "/v1/events?%23t=a,b&limit=2").await.ok();
+    assert_eq!(ids(&first), [id(3), id(2)]);
     let body = r##"{"#t":["a,b"],"limit":2}"##;
-    assert_eq!(post("/v1/probe/events", body).await.ok(), first);
+    assert_eq!(post("/v1/events/query", body).await.ok(), first);
 
     let next = first["next"].as_str().unwrap();
-    let rest = get(addr, &format!("/v1/probe/events?%23t=a,b&cursor={next}")).await;
-    assert_eq!(rest.ok()["ids"], json!([id(1)]));
-    let rest = post(
-        &format!("/v1/probe/events?cursor={next}"),
-        r##"{"#t":["a,b"]}"##,
-    )
-    .await;
-    assert_eq!(rest.ok()["ids"], json!([id(1)]));
+    let rest = answer(addr, &format!("/v1/events?%23t=a,b&cursor={next}")).await;
+    let rest = rest.ok();
+    assert_eq!((ids(&rest), &rest["next"]), (vec![id(1)], &Value::Null));
+    let target = format!("/v1/events/query?cursor={next}");
+    assert_eq!(post(&target, r##"{"#t":["a,b"]}"##).await.ok(), rest);
 
-    assert_eq!(
-        get(addr, "/v1/probe/events?%23t=a&%23t=b").await.ok()["ids"],
-        json!([])
-    );
+    let split = answer(addr, "/v1/events?%23t=a&%23t=b").await.ok();
+    assert_eq!(ids(&split), Vec::<Value>::new());
     for (target, body) in [
-        ("/v1/probe/events?limit=1", "{}"),
-        ("/v1/probe/events?cursor=a&cursor=b", "{}"),
-        ("/v1/probe/events?cursor=", "{}"),
-        ("/v1/probe/events", "[]"),
-        ("/v1/probe/events", "{\"kinds\":[1]} {}"),
-        ("/v1/probe/events", ""),
+        ("/v1/events/query?limit=1", "{}"),
+        ("/v1/events/query?cursor=a&cursor=b", "{}"),
+        ("/v1/events/query?cursor=", "{}"),
+        ("/v1/events/query", "[]"),
+        ("/v1/events/query", "{\"kinds\":[1]} {}"),
+        ("/v1/events/query", ""),
     ] {
         let answer = post(target, body).await;
         assert_eq!(answer.status, 400, "{target} {body}: {}", answer.text());
@@ -849,7 +846,7 @@ async fn errors_of_the_router() {
         Document(json!({ "n": n }))
     }
     #[utoipa::path(get, path = "/v1/probe/conflict")]
-    async fn conflict() -> StatusCode {
+    async fn conflict() -> impl axum::response::IntoResponse {
         StatusCode::CONFLICT
     }
     let log = log();

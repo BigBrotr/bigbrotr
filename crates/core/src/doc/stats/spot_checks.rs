@@ -73,7 +73,8 @@ impl TryFrom<SpotChecksDocFields> for SpotChecksDoc {
     }
 }
 
-/// The read parameters of `spot-checks` (docs/spec/api.md#res-stats).
+// docs/spec/api.md#res-stats.
+/// The read parameters of `spot-checks`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpotChecksParams {
     /// A rate needs at least this many classified answers (`served + not_served`); start value 20.
@@ -104,8 +105,11 @@ impl PageItem for SpotChecks {
 /// The answers of the id checks of one claim. `not_checkable` is beside them and never enters a rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SpotCheckCounts {
+    /// The answers with the event.
     pub served: u64,
+    /// The answers without the event.
     pub not_served: u64,
+    /// The answers that say nothing: the relay was not reached or refused.
     pub not_checkable: u64,
 }
 

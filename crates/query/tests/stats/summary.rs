@@ -3,9 +3,11 @@
 
 use super::*;
 
-/// Rows of the log: the insert day, the headline, the first day of its period, the value, and the relays that covered
+/// A row of the log: the insert day, the headline, the first day of its period, the value, and the relays that covered
 /// the month of those collected.
-async fn shown(db: &TempDb, rows: &[(&str, &str, &str, f64, (u32, u32))]) {
+type Shown<'a> = (&'a str, &'a str, &'a str, f64, (u32, u32));
+
+async fn shown(db: &TempDb, rows: &[Shown<'_>]) {
     let rows = rows
         .iter()
         .map(|(day, name, start, value, (covered, collected))| {

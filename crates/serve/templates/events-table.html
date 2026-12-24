@@ -1,0 +1,9 @@
+<table class="tbl rows wide"><thead><tr>{% if is_by_arrival %}<th>Arrived <code>arrived_ms</code> <span class="unit">(UTC)</span></th>{% endif %}<th><code>created_at</code> <span class="unit">(UTC)</span></th>{% if has_kind %}<th>Kind</th>{% endif %}{% if has_author %}<th>Author</th>{% endif %}<th>Content</th><th>Level</th><th>Id</th></tr></thead><tbody>
+  {%- for row in rows -%}
+  <tr>
+  {%- if let Some(arrived) = row.arrived %}<td class="lead"><span class="d">{{ arrived }}</span></td><td data-k="created_at (UTC)"><span class="d">{{ row.created_at }}</span></td>{% else %}<td class="lead"><span class="d">{{ row.created_at }}</span></td>{% endif %}
+  {%- if has_kind %}<td class="r"><a href="/kinds/{{ row.kind }}"><span class="d">{{ row.kind }}</span></a>{% if !row.kind_name.is_empty() %} <span class="unit">{{ row.kind_name }}</span>{% endif %}</td>{% endif %}
+  {%- if has_author %}<td data-k="author">{% if let Some(author) = row.author %}<a href="{{ author.path() }}"><span class="d" title="{{ author.npub }}">{{ author.short() }}</span></a>{% endif %}</td>{% endif -%}
+  <td class="w br"><span class="say">{% match row.content %}{% when Shown::Text(text) %}<span class="stranger" lang="">{{ text }}</span>{% when Shown::Not(why) %}<span class="muted">{{ why }}</span>{% endmatch %}</span></td><td data-k="level"><span class="d">{{ row.level }}</span>{% for mark in row.marks %}<span class="unit">&nbsp;· {{ mark }}</span>{% endfor %}</td><td data-k="id"><a href="/events/{{ row.id }}">{{ fmt::short_id(row.id) }}</a></td></tr>
+  {%- endfor -%}
+  </tbody></table>

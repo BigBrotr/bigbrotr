@@ -14,8 +14,7 @@ mod rank {
 
     use bigbrotr_core::PubKey;
     use bigbrotr_core::rank::{
-        Edge, Graph, GraphError, NotConverged, OutGraph, Scores, Source, Stop, WALKS, power, scale,
-        walks,
+        Edge, Graph, GraphError, NotConverged, OutGraph, Scores, Source, Stop, WALKS, scale, walks,
     };
     use sha2::{Digest, Sha256};
 
@@ -30,6 +29,11 @@ mod rank {
 
     fn threads(n: usize) -> NonZeroUsize {
         NonZeroUsize::new(n).unwrap()
+    }
+
+    /// The computation that nothing ends early.
+    fn power(graph: &Graph, stop: Stop, threads: NonZeroUsize) -> Result<Scores, NotConverged> {
+        bigbrotr_core::rank::power(graph, stop, threads, || true)
     }
 
     /// SplitMix64, written apart from the one of `core::rank`: the generator of tests/data/rank_reference.py.
@@ -567,6 +571,36 @@ mod rank {
             few,
             walks(&graph, source(11), 412, number(3), threads(1)).unwrap()
         );
+    }
+
+    /// Property: a caller ends the computation between two passes: `go_on` is asked once before each pass, no pass runs
+    /// after its first `false`, and the answer has no scores. Source of truth: the calls counted here.
+    #[test]
+    fn stops_between_two_passes() {
+        let graph = graph(3, &[(0, 1), (1, 0), (1, 2)], &[0]);
+        let mut asked = 0;
+        let ended = bigbrotr_core::rank::power(&graph, Stop::RUN, threads(2), || {
+            asked += 1;
+            asked <= 4
+        });
+        assert_eq!(ended.unwrap_err().passes, 4);
+        assert_eq!(asked, 5);
+    }
+
+    /// Property: the position of a node: the largest score first, equal scores by node number. Source of truth: the
+    /// scores written here (docs/spec/statistics.md#rank, "ties by pubkey ascending").
+    #[test]
+    fn order_of_the_nodes() {
+        let of = |scores: &[f64]| {
+            let run = Scores {
+                scores: scores.to_vec(),
+                passes: 1,
+                l1: 0.0,
+            };
+            run.order()
+        };
+        assert_eq!(of(&[0.1, 0.3, 0.0, 0.3, 0.3, 0.0]), [1, 3, 4, 0, 2, 5]);
+        assert_eq!(of(&[]), Vec::<u32>::new());
     }
 
     /// The walks from one key estimate the power iteration from that key: the mean score of 100 runs of 10,000 walks

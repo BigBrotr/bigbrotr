@@ -10,6 +10,7 @@ mod date;
 mod deploy;
 mod doc;
 mod event;
+mod heartbeat;
 mod host;
 mod https;
 mod init;
@@ -198,7 +199,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
             let doc = alerts::AlertRulesDoc::new();
             out.document(&doc, |_| render::reference::alert_rules(&doc))
         }
-        Command::Schema(SchemaCmd::Openapi) => Failure::unbuilt("schema openapi").print(out),
+        Command::Schema(SchemaCmd::Openapi) => out.raw(&bigbrotr_serve::http::api().openapi()),
         Command::Store(StoreCmd::Ops(OpsCmd::Prune(args))) => prune::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Restore(args))) => restore::command(args, global, out),
         Command::Store(StoreCmd::Ops(OpsCmd::Backup(BackupCmd::List { from, page, facts }))) => {
@@ -230,7 +231,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         // The commands below read their arguments, refuse what no retry can change, and say that this build does not
         // run them yet; the work of each is the issue named on its line.
         Command::Relay(RelayCmd::Sync(args)) => relay::sync(&args, out),
-        Command::Event(args) => event::command(&args, out),
+        Command::Event(args) => event::command(&args, global, out),
         Command::Relay(RelayCmd::List(args)) => relay::list(&args, global, out),
         Command::Relay(RelayCmd::Show(args)) => relay::show(&args, global, out),
         Command::Relay(RelayCmd::Add(args)) => relay::add(&args, global, out),
@@ -248,6 +249,7 @@ fn run(command: Command, global: &Global, out: &Out) -> u8 {
         Command::Author(args) => read::author(&args, global, out),
         Command::Coverage(args) => read::coverage(&args, global, out),
         Command::Query(args) => read::query(&args, global, out),
+        Command::Meta => read::meta(global, out),
         Command::Kinds(args) => read::kinds(&args, global, out),
         Command::Stats(args) => read::stats(&args, global, out),
         Command::Jobs(JobsCmd::Io(cmd)) => transfer::command(cmd, global, out),
@@ -271,7 +273,7 @@ fn config_check(
     let mut checked = config::check(path, date::today(), seeds.clone());
     checked.key_files(&env);
     let around = around::compare(&mut checked, &env, root);
-    let (setup, secret_files) = config::setup_gaps(&env);
+    let (setup, secret_files) = config::setup_gaps(&env, config::rank::ranks(&checked));
     let setup = setup.iter().map(render::form::gap).collect();
     if !checked.errors.iter().any(|f| f.rule == config::NO_FILE) {
         checked.errors.extend(secret_files);
@@ -382,8 +384,8 @@ fn with_file(
 ) -> StoreCmd {
     use bigbrotr_store::ops::OpsCmd;
     use bigbrotr_store::ops::backup::BackupCmd;
+    let doctor = matches!(cmd, StoreCmd::Ops(OpsCmd::Doctor { .. }));
     if let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = &mut cmd {
-        facts.setup = Some(config::setup_gaps(deploy::env::variable).0);
         facts.folders = deploy::wrong_folders(&global.config);
         facts.file = deploy::file(&global.config).map(Box::new);
     }
@@ -393,6 +395,10 @@ fn with_file(
         return cmd;
     };
     let checked = config::check(&global.config, date::today(), seeds());
+    if doctor {
+        let ranks = config::rank::ranks(&checked);
+        facts.setup = Some(config::setup_gaps(deploy::env::variable, ranks).0);
+    }
     facts.public_without_proxy = checked.valid.as_ref().is_some_and(|(config, _)| {
         config::serve::public_without_proxy(&config.serve, deploy::env::proxied())
     });
@@ -981,6 +987,61 @@ mod tests {
         }
         std::fs::remove_file(sized).unwrap();
         std::fs::remove_file(bare).unwrap();
+    }
+
+    // Property: `doctor` gets the setup gap `ranking` from the file of `-c`: there with no `[rank] seeds`, not there
+    // with a seed; a file with an error and no file have no such gap, as their error comes first. Source of truth:
+    // docs/spec/deploy.md#setup-gaps, the files written here.
+    #[test]
+    fn doctor_takes_the_ranking_gap_of_the_file() {
+        let example = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../config/example.toml"
+        ))
+        .unwrap();
+        let seed = "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d";
+        for (case, text, want) in [
+            ("off", Some(example.clone()), true),
+            (
+                "on",
+                Some(format!("{example}\n[rank]\nseeds = [\"{seed}\"]\n")),
+                false,
+            ),
+            (
+                "bad",
+                Some(format!("{example}\n[rank]\nseeds = [1]\n")),
+                false,
+            ),
+            ("missing", None, false),
+        ] {
+            let name = format!("bigbrotr-ranking-{}-{case}.toml", std::process::id());
+            let path = std::env::temp_dir().join(name);
+            if let Some(text) = &text {
+                std::fs::write(&path, text).unwrap();
+            }
+            let args = ["bigbrotr", "-c", path.to_str().unwrap(), "doctor"];
+            let cli = Cli::try_parse_from(args).unwrap();
+            let Command::Store(cmd) = cli.command else {
+                panic!("{args:?} is not a store command");
+            };
+            let seeds = || {
+                Some(config::seeds::parse(
+                    "# date: 2026-12-14\n# network_rate: 3000000\n# relays_per_event: 9.69\nwss://nos.lol  # 0.178 1\n",
+                ))
+            };
+            let StoreCmd::Ops(OpsCmd::Doctor { facts, .. }) = with_file(cmd, &cli.global, seeds)
+            else {
+                panic!("{args:?} is not doctor");
+            };
+            let gaps = facts.setup.unwrap();
+            let shown = gaps
+                .iter()
+                .any(|g| g.id == bigbrotr_core::doc::SetupId::Ranking);
+            assert_eq!(shown, want, "{case}: {gaps:?}");
+            if text.is_some() {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
     }
 
     // Property (#2217): `migrate` gives the user step the ClickHouse share of `memory` in the file of `-c` and the cores

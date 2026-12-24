@@ -1,17 +1,21 @@
 //! The read commands of the query core: `author`, `coverage`, `query`, `kinds` and `stats`
-//! (docs/spec/cli.md#author-coverage-query, #stats). Each refuses what no retry can change before it reaches an engine.
+//! (docs/spec/cli.md#author-coverage-query, #stats), and `meta` (#short-commands). Each refuses what no retry can change
+//! before it reaches an engine.
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Sought,
+    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Software,
+    Sought,
 };
 use bigbrotr_core::nip19::{Bad, Input, decode, encode};
-use bigbrotr_core::time::{Date, DayOrMonth};
+use bigbrotr_core::time::DayOrMonth;
+use bigbrotr_query::meta::{self, About};
 use bigbrotr_query::stats::{
     self, AuthorVolumeAsk, AuthorsAsk, DelayAsk, DeletionsAsk, EventsAsk, GroupsAsk, OverlapAsk,
     Paging, RelayAsk, ReplicationAsk, Sort, SummaryAsk, When,
 };
 use bigbrotr_query::{Budget, By, CoverageFilter, Cursor, Filter, KindsAsk, Query, ReadError};
+use bigbrotr_serve::settings::{Access, Surface};
 use bigbrotr_store::Store;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::page::Page;
@@ -120,15 +124,7 @@ fn on_core(
         Ok(file) => file,
         Err(code) => return code,
     };
-    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
-        Ok(ready) => ready,
-        Err(code) => return code,
-    };
-    let answered = runtime.block_on(async {
-        let core = open(&ch, &pg, &config).await;
-        ask(core.map_err(|e| Failure::read(&e))?).await
-    });
-    answered.unwrap_or_else(|failure| failure.print(out))
+    with_core(&config, out, ask)
 }
 
 /// `query`: the pages of `bigbrotr.events/1`, or with `--count` one `bigbrotr.count/1`, as `reader` when
@@ -165,6 +161,23 @@ pub(crate) fn query(args: &QueryArgs, global: &Global, out: &Out) -> u8 {
     })
 }
 
+/// Runs `work` on the query core of the engines of the environment, as `reader` when the URL names no user.
+pub(crate) fn with_core(
+    config: &Config,
+    out: &Out,
+    work: impl AsyncFnOnce(Query) -> Result<u8, Failure>,
+) -> u8 {
+    let ((ch, pg), runtime) = match crate::engines_and_runtime(User::Reader, out) {
+        Ok(ready) => ready,
+        Err(code) => return code,
+    };
+    let answered = runtime.block_on(async {
+        let core = open(&ch, &pg, config).await;
+        work(core.map_err(|e| Failure::read(&e))?).await
+    });
+    answered.unwrap_or_else(|failure| failure.print(out))
+}
+
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
 pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
     on(Store::connect(ch, pg).await?, pg, config).await
@@ -177,6 +190,47 @@ pub(crate) async fn on(store: Store, pg: &str, config: &Config) -> Result<Query,
     let source = crate::config::source(&config.identity, |key| std::env::var(key).ok());
     let kinds = config.kinds.policy().clone();
     Query::new(store, coordination, collect, kinds, source).await
+}
+
+/// What `bigbrotr.meta/1` says of this build and of the file.
+pub(crate) fn about(config: &Config) -> About {
+    let (version, commit) = match bigbrotr_net::VERSION.split_once('+') {
+        Some((version, commit)) => (version, Some(commit.to_owned())),
+        None => (bigbrotr_net::VERSION, None),
+    };
+    let serves = |surface| config.serve.surfaces.contains(&surface);
+    About {
+        software: Software {
+            version: version.to_owned(),
+            commit,
+        },
+        access_mode: match config.serve.access {
+            Access::Private => AccessMode::Private,
+            Access::Public => AccessMode::Public,
+        },
+        contact: config.identity.contact.clone(),
+        api: serves(Surface::Api),
+        web: serves(Surface::Web),
+        geo: config.census.geo_database.is_some() || config.census.asn_database.is_some(),
+        nip66: config.publish.enabled,
+        nip85: config.rank.publish.enabled,
+        has_seeds: !config.rank.seeds.is_empty(),
+    }
+}
+
+/// `meta`: what this installation is and has, with the limits of a request with a token.
+pub(crate) fn meta(global: &Global, out: &Out) -> u8 {
+    let (config, _) = match crate::checked_file(global, out, "meta does not run") {
+        Ok(file) => file,
+        Err(code) => return code,
+    };
+    with_core(&config, out, async |core| {
+        let budget = Budget::OPERATOR;
+        let limits = meta::limits(budget, None, None);
+        let doc = core.meta(&about(&config), limits, budget).await;
+        let doc = doc.map_err(|e| Failure::read(&e))?;
+        Ok(out.document(&doc, |style| render::meta::meta(&doc, style)))
+    })
 }
 
 /// The page of the events of `filter` after `cursor`.
@@ -378,13 +432,17 @@ fn question(cmd: &StatsCmd) -> Result<Ask<'_>, Failure> {
     range_in_order(&asked.range)?;
     kept_per_insert_day(question, asked, &command)?;
     let (since, until) = ends(&asked.range);
+    let when = |end: Option<DayOrMonth>, field: &str| {
+        end.map(|end| When::of(end).map_err(|e| out_of_range(e, end.first(), field)))
+            .transpose()
+    };
     let range = stats::Range {
-        since: since.map(|end| when(end, "since")).transpose()?,
-        until: until.map(|end| when(end, "until")).transpose()?,
+        since: when(since, "since")?,
+        until: when(until, "until")?,
     };
     let as_of = asked
         .as_of
-        .map(|day| day_number(day, "as_of"))
+        .map(|day| stats::day_number(day).map_err(|e| out_of_range(e, day, "as_of")))
         .transpose()?;
     let url = |url: &Option<String>| url.as_deref().map(relay_url).transpose();
     Ok(match cmd {
@@ -518,27 +576,14 @@ fn grouped(kinds: &args::Kinds, groups: &args::KindGroups) -> (GroupsAsk, Sort) 
     (ask, sort)
 }
 
-fn when(end: DayOrMonth, field: &str) -> Result<When, Failure> {
-    match end {
-        DayOrMonth::Day(day) => day_number(day, field).map(When::Day),
-        DayOrMonth::Month(month) => {
-            let text = month.to_string();
-            let digits = text.get(..7).unwrap_or_default().replace('-', "");
-            Ok(When::Month(digits.parse().unwrap_or(0)))
-        }
-    }
-}
-
-/// The days since 1970-01-01 of a day that the statistics can hold.
-fn day_number(day: Date, field: &str) -> Result<u16, Failure> {
-    u16::try_from(day.days()).map_err(|_| {
-        invalid_filter(
-            (field, "not a day from 1970-01-01 to 2149-06-06".into()),
-            format!("{day} is out of the range of the statistics"),
-            "a day of the statistics is from 1970-01-01 to 2149-06-06".into(),
-            "give a day in this range".into(),
-        )
-    })
+/// A day that the statistics cannot hold.
+fn out_of_range(reason: String, day: impl std::fmt::Display, field: &str) -> Failure {
+    invalid_filter(
+        (field, reason),
+        format!("{day} is out of the range of the statistics"),
+        "a day of the statistics is from 1970-01-01 to 2149-06-06".into(),
+        "give a day in this range".into(),
+    )
 }
 
 /// The failure of `stats <word>` with a word that is no question of this release (docs/spec/api.md#res-stats: a question
@@ -660,7 +705,7 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
     let (ask, instead) = match question {
         Question::Authors => (ask, Instead::Recipe(12)),
         Question::Overlap => (ask, Instead::Recipe(13)),
-        Question::AuthorVolume => (ask, Instead::Methods("statistics.md#author-volume-month")),
+        Question::AuthorVolume => (ask, Instead::Methods("/docs/methods#author-volume-month")),
         _ => (
             format!("{ask} --count-by seen_at_any_time --as-of {day}"),
             Instead::Methods("/docs/methods#replication-month"),

@@ -16,11 +16,12 @@ pub struct AuthorsDoc {
     pub meaning: AuthorsMeaning,
     /// `day`, `week` or `month`.
     pub params: PeriodParams,
+    // docs/spec/statistics.md#author-dist.
     /// The keys whose every stored event is a kind 1059 gift wrap, as of the last month end; in no item. Null with
-    /// `not_measured` before the first run of that count (docs/spec/statistics.md#author-dist).
+    /// `not_measured` before the first run of that count.
     pub gift_wrap_keys: Option<u64>,
-    /// Null, with its word, when an empty list would read as "none exist" and it is not known
-    /// (docs/spec/api.md#res-stats, "An empty answer").
+    // docs/spec/api.md#res-stats, "An empty answer".
+    /// Null, with its word, when an empty list would read as "none exist" and it is not known.
     pub items: Option<Vec<AuthorsPerPeriod>>,
     /// One item per month of the answer, kind-less.
     pub coverage: Vec<MonthCoverage>,
@@ -38,5 +39,7 @@ pub struct AuthorsDoc {
 pub struct AuthorsPerPeriod {
     /// The first day of the period, `YYYY-MM-DD`.
     pub start: String,
+    /// The keys that signed an event in the period.
+    #[schemars(title = "Authors")]
     pub authors: u64,
 }

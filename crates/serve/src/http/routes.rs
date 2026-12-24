@@ -10,26 +10,19 @@ use axum::handler::Handler;
 use axum::http::StatusCode;
 use axum::middleware::from_fn;
 use axum::routing::{MethodFilter, MethodRouter, get, on};
+use bigbrotr_core::doc::{IndexRoute, RouteAccess};
+use utoipa::openapi::RefOr;
 use utoipa::openapi::path::{HttpMethod, Paths};
-use utoipa::openapi::{InfoBuilder, OpenApi};
 
-use super::caller::{App, ops_only};
-use super::document::Document;
+use super::caller::{App, Unread, ops_only};
+use super::document::Text;
+use super::openapi;
 use super::problem::Problem;
-
-/// Who a route answers, besides the check of the mode.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Mark {
-    /// Every caller.
-    Public,
-    /// A token with the scope `ops`.
-    Ops,
-}
 
 /// The pages of the web interface. A page is `ops` exactly when the route of its document is.
 #[derive(Default)]
 pub struct Pages {
-    marks: Vec<(String, Mark)>,
+    marks: Vec<(String, RouteAccess)>,
     public: Router<Arc<App>>,
     ops: Router<Arc<App>>,
 }
@@ -38,7 +31,7 @@ impl Pages {
     /// A page that every caller reads; in `private` mode a caller has a token.
     #[must_use]
     pub fn public(mut self, path: &str, page: MethodRouter<Arc<App>>) -> Pages {
-        self.marks.push((path.to_owned(), Mark::Public));
+        self.marks.push((path.to_owned(), RouteAccess::Public));
         self.public = self.public.route(path, page);
         self
     }
@@ -46,13 +39,17 @@ impl Pages {
     /// A page of the operator view: only for a token with the scope `ops`.
     #[must_use]
     pub fn ops(mut self, path: &str, page: MethodRouter<Arc<App>>) -> Pages {
-        self.marks.push((path.to_owned(), Mark::Ops));
+        self.marks.push((path.to_owned(), RouteAccess::Ops));
         self.ops = self.ops.route(path, page);
         self
     }
 
+    pub fn mounted(&self) -> Mounted {
+        Mounted(self.marks.iter().map(|(path, _)| path.clone()).collect())
+    }
+
     /// Each path that is mounted, with its mark, in the order of the mounts.
-    pub fn marks(&self) -> &[(String, Mark)] {
+    pub fn marks(&self) -> &[(String, RouteAccess)] {
         &self.marks
     }
 
@@ -76,6 +73,21 @@ impl Pages {
 pub struct Routes {
     mounted: Pages,
     paths: Paths,
+    listed: Vec<IndexRoute>,
+}
+
+/// The routes of `/v1` as its index lists them, in each request; none without the surface `api`.
+#[derive(Clone, Default)]
+pub(crate) struct Listed(pub(crate) Arc<[IndexRoute]>);
+
+/// The paths of the pages as the router has them: `/relays/{relay}`.
+#[derive(Clone, Debug, Default)]
+pub struct Mounted(Arc<[String]>);
+
+impl Mounted {
+    pub fn has(&self, path: &str) -> bool {
+        self.0.iter().any(|mounted| mounted == path)
+    }
 }
 
 impl Routes {
@@ -88,7 +100,7 @@ impl Routes {
         H: Handler<T, Arc<App>>,
         T: 'static,
     {
-        self.mount(path, handler, Pages::public)
+        self.mount(path, handler, RouteAccess::Public)
     }
 
     /// Serves `handler`, an operator resource, to a token with the scope `ops`.
@@ -99,20 +111,15 @@ impl Routes {
         H: Handler<T, Arc<App>>,
         T: 'static,
     {
-        self.mount(path, handler, Pages::ops)
+        self.mount(path, handler, RouteAccess::Ops)
     }
 
     /// `Pages::marks`, of the API.
-    pub fn marks(&self) -> &[(String, Mark)] {
+    pub fn marks(&self) -> &[(String, RouteAccess)] {
         self.mounted.marks()
     }
 
-    fn mount<P, H, T>(
-        mut self,
-        _: P,
-        handler: H,
-        marked: fn(Pages, &str, MethodRouter<Arc<App>>) -> Pages,
-    ) -> Routes
+    fn mount<P, H, T>(mut self, _: P, handler: H, access: RouteAccess) -> Routes
     where
         P: utoipa::Path,
         H: Handler<T, Arc<App>>,
@@ -123,22 +130,62 @@ impl Routes {
             .fold(MethodRouter::new(), |route, method| {
                 route.merge(on(filter(method), handler.clone()))
             });
-        self.mounted = marked(self.mounted, &P::path(), route);
-        self.paths
-            .add_path_operation(P::path(), P::methods(), P::operation());
+        self.mounted = match access {
+            RouteAccess::Public => self.mounted.public(&P::path(), route),
+            RouteAccess::Ops => self.mounted.ops(&P::path(), route),
+        };
+        let methods = P::methods();
+        let operation = match methods.first() {
+            Some(method) => openapi::placed(P::operation(), method, &P::path(), access),
+            None => P::operation(),
+        };
+        // the description of the answer is the name of its document, from the type that the handler returns
+        let document = match operation.responses.responses.get("200") {
+            Some(RefOr::T(answer)) => answer.description.clone(),
+            _ => String::new(),
+        };
+        self.listed.extend(methods.iter().map(|m| IndexRoute {
+            method: name(m).to_owned(),
+            path: P::path(),
+            document: document.clone(),
+            access,
+        }));
+        self.paths.add_path_operation(P::path(), methods, operation);
         self
+    }
+
+    /// The routes by path, for the index and for the pages that name them.
+    pub(super) fn listed(&self) -> Listed {
+        let mut listed = self.listed.clone();
+        listed.sort_by(|a, b| a.path.cmp(&b.path));
+        Listed(listed.into())
+    }
+
+    /// What `/openapi.json` serves.
+    pub fn openapi(self) -> String {
+        openapi::text(self.paths)
     }
 
     /// The router of the routes, and `/openapi.json` with what they say of themselves.
     pub(super) fn into_router(self) -> Router<Arc<App>> {
-        let info = InfoBuilder::new()
-            .title("BigBrotr")
-            .version(env!("CARGO_PKG_VERSION"))
-            .build();
-        let document = OpenApi::new(info, self.paths);
+        let text: Arc<str> = openapi::text(self.paths).into();
         self.mounted
-            .public("/openapi.json", get(|| async move { Document(document) }))
+            .public("/openapi.json", get(async |_: Unread| Text(text)))
             .into_router()
+    }
+}
+
+/// The name of `method` on the wire.
+pub(super) fn name(method: &HttpMethod) -> &'static str {
+    match method {
+        HttpMethod::Get => "GET",
+        HttpMethod::Put => "PUT",
+        HttpMethod::Post => "POST",
+        HttpMethod::Delete => "DELETE",
+        HttpMethod::Options => "OPTIONS",
+        HttpMethod::Head => "HEAD",
+        HttpMethod::Patch => "PATCH",
+        HttpMethod::Trace => "TRACE",
     }
 }
 

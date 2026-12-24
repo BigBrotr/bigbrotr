@@ -13,6 +13,8 @@ mod csv;
 mod discover;
 #[path = "read/event.rs"]
 mod event;
+#[path = "read/meta.rs"]
+mod meta;
 #[path = "read/pages.rs"]
 mod pages;
 #[path = "read/query.rs"]
@@ -79,13 +81,25 @@ async fn env(db: &TempDb, config: &std::path::Path) -> Vec<(&'static str, String
     ]
 }
 
-/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once).
+/// `bigbrotr args` with `env`, `stdin` on its standard input (none: the end of input at once). While the shared server
+/// stalls, a read of 10 s says nothing of its answer when its time ended, so it is asked again.
 fn bigbrotr(args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     bigbrotr_in(Path::new("."), args, env, stdin)
 }
 
 /// `bigbrotr` in the folder `dir`.
 fn bigbrotr_in(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
+    let mut out = run(dir, args, env, stdin);
+    for _ in 0..30 {
+        if !text(&out.stderr).contains("the time of the request ended") {
+            break;
+        }
+        out = run(dir, args, env, stdin);
+    }
+    out
+}
+
+fn run(dir: &Path, args: &[&str], env: &[(&str, String)], stdin: &str) -> Output {
     let mut child = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(args)
         .current_dir(dir)

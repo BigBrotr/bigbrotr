@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{
-    CheckStatus, CheckType, Health, MissingWord, Network, RelayDoc, RelayState, RelaysDoc,
+    CheckStatus, CheckType, Health, Missing, MissingWord, Network, RelayDoc, RelayItem, RelayState,
+    RelaysDoc,
 };
 use bigbrotr_core::relay_state::{CheckReason, Failing, Words};
 use bigbrotr_core::session::Status as SessionStatus;
@@ -469,7 +470,10 @@ async fn refusal_words() {
         (Some(429), Some("600"), Some("nginx"))
     );
     // a refusal never changes health; 403 with cf-mitigated for 7 days is checked once a day, 429 every 30 min
-    assert_eq!((cf.health, cf.state), (Health::Up, RelayState::Active));
+    assert_eq!(
+        (cf.health, cf.state),
+        (Some(Health::Up), RelayState::Active)
+    );
     let pace = |d: &bigbrotr_core::doc::RelayDoc| {
         let p = d.pace.as_ref().unwrap();
         (p.base_interval_s, p.interval_s, p.stretched)
@@ -1188,9 +1192,8 @@ async fn health_unknown_when_the_evidence_is_old() {
             let list = lookup::relays(store, collect, &filter, 2_000, None, NOW)
                 .await
                 .unwrap();
-            let words: BTreeMap<String, Health> =
-                list.items.into_iter().map(|i| (i.url, i.health)).collect();
-            words
+            let word = |i: RelayItem| (i.url, i.health.unwrap());
+            list.items.into_iter().map(word).collect::<BTreeMap<_, _>>()
         }
     };
     let list = words(Vec::new()).await;
@@ -1200,7 +1203,7 @@ async fn health_unknown_when_the_evidence_is_old() {
         let doc = lookup::relay(&store, &url(&u), &collect, NOW)
             .await
             .unwrap();
-        assert_eq!(doc.health, c.want, "show: {}", c.what);
+        assert_eq!(doc.health, Some(c.want), "show: {}", c.what);
     }
     let down: BTreeMap<String, Health> = cases
         .iter()
@@ -1210,14 +1213,15 @@ async fn health_unknown_when_the_evidence_is_old() {
     assert_eq!(words(vec![Health::Down]).await, down);
 }
 
-// Property: every `active` relay reads `unknown` when the census does not run at the caller's `now_ms`: no status row,
-// a row `stopped`, or a heartbeat more than 30 s old; a row of another role is none of it, and an `idle` census runs.
+// Property: every `active` relay reads `unknown` when the census is late at the caller's `now_ms`, a heartbeat more than
+// 30 s old, and has no health, `not_measured`, when there is no census: no status row, or a row `stopped`; a row of
+// another role is none of it, and an `idle` census runs.
 // The list and the relay agree. Hostile: a row whose `fields` are no object, which `role_status::list` refuses, keeps
 // the word. Restricted: a PostgreSQL role with no right on `role_status` gets the error, never the stored word. A race
 // has no window: the word and the heartbeat come from one statement. Source of truth: docs/spec/api.md#conventions
 // (Relay words: no row, `stopped`, older than 3 ticks, 30 s).
 #[tokio::test]
-async fn health_unknown_when_the_census_does_not_run() {
+async fn no_health_without_a_census() {
     let db = fixture::database().await;
     registry(
         &db,
@@ -1254,17 +1258,28 @@ async fn health_unknown_when_the_census_does_not_run() {
         Result<RelaysDoc, LookupError>,
         Vec<Result<RelayDoc, LookupError>>,
     )| {
-        let list: Vec<Health> = list.unwrap().items.iter().map(|i| i.health).collect();
-        let shown: Vec<Health> = shown.into_iter().map(|d| d.unwrap().health).collect();
+        let measured = |health: Option<Health>, missing: &Missing| {
+            let word = missing.0.iter().find(|(path, _)| path == "health");
+            let word = word.map(|(_, word)| *word);
+            assert_eq!(word, health.is_none().then_some(MissingWord::NotMeasured));
+            health
+        };
+        let list = list.unwrap().items;
+        let list: Vec<_> = list
+            .iter()
+            .map(|i| measured(i.health, &i.missing))
+            .collect();
+        let shown = shown.into_iter().map(Result::unwrap);
+        let shown: Vec<_> = shown.map(|d| measured(d.health, &d.missing)).collect();
         assert_eq!(list, shown);
         list
     };
-    let stored = [Health::Down, Health::Up];
-    let none = [Health::Unknown; 2];
+    let stored = [Some(Health::Down), Some(Health::Up)];
+    let (late, none) = ([Some(Health::Unknown); 2], [None; 2]);
     for (at, state, want) in [
         (NOW, "running", stored),
         (NOW - 30_000, "running", stored),
-        (NOW - 30_001, "running", none),
+        (NOW - 30_001, "running", late),
         (NOW - 30_000, "idle", stored),
         (NOW, "stopped", none),
     ] {
@@ -1737,7 +1752,12 @@ async fn relay_list_filters() {
                 q: Some("R1".to_owned()),
                 ..RelayFilter::default()
             }),
-            urls_of(&db, "r.url ILIKE '%r1%'").await,
+            // the relay with `r1` in its path alone is not one of them
+            urls_of(
+                &db,
+                "r.host IN (SELECT id FROM host WHERE name ILIKE '%r1%')",
+            )
+            .await,
         ),
         (
             known(RelayFilter {
@@ -2518,8 +2538,8 @@ async fn relay_links_follow_the_relay_path() {
             .await
             .unwrap();
         assert_eq!(
-            [doc.links.checks, doc.links.docs, doc.links.sessions],
-            ["checks", "docs", "sessions"].map(|s| format!("{path}/-/{s}"))
+            [doc.links.checks, doc.links.nip11, doc.links.sessions],
+            ["checks", "nip11", "sessions"].map(|s| format!("{path}/-/{s}"))
         );
     }
 }

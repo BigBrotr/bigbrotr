@@ -100,7 +100,8 @@ pub struct MonthCoverage {
     pub month: String,
     pub relays_covered: u64,
     pub relays_collected: u64,
-    /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
+    // docs/spec/statistics.md#coverage.
+    /// Null when the collected relays have no events in the 3 months before.
     pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
@@ -110,15 +111,17 @@ pub struct MonthCoverage {
 pub struct MonthKindCoverage {
     /// `YYYY-MM`.
     pub month: String,
+    /// The kind number.
     pub kind: u16,
     pub relays_covered: u64,
     pub relays_collected: u64,
-    /// Null when the collected relays have no events in the 3 months before (docs/spec/statistics.md#coverage).
+    // docs/spec/statistics.md#coverage.
+    /// Null when the collected relays have no events in the 3 months before.
     pub weighted_share: Option<f64>,
     pub low_coverage: bool,
 }
 
-/// A period of `events` and `authors`, by `created_at`.
+/// A period of `events` and `authors`, by `created_at`. A closed list.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum Period {
@@ -127,7 +130,7 @@ pub enum Period {
     Month,
 }
 
-/// What one item of `events` and of `author-volume` counts together.
+/// What one item of `events` and of `author-volume` counts together. An open list.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "lowercase")]
 pub enum By {
@@ -321,20 +324,27 @@ impl<R: MonthRow> JsonSchema for NotRecorded<R> {
             json!({ "description": "`YYYY-MM`.", "type": "string" }),
         );
         for column in R::COLUMNS {
-            properties.insert((*column).to_owned(), json!({ "type": "null" }));
+            let text = "Null: the month is not recorded.";
+            let null = json!({ "description": text, "type": "null" });
+            properties.insert((*column).to_owned(), null);
         }
         let words: serde_json::Map<String, Value> = R::COLUMNS
             .iter()
             .map(|c| {
                 (
                     (*c).to_owned(),
-                    json!({ "const": MissingWord::NotRecorded }),
+                    json!({ "description": "Why the field is null.", "const": MissingWord::NotRecorded }),
                 )
             })
             .collect();
         properties.insert(
             "missing".to_owned(),
-            json!({ "type": "object", "properties": words, "required": R::COLUMNS }),
+            json!({
+                "description": Missing::DESCRIPTION,
+                "type": "object",
+                "properties": words,
+                "required": R::COLUMNS,
+            }),
         );
         let mut required = vec!["month"];
         required.extend(R::COLUMNS);
@@ -356,9 +366,7 @@ pub trait PageItem {
     fn key(&self) -> (&str, Option<Self::Key>);
 }
 
-/// The items of a v0.8 or v0.10 list: no two have one key, and a month not recorded has no other item, since it
-/// stands for every row of its month. A read that would print a row twice, or a count beside "not recorded", is
-/// refused.
+/// The items of the list. A month that is not recorded is one item, and no other item is of that month.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(
     try_from = "Vec<I>",

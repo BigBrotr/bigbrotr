@@ -6,7 +6,8 @@
   "type": "object",
   "properties": {
     "deletion_request": {
-      "description": "The newest valid request of the author that sets `marks.deletion_requested`, by `created_at`, then the lowest\nid; null when there is none, and before v0.4.",
+      "title": "Deletion request",
+      "description": "The newest valid request of the author that sets `marks.deletion_requested`, by `created_at`, then the lowest id; null when there is none.",
       "anyOf": [
         {
           "$ref": "#/$defs/EventRequest"
@@ -17,28 +18,42 @@
       ]
     },
     "event": {
+      "title": "Event",
+      "description": "The seven fields of NIP-01, hex in lower case; `lean` has `content` null, `meta` also `tags` and `sig`.",
       "$ref": "#/$defs/EventBody"
     },
     "format": {
+      "title": "Format",
+      "description": "The value of `format`: no other string reads as this document.",
       "$ref": "#/$defs/EventFormat"
     },
     "insert_day": {
+      "title": "Insert day",
       "description": "The insert day of the first copy, `YYYY-MM-DD`.",
       "type": "string"
     },
     "level": {
+      "title": "Level",
+      "description": "The storage level of the stored body; only a `full` event is a valid Nostr event. A closed list.",
       "$ref": "#/$defs/Stored"
     },
     "links": {
+      "title": "Links",
+      "description": "The paths of the documents beside this one.",
       "$ref": "#/$defs/EventLinks"
     },
     "marks": {
+      "title": "Marks",
+      "description": "What a later event or the time changed for this one. A mark is null while its table is not built.",
       "$ref": "#/$defs/Marks"
     },
     "missing": {
+      "title": "Missing",
+      "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
       "$ref": "#/$defs/Missing"
     },
     "presence": {
+      "title": "Presence",
       "description": "Null with provenance `off`.",
       "anyOf": [
         {
@@ -50,10 +65,13 @@
       ]
     },
     "provenance": {
+      "title": "Provenance",
+      "description": "`provenance` of the event's insert period. A closed list.",
       "$ref": "#/$defs/Provenance"
     },
     "references": {
-      "description": "Null when a count does not fit in the request budget, and before v0.4.",
+      "title": "References",
+      "description": "What cites the event; null when a count does not fit in the budget of the request.",
       "anyOf": [
         {
           "$ref": "#/$defs/References"
@@ -64,6 +82,7 @@
       ]
     },
     "sightings": {
+      "title": "Sightings",
       "description": "Null with provenance `off`.",
       "anyOf": [
         {
@@ -75,6 +94,7 @@
       ]
     },
     "vanish_request": {
+      "title": "Vanish request",
       "description": "As `deletion_request`, for `marks.vanish_requested`.",
       "anyOf": [
         {
@@ -86,10 +106,13 @@
       ]
     },
     "verified": {
+      "title": "Verified",
+      "description": "The id and the signature were verified at admission on the full event, at every level.",
       "$ref": "#/$defs/Verified"
     },
     "versions": {
-      "description": "Every stored version of the event's coordinate (docs/spec/data.md#current-state), this one included, so never\n0; null for a kind that is neither replaceable nor addressable.",
+      "title": "Versions",
+      "description": "Every stored version of the event's coordinate, this one included, so never 0; null for a kind that is neither replaceable nor addressable.",
       "type": [
         "integer",
         "null"
@@ -98,7 +121,8 @@
       "minimum": 1
     },
     "write_relays": {
-      "description": "Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at\n`meta`, and with provenance `off`.",
+      "title": "Write relays",
+      "description": "Null when no stored version of the author's kind 10002 held at `created_at`, when that version is stored at `meta`, and with provenance `off`.",
       "anyOf": [
         {
           "$ref": "#/$defs/WriteRelays"
@@ -132,21 +156,29 @@
       "type": "object",
       "properties": {
         "import": {
+          "title": "Import",
+          "description": "The sightings that came with an import.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "live": {
+          "title": "Live",
+          "description": "The sightings from a live subscription.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "neg": {
+          "title": "Neg",
+          "description": "The sightings from a NIP-77 listing: the relay announced the id.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "req": {
+          "title": "Req",
+          "description": "The sightings from a request for stored events.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -164,31 +196,43 @@
       "type": "object",
       "properties": {
         "content": {
+          "title": "Content",
+          "description": "The content of the event as signed; null at a level that does not keep it.",
           "type": [
             "string",
             "null"
           ]
         },
         "created_at": {
+          "title": "Created at",
+          "description": "The time that the author wrote into the event, in Unix seconds.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "id": {
+          "title": "ID",
+          "description": "The event id, lower-case hex.",
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
         "kind": {
+          "title": "Kind",
+          "description": "The kind number.",
           "type": "integer",
           "format": "uint16",
           "maximum": 65535,
           "minimum": 0
         },
         "pubkey": {
+          "title": "Author",
+          "description": "The public key of the author, lower-case hex.",
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         },
         "sig": {
+          "title": "Signature",
+          "description": "The signature, lower-case hex; null at the level `meta`.",
           "type": [
             "string",
             "null"
@@ -196,6 +240,8 @@
           "pattern": "^[0-9a-f]{128}$"
         },
         "tags": {
+          "title": "Tags",
+          "description": "The tags of the event as signed; null at the level `meta`.",
           "type": [
             "array",
             "null"
@@ -226,9 +272,12 @@
       ]
     },
     "EventLinks": {
+      "description": "The paths of the documents beside this one.",
       "type": "object",
       "properties": {
         "relays": {
+          "title": "Relays",
+          "description": "The path of the list of the relays of this event.",
           "type": "string"
         }
       },
@@ -241,21 +290,28 @@
       "type": "object",
       "properties": {
         "absent": {
+          "title": "Absent",
+          "description": "The relays that are proven not to have it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "announced": {
+          "title": "Announced",
+          "description": "The relays that listed its id and never sent it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "at_ms": {
+          "title": "At",
+          "description": "The instant that the answer is about, in Unix milliseconds.",
           "type": "integer",
           "format": "int64"
         },
         "gone": {
-          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit\n(v0.5).",
+          "title": "Gone",
+          "description": "The relays among `absent` whose proof is a removal after they served the event; null before the audit.",
           "type": [
             "integer",
             "null"
@@ -264,6 +320,7 @@
           "minimum": 0
         },
         "gone_by_cause": {
+          "title": "Gone by cause",
           "description": "`gone` by removal cause; null with `gone`.",
           "anyOf": [
             {
@@ -275,22 +332,29 @@
           ]
         },
         "relays": {
+          "title": "Relays",
           "description": "The collected relays at `at`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "served": {
+          "title": "Served",
+          "description": "The relays that sent the event.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "unknown": {
+          "title": "Unknown",
+          "description": "The relays of which nothing tells.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "unknown_by_reason": {
+          "title": "Unknown by reason",
+          "description": "The five reasons of an `unknown` presence.",
           "$ref": "#/$defs/UnknownByReason"
         }
       },
@@ -311,11 +375,15 @@
       "type": "object",
       "properties": {
         "created_at": {
+          "title": "Created at",
+          "description": "The time that the author wrote into the event, in Unix seconds.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "id": {
+          "title": "ID",
+          "description": "The id of the request event, lower-case hex.",
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
         }
@@ -326,30 +394,40 @@
       ]
     },
     "GoneByCause": {
-      "description": "The removal causes of docs/spec/statistics.md#removal-causes.",
+      "description": "The relays that dropped the event, by cause.",
       "type": "object",
       "properties": {
         "deleted": {
+          "title": "Deleted",
+          "description": "The relays that dropped it after a deletion or vanish request.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "expired": {
+          "title": "Expired",
+          "description": "The relays that dropped it after its expiration time.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "retention": {
+          "title": "Retention",
+          "description": "The relays that dropped it with every older event: it was older than they keep.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "superseded": {
+          "title": "Superseded",
+          "description": "The relays that dropped it after a newer version came.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "unexplained": {
+          "title": "Unexplained",
+          "description": "The relays that dropped it for no cause that this installation can show.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -364,10 +442,11 @@
       ]
     },
     "Marks": {
-      "description": "`replaced` comes from the direct current-state path from v0.3; the other marks need the `current` and\n`deletion` tables and are null before v0.4.",
+      "description": "What a later event or the time changed for this one. A mark is null while its table is not built.",
       "type": "object",
       "properties": {
         "deletion_requested": {
+          "title": "Deletion requested",
           "description": "A kind 5 by the same author targets it.",
           "type": [
             "boolean",
@@ -375,6 +454,7 @@
           ]
         },
         "expired": {
+          "title": "Expired",
           "description": "A NIP-40 `expiration` in the past.",
           "type": [
             "boolean",
@@ -382,10 +462,12 @@
           ]
         },
         "replaced": {
+          "title": "Replaced",
           "description": "A newer version of a replaceable or addressable event exists.",
           "type": "boolean"
         },
         "vanish_requested": {
+          "title": "Vanish requested",
           "description": "A kind 62 of the author covers it.",
           "type": [
             "boolean",
@@ -401,13 +483,14 @@
       ]
     },
     "Missing": {
+      "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
       "type": "object",
       "additionalProperties": {
         "$ref": "#/$defs/MissingWord"
       }
     },
     "MissingWord": {
-      "description": "The tokens of docs/spec/api.md#conventions (\"Missing words\") for a `null` that is missing for a known cause.",
+      "description": "Why a value is missing. An open list.",
       "oneOf": [
         {
           "description": "Provenance off.",
@@ -442,7 +525,7 @@
       ]
     },
     "Provenance": {
-      "description": "`provenance` of the event's insert period (docs/spec/config.md#provenance).",
+      "description": "`provenance` of the event's insert period. A closed list.",
       "type": "string",
       "enum": [
         "all",
@@ -454,21 +537,29 @@
       "type": "object",
       "properties": {
         "cited_by_notes": {
+          "title": "Cited by notes",
+          "description": "The notes that cite the event.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "reactions": {
+          "title": "Reactions",
+          "description": "The reactions to the event.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "reposts": {
+          "title": "Reposts",
+          "description": "The reposts of the event.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "zaps": {
+          "title": "Zaps",
+          "description": "The zap receipts for the event; no one of them is verified.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -486,9 +577,12 @@
       "type": "object",
       "properties": {
         "by_method": {
+          "title": "By method",
+          "description": "The sightings by the way that they came.",
           "$ref": "#/$defs/ByMethod"
         },
         "first_live_ms": {
+          "title": "First live",
           "description": "The first `live` sighting of this installation (`src = 0`); null when no relay sent it live.",
           "type": [
             "integer",
@@ -497,11 +591,14 @@
           "format": "int64"
         },
         "first_seen_ms": {
+          "title": "First seen",
           "description": "The first sighting of any method and source.",
           "type": "integer",
           "format": "int64"
         },
         "rows": {
+          "title": "Rows",
+          "description": "The number of rows.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
@@ -515,7 +612,7 @@
       ]
     },
     "Stored": {
-      "description": "The storage level of the stored body (docs/spec/api.md#conventions); only a `full` event is a valid Nostr event.",
+      "description": "The storage level of the stored body; only a `full` event is a valid Nostr event. A closed list.",
       "type": "string",
       "enum": [
         "full",
@@ -524,34 +621,39 @@
       ]
     },
     "UnknownByReason": {
-      "description": "The five reasons of an `unknown` presence (docs/spec/api.md#presence).",
+      "description": "The five reasons of an `unknown` presence.",
       "type": "object",
       "properties": {
         "not_asked": {
+          "title": "Not asked",
           "description": "No closed history session covers that time.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "not_provable": {
+          "title": "Not provable",
           "description": "A session exists but cannot prove absence.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "refused": {
+          "title": "Refused",
           "description": "The sessions over that time ended `refused_auth`, `refused_size` or `refused_age`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "removed": {
+          "title": "Removed",
           "description": "The window was removed by `prune` or `keep`.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "restricted_kind": {
+          "title": "Restricted kind",
           "description": "A kind that relays serve only to a party of the event.",
           "type": "integer",
           "format": "uint64",
@@ -571,12 +673,18 @@
       "type": "object",
       "properties": {
         "at": {
+          "title": "At",
+          "description": "When the two were checked.",
           "$ref": "#/$defs/VerifiedAt"
         },
         "id": {
+          "title": "ID",
+          "description": "The id is the hash of the event.",
           "type": "boolean"
         },
         "sig": {
+          "title": "Signature",
+          "description": "The signature is one of the author for that id.",
           "type": "boolean"
         }
       },
@@ -587,6 +695,7 @@
       ]
     },
     "VerifiedAt": {
+      "description": "When the id and the signature were checked. A closed list.",
       "type": "string",
       "enum": [
         "admission"
@@ -597,36 +706,47 @@
       "type": "object",
       "properties": {
         "absent": {
+          "title": "Absent",
+          "description": "The write relays that are proven not to have it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "announced": {
+          "title": "Announced",
+          "description": "The write relays that listed its id and never sent it.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "declared": {
+          "title": "Declared",
           "description": "The relays with no marker or the `write` marker.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "list_created_at": {
+          "title": "List created at",
+          "description": "The `created_at` of the relay list that names them, in Unix seconds.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "relay_list": {
+          "title": "Relay list",
           "description": "The id of the kind 10002 version that held at `created_at`.",
           "type": "string"
         },
         "served": {
+          "title": "Served",
+          "description": "The write relays that sent the event.",
           "type": "integer",
           "format": "uint64",
           "minimum": 0
         },
         "unknown": {
+          "title": "Unknown",
           "description": "A declared relay that is not collected counts here.",
           "type": "integer",
           "format": "uint64",
