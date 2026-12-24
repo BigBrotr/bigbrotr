@@ -30,11 +30,12 @@
 #   "release-compose" waits for it.
 # - The time of the tests (docs/spec/code.md#test-budget): on a runner tools/gate stops a test at 240 s, and that
 #   test has failed; each share prints its test seconds and its 10 slowest tests before its last line.
-# - A push run cancels the push run before it on dev (concurrency group, cancel-in-progress). The merge train
-#   merges its PRs one by one, so a train of N is N pushes at once, and their jobs would wait for each other's
-#   runners. The train gated its tip in full, so only the tip needs the hosted run; a cancelled run is no green run
-#   and does not count (--status success). Never queue instead of cancel: a run that waits for another fails the v0.1
-#   criterion (under 600 s from the start of the run, tests/acceptance/v0.1-ci.sh; 717 s and 824 s measured).
+# - A push run of dev goes on to its end, and the newest push waits for it (concurrency group: GitHub keeps one run and
+#   one that waits, and a newer push takes the place of the one that waits). A push that cancelled the run before it
+#   left dev with no image and no site while trains followed each other: a train took 16 min and a push run 16 to
+#   22 min, so none ended (2026-12-24, 11:42 to 12:35 UTC: 0 of 5). The merge train merges its PRs one by one, so
+#   a train of N is N pushes in some seconds: job "changed" ends the run of a commit that is no longer the tip of dev.
+#   A cancelled run is no green run and does not count (--status success).
 # - Nightly: the same jobs only when the head of dev has no green push run (job "changed"), and always
 #   the fuzz targets, one job per target. By hand, on one branch that is not train/*: gh workflow run ci.yml
 #   --ref BRANCH (every job, and the fuzz targets)
@@ -66,7 +67,7 @@ on:
 
 concurrency:
   group: ci-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: false
 
 permissions:
   actions: read          # job changed reads the push runs
@@ -90,7 +91,10 @@ jobs:
   #   most 300 files: a train with so many has the job.
   changed:
     runs-on: ubuntu-latest
-    timeout-minutes: 1
+    timeout-minutes: 2
+    permissions:
+      actions: write       # it ends its own run; the job runs no code of the repository
+      contents: read
     outputs:
       run: ${{ steps.check.outputs.run }}
       tests: ${{ steps.check.outputs.tests }}
@@ -108,6 +112,11 @@ jobs:
               green=$(gh run list --workflow ci.yml --branch dev --event push --status success --limit 1 --json headSha --jq '.[0].headSha // ""') || green=
               [ "$green" != "$GITHUB_SHA" ] || run=false tests=false release=false ;;
             push*)
+              tip=$(gh api "repos/$GH_REPO/commits/dev" --jq .sha) || tip=$GITHUB_SHA
+              if [ "$tip" != "$GITHUB_SHA" ] && gh run cancel "$GITHUB_RUN_ID"; then
+                echo "dev is at $tip: its run takes the place of this one"
+                sleep 60  # the cancel ends this step
+              fi
               tree() { gh api "repos/$GH_REPO/git/commits/$1" --jq .tree.sha; }  # also of a deleted branch train/*
               mine=$(tree "$GITHUB_SHA") || mine=
               trains=$(gh run list --workflow ci.yml --event workflow_dispatch --status success --limit 20 --json headSha,headBranch \
