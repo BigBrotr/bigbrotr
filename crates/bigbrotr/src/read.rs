@@ -597,6 +597,7 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
     let (ask, instead) = match question {
         Question::Authors => (ask, Instead::Recipe(12)),
         Question::Overlap => (ask, Instead::Recipe(13)),
+        Question::AuthorVolume => (ask, Instead::Methods("statistics.md#author-volume-month")),
         _ => (
             format!("{ask} --count-by seen_at_any_time --as-of {day}"),
             Instead::Methods("statistics.md#replication-month"),

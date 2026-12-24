@@ -141,7 +141,7 @@ A name of this section is the name that a surface takes. Where a built document,
 | install folder | the folder that `init` writes: the file, `.env`, `secrets/`, `deploy/`, the wrapper | — | — | `init` | C D | "home", "root" |
 | data folder | the one folder that holds the data of the engines | `./data` | "on ./data" | `status disk` | C D | "volume" (no named volume exists) |
 | role | One of the four long-running modes of the binary: `collect`, `census`, `serve`, `maintain`. | `roles.<role>` | the role name | `collect`, `census`, `serve`, `maintain` | A C L | "service" (a Compose word: a role runs as one service), "daemon", "worker" |
-| role state | where a role stands: `running`, `idle`, `paused`, `stopped`, `stale` | `roles.<role>.state` | the word, after its mark | the state column of `status` | A C W | "status" (how a finished thing ended); "down" (a health word) |
+| role state | where a role stands: `running`, `idle`, `paused`, `stopped`, `late`, `stale` | `roles.<role>.state` | the word, after its mark | the state column of `status` | A C W | "status" (how a finished thing ended); "down" (a health word) |
 | record | The ClickHouse tables that hold the facts: `events`, `sightings`, `sessions`, `samples` (from v0.3), `relays`, the census tables, `retention` (created at v0.4, rows from v0.5), `transitions` (from v0.5) and `headline_log` (from v0.4: what the installation showed on each closed day). Backed up; never rebuilt. | the database `bigbrotr` | "the record" | `doctor`, `prune` | S D C | "archive" (the relay interface), "database" (two engines exist) |
 | derived table | A table built from the record (`id_index`, `tags`, `by_time`, `by_author`, the statistics and coverage tables). Rebuildable. | `bb.derived_state.table_name` | — | `rebuild <table>` | S C | "index", "cache" |
 | statistics table | A derived table of counts, built by the job per insert day. It counts what was observed: `prune` and `keep` do not remove rows from it. | `bb.<table>` | — | `stats` | S A | "aggregate", "rollup" |
@@ -464,7 +464,7 @@ client accepts a value that it does not know.
 | count basis | `basis` | `distinct_ids`, `locator`, `statistics` | yes |
 | provenance | `provenance` | `all`, `off` | no |
 | role | the keys of `roles` | `collect`, `census`, `serve`, `maintain` | no |
-| role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `stale` | yes |
+| role state | `roles.<role>.state` | `running`, `idle`, `paused`, `stopped`, `late`, `stale` | yes |
 | verdict | `verdict.state` | `ok`, `warn`, `fail` | no |
 | severity | `severity` | `critical`, `warn` | no |
 | alert state | `state` | `firing`, `resolved` | no |

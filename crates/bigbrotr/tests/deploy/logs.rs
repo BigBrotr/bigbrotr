@@ -26,6 +26,7 @@ fn clickhouse(install: &Install, path: &str, ports: &str) -> String {
         "services:
   clickhouse:
     ports: !override [{ports}]
+    tmpfs: !override []
     configs: !override [{{source: clickhouse-collections, target: /etc/clickhouse-server/users.d/collections.xml}}]
     volumes: [{mount:?}]
     mem_limit: 5488560138
@@ -307,7 +308,8 @@ fn server_log_is_bounded(project: &Project) {
 }
 
 // Property: the four cases above, on one server: started with the log settings of the image and the storage policies
-// alone, then, on the same data folder, with the release configuration. The case that restarts the server comes last.
+// alone, then, on the same data folder (the volume of the image, not the memory of compose.yaml), with the release
+// configuration. The case that restarts the server comes last.
 #[test]
 fn release_clickhouse_bounds_the_logs_of_an_older_start() {
     let install = generated();

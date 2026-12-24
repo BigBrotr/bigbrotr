@@ -5,7 +5,8 @@
 
 use bigbrotr_core::csv::Items;
 use bigbrotr_core::doc::{
-    AuthorsDoc, DeletionsDoc, OverlapDoc, RelaysDoc, ReplicationDoc, StatsEventsDoc,
+    AuthorVolumeDoc, AuthorsDoc, DeletionsDoc, OverlapDoc, RelaysDoc, ReplicationDoc,
+    StatsDelayDoc, StatsEventsDoc,
 };
 use schemars::JsonSchema;
 use serde::Serialize;
@@ -134,6 +135,16 @@ fn equals_json() {
     check::<StatsEventsDoc>("stats.events", &golden("stats.events"));
     check::<ReplicationDoc>("stats.replication", &golden("stats.replication"));
     check::<AuthorsDoc>("stats.authors", &golden("stats.authors"));
+    check::<AuthorVolumeDoc>("stats.author_volume", &golden("stats.author_volume"));
+    check::<StatsDelayDoc>("stats.delay", &golden("stats.delay"));
+    let mut families = golden("stats.events");
+    families["params"]["by"] = "family".into();
+    for item in families["items"].as_array_mut().unwrap() {
+        for key in ["kind", "name", "nip"] {
+            item.as_object_mut().unwrap().remove(key);
+        }
+    }
+    check::<StatsEventsDoc>("stats.events by family", &families);
     check::<DeletionsDoc>("stats.deletions", &golden("stats.deletions"));
     check::<OverlapDoc>("stats.overlap", &golden("stats.overlap"));
     let mut relays = golden("relays");
@@ -166,7 +177,7 @@ fn header_of_no_item() {
     let file = Items::of(&doc).unwrap();
     assert_eq!(
         file.header(),
-        "\"start\",\"kind\",\"events\",\"content_bytes\"\r\n"
+        "\"start\",\"kind\",\"name\",\"nip\",\"family\",\"events\",\"content_bytes\"\r\n"
     );
     assert_eq!(file.rows(&doc).unwrap(), (String::new(), 0));
     let whole: StatsEventsDoc = serde_json::from_value(golden("stats.events")).unwrap();
@@ -174,7 +185,9 @@ fn header_of_no_item() {
     let (first, n) = file.rows(&whole).unwrap();
     assert_eq!(n, 3);
     assert!(
-        first.starts_with("\"2026-11-28\",1,502118,141204410\r\n"),
+        first.starts_with(
+            "\"2026-11-28\",1,\"short text note\",\"10\",\"note\",502118,141204410\r\n"
+        ),
         "{first}"
     );
 }

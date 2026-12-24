@@ -4659,9 +4659,9 @@ fn kinds_are_the_registry() {
     let of_relay = lines.iter().filter(|l| l[3] == "relay").count();
     assert_eq!(relay.len(), of_relay);
 
-    // 6970 has a line of its own, so its level is not one of the range
+    // 6969 has a line of its own, in another family, so its level says nothing of the range
     let level = |kind: u16, level| (Selector::Kind(Kind(kind)), level);
-    let of_two = [level(6500, Level::Skip), level(6970, Level::Skip)];
+    let of_two = [level(6500, Level::Skip), level(6969, Level::Skip)];
     let policy = KindPolicy::new(&of_two, Level::Full).unwrap();
     let cut: Vec<(String, Level)> = kinds_of_registry(&[Family::Machine], &policy)
         .iter()
@@ -4670,12 +4670,7 @@ fn kinds_are_the_registry() {
         .collect();
     let full = |text: &str| (text.to_owned(), Level::Full);
     let skip = |text: &str| (text.to_owned(), Level::Skip);
-    let want = [
-        full("6000-6499"),
-        skip("6500"),
-        full("6501-6999"),
-        skip("6970"),
-    ];
+    let want = [full("6000-6499"), skip("6500"), full("6501-6999")];
     assert_eq!(cut, want);
 
     let two = kinds_named(&[1, 65_000], &policy);

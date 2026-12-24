@@ -5,15 +5,18 @@
 use std::future::Future;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bigbrotr_core::RelayId;
+use bigbrotr_core::asks::Asks;
+use bigbrotr_core::refusal::Refusal;
 use bigbrotr_core::url::canonical;
+use bigbrotr_core::{RelayId, unix_ms};
 use bigbrotr_store::Error;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, Snapshot};
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::pg::rows::batch::Batch;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
 use bigbrotr_store::pg::rows::marked_day::{self, Locator};
-use bigbrotr_store::pg::rows::relay_status::{self, Refusal, Socket, Tick};
-use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
+use bigbrotr_store::pg::rows::relay_status::{self, Socket, Tick};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, Sessions, State};
 use bigbrotr_store::pg::rows::seen;
 use bigbrotr_store::testkit::{self, TempDb};
 use serde_json::json;
@@ -158,6 +161,8 @@ async fn check(c: &mut Coordination, db: &TempDb, keys: &[i32]) {
             epochs: batches(db).await,
             marked_days: marked_day::list(pg).await.unwrap(),
             roles: role_status::list(pg).await.unwrap(),
+            sessions: Sessions::new(),
+            open_epoch: None,
             seen: seen::read(pg).await.unwrap(),
         }
     );
@@ -529,6 +534,8 @@ async fn snapshot_is_one_state() {
                     .unwrap(),
                 marked_days: marked_day::list(&plain).await.unwrap(),
                 roles: role_status::list(&plain).await.unwrap(),
+                sessions: Sessions::new(),
+                open_epoch: None,
                 seen: seen::read(&plain).await.unwrap(),
             }
         };
@@ -1039,32 +1046,26 @@ async fn role_tick_written() {
     assert_eq!(role_rows(&db).await, before);
 }
 
-/// `day` (days since 1970-01-01), `requests_day`, `refusals_day` and `refused_after_success` of the row of `relay`,
-/// by SQL.
-async fn day_counts(db: &TempDb, relay: RelayId) -> (i32, i32, serde_json::Value, i32) {
+/// `day` (days since 1970-01-01), `requests_day` and `refusals_day` of the row of `relay`, by SQL.
+async fn day_counts(db: &TempDb, relay: RelayId) -> (i32, i32, serde_json::Value) {
     let r = db
         .postgres()
         .query_one(
-            "SELECT day - DATE '1970-01-01', requests_day, coalesce(refusals_day, '{}'::jsonb)::text, \
-               refused_after_success FROM relay_status WHERE relay = $1",
+            "SELECT day - DATE '1970-01-01', requests_day, coalesce(refusals_day, '{}'::jsonb)::text \
+             FROM relay_status WHERE relay = $1",
             &[&i32::try_from(relay.0).unwrap()],
         )
         .await
         .unwrap();
     let refusals: String = r.get(2);
-    (
-        r.get(0),
-        r.get(1),
-        serde_json::from_str(&refusals).unwrap(),
-        r.get(3),
-    )
+    (r.get(0), r.get(1), serde_json::from_str(&refusals).unwrap())
 }
 
-// Property: `count_request` and `count_refusal` count each call once, in the row of its own relay: on two relays of
-// one host, 3 requests and one refusal of each of the 5 answers each, two refusals of one relay with a success in the
-// last 24 h, give each row the counts of the calls on it, and `host` gives their sums over the host. A relay with no
-// row counts nothing; two processes that count on one row at once count each call once; a user that may not write
-// gets the error of PostgreSQL. Source of truth: the calls that the test made, and the rows by SQL.
+// Property: `add_asked` adds what a process asked of its relays to the row of each one: on two relays of one host, 3
+// requests and one refusal of each of the 5 answers each give each row these counts, and `host` gives their sums over
+// the host. Counts of a relay with no registry row write nothing, nor do those beside them; two processes that count on
+// one row at once lose nothing; a user that may not write gets the error of PostgreSQL. Source of truth: the counts
+// that the test made, and the rows by SQL.
 #[tokio::test]
 async fn request_and_refusal_counts() {
     let db = TempDb::postgres_only().await;
@@ -1075,70 +1076,63 @@ async fn request_and_refusal_counts() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let at = t(1_800_000_000_000);
     let answers = [
-        (Refusal::Http429, "429"),
-        (Refusal::Http403, "403"),
-        (Refusal::Http503, "503"),
-        (Refusal::RateLimited, "rate-limited"),
+        (Refusal::Http(429), "429"),
+        (Refusal::Http(403), "403"),
+        (Refusal::Http(503), "503"),
+        (Refusal::ClosedRateLimited, "rate-limited"),
         (Refusal::Notice, "notice"),
     ];
-    // The two after-success refusals are both of `a`: a swap of the two rows shows.
-    for (relay, after) in [(a, &[0, 1][..]), (b, &[][..])] {
+    let asks = Asks::default();
+    for relay in [a, b] {
         for _ in 0..3 {
-            c.count_request(relay, at).await.unwrap();
+            asks.request(relay, unix_ms(at));
         }
-        for (i, (answer, _)) in answers.iter().enumerate() {
-            c.count_refusal(relay, at, *answer, after.contains(&i))
-                .await
-                .unwrap();
+        for (answer, _) in &answers {
+            asks.refusal(relay, unix_ms(at), *answer);
         }
     }
+    assert_eq!(c.add_asked(at, &asks.take()).await.unwrap(), 2);
+    assert_eq!(c.add_asked(at, &asks.take()).await.unwrap(), 0);
     let each: serde_json::Value = answers
         .iter()
         .map(|(_, w)| (w.to_string(), json!(1)))
         .collect();
     let day: i32 = 1_800_000_000 / 86_400;
-    assert_eq!(day_counts(&db, a).await, (day, 3, each.clone(), 2));
-    assert_eq!(day_counts(&db, b).await, (day, 3, each.clone(), 0));
+    assert_eq!(day_counts(&db, a).await, (day, 3, each.clone()));
+    assert_eq!(day_counts(&db, b).await, (day, 3, each.clone()));
     let sums = c.host(host, at).await.unwrap();
     assert_eq!((sums.requests_day, sums.refusals_day), (6, 10));
 
-    // A relay id above the key range, and one with no registry row, count nothing.
+    // A relay id above the key range, and one with no registry row.
     for gone in [RelayId(u32::MAX), RelayId(1_000_000)] {
-        c.count_request(gone, at).await.unwrap_err();
-        c.count_refusal(gone, at, Refusal::Http429, true)
-            .await
-            .unwrap_err();
+        asks.request(a, unix_ms(at));
+        asks.request(gone, unix_ms(at));
+        c.add_asked(at, &asks.take()).await.unwrap_err();
     }
     // Two processes count on one row at once: each count once.
     let other = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let (sent, refused) = (Asks::default(), Asks::default());
+    sent.request(a, unix_ms(at));
+    refused.refusal(a, unix_ms(at), Refusal::ClosedRateLimited);
+    let (sent, refused) = (sent.take(), refused.take());
     for _ in 0..20 {
-        let (x, y) = tokio::join!(
-            c.count_request(a, at),
-            other.count_refusal(a, at, Refusal::Notice, false)
-        );
+        let (x, y) = tokio::join!(c.add_asked(at, &sent), other.add_asked(at, &refused));
         x.unwrap();
         y.unwrap();
     }
     // A user that may not write counts nothing, and says so.
     let read_only = Coordination::connect(&read_only_url(&db)).await.unwrap();
-    for e in [
-        read_only.count_request(a, at).await.unwrap_err(),
-        read_only
-            .count_refusal(a, at, Refusal::Http403, false)
-            .await
-            .unwrap_err(),
-    ] {
-        let Error::Postgres { source, .. } = &e else {
-            panic!("{e}")
-        };
-        assert_eq!(
-            source.code(),
-            Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION)
-        );
-    }
+    let e = read_only.add_asked(at, &sent).await.unwrap_err();
+    let Error::Postgres { source, .. } = &e else {
+        panic!("{e}")
+    };
+    assert_eq!(
+        source.code(),
+        Some(&tokio_postgres::error::SqlState::READ_ONLY_SQL_TRANSACTION)
+    );
     let mut after = each;
-    after["notice"] = json!(21);
-    assert_eq!(day_counts(&db, a).await, (day, 23, after, 2));
+    after["rate-limited"] = json!(21);
+    assert_eq!(day_counts(&db, a).await, (day, 23, after));
     assert_eq!(c.host(host, at).await.unwrap().refusals_day, 30);
 }
 
@@ -1153,11 +1147,16 @@ async fn count_takes_its_time() {
     let c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let next_day: i32 = 20_834;
     let midnight = u64::try_from(next_day).unwrap() * 86_400_000;
-    c.count_request(r[0], t(midnight - 1)).await.unwrap();
+    let request = async |ms: u64| {
+        let asks = Asks::default();
+        asks.request(r[0], unix_ms(t(ms)));
+        c.add_asked(t(ms), &asks.take()).await.unwrap();
+    };
+    request(midnight - 1).await;
     assert_eq!(day_counts(&db, r[0]).await.0, next_day - 1);
-    c.count_request(r[0], t(midnight)).await.unwrap();
-    c.count_request(r[0], t(midnight - 1)).await.unwrap();
-    let (day, requests, _, _) = day_counts(&db, r[0]).await;
+    request(midnight).await;
+    request(midnight - 1).await;
+    let (day, requests, _) = day_counts(&db, r[0]).await;
     assert_eq!((day, requests), (next_day, 2));
 }
 
@@ -1193,4 +1192,56 @@ async fn role_statuses_with_the_chain_held() {
         _ = c.snapshot(1) => panic!("a snapshot ended under the lock"),
     }
     lock.batch_execute("COMMIT").await.unwrap();
+}
+
+// coordination::sessions_of_the_roles. Property: a role is alive from the take of its schema lock to the end of its
+// connection, by its name and with the start of its session, beside a row of any age: none before, two roles, one after
+// the other let go. A session that holds another lock, or that waits with no lock, is no role. The oldest open epoch
+// is that of collect, never one of an import. Source of truth: the locks taken here, `pg_stat_activity`, and the rows
+// of `open_epoch` written here with SQL.
+#[tokio::test]
+async fn sessions_of_the_roles() {
+    let db = TempDb::new().await;
+    let pg = db.postgres();
+    let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    let other = connect(&db.postgres_url()).await;
+    other
+        .batch_execute("SET application_name = 'bigbrotr serve'; SELECT pg_advisory_lock_shared(1)")
+        .await
+        .unwrap();
+    let s = c.snapshot(1).await.unwrap();
+    assert_eq!((s.sessions, s.open_epoch), (Sessions::new(), None));
+
+    let collect = SchemaLock::shared(db.store(), "collect").await.unwrap();
+    let census = SchemaLock::shared(db.store(), "census").await.unwrap();
+    let started: Vec<(String, Option<SystemTime>)> = pg
+        .query(
+            "SELECT substr(application_name, 10), backend_start FROM pg_stat_activity \
+             WHERE datname = current_database() AND application_name IN ('bigbrotr census', 'bigbrotr collect') \
+             ORDER BY 1",
+            &[],
+        )
+        .await
+        .unwrap()
+        .iter()
+        .map(|r| (r.get(0), r.get(1)))
+        .collect();
+    assert_eq!(started.len(), 2);
+    pg.batch_execute(
+        "INSERT INTO open_epoch (epoch, writer) VALUES (7, 'import:3'), (9, 'collect'), (12, 'collect')",
+    )
+    .await
+    .unwrap();
+    let s = c.snapshot(1).await.unwrap();
+    assert_eq!(s.sessions, started.iter().cloned().collect());
+    assert_eq!(s.open_epoch, Some(9));
+    assert_eq!(
+        db.store().roles_alive().await.unwrap(),
+        (vec![], s.sessions)
+    );
+
+    census.unwrap().release().await.unwrap();
+    let (_, alive) = db.store().roles_alive().await.unwrap();
+    assert_eq!(alive.keys().collect::<Vec<_>>(), ["collect"]);
+    drop(collect);
 }

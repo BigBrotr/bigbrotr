@@ -600,7 +600,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | setup | the parts of the installation that are not set up: `backup none` (no backup target), `notify off`, `heartbeat off`, `ranking off` (v0.10), then the page that says how to set each (`setup` of the document gives the steps); not printed when every part is set ([deploy.md#setup-gaps](deploy.md#setup-gaps)) |
 | the version line | the version, the time since the oldest role started, the hash of the file that `status` reads, with `applied` when the file is applied to every running role ([config.md#reload](config.md#reload)); the instant of the answer |
 | config | only when the file is not applied to a running role or the generated files are stale: `not applied: <roles>` on the first line and `generated files stale` on the line under it, each only when it holds and each with `!`, so that four roles fit 80 columns; under them, after `fix:`, the one way (`config_fix`; [config.md#reload](config.md#reload)) |
-| collect | the state mark and the state (`running`, `paused`, `stopped`, `stale`); the relays with an open live subscription and an EOSE received, of the collected ones; the relays in backoff; the relays whose host is paused after a refusal, and those that refuse this installation ([census.md#refusals](census.md#refusals)); with relays beyond the live budget, their count ([collect.md#relays](collect.md#relays)); new events per second, 1-minute average; the live lag, from receipt to acknowledged write (`lag.live_p95_s`, [api.md#res-status](api.md#res-status)), with `!` above its target of 5 s |
+| collect | the state mark and the state (`running`, `paused`, `stopped`, `late`, `stale`); the relays with an open live subscription and an EOSE received, of the collected ones; the relays in backoff; the relays whose host is paused after a refusal, and those that refuse this installation ([census.md#refusals](census.md#refusals)); with relays beyond the live budget, their count ([collect.md#relays](collect.md#relays)); new events per second, 1-minute average; the live lag, from receipt to acknowledged write (`lag.live_p95_s`, [api.md#res-status](api.md#res-status)), with `!` above its target of 5 s |
 | census | the state; the age of the last check (`no round has ended yet` before the first); the active relays by health, and those that refuse this installation (`refusing`) |
 | maintain | the state; the next jobs (`no job is planned` with none); from v0.4 the month that `keep` removes next, announced 24 h before ([config.md#keep](config.md#keep)) |
 | seen | the events and sightings that collect has written since the first start, and the relays that gave a sighting; then the new events of today and of yesterday (UTC days). The word is `seen`, because `collected` has one meaning, a relay that collect reads now. The writer counts them at each acknowledged epoch and keeps them in the one row of the PostgreSQL table `seen`, so the line holds with ClickHouse down. Before the first acknowledged epoch (`seen` is `null`) the line reads `seen      nothing yet`. An import is not in it. A count of a million or more is rounded with `about` (`58.2 M`, `1.71 billion`; never `G` for a count): a repeated body counts until a merge removes it |
@@ -614,7 +614,7 @@ more      bigbrotr status collect|history|relays|census|disk|backup
 | notify | `on` or `off` for each alert target ([deploy.md#monitoring](deploy.md#monitoring)), never a URL; the last alert sent and whether the heartbeat runs; `off` is a setup gap, never a warning; while the verdict is `fail`, `heartbeat stopped at` with the start of the alert that the verdict names; a target that takes no post is a line of its own, with the HTTP status and a time: since when the alert fails (`✗ last alert failed since 2027-05-11 09:52 UTC: HTTP 503`), and for the heartbeat, which is not retried, its last request (`✗ last heartbeat failed at 2027-05-11 09:52 UTC: HTTP 500`); no line with both targets off, which `setup` says, and none before maintain has run |
 | more | the parts that the binary has; not in the first hours, where `try` stands |
 
-A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect that has not given a first tick. A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
+A role that has a row and does not work prints what it is, and under it, after `fix:`, the command that starts it: `○ stale` with `last tick 31 s ago, its last numbers:` and the numbers of that tick; `◌ no state` for a collect that has not given a first tick. A role that is `late` has `●`, the age of its last tick and its last numbers, on collect `held by the chain` too when an epoch waits, and no command that starts it: it runs ([flow.md#late-role](flow.md#late-role)). A `backup` line needs a target and a `notify` line a target that is on: with neither the `setup` line says it.
 
 Where every kind of the file is `skip`, no collect is to run ([config.md#questions](config.md#questions), from v0.5). The first screen then has no `collect` and no `history` line, no `seen` line when nothing was ever collected, and never the form of the first hours. `status collect`, `status history`, `status relays` and `status disk` print `collect   does not run: every kind is skip`; the first two print nothing else, and `status relays` names only the paused hosts, which the census does not ask either. `status relay <relay>` has no answer (exit 1), also when an earlier collect left a row of the relay, and names `bigbrotr relay show`, which has the measures of the census.
 
@@ -703,14 +703,14 @@ The document of the first example above:
 ```
 $ bigbrotr status --json
 { "format": "bigbrotr.status/1", "bigbrotr": "0.5.0", "as_of_ms": 1810626000000,
-  "verdict": { "state": "ok", "reason": null, "fix": [] },
+  "verdict": { "state": "ok", "reason": null, "value": null, "fix": [] },
   "setup": [ { "id": "heartbeat", "state": "off",
                "fix": ["write the URL into the secret file secrets/heartbeat_url", "bigbrotr config env",
                        "docker compose up -d"] } ],
   "config_hash": "5e1d07c2", "config_applied": true, "generated_current": true,
   "schema": { "clickhouse": null, "postgres": 9 }, "collects": true,
   "roles": {
-    "collect": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 4,
+    "collect": { "state": "running", "since_ms": 1810096800000, "heartbeat_age_s": 4, "held_by": null,
       "relays": { "live": 1642, "beyond_live_budget": 0, "connecting": 0, "backoff": 158, "paused": 9, "refusing": 3,
                   "history": 1812, "history_done": 1211 },
       "ingest": { "events_per_s": 34.7, "received_per_s": 336.0, "dedupe_hit_share": 0.996, "repeated_bodies_share": 0.0002 },
@@ -1172,12 +1172,13 @@ The second statistics set of v0.5 (`delay_first`, `relay_lag`, `relay_removal_mo
 
 ```
 $ ./bigbrotr stats events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1
-X
+Published events by kind, NIP or family, or all together, and by the day or
+month of their created_at, among the events that this installation stored.
 
-DAY         KIND  EVENTS   CONTENT
-2026-11-28     1  502,118   141 MB
-2026-11-29     1  488,904   131 MB
-2026-11-30     1  471,330   128 MB
+DAY         KIND  NAME             EVENTS   CONTENT
+2026-11-28     1  short text note  502,118   141 MB
+2026-11-29     1  short text note  488,904   131 MB
+2026-11-30     1  short text note  471,330   128 MB
 
 coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
 complete   to insert day 2026-12-09
@@ -1209,9 +1210,43 @@ map 14 · imports 1 · config e67d23e7820c · schema 8 ·
 relays covered 1,301 of 1,482 ·
 bigbrotr stats replication --month 2026-11 --kinds 1 --as-of 2026-12-09
 $ ./bigbrotr stats author-volume --month 2026-11 --kinds 1
-X
+Authors with a published event of a kind, a NIP or a family in a month of
+created_at, and how those events are spread over them, among the events that
+this installation stored; an author counts once in each group, and kind 1059 is
+left out.
+
+MONTH    KIND  NAME             AUTHORS  EVENTS     TOP 10
+2026-11     1  short text note  412,806  4,809,521   0.4 %
+
+by events  1: 150,212 · 2-3: 98,110 · 4-7: 61,044 · 8-15: 41,220 · 16-31: 28,390
+           32-63: 18,244 · 64-127: 10,102 · 128-255: 4,205 · 256-511: 960
+           512-1,023: 264 · 1,024-2,047: 55
+coverage   2026-11: relays covered 1,294 of 1,482 collected (91 % by events)
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.4.0 · author-volume 2026-11, kinds 1 · as of insert day 2026-12-09 ·
+map 14 · imports 1 · config e67d23e7820c · schema 8 ·
+relays covered 1,294 of 1,482 ·
+bigbrotr stats author-volume --month 2026-11 --kinds 1
 $ ./bigbrotr stats delay --month 2026-11 --kinds 1
-X
+Published events by kind and month of created_at, by the time from created_at to
+their first live arrival at this installation.
+
+MONTH    KIND  EVENTS     LIVE       HALF IN  95 % IN       LATE
+2026-11     1  9,918,932  5,989,067  < 2.0 s  < 2 h 17 min  433,992
+
+delay      early: 18,204 · < 1.0 s: 2,210,417 · < 2.0 s: 1,904,332
+           < 4.0 s: 1,102,008 · < 8.0 s: 320,114 · < 2 h 17 min: 402,118
+           < 4 h 33 min: 31,874
+late       402,118 sent in bulk by a relay · 22,004 backdated
+           9,870 of no class
+complete   to insert day 2026-12-09
+cite
+observatory (npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj) ·
+bigbrotr 0.5.0 · delay 2026-11, kinds 1 · as of insert day 2026-12-09 · map 14 ·
+imports 1 · config e67d23e7820c · schema 8 · denominator none ·
+bigbrotr stats delay --month 2026-11 --kinds 1 --as-of 2026-12-09
 ```
 
 The answers are documents of [api.md#res-stats](api.md#res-stats). A text is the `meaning` of the document, its items, then a line for each other field: `coverage` (one item per month, per month and kind for `replication`; the percent is the share weighted by events, and "low coverage" follows when `low_coverage` is true), `missing` with its words, `complete_to`, and `cite`. `events on` is the distribution of one item, by the number of relays, as `by events` is by the events that an author signed and `delay` by the time to the first live arrival: with more items in the page only `--json` has it. `HALF IN` and `95 % IN` are the ends of the buckets that hold the median and the 95th percentile, `early` for a first arrival before `created_at`; `LATE` counts the first live arrivals of 1 h and more, by class in `late`. `cite` has one format, owned by [api.md#cut](api.md#cut); it ends with the command that gives the same answer again. On a terminal it stands on its own lines, broken between two words, first where a part ends: the lines joined by a space are the field, and no word of it is cut.
@@ -1237,7 +1272,10 @@ Release: v0.4; the second set v0.5; the analytics questions v0.8; `relay-reach`,
 
 ```
 $ ./bigbrotr kinds --kinds 1,1059,30023
-X
+KIND   NAME               NIP  FAMILY   CLASS        KEPT
+1      short text note    10   note     regular      full
+1059   gift wrap          59   message  regular      lean
+30023  long-form content  23   note     addressable  full
 ```
 
 `KEPT` is the storage level, `skip` for a kind that is not collected. A terminal of 100 columns or more also shows the marks of a kind; a pipe always has them.

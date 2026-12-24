@@ -13,8 +13,11 @@ const AT: u64 = 1_795_867_200;
 const NPUB: &str = "npub12tezvedxpsfd9zgctk2sa6ypxcy3vmmtzy730rtvplfeq8lj8xssnchqsj";
 
 /// Each question with flags that its rows answer.
-const QUESTIONS: [&str; 6] = [
+const QUESTIONS: [&str; 9] = [
     "events --period day --since 2026-11-28 --until 2026-11-30 --kinds 1",
+    "events --period month --month 2026-11 --by nip --sort events",
+    "author-volume --month 2026-11 --by family",
+    "delay --month 2026-11 --kinds 1",
     "replication --month 2026-11 --kinds 1",
     "authors --period month --since 2026-10 --until 2026-11",
     "deletions --month 2026-11",
@@ -169,14 +172,20 @@ async fn cite_line() {
 async fn answers_of_the_rows() {
     let (_db, env, e) = installed().await;
     let rows = pages::printed(&args(QUESTIONS[0]), &env);
-    assert_eq!(rows, "2026-11-28\t1\t2\t22\n");
+    assert_eq!(rows, "2026-11-28\t1\tshort text note\t2\t22\n");
     let all = args("events --since 2026-11-28 --until 2026-11-28 --limit 1");
     let walked = pages::printed(&[&all[..], &["--all"]].concat(), &env);
-    assert_eq!(walked, "2026-11-28\t1\t2\t22\n2026-11-28\t7\t1\t22\n");
+    assert_eq!(
+        walked,
+        "2026-11-28\t1\tshort text note\t2\t22\n2026-11-28\t7\treaction\t1\t22\n"
+    );
     let first = pages::printed(&[&all[..], &["--json"]].concat(), &env);
     let first: Value = serde_json::from_str(&first).unwrap();
     let next = [&all[..], &["--cursor", first["next"].as_str().unwrap()]].concat();
-    assert_eq!(pages::printed(&next, &env), "2026-11-28\t7\t1\t22\n");
+    assert_eq!(
+        pages::printed(&next, &env),
+        "2026-11-28\t7\treaction\t1\t22\n"
+    );
 
     let shown = pages::printed(&["author", &e.pubkey], &env);
     assert!(shown.contains(&format!("\nhex\t{}\n", e.pubkey)), "{shown}");

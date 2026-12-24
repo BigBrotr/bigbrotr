@@ -13,7 +13,7 @@ use bigbrotr_core::sign::{Signer, Template};
 use bigbrotr_store::migrations::users::USERS;
 use bigbrotr_store::migrations::{Files, Options};
 use bigbrotr_store::testkit::TempDb;
-use serde_json::Value;
+use serde_json::{Value, json};
 
 mod common;
 
@@ -1397,6 +1397,7 @@ fn stats_flags() {
     for (line, instead, recipe) in [
         ("stats authors", "recipe 12", Some(12)),
         ("stats overlap", "recipe 13", Some(13)),
+        ("stats author-volume", "bigbrotr stats author-volume", None),
         (
             "stats replication --count-by held_at_last_audit",
             "bigbrotr stats replication --count-by seen_at_any_time --as-of 2026-12-09",
@@ -1428,8 +1429,8 @@ fn stats_flags() {
     refuses(&["stats", "replication", "--count-by", "held"], "usage");
 }
 
-/// Property: each v0.5 row of the command tree in lane app that this build does not run parses with its flags and says
-/// so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
+/// Property: the statistics of the kinds, and each v0.5 row of the command tree in lane app, parse with their flags, and one
+/// that this build does not run says so; a flag of another question, a key that `key import` does not take and a sort of no column exit 2, with no engine
 /// asked for. Source of truth: the rows of docs/spec/cli.md#command-tree marked v0.5, #relay, #stats and #key.
 #[test]
 fn v05_app_tree() {
@@ -1438,6 +1439,13 @@ fn v05_app_tree() {
         "stats delay",
         "stats delay --since 2026-10 --until 2026-11 --kinds 1,7 --as-of 2026-12-09 --limit 3 --cursor abc",
         "stats delay --month 2026-11 --kinds 1",
+        "stats events --by nip --month 2026-11 --period month --sort events",
+        "stats events --family note,machine --sort start",
+        "stats author-volume --by family --month 2026-11 --sort events --limit 3 --cursor abc",
+        "stats author-volume --kinds 1,7 --since 2026-10 --until 2026-11",
+        "kinds",
+        "kinds --kinds 1,65000",
+        "kinds --family relay,list",
         "stats replication --count-by held_at_last_audit --month 2026-11 --kinds 1 --limit 3",
         "relay list --sort unexplained_share --state active --limit 3",
     ] {
@@ -1453,6 +1461,13 @@ fn v05_app_tree() {
         "relay list --sort unexplained",
         "relay list --store",
         "stats delay --period month",
+        "stats delay --by nip",
+        "stats events --by author",
+        "stats events --family notes",
+        "stats events --family note --kinds 1",
+        "stats author-volume --period day",
+        "kinds --kinds 1 --family note",
+        "kinds --kinds 65536",
         "stats delay --count-by held_at_last_audit",
         "stats delay --relay wss://relay.example.com",
         "stats events --count-by held_at_last_audit",
@@ -1460,6 +1475,59 @@ fn v05_app_tree() {
     ] {
         refuses(&line.split_whitespace().collect::<Vec<_>>(), "usage");
     }
+}
+
+/// Property: `kinds` answers with no engine: with no argument one item per line of the registry, at the level that the
+/// file gives each; a kind that no line names has its item too; a level that no kind can have ends it with the error of
+/// the file. Source of truth: config/kinds.tsv, the rules of docs/spec/config.md#kinds, and a file with `encrypted =
+/// "lean"` and kind 7 at `skip`.
+#[test]
+fn kinds_say_the_running_level() {
+    let kinds = |file: &str, args: &[&str]| -> Value {
+        let env = [("BIGBROTR_CONFIG", file)];
+        let out = bigbrotr(&[&["kinds"], args, &["--json"]].concat(), &env);
+        serde_json::from_slice(&out.stdout).unwrap_or_else(|e| {
+            panic!("{args:?}: {e}: {}", String::from_utf8_lossy(&out.stderr));
+        })
+    };
+    let file = |name: &str, text: &str| {
+        let path =
+            std::env::temp_dir().join(format!("bigbrotr-kinds-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let lean = file(
+        "lean.toml",
+        "[resources]\nmemory = \"8GB\"\n[collect.kinds]\nencrypted = \"lean\"\n\"7\" = \"skip\"\n",
+    );
+    let asked = kinds(&lean, &["--kinds", "7,1059,65000"]);
+    let items = &asked["items"];
+    let levels: Vec<Value> = items
+        .as_array()
+        .unwrap_or_else(|| panic!("{asked}"))
+        .iter()
+        .map(|i| json!([i["kind_min"], i["name"], i["family"], i["level"]]))
+        .collect();
+    let want = json!([
+        [7, "reaction", "reaction", "skip"],
+        [1059, "gift wrap", "message", "lean"],
+        [65_000, null, "other", "full"]
+    ]);
+    assert_eq!(json!(levels), want);
+
+    let registry = include_str!("../../../config/kinds.tsv").lines();
+    let lines = registry.filter(|l| !l.starts_with('#') && !l.is_empty());
+    let whole = kinds(&file("plain.toml", "[resources]\nmemory = \"8GB\"\n"), &[]);
+    assert_eq!(whole["format"], "bigbrotr.kinds/1");
+    assert_eq!(whole["items"].as_array().unwrap().len(), lines.count());
+    let wrong = kinds(
+        &file(
+            "wrong.toml",
+            "[resources]\nmemory = \"8GB\"\n[collect.kinds]\n\"7\" = \"most\"\n",
+        ),
+        &[],
+    );
+    assert_eq!(wrong["type"], "/docs/problems#config");
 }
 
 /// Property: `relay alias` takes exactly one of `--of` and `--none`, and refuses an address or a target that the URL
