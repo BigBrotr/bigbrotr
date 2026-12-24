@@ -44,7 +44,7 @@ docker exec -u op "$h" sh -c 'id -u; id -Gn' | tr '\n' ' ' | grep -qE '^[1-9][0-
 [ -z "$(docker exec -u op "$h" docker image ls -q)" ] || acc_fail "the image cache of the clean host is not empty"
 docker exec "$h" sh -c "mkdir -p /srv/bb && chown op /srv/bb"
 docker cp "$CANDIDATE/compose.yaml" "$h:/srv/bb/compose.yaml" && docker exec "$h" chown op /srv/bb/compose.yaml
-on sh -c "docker run --rm --user \"\$(id -u):\$(id -g)\" -v \"\$PWD:/work\" -w /work '$IMAGE' init --yes" > "$ACC_WORK/install-init.out" 2>&1 \
+on sh -c "docker run --rm --user \"\$(id -u):\$(id -g)\" -v \"\$PWD:/run/bigbrotr\" -w /run/bigbrotr '$IMAGE' init --yes" > "$ACC_WORK/install-init.out" 2>&1 \
   || { tail -n 20 "$ACC_WORK/install-init.out" >&2; acc_fail "init --yes on the clean host failed"; }
 imgs=$(on docker image ls -q | sort -u)
 [ "$imgs" = "$(on docker image inspect -f '{{.Id}}' "$IMAGE" | cut -c8-19)" ] \

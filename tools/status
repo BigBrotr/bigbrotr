@@ -279,7 +279,7 @@ def main():
     if opt.cadence:
         nightly = json.loads(sh("gh", "run", "list", "--branch", "dev", "--event", "schedule", "--limit", "1", "--json", "updatedAt") or "[]")
         longrun = sh("tools/longrun", "status") if os.path.exists("tools/longrun") else None
-        staging = os.path.exists(os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml"))
+        staging = os.path.exists(os.environ.get("BB_STAGING", "/data/staging/current/bigbrotr.toml"))
         return print("\n".join(cadence(runs, nightly[0] if nightly else None, longrun, wave, prof, os.path.exists(".github/workflows/ci.yml"), staging)))
     merged = json.loads(sh("gh", "pr", "list", "--state", "merged", "--limit", "40", "--json", "number,closingIssuesReferences,comments,mergedAt") or "[]")
     log = open(at("loop.log"), errors="replace").read() if os.path.exists(at("loop.log")) else ""

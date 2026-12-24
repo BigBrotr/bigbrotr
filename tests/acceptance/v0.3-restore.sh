@@ -125,7 +125,7 @@ cut=$(($(date -u -d "$cut" +%s) / 86400))  # the raw tables hold the day as a nu
 (cd "$a" && docker compose down > /dev/null 2>&1)
 
 install restore-b; b=$DIR
-for s in ch_admin ch_collect ch_census ch_reader ch_reader_public pg_bigbrotr; do
+for s in ch_admin ch_collect ch_census ch_reader ch_reader_public pg_bigbrotr pg_reader; do
   { test -s "$a/secrets/$s" && test -s "$b/secrets/$s"; } || acc_fail "secrets/$s is missing or empty on the old or the new host"
   cmp -s "$a/secrets/$s" "$b/secrets/$s" && acc_fail "secrets/$s of the new host equals the old one"
 done

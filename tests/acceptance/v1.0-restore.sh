@@ -1,6 +1,6 @@
 #!/bin/sh
 # v1.0 exit, row 9 of docs/EXIT.md#v1.0: the restore drill at size. Backup, verify and restore of the 7-day record of
-# staging (after the 7-day run of row 2, run folder /work/staging/run7d) on an empty host with new engine passwords, by
+# staging (after the 7-day run of row 2, run folder /data/staging/run7d) on an empty host with new engine passwords, by
 # the steps of docs/spec/deploy.md#restore ("On a new host"). Pass values, as v0.3 row 5:
 # - `backup verify` exit 0: the script takes a backup of staging (`backup run --tag drill-<time> --json`, its id from
 #   bigbrotr.backup.run/1, docs/spec/api.md) and proves every partition of it (`backup verify <id> --all`,
@@ -63,7 +63,7 @@ ACC_NAME=v1.0-restore
 . tests/acceptance/lib.sh
 need "docker compose" git jq cmp comm python3
 P=bigbrotr-staging
-RUN_LOG=/work/staging/run7d
+RUN_LOG=/data/staging/run7d
 GAP_WAIT_S=86400
 name=$ACC_NAME
 fail() { acc_fail "$@"; }
@@ -166,7 +166,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cd "$dir"
-for s in ch_admin ch_collect ch_census ch_reader ch_reader_public pg_bigbrotr; do
+for s in ch_admin ch_collect ch_census ch_reader ch_reader_public pg_bigbrotr pg_reader; do
   [ -f "secrets/$s" ] || fail "init wrote no secrets/$s"
   ! cmp -s "$STAGING/secrets/$s" "secrets/$s" || fail "secrets/$s equals staging's: not a new engine password"
 done

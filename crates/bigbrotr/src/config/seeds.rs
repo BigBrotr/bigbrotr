@@ -376,7 +376,7 @@ mod tests {
     /// the shares of config.md#shares (0.648 of 3.0 M = 1.944 M; the first line 0.178 = 534,000).
     #[test]
     fn header_and_lines() {
-        let text = "# date: 2027-01-20\n# staging: /work/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
+        let text = "# date: 2027-01-20\n# staging: /data/staging · bigbrotr 0.3.0\n# network_rate: 3000000\n\
                     # relays_per_event: 9.69\n# bytes: total 1 478\nwss://a.example.com  # 0.178 1\n\
                     wss://B.example.com/  # 0.648 1.56\n";
         let seeds = parse(text).unwrap();

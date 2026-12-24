@@ -1,12 +1,12 @@
 #!/bin/sh
 # v1.0 exit, row 17 of docs/EXIT.md#v1.0: the smallest memory over 72 h, a run on the stack bigbrotr-staging-2
-# (/work/staging-2, docs/EXIT.md "Runs") installed at `memory = "6GB"` with `--relays seeds:20`
+# (/data/staging-2, docs/EXIT.md "Runs") installed at `memory = "6GB"` with `--relays seeds:20`
 # (docs/spec/flow.md#load-test). Its bigbrotr.toml is found in the folder of the Compose project (the label
 # com.docker.compose.project.working_dir of its collect container). Two modes:
 #   sh tests/acceptance/v1.0-smallmem.sh start   when the run starts, under tmux or systemd-run; it writes RUN_COMMIT
 #                                                (the label org.opencontainers.image.revision of the image of collect),
 #                                                RUN_START (Unix ms) and the container Id and raw StartedAt of every
-#                                                running service of the stack (run_marks) into the run folder /work/staging-2/run-smallmem, then
+#                                                running service of the stack (run_marks) into the run folder /data/staging-2/run-smallmem, then
 #                                                for 72 h, each minute from RUN_START, "<unix s> <bytes>" of the collect
 #                                                cgroup memory to memory.tsv (memory.current read from the host,
 #                                                /sys/fs/cgroup/system.slice/docker-<id>.scope/, as no_oom does: the
@@ -36,7 +36,7 @@ ACC_NAME=v1.0-smallmem
 . tests/acceptance/lib.sh
 need "docker compose" jq python3 git
 P=bigbrotr-staging-2
-RUN_LOG=/work/staging-2/run-smallmem
+RUN_LOG=/data/staging-2/run-smallmem
 fail() { acc_fail "$@"; }
 # stack_dir: the install folder of the project $P; `docker compose` in it must reach the same project.
 stack_dir() {
