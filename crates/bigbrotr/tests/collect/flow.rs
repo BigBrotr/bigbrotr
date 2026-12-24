@@ -208,26 +208,27 @@ async fn history_sessions(db: &TempDb, relays: &[u32]) -> (u64, u64) {
         .unwrap()
 }
 
+/// The lines of `log` with the message `msg` about `relay`, oldest first; a line that is not whole yet is none.
+fn lines_of(log: &str, msg: &str, relay: u32) -> Vec<serde_json::Value> {
+    log.lines()
+        .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+        .filter(|l| l["msg"] == msg && l["relay"] == relay)
+        .collect()
+}
+
 /// The history sessions of `relay` that run now, by the log of collect: the record has no row of one whose request has no
 /// answer yet (docs/spec/collect.md#asked).
 fn history_runs(c: &Collect, relay: u32) -> usize {
-    let lines = |what| {
-        c.count(&format!(
-            r#""msg":"history session {what}","relay":{relay},"#
-        ))
-    };
-    // The ends first: each has its start before it.
-    let ended = lines("ends");
-    lines("starts") - ended
+    // One reading of the log for both: each end has its start before it.
+    let log = c.log();
+    let count = |msg| lines_of(&log, msg, relay).len();
+    count("history session starts") - count("history session ends")
 }
 
 /// The id of the newest history session of `relay`, by the log of collect.
 fn newest_run(c: &Collect, relay: u32) -> u64 {
-    let start = format!(r#""msg":"history session starts","relay":{relay},"#);
-    let log = c.log();
-    let line = log.lines().rev().find(|l| l.contains(&start)).unwrap();
-    let line: serde_json::Value = serde_json::from_str(line).unwrap();
-    line["session"].as_u64().unwrap()
+    let starts = lines_of(&c.log(), "history session starts", relay);
+    starts.last().unwrap()["session"].as_u64().unwrap()
 }
 
 /// Every relay of `relays` has ended a history session, and none runs or is open in the record.
