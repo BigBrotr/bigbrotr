@@ -120,4 +120,5 @@ Stop by hand: `tools/tick --stop "by hand"`. Start or resume:
 in tmux or another terminal that outlives the session. Before a first start:
 `tools/profile --check` and `tools/gate full` pass, the checkout is on `dev`
 and clean, `git config core.hooksPath` prints `tools/hooks` or its absolute
-path, and `gh ruleset check dev` shows the required status `gate/full`.
+path, `gh ruleset check dev` shows the required status `gate/full`, and
+`gh ruleset check main` shows no deletion and no force-push.
