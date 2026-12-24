@@ -191,20 +191,19 @@ const SPAN_IDS: u64 = 500_000;
 pub(super) const REQUESTS: &str = "requests";
 
 impl Source {
-    /// The table of the record that the rows come from.
+    /// The table that the rows come from.
     pub(super) fn stored(&self) -> &'static str {
         match self.table.name {
             REQUESTS => "events",
-            name => name.rsplit_once('/').map_or(name, |(_, last)| last),
+            "follows" | "follow_span" => "list_span",
+            _ => self.label(),
         }
     }
 
-    /// The name of the rows in the statements that read them, for their log and their errors.
+    /// The name of its files, with no folder: in the statements that read the rows, their log and their errors.
     pub(super) fn label(&self) -> &'static str {
-        match self.table.name {
-            REQUESTS => REQUESTS,
-            _ => self.stored(),
-        }
+        let name = self.table.name;
+        name.rsplit_once('/').map_or(name, |(_, last)| last)
     }
 
     /// `select` in parts that a statement can read in the memory of a job: the events of one relay in spans of
@@ -381,7 +380,8 @@ impl Source {
         form: Form,
     ) -> Result<u64, Error> {
         let sql = self.fill(
-            "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}",
+            // A count of a whole partition reads no row, and its estimate has none.
+            "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}} SETTINGS optimize_use_implicit_projections = 0",
             select,
             form,
             "1",

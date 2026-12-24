@@ -36,7 +36,7 @@ use self::folder::Source as Export;
 use self::registry::Entered;
 use self::rejects::Rejects;
 use self::report::{
-    Events, Levels, ManifestRows, Relays, Report, ReportFormat, Sightings, Stays, judged,
+    Events, Levels, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings, judged,
 };
 use super::folder::{FileEntry, MANIFEST};
 use super::text::{TEXT, counted, labelled, size, stop};
@@ -159,7 +159,7 @@ pub enum What {
         sightings: u64,
         relays: Relays,
         conflicts: u64,
-        stays: Stays,
+        not_read: NotRead,
     },
     File {
         name: String,
@@ -456,7 +456,7 @@ impl ImportCmd {
                 sightings: export.rows("sightings"),
                 relays: found.counts.clone(),
                 conflicts: count(found.conflicts.len()),
-                stays: export.stays(),
+                not_read: export.not_read(),
             },
             Source::File(dump, name) => What::File {
                 name: self
@@ -677,8 +677,8 @@ impl<'s> Work<'s> {
             events,
             sightings,
             levels: self.progress.levels,
-            stays: match source {
-                Source::Folder(export) => Some(export.stays()),
+            not_read: match source {
+                Source::Folder(export) => Some(export.not_read()),
                 Source::File(..) => None,
             },
             relays: found.counts.clone(),
@@ -1050,7 +1050,7 @@ impl fmt::Display for Plan {
                 sightings,
                 relays,
                 conflicts,
-                stays,
+                not_read,
             } => {
                 let urls = relays.new + relays.known;
                 writeln!(
@@ -1112,7 +1112,7 @@ impl fmt::Display for Plan {
                      lean and meta rows: imported as the source states them,\n          \
                      counted as not verifiable"
                 )?;
-                if let Some(text) = stays.words() {
+                if let Some(text) = not_read.words() {
                     f.write_str(&labelled("stays", TEXT, &text))?;
                 }
             }

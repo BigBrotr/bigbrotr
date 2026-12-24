@@ -18,7 +18,7 @@ use bigbrotr_core::{EventId, Kind, KindPolicy, Level, Method, Received, RelayId,
 use bigbrotr_jobs::io::export::ExportCmd;
 use bigbrotr_jobs::io::folder::Form;
 use bigbrotr_jobs::io::import::report::{
-    Conflict, Events, Levels, ManifestRows, Relays, Report, ReportFormat, Sightings, Stays,
+    Conflict, Events, Levels, ManifestRows, NotRead, Relays, Report, ReportFormat, Sightings,
 };
 use bigbrotr_jobs::io::import::{ImportCmd, Plan, Run, Said, What, Writing};
 use bigbrotr_jobs::io::{Error, Name};
@@ -2711,8 +2711,8 @@ async fn says_what_stays() {
         .unwrap();
     let views = true;
     assert_eq!(
-        report.stays,
-        Some(Stays {
+        report.not_read,
+        Some(NotRead {
             rows: rows.clone(),
             statistics,
             views
@@ -3430,7 +3430,7 @@ fn prints_the_examples() {
         known: 239,
         ..Relays::default()
     };
-    let stays = Stays {
+    let not_read = NotRead {
         rows: [
             ("sessions", 5_120_004),
             ("transitions", 1_204_331),
@@ -3454,7 +3454,7 @@ fn prints_the_examples() {
             sightings: 402_881_940,
             relays: relays.clone(),
             conflicts: 2,
-            stays: stays.clone(),
+            not_read: not_read.clone(),
         },
         record: 25_700_000_000,
         beside: 4_822_777_206,
@@ -3494,7 +3494,7 @@ fn prints_the_examples() {
         rejects: None,
         rejects_full: false,
         levels: Levels::default(),
-        stays: Some(stays),
+        not_read: Some(not_read),
     };
     let levels = Levels {
         without_content: 1_931_204,
@@ -3541,7 +3541,7 @@ fn prints_the_examples() {
         manifest: None,
         rejects: Some("rejects/2.jsonl".to_owned()),
         levels,
-        stays: None,
+        not_read: None,
         ..of_folder.clone()
     };
     let progress = |phase, done, of| Said::Progress { phase, done, of };
@@ -3564,10 +3564,16 @@ fn prints_the_examples() {
     }
 
     let large = 9_999_999_999;
-    let most = Stays {
-        rows: ["sessions", "retention", "a-table-of-another-version"]
-            .map(|name| (name.to_owned(), large))
-            .into(),
+    let most = NotRead {
+        rows: [
+            "sessions",
+            "retention",
+            "follow_span",
+            "rank_runs",
+            "a-table-of-another-version",
+        ]
+        .map(|name| (name.to_owned(), large))
+        .into(),
         statistics: true,
         views: true,
     };
@@ -3587,7 +3593,7 @@ fn prints_the_examples() {
                 replaced: 999_999,
             },
             conflicts: 999_999,
-            stays: most.clone(),
+            not_read: most.clone(),
         },
         record: large * 1000,
         beside: large * 1000,
@@ -3644,7 +3650,7 @@ fn prints_the_examples() {
             without_content: large,
             not_stored: large,
         },
-        stays: Some(most.clone()),
+        not_read: Some(most.clone()),
         manifest: of_folder.manifest,
         ..of_file.clone()
     };
@@ -3659,5 +3665,40 @@ fn prints_the_examples() {
         for line in said.to_string().lines() {
             assert!(line.chars().count() <= 80, "{line}");
         }
+    }
+}
+
+// Property (`import::skips_derived_graph_files`): an import of a folder with the graph writes no row of its tables, says
+// so with the other tables that it does not read, and a file has none. Source of truth: the tables here, and the four
+// tables that an import reads (docs/spec/data.md#export).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn skips_derived_graph_files() {
+    let (there, dir) = origin().await;
+    fixture::put_graph(&there, &fixture::SPANS, CUT).await;
+    fixture::ranking(41, CUT).write(&there).await;
+    let folder = exported(&there, &dir).await;
+    let here = Here::new().await;
+    let (report, said) = here.import(&folder, None).await.unwrap();
+    // Each file of a table is there, so its rows are those of the manifest: here of the four graph tables.
+    let manifest = std::fs::read(folder.join("MANIFEST.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+    let not_read = report.not_read.unwrap();
+    let mut graph = Vec::new();
+    for table in ["follows", "follow_span", "rank", "rank_runs"] {
+        let rows = manifest["tables"][table]["rows"].as_u64().unwrap();
+        assert!(rows > 0, "{table}");
+        assert_eq!(not_read.rows.get(table), Some(&rows), "{table}");
+        let unit = if rows == 1 { "row" } else { "rows" };
+        graph.push(format!("{rows} {unit} of {table}"));
+    }
+    let flat = said.split_whitespace().collect::<Vec<_>>().join(" ");
+    let graph = format!("computed here again: {}", graph.join(", "));
+    assert_eq!(flat.matches(&graph).count(), 2, "{said}");
+    assert!(report.events.new > 0);
+    for table in ["list_span", "rank", "rank_edges", "rank_runs"] {
+        let rows = here
+            .ch(&format!("SELECT toString(count()) FROM {table}"))
+            .await;
+        assert_eq!(rows, ["0"], "{table}");
     }
 }

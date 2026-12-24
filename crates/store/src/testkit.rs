@@ -30,6 +30,7 @@ use crate::url::ClickHouseUrl;
 use crate::writer::{CensusEpoch, Epoch, Refused, StateLogRow, Writer, lower, lower_to};
 use crate::{Engine, Store, clickhouse_client};
 
+pub mod ranking;
 mod server;
 #[cfg(test)]
 mod tests;

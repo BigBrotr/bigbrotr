@@ -12,7 +12,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::folder::Rows;
-use crate::io::folder::{Source, TABLES};
+use crate::io::folder::{GRAPH, Source, TABLES};
 use crate::io::text::{counted, labelled};
 use crate::io::time;
 
@@ -51,8 +51,8 @@ pub struct Report {
     pub sightings: Sightings,
     /// What the levels of this configuration do to the events of the source, counted before the start.
     pub levels: Levels,
-    /// The rows of a folder that no import takes; `null` for a file.
-    pub stays: Option<Stays>,
+    /// What a folder holds and no import takes; `null` for a file.
+    pub not_read: Option<NotRead>,
     pub relays: Relays,
     /// The addresses whose state here is not the one of the folder: the row of the registry here stays.
     pub conflicts: Vec<Conflict>,
@@ -152,10 +152,10 @@ impl Levels {
 }
 
 // docs/spec/data.md#import.
-/// What a folder holds and no import takes: its coverage, its checks and its counts are not those of this installation.
-/// `duckdb -init views.sql`, started in the folder, reads it.
+/// What a folder holds and no import takes: its coverage, its checks and its counts are not those of this installation,
+/// which computes its own follows and ranks. `duckdb -init views.sql`, started in the folder, reads the others.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-pub struct Stays {
+pub struct NotRead {
     /// The rows of each table that has one, by its name in the folder; the statistics files are not among them.
     pub rows: BTreeMap<String, u64>,
     /// The folder has statistics files.
@@ -164,38 +164,45 @@ pub struct Stays {
     pub views: bool,
 }
 
-impl Stays {
+impl NotRead {
     /// The line of the plan and of the result; `None`: nothing stays.
     pub(super) fn words(&self) -> Option<String> {
         // In the order of a folder, then the tables that this version does not know.
-        let known = TABLES.iter().map(|table| table.name);
+        let known = TABLES.iter().chain(&GRAPH).map(|table| table.name);
         let known: Vec<&str> = known.filter(|name| self.rows.contains_key(*name)).collect();
         let others = self.rows.keys().map(String::as_str);
         let others = others.filter(|name| !known.contains(name));
         let rows = |name: &str| self.rows.get(name).copied().unwrap_or(0);
-        let mut what: Vec<String> = known
-            .iter()
-            .copied()
-            .chain(others)
-            .map(|name| match name {
+        let counts = |names: Vec<&str>| -> Vec<String> {
+            let one = |name: &str| match name {
                 "sessions" | "transitions" | "samples" | "checks" => {
                     counted(rows(name), name.trim_end_matches('s'))
                 }
                 name => format!("{} of {name}", counted(rows(name), "row")),
-            })
-            .collect();
+            };
+            names.into_iter().map(one).collect()
+        };
+        let (graph, facts): (Vec<&str>, Vec<&str>) = known
+            .iter()
+            .copied()
+            .chain(others)
+            .partition(|name| GRAPH.iter().any(|table| table.name == *name));
+        let mut facts = counts(facts);
         if self.statistics {
-            what.push("the statistics".to_owned());
+            facts.push("the statistics".to_owned());
         }
-        if what.is_empty() {
-            return None;
+        let mut what = Vec::new();
+        if !facts.is_empty() {
+            what.push(format!("in the folder: {}", facts.join(", ")));
+            if self.views {
+                what.push("to read them there: duckdb -init views.sql".to_owned());
+            }
         }
-        let read = "; to read them there: duckdb -init views.sql";
-        Some(format!(
-            "in the folder: {}{}",
-            what.join(", "),
-            if self.views { read } else { "" }
-        ))
+        if !graph.is_empty() {
+            let graph = counts(graph).join(", ");
+            what.push(format!("computed here again: {graph}"));
+        }
+        (!what.is_empty()).then(|| what.join("; "))
     }
 }
 
@@ -518,7 +525,7 @@ impl fmt::Display for Report {
         if let Some(text) = self.levels.words() {
             f.write_str(&labelled("  levels", 12, &text))?;
         }
-        if let Some(text) = self.stays.as_ref().and_then(Stays::words) {
+        if let Some(text) = self.not_read.as_ref().and_then(NotRead::words) {
             f.write_str(&labelled("  stays", 12, &text))?;
         }
         writeln!(f, "  report    {}", self.report)?;

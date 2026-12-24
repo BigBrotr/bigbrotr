@@ -2,6 +2,7 @@
 //! folder that is complete when its manifest is there.
 
 mod cut;
+mod graph;
 mod readme;
 mod removed;
 mod requests;
@@ -28,6 +29,8 @@ use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+use self::graph::Graph;
+pub use self::graph::NoFollows;
 use self::requests::Session;
 use self::rows::{REQUESTS, Rows, SOURCES, Select, Source};
 use super::folder::{
@@ -90,6 +93,8 @@ pub struct Run<'s> {
     pub licence: Option<&'s str>,
     /// The networks that collect reads.
     pub networks: &'s [String],
+    /// `[rank] seeds` holds a key.
+    pub ranks: bool,
     pub now_ms: i64,
 }
 
@@ -196,6 +201,8 @@ pub struct Plan {
     /// The filter can leave out a request that names one of its events, so the folder has the table of these requests.
     pub requests: bool,
     pub removed: Vec<Removed>,
+    /// Why the folder has no follows where the installation has follow lists.
+    pub no_follows: Option<NoFollows>,
 }
 
 /// The manifest of `--after`, and the SHA-256 of its file.
@@ -236,6 +243,7 @@ impl ExportCmd {
             });
         }
         let epochs = stats::epochs(job).await?;
+        let graph = Graph::at(job, select.as_of, self.public, run.ranks).await?;
         let months = months(job).await?;
         let access = access_mode(self.public);
         let other_access = base
@@ -261,9 +269,10 @@ impl ExportCmd {
                 .filter(|f| of(f) != of(&filter)),
             other_access,
             entered_after: entered_after(job, &select, self.format).await?,
-            at_most: at_most(job, &select, self.format, &months).await?,
+            at_most: at_most(job, &select, &graph, self.format, &months).await?,
             requests: requests::can_lack(&select),
             removed: removed::removed(job.store, &select).await?,
+            no_follows: graph.no_follows(),
             filter,
         };
         said(Said::Plan(&plan));
@@ -295,6 +304,17 @@ impl ExportCmd {
                 rows,
                 files,
             });
+            // Next, for the same reason: the statistics job of the next day changes the follow lists.
+            for (source, select) in graph.sources() {
+                let whole = vec![(source.table.name.to_owned(), select.clone())];
+                let (rows, files) = work.table(source, whole).await?;
+                said(Said::Table {
+                    name: source.table.name,
+                    rows,
+                    files,
+                });
+            }
+            graph.is_unchanged(job).await?;
             // Before the files, because the last look at the prunes is after the last table: a prune that begins after it
             // takes nothing from the folder.
             let [.., events, asking, sightings] = &SOURCES;
@@ -1024,6 +1044,7 @@ async fn entered_after(job: Job<'_>, select: &Select, form: Form) -> Result<u64,
 async fn at_most(
     job: Job<'_>,
     select: &Select,
+    graph: &Graph,
     form: Form,
     months: &Months,
 ) -> Result<Vec<(&'static str, u64, u64)>, Error> {
@@ -1046,6 +1067,10 @@ async fn at_most(
         counts = (counts.0 + rows, counts.1 + bytes);
     }
     let mut tables = vec![(STATS, counts.0, counts.1)];
+    for (source, select) in graph.sources() {
+        let (rows, bytes) = of(source, select, None).await?;
+        tables.push((source.table.name, rows, bytes));
+    }
     for source in SOURCES.iter().filter(|s| s.table.name != REQUESTS) {
         let mut counts = (0, 0);
         if source.table.monthly {
@@ -1203,6 +1228,9 @@ impl fmt::Display for Plan {
             "          export --after this manifest once {} is closed",
             self.next
         )?;
+        if let Some(why) = &self.no_follows {
+            writeln!(f, "          no follows: {why}")?;
+        }
         for (n, (name, rows, _)) in self.at_most.iter().enumerate() {
             let head = if n == 0 {
                 "size at most"

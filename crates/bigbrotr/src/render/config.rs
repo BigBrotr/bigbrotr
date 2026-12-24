@@ -667,7 +667,7 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
     ];
     let memory = memory.into_iter().chain((m.rank_bytes > 0).then(|| {
         format!(
-            "(maintain with {} for the ranking, 1/16 of memory)",
+            "(maintain and serve with {} each for the ranking, 1/16 of memory)",
             gb(m.rank_bytes)
         )
     }));

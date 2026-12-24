@@ -80,6 +80,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                     signer: signer.as_ref(),
                     licence: config.identity.licence.as_deref(),
                     networks: &networks,
+                    ranks: !config.rank.seeds.is_empty(),
                     now_ms,
                 };
                 let target = cmd.out.display().to_string();

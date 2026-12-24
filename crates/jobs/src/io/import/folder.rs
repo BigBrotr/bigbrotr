@@ -26,7 +26,7 @@ use super::manifest::{Manifest, refused};
 use super::parquet;
 use super::registry::{Address, Entered};
 use super::rejects::Rejects;
-use super::report::{Levels, Stays, Tally};
+use super::report::{Levels, NotRead, Tally};
 use super::table::{
     CHECKS, CONTENTS, EVENTS, Footer, PLACES, RELAYS, SIGHTINGS, Shape, Table, URLS,
 };
@@ -225,10 +225,10 @@ impl Source {
     }
 
     /// The rows that no import takes.
-    pub(super) fn stays(&self) -> Stays {
-        let mut stays = Stays {
+    pub(super) fn not_read(&self) -> NotRead {
+        let mut not_read = NotRead {
             views: self.manifest.files.iter().any(|f| f.path == "views.sql"),
-            ..Stays::default()
+            ..NotRead::default()
         };
         for file in &self.manifest.files {
             let (name, rows) = (table_of(&file.path), file.rows.unwrap_or(0));
@@ -237,12 +237,12 @@ impl Source {
                 continue;
             }
             if name.starts_with(STATISTICS) {
-                stays.statistics = true;
+                not_read.statistics = true;
             } else {
-                *stays.rows.entry(name).or_default() += rows;
+                *not_read.rows.entry(name).or_default() += rows;
             }
         }
-        stays
+        not_read
     }
 
     /// The addresses of the folder, one per registry URL: those of its table of relays, else those that its sightings

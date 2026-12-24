@@ -208,8 +208,8 @@ pub struct End {
     pub raised: u64,
     /// The asked events that are still below it: no relay served them.
     pub not_served: u64,
-    /// Every event of the kind that is still below the level, by its stored level, those that a mark lowered and those
-    /// before `since` among them. With no `meta` here, every stored event of the kind has its tags.
+    /// Every event of the kind that is still below the level, by its stored level, those before `since` too, but none
+    /// that a mark lowered. With no `meta` here, every other stored event of the kind has its tags.
     pub left: BTreeMap<String, u64>,
 }
 

@@ -26,6 +26,7 @@ mod ops;
 pub(crate) mod plan;
 mod prune;
 pub(crate) mod query;
+pub(crate) mod rank;
 pub(crate) mod reference;
 pub(crate) mod relay;
 pub(crate) mod screen;
