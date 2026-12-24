@@ -1,8 +1,8 @@
 //! The coverage reads of collect's scheduler on `sessions FINAL` (docs/spec/collect.md#history-asks,
 //! #recovery-windows, #sessions, #scheduler rule 3) and the history sums (docs/spec/data.md#sessions), as the
 //! ClickHouse user `collect`. The source of truth is a fold, written here from those rules and from the merge rule of
-//! the table (`ReplacingMergeTree(ended)` on `(relay, method, id)`: the row with the latest `ended` stays), of the rows
-//! that the test inserts with SQL.
+//! the table (`ReplacingMergeTree(ended)` on the month of `started` and `(relay, method, id)`: the row with the latest
+//! `ended` stays), of the rows that the test inserts with SQL.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

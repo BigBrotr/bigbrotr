@@ -15,7 +15,7 @@ use bigbrotr_store::testkit::TempDb;
 use common::fixture::{A2, A4, Ev, fixture, insert_events};
 use common::{
     A1, ALL, ANSWER, INS, Reads, T0, anonymous, bodies, budget, by, counted, database, direct,
-    done, filter, query, rebuild, run, too_broad,
+    done, filter, merge, query, rebuild, run, too_broad,
 };
 
 const DAY: u64 = 86_400;
@@ -326,11 +326,13 @@ async fn session(db: &TempDb, relay: u32, to: u64, found: u64, status: &str) {
     .await;
 }
 
-// Property: how complete a number is costs no more in a record with a long past of the census: its checks, the most rows
-// of `checks`, are not read, and a relay that collect tried without a session is among the read ones from its last try
-// on. Source of truth: the rows written here, 259,200 of the census in the month over a budget of 200,000.
+// Property: how complete a number is costs no more in a record with a long past: the checks of the census, the most rows
+// of `checks`, are not read, nor the sessions of the months before the day that the statistics have closed, which lie in
+// one part with the later ones; and a relay that collect tried without a session is among the read ones from its last
+// try on. Source of truth: the rows written here, 259,200 of the census in the month and 300,000 sessions of the ten
+// months before it, each over a budget of 200,000.
 #[tokio::test]
-async fn how_complete_reads_no_check_of_the_census() {
+async fn how_complete_reads_no_past() {
     let db = database().await;
     let author = format!("unhex('{A1}')");
     let at = format!("{NOV} + number");
@@ -350,17 +352,40 @@ async fn how_complete_reads_no_check_of_the_census() {
             NOV + DAY,
             NOV + 20 * DAY
         ),
-        // the engine leaves out a part that has no row of collect, and a merged one has both
-        "OPTIMIZE TABLE checks FINAL".to_owned(),
+        format!(
+            "INSERT INTO sessions (id, relay, access, method, filter, t_from, t_to, started, ended, status) \
+             SELECT 1000 + number, 5 + number % 1500, 'anon', 'req', '{{}}', 0, 1, {past} + number * 86, \
+                    {past} + number * 86 + 5, 'ok' FROM numbers(300000)",
+            past = NOV - 300 * DAY
+        ),
     ] {
         run(&db, &sql).await;
     }
+    session(&db, 4, NOV + 25 * DAY, 9, "ok").await;
+    // the engine leaves out a part that has no row that is asked for, and a merged one has both
+    merge(&db, &["checks", "sessions"]).await;
+    done(
+        &db,
+        "coverage_span",
+        u16::try_from(NOV / DAY).unwrap(),
+        "ok",
+    )
+    .await;
     for q in [query(&db).await, anonymous(&db).await] {
-        for (since, collected) in [(NOV, 2), (NOV + 10 * DAY, 1), (NOV + 21 * DAY, 0)] {
-            let f = filter(&format!(r#"{{"kinds": [1], "since": {since}}}"#));
+        for (since, read, whole) in [
+            (NOV, 3, 1),
+            (NOV + 10 * DAY, 2, 1),
+            (NOV + 21 * DAY, 1, 1),
+            (NOV + 31 * DAY, 1, 0),
+        ] {
+            let until = NOV + 25 * DAY - 1;
+            let f = filter(&format!(
+                r#"{{"kinds": [1], "since": {since}, "until": {}}}"#,
+                until.max(since + DAY)
+            ));
             let doc = q.count(&f, None, budget(200_000)).await.unwrap();
-            let read = doc.coverage.map(|c| c.relays_collected);
-            assert_eq!(read, Some(collected), "{since}: {:?}", doc.missing);
+            let found = doc.coverage.map(|c| (c.relays_collected, c.relays_covered));
+            assert_eq!(found, Some((read, whole)), "{since}: {:?}", doc.missing);
         }
     }
 }
@@ -524,7 +549,7 @@ async fn says_how_complete() {
     run(
         &db,
         "INSERT INTO sessions (id, relay, access, method, started, ended, status) \
-         SELECT 100 + number, 1, 'anon', 'live', now64(3), now64(3), 'ok' FROM numbers(100000)",
+         SELECT 100 + number, 1, 'anon', 'req', now64(3), now64(3), 'ok' FROM numbers(100000)",
     )
     .await;
     let doc = q

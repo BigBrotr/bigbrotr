@@ -346,7 +346,7 @@ Release: v0.1. The columns, types, key, `method` values and `src` meaning, and t
 <a id="sessions"></a>
 ## sessions: the proof of coverage
 
-"We do not have it" and "we did not ask" are two answers. `sessions` is the only proof of coverage: what was asked of which relay, with which filter, over which window, and how it ended. One row is written at open with `ended = 0` (1970-01-01); the final row has the close time in `ended`, so it replaces the open row in the merge. A history session that asked its relay nothing has no row ([collect.md#asked](collect.md#asked)).
+"We do not have it" and "we did not ask" are two answers. `sessions` is the only proof of coverage: what was asked of which relay, with which filter, over which window, and how it ended. One row is written at open with `ended = 0` (1970-01-01); the final row has the close time in `ended`, so it replaces the open row in the merge. A history session that asked its relay nothing has no row ([collect.md#asked](collect.md#asked)). The key starts with the month of `started`, which every row of a session has, and `ended` has an index: so the sessions since a day are found without the months before it, in the biggest part too. Every count asks for those ([api.md#counts](api.md#counts)): with 2.4 million sessions of a year they cost it 79 ms of CPU, and 299 with the key `(relay, method, id)` (measured); all sessions of one relay cost 14 in place of 5.
 
 ```sql
 CREATE TABLE bigbrotr.sessions (
@@ -376,9 +376,10 @@ CREATE TABLE bigbrotr.sessions (
   -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
   asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
   asked_to   UInt64 MATERIALIZED JSONExtractUInt(filter, 'until') CODEC(LZ4),
+  INDEX ended_mm ended TYPE minmax GRANULARITY 1,
   PROJECTION of_relay (SELECT relay, min(started) GROUP BY relay)   -- since when collect reads each relay (#presence)
 ) ENGINE = ReplacingMergeTree(ended)
-ORDER BY (relay, method, id)
+ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)   -- each row of a session has its start
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record',
          deduplicate_merge_projection_mode = 'rebuild';
 ```
@@ -1940,7 +1941,7 @@ Every version is kept and marked. The views show the current version.
 
 Two paths:
 
-- **Direct**, from v0.1: one coordinate reads its versions from the `events` key (kind, pubkey), newest first, and applies the future rule with one `sightings` key read per version. Latest kind 0 of one pubkey: 1–4 ms warm, 36 ms cold (measured, test corpus). An `e` or `a` deletion is found through `tags` (`#e` or `#a` with kind 5).
+- **Direct**, from v0.1: one coordinate reads its versions from the `events` key (kind, pubkey), newest first, and applies the future rule with one `sightings` key read per version. Latest kind 0 of one pubkey: 1–4 ms warm, 36 ms cold (measured, test corpus). For an addressable kind the `d` rows of `tags` give the times of the versions, so the other addresses of the author cost nothing: 9,216 rows and 15 ms of CPU for one of the 3,000,000 of a key that signs an assertion for each user (synthetic, measured). While `tags` is not whole ([#locators](#locators)), and for the empty `d`, which an event with no `d` tag has too, ClickHouse reads all of them (820 ms of CPU). Test: `versions::other_addresses_cost_nothing`. An `e` or `a` deletion is found through `tags` (`#e` or `#a` with kind 5).
 - **The `current` table**, from v0.4: all winners at once, with the deletion marks ([statistics.md#current](statistics.md#current)). 20,993,745 winners on the test corpus; marks on all winners in 8.5 s (measured).
 
 The test corpus has no future-dated event, so the future rule was not exercised on real data (0 versions skipped). A test vector covers it ([code.md#tests](code.md#tests)).

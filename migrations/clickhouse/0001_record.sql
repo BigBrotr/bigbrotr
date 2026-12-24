@@ -103,9 +103,10 @@ CREATE TABLE IF NOT EXISTS sessions (
   -- the window that the filter asked, both ends included; from 1 to 0 when it has no until: the req session of a live REQ
   asked_from UInt64 MATERIALIZED if(JSONHas(filter, 'until'), JSONExtractUInt(filter, 'since'), 1) CODEC(LZ4),
   asked_to   UInt64 MATERIALIZED JSONExtractUInt(filter, 'until') CODEC(LZ4),
+  INDEX ended_mm ended TYPE minmax GRANULARITY 1,
   PROJECTION of_relay (SELECT relay, min(started) GROUP BY relay)   -- since when collect reads each relay (the presence)
 ) ENGINE = ReplacingMergeTree(ended)
-ORDER BY (relay, method, id)
+ORDER BY (toYYYYMM(started, 'UTC'), relay, method, id)   -- each row of a session has its start
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record',
          deduplicate_merge_projection_mode = 'rebuild';
 
