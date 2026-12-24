@@ -157,7 +157,7 @@ Where the values come from. Tiles 1 to 3, the line of the last complete day and 
   |---|---|
   | Events stored, with the new events a second while collect runs | `seen.events`, `seen.since_ms`, `roles.collect.ingest.events_per_s` |
   | Relays up, now, as tile 3 | `/v1/relays/counts?by=health` |
-  | The largest kinds, five of them, each with its events | a count of every kind while at most 500,000 rows are stored (start value); above that the primary index of `events`, whose key starts with the kind: right to about 1 in 100, and the line says "about" |
+  | The largest kinds, five of them, each with its events | a count of every kind while at most 500,000 rows are stored (start value); above that the primary index of `events`, whose key starts with the kind: right to about 1 in 100, and the line says "about". A visitor gets none of the restricted kinds in it ([api.md#without-a-token](api.md#without-a-token)) |
   | The past: how many relays are done, which is that nothing is left to ask them: a relay can have refused a part, so the page never says that it gave everything | `roles.collect.relays.history_done`, `history` |
 
   With no event the notice is "No event is stored yet", there is no zero, and the place Events of the bar is closed. An installation that holds imports only says "This installation holds imported events and reads no relay", with its largest kinds. The page copies no block of `/status`: an operator has the link in the context line.

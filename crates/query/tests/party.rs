@@ -16,6 +16,7 @@ use common::{
     A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
     rebuild, run, with_limit,
 };
+use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
 
 fn key(hex: &str) -> PubKey {
@@ -134,23 +135,29 @@ async fn one_set_for_a_party() {
             Box::new(|e| ids.contains(&e.id.as_str()) && e.pubkey == A1),
         ),
     ];
-    for (keys, q) in [
+    let readers = [
         (&[][..], anonymous(&db).await),
         (&[A1], query(&db).await),
         (&[A2, A1], anonymous(&db).await),
-    ] {
-        let party = keys
-            .iter()
-            .fold(Party::default(), |all, k| all.with(key(k)));
-        for (json, is_of) in &cases {
+    ];
+    let (readers, cases, rows) = (&readers, &cases, &rows);
+    let each = readers
+        .iter()
+        .flat_map(|reader| cases.iter().map(move |case| (reader, case)));
+    // a few side by side: the time of this test is that of its reads
+    let checks = each.map(|((keys, q), (json, is_of))| {
+        Box::pin(async move {
+            let party = keys
+                .iter()
+                .fold(Party::default(), |all, k| all.with(key(k)));
             let is_read = |e: &&Ev| {
                 e.level == "full" && (e.kind == 1 || keys.contains(&e.pubkey) || has_p(e, keys))
             };
             let want = rows.iter().filter(is_read).filter(|e| is_of(e));
             let want: Vec<String> = want.map(|e| e.id.clone()).collect();
             let case = format!("{keys:?} {json}");
-            assert_eq!(pages(&q, json, &party, 23, 1 << 20).await, want, "{case}");
-            assert_eq!(pages(&q, json, &party, 90, 8_000).await, want, "{case}");
+            assert_eq!(pages(q, json, &party, 23, 1 << 20).await, want, "{case}");
+            assert_eq!(pages(q, json, &party, 90, 8_000).await, want, "{case}");
             let mut set = q
                 .served_ids(&filter(json), &party, 1_000, ANSWER)
                 .await
@@ -160,8 +167,12 @@ async fn one_set_for_a_party() {
             assert_eq!(set, want, "{case}");
             let n = q.served_count(&filter(json), &party, ANSWER).await.unwrap();
             assert_eq!(n, u64::try_from(want.len()).unwrap(), "{case}");
-        }
-    }
+        })
+    });
+    stream::iter(checks)
+        .buffer_unordered(4)
+        .collect::<()>()
+        .await;
 }
 
 // Property: what a request without a token reads for a receiver, an author or both, in a list, a slice of time, a count

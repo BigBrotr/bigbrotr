@@ -773,14 +773,20 @@ async fn no_statement_costs_a_visitor_more() {
     ))
     .await;
     assert!(statements.len() > 100, "{}", statements.len());
-    for (n, sql) in statements.iter().enumerate() {
-        for user in [&reader, &visitor] {
-            let client = db.clickhouse_as(user);
-            let query = client.query(&sql.replace('?', "??"));
-            let query = query.with_setting("query_id", format!("{user}-{n}"));
-            query.execute().await.unwrap();
-        }
-    }
+    let again = statements
+        .iter()
+        .enumerate()
+        .flat_map(|(n, sql)| [&reader, &visitor].map(|user| (n, sql, user)));
+    let again = again.map(|(n, sql, user)| {
+        let client = db.clickhouse_as(user);
+        let query = client.query(&sql.replace('?', "??"));
+        let query = query.with_setting("query_id", format!("{user}-{n}"));
+        async move { query.execute().await.unwrap() }
+    });
+    stream::iter(again)
+        .buffer_unordered(4)
+        .collect::<()>()
+        .await;
     let dearer = log(&format!(
         "SELECT concat(toString(maxIf(marks, user = '{visitor}') AS of_visitor), ' granules, not ', \
                        toString(maxIf(marks, user = '{reader}') AS of_reader), ': ', any(query)) \
