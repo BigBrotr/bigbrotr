@@ -266,8 +266,8 @@ pub(crate) fn outward(config: &config::Config) -> status::Outward {
     }
 }
 
-/// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives: the document waits for
-/// the verdict of the installation, which is read beside it.
+/// `bigbrotr.status.census/1` as of now (`status census`), with the canary pool that `pools` gives: the document waits
+/// for the verdict of the installation, which is read beside it.
 pub(crate) async fn document(
     ch: &str,
     pg: &str,

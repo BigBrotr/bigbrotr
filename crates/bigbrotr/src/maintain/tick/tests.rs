@@ -519,14 +519,14 @@ async fn tick_writes_its_row() {
 // through a restart stays, and each change reaches the webhook. Run 1 fires `RepeatedBodies` and dies while the webhook
 // holds the post: run 2 posts it, with the times of run 1. The engine refuses 2 inserts while no maintain runs: run 3
 // fires `InsertRejected` at its first tick, and `RepeatedBodies` ended while it was down. Run 3 dies while the webhook
-// holds both posts: run 4 posts both ends. Run 5 posts nothing. The heartbeat goes in run 1, and not in run 2, 60 s
-// later: a maintain that starts again and again does not feed the dead-man service faster than one that runs. Run 6
-// fires `RepeatedBodies` again and the host stops for 90 s: run 7 finds the row of before, and posts nothing, also once
-// collect ticks. The host stops again and collect does not come back: run 8 posts `RoleDown` 30 s after its start, and
-// its end when collect ticks. `RepeatedBodies` goes on through both runs with its `since`. Source of truth:
-// docs/spec/flow.md#alerts (the alert state, one post when an alert starts and when it ends, a value that was not read,
-// the 30 s of a role that starts beside maintain, the heartbeat every 5 min) and #status (`InsertRejected` after a
-// restart), the bodies the receivers read, the rows by SQL.
+// holds both posts: run 4 posts them, and the end of `InsertRejected` 10 min after its first tick. Run 5 posts nothing.
+// The heartbeat goes in run 1, and not in run 2, 60 s later: a maintain that starts again and again does not feed the
+// dead-man service faster than one that runs. Run 6 fires `RepeatedBodies` again and the host stops for 90 s: run 7
+// finds the row of before, and posts nothing, also once collect ticks. The host stops again and collect does not come
+// back: run 8 posts `RoleDown` 30 s after its start, and its end when collect ticks. `RepeatedBodies` goes on through
+// both runs with its `since`. Source of truth: docs/spec/flow.md#alerts (the alert state, one post when an alert starts
+// and when it ends, a value that was not read, the 30 s of a role that starts beside maintain, the heartbeat every 5
+// min) and #status (`InsertRejected` after a restart), the bodies the receivers read, the rows by SQL.
 #[tokio::test]
 async fn state_survives_a_restart() {
     let db = TempDb::new().await;
@@ -592,24 +592,23 @@ async fn state_survives_a_restart() {
     );
     unlock(m).await;
 
-    // 10 min after the last refusal.
-    let fourth = NOW + 720_000;
+    let fourth = NOW + 180_000;
     put(counting(fourth, 7, 0.0)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats.clone()))).await;
     m.tick(at(fourth)).await;
-    let mut ends = Vec::new();
+    let mut posts = Vec::new();
     for _ in 0..2 {
         let d = doc(&got.recv().await.unwrap());
-        ends.push((d.alert, d.kind, d.at));
+        posts.push((d.alert, d.kind, d.at));
     }
-    ends.sort_by(|a, b| a.0.cmp(&b.0));
+    posts.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
-        ends,
+        posts,
         [
             (
                 "InsertRejected".to_owned(),
-                Kind::Resolved,
-                "2027-05-12T09:06:03Z".to_owned()
+                Kind::Firing,
+                "2027-05-12T08:56:03Z".to_owned()
             ),
             (
                 "RepeatedBodies".to_owned(),
@@ -622,20 +621,32 @@ async fn state_survives_a_restart() {
     for _ in 0..3 {
         answered(&mut m).await;
     }
-    m.stop(at(fourth + 5_000)).await;
+    let ended = fourth + 600_000;
+    put(counting(ended, 7, 0.0)).await;
+    m.tick(at(ended)).await;
+    let end = doc(&got.recv().await.unwrap());
+    assert_eq!(
+        (end.alert.as_str(), end.kind, end.at.as_str()),
+        ("InsertRejected", Kind::Resolved, "2027-05-12T09:07:03Z")
+    );
+    assert_eq!(beat.recv().await.unwrap().method, "GET");
+    for _ in 0..2 {
+        answered(&mut m).await;
+    }
+    m.stop(at(ended + 5_000)).await;
     unlock(m).await;
 
-    let fifth = NOW + 730_000;
+    let fifth = ended + 10_000;
     put(counting(fifth, 7, 0.0)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats))).await;
     m.tick(at(fifth)).await;
     assert!(idle(&m.courier), "a change posted twice");
     assert_eq!(firing(&db).await, Vec::<String>::new());
     let r = stored_row(&db, "heartbeat").await;
-    assert_eq!((r.notified_at, r.notify_error), (Some(at(fourth)), None));
+    assert_eq!((r.notified_at, r.notify_error), (Some(at(ended)), None));
     unlock(m).await;
 
-    let sixth = NOW + 740_000;
+    let sixth = ended + 20_000;
     put(counting(sixth, 7, 0.02)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), None)).await;
     m.tick(at(sixth)).await;
@@ -1176,12 +1187,12 @@ async fn warnings_wake_nobody() {
     unlock(m).await;
 }
 
-// alerts::restarts_of_maintain_stop_the_heartbeat. Property: after 4 starts of maintain in 10 min, each after a run with
-// no clean stop, maintain itself fires `RoleDown` at its first tick (one that dies within 10 s of each start has no
-// second tick), posts it once and sends no heartbeat, as `status` says `fail` on the same rows; the next maintain goes on
-// with it, with no second post and no heartbeat; when only 3 starts are left in the 10 min it ends, with one post, and the
-// heartbeat goes. Source of truth: docs/spec/flow.md#alerts (`RoleDown`; the heartbeat goes "while the status verdict is
-// not `fail`"), the requests the receivers read.
+// alerts::restarts_of_maintain_stop_the_heartbeat. Property: after 4 starts of maintain in 10 min, each after a run
+// with no clean stop, maintain itself fires `RoleDown` at its first tick (one that dies within 10 s of each start has
+// no second tick), posts it once and sends no heartbeat, as `status` says `fail` on the same rows; the next maintain
+// goes on with it, with no second post and no heartbeat; when only 3 starts are left in the 10 min it ends, with one
+// post, and the heartbeat goes. Source of truth: docs/spec/flow.md#alerts (`RoleDown`; the heartbeat goes "while the
+// status verdict is not `fail`"), the requests the receivers read.
 #[tokio::test]
 async fn restarts_of_maintain_stop_the_heartbeat() {
     let db = TempDb::new().await;

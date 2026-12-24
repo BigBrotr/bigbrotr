@@ -118,9 +118,10 @@ fn sampled() -> Value {
         json!({
             "ok": false,
             "data": { "exact": false, "events": 857_204_118, "sightings":
-                      { "count": 8_301_557_004_u64, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
-                    "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null,
-                    "missing": {} } },
+                      { "count": 8_301_557_004_u64, "relays": null, "first_seen_ms": null, "last_seen_ms": null,
+                        "span_s": null, "as_of": "2027-05-17", "so_far_ms": null,
+                        "missing": { "relays": "not_yet", "first_seen_ms": "not_yet", "last_seen_ms": "not_yet",
+                                     "span_s": "not_yet" } } },
             "invariants_part": { "epochs": 4_012, "epochs_checked": 16, "events_checked": 512 },
             "wrong_folders": [ folder ],
             "findings": [

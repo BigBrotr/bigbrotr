@@ -292,9 +292,9 @@ fn literals(source: &str) -> Vec<String> {
 // as a command of this binary or of Compose, and is one that this build runs: none is a typing error, a command that
 // went or a service that is not there. The commands of the texts are read from the sources of the crates of the
 // program: each literal that starts with one, up to a `:`, `;`, `(` or `,` after it. The fix of a role that is down or
-// late names that role and holds no placeholder, and that of an engine that is down asks no engine. A command that starts
-// one service leaves every container that runs as it is. Source of truth:
-// the command tree of clap, the options of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
+// late names that role and holds no placeholder, and that of an engine that is down asks no engine. A command that
+// starts one service leaves every container that runs as it is. Source of truth: the command tree of clap, the options
+// of Compose in its reference, the services of docs/spec/deploy.md#compose-yaml.
 #[test]
 fn exist_where_printed() {
     let mut files = Vec::new();
@@ -386,9 +386,9 @@ fn exist_where_printed() {
     assert!(starts.is_empty(), "no --no-recreate: {starts:#?}");
 }
 
-// fixes::rank_has_its_own_repair (#2735). Property: an installation with no ranking says what to set and how to apply it,
-// with the steps that the setup gap of `status` gives; each of its commands is one that this build runs, and no problem
-// of `rank` offers `rank`, which has just failed. Source of truth: docs/spec/deploy.md#setup-gaps,
+// fixes::rank_has_its_own_repair (#2735). Property: an installation with no ranking says what to set and how to apply
+// it, with the steps that the setup gap of `status` gives; each of its commands is one that this build runs, and no
+// problem of `rank` offers `rank`, which has just failed. Source of truth: docs/spec/deploy.md#setup-gaps,
 // docs/spec/cli.md#repairs, and the command tree of clap.
 #[test]
 fn rank_has_its_own_repair() {

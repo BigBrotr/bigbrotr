@@ -1,8 +1,9 @@
 $ bigbrotr status disk
-verdict   fail · CollectionPaused: 41 GB free, live stops below 41 GB
+verdict   warn
+          RoleLate: collect did not tick for 47 s: the write chain holds it
+          fix: docker compose logs collect --tail 50
 The disk has room, for about 6 years at this growth. Collect runs, and its last
 tick was 47 s ago: a write takes long.
-fix: docker compose logs collect --tail 50
 disk      3.19 TB free of 3.64 TB
 used by   clickhouse 412 GB (11 %) · other files 13 GB (0 %)
 growth    clickhouse +1.4 GB/day over 7 days · about 6 years left

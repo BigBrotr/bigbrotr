@@ -154,34 +154,43 @@ async fn dead_engine_answers_in_5_s() {
     let ch = common::role::clickhouse_admin_url(&db);
     let pg = db.postgres_url();
     let on = |scheme: &str, port: u16| format!("{scheme}://bigbrotr:bigbrotr@127.0.0.1:{port}");
-    let timed = |args: &[&str], ch: &str, pg: &str| {
-        let env = [
-            ("BIGBROTR_CLICKHOUSE_URL", ch),
-            ("BIGBROTR_POSTGRES_URL", pg),
-        ];
-        let from = Instant::now();
-        let out = bigbrotr(&[args, &["--json"]].concat(), &env);
-        let took = from.elapsed();
-        assert!(took < Duration::from_secs(5), "{args:?} took {took:?}");
-        (out.status.code(), json_of(&out))
+    // All of `commands` side by side: each one waits.
+    let timed = |commands: &[&'static [&'static str]], ch: &str, pg: &str| {
+        let one = |args: &[&str]| {
+            let env = [
+                ("BIGBROTR_CLICKHOUSE_URL", ch),
+                ("BIGBROTR_POSTGRES_URL", pg),
+            ];
+            let from = Instant::now();
+            let out = bigbrotr(&[args, &["--json"]].concat(), &env);
+            let took = from.elapsed();
+            assert!(took < Duration::from_secs(5), "{args:?} took {took:?}");
+            (out.status.code(), json_of(&out))
+        };
+        std::thread::scope(|s| {
+            let runs: Vec<_> = commands
+                .iter()
+                .map(|&args| (args, s.spawn(move || one(args))))
+                .collect();
+            let ended = runs
+                .into_iter()
+                .map(|(args, run)| (args, run.join().unwrap()));
+            ended.collect::<Vec<_>>()
+        })
     };
+    let needs_clickhouse: [&[&str]; 2] = [&["doctor"], &["status", "census"]];
+    let all = [&SCREENS[..], &needs_clickhouse].concat();
     for port in [closed_port(), silent, proxy.addr.port()] {
         let dead = on("http", port);
-        for args in SCREENS {
-            let (code, doc) = timed(args, &dead, &pg);
+        for (args, (code, doc)) in timed(&SCREENS, &dead, &pg) {
             assert_eq!(code, Some(0), "{args:?}: {doc}");
         }
-        for args in [&["doctor"][..], &["status", "census"]] {
-            let (code, doc) = timed(args, &dead, &pg);
+        for (args, (code, doc)) in timed(&needs_clickhouse, &dead, &pg) {
             named(args, code, &doc, "clickhouse");
         }
 
         let dead = on("postgres", port) + "/bigbrotr";
-        for args in SCREENS
-            .into_iter()
-            .chain([&["doctor"][..], &["status", "census"]])
-        {
-            let (code, doc) = timed(args, &ch, &dead);
+        for (args, (code, doc)) in timed(&all, &ch, &dead) {
             named(args, code, &doc, "postgres");
         }
         let from = Instant::now();
@@ -195,7 +204,7 @@ async fn dead_engine_answers_in_5_s() {
 fn named(args: &[&str], code: Option<i32>, doc: &Value, engine: &str) {
     assert_eq!(code, Some(1), "{args:?}: {doc}");
     assert_eq!(doc["type"], "/docs/problems#store-unavailable", "{args:?}");
-    assert_eq!(doc["engine"], engine, "{args:?}");
+    assert_eq!(doc["engine"], engine, "{args:?}: {doc}");
     let fix: Vec<&str> = doc["fix"]
         .as_array()
         .unwrap()

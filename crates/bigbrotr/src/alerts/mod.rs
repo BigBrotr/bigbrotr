@@ -41,8 +41,8 @@ pub(crate) use reference::{AlertRule, AlertRulesDoc};
 const DAY_MS: i64 = 86_400_000;
 /// `EngineDown`: ClickHouse has not answered for this long (start value); a normal restart ends before it.
 const ENGINE_MS: i64 = 60_000;
-/// The rule of the inserts that the engine refused, and how long after the last one it ends (start value): the refusals of
-/// one fault come in bursts, a tick with none between them.
+/// The rule of the inserts that the engine refused, and how long after the last one it ends (start value): the refusals
+/// of one fault come in bursts, a tick with none between them.
 const INSERT_REJECTED: &str = "InsertRejected";
 const REFUSED_MS: i64 = 600_000;
 /// The rule that is `warn` where collect asks one relay: one relay that is down is no fault of the installation.
@@ -71,10 +71,8 @@ pub(crate) struct Rule {
     pub(crate) exists: fn(&Inputs) -> bool,
     /// The rules before it whose fault gives this one too: while one of them fires, this one does not start.
     pub(crate) because: &'static [&'static str],
-    /// Its condition reads the free space alone, which maintain has with no engine.
-    pub(crate) of_the_disk: bool,
-    /// Whether this tick read the input of the condition, for a rule with this row; without it the rule stays as it is: a
-    /// value that was not read starts no alert and ends none.
+    /// Whether this tick read the input of the condition, for a rule with this row; without it the rule stays as it is:
+    /// a value that was not read starts no alert and ends none.
     pub(crate) read: fn(&Inputs, &Alert) -> bool,
     pub(crate) says: &'static str,
     pub(crate) fix: &'static str,
@@ -128,8 +126,8 @@ pub(crate) struct Inputs {
     pub(crate) fresh: bool,
     /// The time since the first of the last ticks of maintain that ClickHouse did not answer, ms; 0 when it answers.
     pub(crate) engine_silent_ms: i64,
-    /// The relays with a live subscription, and all that collect asks; `None` without a fresh part of collect, while the
-    /// collection guard holds the subscriptions closed, and while collect asks none yet, as after its start.
+    /// The relays with a live subscription, and all that collect asks; `None` without a fresh part of collect, while
+    /// the collection guard holds the subscriptions closed, and while collect asks none yet, as after its start.
     pub(crate) live: Option<(u64, u64)>,
     /// The role state of collect is `paused` by the collection guard, which holds its live subscriptions closed. `None`
     /// for a collect that does not tick: one that is late, that a prune has wait, or that is stopped.
@@ -142,15 +140,15 @@ pub(crate) struct Inputs {
     /// The column `rejected` of the `governor` row: `RejectedInserts` of the engine since its start.
     pub(crate) rejected_total: Option<u64>,
     /// The inserts that the engine rejected with less than `REFUSED_MS` between them, from the evaluations before
-    /// (`Previous::count`), with the restart rule of docs/spec/flow.md#governor: a value of the counter below the last one
-    /// is the new value. `None` with none and from `inputs`.
+    /// (`Previous::count`), with the restart rule of docs/spec/flow.md#governor: a value of the counter below the last
+    /// one is the new value. `None` with none and from `inputs`.
     pub(crate) refused: Option<u64>,
     /// `ingest.repeated_bodies_share` of the part of collect.
     pub(crate) repeated_bodies: Option<f64>,
     /// The lowest free space of the policy, bytes.
     pub(crate) disk_free: Option<u64>,
-    /// The free-space thresholds of docs/spec/flow.md#disk, from the `disk_free_min` of the governor: those that `status
-    /// disk` shows.
+    /// The free-space thresholds of docs/spec/flow.md#disk, from the `disk_free_min` of the governor: those that
+    /// `status disk` shows.
     pub(crate) guards: Option<Guards>,
     /// The growth of the record of the last 7 days, bytes a day; `None` while it is not known.
     pub(crate) growth_per_day: Option<u64>,
@@ -271,7 +269,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         because: &[],
-        of_the_disk: true,
         // Room alone does not end it: live has to go on.
         read: |i, _| i.paused.is_some() && i.disk_free.is_some(),
         says: "live collection is stopped: what relays send now is not read, and its first-seen times cannot be had \
@@ -293,7 +290,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED],
-        of_the_disk: false,
         read: in_rows,
         says: "ClickHouse does not answer: nothing is archived until it does",
         fix: "`docker compose up -d --no-recreate clickhouse`; `docker compose ps -a clickhouse`; \
@@ -311,7 +307,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         because: &[COLLECTION_PAUSED],
-        of_the_disk: false,
         read: |i, _| i.live.is_some(),
         says: "no relay has a live subscription: what the relays send now is not read",
         fix: "check the network and the DNS of this host first; `bigbrotr status relays` gives the reason of each relay",
@@ -328,7 +323,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         because: &[COLLECTION_PAUSED, ENGINE_DOWN],
-        of_the_disk: false,
         read: |i, _| i.live_lag_p95_s.is_some(),
         says: "the chain or the engine cannot keep up, or the epoch has grown",
         fix: "`bigbrotr status collect` names the slow stage; with parts high, `bigbrotr status history`",
@@ -342,7 +336,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         because: &[COLLECTION_PAUSED, ENGINE_DOWN],
-        of_the_disk: false,
         read: |i, _| i.credit.is_some(),
         says: "history has had no credit for half an hour: the engine is saturated (parts, merges or disk) or cannot be \
                read, or the day's share of the monthly transfer limit is spent",
@@ -361,7 +354,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED],
-        of_the_disk: false,
         read: |i, _| i.rejected_total.is_some(),
         says: "the engine refused an insert: its last defence fired",
         fix: "`bigbrotr status disk`; free space with `bigbrotr prune --before <YYYY-MM>` or more disk",
@@ -378,7 +370,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         because: &[],
-        of_the_disk: false,
         read: |i, _| i.repeated_bodies.is_some(),
         says: "the dedupe map leaks: memory or a bug",
         fix: "`bigbrotr status collect -v` (dedupe line); report it with `bigbrotr doctor --report`",
@@ -401,7 +392,6 @@ pub(crate) const RULES: &[Rule] = &[
         }),
         exists: always,
         because: &[COLLECTION_PAUSED],
-        of_the_disk: false,
         read: |i, w| i.disk_free.is_some() && (i.growth_per_day.is_some() || !says(w, GROWTH)),
         says: "history stops at the history guard, then live at the collection guard",
         fix: "`bigbrotr status disk`",
@@ -418,7 +408,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[],
-        of_the_disk: false,
         read: |i, _| i.clock_offset_s.is_some(),
         says: "nothing is signed for the network, and each arrival time is wrong by the offset",
         fix: "check time synchronisation on the host (`timedatectl status`)",
@@ -446,7 +435,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_collect,
         because: &[],
-        of_the_disk: false,
         // The share of the relay that fired it, or the news that collect asks that relay no more: `relay block`.
         read: |i, w| {
             relay_of(w).is_none_or(|relay| i.shares.get(&relay).is_none_or(Option::is_some))
@@ -469,7 +457,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[],
-        of_the_disk: false,
         read: in_rows,
         says: "relays rate-limit or block this installation; coverage falls where they do",
         fix: "`bigbrotr relay list --socket refused`; the operators page says what relays see",
@@ -495,7 +482,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_target,
         because: &[],
-        of_the_disk: false,
         read: |i, _| i.backup.as_ref().is_none_or(|b| b.age_ms.is_some()),
         says: "the backup schedule fails, or the proof of a backup does not come",
         fix: "`bigbrotr backup run` shows the error; `bigbrotr backup list`; for a proof, `bigbrotr status backup` shows \
@@ -514,7 +500,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED, ENGINE_DOWN],
-        of_the_disk: false,
         // A role that ends at each start is down through all of them, with one post.
         read: |i, w| !i.roles.iter().any(|r| r.starts && says(w, r.role)),
         says: "the role is down or restarts again and again",
@@ -529,7 +514,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED, ENGINE_DOWN],
-        of_the_disk: false,
         read: in_rows,
         says: "the role runs, and its ticks wait: an engine or the disk is slow",
         fix: "`bigbrotr status collect` names the slow stage; `docker compose logs <role> --tail 50`",
@@ -550,7 +534,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[],
-        of_the_disk: false,
         read: in_rows,
         says: "the relay does not answer NIP-01 on a fresh connection",
         fix: "`bigbrotr relay show <url>` gives the reason",
@@ -577,7 +560,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[],
-        of_the_disk: false,
         read: in_rows,
         says: "the addresses of that chain map to themselves, so their sightings count apart",
         fix: "`bigbrotr relay show <url>` for each address named; report it with `bigbrotr doctor --report`",
@@ -594,7 +576,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: with_target,
         because: &[],
-        of_the_disk: false,
         read: |i, _| i.backup.as_ref().is_none_or(|b| b.chain_bad.is_some()),
         says: "a backup is damaged at the target; the record itself is not touched",
         fix: "the failed verify marks the backup chain of that partition bad, and the next backup starts a new base for \
@@ -613,7 +594,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[],
-        of_the_disk: false,
         read: |i, _| i.record_parts_broken.is_some(),
         says: "the engine set record rows aside; a record row cannot be rebuilt",
         fix: "delete nothing; `bigbrotr doctor --report` into an issue; if the rows matter, restore a backup into \
@@ -631,7 +611,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[],
-        of_the_disk: false,
         read: |i, _| i.scrub_failed.is_some(),
         says: "record rows are damaged: the disk, memory or a bug",
         fix: "delete nothing; `bigbrotr scrub --json` over every row, then open an issue with its output",
@@ -650,7 +629,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED],
-        of_the_disk: false,
         // A fresh row with no key: no writer uses a limit.
         read: |i, _| i.fresh,
         says: "epoch transactions in PostgreSQL take seconds at p99: a slow or full disk, or a busy PostgreSQL; each \
@@ -667,7 +645,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED],
-        of_the_disk: false,
         read: in_rows,
         says: "search answers as off; collection and merges go on without the index",
         fix: "`bigbrotr config env && docker compose up -d`, after enabled = false in [search], ends the alert; after \
@@ -685,7 +662,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED, ENGINE_DOWN],
-        of_the_disk: false,
         read: |i, _| i.parts.is_some(),
         says: "merges fall behind the inserts: the parts of one partition pile up",
         fix: "`bigbrotr status collect -v` (engine line); `bigbrotr status history`",
@@ -702,7 +678,6 @@ pub(crate) const RULES: &[Rule] = &[
         at_once: None,
         exists: always,
         because: &[COLLECTION_PAUSED, ENGINE_DOWN],
-        of_the_disk: false,
         read: |i, _| i.chain.is_some(),
         says: "the chain uses more than half of each epoch: the engine or the disk slows the writer",
         fix: "`bigbrotr status collect -v` (chain line); with parts high, `bigbrotr status history`",
@@ -741,8 +716,8 @@ pub(crate) fn anchor(name: &str) -> String {
     s
 }
 
-/// Nothing: `status` judges maintain itself, from its row, its session and its starts in PostgreSQL. The tick of collect
-/// still asks.
+/// Nothing: `status` judges maintain itself, from its row, its session and its starts in PostgreSQL. The tick of
+/// collect still asks.
 #[derive(Debug, Default)]
 pub(crate) struct Starts;
 

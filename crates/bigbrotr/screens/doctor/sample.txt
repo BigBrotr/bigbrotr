@@ -5,6 +5,8 @@ No check found a problem: 13 passed, and the open days by a sample.
 ✓ config      valid · applied to every role · generated files current
   data        about 857,204,118 events
               8,301,557,004 sightings up to 2027-05-17
+              on 1,688 relays
+              received 2027-05-12 09:11 → 2027-05-17 23:58 UTC, in 5 d 15 h
 ✓ invariants  checked to insert day 2027-05-17, and the open days now
               sightings without event 0
               events without sighting 0

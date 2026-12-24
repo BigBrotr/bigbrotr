@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bigbrotr_core::doc::{Pending, Verdict};
+use bigbrotr_query::status::roles::COLLECTION_PAUSED;
 use bigbrotr_query::status::verdict;
 use bigbrotr_store::pg::rows::alert_state::{self, Alert, State};
 
@@ -235,8 +236,8 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
     for r in RULES {
         let held = next.rules.remove(r.name).unwrap_or_default();
         let firing = held.row.as_ref().is_some_and(|w| w.state == State::Firing);
-        // Without the rows a tick knows of the disk alone.
-        if !i.rows && !r.of_the_disk {
+        // Without the rows a tick knows of the free space alone.
+        if !i.rows && r.name != COLLECTION_PAUSED {
             next.rules.insert(r.name, held);
             continue;
         }

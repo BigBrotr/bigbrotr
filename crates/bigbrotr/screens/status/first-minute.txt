@@ -10,6 +10,7 @@ collect   ● running   0 of 1,812 relays answer · 1,812 connect now
 census    ● running   no round has ended yet
 maintain  ● idle      next: compaction in 58 min
 stored    nothing yet
+          31,880 sightings so far, at 10:14 UTC
 history   0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free
 alerts    none · ended in the last 24 h: none

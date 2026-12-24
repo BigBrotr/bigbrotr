@@ -1,6 +1,7 @@
 $ bigbrotr status relays
-Collect has not started yet: it reads no relay.
-fix: docker compose up -d --no-recreate collect
+1,805 of 1,812 relays are read live now: 2 do not connect now, 1 waits, 2
+refuse, 2 are read once a day. Each of these is asked again by itself. Nothing
+to do.
 daily     2 relays read once a day
   wss://small.example.net · over the limit of live relays
   wss://shared.example.net · over the limit of live relays at one address

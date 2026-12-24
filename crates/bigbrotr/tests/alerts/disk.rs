@@ -15,7 +15,9 @@ async fn ticks(db: &TempDb) {
     collect_ticks(db).await;
     let sql = "UPDATE governor SET disk_free = 60000000, stages = jsonb_set(jsonb_set(jsonb_set(stages, \
                  '{store,disk_free_min_bytes}', '9000000'), '{store,volume_bytes}', '67108864'), \
-                 '{collect,ingest,repeated_bodies_share}', '0.0')";
+                 '{collect,ingest,repeated_bodies_share}', '0.0'); \
+               INSERT INTO role_status VALUES ('serve', now(), 'running', now(), '{}') \
+                 ON CONFLICT (role) DO UPDATE SET at = now()";
     db.postgres().batch_execute(sql).await.unwrap();
 }
 
@@ -92,7 +94,7 @@ async fn full_disk_is_one_message() {
     assert_eq!(first["severity"], "critical");
     assert_eq!(first["verdict"], "fail");
     assert!(
-        first["text"].as_str().unwrap().contains("0 B free"),
+        first["text"].as_str().unwrap().contains("0 MB free"),
         "{first}"
     );
 

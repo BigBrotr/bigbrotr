@@ -68,8 +68,8 @@ impl Service {
 }
 
 /// Starts those of `services` that do not run. `up -d` alone makes each container again whose definition changed after
-/// its start, the engines under a role too; `--no-recreate` leaves the ones that are there, and still makes one that was
-/// removed.
+/// its start, the engines under a role too; `--no-recreate` leaves the ones that are there, and still makes one that
+/// was removed.
 pub fn start(services: &[Service]) -> String {
     let names: Vec<&str> = services.iter().map(|s| s.name()).collect();
     format!("docker compose up -d --no-recreate {}", names.join(" "))

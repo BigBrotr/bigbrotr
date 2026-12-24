@@ -56,8 +56,8 @@ pub struct StatusDoc {
     pub config_error: Option<String>,
     /// The files are applied to every service that is compared; null with none to compare.
     pub config_applied: Option<bool>,
-    /// The services that run something else than the files say, the engines too, which `docker compose up -d` starts again;
-    /// null when none was compared.
+    /// The services that run something else than the files say, the engines too, which `docker compose up -d` starts
+    /// again; null when none was compared.
     pub not_applied: Option<Vec<String>>,
     /// No input of `config env` changed after its last run.
     pub generated_current: Option<bool>,
@@ -269,9 +269,9 @@ pub struct Seen {
 }
 
 // docs/spec/statistics.md#sighting-count.
-/// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its relay.
-/// All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time `so_far_ms`. A
-/// later removal does not lower the count.
+/// The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its
+/// relay. All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time
+/// `so_far_ms`. A later removal does not lower the count.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct Sightings {
@@ -293,9 +293,10 @@ pub struct Sightings {
 }
 
 impl Sightings {
-    const COUNT: &str = "count";
+    pub const COUNT: &str = "count";
+    pub const RELAYS: &str = "relays";
     /// What rests on the arrivals of each relay.
-    const ARRIVALS: [&str; 4] = ["relays", "first_seen_ms", "last_seen_ms", "span_s"];
+    const ARRIVALS: [&str; 4] = [Self::RELAYS, "first_seen_ms", "last_seen_ms", "span_s"];
 
     /// Nothing, for the cause `word`.
     pub fn none(word: MissingWord) -> Sightings {
@@ -320,11 +321,10 @@ impl Sightings {
         doc
     }
 
-    /// Why there is no count.
-    pub fn why(&self) -> Option<MissingWord> {
-        let of_count =
-            |(path, word): &(String, MissingWord)| (path == Self::COUNT).then_some(*word);
-        self.missing.0.iter().find_map(of_count)
+    /// Why the value at `path` is not there; `None` with one.
+    pub fn why(&self, path: &str) -> Option<MissingWord> {
+        let word = |(of, word): &(String, MissingWord)| (of == path).then_some(*word);
+        self.missing.0.iter().find_map(word)
     }
 }
 
@@ -358,8 +358,8 @@ pub struct CensusStatus {
     pub relays: CensusRelays,
 }
 
-/// The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time of
-/// this answer, and null while the census is stopped.
+/// The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time
+/// of this answer, and null while the census is stopped.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(transform = every_key_required)]
 pub struct CensusRelays {

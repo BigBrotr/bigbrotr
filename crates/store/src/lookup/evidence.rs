@@ -1,9 +1,9 @@
 //! The `checks` rows of one relay as the relay documents read them (docs/spec/api.md#res-relay): the facts of each
-//! relay (the latest census check that ran, the medians of 24 h, the tested NIPs, the newest address), and the rounds of
-//! the relay judged by `core::relay_state`, the rule the census runs, from the
-//! rows of both writers and the `rounds` slices. The rounds give `open_success`, `limited` and the run of refusals with
-//! its words; the rows give the refused answers of `refused` and the run of failed connections of the pace of a `down`
-//! relay. No rule of a round is here: each outcome is the one `relay_state::judge` gives.
+//! relay (the latest census check that ran, the medians of 24 h, the tested NIPs, the newest address), and the rounds
+//! of the relay judged by `core::relay_state`, the rule the census runs, from the rows of both writers and the `rounds`
+//! slices. The rounds give `open_success`, `limited` and the run of refusals with its words; the rows give the refused
+//! answers of `refused` and the run of failed connections of the pace of a `down` relay. No rule of a round is here:
+//! each outcome is the one `relay_state::judge` gives.
 
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;

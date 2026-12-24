@@ -74,12 +74,12 @@ async fn checks(db: &TempDb, rows: &[Row]) {
 }
 
 // Property: one item per network that has relays, clearnet first: its `active` relays by health with the one that
-// refuses this installation for 7 days as `unknown` and in `refusing`, its `dormant` relays, and the median `ms` of the `ok` census
-// `open` rows of 24 h of these relays. Of an even number of rows it is the lower one of the middle, a measured value; a
-// row at the edge of the 24 h counts, an older, failed, untimed or collect row, a `read`, and a row of an alias or of a
-// blocked relay do not; with relays and no such row it is null. A network with only an alias has no item, and a
-// database with no relay has no item at all. The counts of the items add up to those of the document. Source of truth:
-// docs/spec/census.md#reading, the SQL of this test, and the medians worked out here by hand.
+// refuses this installation for 7 days as `unknown` and in `refusing`, its `dormant` relays, and the median `ms` of the
+// `ok` census `open` rows of 24 h of these relays. Of an even number of rows it is the lower one of the middle, a
+// measured value; a row at the edge of the 24 h counts, an older, failed, untimed or collect row, a `read`, and a row
+// of an alias or of a blocked relay do not; with relays and no such row it is null. A network with only an alias has no
+// item, and a database with no relay has no item at all. The counts of the items add up to those of the document.
+// Source of truth: docs/spec/census.md#reading, the SQL of this test, and the medians worked out here by hand.
 #[tokio::test]
 async fn networks() {
     let db = TempDb::new().await;

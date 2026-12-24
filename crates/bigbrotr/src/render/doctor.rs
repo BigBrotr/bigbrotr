@@ -2,6 +2,8 @@
 //! then one line for each group of checks, with the mark of the group first. In a pipe each check is a record of its
 //! own: the word of its mark, the group, the check and its value.
 
+use bigbrotr_core::doc::Sightings;
+use bigbrotr_query::missing::label;
 use bigbrotr_store::ops::doctor::{
     ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked, ROLES_STOPPED,
     Severity,
@@ -376,9 +378,14 @@ fn data(d: &Data) -> Group {
     let bare = sightings(&d.sightings, |n| n.to_string());
     let sightings = Item::fact("sightings", sightings(&d.sightings, thousands), bare);
     let mut lines = vec![vec![events, sightings]];
-    // With no number the line of the sightings has said why.
     let of = &d.sightings;
     let mut arrivals: Vec<Item> = Vec::new();
+    // With no count the line of the sightings has said why.
+    let why = of.count.and_then(|_| of.why(Sightings::RELAYS));
+    arrivals.extend(why.map(|word| {
+        let why = format!("their relays and times {}", label(word));
+        Item::fact("relays_with_sightings", why.clone(), why)
+    }));
     arrivals.extend(of.relays.map(|n| {
         let noun = if n == 1 { "relay" } else { "relays" };
         Item::fact(

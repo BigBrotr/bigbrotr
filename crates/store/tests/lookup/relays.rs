@@ -539,8 +539,8 @@ async fn refusal_words() {
         ),
         (Some(429), Some("600"), Some("nginx"))
     );
-    // the words of a refusal of 7 days stand in the place of the health; 403 with cf-mitigated for 7 days is checked once
-    // a day, 429 every 30 min
+    // the words of a refusal of 7 days stand in the place of the health; 403 with cf-mitigated for 7 days is checked
+    // once a day, 429 every 30 min
     assert_eq!(
         [(p.health, p.state), (cf.health, cf.state)],
         [
@@ -691,12 +691,12 @@ async fn open_success_counts() {
     assert_eq!(f.attempted - (f.ok + f.limited + f.unknown + f.refused), 2);
 }
 
-// lookup::the_word_holds_until_its_time. Property: the list, the relay, the filter `--health`, the counts by health, the
-// count of `status` and that of `status census` show one word for an `active` relay: the word of the census up to
-// `health_until`, and `unknown` 1 ms later, with no `health_until` (a relay that only collect has reached), and for a relay
-// that has refused for 7 days, which is counted in `refusing` too. `up`, `down` and `unknown` add up to all of them. A
-// relay outside the list of `[collect] relays` has no word and is in no part, and a relay of another state is in none.
-// Source of truth: docs/spec/census.md#health-word, with the word of each case by hand.
+// lookup::the_word_holds_until_its_time. Property: the list, the relay, the filter `--health`, the counts by health,
+// the count of `status` and that of `status census` show one word for an `active` relay: the word of the census up to
+// `health_until`, and `unknown` 1 ms later, with no `health_until` (a relay that only collect has reached), and for a
+// relay that has refused for 7 days, which is counted in `refusing` too. `up`, `down` and `unknown` add up to all of
+// them. A relay outside the list of `[collect] relays` has no word and is in no part, and a relay of another state is
+// in none. Source of truth: docs/spec/census.md#health-word, with the word of each case by hand.
 #[tokio::test]
 async fn the_word_holds_until_its_time() {
     use Health::{Down, Unknown, Up};

@@ -133,8 +133,8 @@ pub(crate) enum Next {
 
 /// The first lines of a screen of details (docs/spec/cli.md#first-screen, rule 5): the verdict of the installation with
 /// its fix while it is not `ok`, then what holds of the part. `Nothing to do.` is said here alone, and only beside an
-/// `ok`: a part does not see the faults of the others. `verdict`: `None` where no row gives one. `own`: the command of the
-/// screen, which is no way forward from it.
+/// `ok`: a part does not see the faults of the others. `verdict`: `None` where no row gives one. `own`: the command of
+/// the screen, which is no way forward from it.
 pub(crate) fn answer(
     s: &mut Screen<'_>,
     verdict: Option<&Verdict>,
@@ -172,8 +172,8 @@ fn state_and_reason(v: &Verdict) -> Vec<String> {
     [word(&v.state)].into_iter().chain(why).collect()
 }
 
-/// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`; the fix is on the
-/// lines under it.
+/// `ok · nothing to do`, `warn · BackupLate: last backup 31 h ago`, `unknown · maintain does not run`; the fix is on
+/// the lines under it.
 fn verdict(s: &mut Screen<'_>, doc: &StatusDoc, first: bool) {
     let v = &doc.verdict;
     let mut facts = state_and_reason(v);
@@ -332,8 +332,8 @@ pub(super) fn late(
 pub(super) const WAITS_FOR_PRUNE: &str = "Collect waits for a prune: no relay is read until it ends, and then collect \
                                           goes on by itself.";
 
-/// Why a collect whose process lives reads no relay now, and what to go on with: it is late, a prune has it wait, or the
-/// disk is almost full.
+/// Why a collect whose process lives reads no relay now, and what to go on with: it is late, a prune has it wait, or
+/// the disk is almost full.
 pub(super) fn reads_nothing(
     state: RoleState,
     tick_age_s: u64,
@@ -471,8 +471,8 @@ pub(super) fn collect_facts(style: &Style, doc: &StatusDoc, c: &CollectStatus) -
     ]
 }
 
-/// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census. Every other count is a part of the one total; one of 0 is
-/// left out.
+/// `1,642 of 1,812 relays answer · 158 do not connect now · 9 wait`. Whether a relay is down is the word of the census.
+/// Every other count is a part of the one total; one of 0 is left out.
 pub(super) fn relay_facts(style: &Style, r: &CollectRelays) -> Vec<String> {
     let mut facts = vec![format!(
         "{} of {} answer",
@@ -697,11 +697,8 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let Some(n) = &doc.seen else {
         // Without collect, or before it has written, an import can have brought all there is.
         let nothing = doc.collects.then(|| vec!["nothing yet".to_owned()]);
-        let imported = doc.sightings.count.map(|_| sightings);
-        let lines: Vec<_> = nothing.into_iter().chain(imported).collect();
-        if !lines.is_empty() {
-            s.row("stored", &lines);
-        }
+        let lines: Vec<_> = nothing.into_iter().chain([sightings]).collect();
+        s.row("stored", &lines);
         return;
     };
     let events =
@@ -725,7 +722,7 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
 /// no number: the one text of the count.
 pub(super) fn sightings(n: &Sightings, number: impl Fn(u64) -> String) -> String {
     let Some(count) = n.count else {
-        let why = label(n.why().unwrap_or(MissingWord::NotRead));
+        let why = label(n.why(Sightings::COUNT).unwrap_or(MissingWord::NotRead));
         return format!("sightings {why}");
     };
     let noun = if count == 1 { "sighting" } else { "sightings" };

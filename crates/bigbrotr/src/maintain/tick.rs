@@ -289,9 +289,9 @@ impl Maintain<'_> {
         self.courier.metrics.firing.set(&self.previous.firing());
     }
 
-    /// The alert of a disk below the collection guard, from the file system alone: a tick that no engine answers posts it
-    /// too, and keeps it here until PostgreSQL takes a write (docs/spec/flow.md#disk). Only under the schema lock, as
-    /// every evaluation.
+    /// The alert of a disk below the collection guard, from the file system alone: a tick that no engine answers posts
+    /// it too, and keeps it here until PostgreSQL takes a write (docs/spec/flow.md#disk). Only under the schema lock,
+    /// as every evaluation.
     fn full_disk(&mut self, now_ms: i64) {
         let Some(guards) = self.guards.filter(|_| self.loaded && self.lock.is_some()) else {
             return;

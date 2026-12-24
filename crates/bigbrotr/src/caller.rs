@@ -139,8 +139,8 @@ pub(crate) fn wait(out: &Out) -> Result<u8, Failure> {
     stopped.map_err(|e| Failure::internal("this program cannot wait".into(), e.to_string()))
 }
 
-/// What the service `reader` knows of the install folder: the hash of each role and engine. The files are those of the last
-/// `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
+/// What the service `reader` knows of the install folder: the hash of each role and engine. The files are those of the
+/// last `config env`, else the wrapper gives the command a container of its own. `None`: not that service.
 pub(crate) fn installed() -> Option<Installed> {
     if !is_in_reader() {
         return None;

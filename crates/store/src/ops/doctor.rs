@@ -55,8 +55,8 @@ pub struct DoctorDoc {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub stop: Option<Stop>,
     // docs/spec/cli.md#judges.
-    /// `verdict` of `bigbrotr.status/1`: whether the installation works, which no check of the record says. Absent when no
-    /// status row can be read, as before the first start.
+    /// `verdict` of `bigbrotr.status/1`: whether the installation works, which no check of the record says. Absent when
+    /// no status row can be read, as before the first start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
     /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
@@ -191,8 +191,8 @@ pub struct SchemaState {
 /// How much the record holds.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Data {
-    /// `false`: over the bound of a run without `--full`, `events` counts the rows of the parts, where a row that no merge
-    /// has joined yet is there more than once.
+    /// `false`: over the bound of a run without `--full`, `events` counts the rows of the parts, where a row that no
+    /// merge has joined yet is there more than once.
     pub exact: bool,
     /// The events of the record, each id once when `exact`.
     pub events: u64,
@@ -582,8 +582,8 @@ impl DoctorDoc {
         });
     }
 
-    /// Adds what `status` says of the installation: its verdict, the one count of sightings, and the roles that do not run,
-    /// a warning. The exit code is that of the record.
+    /// Adds what `status` says of the installation: its verdict, the one count of sightings, and the roles that do not
+    /// run, a warning. The exit code is that of the record.
     pub fn installation(
         &mut self,
         (verdict, sightings): (Option<Verdict>, Sightings),
@@ -1034,8 +1034,8 @@ fn schema_state(engine: Engine, pending: &[Step]) -> SchemaState {
     }
 }
 
-/// The events, each once; over the bound of `limits` the rows of the active parts, which the engine keeps in memory. The
-/// sightings are not counted here: what is said of them is one read for every surface (`installation`).
+/// The events, each once; over the bound of `limits` the rows of the active parts, which the engine keeps in memory.
+/// The sightings are not counted here: what is said of them is one read for every surface (`installation`).
 async fn data(store: &Store, limits: Limits) -> Result<Data, Error> {
     let ch = store.clickhouse();
     let every = format!("SELECT count() FROM events FINAL {PER_PARTITION}, {limits}");

@@ -1838,10 +1838,10 @@ fn rank_over_bound() {
     }
 }
 
-// status::maintain_down_printed. Property: `status` judges maintain as each other role, from its own row, its session and
-// its starts, also while collect is old or stopped: the verdict line, alone with `-q`, names what it found, and under it
-// stands the way forward. Race: collect and maintain down at once are one verdict with one start. Source of truth:
-// docs/spec/flow.md#alerts (`RoleDown`) and docs/spec/cli.md#status (the verdict line is the first).
+// status::maintain_down_printed. Property: `status` judges maintain as each other role, from its own row, its session
+// and its starts, also while collect is old or stopped: the verdict line, alone with `-q`, names what it found, and
+// under it stands the way forward. Race: collect and maintain down at once are one verdict with one start. Source of
+// truth: docs/spec/flow.md#alerts (`RoleDown`) and docs/spec/cli.md#status (the verdict line is the first).
 #[test]
 fn maintain_down_printed() {
     let quiet = Style {
@@ -2276,9 +2276,9 @@ fn a_prune_has_collect_wait() {
 }
 
 // status::a_held_engine_is_no_role_down. Property: a collect that lives and gave no tick for 20 min is `RoleDown`, but
-// while `EngineDown` fires, whose engine can hold its start, the verdict is that alert and collect is late, and one with no
-// session is stale under the same verdict: its cause comes first. An alert that ended is no excuse. Source of truth: docs/spec/flow.md#late-role; the
-// ages and the row of the alert written here.
+// while `EngineDown` fires, whose engine can hold its start, the verdict is that alert and collect is late, and one
+// with no session is stale under the same verdict: its cause comes first. An alert that ended is no excuse. Source of
+// truth: docs/spec/flow.md#late-role; the ages and the row of the alert written here.
 #[test]
 fn a_held_engine_is_no_role_down() {
     const LAST: i64 = NOW - 20 * 60_000;

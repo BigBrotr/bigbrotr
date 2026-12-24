@@ -1548,7 +1548,7 @@ It has 1 s for all of it (start value). A value that is not there has its word (
 |---|---|
 | `not_yet` | no insert day is closed, and the record has more rows than the first read takes; the relays and the times alone, while the step of `seen_day` fails and `relay_span` is a day ahead |
 | `not_recorded` | there are events and not one sighting: provenance was always off |
-| `not_read` | ClickHouse gave no answer in the time |
+| `not_read` | ClickHouse did not give it in the time: it is down or slow, or it refused the read |
 
 Tests: `one_count::sightings_are_one_count`, `one_count::first_day_so_far`.
 

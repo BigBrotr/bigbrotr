@@ -611,15 +611,15 @@ fn conditions_at_start_values() {
     assert_eq!(holding(&unread), Vec::<&str>::new());
 }
 
-// alerts::one_refusal_one_message. Property: `InsertRejected` reads the column `rejected` of the `governor` row, the engine
-// counter since its start, and compares it with the reading of the tick before: the first reading fires nothing, and one
-// more refused insert fires the rule. The refusals of one fault, that come in bursts with ticks between them, give one
-// `firing`, with their sum, and one `resolved`, 10 min after the last one and not before. A counter below the last one is
-// a server restart, and its value counts whole. The key `stages.store.rejected_inserts` of one governor tick is never
-// read: a job's tick with no key, or a key of 0, loses no refusal that the column holds. Race: a maintain that starts
-// again while the rule fires goes on with it and counts its 10 min from its own first tick. Source of truth:
-// docs/spec/flow.md#alerts (`InsertRejected`), #status (the column is the counter since the start) and #governor (a value
-// below the last one: the new value); the counters written here.
+// alerts::one_refusal_one_message. Property: `InsertRejected` reads the column `rejected` of the `governor` row, the
+// engine counter since its start, and compares it with the reading of the tick before: the first reading fires nothing,
+// and one more refused insert fires the rule. The refusals of one fault, that come in bursts with ticks between them,
+// give one `firing`, with their sum, and one `resolved`, 10 min after the last one and not before. A counter below the
+// last one is a server restart, and its value counts whole. The key `stages.store.rejected_inserts` of one governor
+// tick is never read: a job's tick with no key, or a key of 0, loses no refusal that the column holds. Race: a maintain
+// that starts again while the rule fires goes on with it and counts its 10 min from its own first tick. Source of
+// truth: docs/spec/flow.md#alerts (`InsertRejected`), #status (the column is the counter since the start) and #governor
+// (a value below the last one: the new value); the counters written here.
 #[test]
 fn one_refusal_one_message() {
     const TICK: i64 = 10_000;

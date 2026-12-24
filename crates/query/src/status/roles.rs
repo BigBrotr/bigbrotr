@@ -244,9 +244,9 @@ fn joined(values: impl Iterator<Item = String>) -> Option<String> {
     (!values.is_empty()).then(|| values.join(", "))
 }
 
-/// The commands of the fix of `RoleDown` with the value `value`: a start for all the roles that do not run, a restart for
-/// each that hangs, which a start leaves as it is, and the log of the first one. A role that ends again and again has
-/// its reason in its log alone.
+/// The commands of the fix of `RoleDown` with the value `value`: a start for all the roles that do not run, a restart
+/// for each that hangs, which a start leaves as it is, and the log of the first one. A role that ends again and again
+/// has its reason in its log alone.
 pub(super) fn down_fix(value: &str) -> Vec<String> {
     let parts: Vec<(Service, &str)> = value.split(", ").filter_map(of_part).collect();
     let restarted = |part: &str| part.contains(RESTARTED);

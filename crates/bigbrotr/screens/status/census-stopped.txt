@@ -1,4 +1,6 @@
 $ bigbrotr status census
+verdict   fail · RoleDown: census does not run
+          fix: docker compose logs census --tail 50
 Census does not run: no relay is checked.
 fix: docker compose up -d --no-recreate census
 census    ○ not running last check 1 min ago

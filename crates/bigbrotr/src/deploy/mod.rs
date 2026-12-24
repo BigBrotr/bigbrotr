@@ -211,8 +211,8 @@ pub(crate) fn check(checked: &mut Checked) -> Option<(FilesPlan, applied::Instal
     Some((files, now))
 }
 
-/// The file of `path` as the roles have it: in its install folder the copy that the last `config env` wrote, so an edited
-/// file with an error in it hides nothing of the installation, else the file itself. `None`: it has an error.
+/// The file of `path` as the roles have it: in its install folder the copy that the last `config env` wrote, so an
+/// edited file with an error in it hides nothing of the installation, else the file itself. `None`: it has an error.
 pub(crate) fn applied_file(path: &Path) -> Option<Checked> {
     let edited = checked(path);
     let copy = (env::is_install_folder() && env::is_own_file(&edited.text))

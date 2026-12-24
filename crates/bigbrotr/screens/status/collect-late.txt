@@ -1,6 +1,8 @@
 $ bigbrotr status collect
+verdict   warn
+          RoleLate: collect did not tick for 47 s: the write chain holds it
+          fix: docker compose logs collect --tail 50
 Collect runs, and its last tick was 47 s ago: a write takes long.
-fix: docker compose logs collect --tail 50
 collect   ● late      last tick 47 s ago · the numbers below are of that tick
 relays    1,642 of 1,812 relays answer · 3 connect now · 155 do not connect now
           9 wait · 3 refuse

@@ -5,6 +5,7 @@ use std::net::SocketAddr;
 use bigbrotr_store::testkit::TempDb;
 use serde_json::{Value, json};
 
+use super::common;
 use super::common::role::{Collect as Role, wait_until};
 use super::record::{self, DAY, HOUR, R};
 use super::{Folder, closed_port, installed, ops, page, serving, with};
@@ -15,6 +16,8 @@ type Env = Vec<(&'static str, String)>;
 struct Surfaces {
     folder: Folder,
     env: Env,
+    /// That of `doctor`, which checks the record with the login of the operator.
+    admin: Env,
     addr: SocketAddr,
     _role: Role,
 }
@@ -27,21 +30,32 @@ impl Surfaces {
             super::status_row(db).await.is_some()
         })
         .await;
+        let admin = common::role::clickhouse_admin_url(db);
         Surfaces {
             folder,
+            admin: with(&env, &[("BIGBROTR_CLICKHOUSE_URL", &admin)]),
             env,
             addr,
             _role: role,
         }
     }
 
-    fn run(&self, args: &[&str], env: &Env) -> (Option<i32>, String, String) {
+    fn with(&self, args: &[&str], env: &Env) -> (Option<i32>, String, String) {
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
         self.folder.run(args, &env)
     }
 
+    fn run(&self, args: &[&str]) -> (Option<i32>, String, String) {
+        let env = match args[0] {
+            "doctor" => &self.admin,
+            _ => &self.env,
+        };
+        self.with(args, env)
+    }
+
     fn document(&self, args: &[&str]) -> Value {
-        let (_, out, err) = self.run(&[args, &["--json"]].concat(), &self.env);
+        let (exit, out, err) = self.run(&[args, &["--json"]].concat());
+        assert_ne!(exit, Some(1), "{args:?}: {out}{err}");
         serde_json::from_str(&out).unwrap_or_else(|e| panic!("{args:?}: {e}: {out}{err}"))
     }
 
@@ -54,24 +68,32 @@ impl Surfaces {
     fn all_have(&self, want: &Value, says: &str) {
         let served: Value = serde_json::from_str(&self.served("/v1/status")).unwrap();
         for (surface, found) in [
-            ("status", &self.document(&["status"])["sightings"]),
-            ("/v1/status", &served["sightings"]),
-            ("doctor", &self.document(&["doctor"])["data"]["sightings"]),
+            ("status", self.document(&["status"])),
+            ("/v1/status", served),
+            ("doctor", self.document(&["doctor"])["data"].take()),
         ] {
-            let mut found = found.clone();
+            let mut found = found["sightings"].clone();
+            assert!(found.is_object(), "{surface}: {found}");
             let at = found["so_far_ms"].take();
             let is_first_day = found["count"].is_number() && found["as_of"].is_null();
             assert_eq!(at.is_i64(), is_first_day, "{surface}: {found}");
             assert_eq!(&found, want, "{surface}");
         }
         for (surface, text) in [
-            ("status", self.run(&["status"], &self.env).1),
-            ("doctor", self.run(&["doctor"], &self.env).1),
-            ("/status", self.served("/status")),
+            ("status", self.run(&["status"]).1),
+            ("doctor", self.run(&["doctor"]).1),
+            ("/status", words(&self.served("/status"))),
         ] {
             assert!(text.contains(says), "{surface} does not say {says}: {text}");
         }
     }
+}
+
+/// The text of a page, with no tag in it.
+fn words(html: &str) -> String {
+    let parts = html.split('<');
+    let text = parts.map(|part| part.split_once('>').map_or(part, |(_, text)| text));
+    text.collect::<String>().replace("&nbsp;", " ")
 }
 
 /// The UTC day of `ms`, by PostgreSQL.
@@ -89,12 +111,12 @@ fn none(word: &str) -> Value {
 }
 
 /// Property (#2735, row 12): `status`, `/v1/status`, its page and `doctor` give one number of sightings with one day,
-/// and the relays, the first and the last arrival and the span of the same day, whatever rows the table `sightings` has:
-/// the numbers here are none of its counts. A later day replaces all of it together. An installation whose provenance
-/// was always off says `not_recorded`, never 0; an import has relays and no time. Race: while `relay_span` is a day ahead
-/// of the count, the count stands alone with its day. Restricted: with ClickHouse out of reach all of it is `not_read`,
-/// the rest of `status` is there and the command ends well. Source of truth: the rows of `seen_day` and `relay_span`
-/// written here by hand.
+/// and the relays, the first and the last arrival and the span of the same day, whatever rows the table `sightings`
+/// has: the numbers here are none of its counts. A later day replaces all of it together. An installation whose
+/// provenance was always off says `not_recorded`, never 0; an import has relays and no time. Race: while `relay_span`
+/// is a day ahead of the count, the count stands alone with its day. Restricted: with ClickHouse out of reach all of it
+/// is `not_read`, the rest of `status` is there and the command ends well. Source of truth: the rows of `seen_day` and
+/// `relay_span` written here by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn sightings_are_one_count() {
     let db = record::database().await;
@@ -137,7 +159,7 @@ async fn sightings_are_one_count() {
                 "span_s": 172_798, "as_of": as_of, "so_far_ms": null, "missing": {} })
     };
     surfaces.all_have(&whole(131, "2026-02-18"), "131 sightings up to 2026-02-18");
-    let text = surfaces.run(&["doctor"], &surfaces.env).1;
+    let text = surfaces.run(&["doctor"]).1;
     let line = "data\tfirst_seen\t2026-02-17 00:00:01 UTC\t2026-02-18 23:59:59 UTC\t172798\n";
     assert!(
         text.contains("data\trelays_with_sightings\t3\n") && text.contains(line),
@@ -156,22 +178,23 @@ async fn sightings_are_one_count() {
     let dead = format!("http://nobody@127.0.0.1:{}", closed_port());
     let dead = with(&surfaces.env, &[("BIGBROTR_CLICKHOUSE_URL", &dead)]);
     let alive = surfaces.document(&["status"]);
-    let (exit, out, err) = surfaces.run(&["status", "--json"], &dead);
+    let (exit, out, err) = surfaces.with(&["status", "--json"], &dead);
     assert_eq!(exit, Some(0), "{err}");
     let doc: Value = serde_json::from_str(&out).unwrap();
     assert_eq!(doc["sightings"], none("not_read"));
     for key in ["seen", "disk", "setup"] {
         assert_eq!(doc[key], alive[key], "{key}");
     }
-    let text = surfaces.run(&["status"], &dead).1;
-    let line = "sightings unknown: ClickHouse gave no answer";
+    let text = surfaces.with(&["status"], &dead).1;
+    let line = "sightings unknown: ClickHouse did not give it";
     assert!(text.contains(line), "{text}");
 }
 
 /// Property (#2735, row 12): before the first closed day each surface gives the number so far, with the time of its
-/// read: each event once for each relay, by whatever methods it came, an alias counted as its relay and the pseudo relay
-/// of an import not at all; an empty record has 0. Restricted: with more rows than that read takes, each says `not_yet`.
-/// After the first closed day the number is that of the statistics. Source of truth: the pairs written here by hand.
+/// read: each event once for each relay, by whatever methods it came, an alias counted as its relay and the pseudo
+/// relay of an import not at all; an empty record has 0. Restricted: with more rows than that read takes, each says
+/// `not_yet`. After the first closed day the number is that of the statistics. Source of truth: the pairs written here
+/// by hand.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_day_so_far() {
     let db = record::database().await;
@@ -221,7 +244,7 @@ async fn first_day_so_far() {
     .await;
     ch("INSERT INTO sightings SELECT created_at, id, 3, method, src, first_seen + 5, ins, kind FROM sightings WHERE relay = 2")
         .await;
-    ch("INSERT INTO relay_canon SELECT 3, 2, max(version) + 1 FROM relay_canon").await;
+    ch("INSERT INTO relay_canon (relay, canonical, version) SELECT 3, 2, max(version) + 1 FROM relay_canon").await;
     ch("SYSTEM RELOAD DICTIONARY canon").await;
     // An import from a dump that names no relay.
     ch("INSERT INTO relays (id, url, network, host, norm_version, secret_path, discovered_at, discovered_source) \

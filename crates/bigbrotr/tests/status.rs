@@ -1708,8 +1708,9 @@ async fn publish(
     .await;
 }
 
-// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events and 5 relays, the counts of the record, and all are of the days since the first epoch. Source of truth: the
-// events published here and the SQL of `record_counts` on the record.
+// Property: after at least 3 epochs with 1,000 new events, each on 4 of 5 relays, `seen` has 1,000 events and 5 relays,
+// the counts of the record, and all are of the days since the first epoch. Source of truth: the events published here
+// and the SQL of `record_counts` on the record.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn seen_counts() {
     let db = TempDb::new().await;

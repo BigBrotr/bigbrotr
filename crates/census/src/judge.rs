@@ -189,8 +189,8 @@ impl Judge {
     }
 
     /// How long the newest evidence keeps the word `health` of a relay of `host`: 3 of its longest intervals
-    /// (docs/spec/census.md#health-word). No relay of a host is checked more often than the plan of the host says, and a
-    /// `down` one waits up to the last step of the retry ladder.
+    /// (docs/spec/census.md#health-word). No relay of a host is checked more often than the plan of the host says, and
+    /// a `down` one waits up to the last step of the retry ladder.
     fn holds(&self, host: u32, health: Health) -> Duration {
         let active = self.active_on.get(&host).copied().unwrap_or(1);
         let host_s = u64::from(HostPlan::of(active, self.part).interval_s);
@@ -385,10 +385,10 @@ impl Judge {
 
     /// Writes `decision` on the session of the census lock and keeps the relays as it left them: `refused_since` of
     /// each relay whose run of refusals began or ended, the pauses of the 403 rule, then the changes, in one
-    /// transaction (`CensusLock::judge`), and until when the words hold (`CensusLock::hold`). A relay whose registry row changed since the read has no change written
-    /// (`Stale`): it is forgotten, and read again with its next row. `Err`: no change is written. What was written of
-    /// the refusals before it stays until the next round of the relay, which compares `refused_since` with the registry
-    /// again.
+    /// transaction (`CensusLock::judge`), and until when the words hold (`CensusLock::hold`). A relay whose registry
+    /// row changed since the read has no change written (`Stale`): it is forgotten, and read again with its next row.
+    /// `Err`: no change is written. What was written of the refusals before it stays until the next round of the relay,
+    /// which compares `refused_since` with the registry again.
     pub async fn write(&mut self, lock: &CensusLock, decision: Decision) -> Result<(), Error> {
         let Decision {
             after,

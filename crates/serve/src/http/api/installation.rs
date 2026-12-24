@@ -46,8 +46,8 @@ async fn kinds(
     Ok(Document(caller.query().kinds(&ask, now_ms())?))
 }
 
-// The two operator resources take no `Caller`, so they answer also while the queue of the reads of ClickHouse is full: the
-// status asks it for one number, for a second at most, and gives the rest without it.
+// The two operator resources take no `Caller`, so they answer also while the queue of the reads of ClickHouse is full:
+// the status asks it for one number, for a second at most, and gives the rest without it.
 
 /// The state of the roles, the verdict, the lag, the limits and the alerts; also with ClickHouse down
 #[utoipa::path(get, path = "/v1/status")]

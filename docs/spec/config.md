@@ -1134,7 +1134,7 @@ A generated file that a person changed by hand is outside the table. `config env
 ```
 bigbrotr 0.5.0 · up 6 d 3 h · config 7a1d0e4b · 2027-05-18 07:40 UTC
 config    not applied: collect, census, serve, maintain, clickhouse, postgres !
-          applying restarts clickhouse and postgres: no relay is read until then !
+          applying restarts clickhouse and postgres: collection waits for them !
           generated files stale !
           fix: bigbrotr config env && docker compose up -d
 ```

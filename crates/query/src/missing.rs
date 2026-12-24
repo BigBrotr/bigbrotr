@@ -25,7 +25,7 @@ pub fn label(word: MissingWord) -> &'static str {
         MissingWord::NotYet => "not yet: after the next closed day",
         MissingWord::NotKeptPerInsertDay => "not kept per insert day",
         MissingWord::OverBudget => "over budget",
-        MissingWord::NotRead => "unknown: ClickHouse gave no answer",
+        MissingWord::NotRead => "unknown: ClickHouse did not give it",
     }
 }
 
@@ -89,7 +89,10 @@ pub fn reason(word: MissingWord, part: Part, here: &CollectionScope) -> Reason {
         (MissingWord::OverBudget, _) => {
             ("it does not fit the budget of one request".to_owned(), None)
         }
-        (MissingWord::NotRead, _) => ("ClickHouse gave no answer in time".to_owned(), None),
+        (MissingWord::NotRead, _) => (
+            "ClickHouse is down or slow, or it refused the read".to_owned(),
+            None,
+        ),
     };
     Reason { text, fix }
 }

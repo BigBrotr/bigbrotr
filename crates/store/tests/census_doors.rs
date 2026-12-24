@@ -680,13 +680,14 @@ async fn latest(db: &TempDb, kind: &str, relay: u32, at_ms: i64) {
 
 // Property: each field of `status census` equals the test's own count (docs/spec/census.md#reading, the v0.3 lines),
 // read by the census with the ClickHouse user `census`: the relays of every state, health and network (the placeholder
-// relay of an import is none of them, docs/spec/census.md#sources), with the `active` ones that have refused for 7 days, whose word is `unknown`, and those that refuse since a shorter time (the runs of `dormant` ones
-// are not among them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused
-// earlier and is dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number
-// (inserted first), the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or
-// `read` of `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the
-// key shared, and with the census lock the `backend_start` of the pid that holds the key. Source of truth: the SQL of
-// this file on the seeded rows, pg_locks and pg_stat_activity.
+// relay of an import is none of them, docs/spec/census.md#sources), with the `active` ones that have refused for 7
+// days, whose word is `unknown`, and those that refuse since a shorter time (the runs of `dormant` ones are not among
+// them), the `dormant` relays whose newest change has the reason `refused-30d` (not one that was refused earlier and is
+// dormant with `down-7d` now), the candidates waiting and expired, the newest `rounds` row by number (inserted first),
+// the rounds `unknown`, every `checks` row (of the census and of collect), and the newest `open` or `read` of
+// `relay_latest` (a newer `nip11` row is not one). The holder: none with no lock, none for a session that holds the key
+// shared, and with the census lock the `backend_start` of the pid that holds the key. Source of truth: the SQL of this
+// file on the seeded rows, pg_locks and pg_stat_activity.
 #[tokio::test]
 async fn status_equals_sql() {
     let db = TempDb::new().await;

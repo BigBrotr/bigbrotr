@@ -1,7 +1,7 @@
 //! Whether the services run the files of the installation (docs/spec/config.md#reload, "What `applied` means"). A role
-//! computes the hash of what it loaded at its start and writes it into its status row at each tick; an engine has the hash
-//! of its settings in its container, and maintain reads it. The app gives the hash of each service from the install
-//! folder. `status`, `doctor` and `config check` compare the two here.
+//! computes the hash of what it loaded at its start and writes it into its status row at each tick; an engine has the
+//! hash of its settings in its container, and maintain reads it. The app gives the hash of each service from the
+//! install folder. `status`, `doctor` and `config check` compare the two here.
 
 use bigbrotr_core::service::Service;
 use bigbrotr_core::unix_ms;
@@ -169,7 +169,7 @@ pub fn left(not_applied: &[&str], current: Option<bool>) -> Vec<String> {
     let engines = engines(not_applied);
     let restarts = (!engines.is_empty()).then(|| {
         format!(
-            "applying restarts {}: no relay is read until then",
+            "applying restarts {}: collection waits for them",
             engines.join(" and ")
         )
     });
@@ -178,7 +178,8 @@ pub fn left(not_applied: &[&str], current: Option<bool>) -> Vec<String> {
 }
 
 impl Store {
-    /// The hash that ClickHouse started with, by one statement that reads no table: an error when it does not answer now.
+    /// The hash that ClickHouse started with, by one statement that reads no table: an error when it does not answer
+    /// now.
     pub async fn clickhouse_loaded(&self) -> Result<Option<String>, Error> {
         let sql = format!("SELECT max(substitution) FROM system.macros WHERE macro = '{MACRO}'");
         let hash: String = self

@@ -72,11 +72,11 @@ fn stopped_and_repaired(release: &Release, case: &str) {
 }
 
 /// Property (#2735, rows 5, 6 and 8): with a role or an engine stopped, the first repair that the command prints, typed
-/// as printed in the install folder, ends that fault, and no container of the installation has another id: not one of an
-/// engine, whose start again ends every other role. Hostile: the same with a change of the memory that waits, which a
-/// plain `up -d` of one role would bring to both engines; `status` names them among those that do not run the file. The
-/// repair of that change is the one that makes containers again, and after it nothing waits. Source of truth: the ids
-/// that Docker gives, and docs/spec/cli.md#repairs.
+/// as printed in the install folder, ends that fault, and no container of the installation has another id: not one of
+/// an engine, whose start again ends every other role. Hostile: the same with a change of the memory that waits, which
+/// a plain `up -d` of one role would bring to both engines; `status` names them among those that do not run the file.
+/// The repair of that change is the one that makes containers again, and after it nothing waits. Source of truth: the
+/// ids that Docker gives, and docs/spec/cli.md#repairs.
 #[test]
 fn each_printed_repair_repairs() {
     let release = Release::new(&["--relay", "wss://relay.example.com"], &[]);

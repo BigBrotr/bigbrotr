@@ -1,4 +1,5 @@
-//! The two conversions between a count and a float that every ratio and every text uses, and the text of a size on a disk.
+//! The two conversions between a count and a float that every ratio and every text uses, and the text of a size on a
+//! disk.
 
 /// A count or a size as a float, for a ratio or a text: above 2^53 it loses digits that no reader sees.
 #[allow(clippy::as_conversions)]

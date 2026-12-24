@@ -57,9 +57,17 @@
     },
     "config_applied": {
       "title": "Config applied",
-      "description": "The files are applied to every role that is compared; null with none to compare.",
+      "description": "The files are applied to every service that is compared; null with none to compare.",
       "type": [
         "boolean",
+        "null"
+      ]
+    },
+    "config_error": {
+      "title": "Config error",
+      "description": "The first error in `bigbrotr.toml`: the roles run on the file applied last; null with none.",
+      "type": [
+        "string",
         "null"
       ]
     },
@@ -76,7 +84,7 @@
     },
     "config_hash": {
       "title": "Config hash",
-      "description": "The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the three after it are null outside an install folder.",
+      "description": "The first 8 hex digits of the SHA-256 of `bigbrotr.toml`: its name, not what is compared. This key and the five after it are null outside an install folder.",
       "type": [
         "string",
         "null"
@@ -121,6 +129,17 @@
       "title": "Memory",
       "description": "The limit of each service, and the cgroup reading of collect: no role reads the cgroup of an engine.",
       "$ref": "#/$defs/Memory"
+    },
+    "not_applied": {
+      "title": "Not applied",
+      "description": "The services that run something else than the files say, the engines too, which `docker compose up -d` starts again; null when none was compared.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     },
     "notify": {
       "title": "Notify",
@@ -178,6 +197,11 @@
         "$ref": "#/$defs/SetupGap"
       }
     },
+    "sightings": {
+      "title": "Sightings",
+      "description": "The one count of sightings, which every surface prints.",
+      "$ref": "#/$defs/Sightings"
+    },
     "traffic": {
       "title": "Traffic",
       "description": "The transfer of this calendar month; null with no `transfer_per_month`.",
@@ -225,13 +249,16 @@
     "verdict",
     "setup",
     "config_hash",
+    "config_error",
     "config_applied",
+    "not_applied",
     "generated_current",
     "config_fix",
     "schema",
     "collects",
     "roles",
     "seen",
+    "sightings",
     "traffic",
     "lag",
     "disk",
@@ -344,12 +371,12 @@
       ]
     },
     "CensusRelays": {
-      "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has not counted them.",
+      "description": "The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time of this answer, and null while the census is stopped.",
       "type": "object",
       "properties": {
         "addresses": {
           "title": "Addresses",
-          "description": "The distinct network addresses, without those of a CDN.",
+          "description": "The distinct addresses of all of them, outside the ranges of a CDN.",
           "type": [
             "integer",
             "null"
@@ -379,7 +406,7 @@
         },
         "refusing": {
           "title": "Refusing",
-          "description": "The active relays that refuse this installation.",
+          "description": "Of `unknown`, the relays that have refused this installation for 7 days.",
           "type": [
             "integer",
             "null"
@@ -389,7 +416,7 @@
         },
         "unknown": {
           "title": "Unknown",
-          "description": "The active relays with no recent answer to judge.",
+          "description": "The active relays that no check has judged yet, or not for a long time, and those that refuse.",
           "type": [
             "integer",
             "null"
@@ -456,7 +483,7 @@
         },
         "relays": {
           "title": "Relays",
-          "description": "The active relays by health, the refusing ones, and the distinct addresses of all of them. Null while the census has not counted them.",
+          "description": "The active relays that the census measures. `up`, `down` and `unknown` add up to all of them; they are of the time of this answer, and null while the census is stopped.",
           "$ref": "#/$defs/CensusRelays"
         },
         "since_ms": {
@@ -1246,6 +1273,58 @@
         "limit_bytes"
       ]
     },
+    "Missing": {
+      "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/MissingWord"
+      }
+    },
+    "MissingWord": {
+      "description": "Why a value is missing. An open list.",
+      "oneOf": [
+        {
+          "description": "Provenance off.",
+          "type": "string",
+          "const": "not_recorded"
+        },
+        {
+          "description": "The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.",
+          "type": "string",
+          "const": "not_collected"
+        },
+        {
+          "description": "No `ok` audit covers it.",
+          "type": "string",
+          "const": "not_audited"
+        },
+        {
+          "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
+          "type": "string",
+          "const": "not_measured"
+        },
+        {
+          "description": "The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.",
+          "type": "string",
+          "const": "not_yet"
+        },
+        {
+          "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
+          "type": "string",
+          "const": "not_kept_per_insert_day"
+        },
+        {
+          "description": "The count does not fit the budget of the request.",
+          "type": "string",
+          "const": "over_budget"
+        },
+        {
+          "description": "The engine that holds it gave no answer in the time that a screen waits.",
+          "type": "string",
+          "const": "not_read"
+        }
+      ]
+    },
     "NextJob": {
       "type": "object",
       "properties": {
@@ -1555,16 +1634,9 @@
         },
         "relays": {
           "title": "Relays",
-          "description": "The relays that gave a sighting.",
+          "description": "The relays that gave or announced one of them.",
           "type": "integer",
           "format": "uint32",
-          "minimum": 0
-        },
-        "sightings": {
-          "title": "Sightings",
-          "description": "The number of sightings.",
-          "type": "integer",
-          "format": "uint64",
           "minimum": 0
         },
         "since_ms": {
@@ -1576,7 +1648,6 @@
       },
       "required": [
         "events",
-        "sightings",
         "relays",
         "since_ms",
         "events_today",
@@ -1609,7 +1680,7 @@
         },
         "listen": {
           "title": "Listen",
-          "description": "The address and the port that serve listens on.",
+          "description": "The address of serve for this computer: the port that Compose publishes, else the one that serve listens on.",
           "type": "string"
         },
         "requests": {
@@ -1701,6 +1772,92 @@
       "enum": [
         "none",
         "off"
+      ]
+    },
+    "Sightings": {
+      "description": "The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its relay. All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time `so_far_ms`. A later removal does not lower the count.",
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "title": "As of",
+          "description": "The closed insert day up to which all of it holds; null before the first one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "title": "Count",
+          "description": "Null with its word in `missing`, as each of the values below.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first_seen_ms": {
+          "title": "First seen",
+          "description": "When the first event arrived here, Unix milliseconds; an import brings no time. Null with no arrival.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "last_seen_ms": {
+          "title": "Last seen",
+          "description": "When a relay last gave or announced an event for the first time, Unix milliseconds. Null with no arrival.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "missing": {
+          "title": "Missing",
+          "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
+          "$ref": "#/$defs/Missing"
+        },
+        "relays": {
+          "title": "Relays",
+          "description": "The relays that they are on.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "so_far_ms": {
+          "title": "So far",
+          "description": "The time of the read, Unix milliseconds, while no insert day is closed; null after.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "span_s": {
+          "title": "Span",
+          "description": "The whole seconds between the two. Null with no arrival.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "count",
+        "relays",
+        "first_seen_ms",
+        "last_seen_ms",
+        "span_s",
+        "as_of",
+        "so_far_ms",
+        "missing"
       ]
     },
     "StatusFormat": {

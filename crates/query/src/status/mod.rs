@@ -1,7 +1,7 @@
 //! The status of the installation (docs/spec/flow.md#status, docs/spec/api.md#res-status): what the roles do now, read
 //! from the status rows in PostgreSQL alone, so it answers with ClickHouse down and shows the last state after collect
-//! stops. `read` takes the rows, `build` judges them with the free space of now, and the `View` holds the document `bigbrotr.status/1` and
-//! what the parts of `bigbrotr status` and the alert rules read beside it.
+//! stops. `read` takes the rows, `build` judges them with the free space of now, and the `View` holds the document
+//! `bigbrotr.status/1` and what the parts of `bigbrotr status` and the alert rules read beside it.
 
 pub mod roles;
 pub mod stages;
@@ -47,8 +47,8 @@ use roles::{
 };
 use stages::{Collect, Inputs};
 
-/// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions of
-/// one read. While a `migrate` lives they wait for it.
+/// The roles of an installation whose file runs collect (`collects`) and whose process does not live, by the sessions
+/// of one read. While a `migrate` lives they wait for it.
 pub fn not_running(rows: &Rows, collects: bool) -> Vec<Service> {
     let lives = |name: &str| rows.sessions.live.contains_key(name);
     let roles = [
@@ -386,9 +386,9 @@ pub fn paused_value(free: u64, guards: Guards) -> String {
 }
 
 /// The verdict of docs/spec/flow.md#alerts at the time of the read, on the roles `lives`: a disk below the collection
-/// guard (`full`) and a dead engine, which are the cause of the rest; a role that is down; a critical rule that maintain
-/// left firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because
-/// no rule that fires then means nothing, and `starting` when the roles have just started; the other rules. `migrates`: a
+/// guard (`full`) and a dead engine, which are the cause of the rest; a role that is down; a critical rule that
+/// maintain left firing; a role that is late; `unknown` when no rule was evaluated in the last 3 ticks, because no rule
+/// that fires then means nothing, and `starting` when the roles have just started; the other rules. `migrates`: a
 /// `migrate` lives.
 fn judged(
     rules: &[Rule],
@@ -691,8 +691,8 @@ pub struct Limits {
     pub collects: bool,
     /// The relays that the census measures.
     pub relays: Relays,
-    /// Reads the file system of the data folder: a row on a full disk is of the time before. `None` in a process that does
-    /// not see it.
+    /// Reads the file system of the data folder: a row on a full disk is of the time before. `None` in a process that
+    /// does not see it.
     pub disk: fn() -> Option<Volume>,
     /// The alert rules of maintain, in the order in which one of two firing rules is the reason of the verdict.
     pub rules: &'static [Rule],

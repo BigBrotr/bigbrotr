@@ -17,8 +17,8 @@ use bigbrotr_core::service::Service;
 
 use crate::key::npub_text as npub;
 
-/// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start. serve
-/// reads every key, because it shows the file, so no row but those of `[serve]` names it.
+/// The services of the release `compose.yaml` that have a file in `deploy/roles/`, in the order in which they start.
+/// serve reads every key, because it shows the file, so no row but those of `[serve]` names it.
 pub(crate) const INSTALLED: [Service; 5] = [
     Service::Migrate,
     Service::Collect,

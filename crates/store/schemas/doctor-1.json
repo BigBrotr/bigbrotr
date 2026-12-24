@@ -202,6 +202,18 @@
       "description": "The checks of this run: each engine, each schema and, when measured, each invariant.",
       "$ref": "#/$defs/Summary"
     },
+    "verdict": {
+      "title": "Verdict",
+      "description": "`verdict` of `bigbrotr.status/1`: whether the installation works, which no check of the record says. Absent when no status row can be read, as before the first start.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Verdict"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "wrong_folders": {
       "title": "Wrong folders",
       "description": "The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.",
@@ -278,8 +290,11 @@
         },
         "hash": {
           "title": "Hash",
-          "description": "The first 8 hex digits of the SHA-256 of its bytes.",
-          "type": "string"
+          "description": "The first 8 hex digits of the SHA-256 of its bytes; null when it cannot be read.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "path": {
           "title": "Path",
@@ -301,7 +316,7 @@
       ]
     },
     "Data": {
-      "description": "The counts of the record: exact, or, over the bound of a run without `--full`, the rows of the parts.",
+      "description": "How much the record holds.",
       "type": "object",
       "properties": {
         "events": {
@@ -313,61 +328,19 @@
         },
         "exact": {
           "title": "Exact",
-          "description": "`false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there more than once, and the keys after them are `null`.",
+          "description": "`false`: over the bound of a run without `--full`, `events` counts the rows of the parts, where a row that no merge has joined yet is there more than once.",
           "type": "boolean"
-        },
-        "first_seen_max": {
-          "title": "First seen max",
-          "description": "The newest `first_seen` of a sighting; null with no sighting.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "first_seen_min": {
-          "title": "First seen min",
-          "description": "The oldest `first_seen` of a sighting, RFC 3339; `null` with no sighting.",
-          "type": [
-            "string",
-            "null"
-          ]
-        },
-        "relays_with_sightings": {
-          "title": "Relays with sightings",
-          "description": "The relays with a sighting; null when the counts are not exact.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
         },
         "sightings": {
           "title": "Sightings",
-          "description": "Sighting rows after the merge: one per event, relay, method and source.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        "span_s": {
-          "title": "Span",
-          "description": "`first_seen_max` − `first_seen_min` in whole seconds; `null` with no sighting.",
-          "type": [
-            "integer",
-            "null"
-          ],
-          "format": "uint64",
-          "minimum": 0
+          "description": "The one count of sightings, their relays and the first and the last arrival, as in `bigbrotr.status/1`.",
+          "$ref": "#/$defs/Sightings"
         }
       },
       "required": [
         "exact",
         "events",
-        "sightings",
-        "relays_with_sightings",
-        "first_seen_min",
-        "first_seen_max",
-        "span_s"
+        "sightings"
       ]
     },
     "DiskFree": {
@@ -751,6 +724,58 @@
         "needed_bytes"
       ]
     },
+    "Missing": {
+      "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/MissingWord"
+      }
+    },
+    "MissingWord": {
+      "description": "Why a value is missing. An open list.",
+      "oneOf": [
+        {
+          "description": "Provenance off.",
+          "type": "string",
+          "const": "not_recorded"
+        },
+        {
+          "description": "The kind is `skip`, the relay is outside the collected set, or the installation runs only the census.",
+          "type": "string",
+          "const": "not_collected"
+        },
+        {
+          "description": "No `ok` audit covers it.",
+          "type": "string",
+          "const": "not_audited"
+        },
+        {
+          "description": "The census or the job that measures it is off, or an input kind is stored at `meta`.",
+          "type": "string",
+          "const": "not_measured"
+        },
+        {
+          "description": "The daily job counts it, and has not come to it: before the first closed insert day, and what came after the last.",
+          "type": "string",
+          "const": "not_yet"
+        },
+        {
+          "description": "An `as_of` before the current cut asks for a part whose table keeps only its last state.",
+          "type": "string",
+          "const": "not_kept_per_insert_day"
+        },
+        {
+          "description": "The count does not fit the budget of the request.",
+          "type": "string",
+          "const": "over_budget"
+        },
+        {
+          "description": "The engine that holds it gave no answer in the time that a screen waits.",
+          "type": "string",
+          "const": "not_read"
+        }
+      ]
+    },
     "NotChecked": {
       "description": "Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.",
       "type": "object",
@@ -992,6 +1017,92 @@
         "warning"
       ]
     },
+    "Sightings": {
+      "description": "The sightings of the record: each event once for each relay that gave or announced it, an alias counted as its relay. All of it is of one cut: the end of the insert day `as_of`, or, before the first closed day, the time `so_far_ms`. A later removal does not lower the count.",
+      "type": "object",
+      "properties": {
+        "as_of": {
+          "title": "As of",
+          "description": "The closed insert day up to which all of it holds; null before the first one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "count": {
+          "title": "Count",
+          "description": "Null with its word in `missing`, as each of the values below.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "first_seen_ms": {
+          "title": "First seen",
+          "description": "When the first event arrived here, Unix milliseconds; an import brings no time. Null with no arrival.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "last_seen_ms": {
+          "title": "Last seen",
+          "description": "When a relay last gave or announced an event for the first time, Unix milliseconds. Null with no arrival.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "missing": {
+          "title": "Missing",
+          "description": "Why a field is null, for each null with a known cause: the path of the field and the word of the cause. Empty when nothing is missing.",
+          "$ref": "#/$defs/Missing"
+        },
+        "relays": {
+          "title": "Relays",
+          "description": "The relays that they are on.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        },
+        "so_far_ms": {
+          "title": "So far",
+          "description": "The time of the read, Unix milliseconds, while no insert day is closed; null after.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "int64"
+        },
+        "span_s": {
+          "title": "Span",
+          "description": "The whole seconds between the two. Null with no arrival.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "count",
+        "relays",
+        "first_seen_ms",
+        "last_seen_ms",
+        "span_s",
+        "as_of",
+        "so_far_ms",
+        "missing"
+      ]
+    },
     "Stop": {
       "description": "The key `stop` of the document of a command that runs long.",
       "type": "object",
@@ -1057,6 +1168,58 @@
         "ok",
         "warn",
         "fail"
+      ]
+    },
+    "Verdict": {
+      "description": "Whether all is well, and why not.",
+      "type": "object",
+      "properties": {
+        "fix": {
+          "title": "Fix",
+          "description": "The commands or the steps that repair it, the most likely first.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "reason": {
+          "title": "Reason",
+          "description": "The name of the first alert or warning (`RoleDown` for a stale role, `RoleLate` for a late one); null when the verdict is `ok` or `unknown`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "state": {
+          "title": "State",
+          "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+          "$ref": "#/$defs/VerdictState"
+        },
+        "value": {
+          "title": "Value",
+          "description": "What gave the verdict: the value of the reason, or why nothing is known; null when the verdict is `ok`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state",
+        "reason",
+        "value",
+        "fix"
+      ]
+    },
+    "VerdictState": {
+      "description": "`fail`: a role is stale or a critical alert fires; `warn`: a role is late, or any other alert or warning fires; `starting`: the roles started in the last 30 s and maintain has evaluated no rule yet; `unknown`: no rule was evaluated in the last 30 s, so nothing says that all is well. A closed list.",
+      "type": "string",
+      "enum": [
+        "ok",
+        "warn",
+        "fail",
+        "starting",
+        "unknown"
       ]
     },
     "VerifyState": {

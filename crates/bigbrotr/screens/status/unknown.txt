@@ -12,7 +12,7 @@ maintain  ○ stopped   last tick 1 min ago, its last numbers:
                       next: compaction in 58 min
           fix: docker compose up -d --no-recreate maintain
 stored    7,204 events on 398 relays · since 2027-02-02 10:12 UTC
-          sightings not yet: after the next closed day
+          31,880 sightings so far, at 10:14 UTC
 history   0 of 1,812 relays done
 disk      0.1 GB used · 3.6 TB free
 alerts    none · ended in the last 24 h: none

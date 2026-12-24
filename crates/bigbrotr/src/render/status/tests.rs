@@ -4,7 +4,8 @@
 
 use bigbrotr_census::status::{CensusStatusDoc, RoundStatus};
 use bigbrotr_core::doc::{
-    Alert, AlertSeverity, CollectStatus, Delivery, NextJob, Pending, RoleState, StatusDoc,
+    Alert, AlertSeverity, CollectStatus, Delivery, Missing, MissingWord, NextJob, Pending,
+    RoleState, Sightings, StatusDoc,
 };
 use bigbrotr_store::ops::APPLY;
 use bigbrotr_store::pg::rows::governor::Guard;
@@ -218,6 +219,17 @@ fn nobody_looks() -> StatusDoc {
     doc
 }
 
+/// The count of a record with no event, on its first day.
+fn nothing_so_far(at_ms: i64) -> Sightings {
+    Sightings {
+        count: Some(0),
+        relays: Some(0),
+        so_far_ms: Some(at_ms),
+        missing: Missing::default(),
+        ..Sightings::none(MissingWord::NotYet)
+    }
+}
+
 /// The first minute: no relay answers yet.
 fn no_answer_yet() -> StatusDoc {
     let mut doc = first_start();
@@ -226,6 +238,7 @@ fn no_answer_yet() -> StatusDoc {
     (c.relays.connecting, c.relays.backoff) = (1812, 0);
     (c.relays.live, c.ingest.events_per_s) = (0, 0.0);
     (doc.seen, doc.lag.live_p95_s) = (None, None);
+    doc.sightings = nothing_so_far(now);
     doc.pending = Some(vec![Pending {
         name: NOTHING_LIVE.to_owned(),
         since_ms: now - 40_000,
@@ -238,6 +251,7 @@ fn no_answer_yet() -> StatusDoc {
 pub(super) fn documents() -> Vec<(&'static str, StatusDoc)> {
     let mut empty = first_start();
     empty.seen = None;
+    empty.sightings = nothing_so_far(empty.as_of_ms);
     let mut stale = first_screen();
     if let Some(collect) = &mut stale.roles.collect {
         collect.state = RoleState::Stale;
@@ -325,7 +339,7 @@ fn role_verdict(of: Service, state: VerdictState, rule: &str, value: &str) -> Ve
 
 /// The verdict beside `late`.
 fn late_verdict() -> Verdict {
-    let value = "collect did not tick for 47 s: the write chain holds it";
+    let value = "collect late 47 s: a write takes long";
     role_verdict(Service::Collect, VerdictState::Warn, "RoleLate", value)
 }
 
@@ -1047,6 +1061,12 @@ fn largest_relays() -> RelaysDoc {
     let mut doc = out_of_live();
     let far = format!("wss://relay.example.org/{}", "a".repeat(176));
     (doc.collect, doc.heartbeat_age_s) = (Some(RoleState::Stale), Some(LARGEST));
+    doc.verdict = role_verdict(
+        Service::Collect,
+        VerdictState::Fail,
+        "RoleDown",
+        "collect does not run",
+    );
     doc.revisit[0].url.clone_from(&far);
     let paused = &mut doc.paused[0];
     paused.host = "h".repeat(253);

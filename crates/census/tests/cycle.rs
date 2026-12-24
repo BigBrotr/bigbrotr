@@ -601,16 +601,15 @@ async fn next_fields(fields: &mut watch::Receiver<Map<String, Value>>) -> Value 
 }
 
 // Property: a run reads the registry at its start and again after a stored round: `bb_census_relays` holds its counts,
-// by their word (one that has refused for 7 days is `unknown`; one ms less: still its word), and a pair that has no relay
-// any more has no series; and the fields of `roles.census` are the distinct addresses of the newest `open` of the `active`
-// relays with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder relay of an
-// import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each count and no
-// check, which is a value that was read; before the first read the fields are empty. With no `Date` of 10 hosts the
-// offset of the clock is not known (docs/spec/census.md#clock). With the keys that the row has as
-// columns they are `roles.census` of the document. Source of truth:
-// the census rows of docs/spec/flow.md#metrics, docs/spec/api.md#res-status (`roles.census`),
-// docs/spec/census.md#refusals (the table) and #reading (addresses); the SQL of `registry_counts`, and the counts,
-// addresses and times written here.
+// by their word (one that has refused for 7 days is `unknown`; one ms less: still its word), and a pair that has no
+// relay any more has no series; and the fields of `roles.census` are the distinct addresses of the newest `open` of the
+// `active` relays with the CDN apart, and the newest check. No relay of another state counts there, and the placeholder
+// relay of an import (docs/spec/census.md#sources) neither there nor in the metric. An empty registry gives 0 in each
+// count and no check, which is a value that was read; before the first read the fields are empty. With no `Date` of 10
+// hosts the offset of the clock is not known (docs/spec/census.md#clock). With the keys that the row has as columns
+// they are `roles.census` of the document. Source of truth: the census rows of docs/spec/flow.md#metrics,
+// docs/spec/api.md#res-status (`roles.census`), docs/spec/census.md#refusals (the table) and #reading (addresses); the
+// SQL of `registry_counts`, and the counts, addresses and times written here.
 #[tokio::test]
 async fn relay_counts_and_role_fields_follow_the_registry() {
     let db = TempDb::new().await;

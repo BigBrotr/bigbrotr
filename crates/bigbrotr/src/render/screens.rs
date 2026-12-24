@@ -464,9 +464,16 @@ fn a_detail_screen_starts_with_its_answer() {
             pipe.find("\nanswer\t").unwrap() + 1
         };
         let (verdict, pipe) = pipe.split_at(at);
+        let state = screen.doc.pointer("/verdict/state");
+        assert_eq!(
+            state.is_some(),
+            format.starts_with("bigbrotr.status."),
+            "{}",
+            screen.name
+        );
         assert_eq!(
             verdict.starts_with("verdict\t"),
-            screen.doc["verdict"]["state"] != "ok",
+            state.is_some_and(|state| state != "ok"),
             "{}: {verdict}",
             screen.name
         );
@@ -926,6 +933,11 @@ const SILENT: &[(&str, &str, &str)] = &[
     ),
     (
         "bigbrotr.doctor/1",
+        "one word stands for the relays and the times",
+        "/data/sightings/missing/first_seen_ms /data/sightings/missing/last_seen_ms /data/sightings/missing/span_s",
+    ),
+    (
+        "bigbrotr.doctor/1",
         "`status backup` has the cycle of the checks",
         "/backup/verify/cycle_done",
     ),
@@ -974,7 +986,9 @@ const SILENT: &[(&str, &str, &str)] = &[
     (
         "bigbrotr.status/1",
         "`doctor` prints the relays and the times of the sightings",
-        "/sightings/relays /sightings/first_seen_ms /sightings/last_seen_ms /sightings/span_s",
+        "/sightings/relays /sightings/first_seen_ms /sightings/last_seen_ms /sightings/span_s \
+         /sightings/missing/relays /sightings/missing/first_seen_ms /sightings/missing/last_seen_ms \
+         /sightings/missing/span_s",
     ),
     (
         "bigbrotr.status.history/1",

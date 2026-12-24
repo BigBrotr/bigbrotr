@@ -107,8 +107,8 @@ pub async fn start(
 /// The time in which starts after a run with no clean stop count (docs/spec/flow.md#alerts, `RoleDown`).
 pub const RESTARTS_MS: i64 = 600_000;
 
-/// Keeps the start of the role `$1` at `$2` in `role_start` when `ended` holds a run of it with no clean stop, with those
-/// of the 10 min before it. A statement that is sent again finds its start there.
+/// Keeps the start of the role `$1` at `$2` in `role_start` when `ended` holds a run of it with no clean stop, with
+/// those of the 10 min before it. A statement that is sent again finds its start there.
 pub(super) const UNCLEAN: &str = "INSERT INTO role_start (role, unclean) SELECT $1::text, ARRAY[$2::timestamptz] FROM ended WHERE NOT clean \
      ON CONFLICT (role) DO UPDATE SET unclean = \
        ARRAY(SELECT t FROM unnest(role_start.unclean) t WHERE t > $2 - interval '10 min' AND t <> $2 ORDER BY t) \

@@ -1,6 +1,6 @@
-//! The one count of sightings (docs/spec/statistics.md#sighting-count), with the relays that they are on and the time of
-//! the first and the last arrival: `status`, `/v1/status`, `doctor` and the pages print what this function gives, so no
-//! two of them differ.
+//! The one count of sightings (docs/spec/statistics.md#sighting-count), with the relays that they are on and the time
+//! of the first and the last arrival: `status`, `/v1/status`, `doctor` and the pages print what this function gives, so
+//! no two of them differ.
 
 use std::time::{Duration, SystemTime};
 
@@ -23,8 +23,8 @@ const FIRST_DAY: u64 = 2_000_000;
 type Arrivals = (u64, Option<i64>, Option<i64>);
 
 /// Up to the last closed insert day, from the statistics, which hold no row of a sighting; before the first one, what
-/// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as `reader` does
-/// and `reader_public` does not.
+/// a read of `FIRST_DAY` rows can count of the record. `ch`: the client of a user that takes a setting, as `reader`
+/// does and `reader_public` does not.
 pub async fn sightings(ch: &clickhouse::Client) -> Sightings {
     let ends = Instant::now() + WITHIN;
     match timeout_at(ends, closed(ch)).await {
@@ -52,7 +52,7 @@ async fn closed(ch: &clickhouse::Client) -> Result<Option<Sightings>, Error> {
     let sql = format!(
         "WITH (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'seen_day') AS counted, \
            (SELECT max(done_ins) FROM derived_state FINAL WHERE tbl = 'relay_span') AS held, least(counted, held) AS day \
-         SELECT toUInt16(day), held > counted, n.events, n.pairs, r.* \
+         SELECT assumeNotNull(toUInt16(day)), assumeNotNull(held > counted), n.events, n.pairs, r.* \
          FROM (SELECT sum(events) AS events, sum(events_on_relays) AS pairs FROM seen_day FINAL WHERE ins <= day) AS n \
          CROSS JOIN (SELECT {} FROM relay_span) AS r",
         arrivals("relay", "first_seen", "last_seen")
@@ -72,16 +72,16 @@ async fn closed(ch: &clickhouse::Client) -> Result<Option<Sightings>, Error> {
     Ok(Some(Sightings { as_of, ..found }))
 }
 
-/// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is none
-/// of this installation.
+/// Of every sighting now, by the rules of the statistics: the pseudo relay of an import is no relay, and its time is
+/// none of this installation.
 async fn so_far(ch: &clickhouse::Client) -> Result<Sightings, Error> {
     let sql = format!(
-        "SELECT (SELECT count() FROM (SELECT 1 FROM events LIMIT 1)), count(), {} FROM ( \
+        "SELECT assumeNotNull((SELECT count() FROM (SELECT 1 FROM events LIMIT 1))), count(), {} FROM ( \
            SELECT dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canon, \
              minOrNullIf(first_seen, src = 0) AS at \
            FROM sightings WHERE relay NOT IN (SELECT id FROM relays WHERE network = 'import') \
            GROUP BY created_at, id, canon) \
-         SETTINGS max_rows_to_read = {FIRST_DAY}, max_threads = 2, max_execution_time = {}",
+         SETTINGS max_rows_to_read = {FIRST_DAY}, max_execution_time = {}",
         arrivals("canon", "at", "at"),
         WITHIN.as_secs()
     );

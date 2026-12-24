@@ -192,7 +192,8 @@ fn instant(ms: i64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(u64::try_from(ms).unwrap_or(0))
 }
 
-/// The engines of a command that says how the installation is: the URL of each, that of ClickHouse for a user that reads.
+/// The engines of a command that says how the installation is: the URL of each, that of ClickHouse for a user that
+/// reads.
 #[derive(Clone)]
 pub(crate) struct Engines {
     pub(crate) postgres: String,
@@ -508,9 +509,10 @@ impl Reading {
     }
 }
 
-/// `bigbrotr status` and its parts: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows. Of ClickHouse
-/// it reads the ledger, when that answers in 3 s, and for the part of the census the counts. `--watch` reads and prints again every 2 s until Ctrl-C: a reading that fails
-/// after one that did not prints its problem, and the next one is tried.
+/// `bigbrotr status` and its parts: the configuration for the limits, `BIGBROTR_POSTGRES_URL` for the rows. Of
+/// ClickHouse it reads the ledger, when that answers in 3 s, and for the part of the census the counts. `--watch` reads
+/// and prints again every 2 s until Ctrl-C: a reading that fails after one that did not prints its problem, and the
+/// next one is tried.
 pub(crate) fn command(args: StatusArgs, global: &Global, out: &Out) -> u8 {
     let ready = Source::of(args.part, global, out)
         .and_then(|source| crate::runtime(out).map(|runtime| (source, runtime)));

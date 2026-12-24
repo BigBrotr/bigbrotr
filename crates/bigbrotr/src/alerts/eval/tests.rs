@@ -301,8 +301,9 @@ fn time_left_disk_low() {
 // `DiskLow` fires after 10 min of free space 1 B below the alert threshold of the governor (360 GB), not at it, and at
 // once when the growth reaches the history guard of the governor (300 GB) in 13 days, not in 15: the 10 GB floor of the
 // file gives neither. A prune that writes every second row (no `largest_partition`, no part of collect) does not start
-// the 10 min again. The free space of a row 31 s old is not that of now, and a row at 0 (no guard) gives no `DiskLow` at any free space.
-// Source of truth: the table of docs/spec/flow.md#disk, read from the file, and docs/spec/flow.md#alerts (`DiskLow`).
+// the 10 min again. The free space of a row 31 s old is not that of now, and a row at 0 (no guard) gives no `DiskLow`
+// at any free space. Source of truth: the table of docs/spec/flow.md#disk, read from the file, and
+// docs/spec/flow.md#alerts (`DiskLow`).
 #[tokio::test]
 async fn disk_low_follows_the_governor() {
     let db = TempDb::new().await;
@@ -407,10 +408,10 @@ fn unclean(starts: &[i64]) -> Sessions {
 
 // alerts::role_down_stopped_and_restarts. Property: a `role_status` row 31 s old fires `RoleDown` and the verdict
 // `fail`; a row that says `stopped` (a clean stop) does not, however old, so a role stopped on purpose is no alert; a
-// role with 4 starts after a run with no clean stop in the last 10 min fires it although each row is fresh, and 3 do not;
-// a start more than 10 min ago no longer counts, and the alert ends with it, also for a maintain that started meanwhile.
-// Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not `stopped`, or more than 3 restarts in
-// 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop, `role_start`).
+// role with 4 starts after a run with no clean stop in the last 10 min fires it although each row is fresh, and 3 do
+// not; a start more than 10 min ago no longer counts, and the alert ends with it, also for a maintain that started
+// meanwhile. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: older than 3 ticks and not `stopped`, or more than
+// 3 restarts in 10 min) and docs/spec/data.md#postgresql (`stopped` at a clean stop, `role_start`).
 #[test]
 fn role_down_stopped_and_restarts() {
     let first = |i: &Inputs| evaluate(i, &Previous::default(), NOW);
@@ -450,12 +451,12 @@ fn role_down_stopped_and_restarts() {
     }
 }
 
-// alerts::clean_restarts_are_no_fault. Property: 6 starts of census and of collect inside 10 min, each after a clean stop
-// (a person's `stop` and `start`, or `restart`), fire nothing, and the verdict stays `ok`; the same starts with no stop
-// between them, as after a crash, fire `RoleDown` for that role from the fourth, with its log and no start as the fix.
-// Restricted: the very first start of an installation is no restart. Race: a start whose statement is sent twice, as
-// after a lost connection, counts once. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: "restarts" are the starts
-// after a run with no clean stop), the rows that the start and the stop of each role write in PostgreSQL.
+// alerts::clean_restarts_are_no_fault. Property: 6 starts of census and of collect inside 10 min, each after a clean
+// stop (a person's `stop` and `start`, or `restart`), fire nothing, and the verdict stays `ok`; the same starts with no
+// stop between them, as after a crash, fire `RoleDown` for that role from the fourth, with its log and no start as the
+// fix. Restricted: the very first start of an installation is no restart. Race: a start whose statement is sent twice,
+// as after a lost connection, counts once. Source of truth: docs/spec/flow.md#alerts (`RoleDown`: "restarts" are the
+// starts after a run with no clean stop), the rows that the start and the stop of each role write in PostgreSQL.
 #[tokio::test]
 async fn clean_restarts_are_no_fault() {
     let db = TempDb::postgres_only().await;
@@ -537,11 +538,11 @@ async fn clean_restarts_are_no_fault() {
     );
 }
 
-// alerts::nothing_live_through_a_restart. Property: `NothingLive` fires 10 min after collect asks relays and none is live,
-// and a restart of collect neither ends it nor says that it ended while the new process asks none yet (`0 of 0`) or gives
-// no fresh part; it ends at the first tick with one live relay. A collect that has asked none for longer than the 10 min
-// fires nothing. Source of truth: docs/spec/flow.md#alerts (`NothingLive`: "collect asks relays and none has a live
-// subscription for 10 min"; a value that was not read ends no alert), the parts of collect written here.
+// alerts::nothing_live_through_a_restart. Property: `NothingLive` fires 10 min after collect asks relays and none is
+// live, and a restart of collect neither ends it nor says that it ended while the new process asks none yet (`0 of 0`)
+// or gives no fresh part; it ends at the first tick with one live relay. A collect that has asked none for longer than
+// the 10 min fires nothing. Source of truth: docs/spec/flow.md#alerts (`NothingLive`: "collect asks relays and none has
+// a live subscription for 10 min"; a value that was not read ends no alert), the parts of collect written here.
 #[test]
 fn nothing_live_through_a_restart() {
     /// The ticks of collect, 10 s each: the live relays and those that wait; `None` for no fresh part.
@@ -598,11 +599,11 @@ fn nothing_live_through_a_restart() {
     }
 }
 
-// alerts::a_cause_speaks_alone. Property: while a rule holds that explains another one, that one does not start, and one
-// that fired before goes on to its own end: a disk below the collection guard gives one message, `CollectionPaused`, and a
-// ClickHouse that does not answer `EngineDown` alone, although each rule that they explain holds for an hour. Each cause
-// stands before what it explains in the list. Source of truth: docs/spec/flow.md#alerts ("One fault, one message"), the
-// inputs written here.
+// alerts::a_cause_speaks_alone. Property: while a rule holds that explains another one, that one does not start, and
+// one that fired before goes on to its own end: a disk below the collection guard gives one message,
+// `CollectionPaused`, and a ClickHouse that does not answer `EngineDown` alone, although each rule that they explain
+// holds for an hour. Each cause stands before what it explains in the list. Source of truth: docs/spec/flow.md#alerts
+// ("One fault, one message"), the inputs written here.
 #[test]
 fn a_cause_speaks_alone() {
     for r in RULES {
@@ -967,8 +968,8 @@ const INPUTS: [(&str, Edit, Edit, Edit); 18] = [
 // fire starts at no such tick. Every rule is in the table but seven: the rows of `RefusedHigh`, `ListedRelayDown`,
 // `RelayMapCycle`, `RoleLate` and `TextIndexStopped` (maintain keeps the stop in its row while ClickHouse is silent and
 // over a restart) always hold a value, maintain counts that of `EngineDown` itself, and `RoleDown` has
-// `a_start_ends_no_role_down`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`). Source of truth:
-// docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
+// `a_start_ends_no_role_down`. `InsertRejected` ends 10 min after the last refusal (`one_refusal_one_message`). Source
+// of truth: docs/spec/flow.md#alerts (the alert state: "a value that was not read ends no alert").
 #[test]
 fn a_reading_that_fails_ends_no_alert() {
     let mut names: Vec<&str> = INPUTS.iter().map(|r| r.0).collect();

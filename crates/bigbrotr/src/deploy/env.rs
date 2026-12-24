@@ -1124,9 +1124,10 @@ fn machine_xml(memory: u64, cores: u64) -> String {
 /// The release `compose.yaml`, whose text of an engine is a part of its hash.
 const RELEASE: &str = include_str!("release.yaml");
 
-/// The hash of what the engine `name` starts with: its text in the release `compose.yaml` with the lines of `.env` that it
-/// names, its `keys`, and the files that it reads at its start alone (`texts`; `users.d` is read again while it runs). A
-/// change of it makes the container again at the next `docker compose up -d`, as a change of any of these does.
+/// The hash of what the engine `name` starts with: its text in the release `compose.yaml` with the lines of `.env` that
+/// it names, its `keys`, and the files that it reads at its start alone (`texts`; `users.d` is read again while it
+/// runs). A change of it makes the container again at the next `docker compose up -d`, as a change of any of these
+/// does.
 fn engine_hash<'a>(
     input: &Input,
     keys: &Keys,

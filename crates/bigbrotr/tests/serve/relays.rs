@@ -36,7 +36,8 @@ async fn one_count_everywhere() {
     super::conformance::tick(&db).await;
     let sql = "UPDATE relay SET health_until = now() - interval '1 hour' WHERE id = 3; \
                UPDATE relay SET health_until = NULL WHERE id = 6; \
-               INSERT INTO relay_status (relay, refused_since) VALUES (5, now() - interval '8 days'); \
+               INSERT INTO relay_status (relay, at, socket, attempts, refused_since) \
+                 VALUES (5, now(), 'backoff', 1, now() - interval '8 days'); \
                INSERT INTO role_status VALUES ('census', now(), 'running', now(), '{}')";
     record::pg(&db, sql).await;
     record::rounds(&db, now - DAY, now - HOUR).await;
@@ -120,7 +121,10 @@ async fn one_count_everywhere() {
     }
     record::pg(&db, beat).await;
     let text = home();
-    assert!(text.contains("3 not checked yet"), "{text}");
+    assert!(
+        text.contains("<span class=\"d\">3</span> not checked yet"),
+        "{text}"
+    );
 
     record::pg(
         &db,

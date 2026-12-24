@@ -418,8 +418,18 @@ impl Store {
     /// `connect` within 3 s, for a command whose answer says that an engine is down.
     pub async fn connect_now(clickhouse_url: &str, postgres_url: &str) -> Result<Store, Error> {
         let (ch, pg) = parse_urls(clickhouse_url, postgres_url)?;
-        let opened = tokio::time::timeout(reach::NOW, Store::reach(&ch, &pg, Tries::quick)).await;
-        opened.unwrap_or_else(|_| Err(reach::silent(Engine::ClickHouse, ch.origin)))
+        let ends = tokio::time::Instant::now() + reach::NOW;
+        let client = tokio::time::timeout_at(ends, reached(&ch, &pg, Tries::quick)).await;
+        let client =
+            client.unwrap_or_else(|_| Err(reach::silent(Engine::ClickHouse, ch.origin.clone())))?;
+        let shared = tokio::time::timeout_at(ends, pg::Shared::open(&pg, Tries::quick())).await;
+        let silent = |_| {
+            Err(reach::silent(
+                Engine::Postgres,
+                reach::postgres_address(&pg),
+            ))
+        };
+        Ok(Store::of(client, shared.unwrap_or_else(silent)?, &ch, &pg))
     }
 
     /// `connect`, as the ClickHouse user `user` with `password` in place of the one of the URL: a role with a second
@@ -444,20 +454,7 @@ impl Store {
         pg: &tokio_postgres::Config,
         tries: fn() -> Tries,
     ) -> Result<Store, Error> {
-        let client = clickhouse_client(ch);
-        let mut asked = tries();
-        // The client connects at the first request: this one fails at once on a wrong address, user or database.
-        loop {
-            let answer = tokio::time::timeout(reach::ANSWER, answers(&client)).await;
-            let silent = |_| ch_error("connect")(clickhouse::error::Error::TimedOut);
-            let Err(e) = answer.map_err(silent).flatten() else {
-                break;
-            };
-            match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
-                Ok(wait) => tokio::time::sleep(wait).await,
-                Err(e) => return Err(beside(e, pg).await),
-            }
-        }
+        let client = reached(ch, pg, tries).await?;
         let shared = pg::Shared::open(pg, tries()).await?;
         Ok(Store::of(client, shared, ch, pg))
     }
@@ -664,6 +661,28 @@ pub fn engine_hosts(clickhouse_url: &str, postgres_url: &str) -> Result<Vec<Stri
         }
     }
     Ok(hosts)
+}
+
+/// The client of `ch` once ClickHouse has answered it. An error says too whether PostgreSQL, at `pg`, is down with it.
+async fn reached(
+    ch: &ClickHouseUrl,
+    pg: &tokio_postgres::Config,
+    tries: fn() -> Tries,
+) -> Result<clickhouse::Client, Error> {
+    let client = clickhouse_client(ch);
+    let mut asked = tries();
+    // The client connects at the first request: this one fails at once on a wrong address, user or database.
+    loop {
+        let answer = tokio::time::timeout(reach::ANSWER, answers(&client)).await;
+        let silent = |_| ch_error("connect")(clickhouse::error::Error::TimedOut);
+        let Err(e) = answer.map_err(silent).flatten() else {
+            return Ok(client);
+        };
+        match asked.next(Engine::ClickHouse, || ch.origin.clone(), e) {
+            Ok(wait) => tokio::time::sleep(wait).await,
+            Err(e) => return Err(beside(e, pg).await),
+        }
+    }
 }
 
 /// The client of the user of `url`, which connects at its first request; `None` for a URL that is none.

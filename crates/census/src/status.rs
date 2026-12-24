@@ -249,7 +249,8 @@ pub fn document(
                 };
                 let relays = |state| of(state).map(|c| c.relays).sum::<u64>();
                 // No count of a word where the census measures none of the relays.
-                let measured = of(RelayState::Active).all(|c| c.health.is_some());
+                let mut words = of(RelayState::Active).map(|c| c.health).peekable();
+                let measured = words.peek().is_none() || words.any(|word| word.is_some());
                 let active = |health| {
                     let with = of(RelayState::Active).filter(|c| c.health == Some(health));
                     measured.then(|| with.map(|c| c.relays).sum())
