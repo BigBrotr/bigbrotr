@@ -5,10 +5,10 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Stdio};
+use std::process::{Child, Command, Stdio};
 
 use bigbrotr_replay::cases::Cases;
 use serde_json::{Value, json};
@@ -28,32 +28,42 @@ fn programs(release: &Release) -> Vec<String> {
         .collect()
 }
 
-/// The containers of commands that Docker made during `act`, with what `act` gave.
+/// The containers of commands that Docker makes during `act`, with what `act` gives. Docker keeps only its last 256
+/// events, 10 s of a busy host, so the stream is open before `act` starts, and a command in a container of the stack marks
+/// both ends in it.
 fn made_by<T>(release: &Release, act: impl FnOnce() -> T) -> (usize, T) {
-    let now = || {
-        docker(&["info", "--format", "{{.SystemTime}}"])
-            .trim()
-            .to_owned()
-    };
-    let since = now();
-    let done = act();
+    let now = docker(&["info", "--format", "{{.SystemTime}}"]);
     let project = format!("label=com.docker.compose.project={}", release.project);
-    let events = docker(&[
-        "events",
-        "--since",
-        &since,
-        "--until",
-        &now(),
-        "--filter",
-        &project,
-        "--filter",
-        "event=create",
-        "--filter",
-        "label=com.docker.compose.oneoff=True",
-        "--format",
-        "{{.Actor.ID}}",
-    ]);
-    (events.lines().count(), done)
+    let mut events = Command::new("docker")
+        .args(["events", "--since", now.trim(), "--filter", &project])
+        .args(["--filter", "event=create", "--filter", "event=exec_create"])
+        .args([
+            "--format",
+            "{{.Action}} {{index .Actor.Attributes \"com.docker.compose.oneoff\"}}",
+        ])
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(events.stdout.take().unwrap()).lines();
+    let mut made_up_to = |mark: &str| {
+        let exec = [&EXEC[..], &["clickhouse", "true", mark]].concat();
+        text(&release.compose(&exec), mark);
+        let mark = format!("exec_create: true {mark} ");
+        let mut made = 0;
+        loop {
+            let line = lines.next().expect("docker events goes on").unwrap();
+            if line.starts_with(&mark) {
+                return made;
+            }
+            made += usize::from(line == "create True");
+        }
+    };
+    made_up_to("before");
+    let done = act();
+    let made = made_up_to("after");
+    events.kill().unwrap();
+    events.wait().unwrap();
+    (made, done)
 }
 
 fn status(release: &Release) -> Value {
