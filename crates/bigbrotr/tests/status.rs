@@ -265,7 +265,8 @@ async fn document_from_rows() {
         (&census["state"], &census["last_check_ms"]),
         (&json!("running"), &Value::Null)
     );
-    assert_eq!(census["relays"]["up"], Value::Null);
+    // A census that runs measures the relays of the registry, and has judged none.
+    assert_eq!(census["relays"]["up"], 0);
     assert_eq!(doc["backup"]["target"], "s3");
     let quiet = stdout(&bigbrotr(&["status", "-q"], &env));
     assert_eq!(quiet, "verdict\twarn\tBackupLate: last backup 31 h ago\n");
@@ -689,7 +690,7 @@ async fn parts_print_their_documents() {
     );
 }
 
-// Property: `status` reads PostgreSQL alone: with the ClickHouse address at a closed port, or not set, every variant
+// Property: `status` answers without ClickHouse: with its address at a closed port, or not set, every variant
 // exits 0 and prints the last state of a collect that died (stale); only `status census`,
 // whose counts are in ClickHouse, exits 1 with `store-unavailable`. It runs in a
 // read-only session (`default_transaction_read_only`), so it writes nothing, and the rows are as written after it.
@@ -746,7 +747,9 @@ async fn works_without_clickhouse() {
         ] {
             let text = stdout(&bigbrotr(&["status", part], &env));
             assert!(text.contains(&format!("\n{first}")), "{part}: {text}");
-            assert!(text.starts_with("answer\t"), "{part}: {text}");
+            let down = "verdict\tfail\tRoleDown: collect status row ";
+            assert!(text.starts_with(down), "{part}: {text}");
+            assert!(text.contains("\nanswer\t"), "{part}: {text}");
             assert!(
                 text.contains("\nfix\tdocker compose up -d --no-recreate collect\n"),
                 "{part}: {text}"
@@ -1895,7 +1898,7 @@ async fn seen_nothing_yet_and_no_import() {
     let text = || stdout(&bigbrotr(&["status"], &[("BIGBROTR_POSTGRES_URL", &pg)]));
     assert_eq!(seen(&db), Value::Null);
     let first = text();
-    assert!(first.contains("\nstored\tnothing yet\n"), "{first}");
+    assert!(first.contains("\nstored\tnothing yet\t"), "{first}");
     assert_eq!(first.matches("\ntry\t").count(), 3, "{first}");
 
     let home =
