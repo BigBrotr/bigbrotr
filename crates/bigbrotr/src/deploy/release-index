@@ -1,0 +1,64 @@
+#!/bin/sh
+# release-index STORE REPOSITORY TAG VERSION DIR ARCHIVE...
+# One image for every machine from one tested runtime image for each (docs/spec/deploy.md#platforms). An ARCHIVE is the
+# `docker save` of a runtime image, which its job built and tested on that machine. Makes in STORE, a repository of a
+# registry on 127.0.0.1, the two images of a build (docs/spec/deploy.md#compose, "three steps"), each an index with one
+# image for each machine: TAG-runtime, and TAG, the same with the compose.yaml in it, which pins REPOSITORY:TAG-runtime by
+# its digest. Writes that compose.yaml and its SHA256SUMS into DIR. Nothing is published: release-publish does it.
+set -eu
+fail() { echo "release-index: $*" >&2; exit 1; }
+[ $# -ge 6 ] || { echo "usage: release-index STORE REPOSITORY TAG VERSION DIR ARCHIVE..." >&2; exit 2; }
+store=$1 repository=$2 tag=$3 version=$4 dir=$5
+shift 5
+# An index names the machines alone: without this each image brings an unsigned entry of its build tool.
+export BUILDX_NO_DEFAULT_ATTESTATIONS=1
+# pushed IMAGE: STORE and the digest that the registry gave to it.
+pushed() {
+  docker push --quiet "$1" > /dev/null
+  digest=$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$1" | sed -n "s|^$store@||p" | head -n 1)
+  [ -n "$digest" ] || fail "$1 has no digest after its push"
+  echo "$store@$digest"
+}
+# joined NAME IMAGE...: the digest of the index STORE:NAME of these images.
+joined() {
+  name=$store:$1
+  shift
+  docker buildx imagetools create --progress quiet --tag "$name" "$@" > /dev/null
+  docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$name"
+}
+
+machines=""
+for archive; do
+  loaded=$(docker load --quiet --input "$archive" | sed -n 's/^Loaded image: //p')
+  [ -n "$loaded" ] || fail "$archive holds no image with a name"
+  machine=$(docker image inspect --format '{{.Architecture}}' "$loaded")
+  case " $machines " in *" $machine "*) fail "two images for $machine" ;; esac
+  machines="$machines $machine"
+  docker tag "$loaded" "$store:$tag-runtime-$machine"
+done
+
+set --
+for machine in $machines; do
+  image=$(pushed "$store:$tag-runtime-$machine")
+  set -- "$@" "$image"
+done
+runtime=$(joined "$tag-runtime" "$@")
+"$(dirname "$0")/release-files" "$dir" "$repository:$tag-runtime@$runtime" "$version"
+
+set --
+for machine in $machines; do
+  # The same lines as in release-images; a COPY runs nothing, so any machine makes the image of any other.
+  docker build --quiet --platform "linux/$machine" --tag "$store:$tag-$machine" --file - "$dir" > /dev/null << EOT
+FROM $store@$runtime
+COPY compose.yaml /usr/share/bigbrotr/compose.yaml
+EOT
+  image=$(pushed "$store:$tag-$machine")
+  set -- "$@" "$image"
+done
+joined "$tag" "$@" > /dev/null
+
+for name in "$tag-runtime" "$tag"; do
+  held=$(docker buildx imagetools inspect --raw "$store:$name" | jq -r '[.manifests[].platform.architecture] | sort | join(" ")')
+  want=$(printf '%s\n' $machines | LC_ALL=C sort | paste -sd ' ' -)
+  [ "$held" = "$want" ] || fail "$name is for $held, not for $want"
+done

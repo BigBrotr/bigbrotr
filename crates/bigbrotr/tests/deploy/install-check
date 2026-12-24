@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# install-check IMAGE FILES BINARY: a build works on this machine, whatever its processor (docs/spec/deploy.md#platforms).
+# BINARY is a static program of this machine with the bytes of the one in IMAGE; `init --yes` from IMAGE, the image of a
+# tag, writes the compose.yaml of the folder FILES; the installation starts with its engines and every role runs;
+# `doctor` passes; and serve answers 200 on /healthz. The release tests check the same and more, but a test binary
+# for each machine costs a build of the workspace on it.
+set -euo pipefail
+[ $# -eq 3 ] || { echo "usage: install-check IMAGE FILES BINARY" >&2; exit 2; }
+image=$1 files=$(cd "$2" && pwd) binary=$(realpath "$3")
+fail() { echo "install-check: $*" >&2; exit 1; }
+
+case $(uname -m) in x86_64) processor=x86-64 ;; aarch64) processor=aarch64 ;; *) fail "no build for $(uname -m)" ;; esac
+kind=$(file -b "$binary")
+[[ $kind == *"$processor"* && ($kind == *"static-pie linked"* || $kind == *"statically linked"*) ]] || fail "$binary is $kind"
+held=$(docker create "$image")
+docker cp -q "$held:/usr/local/bin/bigbrotr" - | tar -xO | cmp - "$binary" || fail "$image holds another binary"
+docker rm "$held" > /dev/null
+line=$("$binary" --version)
+[[ $line == "bigbrotr "*" · $(uname -m)-linux-musl" ]] || fail "the version line is: $line"
+
+# `init` names the Compose project after the folder.
+project=t_$(date +%s)_$(od -An -N8 -tx8 /dev/urandom | tr -d ' ')
+at=$(mktemp -d) dir=$at/$project
+mkdir "$dir"
+cleanup() {
+  rc=$?
+  cd "$dir"
+  [ "$rc" = 0 ] || docker compose logs --no-color --tail 30 >&2 || true
+  docker compose --profile cli down --volumes --remove-orphans > /dev/null 2>&1 || true
+  cd / && rm -rf "$at"
+}
+trap cleanup EXIT
+cd "$dir"
+# One line, a host that no resolver knows: the roles reach no relay of the internet.
+printf '%s\n' '# date: 2026-12-14' '# network_rate: 3000000' '# relays_per_event: 9.69' \
+  'wss://seed1.example.net  # 0.178 1' > "$at/seeds.txt"
+seeds=/usr/share/bigbrotr/seeds.txt
+# The operator's own file, there before `init`, which names it in .env: a free port, and the seed list of this check.
+{
+  echo 'services:'
+  echo '  clickhouse: {ports: !override ["127.0.0.1::8123"]}'
+  for role in migrate collect census maintain cli; do
+    echo "  $role: {volumes: [\"$at/seeds.txt:$seeds:ro\"], environment: {BIGBROTR_SEEDS: $seeds}}"
+  done
+} > compose.override.yaml
+docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/work" -w /work \
+  -v "$at/seeds.txt:$seeds:ro" -e BIGBROTR_SEEDS="$seeds" "$image" \
+  init --yes --force --memory 7GB --since 7d --relay wss://relay.example.com > "$at/init.log" || { cat "$at/init.log"; fail "init failed"; }
+cmp compose.yaml "$files/compose.yaml" || fail "init wrote another compose.yaml"
+# The census is healthy after its first round only, which takes up to 5 minutes; that it runs is read below.
+docker compose up -d --wait --quiet-pull collect maintain
+docker compose up -d
+for role in collect census maintain; do
+  state=$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$(docker compose ps --all --quiet "$role")")
+  [ "$state" = "running 0" ] || fail "$role is $state"
+done
+./bigbrotr doctor || fail "doctor exits with $?"
+docker compose run -d --name "$project-serve" cli serve > /dev/null
+answer=""
+for _ in $(seq 60); do
+  answer=$(docker compose exec -T clickhouse wget -S -qO /dev/null "http://$project-serve:9466/healthz" 2>&1 | awk '/HTTP\// { print $2; exit }') || true
+  [ "$answer" != 200 ] || break
+  sleep 1
+done
+[ "$answer" = 200 ] || { docker logs "$project-serve" >&2; fail "/healthz of serve answers: ${answer:-nothing}"; }
+echo "install-check: $line: init, the engines, every role, doctor and serve are well"
