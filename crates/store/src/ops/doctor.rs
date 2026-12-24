@@ -1425,7 +1425,7 @@ fn sightings(row: &Journal, of: impl Fn(&epoch_journal::Entry) -> bool) -> usize
     let of: HashSet<([u8; 32], u32, i8)> = row
         .entries
         .iter()
-        .filter(|e| of(e))
+        .filter(|e| e.sighted() && of(e))
         .map(|e| (e.id, e.relay, e.method))
         .collect();
     of.len()

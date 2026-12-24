@@ -8,7 +8,7 @@ mod chain_common;
 mod rounds;
 
 use bigbrotr_core::session::Status;
-use bigbrotr_core::{Access, Event, RelayId};
+use bigbrotr_core::{Access, Event, Level, RelayId};
 use bigbrotr_replay::fixtures::synthetic;
 use bigbrotr_store::dedupe::Seen;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -23,9 +23,10 @@ mod chain {
 
     use bigbrotr_store::chain::{COLD_QUOTA_MAX, Inputs, Item};
     use bigbrotr_store::dedupe::Map;
+    use bigbrotr_store::pg::rows::open_epoch::{self, BodyWriter};
     use bigbrotr_store::pg::rows::wanted;
     use bigbrotr_store::testkit::Manual;
-    use bigbrotr_store::writer::{Cold, Hot, Writer};
+    use bigbrotr_store::writer::{Cold, Hot, Lane, Writer};
     use proptest::prelude::*;
     use proptest::strategy::ValueTree;
     use proptest::test_runner::{Config, RngSeed, TestRunner};
@@ -289,6 +290,93 @@ mod chain {
         // With no row the completion reads one empty table and writes nothing.
         assert_eq!(db.writer().await.complete_journal().await.unwrap(), []);
         assert_eq!(sightings_final(&db).await, want);
+    }
+
+    // Property: each body that an epoch stored before a kill (its `by_arrival` rows refused, then the writer dropped)
+    // arrives above every number that a walk by arrival has passed: under the number of the epoch while it is open, and
+    // under a new one once maintain released it and a later epoch was acknowledged. A completion that stops at
+    // `by_arrival` keeps the journal row under an open number, so the next one ends the work. The same with provenance
+    // `off`, where the bodies have no sighting. Source of truth: the ids of the epoch, `end_of_walk` read before the
+    // completion, and `by_arrival`, `events`, `sightings` and `open_epoch` read by SQL.
+    #[tokio::test]
+    async fn cut_epoch_arrives_on_the_walk() {
+        const BODIES: usize = 10;
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 1).await;
+        let live = BodyWriter::Collect(Lane::Live);
+        let events = synthetic(4 * BODIES);
+        let cases = [(false, false), (true, false), (false, true), (true, true)];
+        for ((released, off), events) in cases.into_iter().zip(events.chunks(BODIES)) {
+            let case = format!("released {released}, provenance off {off}");
+            let number = open_epoch::take(db.postgres(), live, 1, &[]).await.unwrap();
+            let mut epoch = testkit::epoch(number);
+            if off {
+                testkit::provenance_off(&mut epoch);
+            }
+            for e in events {
+                epoch.push(known_copy_at(e, relays[0], 1, Level::Full), Seen::New);
+            }
+            testkit::seal(&mut epoch, SEAL_MS, W_MS);
+            refuse(&db, "by_arrival").await;
+            assert!(db.writer().await.commit(&epoch).await.is_err());
+            if released {
+                open_epoch::release(db.postgres(), live).await.unwrap();
+                let mut later = testkit::epoch(number + 5);
+                testkit::seal(&mut later, SEAL_MS, W_MS);
+                db.writers().await.bulk.commit(&later).await.unwrap();
+            }
+            let passed = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+            assert_eq!(passed.unwrap_or(0) > number, released, "{case}");
+
+            let cut = "SELECT count(*) FROM epoch_journal JOIN open_epoch USING (epoch)";
+            assert!(
+                db.writer().await.complete_journal().await.is_err(),
+                "{case}"
+            );
+            assert_eq!(
+                pg_count(&db, cut).await,
+                1,
+                "{case}: the row and its number"
+            );
+            allow(&db, "by_arrival").await;
+            let done = db.writer().await.complete_journal().await.unwrap();
+            assert_eq!(done.len(), 1, "{case}");
+            let sightings = if off { 0 } else { BODIES };
+            assert_eq!(
+                done[0].sightings,
+                u64::try_from(sightings).unwrap(),
+                "{case}"
+            );
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM open_epoch").await, 0);
+            assert_eq!(pg_count(&db, "SELECT count(*) FROM epoch_journal").await, 0);
+
+            let mut ids: Vec<String> = events
+                .iter()
+                .map(|e| hex::encode_upper(&e.id.0[..8]))
+                .collect();
+            ids.sort();
+            let arrived: Vec<String> = db
+                .clickhouse()
+                .query("SELECT hex(id8) FROM by_arrival FINAL WHERE epoch > ? ORDER BY id8")
+                .bind(passed.unwrap_or(0))
+                .fetch_all()
+                .await
+                .unwrap();
+            assert_eq!(arrived, ids, "{case}");
+            assert_eq!(sightings_without_event(&db).await, 0, "{case}");
+            // The walk goes on to them with the next acknowledged epoch.
+            let next = open_epoch::take(db.postgres(), live, 1, &[]).await.unwrap();
+            let mut after = testkit::epoch(next);
+            testkit::seal(&mut after, SEAL_MS, W_MS);
+            db.writer().await.commit(&after).await.unwrap();
+            let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+            assert_eq!(end, Some(next), "{case}");
+        }
+        assert_eq!(ch_count(&db, "SELECT count() FROM events").await, 4 * 10);
+        assert_eq!(
+            ch_count(&db, "SELECT count() FROM by_arrival").await,
+            4 * 10
+        );
     }
 
     // Property: a kill between the journal and the acknowledgement (the `batch` INSERT refused, then the writer
@@ -595,7 +683,8 @@ mod chain {
         pg_count(
             db,
             "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND granted \
-             AND database = (SELECT oid FROM pg_database WHERE datname = current_database())",
+             AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) \
+             AND (classid::bigint << 32) | objid::bigint = x'6262636f6c6c6563'::bigint",
         )
         .await
     }
@@ -654,9 +743,9 @@ mod chain {
         }
     }
 
-    /// The epoch 2 of the stale writer A in the foreign-row tests: with a journal row of its own (`Bodies`), with none
-    /// because it has no row at all (`Idle`, the epoch of an idle writer), or with none because its bodies have no
-    /// sighting (`ProvenanceOff`).
+    /// The epoch 2 of the stale writer A in the foreign-row tests: with bodies and their sightings, with no row at all
+    /// and so no journal row (`Idle`, the epoch of an idle writer), or with bodies that have no sighting
+    /// (`ProvenanceOff`).
     #[derive(Clone, Copy, Debug)]
     enum Stale {
         Bodies,

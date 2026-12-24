@@ -564,12 +564,12 @@ impl Epoch {
         self.provenance = Provenance::Off;
     }
 
-    /// Its `epoch_journal` row (docs/spec/flow.md#epoch, step 1): every sighting whose id has a body row in this
-    /// epoch, with the `events` key of that row, and every `samples` row. `None` for an epoch with neither. The epoch
+    /// Its `epoch_journal` row (docs/spec/flow.md#epoch, step 1): every body row of this epoch with each sighting of its
+    /// id, and every `samples` row. `None` for an epoch with neither. The epoch
     /// does not change between its tries, so each try gives the same rows in the same order: the bytes that the
     /// transaction deletes are the bytes that step 1 wrote.
     pub(crate) fn journal(&self) -> Option<Journal> {
-        let entries: Vec<Entry> = self
+        let mut entries: Vec<Entry> = self
             .sightings
             .values()
             .filter_map(|s| {
@@ -585,6 +585,21 @@ impl Epoch {
                 })
             })
             .collect();
+        let sighted: HashSet<[u8; 32]> = entries.iter().map(|e| e.id).collect();
+        let bare = self
+            .bodies
+            .iter()
+            .map(|b| &b.row)
+            .filter(|b| !sighted.contains(&b.id));
+        entries.extend(bare.map(|b| Entry {
+            kind: b.kind,
+            pubkey: b.pubkey,
+            created_at: b.created_at,
+            id: b.id,
+            relay: epoch_journal::NO_RELAY,
+            method: 0,
+            first_seen: 0,
+        }));
         let samples: Vec<Sample> = self.samples.iter().map(SampleRecord::journaled).collect();
         if entries.is_empty() && samples.is_empty() {
             return None;
@@ -1047,12 +1062,13 @@ impl Writer {
         self.chain.stop(&self.ch).await
     }
 
-    /// Writes the sightings and samples of each `epoch_journal` row that an earlier process of collect left: the
-    /// epochs whose bodies or final session rows it wrote and that it did not acknowledge
+    /// Writes the `by_arrival` rows, sightings and samples of each `epoch_journal` row that an earlier process of collect
+    /// left: the epochs whose bodies or final session rows it wrote and that it did not acknowledge
     /// (docs/spec/collect.md#start-stop-crash, step 3.0). First it stops what that process left running
     /// (`stop_earlier_inserts`), whose error is the error of the call, so no key or final row is read beside an insert
-    /// that still lands. Then per row, by epoch: the fallback read of its `events` keys, the missing relay copies, the
-    /// sightings of the stored bodies with the journaled values, the samples of the sessions whose final row `sessions`
+    /// that still lands. Then per row, by epoch: the fallback read of its `events` keys, the `by_arrival` rows of the
+    /// stored bodies under an open number (`open_epoch::reopen`), so the walk by arrival has each of them, the missing
+    /// relay copies, the sightings of the stored bodies with the journaled values, the samples of the sessions whose final row `sessions`
     /// holds, and the delete of the row. A sighting whose body is not stored is not written: no sighting before its
     /// body. A sample whose session has no final row is not written: the close of the open sessions, after this step,
     /// ends that session `interrupted`, and such a session has no samples. Every request runs as this writer:
@@ -1077,11 +1093,19 @@ impl Writer {
     }
 
     /// The completion of one journal row.
-    async fn complete(&mut self, row: Journal) -> Result<Completed, Error> {
+    async fn complete(&mut self, mut row: Journal) -> Result<Completed, Error> {
+        let cut = row.epoch;
+        let now_ms = self.inputs.clock.now_ms();
+        let (number, own) =
+            open_epoch::reopen(self.pg.lock().await.client().await?, &row, now_ms).await?;
+        if !own {
+            return Err(Error::CollectLocked);
+        }
+        row.epoch = number;
         // One sighting per key, the earliest `first_seen`, as an epoch keeps it: a row that holds a key twice writes
         // one row.
         let mut sightings: HashMap<([u8; 32], u32, i8), Entry> = HashMap::new();
-        for e in &row.entries {
+        for e in row.entries.iter().filter(|e| e.sighted()) {
             sightings
                 .entry((e.id, e.relay, e.method))
                 .and_modify(|s| s.first_seen = s.first_seen.min(e.first_seen))
@@ -1094,6 +1118,11 @@ impl Writer {
             .into_iter()
             .map(|f| f.key)
             .collect();
+        let arrived: Vec<ByArrivalRow> = stored
+            .iter()
+            .map(|k| by_arrival_row(row.epoch, &k.id.0, k.kind.0, k.created_at, &k.pubkey.0))
+            .collect();
+        self.insert_chain("by_arrival", arrived.iter()).await?;
         let rows: Vec<SightingRow> = sightings
             .into_values()
             .filter(|e| stored.contains(&entry_key(e)))
@@ -1138,7 +1167,7 @@ impl Writer {
         }
         drop(connection);
         Ok(Completed {
-            epoch: row.epoch,
+            epoch: cut,
             sightings: written,
             not_found: count(keys.len().saturating_sub(stored.len())),
         })
@@ -1418,7 +1447,7 @@ impl Writer {
 
     /// The ClickHouse steps of the chain that no earlier attempt of `epoch` had acknowledged, each step after the one
     /// before (docs/spec/flow.md#epoch, steps 1 to 4): the copies, the journal row and the read of the `Unsure` keys
-    /// (`unsure_found`), once per epoch; `by_arrival`; `events`; `sightings`, `transitions`, `retention`, `checks` and
+    /// (`unsure_found`), once per epoch; `by_arrival` and `events` in parallel; `sightings`, `transitions`, `retention`, `checks` and
     /// the four locators in parallel; `sessions`; `samples`.
     async fn ch_steps(
         &mut self,
@@ -1464,18 +1493,22 @@ impl Writer {
             w.found = found?;
             w.asked = true;
         }
-        // Before any body, synced and waited for: a body with no `by_arrival` row would never be on the walk by arrival
-        // (docs/spec/data.md#locators).
-        let by_arrival = maybe(
-            !w.has("by_arrival"),
-            timed(m, lane, "by_arrival", self.insert_by_arrival(epoch)),
+        // A body with no `by_arrival` row would never be on the walk by arrival (docs/spec/data.md#locators). Neither
+        // waits for the other: the number is open until both are synced, and after a crash the journal row gives the
+        // rows of the stored bodies before the number is released.
+        let (by_arrival, events) = tokio::join!(
+            maybe(
+                !w.has("by_arrival"),
+                timed(m, lane, "by_arrival", self.insert_by_arrival(epoch)),
+            ),
+            maybe(
+                !w.has("events"),
+                timed(m, lane, "events", self.insert_events(epoch, &w.found)),
+            )
         );
-        w.step("by_arrival", by_arrival.await)?;
-        let events = maybe(
-            !w.has("events"),
-            timed(m, lane, "events", self.insert_events(epoch, &w.found)),
-        );
-        w.step("events", events.await)?;
+        let (by_arrival, events) = (w.step("by_arrival", by_arrival), w.step("events", events));
+        by_arrival?;
+        events?;
         let at = Instant::now();
         let this: &Writer = self;
         let locator = |table: Locator, rows| {
@@ -1761,13 +1794,13 @@ impl Writer {
         Ok(found.into_iter().map(|s| (s.id, s)).collect())
     }
 
-    /// Step 2, before the bodies: the `by_arrival` rows, one INSERT with no deadline and no skip.
+    /// Step 2, beside the bodies: the `by_arrival` rows, one INSERT with no deadline and no skip.
     async fn insert_by_arrival(&self, epoch: &Epoch) -> Result<u64, Error> {
         self.insert_chain("by_arrival", by_arrival_rows(epoch).iter())
             .await
     }
 
-    /// Step 2, after `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill
+    /// Step 2, beside `by_arrival`: the bodies, one INSERT, of which the server makes one part for each month. A kill
     /// can leave the parts of some months: the attempt that follows, or the next start, sends or asks every body again.
     /// A row of an id in `found` is a copy with the first insert day, for the time of the insert.
     async fn insert_events(&self, epoch: &Epoch, found: &Found) -> Result<u64, Error> {
@@ -2129,14 +2162,27 @@ fn by_arrival_rows(epoch: &Epoch) -> Vec<ByArrivalRow> {
     epoch
         .bodies
         .iter()
-        .map(|b| ByArrivalRow {
-            epoch: epoch.number,
-            id8: prefix(&b.row.id),
-            kind: b.row.kind,
-            created_at: b.row.created_at,
-            pk4: prefix(&b.row.pubkey),
+        .map(|b| {
+            let b = &b.row;
+            by_arrival_row(epoch.number, &b.id, b.kind, b.created_at, &b.pubkey)
         })
         .collect()
+}
+
+fn by_arrival_row(
+    epoch: u64,
+    id: &[u8; 32],
+    kind: u16,
+    created_at: u64,
+    pubkey: &[u8; 32],
+) -> ByArrivalRow {
+    ByArrivalRow {
+        epoch,
+        id8: prefix(id),
+        kind,
+        created_at,
+        pk4: prefix(pubkey),
+    }
 }
 
 /// The `by_time` row of each body row: every level (docs/spec/data.md#locators).

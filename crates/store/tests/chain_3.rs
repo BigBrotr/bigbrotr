@@ -27,7 +27,7 @@ mod chain {
 
     use super::*;
 
-    // The whole chain: hosts and checks in step 1 and 3, by_arrival before the bodies, by_time and by_author beside the
+    // The whole chain: hosts and checks in step 1 and 3, by_arrival beside the bodies, by_time and by_author beside the
     // other locators, samples beside the final rows, and the repeated rows of an epoch in its transaction.
 
     use bigbrotr_core::doc::CheckStatus;
@@ -234,7 +234,7 @@ mod chain {
 
     // Property: a commit stopped at any step of the chain (the right to insert into the table of that step revoked for
     // real, or the `batch` insert refused) acknowledges nothing: no `batch` row, so W does not move, no cursor, no
-    // sighting without its body, and no body of an epoch whose `by_arrival` rows were refused. After the grant, the same epoch leaves the record of a run with no fault,
+    // sighting without its body. After the grant, the same epoch leaves the record of a run with no fault,
     // row for row in every table before any merge: a step that the engine acknowledged is not sent again; and its `Ack`
     // counts the rows of the epoch once. A step is a case, with an epoch of its own events, hosts and relays on one
     // pair; the rows that its epoch added are compared, so a wrong step does not make the next one wrong. Source of
@@ -277,7 +277,7 @@ mod chain {
                 "a cursor moved",
             );
             t.eq(sightings_without_event(&db).await, 0);
-            if ["hosts", "relays", "by_arrival", "events"].contains(&step) {
+            if ["hosts", "relays", "events"].contains(&step) {
                 let bodies = ch_count(&db, "SELECT count() FROM events").await;
                 t.eq(bodies, (n - 1) * u64::try_from(EVENTS).unwrap());
             }

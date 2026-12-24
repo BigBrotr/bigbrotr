@@ -59,13 +59,12 @@ impl<'a> FromSql<'a> for BodyWriter {
     }
 }
 
-/// The number of an epoch sealed at `$1`: `$1`, or 1 above the highest number of `batch` and `open_epoch` when that is
-/// higher; never 0, as a writer starts at 1 with a clock at 1970.
-const TAKE: &str = "INSERT INTO open_epoch (epoch, writer, days) \
-     SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3 \
-     RETURNING epoch";
+/// The open row of an epoch sealed at `$1`. Its number: `$1`, or 1 above the highest number of `batch` and `open_epoch`
+/// when that is higher; never 0, as a writer starts at 1 with a clock at 1970.
+const TAKE_FROM: &str = "INSERT INTO open_epoch (epoch, writer, days) \
+     SELECT greatest($1, 1, 1 + (SELECT max(epoch) FROM batch), 1 + (SELECT max(epoch) FROM open_epoch)), $2, $3";
 
-/// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE`). The lock `epoch_number` is held before the
+/// Takes the number of an epoch that `writer` sealed at `seal_ms` (`TAKE_FROM`). The lock `epoch_number` is held before the
 /// statement that computes the number starts, so that statement reads every take that ended before it.
 ///
 /// A lane of collect first deletes its own open rows, with their journal rows: it has one chain in flight, so a row of it
@@ -88,7 +87,7 @@ pub async fn take(
         (&name, Type::TEXT),
         (&days, Type::INT4_ARRAY),
     ];
-    number(&taken(c, writer, TAKE, &values).await?)
+    number(&taken(c, writer, &format!("{TAKE_FROM} RETURNING epoch"), &values).await?)
 }
 
 /// `take` of a lane of collect, with the `epoch_journal` row of the epoch under the number that it gives, in the same
@@ -112,14 +111,14 @@ pub(crate) async fn take_with_journal(
     let row = match journal {
         None => {
             let sql = format!(
-                "WITH taken AS ({TAKE}) SELECT epoch, \
+                "WITH taken AS ({TAKE_FROM} RETURNING epoch) SELECT epoch, \
                  NOT EXISTS (SELECT 1 FROM epoch_journal AS j WHERE j.epoch = taken.epoch) FROM taken"
             );
             taken(c, writer, &sql, &number_values).await?
         }
         Some(journal) => {
             let sql = format!(
-                "WITH taken AS ({TAKE}), written AS (\
+                "WITH taken AS ({TAKE_FROM} RETURNING epoch), written AS (\
                    INSERT INTO epoch_journal (epoch, ins, n, rows, m, samples) \
                    SELECT epoch, $4, $5, $6, $7, $8 FROM taken ON CONFLICT (epoch) DO NOTHING RETURNING 1) \
                  SELECT epoch, EXISTS (SELECT 1 FROM written) FROM taken"
@@ -139,6 +138,43 @@ pub(crate) async fn take_with_journal(
     Ok((number(&row)?, get(&row, 1, AT)?))
 }
 
+/// An open number for `journal`, the row of an epoch that a crash cut: its own while that is open. After the release of
+/// that number (`Store::free_stopped_writers`) a walk by arrival can have passed it, so the row moves to a new number,
+/// open for the lane `live`, in one transaction: a crash after it finds the row under an open number. Unlike `take` it
+/// deletes no open row: the others still have journal rows to complete. The second value is `false` when the row of the
+/// epoch has other content: another writer wrote it, and it stays.
+pub(crate) async fn reopen(
+    c: &Client,
+    journal: &Journal,
+    now_ms: i64,
+) -> Result<(u64, bool), Error> {
+    let epoch = i64::try_from(journal.epoch).unwrap_or(i64::MAX);
+    let name = BodyWriter::Collect(Lane::Live).to_string();
+    let days: &[i32] = &[];
+    let sql = format!(
+        "WITH taken AS ({TAKE_FROM} WHERE NOT EXISTS (SELECT 1 FROM open_epoch WHERE epoch = $4) RETURNING epoch), \
+         moved AS (UPDATE epoch_journal AS j SET epoch = taken.epoch FROM taken \
+           WHERE j.epoch = $4 AND j.ins = $5 AND j.n = $6 AND j.rows = $7 AND j.m = $8 AND j.samples = $9 \
+           RETURNING 1) \
+         SELECT coalesce((SELECT epoch FROM taken), $4), \
+           EXISTS (SELECT 1 FROM moved) OR NOT EXISTS (SELECT 1 FROM taken)"
+    );
+    let row = journal.columns();
+    let values: [(&(dyn ToSql + Sync), Type); 9] = [
+        (&now_ms, Type::INT8),
+        (&name, Type::TEXT),
+        (&days, Type::INT4_ARRAY),
+        (&epoch, Type::INT8),
+        (&row.ins, Type::INT4),
+        (&row.n, Type::INT4),
+        (&row.rows, Type::BYTEA),
+        (&row.m, Type::INT4),
+        (&row.samples, Type::BYTEA),
+    ];
+    let row = locked(c, "", &sql, &values).await?;
+    Ok((number(&row)?, get(&row, 1, AT)?))
+}
+
 const AT: &str = "take an epoch number";
 
 /// The number of the row of a take.
@@ -146,7 +182,7 @@ fn number(row: &Row) -> Result<u64, Error> {
     get::<i64>(row, 0, AT).map(|n| u64::try_from(n).unwrap_or(0))
 }
 
-/// The one row of `sql`, the statement of a take, in a transaction that holds the lock `epoch_number`.
+/// The one row of `sql`, the statement of a take by `writer`, in a transaction that holds the lock `epoch_number`.
 async fn taken(
     c: &Client,
     writer: BodyWriter,
@@ -155,14 +191,24 @@ async fn taken(
 ) -> Result<Row, Error> {
     let lost = match writer {
         BodyWriter::Collect(lane) => format!(
-            "; WITH lost AS (DELETE FROM open_epoch WHERE writer = '{}' RETURNING epoch) \
+            "WITH lost AS (DELETE FROM open_epoch WHERE writer = '{}' RETURNING epoch) \
              DELETE FROM epoch_journal AS j USING lost WHERE j.epoch = lost.epoch",
             lane.as_str()
         ),
         BodyWriter::Import(_) => String::new(),
     };
+    locked(c, &lost, sql, values).await
+}
+
+/// The one row of `sql` in a transaction that takes the lock `epoch_number`, then runs `first`.
+async fn locked(
+    c: &Client,
+    first: &str,
+    sql: &str,
+    values: &[(&(dyn ToSql + Sync), Type)],
+) -> Result<Row, Error> {
     let begin = format!(
-        "BEGIN; SELECT pg_advisory_xact_lock({}){lost}",
+        "BEGIN; SELECT pg_advisory_xact_lock({}); {first}",
         Key::EPOCH_NUMBER.sql()
     );
     // The three requests go out in this order, none waits for the answer before it: a client that stalls holds the

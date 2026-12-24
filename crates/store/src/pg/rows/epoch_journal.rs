@@ -1,4 +1,4 @@
-//! `epoch_journal`: the sightings and the `samples` rows of one epoch of collect whose bodies are written and that is
+//! `epoch_journal`: the bodies, the sightings and the `samples` rows of one epoch of collect that is written and
 //! not acknowledged (docs/spec/flow.md#epoch, docs/spec/data.md#postgresql). The writer of collect writes the row
 //! before the `events` step, the epoch transaction deletes it, and the start of collect writes what a row that a crash
 //! left holds (docs/spec/collect.md#start-stop-crash, step 3.0).
@@ -9,7 +9,8 @@ use tokio_postgres::types::{FromSql, Type};
 use super::{BoxError, get};
 use crate::{Error, pg_error};
 
-/// One sighting of the epoch: the `events` key of its body, and its `relay`, `method` and `first_seen`.
+/// A body row of the epoch with one sighting of it: the `events` key of the body, and `relay`, `method` and
+/// `first_seen` of the sighting. A body with no sighting in the epoch (provenance `off`) has one entry with `NO_RELAY`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Entry {
     pub kind: u16,
@@ -21,6 +22,16 @@ pub struct Entry {
     pub method: i8,
     /// Milliseconds.
     pub first_seen: i64,
+}
+
+/// The `relay` of an entry with no sighting: the ids of the registry start at 1.
+pub const NO_RELAY: u32 = 0;
+
+impl Entry {
+    /// Whether the entry holds a sighting.
+    pub fn sighted(&self) -> bool {
+        self.relay != NO_RELAY
+    }
 }
 
 /// One `samples` row of the epoch (docs/spec/data.md#samples) with its stored values; its `ins` is the `ins` of the

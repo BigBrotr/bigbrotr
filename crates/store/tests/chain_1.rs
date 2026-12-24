@@ -300,14 +300,12 @@ async fn chain_order_events_first() {
     );
     let hosts_step = span(&["hosts"]);
     let relays_step = span(&["relays"]);
-    let by_arrival_step = span(&["by_arrival"]);
-    let events_step = span(&["events"]);
+    let bodies = span(&["by_arrival", "events"]);
     let parallel = span(&["sightings", "id_index", "tags", "by_time", "by_author"]);
     let sessions_step = span(&["sessions"]);
     assert!(hosts_step.1 <= relays_step.0, "{log:?}");
-    assert!(relays_step.1 <= by_arrival_step.0, "{log:?}");
-    assert!(by_arrival_step.1 <= events_step.0, "{log:?}");
-    assert!(events_step.1 <= parallel.0, "{log:?}");
+    assert!(relays_step.1 <= bodies.0, "{log:?}");
+    assert!(bodies.1 <= parallel.0, "{log:?}");
     assert!(parallel.1 <= sessions_step.0, "{log:?}");
     assert_eq!(log.len(), 10, "one insert per table: {log:?}");
 }

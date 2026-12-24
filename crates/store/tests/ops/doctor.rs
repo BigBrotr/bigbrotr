@@ -2642,7 +2642,7 @@ async fn full_reads_in_the_room_of_the_governor() {
     let collect = another_store(&db).await;
     let _live = collect.collect_lock().await.unwrap();
     let row = |bulk: &'static str| {
-        let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 2000, 'reading', $1, 'none', 0, 0, 0, 0, 0, 0, 0, '', \
+        let sql = "INSERT INTO governor VALUES (1, now(), 0, 0, 'reading', $1, 'none', 0, 0, 0, 0, 0, 0, 0, '', \
                      '{}') \
                    ON CONFLICT (id) DO UPDATE SET at = excluded.at, bulk = excluded.bulk";
         let pg = db.postgres();

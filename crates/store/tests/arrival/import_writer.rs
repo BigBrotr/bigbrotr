@@ -624,7 +624,7 @@ async fn waits_for_two_ticks() {
     let tick = async |second: u32| {
         pg.execute(
             &format!(
-                "INSERT INTO governor VALUES (1, to_timestamp({second}), 0, 0, 0, 'reading', 'may_start', 'none', \
+                "INSERT INTO governor VALUES (1, to_timestamp({second}), 0, 0, 'reading', 'may_start', 'none', \
                  0, 0, 0, 0, 0, 0, 0, '', '{{}}') ON CONFLICT (id) DO UPDATE SET at = excluded.at"
             ),
             &[],
@@ -843,7 +843,7 @@ async fn block_is_an_epoch() {
     let want: Vec<(u64, String)> = epochs.iter().flat_map(|(n, e)| arrived(*n, e)).collect();
     assert!(epochs.is_sorted_by(|a, b| a.0 < b.0));
     assert_eq!(arrivals(&db).await, want);
-    assert_eq!(numbers(&db, "collect").await, [epochs[0].0, epochs[2].0]);
+    assert_eq!(numbers(&db, "live").await, [epochs[0].0, epochs[2].0]);
     assert_eq!(numbers(&db, "import:7").await, [epochs[1].0]);
     assert_eq!(open_rows(&db).await, []);
 

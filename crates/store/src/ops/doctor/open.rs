@@ -78,8 +78,8 @@ impl Stored {
 
 /// Reads the sample of the insert days after `after`. An acknowledged epoch has every row of
 /// its bodies and sightings, so the sample waits for no epoch in flight. It starts at `by_arrival`, whose rows are
-/// written and synced before the bodies, so a body that was lost since is found by its sighting. A sighting whose body
-/// was never written has no row there: the check of the closed day and `--full` find it.
+/// synced before the epoch is acknowledged, so a body that was lost since is found by its sighting. A sighting whose
+/// body was never written has no row there: the check of the closed day and `--full` find it.
 pub(super) async fn sample(
     store: &Store,
     after: Day,
