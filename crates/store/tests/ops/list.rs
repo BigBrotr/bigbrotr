@@ -169,6 +169,7 @@ async fn list_reads_manifests() {
 fn empty_manifest(id: &str) -> Vec<u8> {
     serde_json::to_vec(&serde_json::json!({
         "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
+        "installation": "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11", "files": {},
         "bytes_written": 1, "schema": {"clickhouse": 1, "postgres": 1},
         "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
     }))

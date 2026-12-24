@@ -117,7 +117,7 @@ impl Own {
 }
 
 /// The two ways on, of which a person takes one.
-fn ways() -> String {
+pub fn ways() -> String {
     "when the machine that made them is gone, or this record was restored from them: bigbrotr backup run --take-over. \
      Else give this installation a target of its own: write it as BIGBROTR_BACKUP_URL in .env, then bigbrotr config \
      env && docker compose up -d"

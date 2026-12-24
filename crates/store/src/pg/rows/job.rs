@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU16;
 use std::time::SystemTime;
 
+use bigbrotr_core::doc::every_key_required;
 use bigbrotr_core::unix_ms;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -509,6 +510,7 @@ impl Cycle {
 
 /// What the target holds and has room for, as a backup run left it (docs/spec/cli.md#status, "Parts").
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[schemars(transform = every_key_required)]
 pub struct TargetRoom {
     /// The bytes of every file at the target.
     pub used_bytes: u64,

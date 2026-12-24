@@ -44,6 +44,7 @@ pub(crate) async fn target(url: &str) -> Target {
 async fn backup(target: &Target, id: &str) {
     let manifest = json!({
         "format": "bigbrotr.backup/1", "id": id, "tag": null, "bigbrotr": "0.3.0", "database": "bigbrotr",
+        "installation": "5e4fb6bc-0b2f-4f0e-a8b9-3c0f4f0f9a11", "files": {},
         "bytes_written": 612_004_118, "schema": {"clickhouse": 1, "postgres": 1},
         "epoch": {"last_acked": 1, "insert_day": "2026-12-09"}, "tables": [], "postgres": [], "config": []
     });
@@ -105,7 +106,7 @@ async fn list_all_pages() {
     let rows = pages::printed(&["backup", "list", "--all"], &env);
     assert_eq!(rows.lines().count(), 120);
     assert!(
-        rows.starts_with("2027-01-05T2300Z\t—\t612004118\t0\t0\t0\t0\n"),
+        rows.starts_with("2027-01-05T2300Z\t—\t612004118\tnot_proven\t0\t0\t—\ttake\n"),
         "{rows}"
     );
     let (code, shown) = terminal::run(&["backup", "list", "--all"], "", |c| {
@@ -113,9 +114,10 @@ async fn list_all_pages() {
     });
     assert_eq!(code, Some(0), "{shown}");
     let lines: Vec<&str> = shown.lines().collect();
-    assert_eq!(lines.len(), 122, "{shown}");
+    assert_eq!(lines.len(), 123, "{shown}");
     assert!(lines[0].starts_with("backups at s3://"), "{shown}");
-    assert!(lines[1].starts_with("BACKUP ") && lines[121].starts_with("2027-01-01T0000Z "));
+    assert!(lines[3].contains("take this one"), "{shown}");
+    assert!(lines[1].starts_with("BACKUP ") && lines[122].starts_with("2027-01-01T0000Z "));
 
     let out = bigbrotr(&["backup", "list", "--json", "--cursor", "e30"], &env, "");
     assert_eq!(out.status.code(), Some(2), "{}", text(&out.stderr));

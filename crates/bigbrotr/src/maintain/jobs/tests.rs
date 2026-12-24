@@ -956,6 +956,7 @@ async fn locators_after_a_restore() {
         ..kept.facts.clone()
     };
     let cmd = OpsCmd::Backup(BackupCmd::Run {
+        take_over: false,
         tag: None,
         facts: facts.clone(),
     });

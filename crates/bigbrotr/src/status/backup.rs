@@ -4,7 +4,7 @@
 use bigbrotr_core::doc::{SetupId, every_key_required};
 use bigbrotr_query::status::{View, start};
 use bigbrotr_store::ops::backup::verify;
-use bigbrotr_store::pg::rows::job::{self, BACKUP_RUN, BackupRun, State};
+use bigbrotr_store::pg::rows::job::{self, BACKUP_RUN, BackupRun, State, TargetRoom};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -40,6 +40,11 @@ pub(crate) struct BackupDoc {
     pub(crate) run: Option<RunRow>,
     /// The last `backup verify` that ended.
     pub(crate) verify_run: Option<RunRow>,
+    /// The last of the two commands, when a check refused it before its first write and no run of it ended since: it is
+    /// no failed backup.
+    pub(crate) refused: Option<RefusedRun>,
+    /// What the target holds, and has room for, after the last run that read it; null before one.
+    pub(crate) room: Option<TargetRoom>,
     /// The verify cycle on the newest backup; null before a backup is complete.
     pub(crate) cycle: Option<Cycle>,
     /// The time of the newest failed proof, until the next backup starts that partition or file again; null with none.
@@ -72,7 +77,7 @@ pub(crate) struct Running {
 #[schemars(transform = every_key_required)]
 pub(crate) struct RunRow {
     pub(crate) state: RunState,
-    /// The backup that it worked on; null for a run refused before it had one.
+    /// The backup that it worked on.
     pub(crate) backup: Option<String>,
     pub(crate) started_ms: i64,
     /// The time of the end, in Unix milliseconds; null when the process died.
@@ -81,6 +86,15 @@ pub(crate) struct RunRow {
     pub(crate) error: Option<String>,
     /// What a verify waits for with a partition of its turn left: the room for it, or the governor. Null with none left.
     pub(crate) waits: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub(crate) struct RefusedRun {
+    /// `backup run` or `backup verify`.
+    pub(crate) command: String,
+    pub(crate) at_ms: i64,
+    /// Why it was refused.
+    pub(crate) error: String,
 }
 
 /// How a run that ended came out. A closed list.
@@ -152,7 +166,7 @@ impl BackupDoc {
         let cycle = b.cycle.as_ref();
         let late_proof = cycle.filter(|c| verify::late(c, v.doc.as_of_ms).is_some());
         let command = |c: &str| c.to_owned();
-        let fix = match target.as_deref() {
+        let fix = || match target.as_deref() {
             None => start("maintain").to_vec(),
             Some(NO_TARGET) => v
                 .doc
@@ -172,6 +186,10 @@ impl BackupDoc {
                 let again = failed(run) || late || b.failures > 0;
                 let prove = failed(verify) || b.failures > 0 || late_proof.is_some();
                 let waits = verify.is_some_and(|r| r.waits.is_some());
+                // A refused run stops at the same check again: its own ways on come first.
+                if let Some(refused) = b.refused.as_ref().filter(|r| !r.fix.is_empty()) {
+                    return refused.fix.clone();
+                }
                 [
                     again.then(|| command("bigbrotr backup run")),
                     waits.then(|| command("bigbrotr status disk")),
@@ -182,6 +200,7 @@ impl BackupDoc {
                 .collect()
             }
         };
+        let fix = fix();
         BackupDoc {
             format: BackupFormat::V1,
             ok: true,
@@ -198,6 +217,12 @@ impl BackupDoc {
             }),
             run: run.map(RunRow::from),
             verify_run: verify.map(RunRow::from),
+            refused: b.refused.as_ref().map(|r| RefusedRun {
+                command: r.by.clone(),
+                at_ms: unix_ms(r.at),
+                error: r.error.clone(),
+            }),
+            room: b.room,
             cycle: cycle.map(|c| Cycle {
                 cycle: c.cycle,
                 done: c.done,

@@ -259,6 +259,7 @@ fn confirmed(
 /// The backup with `tag`, as `bigbrotr backup run --tag` takes it.
 fn backup(tag: String, out: &Out) -> Result<RunDoc, u8> {
     let run = BackupCmd::Run {
+        take_over: false,
         tag: Some(tag),
         facts: Facts::default(),
     };

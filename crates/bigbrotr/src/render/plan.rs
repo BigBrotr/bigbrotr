@@ -2,16 +2,16 @@
 //! person may stop it (docs/spec/cli.md#output).
 
 use bigbrotr_store::ops::Plan;
-use bigbrotr_store::ops::restore::PlanDoc;
+use bigbrotr_store::ops::restore::{Damaged, PlanDoc};
 use bigbrotr_store::ops::stop::{Stop, StopState};
 
 use super::form::{bytes, counted, word};
-use super::inert::inert_cut;
+use super::inert::{inert, inert_cut};
 use crate::cli::Style;
 
 /// The columns of a terminal (docs/spec/cli.md#first-screen).
 const COLUMNS: usize = 80;
-/// The column where the text of the line `stop` starts.
+/// The column where the text of the lines `damaged` and `stop` starts.
 const INDENT: usize = 9;
 /// The longest tag, so the line of the backup ends within `COLUMNS`.
 const TAG_CHARS: usize = 20;
@@ -52,11 +52,39 @@ pub(crate) fn restore(doc: &PlanDoc, style: &Style) -> String {
             doc.partitions, doc.bytes
         )
     };
+    s.push_str(&lacks(doc, style));
     s.push_str(&stop(&doc.stop, style));
     s
 }
 
-/// `stop     safe: …`, cut into lines of `COLUMNS` at its spaces on a terminal; in a pipe the state and the sentence.
+/// The parts of the backup that lack a file at the target, and what the restore puts in the place of each: a plan reads
+/// names and sizes alone, so it never says that the data is right.
+fn lacks(doc: &PlanDoc, style: &Style) -> String {
+    if doc.damaged.is_empty() {
+        return match style.tty {
+            true => format!("Every file of the backup is at the target {}\n", style.ok()),
+            false => String::new(),
+        };
+    }
+    let line = |d: &Damaged| {
+        let name = format!("{} {}", inert(&d.table), inert(&d.name));
+        let what = inert(&d.detail);
+        let instead = match &d.instead {
+            Some(id) => format!("it comes from the backup {}", inert(id)),
+            None => "it stays empty".to_owned(),
+        };
+        match style.tty {
+            true => sentence(
+                "damaged",
+                &format!("{name}: {what}; {instead} {}", style.fail()),
+            ),
+            false => format!("damaged\t{name}\t{what}\t{instead}\n"),
+        }
+    };
+    doc.damaged.iter().map(line).collect()
+}
+
+/// `stop     safe: …` on a terminal; in a pipe the state and the sentence.
 pub(crate) fn stop(of: &Stop, style: &Style) -> String {
     if !style.tty {
         return format!("stop\t{}\t{}\n", word(&of.state), of.detail);
@@ -65,9 +93,14 @@ pub(crate) fn stop(of: &Stop, style: &Style) -> String {
         StopState::Safe => "safe",
         StopState::NotSafe => "do not stop",
     };
-    let mut s = format!("{:<INDENT$}", "stop");
+    sentence("stop", &format!("{state}: {}", of.detail))
+}
+
+/// `text` after its label, cut into lines of `COLUMNS` at its spaces.
+fn sentence(label: &str, text: &str) -> String {
+    let mut s = format!("{label:<INDENT$}");
     let mut width = INDENT;
-    for (i, w) in format!("{state}: {}", of.detail).split(' ').enumerate() {
+    for (i, w) in text.split(' ').enumerate() {
         let chars = w.chars().count();
         if i > 0 && width + 1 + chars > COLUMNS {
             s.push('\n');

@@ -1055,7 +1055,11 @@ The mechanism (target, manifest, pieces, retention, the daily verify step) is in
 $ ./bigbrotr backup list --json
 {"format":"bigbrotr.backups/1","ok":true,"target":"file:///mnt/usb/bigbrotr-backups","next":null,
  "items":[{"id":"2027-05-16T0911Z","tag":null,"bytes_written":612004118,"pieces":31,"pieces_shared":4,
-           "verified_partitions":42,"partitions":112}]}
+           "parts":126,"proven":71,"trust":"damaged",
+           "damaged":[{"table":"events","partition":"202603","name":"events March 2026",
+                       "detail":"checksum: 1 parts fail"}],"take":false},
+          {"id":"2027-05-15T0911Z","tag":"pre-0.5.0","bytes_written":604113802,"pieces":31,"pieces_shared":28,
+           "parts":126,"proven":12,"trust":"in_part","damaged":[],"take":true}]}
 ```
 
 `backup run --json` prints `bigbrotr.backup.run/1`: `id`, `tag`, `target` (no credential, no query), `expiry_before` and `expiry_after` (`backups`, `incomplete`, `pieces` removed), `postgres` (`tables`, `rows`, `bytes`), `tables` (per record table in copy order: `partitions`, and the partitions copied as `bases` and as `increments`), `config`, `pieces` and `pieces_shared` (named by the manifest, and of them written by earlier backups), `bytes_written` (as `backup list` gives it), `elapsed_s`.
