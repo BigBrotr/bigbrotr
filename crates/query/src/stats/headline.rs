@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AvailableDays, Change, Compared, Complete, Denominator, Grain, Headline, Instead, Missing,
-    Moved, Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
+    AvailableDays, Change, Compared, Complete, Denominator, Grain, Headline, Missing, Moved,
+    Number, Question, Shown, ShownCoverage, StatsPage, StatsSummaryDoc, StatsSummaryFormat,
     SummaryItem, SummaryLinks, SummaryMeaning, SummaryParams, questions_of_the_build,
 };
 use clickhouse::Row;
@@ -84,7 +84,7 @@ pub async fn summary(
                     to: date(newest.into()),
                     month_ends: Vec::new(),
                 }),
-                instead: Instead::Methods("/docs/methods#headline-log"),
+                instead: Question::Summary.instead(),
             });
         }
         (None, day) => day.unwrap_or(newest),

@@ -6,6 +6,8 @@ use std::fmt;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use super::problem::Instead;
+
 /// What a statistics answer was computed from: with the same cut, the same request gives the same number.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct Cut {
@@ -115,6 +117,32 @@ impl Question {
             | Question::SpotChecks
             | Question::Zaps
             | Question::Summary => true,
+        }
+    }
+}
+
+impl Question {
+    /// What answers in place of a question that keeps only its last state, asked at an earlier insert day ("Where it is
+    /// not" of docs/spec/api.md#cut): the SQL recipe that counts it from the record, or the section of its table, never a
+    /// recipe of another question.
+    pub fn instead(self) -> Instead {
+        match self {
+            Question::Authors => Instead::Recipe(12),
+            Question::Overlap => Instead::Recipe(13),
+            Question::AuthorVolume => Instead::Methods("/docs/methods#author-volume-month"),
+            Question::Replication(_) => Instead::Methods("/docs/methods#replication-month"),
+            Question::DeletionCompliance => Instead::Methods("/docs/methods#deletion-compliance"),
+            Question::NoHolderLeft => Instead::Methods("/docs/methods#no-holder-left"),
+            Question::SelectiveAbsence => Instead::Methods("/docs/methods#selective-absence"),
+            Question::RelayReach => Instead::Methods("/docs/methods#relay-reach"),
+            Question::Summary => Instead::Methods("/docs/methods#headline-log"),
+            Question::Events
+            | Question::Delay
+            | Question::Deletions
+            | Question::Relay
+            | Question::ArrivalSpread
+            | Question::SpotChecks
+            | Question::Zaps => Instead::Methods("/docs/methods#reads"),
         }
     }
 }

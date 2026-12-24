@@ -1088,7 +1088,8 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
          storage_policy = 'derived';
 
 -- The seconds of each address per ended UTC day by what the census and collect knew of it, and its latency values. The
--- address keeps its rows, as in relay_state_log: the read maps it (docs/spec/statistics.md#relay-reach)
+-- address keeps its rows, as in relay_state_log: the read maps it. A read is of the last days of every relay, so the day
+-- is first in the key (docs/spec/statistics.md#relay-reach)
 CREATE TABLE IF NOT EXISTS relay_reach (
   relay         UInt32  COMMENT 'The address, as relay_state_log.relay.' CODEC(Delta, ZSTD(1)),
   day           Date    COMMENT 'The ended UTC day.' CODEC(Delta, ZSTD(1)),
@@ -1099,7 +1100,7 @@ CREATE TABLE IF NOT EXISTS relay_reach (
   checks        UInt32  COMMENT 'Census open checks of the day with status ok or fail.' CODEC(ZSTD(1)),
   open_ms Array(UInt32) COMMENT 'Times of the answered census open checks of the day, milliseconds.' CODEC(ZSTD(3)),
   read_ms Array(UInt32) COMMENT 'Times from REQ to the first EVENT or EOSE of the answered census read checks.' CODEC(ZSTD(3))
-) ENGINE = ReplacingMergeTree ORDER BY (relay, day)
+) ENGINE = ReplacingMergeTree ORDER BY (day, relay)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'derived';
 
 -- The tables of v0.8 (docs/spec/statistics.md#v08): what relays give and keep. The first two have ins in the key, so a
@@ -3507,7 +3508,7 @@ SELECT r.url AS relay, r.network AS network, sum(t.reachable_s) AS reachable_s, 
 -- for the day, else the one of the alias with the most checks
 FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
       FROM bigbrotr.relay_reach FINAL
-      WHERE toUInt16(day) <= done AND toUInt16(day) + {days:UInt16} > done
+      WHERE day BETWEEN toDate(greatest(toInt32(done) - {days:UInt16} + 1, 0)) AND toDate(done)
       ORDER BY relay != canonical, checks DESC, relay
       LIMIT 1 BY canonical, day) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url, argMax(network, discovered_at) AS network

@@ -95,7 +95,7 @@ impl TryFrom<RelayReachDocFields> for RelayReachDoc {
 /// The read parameters of `relay-reach`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct RelayReachParams {
-    /// The window: this many closed days; start value 30.
+    /// The window: this many ended days, up to `cut.as_of`; start value 30.
     pub days: u64,
     /// A `reachable_share` needs at least this many checks; start value 5.
     pub min_checks: u64,
@@ -113,6 +113,8 @@ pub struct RelayReach {
     pub relay: String,
     /// The latencies of two relays compare only inside one network.
     pub network: Network,
+    /// The last day of the window, an ended UTC day of the census, `YYYY-MM-DD`.
+    pub as_of: String,
     /// The days of the window.
     pub days: u64,
     /// The seconds in which the relay answered.

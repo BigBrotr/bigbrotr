@@ -4,8 +4,7 @@
 
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
-    AccessMode, EventsDoc, Instead, ProblemDoc, ProblemField, ProblemType, Question, Software,
-    Sought,
+    AccessMode, EventsDoc, ProblemDoc, ProblemField, ProblemType, Question, Software, Sought,
 };
 use bigbrotr_core::nip19::{Bad, Input, decode, encode};
 use bigbrotr_core::time::DayOrMonth;
@@ -702,14 +701,10 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
         return Ok(());
     };
     let ask = format!("bigbrotr {command}");
-    let (ask, instead) = match question {
-        Question::Authors => (ask, Instead::Recipe(12)),
-        Question::Overlap => (ask, Instead::Recipe(13)),
-        Question::AuthorVolume => (ask, Instead::Methods("/docs/methods#author-volume-month")),
-        _ => (
-            format!("{ask} --count-by seen_at_any_time --as-of {day}"),
-            Instead::Methods("/docs/methods#replication-month"),
-        ),
+    let ask = match question {
+        // its default count keeps the insert days
+        Question::Replication(_) => format!("{ask} --count-by seen_at_any_time --as-of {day}"),
+        _ => ask,
     };
     Err(Failure {
         class: Class::Usage,
@@ -717,7 +712,7 @@ fn kept_per_insert_day(question: Question, asked: &Asked, command: &str) -> Resu
             day.to_string(),
             None,
             ask,
-            instead,
+            question.instead(),
         )),
     })
 }

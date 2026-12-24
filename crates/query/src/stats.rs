@@ -2,46 +2,63 @@
 //! its numbers rest on, the line to cite them with, and their denominators, so the same request at the same cut gives
 //! the same answer.
 
+mod arrival_spread;
 mod ask;
 mod author_volume;
 mod authors;
 mod collection;
 mod cursor;
 mod delay;
+mod deletion_compliance;
 mod deletions;
 pub(crate) mod events;
 mod frame;
 mod groups;
 mod headline;
 mod index;
+mod months;
+mod no_holder_left;
 mod overlap;
+mod place;
 mod relay;
+mod relay_reach;
 mod replication;
+mod selective_absence;
+mod spot_checks;
 
+pub use arrival_spread::{ArrivalSpreadAsk, arrival_spread};
 pub use ask::{Paging, Range, When, day_number, insert_day};
 pub use author_volume::{AuthorVolumeAsk, author_volume};
 pub use authors::{AuthorsAsk, authors};
 pub(crate) use collection::collections;
 pub use delay::{DelayAsk, delay};
+pub use deletion_compliance::{DeletionComplianceAsk, deletion_compliance};
 pub use deletions::{DeletionsAsk, deletions};
 pub use events::{EventsAsk, events};
 pub use groups::{GroupsAsk, Sort};
 pub use headline::{SummaryAsk, summary};
 pub use index::index;
+pub use no_holder_left::{NoHolderLeftAsk, no_holder_left};
 pub use overlap::{OverlapAsk, overlap};
 pub use relay::{RelayAsk, relay};
+pub(crate) use relay_reach::reach;
+pub use relay_reach::{RelayReachAsk, relay_reach};
 pub use replication::{ReplicationAsk, replication};
+pub use selective_absence::{SelectiveAbsenceAsk, selective_absence};
+pub use spot_checks::{SpotCheckSort, SpotChecksAsk, spot_checks};
 
 /// The tables that the job of a day fills for these questions: with one of them behind, the statistics of the last day
 /// are not complete.
 pub(crate) fn daily_tables() -> Vec<&'static str> {
     let of = [
+        &arrival_spread::TABLES,
         &authors::TABLES,
         &delay::TABLES,
         &deletions::TABLES,
         &events::TABLES,
         &relay::TABLES,
         &replication::SEEN,
+        &spot_checks::TABLES,
     ];
     let tables = of.iter().flat_map(|t| t.needed.iter().chain(t.daily));
     let tables: std::collections::BTreeSet<&str> = tables.copied().collect();

@@ -362,6 +362,7 @@ pub(crate) enum Sort {
     Events30d,
     Url,
     OpenP50Ms,
+    ReachableShare,
     LastCheckMs,
     // No build prints this order yet.
     #[value(hide = true)]

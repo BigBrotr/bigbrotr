@@ -6,7 +6,7 @@ use bigbrotr_core::doc::{
 };
 
 use super::ask::{Filter, Paging, Range};
-use super::frame::{Frame, Reads, Start, Tables, bad, of_months};
+use super::frame::{Frame, Origin, Reads, Start, Tables, bad, of_months};
 use super::groups::{Groups, GroupsAsk, Sort};
 use crate::denominator::month_of;
 use crate::error::date;
@@ -17,7 +17,7 @@ pub(super) const TABLES: Tables = Tables {
     daily: &["coverage_month", "relay_day"],
     monthly: &[],
     by_run: None,
-    sightings: false,
+    origin: Origin::Record,
 };
 
 #[derive(Clone, Debug, Default)]
@@ -245,7 +245,7 @@ pub(crate) async fn whole_days(
         daily: &[],
         monthly: &[],
         by_run: None,
-        sightings: false,
+        origin: Origin::Record,
     };
     let r = Reads::new(q, budget);
     let asked = (Filter::default(), &Range::default());

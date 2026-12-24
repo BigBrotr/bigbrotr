@@ -10,6 +10,7 @@
     {
       "relay": "wss://relay.example.org",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 2505600,
       "unreachable_s": 0,
@@ -25,6 +26,7 @@
     {
       "relay": "wss://relay.example.com",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 2500200,
       "unreachable_s": 5400,
@@ -40,6 +42,7 @@
     {
       "relay": "wss://new.example.net",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 5400,
       "unreachable_s": 0,
@@ -55,6 +58,7 @@
     {
       "relay": "wss://refusing.example.net",
       "network": "clearnet",
+      "as_of": "2026-12-09",
       "days": 30,
       "reachable_s": 0,
       "unreachable_s": 0,
