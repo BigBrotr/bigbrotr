@@ -2746,7 +2746,7 @@ fn cut_warnings(report: &OpsReport) -> Vec<String> {
 /// The source of truth of the journal exception, by SQL written here: the bodies with no sighting whose id no
 /// `epoch_journal` row holds, and per row, by epoch, the `epoch-cut` text with the distinct (id, relay, method) of
 /// its entries whose body has no sighting; a row with none gives no text. The entries are cut out of `rows` with the
-/// 87-byte layout of docs/spec/data.md#postgresql (id at byte 42, relay at 74 little-endian, method at 78).
+/// 88-byte layout of docs/spec/data.md#postgresql (id at byte 42, relay at 74 little-endian, method at 78).
 async fn truth(db: &TempDb) -> (u64, Vec<String>) {
     let unsighted: HashSet<String> = db
         .clickhouse()
@@ -2762,10 +2762,10 @@ async fn truth(db: &TempDb) -> (u64, Vec<String>) {
     let entries = db
         .postgres()
         .query(
-            "SELECT j.epoch, encode(substring(j.rows FROM 87 * i + 43 FOR 32), 'hex'), \
-             get_byte(j.rows, 87 * i + 74)::bigint + (get_byte(j.rows, 87 * i + 75)::bigint << 8) \
-             + (get_byte(j.rows, 87 * i + 76)::bigint << 16) + (get_byte(j.rows, 87 * i + 77)::bigint << 24), \
-             get_byte(j.rows, 87 * i + 78) \
+            "SELECT j.epoch, encode(substring(j.rows FROM 88 * i + 43 FOR 32), 'hex'), \
+             get_byte(j.rows, 88 * i + 74)::bigint + (get_byte(j.rows, 88 * i + 75)::bigint << 8) \
+             + (get_byte(j.rows, 88 * i + 76)::bigint << 16) + (get_byte(j.rows, 88 * i + 77)::bigint << 24), \
+             get_byte(j.rows, 88 * i + 78) \
              FROM epoch_journal j CROSS JOIN LATERAL generate_series(0, j.n - 1) AS i ORDER BY j.epoch",
             &[],
         )
