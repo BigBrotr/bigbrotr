@@ -5,7 +5,7 @@
 mod github;
 mod release;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
@@ -25,7 +25,9 @@ use serde::Serialize;
 use self::github::GitHub;
 pub(crate) use self::release::Version;
 use self::release::{Build, NotTaken, build_of, can_take, images, verify};
-use crate::cli::{Action, Class, Confirm, Failure, Global, Out, UpgradeArgs};
+use crate::cli::{
+    Action, COPY_FOLDER, Class, Confirm, Failure, Global, Out, UpgradeArgs, out_of_sight,
+};
 use crate::deploy::owner::Owner;
 use crate::login::User;
 use crate::{config, deploy, render};
@@ -43,6 +45,7 @@ pub(crate) const STEPS: [&str; 4] = [
 /// `bigbrotr.upgrade/1`: with no argument the release that this installation can take; with one what the upgrade
 /// checked and wrote.
 #[derive(Clone, Debug, PartialEq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct UpgradeDoc {
     format: UpgradeFormat,
     ok: bool,
@@ -72,12 +75,14 @@ pub(crate) struct UpgradeDoc {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) enum UpgradeFormat {
     #[serde(rename = "bigbrotr.upgrade/1")]
     V1,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct Image {
     pub(crate) name: String,
     pub(crate) version: String,
@@ -88,6 +93,7 @@ pub(crate) struct Image {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, JsonSchema)]
+#[cfg_attr(test, derive(serde::Deserialize))]
 pub(crate) struct PreBackup {
     pub(crate) tag: String,
     /// The target, with no credentials and no query.
@@ -426,11 +432,8 @@ fn candidate(here: &Here<'_>, folder: &Path, name: &str) -> Result<Vec<u8>, Fail
             &format!("{e}; the folder of --from holds {COMPOSE} and {SUMS}"),
             Vec::new(),
         );
-        // docs/spec/cli.md#rules: a folder that is on the host can be out of the sight of the service.
-        if here.in_service && !folder.exists() {
-            failure.problem.detail.push_str(
-                "\nthis command runs in a container that sees only the install folder: copy the folder into it",
-            );
+        if let Some(why) = out_of_sight(here.in_service, folder, COPY_FOLDER) {
+            failure.problem.detail.push_str(&format!("\n{why}"));
         }
         failure
     })

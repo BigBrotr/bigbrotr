@@ -11,10 +11,12 @@ use bigbrotr_core::doc::{
     RelayState, RelaysDoc, RelaysFormat, SelfLink,
 };
 use bigbrotr_core::relay_state::Words;
+use bigbrotr_core::url::canonical;
 use serde::Serialize;
 
 use super::addresses::{self, Newest};
 use super::collection::Collections;
+use super::cursor::RelayPlace;
 use super::evidence::{self, Facts, Rows};
 use super::registry::{self, Collect, Registered};
 use super::relay::{self, relay_path};
@@ -33,7 +35,7 @@ pub enum Scope {
     Known,
 }
 
-/// The order of a list; ties go by URL.
+/// The order of a list; ties go by URL (`RelayPlace`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Sort {
@@ -85,8 +87,8 @@ const TESTED: [u16; 3] = [11, 42, 77];
 /// takes up to 262,144 bytes (`max_query_size`).
 const LIVE_RELAYS: usize = 8_000;
 
-/// The sort key of an item: its value under the sort (`None` for none) and its URL.
-type Key = (Option<i64>, String);
+/// The sort key of an item: its value under the sort (`None` for none) and the place of its URL.
+type Key = (Option<i64>, RelayPlace);
 
 impl RelayFilter {
     fn hash(&self) -> String {
@@ -123,8 +125,9 @@ impl RelayFilter {
         cursor::hash(&f)
     }
 
-    /// Whether the item `i` of the relay `r` passes the filter.
-    fn matches(&self, r: &Registered, i: &RelayItem) -> bool {
+    /// Whether the item `i` of the relay `r` passes the filter. With `hides_paths` a part of a secret path matches
+    /// nothing.
+    fn matches(&self, r: &Registered, i: &RelayItem, hides_paths: bool) -> bool {
         (self.scope == Scope::Known || i.collected)
             && any(&self.state, &i.state)
             && any(&self.health, &i.health)
@@ -146,20 +149,22 @@ impl RelayFilter {
                     .as_ref()
                     .is_some_and(|x| x.eq_ignore_ascii_case(s))
             })
-            && self
-                .q
-                .as_ref()
-                .is_none_or(|q| i.url.to_lowercase().contains(&q.to_lowercase()))
+            && self.q.as_ref().is_none_or(|q| {
+                let hidden = || canonical(&i.url).map(|url| url.shown()).ok();
+                let url = hides_paths.then(hidden).flatten();
+                let url = url.as_ref().unwrap_or(&i.url);
+                url.to_lowercase().contains(&q.to_lowercase())
+            })
     }
 
-    fn key(&self, i: &RelayItem) -> Key {
+    fn key(&self, id: u32, i: &RelayItem) -> Key {
         let value = match self.sort {
             Sort::Events30d => i.events_30d.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::Url => None,
             Sort::OpenP50Ms => i.open_p50_ms.map(|n| i64::try_from(n).unwrap_or(i64::MAX)),
             Sort::LastCheckMs => i.last_check_ms,
         };
-        (value, i.url.clone())
+        (value, RelayPlace::of(&i.url, id))
     }
 
     /// The order of two keys: the value in the direction of the sort, none last, then the URL.
@@ -217,35 +222,32 @@ pub(super) async fn relays(
     let facts = facts(&reads, &registry, &active_on, now_ms).await?;
     let as_of_ms = reads.as_of().await?;
     let counts = counts(collect, &registry, &facts, candidates, now_ms);
-    let mut items: Vec<RelayItem> = registry
+    let mut items: Vec<(Key, RelayItem)> = registry
         .iter()
         .filter_map(|r| {
             let facts = facts.get(&r.id);
             let host_active = active_on.get(&r.host.0).copied().unwrap_or(0);
             let health = relay::health(r, facts, host_active, now_ms);
             let i = item(r, health, facts, collect, collections);
-            filter.matches(r, &i).then_some(i)
+            filter
+                .matches(r, &i, door.hides_paths)
+                .then(|| (filter.key(r.id, &i), i))
         })
         .collect();
     let matching = count(items.len());
-    items.sort_by(|a, b| filter.order(&filter.key(a), &filter.key(b)));
+    items.sort_by(|(a, _), (b, _)| filter.order(a, b));
     if let Some(after) = &after {
-        items.retain(|i| filter.order(&filter.key(i), after) == Ordering::Greater);
+        items.retain(|(key, _)| filter.order(key, after) == Ordering::Greater);
     }
-    items.truncate(limit.saturating_add(1));
-    let next = (items.len() > limit)
-        .then(|| {
-            items
-                .get(limit - 1)
-                .map(|i| cursor::next(filter.key(i), &hash))
-        })
-        .flatten();
+    let has_more = items.len() > limit;
     items.truncate(limit);
+    let next = items.last().filter(|_| has_more);
+    let next = next.map(|(key, _)| cursor::next(key, &hash));
     Ok(RelaysDoc {
         format: RelaysFormat::V1,
         matching,
         counts,
-        items,
+        items: items.into_iter().map(|(_, item)| item).collect(),
         next,
         plan: "relays".to_owned(),
         as_of_ms,
@@ -405,9 +407,9 @@ fn item(
         history: None,
         reach: None,
         missing: Missing(missing),
-        links: SelfLink {
+        links: Some(SelfLink {
             self_: relay_path(&r.url),
-        },
+        }),
     };
     if let Some(collections) = collections.filter(|_| collected) {
         collections.fill(&mut item, r.id);

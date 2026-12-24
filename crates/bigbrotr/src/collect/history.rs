@@ -939,6 +939,7 @@ impl Runner {
                 None => start.push((relay, url, live)),
             }
         }
+        self.parts.board.revisit(&placed.revisit);
         self.placed = placed;
         self.parts.table.history_pool(self.history_pool());
         self.start_actors(start).await?;

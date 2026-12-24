@@ -42,6 +42,7 @@
   },
   "live": {
     "socket": "connected",
+    "revisit_reason": null,
     "sockets": {
       "live": 1,
       "history": 1

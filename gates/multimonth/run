@@ -364,8 +364,10 @@ step_migrate() {
   migrate
 }
 migrate() {
+  # From this memory the limits of a reader are those of the schema file (as migrate-config of compose.yaml).
+  printf '[resources]\nmemory = "200GB"\n' > "$OUT/migrate.toml"
   BIGBROTR_CLICKHOUSE_URL="http://$AUTH@127.0.0.1:18423/$DB" BIGBROTR_POSTGRES_URL=$PG_URL \
-    "$BIN" migrate >> "$OUT/run.log" 2>&1
+    "$BIN" -c "$OUT/migrate.toml" migrate >> "$OUT/run.log" 2>&1
   # the source user of the dictionary canon, which an installation defines in deploy/clickhouse/users.d
   # (docs/spec/security.md#secrets), as the schema tests create it
   q "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'" > /dev/null

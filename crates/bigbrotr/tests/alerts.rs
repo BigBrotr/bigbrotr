@@ -13,6 +13,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use bigbrotr_store::ops::backup::target::Target;
 use bigbrotr_store::pg::rows::governor::{self as row, Bulk, Governor, Guard, Live};
+use bigbrotr_store::pg::rows::role_status::{self, Role, RoleStatus, State};
 use bigbrotr_store::testkit::TempDb;
 use serde_json::json;
 
@@ -78,7 +79,7 @@ fn unix_ms() -> i64 {
 
 /// The `governor` row of a collect that ticks now, with 1.25% repeated bodies: `RepeatedBodies` fires at once, and
 /// its severity `warn` keeps the heartbeat.
-async fn collect_ticks(db: &TempDb) {
+async fn governor_ticks(db: &TempDb) {
     let (now, ms) = (SystemTime::now(), unix_ms());
     let collect = json!({
         "at_ms": ms, "since_ms": 1_700_000_000_000_i64,
@@ -125,6 +126,19 @@ async fn collect_ticks(db: &TempDb) {
     row::upsert(db.postgres(), &g).await.unwrap();
 }
 
+/// `governor_ticks`, beside a census that its operator stopped, so it is not down.
+async fn collect_ticks(db: &TempDb) {
+    governor_ticks(db).await;
+    let census = RoleStatus {
+        role: Role::Census,
+        at: SystemTime::now(),
+        state: State::Stopped,
+        since: SystemTime::now(),
+        fields: serde_json::Map::new(),
+    };
+    role_status::upsert(db.postgres(), &census).await.unwrap();
+}
+
 /// `docker compose` on the compose.yaml of this checkout.
 fn compose(args: &[&str]) -> std::process::Output {
     Command::new("docker")
@@ -159,6 +173,8 @@ async fn backup(db: &TempDb, dir: &Path, env: &[(&str, String)]) -> Vec<(String,
     assert!(ready, "the test S3 takes no object write");
     target.delete("backups/ready").await.unwrap();
 
+    common::copies(dir);
+    std::fs::copy(dir.join(".env"), dir.join("deploy/config/env")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_bigbrotr"))
         .args(["backup", "run"])
         .envs(env.iter().map(|(k, v)| (*k, v)))

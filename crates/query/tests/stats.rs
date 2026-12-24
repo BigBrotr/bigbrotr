@@ -1630,7 +1630,7 @@ async fn as_of_not_kept() {
         ("overlap --as-of 2026-12-08", "13"),
         (
             "replication --count-by content_groups --as-of 2026-12-08",
-            "statistics.md#replication-month",
+            "/docs/methods#replication-month",
         ),
     ] {
         let answer = ask(&db, &q, command, WHOLE).await;

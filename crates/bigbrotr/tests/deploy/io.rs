@@ -147,7 +147,7 @@ fn path_that_ends_with_the_container() {
         .skip(1)
         .filter(|l| !l.is_empty())
         .collect();
-    let [volume, "then:", env, again] = printed[..] else {
+    let [volume, "then:", "ways forward:", env, again] = printed[..] else {
         panic!("{text}")
     };
     std::fs::write(dir.join("compose.override.yaml"), volume.trim()).unwrap();

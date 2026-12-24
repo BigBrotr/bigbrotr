@@ -1009,6 +1009,7 @@ impl Flow {
             received_other,
             read_pause_s: net.read_pause_seconds.get(),
             memory: stages::memory(self.summary.tally.share()),
+            memory_hold: self.steer.memory,
             map_entries: self.map_entries,
             verify: Some(stages::Worked::of(&self.summary.verify)),
         }

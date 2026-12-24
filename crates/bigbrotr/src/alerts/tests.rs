@@ -12,7 +12,9 @@ use bigbrotr_store::testkit::TempDb;
 
 use super::*;
 use crate::status::read;
-use crate::status::tests::{NOW, at, derived, governor, hostile_relay, monitor_only, part, rows};
+use crate::status::tests::{
+    NOW, at, derived, governor, hostile_relay, monitor_only, part, rows, stopped,
+};
 
 /// A row of the alerts table or of the warnings table of docs/spec/flow.md#alerts, as written; a warning has no
 /// severity cell.
@@ -135,10 +137,12 @@ fn clause(cell: &str, index: usize, disk_free_min: f64) -> (Start, u64) {
 pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         role,
-        age_ms: Some(age_ms),
+        age_ms,
         alive: false,
+        no_row: false,
         starts: false,
         held_by: None,
+        engine_down: false,
         stopped: false,
         since_ms: NOW,
         restarts: 0,
@@ -147,7 +151,7 @@ pub(super) fn role(role: &'static str, age_ms: i64) -> RoleRow {
 }
 
 /// `role`, whose process holds its session.
-fn late(role: &'static str, age_ms: i64) -> RoleRow {
+pub(super) fn late(role: &'static str, age_ms: i64) -> RoleRow {
     RoleRow {
         alive: true,
         ..self::role(role, age_ms)
@@ -210,7 +214,17 @@ pub(super) fn calm() -> Inputs {
 /// The rules of v0.3 and v0.4 whose condition cell names no single start value that the parser reads: the start value
 /// of each, written here by hand from the cell, as an input at it (`under`) and one past it (`over`).
 type Edit = fn(&mut Inputs);
-const BY_HAND: [(&str, Edit, Edit); 8] = [
+const BY_HAND: [(&str, Edit, Edit); 10] = [
+    (
+        "EngineDown",
+        |i| i.engine_silent_ms = 60_000,
+        |i| i.engine_silent_ms = 60_001,
+    ),
+    (
+        "NothingLive",
+        |i| i.live = Some((1, 3)),
+        |i| i.live = Some((0, 3)),
+    ),
     (
         "RoleLate",
         |i| i.roles = vec![late("collect", 30_000)],
@@ -283,11 +297,12 @@ const BY_HAND: [(&str, Edit, Edit); 8] = [
     ),
 ];
 
-/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `RoleLate` "for
-/// 1 min", the others at once.
+/// The hold of each rule of `BY_HAND`, in seconds, from its cell: `ListedRelayDown` "for 5 min", `NothingLive` "for
+/// 10 min", `RoleLate` "for 1 min", the others at once.
 fn hold_by_hand(name: &str) -> u64 {
     match name {
         "ListedRelayDown" => 300,
+        "NothingLive" => 600,
         "RoleLate" => 60,
         _ => 0,
     }
@@ -295,11 +310,11 @@ fn hold_by_hand(name: &str) -> u64 {
 
 // Property: the list holds exactly the eight alerts and two warnings of v0.2, `CommitSlow`, and the rules of v0.3
 // (`RefusedHigh`, `BackupLate`, `ListedRelayDown`, `BackupVerifyFailed`, `RecordPartBroken`, `ScrubFailed`,
-// `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says and the fix of its row, and
-// the hold time and the start value of its condition: at the start value the condition does not hold, past it, it does;
-// its sentence for `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped` are rows of later
-// releases. Source of truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read from the file;
-// the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
+// `EngineDown`, `NothingLive`, `RoleLate`) and `RelayMapCycle` of v0.4, once each; each has the severity, what it says
+// and the fix of its row, and the hold time and the start value of its condition: at the start value the condition does
+// not hold, past it, it does; its sentence for `schema alerts` has the same numbers. `DerivedLag` and `TextIndexStopped`
+// are rows of later releases. Source of truth: the alerts table and the warnings table of docs/spec/flow.md#alerts, read
+// from the file; the v0.2 list of #556, #1895, and the v0.3 list of its Release line.
 #[test]
 fn rules_match_spec() {
     // The parser on the forms of the table: a hold time, one before a parenthesis, a second clause, a multiple, the
@@ -453,7 +468,7 @@ fn conditions_at_start_values() {
             "HistoryCreditZero",
             |i| i.credit = Some(0),
             |i| i.credit = Some(1),
-            "credit 0",
+            "history speed 0 %",
         ),
         (
             "InsertRejected",
@@ -537,6 +552,7 @@ fn conditions_at_start_values() {
         clock_offset_s: None,
         shares: BTreeMap::from([(912, None)]),
         roles: Vec::new(),
+        live: None,
         parts: None,
         chain: None,
         commit_limit_ms: None,
@@ -634,6 +650,8 @@ async fn inputs_from_status_rows() {
     g.stages["store"]["rejected_inserts"] = 1.into();
     g.stages["store"]["commit_limit_ms"] = 15_000.into();
     row::upsert(db.postgres(), &g).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://unmeasured.example.org", None).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -664,16 +682,12 @@ async fn inputs_from_status_rows() {
     assert_eq!(relays.len(), 3);
     let hostile = relays.iter().find(|l| l.url == hostile.as_str()).unwrap();
     let i = inputs(&rows, &relays, &derived(), &asked(&relays), NOW).unwrap();
-    let ages: Vec<(&str, i64)> = i
-        .roles
-        .iter()
-        .map(|r| (r.role, r.age_ms.unwrap()))
-        .collect();
+    let ages: Vec<(&str, i64)> = i.roles.iter().map(|r| (r.role, r.age_ms)).collect();
     assert_eq!(
         (i.shares[&hostile.row.tick.relay], ages, i.rejected_total),
         (
             Some(f64::from(0.004_f32)),
-            vec![("collect", 2_000)],
+            vec![("collect", 2_000), ("census", DAY_MS), ("maintain", DAY_MS)],
             Some(1)
         )
     );
@@ -726,6 +740,8 @@ async fn inputs_hostile_and_race() {
     .unwrap();
     assert_eq!(roles_down(&i.roles).unwrap(), "collect has no status row");
     assert_eq!(holding(&i), ["RoleDown"]);
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
 
     let hostile = hostile_relay(&db).await;
     relay(&db, "wss://nan.example.org", Some(f32::NAN)).await;
@@ -773,12 +789,16 @@ async fn monitor_only_no_collect() {
     let db = TempDb::new().await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
     let beat = async |c: &Coordination, role: Role, at_ms: i64| {
+        let mut fields = serde_json::Map::new();
+        if role == Role::Maintain {
+            fields.insert(status::EVALUATED.into(), at_ms.into());
+        }
         let row = RoleStatus {
             role,
             at: at(at_ms),
             state: State::Running,
             since: at(NOW - DAY_MS),
-            fields: serde_json::Map::new(),
+            fields,
         };
         c.upsert_role_status(&row).await.unwrap();
     };
@@ -829,7 +849,7 @@ async fn monitor_only_no_collect() {
 fn rules_of_collect_end_with_it() {
     let fired = [
         ("LiveLagHigh", "live lag 9.00 s"),
-        ("HistoryCreditZero", "credit 0"),
+        ("HistoryCreditZero", "history speed 0 %"),
         ("RepeatedBodies", "repeated bodies 2.00%"),
         ("SeenOnNoOtherHigh", "relay 7: seen on no other 90.0%"),
     ];
@@ -873,6 +893,8 @@ fn rules_of_collect_end_with_it() {
 #[tokio::test]
 async fn seen_on_no_other_fires() {
     let db = TempDb::new().await;
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let alone = relay(&db, "wss://alone.example.net", None).await;
     let other = relay(&db, "wss://other.example.org", None).await;
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
@@ -945,6 +967,8 @@ async fn commit_slow_reads_the_governor_row() {
     let db = TempDb::new().await;
     let d = derived();
     let mut c = Coordination::connect(&db.postgres_url()).await.unwrap();
+    stopped(&db, Role::Census).await;
+    stopped(&db, Role::Maintain).await;
     let r = rule("CommitSlow");
     assert_eq!((r.severity, r.hold_s), (Severity::Warn, 600));
 

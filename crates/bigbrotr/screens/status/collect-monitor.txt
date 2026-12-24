@@ -1,0 +1,3 @@
+$ bigbrotr status collect
+This installation only measures relays: every kind is skip, so collect does not
+run. Nothing to do.

@@ -1,0 +1,4 @@
+$ bigbrotr config check
+error: no configuration file at /etc/bigbrotr/bigbrotr.toml
+  in an install folder: ./bigbrotr config check
+  another file:         bigbrotr config check <FILE>

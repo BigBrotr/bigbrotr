@@ -1,0 +1,13 @@
+$ bigbrotr migrate --dry-run
+schema  clickhouse 0012 → 0014 · postgres 0008 → 0009
+  ch 0013_checks_profile  online  < 1 s
+  ch 0014_tags_codec      heavy   about 51 min 40 s
+     88 partitions · 1,412,000,000 rows · 310.00 GB
+     needs 22.67 GB free at most, one partition at a time
+     free now 2.30 TB ✓
+  pg 0009_own_events      online  < 1 s
+config  new keys: [identity] · removed keys: none
+backup  pre-0.5.0 of 2027-05-18T0911Z ✓
+at start: online migrations
+the rewrite of 0014 waits while collection runs on the new schema:
+  bigbrotr migrate --confirm=0014_tags_codec

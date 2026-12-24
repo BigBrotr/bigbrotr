@@ -19,6 +19,8 @@ bigbrotr-store.workspace = true
 bytes.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
+# The cookie key of serve, 64 hex characters in its file.
+hex.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-rustls.workspace = true
@@ -40,7 +42,6 @@ tracing-subscriber.workspace = true
 bigbrotr-net = { workspace = true, features = ["test-dial"] }
 bigbrotr-replay.workspace = true
 bigbrotr-store = { workspace = true, features = ["testkit"] }
-hex.workspace = true
 proptest.workspace = true
 # test-util: the retry of the engine hosts runs on a paused tokio clock (docs/spec/code.md#tests: no sleep).
 tokio = { workspace = true, features = ["test-util"] }

@@ -75,6 +75,7 @@ pub(crate) fn command(cmd: IoCmd, global: &Global, out: &Out) -> u8 {
                     job,
                     version,
                     commit,
+                    site: crate::site::HOME,
                     source: &source,
                     licence: config.identity.licence.as_deref(),
                     networks: &networks,

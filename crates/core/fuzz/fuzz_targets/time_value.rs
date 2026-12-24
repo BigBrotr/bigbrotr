@@ -1,8 +1,8 @@
 //! `time_value` (docs/spec/code.md#fuzz): no panic at any request time; the first instant of a value is never after its
-//! last one; a span, a day and a month keep the text they were written with; a month is its first and its last second.
+//! last one; a span keeps its number and its unit, a day and a month the text they were written with; a month is its first and its last second.
 #![no_main]
 
-use bigbrotr_core::time::{Axis, Date, DayOrMonth, End, Time, month, parse};
+use bigbrotr_core::time::{Axis, Date, DayOrMonth, End, Time, month, parse, quantity};
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
@@ -20,8 +20,10 @@ fuzz_target!(|data: &[u8]| {
             [Ok(Time::At(first)), Ok(Time::At(last))] => assert!(first <= last, "{text:?}"),
             [Ok(Time::Back(first)), Ok(Time::Back(last))] => {
                 assert_eq!(first, last);
-                // A number can start with zeros.
-                assert_eq!(first.to_string(), text.trim_start_matches('0'));
+                // `030 days` is written back as `30d`.
+                let (n, unit) = quantity(text).unwrap_or_else(|| panic!("{text:?} is no quantity"));
+                assert!(unit.starts_with(['h', 'd']), "{text:?}");
+                assert_eq!(first.to_string(), format!("{n}{}", &unit[..1]));
             }
             [Err(_), Err(_)] => {}
             other => panic!("{text:?}: {other:?}"),

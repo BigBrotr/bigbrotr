@@ -12,7 +12,6 @@ use bigbrotr_store::Store;
 use super::{Urls, ask, nip11_of};
 use crate::config::{Checked, Config, Vantage};
 use crate::doc::{PublishPlan, PublishRelay};
-use crate::init::answers::shown;
 use crate::key::{KeyFile, file_mode, npub_text};
 
 /// What the engines know of the publication.
@@ -94,7 +93,7 @@ fn plan(
         let known = facts.as_ref().and_then(|facts| facts.limits.get(url));
         let limits = known.copied().unwrap_or_default();
         PublishRelay {
-            url: shown(url),
+            url: url.shown(),
             max_event_tags: limits.max_event_tags,
             max_message_length: limits.max_message_length,
             gets_30166: limits.hold(&smallest),

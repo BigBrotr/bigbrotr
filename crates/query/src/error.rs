@@ -131,7 +131,8 @@ pub enum ReadError {
     NoRelay { url: RelayUrl },
     /// `503 store-unavailable`: a view of the store gave a row outside its words, a bug of the view.
     Row { view: &'static str, detail: String },
-    /// `503 store-unavailable`: an engine did not answer, or answered with an error.
+    /// An engine did not answer (`503 store-unavailable`), refused the read (`503 store-refused`) or lacks a grant
+    /// (`403 store-privilege`).
     Store(bigbrotr_store::Error),
 }
 
@@ -261,7 +262,7 @@ impl ReadError {
                 Vec::new(),
             ),
             ReadError::NoRelay { url } => {
-                let url: String = url.as_str().chars().take(ECHO_CHARS).collect();
+                let url: String = url.shown().chars().take(ECHO_CHARS).collect();
                 ProblemDoc::not_found(
                     Sought::Relay,
                     "Not found".to_owned(),
@@ -269,7 +270,28 @@ impl ReadError {
                     vec!["look for it in the relay list of scope known".to_owned()],
                 )
             }
-            // The engine's text can hold bytes of the filter or of the record: the document names the step only.
+            ReadError::Store(e) if e.is_busy() => ProblemDoc::new(
+                ProblemType::Busy,
+                "Too many requests at once".to_owned(),
+                "ClickHouse runs as many queries of this user as it may at once".to_owned(),
+                vec!["ask again in some seconds".to_owned()],
+            ),
+            // The engine's text can hold bytes of the filter or of the record, and the address of an engine is no
+            // answer for a reader of the API: the document has the type of the error and words of its own.
+            ReadError::Store(e) if e.problem().is(ProblemType::StoreRefused) => ProblemDoc::new(
+                ProblemType::StoreRefused,
+                "The store refused the read".to_owned(),
+                "ClickHouse or PostgreSQL answered the read with an error: over a limit that all reads share, a full \
+                 disk or a missing table"
+                    .to_owned(),
+                vec!["ask again later: other reads share the limits".to_owned()],
+            ),
+            ReadError::Store(e) if e.problem().is(ProblemType::StorePrivilege) => ProblemDoc::new(
+                ProblemType::StorePrivilege,
+                "The store does not allow the read".to_owned(),
+                "the ClickHouse user of the read lacks a grant that a migration gives".to_owned(),
+                vec!["bigbrotr migrate".to_owned()],
+            ),
             ReadError::Row { .. } | ReadError::Store(_) => ProblemDoc::new(
                 ProblemType::StoreUnavailable,
                 "The store did not answer".to_owned(),
@@ -476,7 +498,7 @@ mod tests {
         assert_eq!(last_state.get("methods"), None);
         assert_eq!(last_state.get("errors"), None);
 
-        let methods = Instead::Methods("statistics.md#replication");
+        let methods = Instead::Methods("/docs/methods#replication");
         for (available, kept) in [
             (days("2026-12-01", &[]), "2026-12-01 to 2026-12-09"),
             (
@@ -490,7 +512,7 @@ mod tests {
         ] {
             let got = problem("2026-01-01", Some(available.clone()), methods);
             assert_eq!(got["available"], serde_json::to_value(&available).unwrap());
-            assert_eq!(got["methods"], "statistics.md#replication");
+            assert_eq!(got["methods"], "/docs/methods#replication");
             assert_eq!(got.get("recipe"), None);
             assert_eq!(got["fix"][0], "ask with as_of 2026-12-09, the newest day");
             assert_eq!(

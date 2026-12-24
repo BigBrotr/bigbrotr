@@ -80,6 +80,11 @@ async fn discover() {
     let out = bigbrotr(&dry, &env, "");
     assert_eq!(out.status.code(), Some(0), "{}", text(&out.stderr));
     let shown = text(&out.stdout);
+    assert!(
+        shown.starts_with("answer\t94 new relay URLs in the events that arrived ")
+            && shown.contains(" UTC. Nothing was written: dry run.\n"),
+        "{shown}"
+    );
     let lines: Vec<String> = shown
         .lines()
         .skip(1)
@@ -104,7 +109,6 @@ async fn discover() {
             "already known 1",
             "new candidates 94",
             "clearnet 93 · tor 0 · i2p 1 · loki 0",
-            "dry run: nothing written.",
         ],
         "{shown}"
     );

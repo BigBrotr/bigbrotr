@@ -8,15 +8,16 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use bigbrotr_core::doc::ProblemType;
+use bigbrotr_core::url::RelayUrl;
 use bigbrotr_core::{Kind, Level};
 use bigbrotr_serve::tokens::{self, Scope};
 use bigbrotr_store::migrations::users::USERS;
 
 use super::Host;
-use super::answers::{Answers, Draft, Which, kind_list, shown};
+use super::answers::{Answers, Draft, Which, kind_list};
 use crate::cli::{Class, Failure};
 use crate::config::kinds::{self, Left, level_name};
-use crate::config::{self, Config, Relays, SMALLEST_MEMORY, Since};
+use crate::config::{self, Config, QuietHour, Relays, SMALLEST_MEMORY, Since};
 use crate::deploy::env;
 use crate::deploy::owner::Owner;
 use crate::render::form::{DOT, about_bytes, disk_size, gb1, thousands};
@@ -54,17 +55,7 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         ],
     ),
     ("identity", &["name", "contact", "nip05", "licence"]),
-    (
-        "census",
-        &[
-            "canary",
-            "write_probe",
-            "directories",
-            "geo_database",
-            "asn_database",
-            "geohash_precision",
-        ],
-    ),
+    ("census", &["write_probe", "geo_database", "asn_database"]),
     (
         "census.publish",
         &["enabled", "relays", "key_file", "extended", "vantage"],
@@ -75,17 +66,23 @@ pub(super) const TABLES: &[(&str, &[&str])] = &[
         "resources",
         &[
             "memory",
+            "cores",
             "disk_free_min",
             "bandwidth",
             "transfer_per_month",
-            "connections",
-            "new_connections_per_second",
+            "quiet_hour",
         ],
     ),
     (
         "serve",
         &["access", "allowed_origins", "trusted_proxies", "surfaces"],
     ),
+];
+
+/// The keys that a person rarely sets: comments at the end of the file, below the name of their table.
+pub(super) const ADVANCED: &[(&str, &[&str])] = &[
+    ("census", &["canary", "directories", "geohash_precision"]),
+    ("resources", &["connections", "new_connections_per_second"]),
 ];
 
 /// The texts of the files that depend on nothing but their inputs.
@@ -132,6 +129,13 @@ fn toml(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
             s.push_str(&kind_lines(answers, draft));
         }
     }
+    s.push_str("\n# advanced: rarely set; to set one, write its line in its table above\n");
+    for (table, names) in ADVANCED {
+        let _ = writeln!(s, "# [{table}]");
+        for name in *names {
+            s.push_str(&key(answers, draft, host, table, name));
+        }
+    }
     s
 }
 
@@ -140,7 +144,11 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let relays = match &answers.which {
         Which::Discovered => "discovered".to_owned(),
         Which::Seeds(n) => format!("seeds:{n}"),
-        Which::Own(own) => own.iter().map(shown).collect::<Vec<_>>().join(" "),
+        Which::Own(own) => own
+            .iter()
+            .map(RelayUrl::shown)
+            .collect::<Vec<_>>()
+            .join(" "),
     };
     let mut said = vec![
         format!("relays {relays}"),
@@ -175,7 +183,7 @@ fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
          # this machine: {}{DOT}{} GB RAM ({} GB available){DOT}{}\n\
          # answers: {}\n\
          # same file: {same}\n\
-         # A line that starts with \"#\" shows the default and why. Every key: docs/config.md\n\
+         # A line that starts with \"#\" shows the default and why. The value of every key: bigbrotr config check -v\n\
          # Check a change before a restart: bigbrotr config check\n",
         host.version,
         host.today,
@@ -197,7 +205,11 @@ fn key(answers: &Answers, draft: &Draft, host: &Host<'_>, table: &str, name: &st
     let path = format!("{table}.{name}");
     let value =
         |config: &Config| config::written_value(&path, config).unwrap_or_else(|| "\"\"".to_owned());
-    let (now, default) = (value(&draft.config), value(&Config::default()));
+    let default = value(&Config::default());
+    let now = match path.as_str() {
+        "resources.quiet_hour" => format!("\"{}\"", host.quiet_hour),
+        _ => value(&draft.config),
+    };
     let why = reason(&path, answers, draft, host);
     if path == "collect.relays" {
         return relays(answers, draft, host, &why);
@@ -348,6 +360,9 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 need
             }
         }
+        "resources.cores" => {
+            of_default("ClickHouse and collect together: every core but one, or a number")
+        }
         "resources.disk_free_min" => {
             of_default("max(10 GB, 1.2 × the largest partition); history stops at × 5/3")
         }
@@ -381,6 +396,12 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
             "the whole host: collect opens one every {} ms, the census every {} ms",
             derived.collect_gap.as_millis(),
             derived.census_gap.as_millis()
+        ),
+        "resources.quiet_hour" if host.quiet_hour == QuietHour::default() => {
+            of_default("the daily backup and checks start here; UTC, or \"03:00+09:00\"")
+        }
+        "resources.quiet_hour" => of_default(
+            "the daily backup and checks start here; + the offset of this machine from UTC",
         ),
         "serve.access" => of_default(
             "every request needs a token (bigbrotr open); \"public\": anonymous reads of pages and /v1",
@@ -469,6 +490,8 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
          BIGBROTR_UID={}\n\
          BIGBROTR_GID={}\n\
          {}\
+         {}\
+         {}\
          BIGBROTR_BACKUP_URL={backup}\n\
          COMPOSE_PROFILES=\n\
          {}",
@@ -481,10 +504,30 @@ fn dot_env(host: &Host<'_>, backup: Option<&str>) -> Result<String, Failure> {
             "the name in notifications; [identity] name wins when set"
         ),
         line(
+            &format!("COMPOSE_PROJECT_NAME={}", project_name(&host.instance)),
+            "the name of its containers; each installation of a host has its own"
+        ),
+        line(
+            "BIGBROTR_SQL_PORT=8123",
+            "SQL on 127.0.0.1 of this host; a second installation needs another"
+        ),
+        line(
             "# BIGBROTR_DOMAIN=bigbrotr.example.org",
             "the public name, for the proxy profile (v0.6)"
         ),
     ))
+}
+
+/// The Compose project of an install folder named `folder`, by the rule that Compose has for one with no name:
+/// lower-case letters, digits, `-` and `_`, the first one a letter or a digit.
+fn project_name(folder: &str) -> String {
+    let name: String = folder.to_lowercase();
+    let holds = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || "-_".contains(c);
+    let name: String = name.chars().filter(|c| holds(*c)).collect();
+    match name.trim_start_matches(['-', '_']) {
+        "" => "bigbrotr".to_owned(),
+        name => name.to_owned(),
+    }
 }
 
 /// `text` as a value of `.env` that Docker Compose reads as it is: in single quotes when it is not a plain word.
@@ -536,12 +579,12 @@ Another user of this host takes it over with the stack stopped: chown the
 folder and the data folder, set BIGBROTR_UID and BIGBROTR_GID in .env, then
 run ./bigbrotr config env and docker compose up -d.
 
-Documentation of this version: https://bigbrotr.com/docs/{release}/
+Documentation of this version: {docs}
 ",
         instance = one_line(&host.instance),
         version = host.version,
         today = host.today,
-        release = host.release(),
+        docs = host.docs(""),
     )
 }
 
@@ -606,7 +649,7 @@ pub(super) fn release_compose(path: &Path) -> Result<Vec<u8>, Failure> {
                 path.display()
             ),
             vec![format!(
-                "docker run --rm -it --user \"$(id -u):$(id -g)\" -v \"$PWD:/work\" -w /work \
+                "docker run --rm -it --user \"$(id -u):$(id -g)\" -e TZ=\"$(date +%z)\" -v \"$PWD:/work\" -w /work \
                  ghcr.io/bigbrotr/bigbrotr:{version} init"
             )],
         )
@@ -625,11 +668,11 @@ pub(super) struct Installed {
 pub(super) fn write(
     files: &Files,
     compose: &[u8],
-    draft: &Draft,
+    toml: &env::Toml,
     owner: Owner,
 ) -> Result<Installed, Failure> {
     let mut made = Made::of(owner);
-    let result = install(&mut made, files, compose, draft);
+    let result = install(&mut made, files, compose, toml);
     if result.is_err() {
         made.undo();
     }
@@ -640,7 +683,7 @@ fn install(
     made: &mut Made,
     files: &Files,
     compose: &[u8],
-    draft: &Draft,
+    toml: &env::Toml,
 ) -> Result<Installed, Failure> {
     made.folder(Path::new("secrets"), 0o700)?;
     for name in secrets() {
@@ -648,7 +691,7 @@ fn install(
     }
     made.file(Path::new("compose.yaml"), compose, PUBLIC)?;
     // The list of relays can hold a secret path, for which its owner is the only reader.
-    let mode = match &draft.config.relays {
+    let mode = match &toml.config.relays {
         Relays::Listed(urls) if urls.iter().any(|u| u.secret_path()) => SECRET,
         _ => PUBLIC,
     };
@@ -658,22 +701,23 @@ fn install(
     made.file(Path::new(".env"), files.env.as_bytes(), PUBLIC)?;
     // `config env` makes it; it is the last step, so a folder that is not there now is of this run.
     made.tree(Path::new("deploy"));
-    let hash = config::hash(files.toml.as_bytes());
-    let shares = (draft.derived.memory, draft.derived.split);
-    let deployed =
-        env::write(env::Run::First, || Ok((hash.clone(), shares))).map_err(|mut f| {
-            f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
-            f
-        })?;
-    Ok(Installed { hash, deployed })
+    let deployed = env::write(env::Run::First, || Ok(toml.clone())).map_err(|mut f| {
+        f.problem.detail = f.problem.detail.replace(env::KEPT, TAKEN);
+        f
+    })?;
+    Ok(Installed {
+        hash: toml.hash(),
+        deployed,
+    })
 }
 
 /// The content of a new secret file: a new identity key, the token `ops`, or 32 random bytes in hex.
 fn secret(name: &str) -> Result<Vec<u8>, Failure> {
     let made = match name {
         IDENTITY => crate::key::new_file(),
-        TOKENS => crate::key::random::<24>()
-            .map(|bytes| tokens::line(tokens::OPS, &bytes, Scope::Ops).into_bytes()),
+        TOKENS => crate::key::random::<24>().map(|bytes| {
+            tokens::line(tokens::OPS, &bytes, tokens::UNLIMITED, Scope::Ops).into_bytes()
+        }),
         _ => crate::key::random::<32>().map(|bytes| {
             let mut line: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
             line.push('\n');

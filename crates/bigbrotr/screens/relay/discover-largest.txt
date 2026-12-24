@@ -1,0 +1,19 @@
+$ bigbrotr relay discover
+525,000 new relay URLs in the events that arrived 2026-12-08 → 2026-12-09 UTC.
+The census checks each one next. Nothing to do.
+  source              events read   urls found   distinct
+  nip65 (10002)        41,207,000  388,912,000  9,114,000
+  kind 3 content        2,016,000   21,544,000  1,903,000
+  nip66 (30166)        34,880,000   34,880,000  1,977,000
+  links in tags       611,402,000   73,018,000  3,446,000
+  after URL rules v1                           12,742,000
+  rejected                                      1,388,000
+    private or reserved address 612,000 · bad host 401,000 · bad scheme 203,000
+    userinfo 97,000 · invalid overlay name 75,000
+  capped per event        2,000 events (kept the first 100 URLs)
+  capped per host         3 hosts, 1,140,000 URLs dropped
+    bots.example.com 1,020,000 · relay.example.net 88,000 · many.example.org
+    32,000
+  already known                                11,077,000
+  new candidates                                  525,000
+    clearnet 503,000 · tor 19,000 · i2p 3,000 · loki 0
