@@ -383,16 +383,17 @@ fn rank_publish_check_block() {
     );
 }
 
-/// Property: with a seed the bound of the ranking, 1/16 of `memory`, is a part of maintain, comes off before the shares
-/// and is in the memory that a fix names; with none each part is as before. The memory limit of maintain has it. Source of
-/// truth: docs/spec/config.md#shares by hand: 6 GB / 16 = 375 MB; 62/28/7/3% of 6 GB - 2 GiB - 375 MB.
+/// Property: with a seed the bound of the ranking, 1/16 of `memory`, is a part of maintain and once more of serve, comes
+/// off before the shares and is in the memory that a fix names; with none each part is as before. The memory limits of
+/// the two roles have it, and all parts together are `memory`. Source of truth: docs/spec/config.md#shares by hand:
+/// 6 GB / 16 = 375 MB; 62/28/7/3% of 6 GB - 2 GiB - 2 x 375 MB.
 #[test]
 fn shares_with_rank_bound() {
     let seeded = format!("[rank]\nseeds = [\"{SEED}\"]\n");
     let (path, folder) = installation("bound", &seeded, &[]);
     let (doc, text) = checked(&path, &folder, None);
     let m = doc.memory.as_ref().unwrap();
-    let rest = 6_000_000_000_u64 - 2_147_483_648 - 375_000_000;
+    let rest = 6_000_000_000_u64 - 2_147_483_648 - 2 * 375_000_000;
     assert_eq!((m.rank_bytes, m.fixed_bytes), (375_000_000, 2_522_483_648));
     let shares = [
         m.clickhouse_bytes,
@@ -400,11 +401,15 @@ fn shares_with_rank_bound() {
         m.serve_bytes,
         m.postgres_bytes,
     ];
-    assert_eq!(shares, [62, 28, 7, 3].map(|part| rest * part / 100));
+    let mut expected = [62, 28, 7, 3].map(|part| rest * part / 100);
+    expected[2] += 375_000_000;
+    assert_eq!(shares, expected);
+    let lost = 6_000_000_000 - m.fixed_bytes - shares.iter().sum::<u64>();
+    assert!(lost < 4, "{lost}");
     assert_eq!(doc.rank.as_ref().unwrap().bound_bytes, 375_000_000);
     assert!(
         text.contains(
-            "maintain 1.45\n            (maintain with 0.38 for the ranking, 1/16 of memory)"
+            "maintain 1.45\n            (maintain and serve with 0.38 each for the ranking, 1/16 of memory)"
         ),
         "{text}"
     );
@@ -413,6 +418,7 @@ fn shares_with_rank_bound() {
         crate::config::Split::of(6_000_000_000, start.config.helpers())
     };
     assert_eq!(split(Service::Maintain).maintain, 1_448_741_824);
+    assert_eq!(split(Service::Serve).serve, m.serve_bytes);
     assert_eq!(split(Service::Maintain), split(Service::Collect));
     assert_eq!(split(Service::Maintain), split(Service::Migrate));
 

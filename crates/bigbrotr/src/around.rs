@@ -522,7 +522,7 @@ fn rank(
         seeds: u64::try_from(rank.seeds.len()).unwrap_or(u64::MAX),
         seeds_sha256: view.iter().map(|b| format!("{b:02x}")).collect(),
         algorithm: RANK_ALGORITHM,
-        bound_bytes: derived.split.maintain - crate::config::MAINTAIN,
+        bound_bytes: derived.split.rank,
         last_run: last.map(|run| run.run),
         floor,
         publish,

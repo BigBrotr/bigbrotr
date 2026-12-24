@@ -471,7 +471,9 @@ fn role_starts_from_its_keys() {
 /// Property: with no seed list, and with one that cannot be read, a role that takes something of it does not start, and
 /// its error names the list and the variable: collect, which sizes itself by its rates, and the census, whose candidates
 /// it holds. The others start with the shares of the file; serve has no plan of collect to show, and has it with the
-/// list. Source of truth: "What reads it" of docs/spec/census.md#seeds.
+/// list. The seeds of the ranking are keys of the file and no part of that list: without it maintain and serve have them
+/// with their bound, 1/16 of `memory`, and a wrong one stops maintain. Source of truth: "What reads it" of
+/// docs/spec/census.md#seeds, and docs/spec/config.md#shares.
 #[test]
 fn seed_list_stops_only_its_readers() {
     let file = write(
@@ -499,6 +501,22 @@ fn seed_list_stops_only_its_readers() {
                 assert_eq!(doc.memory.serve_bytes, keys.split.serve);
             }
         }
+    }
+
+    let key = "\"3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d\"";
+    let ranks = |name, seed: &str| {
+        let seeds = format!("[{seed}]");
+        write(name, &toml(&[MEMORY, ("rank.seeds", &seeds)]))
+    };
+    let (good, wrong) = (ranks("ranks", key), ranks("ranks-not", "\"npub1x\""));
+    for service in [Service::Maintain, Service::Serve] {
+        let start = for_role(&good, service, today(), None).unwrap();
+        let keys = start.keys.unwrap();
+        assert_eq!(start.config.rank.seeds.len(), 1);
+        assert_eq!(keys.split.rank, keys.memory / 16);
+        let errors = for_role(&wrong, service, today(), None).unwrap_err();
+        let rules: Vec<&str> = errors.iter().map(|e| e.rule.as_str()).collect();
+        assert_eq!(rules, ["rank-seeds"]);
     }
 }
 

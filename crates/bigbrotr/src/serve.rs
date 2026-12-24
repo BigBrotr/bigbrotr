@@ -164,7 +164,8 @@ async fn run(
     let relay = relay::Settings {
         url: config.serve.url.clone(),
     };
-    let app = app.trusting(trust).allowing(origins);
+    let bound = start.keys.as_ref().map_or(0, |keys| keys.split.rank);
+    let app = app.trusting(trust).allowing(origins).walking(bound);
     let app = Arc::new(app.relaying(relay, relay::Limits::START));
     let listener = TcpListener::bind(addr).await.map_err(|e| {
         Failure::new(

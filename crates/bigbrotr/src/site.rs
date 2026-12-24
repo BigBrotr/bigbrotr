@@ -7,7 +7,7 @@ use crate::render::inert::inert_line;
 pub(crate) const HOME: &str = bigbrotr_net::site!();
 
 /// The page that lists them all, then each page, and its section, that a text can name.
-const PAGES: [&str; 12] = [
+const PAGES: [&str; 13] = [
     "",
     "alerts",
     "backup",
@@ -15,6 +15,7 @@ const PAGES: [&str; 12] = [
     "disk#move",
     "presence",
     "problems",
+    "reference/configuration#rank-seeds",
     "requirements",
     "restore",
     "restore#rollback",

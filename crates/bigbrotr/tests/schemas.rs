@@ -656,9 +656,13 @@ fn openapi_schemas_equal_cli() {
     for methods in openapi["paths"].as_object().unwrap().values() {
         for operation in methods.as_object().unwrap().values() {
             let answer = &operation["responses"]["200"]["content"]["application/json"]["schema"];
-            let name = answer["$ref"].as_str().unwrap();
-            let name = name.strip_prefix("#/components/schemas/").unwrap();
-            assert!(documents.iter().any(|d| *d == name), "{name}");
+            // The parameters of a route can choose one of more documents.
+            let one = std::slice::from_ref(answer);
+            for of in answer["oneOf"].as_array().map_or(one, Vec::as_slice) {
+                let name = of["$ref"].as_str().unwrap();
+                let name = name.strip_prefix("#/components/schemas/").unwrap();
+                assert!(documents.iter().any(|d| *d == name), "{name}");
+            }
         }
     }
     for name in documents {

@@ -1309,9 +1309,12 @@ CREATE TABLE IF NOT EXISTS rank_runs (
 ) ENGINE = ReplacingMergeTree(ended) ORDER BY run
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
--- The keys of the two newest converged runs, one partition each
+-- The keys of the two newest converged runs, one partition each. The keys above 1 / nodes come first: they are the ranking
+-- that people read and that NIP-85 publishes, a hundredth of the graph, so a page of them reads no other key. Behind them
+-- a key is found by its bytes in two ranges, and a node by the index, as the nodes follow the keys
 CREATE TABLE IF NOT EXISTS rank (
   run            UInt32 COMMENT 'The run (rank_runs).' CODEC(ZSTD(3)),
+  below          UInt8 COMMENT '1: the score is not above 1 / nodes; the others are the floor keys of rank_runs.' CODEC(ZSTD(3)),
   pubkey         FixedString(32) COMMENT 'The key.' CODEC(ZSTD(3)),
   node           UInt32 COMMENT 'Place of the key in byte order, from 0.' CODEC(ZSTD(3)),
   score          Float64 COMMENT 'Score of the key; the scores of a run sum to 1.' CODEC(ZSTD(3)),
@@ -1323,9 +1326,10 @@ CREATE TABLE IF NOT EXISTS rank (
   replies        UInt64 COMMENT 'Replies.' CODEC(ZSTD(3)),
   reactions_recd UInt64 COMMENT 'Reactions of other authors.' CODEC(ZSTD(3)),
   reports_recd   UInt64 COMMENT 'Reports by other authors.' CODEC(ZSTD(3)),
-  reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3))
-) ENGINE = MergeTree PARTITION BY run ORDER BY pubkey
-SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
+  reports_sent   UInt64 COMMENT 'Reports of the key.' CODEC(ZSTD(3)),
+  INDEX node node TYPE minmax GRANULARITY 1
+) ENGINE = MergeTree PARTITION BY run ORDER BY (below, pubkey)
+SETTINGS index_granularity = 1024, fsync_after_insert = 1, fsync_part_directory = 1, storage_policy = 'record';
 
 -- The graph of the two newest converged runs: serve walks the one of the newest from any key
 CREATE TABLE IF NOT EXISTS rank_edges (
@@ -3153,7 +3157,7 @@ CREATE OR REPLACE VIEW bb.rank (
   reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
   reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
   reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
-  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key; NULL when none is stored.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.',
   run              UInt32           COMMENT 'The run, and with the columns after it what bb.rank_runs says of it.',
   as_of            Nullable(Date)   COMMENT 'The cut of the graph and of the counts: the last insert day in them, UTC.',
   started          DateTime64(3)    COMMENT 'Start of the computation, UTC milliseconds.',
@@ -3623,8 +3627,9 @@ INNER JOIN (SELECT a.id AS id, c.url AS url, c.network AS network
 GROUP BY r.url, r.network
 COMMENT 'How long each relay was reachable, and how fast it answered, in the last days that the census ended: two measures from this installation, never one score.';
 
--- Not views of bb: the graph of the follows at a cut (docs/spec/statistics.md#rank), in one place for every reader. {cut}
--- is an insert day: only the versions that had entered by its end, and are not dated after it, compete.
+-- Not views of bb: the lists of a kind at a cut (docs/spec/statistics.md#rank), in one place for every reader: the graph
+-- of the follows ({kind} = 3) and the public mutes (10000). {cut} is an insert day: only the versions that had entered by
+-- its end, and are not dated after it, compete.
 
 -- The list of each author at the cut. known = 0: the version is stored at meta, or no version of the author competes
 CREATE OR REPLACE VIEW lists_at AS
@@ -3632,19 +3637,20 @@ SELECT author, win.1 AS list, win.2 AS t_from, win.3 AS t_to, win.4 AS known
 FROM (SELECT author, argMaxIf((list, t_from, t_to, tags_known), (t_from, bitNot(list)),
                               t_from < (toUInt64({cut:UInt16}) + 1) * 86400 AND ins <= {cut:UInt16}) AS win
       FROM bigbrotr.list_span FINAL
-      WHERE kind = 3 AND target = toFixedString('', 32)
+      WHERE kind = {kind:UInt16} AND target = toFixedString('', 32)
       GROUP BY author);
 
--- The follows of these lists. Only an author with a version that came after the cut or is dated after it has another list
--- at the cut than now: these authors are few, so the join holds few keys and the read of the others is one pass
-CREATE OR REPLACE VIEW follows_at AS
+-- The keys that these lists name. Only an author with a version that came after the cut or is dated after it has another
+-- list at the cut than now: these authors are few, so the join holds few keys and the read of the others is one pass
+CREATE OR REPLACE VIEW named_at AS
 SELECT f.target AS target, f.author AS author
 FROM (SELECT target, author, t_from, t_to, list FROM bigbrotr.list_span FINAL
-      WHERE kind = 3 AND target != toFixedString('', 32)) AS f
+      WHERE kind = {kind:UInt16} AND target != toFixedString('', 32)) AS f
 LEFT JOIN (
-  SELECT author, list, t_from, t_to, known, 1 AS hit FROM bigbrotr.lists_at(cut = {cut:UInt16})
+  SELECT author, list, t_from, t_to, known, 1 AS hit
+  FROM bigbrotr.lists_at(kind = {kind:UInt16}, cut = {cut:UInt16})
   WHERE author IN (SELECT author FROM bigbrotr.list_span
-                   WHERE kind = 3 AND target = toFixedString('', 32)
+                   WHERE kind = {kind:UInt16} AND target = toFixedString('', 32)
                      AND (t_from >= (toUInt64({cut:UInt16}) + 1) * 86400 OR ins > {cut:UInt16}))
 ) AS w ON w.author = f.author
 -- the span that the list is in; a version that lost at its created_at has rows of its own
@@ -4263,7 +4269,7 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'SELECT relay, author, kind, expected, days, missing_share FROM bb.selective_absence_author WHERE month = ''2026-11-01'' AND missing_share >= 0.9 ORDER BY relay, author, kind'),
   ('bb.follow_span', 'statistics', NULL,
    'Who followed a key, and from when to when?',
-   'seconds on a large record: a filter on a key reads every row; bigbrotr.follow_span is sorted by target',
+   'seconds on a large record: a filter on a key reads every row; bigbrotr.list_span is sorted by kind and target',
    'SELECT count() AS followers FROM bb.follow_span WHERE followed = ''74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742'' AND t_to IS NULL'),
   ('bb.mutes', 'statistics', NULL,
    'Who mutes a key in public?',

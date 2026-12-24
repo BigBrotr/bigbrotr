@@ -14,7 +14,7 @@ FROM (
     FROM rank_follows WHERE author BETWEEN unhex({p:String}) AND unhex({q:String}) GROUP BY author
     UNION ALL
     SELECT author, 0, 0, 0, 1, w.t_from, 0
-    FROM lists_at(cut = {cut:UInt16}) AS w WHERE author BETWEEN unhex({p:String}) AND unhex({q:String}) AND w.known = 1
+    FROM lists_at(kind = 3, cut = {cut:UInt16}) AS w WHERE author BETWEEN unhex({p:String}) AND unhex({q:String}) AND w.known = 1
     UNION ALL
     SELECT pubkey, 0, 0, 0, 0, 0, 1 FROM rank_seeds WHERE pubkey BETWEEN unhex({p:String}) AND unhex({q:String}))
   GROUP BY pubkey

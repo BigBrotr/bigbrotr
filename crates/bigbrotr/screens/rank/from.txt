@@ -1,0 +1,12 @@
+$ bigbrotr rank --from npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6
+The personalized PageRank from this one key, estimated by walks over the graph
+of the run: the median relative error of a score is 0.5% at 0.001 or more and
+5.4% from 0.00001 (measured on the test corpus graph).
+
+from       3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d
+run        412 of insert day 2026-12-09 · 6,728,225 nodes · 50,676,898 edges
+walks      1,000,000 · 6,657,805 visits
+
+POSITION  RANK  PUBKEY
+       1   100  3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d
+       2    78  82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2

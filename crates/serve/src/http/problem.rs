@@ -97,26 +97,34 @@ impl Problem {
     }
 
     /// `429 rate-limited`: `quota` is used, and the request can pass in `retry_after_s`.
-    pub(super) fn rate_limited(quota: Quota, retry_after_s: u32, standing: Standing) -> Problem {
+    /// `standing`: the count of a quota that has one.
+    pub(super) fn rate_limited(
+        quota: Quota,
+        retry_after_s: u32,
+        standing: Option<Standing>,
+    ) -> Problem {
         let detail = match quota {
             Quota::Token => "the token of this request has used its rows of this minute",
-            Quota::Address if standing.unit == "logins" => {
+            Quota::Address if standing.is_some_and(|s| s.unit == "logins") => {
                 "this address has tried to log in too often in this minute"
             }
-            Quota::Address if standing.left.is_none() => {
+            Quota::Address if standing.is_some_and(|s| s.left.is_none()) => {
                 "this address has as many requests open as one may have at once"
             }
             Quota::Address => "this address has used its rows of this minute",
             Quota::Global => "all readers without a token have used their rows of this minute",
+            Quota::Busy => {
+                "as many estimates run as one installation makes at once, for all callers together"
+            }
         };
         let fix: &[&str] = match quota {
-            Quota::Token => &["wait for Retry-After"],
+            Quota::Token | Quota::Busy => &["wait for Retry-After"],
             Quota::Address | Quota::Global => &["wait for Retry-After", "ask with a token"],
         };
         let mut problem = Problem::new(ProblemType::RateLimited, "The quota is used", detail, fix)
             .again_in(retry_after_s);
         problem.doc.quota = Some(quota);
-        problem.standing = Some(standing);
+        problem.standing = standing;
         problem
     }
 
@@ -136,12 +144,28 @@ impl Problem {
         problem
     }
 
+    /// `429 rate-limited`, `busy`: as many estimates from one key run as one serve makes at once.
+    pub(crate) fn too_many_estimates(retry_after_s: u32) -> Problem {
+        Problem::rate_limited(Quota::Busy, retry_after_s, None)
+    }
+
     /// `503 busy`: the queue of the class of the caller is full.
     pub fn busy() -> Problem {
         Problem::new(
             ProblemType::Busy,
             "Too many requests at once",
             "too many reads of this class of readers run or wait",
+            &["wait for Retry-After"],
+        )
+        .again_in(BUSY_RETRY_S)
+    }
+
+    /// `503 busy`: the graph of the ranking is on its way into memory, and the time of the request is over.
+    pub(crate) fn reading_graph() -> Problem {
+        Problem::new(
+            ProblemType::Busy,
+            "The graph is being read",
+            "the follow graph of the ranking is being read into memory, for every estimate until the next run",
             &["wait for Retry-After"],
         )
         .again_in(BUSY_RETRY_S)
@@ -204,8 +228,14 @@ impl Problem {
 
 impl From<ReadError> for Problem {
     fn from(e: ReadError) -> Problem {
+        Problem::of(&e)
+    }
+}
+
+impl Problem {
+    pub(crate) fn of(e: &ReadError) -> Problem {
         // The text of an engine can hold bytes of the filter or of the record: the log gets the step only.
-        match &e {
+        match e {
             ReadError::Store(e) if e.is_busy() => {}
             ReadError::Store(_) => tracing::warn!("an engine did not answer a read"),
             ReadError::Row { view, .. } => {
@@ -217,7 +247,7 @@ impl From<ReadError> for Problem {
             doc: Box::new(e.problem()),
             standing: None,
         };
-        match &e {
+        match e {
             ReadError::IndexIncomplete { .. } => problem.again_in(INDEX_RETRY_S),
             ReadError::Store(e) if e.is_busy() => problem.again_in(BUSY_RETRY_S),
             _ => problem,

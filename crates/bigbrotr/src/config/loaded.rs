@@ -9,8 +9,8 @@ use bigbrotr_store::disk;
 use super::census;
 use super::keys::{self, KEYS};
 use super::{
-    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MAINTAIN, MESSAGE_POOL, POOL_FLOOR,
-    Relays, SOCKET, TOR, WORKING_MEMORY,
+    Config, Derived, DiskFreeMin, FromKeys, HISTORY_FLOOR, MESSAGE_POOL, POOL_FLOOR, Relays,
+    SOCKET, TOR, WORKING_MEMORY,
 };
 
 /// `config` and what it gives as `bigbrotr.config/1` holds them; `derived` is `None` with no seed list. A key that names
@@ -36,7 +36,7 @@ pub(crate) fn loaded(config: &Config, keys: &FromKeys, derived: Option<&Derived>
             memory_bytes: keys.memory,
             fixed_bytes: keys.split.fixed,
             tor_bytes: if config.tor() { TOR } else { 0 },
-            rank_bytes: keys.split.maintain - MAINTAIN,
+            rank_bytes: keys.split.rank,
             clickhouse_bytes: keys.split.clickhouse,
             collect_bytes: keys.split.collect,
             serve_bytes: keys.split.serve,

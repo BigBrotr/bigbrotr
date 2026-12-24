@@ -2,10 +2,12 @@
 //!
 //! The binary joins `ServeCmd` into its command tree with one flatten line (docs/spec/code.md#workspace). `http` is the
 //! router, its shared rules and the listener; `web` holds the pages; `relay` is the archive relay; `settings` are the
-//! values of `[serve]` and `tokens` the file of the tokens.
+//! values of `[serve]`, `tokens` the file of the tokens and `rank_from` the graph of the ranking in memory, with the
+//! walks over it.
 
 pub mod access;
 pub mod http;
+mod rank_from;
 pub mod relay;
 pub mod settings;
 pub mod tokens;

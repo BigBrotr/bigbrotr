@@ -317,7 +317,7 @@ impl Shares {
                 return Err(Problem::rate_limited(
                     Quota::Address,
                     OPEN_RETRY_S,
-                    standing,
+                    Some(standing),
                 ));
             }
             let all = windows.at(&Payer::Anonymous, now);
@@ -358,7 +358,7 @@ impl Shares {
             return Err(Problem::rate_limited(
                 Quota::Address,
                 standing.reset_s,
-                standing,
+                Some(standing),
             ));
         }
         window.logins += 1;
@@ -378,7 +378,11 @@ impl Shares {
             return Ok(());
         }
         let standing = self.standing(window, limit, now);
-        Err(Problem::rate_limited(quota, standing.reset_s, standing))
+        Err(Problem::rate_limited(
+            quota,
+            standing.reset_s,
+            Some(standing),
+        ))
     }
 
     fn standing(&self, window: &Window, limit: u64, now: Instant) -> Standing {

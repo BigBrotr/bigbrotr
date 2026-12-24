@@ -7,16 +7,17 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::SystemTime;
 
-use bigbrotr_core::rank::{Edge, Graph, NotConverged, Scores, Stop, power, scale};
+use bigbrotr_core::policy::RESTRICTED;
+use bigbrotr_core::rank::{Graph, NotConverged, Scores, Stop, power, scale};
 use bigbrotr_core::sign::{RANK_ALGORITHM, seeds_hash};
 use bigbrotr_core::{PubKey, unix_ms};
 use bigbrotr_store::ops::doctor::Day;
 use bigbrotr_store::pg::rows::derived::{self, State};
 use bigbrotr_store::pg::rows::{part_snapshot, rank_run};
+use bigbrotr_store::rank::Edges;
 use clickhouse::Row;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use tokio::sync::mpsc;
 
 use crate::Error;
 use crate::nip85::Publishing;
@@ -28,7 +29,7 @@ use crate::stats::sql;
 const LOCK: &str = "rank";
 
 /// The tables of the day job that a run reads, at one cut.
-const READS: [&str; 2] = ["list_span", "author_counts"];
+const READS: [&str; 3] = ["list_span", "author_kind", "author_counts"];
 
 const SEEDS: &str = "rank_seeds";
 const TARGETS: &str = "rank_targets";
@@ -39,10 +40,6 @@ const WORKING: [&str; 5] = [SEEDS, TARGETS, FOLLOWS, NODES, SCORES];
 
 const EDGES: &str = "rank_edges";
 const RANK: &str = "rank";
-
-/// The edges of one message to the thread of the computation, and the messages that wait: 2 MB at most.
-const CHUNK: usize = 65_536;
-const CHUNKS: usize = 4;
 
 /// The bytes of one message of an insert.
 const BYTES: usize = 1 << 20;
@@ -181,7 +178,7 @@ pub async fn standing(job: Job<'_>, session: &Session) -> Result<Standing, Error
     })
 }
 
-/// The cut of a run now: the last insert day that both tables hold. `None`: one is not built yet, is rebuilt or failed.
+/// The cut of a run now: the last insert day that every table of `READS` holds. `None`: one is not built yet, is rebuilt or failed.
 async fn cut(session: &Session) -> Result<Option<u16>, Error> {
     let held = held(session).await?;
     let last = held.and_then(|held| held.iter().map(|&(day, _)| day).min());
@@ -344,7 +341,9 @@ impl Run<'_> {
         let rows: Vec<u64> = self.rows(ROWS, &[]).await?;
         let parts = parts(rows.iter().sum(), self.k);
         let cut = [("cut", self.cut.into())];
-        self.fill(TARGETS, &parts, &cut).await?;
+        let restricted = RESTRICTED.map(|kind| kind.0).to_vec();
+        let of_targets = [("cut", self.cut.into()), ("restricted", restricted.into())];
+        self.fill(TARGETS, &parts, &of_targets).await?;
         self.fill(FOLLOWS, &parts, &cut).await?;
         self.fill(NODES, &parts, &cut).await?;
         const COUNTS: &str = "rank_counts";
@@ -358,8 +357,7 @@ impl Run<'_> {
         }
 
         let run = rank_run::next(&self.session.pg).await?;
-        let params = [("run", run.into()), ("cut", self.cut.into())];
-        self.fill(EDGES, &parts, &params[..1]).await?;
+        self.fill(EDGES, &parts, &[("run", run.into())]).await?;
         let (edges, _) = self.written(run).await?;
         if [found.followed, edges] != [found.edges; 2] {
             return Err(Error::GraphChanged);
@@ -367,18 +365,23 @@ impl Run<'_> {
         let computed = self.compute(run, found).await?;
         let ranking = match &computed {
             Ok(scores) => {
-                let order = scores.order();
+                let (order, floor) = (scores.order(), scores.floor());
                 self.send(
                     SCORES,
                     "(node, score, rank, position)",
                     rows_of(scores, &order),
                 )
                 .await?;
+                let params = [
+                    ("run", run.into()),
+                    ("cut", self.cut.into()),
+                    ("floor", floor.into()),
+                ];
                 self.fill(RANK, &parts, &params).await?;
                 if self.written(run).await?.1 != found.nodes {
                     return Err(Error::GraphChanged);
                 }
-                (scores.passes, scores.l1, 1_u8, scores.floor())
+                (scores.passes, scores.l1, 1_u8, floor)
             }
             Err(NotConverged { passes, l1 }) => (*passes, *l1, 0, 0),
         };
@@ -457,40 +460,20 @@ impl Run<'_> {
         let seeds: Vec<u32> = self.rows(SEED_NODES, &[]).await?;
         let nodes = u32::try_from(found.nodes).map_err(|_| Error::GraphChanged)?;
         let left = usize::try_from(found.edges).map_err(|_| Error::GraphChanged)?;
-        let (give, chunks) = mpsc::channel(CHUNKS);
         let wanted = Wanted(Arc::new(AtomicBool::new(true)));
         let (flag, stop, threads) = (Arc::clone(&wanted.0), self.view.stop, self.view.threads);
-        let thread = tokio::task::spawn_blocking(move || {
-            let edges = Arriving {
-                chunks,
-                chunk: Vec::new().into_iter(),
-                left,
-            };
+        let edges = Edges::start(left, move |edges| {
             let graph = Graph::from_pairs(nodes, edges, &seeds)?;
             Ok(power(&graph, stop, threads, || {
                 flag.load(Ordering::Relaxed)
             }))
         });
         let params = [("run", run.into())];
-        let (turn, mut pairs) =
-            run::stream::<(u32, u32)>(self.job, sql::load(PAIRS)?, &params, PAIRS).await?;
-        let mut chunk = Vec::with_capacity(CHUNK);
-        let mut open = true;
-        while open {
-            let pair = pairs.next().await.map_err(run::failed(PAIRS))?;
-            open = pair.is_some();
-            chunk.extend(pair.map(|(source, target)| Edge { source, target }));
-            if chunk.len() == CHUNK || !open {
-                let full = std::mem::replace(&mut chunk, Vec::with_capacity(CHUNK));
-                // The thread takes no more edges when it ended with an error, which it gives below.
-                open &= give.send(full).await.is_ok();
-            }
-        }
-        drop((give, turn));
-        match thread.await {
-            Ok(computed) => computed.map_err(Error::Graph),
-            Err(end) => std::panic::resume_unwind(end.into_panic()),
-        }
+        let (turn, mut pairs) = run::stream(self.job, sql::load(PAIRS)?, &params, PAIRS).await?;
+        let taken = edges.take(&mut pairs).await;
+        taken.map_err(run::failed(PAIRS))?;
+        drop(turn);
+        edges.end().await.map_err(Error::Graph)
     }
 
     /// Writes the row of the run, after a proof that this session still holds the lock.
@@ -590,32 +573,6 @@ struct Wanted(Arc<AtomicBool>);
 impl Drop for Wanted {
     fn drop(&mut self) {
         self.0.store(false, Ordering::Relaxed);
-    }
-}
-
-/// The edges as the engine sends them.
-struct Arriving {
-    chunks: mpsc::Receiver<Vec<Edge>>,
-    chunk: std::vec::IntoIter<Edge>,
-    left: usize,
-}
-
-impl Iterator for Arriving {
-    type Item = Edge;
-
-    fn next(&mut self) -> Option<Edge> {
-        loop {
-            if let Some(edge) = self.chunk.next() {
-                self.left = self.left.saturating_sub(1);
-                return Some(edge);
-            }
-            self.chunk = self.chunks.blocking_recv()?.into_iter();
-        }
-    }
-
-    /// The count of the graph: its memory is reserved once.
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        (self.left, None)
     }
 }
 

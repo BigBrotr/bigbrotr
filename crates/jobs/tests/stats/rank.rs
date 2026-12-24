@@ -9,9 +9,11 @@ use bigbrotr_core::rank::Stop;
 use bigbrotr_jobs::graph::{self, Outcome, View};
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 use bigbrotr_jobs::stats::run::Session;
+use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::ops::{compact, doctor};
 
 use crate::graph::direct_at;
+use crate::rebuild::{rig as whole_rig, trigger};
 use crate::rig::{D, DAY, Ev, ONE, Rig, T, after, hex32};
 
 const NONE: u64 = u64::MAX;
@@ -84,6 +86,14 @@ fn pairs(edges: &[String]) -> Vec<(&str, &str)> {
     edges.iter().map(|e| e.split_once(' ').unwrap()).collect()
 }
 
+/// The keys whose every event that came up to `cut` and that every reader may see is a group message, from the record.
+fn one_time(cut: i32) -> String {
+    format!(
+        "SELECT lower(hex(pubkey)) FROM events FINAL WHERE ins <= {cut} AND kind NOT IN (4, 78, 1059, 30078) \
+         GROUP BY pubkey HAVING countIf(kind != 445) = 0"
+    )
+}
+
 /// The scores by the text of docs/spec/statistics.md#rank: s uniform over the seeds, r = s, then 0.85 of each score
 /// evenly over its follows, and the rest and the scores of the keys that follow nobody back to the seeds, until the
 /// scores together move by less than 10^-8.
@@ -141,10 +151,11 @@ fn scaled(score: f64, n: f64, most: f64) -> u8 {
 /// A follows B, C twice, D, H, and values that are no key; B and A follow each other, and B follows C, which has no list;
 /// D follows E, whose newest list is empty; H has a list at `meta`; R, S and U follow each other in a ring and nobody
 /// else knows them; O has a list of 2024. On the next day comes a first list of F, a second one of G, a list of B that is
-/// older than the one it has, and there is a list of A dated after the cut.
+/// older than the one it has, and there is a list of A dated after the cut. U also follows W, a key with a gift wrap and a
+/// group message alone up to the second day, when it signs a note, and V, a key with a gift wrap alone.
 fn events() -> [Vec<Ev>; 2] {
     let [a, b, c, d, e, f, g, h] = keys8();
-    let [r, s, u, o] = [0xa1, 0x02, 0xb3, 0x7f].map(|first| hex32(first, 9));
+    let [r, s, u, o, w, v] = [0xa1, 0x02, 0xb3, 0x7f, 0x4c, 0x4d].map(|first| hex32(first, 9));
     let id = |n: u64| hex32(0x40, n);
     let old = T - 400 * DAY;
     let first = vec![
@@ -170,7 +181,13 @@ fn events() -> [Vec<Ev>; 2] {
             .level("meta"),
         Ev::new(3, &r, T + 17, &id(8), D).tag(&["p", &s]),
         Ev::new(3, &s, T + 18, &id(9), D).tag(&["p", &u]),
-        Ev::new(3, &u, T + 19, &id(10), D).tag(&["p", &r]),
+        Ev::new(3, &u, T + 19, &id(10), D)
+            .tag(&["p", &r])
+            .tag(&["p", &w])
+            .tag(&["p", &v]),
+        Ev::new(1059, &w, T + 24, &id(17), D).tag(&["p", &a]),
+        Ev::new(445, &w, T + 25, &id(18), D),
+        Ev::new(1059, &v, T + 26, &id(19), D).tag(&["p", &a]),
         Ev::new(3, &o, old, &id(11), D).tag(&["p", &b]),
         // Arrives on the insert day of the cut with a date after it.
         Ev::new(3, &a, T + DAY + 5, &id(12), D)
@@ -187,6 +204,7 @@ fn events() -> [Vec<Ev>; 2] {
         Ev::new(3, &g, T + DAY + 31, &id(21), D + 1).tag(&["p", &f]),
         Ev::new(3, &b, T + 1, &id(22), D + 1).tag(&["p", &d]),
         Ev::new(1, &b, T + DAY + 32, &id(23), D + 1),
+        Ev::new(1, &w, T + DAY + 33, &id(24), D + 1),
     ];
     [first, next]
 }
@@ -198,8 +216,10 @@ fn keys8() -> [String; 8] {
 
 // Property: a run equals the ranking of the section at its cut: the scores, the scale, the positions (equal scores by
 // key), the node numbers in byte order, the followers and the counts of each key, and what its row says of the graph.
-// Another day of lists, with a late version, changes no run at the cut before it. Source of truth: `reference` and
-// `scaled` over the edges of `direct_at`, the lists of `events`, and counts by hand.
+// A one-time key at the cut is no node, and a follow of it no edge; with its first note it is one, and a key with a gift
+// wrap alone is one, as a key with no event is: the ranking tells nobody of a restricted event. Another day of lists,
+// with a late version, changes no run at the cut before it. Source of truth: `reference` and `scaled` over the edges of
+// `direct_at` less those to the `one_time` keys, the lists of `events`, and counts by hand.
 #[tokio::test]
 async fn rank_equals_reference() {
     let rig = Rig::new().await;
@@ -215,7 +235,12 @@ async fn rank_equals_reference() {
 
     for (cut, listed, aged) in [(D, 9, 1), (D + 1, 10, 1)] {
         let edges = rig.read(&direct_at(cut)).await;
-        let edges = pairs(&edges);
+        let one_time = rig.read(&one_time(cut)).await;
+        assert_eq!(one_time.len(), usize::from(cut == D));
+        let mut edges = pairs(&edges);
+        let declared = edges.len();
+        edges.retain(|(_, to)| !one_time.iter().any(|key| key == to));
+        assert_eq!(edges.len(), declared - one_time.len());
         let expected = reference(&edges, &seeds);
         let run = run(&rig, &view(&seeds), cut).await;
 
@@ -311,6 +336,60 @@ async fn rank_at_past_cut() {
     assert_ne!(keys(&rig, newest).await, expected);
 }
 
+// Property: a follow list with a deletion request keeps its follows. Lowered by `prune --marked --to meta` it names nobody
+// from the rebuild on: its author follows no one, the list before it does not come back, and a key that it alone named
+// is no node. The run of its cut stands until the next cut, and the next list of the author counts again. Source of
+// truth: the lists written here, by hand (docs/spec/statistics.md#rank, "The graph").
+#[tokio::test]
+async fn a_lowered_list_follows_nobody() {
+    let rig = whole_rig().await;
+    let [a, b, c, d, ..] = keys8();
+    let id = |n: u64| hex32(0x40, n);
+    let view = view(std::slice::from_ref(&d));
+    // The followers of each key, then what the run says of its graph: listed, dangling, edges.
+    let graph = async |run: u32| {
+        let of_run = format!(
+            "SELECT lower(hex(pubkey)), followers FROM rank WHERE run = {run} ORDER BY pubkey"
+        );
+        let says = format!("SELECT listed, dangling, edges FROM rank_runs WHERE run = {run}");
+        [rig.read(&of_run).await, rig.read(&says).await].concat()
+    };
+    let [of_a, of_b, of_c, of_d] =
+        [(&a, 1), (&b, 1), (&c, 1), (&d, 0)].map(|(key, n)| format!("{key} {n}"));
+    let list = |author: &str, at: u64, n: u64, day: i32| Ev::new(3, author, at, &id(n), day);
+    rig.write(&[
+        list(&d, T, 1, D).tag(&["p", &a]),
+        list(&a, T, 2, D).tag(&["p", &b]).tag(&["p", &c]),
+        list(&a, T + 10, 3, D).tag(&["p", &b]),
+        Ev::new(5, &a, T + 20, &id(4), D).tag(&["e", &id(3)]),
+    ])
+    .await;
+    rig.run(D).await;
+    let first = run(&rig, &view, D).await;
+    let whole = [&of_b, &of_a, &of_d, "2 1 2"];
+    assert_eq!(graph(first).await, whole);
+
+    let lowered = hex::decode(id(3)).unwrap().try_into().unwrap();
+    rig.db
+        .lower_to(&[bigbrotr_core::EventId(lowered)], Poorer::Meta)
+        .await;
+    rig.ch(
+        "INSERT INTO prune_log VALUES (8, now64(3), 'level', '{\"marked\":true,\"to\":\"meta\"}', ['events'], 'done', \
+         3, 1, now64(3))",
+    )
+    .await;
+    assert!(trigger(&rig, D).await.is_some());
+    assert_eq!(due(&rig, &view).await, None);
+    let second = run(&rig, &view, D).await;
+    assert_eq!(graph(second).await, [&of_a, &of_d, "1 1 1"]);
+
+    rig.write(&[list(&a, T + DAY, 5, D + 1).tag(&["p", &c])])
+        .await;
+    rig.run(D + 1).await;
+    let third = run(&rig, &view, D + 1).await;
+    assert_eq!(graph(third).await, [&of_a, &of_d, &of_c, "2 1 2"]);
+}
+
 /// Rows of `list_span` for authors with one list each: the follower and what it follows.
 async fn lists(rig: &Rig, lists: &[(String, Vec<String>)]) {
     for (n, (author, follows)) in lists.iter().enumerate() {
@@ -331,9 +410,12 @@ async fn lists(rig: &Rig, lists: &[(String, Vec<String>)]) {
     }
 }
 
-/// The insert day `D` in both tables that a run reads.
+/// The tables of the day job that a run reads.
+const READS: [&str; 3] = ["list_span", "author_kind", "author_counts"];
+
+/// The insert day `day` in each of `READS`.
 async fn day_done(rig: &Rig, day: i32) {
-    for table in ["list_span", "author_counts"] {
+    for table in READS {
         rig.checkpoint(table, day, "ok").await;
     }
 }
@@ -482,10 +564,9 @@ async fn the_two_newest_runs_are_kept() {
     // A rebuild needs a closed insert day, and an event gives one.
     let note = Ev::new(1, &cycle[0].0, T + 1, &hex32(0x41, 1), D);
     rig.write(&[note]).await;
-    let tables = ["list_span", "author_counts"];
     let rebuilt = Box::pin(rebuild::run(
         rig.job(),
-        &tables,
+        &READS,
         Removed::Keep,
         after(D),
         ONE,
@@ -546,22 +627,23 @@ async fn no_run_on_a_held_table() {
     lists(&rig, &cycle).await;
     day_done(&rig, D).await;
     let view = view(&[cycle[0].0.clone()]);
-    for lock in ["rank", "day:list_span", "day:author_counts"] {
+    let locks = READS.map(|table| format!("day:{table}"));
+    for lock in locks.iter().map(String::as_str).chain(["rank"]) {
         let other = session(&rig).await;
         assert!(other.try_lock(lock).await.unwrap());
         assert_eq!(run_k(&rig, &view, D, ONE).await, None, "{lock}");
         other.unlock(lock).await.unwrap();
     }
     assert_eq!(run_k(&rig, &view, D + 1, ONE).await, None);
-    rig.checkpoint("author_counts", D - 1, "ok").await;
-    assert_eq!(
-        due(&rig, &view).await,
-        Some(D - 1),
-        "the day that both hold"
-    );
-    rig.checkpoint("author_counts", D, "rebuilding").await;
-    assert_eq!(due(&rig, &view).await, None);
-    assert_eq!(run_k(&rig, &view, D, ONE).await, None);
+    for table in READS {
+        rig.checkpoint(table, D - 1, "ok").await;
+        let cut = due(&rig, &view).await;
+        assert_eq!(cut, Some(D - 1), "the day that all of them hold: {table}");
+        rig.checkpoint(table, D, "rebuilding").await;
+        assert_eq!(due(&rig, &view).await, None, "{table}");
+        assert_eq!(run_k(&rig, &view, D, ONE).await, None, "{table}");
+        rig.checkpoint(table, D, "ok").await;
+    }
     assert_eq!(rig.read("SELECT count() FROM rank_runs").await, ["0"]);
 }
 

@@ -1,0 +1,27 @@
+{
+  "format": "bigbrotr.rank_estimate/1",
+  "meaning": "The personalized PageRank from this one key, estimated by walks over the graph of the run: the median relative error of a score is 0.5% at 0.001 or more and 5.4% from 0.00001 (measured on the test corpus graph).",
+  "from": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+  "run": {
+    "run": 412,
+    "as_of": "2026-12-09",
+    "nodes": 6728225,
+    "edges": 50676898
+  },
+  "walks": 1000000,
+  "visits": 6657805,
+  "items": [
+    {
+      "pubkey": "3bf0c63fcb93463407af97a5e5ee64fa883d107ef9e558472c4eb9aaaefa459d",
+      "position": 1,
+      "rank": 100,
+      "score": 0.1783
+    },
+    {
+      "pubkey": "82341f882b6eabcd2ba7f1ef90aad961cf074af15b9ef44a09f9d2a8fbfbe6a2",
+      "position": 2,
+      "rank": 78,
+      "score": 0.0094
+    }
+  ]
+}
