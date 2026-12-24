@@ -86,11 +86,11 @@ pub struct ColdBytes {
     /// The total reached its quota, or a row did not fit in it, and it is not yet below 3/4 of it: no new history
     /// permit, the cold buffers go out without their wait, and a new cold row keeps its permit.
     pub hold: bool,
-    /// Per relay with one, the `pinned` time of its live cursor in Unix ms: the receive time of its oldest cold row
-    /// not yet acknowledged (docs/spec/data.md#postgresql); none in the bulk lane, whose rows no live cursor covers. It changes only when the epoch that writes it is
-    /// acknowledged, so it is the value of the cursor row, never one that a crash before the commit would lose; at the
-    /// open of the writer, the times that a run which stopped without writing its cold rows left
-    /// (docs/spec/collect.md#start-stop-crash). Collect copies it into `relay_status.pinned` (docs/spec/flow.md#status).
+    /// Per relay with one, the receive time of its oldest cold row not yet acknowledged, Unix ms. It changes only with
+    /// an acknowledgement. In the live lane it is the `pinned` time of its live cursor (docs/spec/data.md#postgresql),
+    /// never one that a crash before the commit would lose; at the open of the writer, the times that a run which
+    /// stopped without writing its cold rows left (docs/spec/collect.md#start-stop-crash). Collect copies that one into
+    /// `relay_status.pinned` (docs/spec/flow.md#status). No live cursor covers the rows of the bulk lane.
     pub pinned: HashMap<RelayId, i64>,
 }
 
@@ -364,15 +364,25 @@ impl Cold {
         }
     }
 
-    /// No row can go out before the other lane acknowledges a body: the buffers are empty, and every row left waits for
-    /// one, or for a row that does.
+    /// The other lane has a body that a row left here waits for, and no other row can go out: the buffers are empty, and
+    /// every sighting waits.
     pub(crate) fn only_waits(&self) -> bool {
+        let waits = |w: &Waiting| self.bodies.elsewhere(self.lane, &w.row.id);
+        let deletes = || {
+            self.held
+                .values()
+                .flatten()
+                .any(|h| matches!(h, Held::Move(c, _) if self.body_elsewhere(c)))
+        };
         self.buffers.is_empty()
-            && !self.waiting.is_empty()
-            && self
-                .waiting
-                .iter()
-                .all(|w| self.bodies.elsewhere(self.lane, &w.row.id))
+            && self.waiting.iter().all(waits)
+            && (!self.waiting.is_empty() || deletes())
+    }
+
+    /// The other lane has not acknowledged the body of a `wanted` row that `c` deletes.
+    fn body_elsewhere(&self, c: &CursorMove) -> bool {
+        self.bodies
+            .any_elsewhere(self.lane, c.wanted.iter().map(|id| &id.0))
     }
 
     /// A session row, and the change of its relay's live `pos` that goes into the same epoch. A final row waits while
@@ -420,14 +430,17 @@ impl Cold {
     }
 
     /// A cursor move: it waits behind the held rows of its relay that move its cursor, so it never lands before the
-    /// final row that it follows (docs/spec/flow.md#move-order). A move that deletes `wanted` rows also waits for every cold row of its
-    /// relay sent before it: the `neg` sighting that replaces a `wanted` row may be one, so a crash in between would
-    /// lose the announcement (docs/spec/collect.md#nip77).
+    /// final row that it follows (docs/spec/flow.md#move-order). A move that deletes `wanted` rows also waits for every
+    /// cold row of its relay sent before it, and for each body of its ids that the other lane has not acknowledged: the
+    /// `neg` sighting that replaces a `wanted` row may be one, or the row is the only trace of the body, so a crash in
+    /// between would lose the announcement (docs/spec/collect.md#nip77).
     pub fn cursor(&mut self, open: &mut Epoch, c: CursorMove) {
         // Every cold row in a buffer now was sent before the move.
         let deletes = !c.wanted.is_empty();
         let before = if deletes { self.sent } else { 0 };
-        if self.holds(c.relay, c.stream) || (deletes && self.relays.contains_key(&c.relay)) {
+        if self.holds(c.relay, c.stream)
+            || (deletes && (self.relays.contains_key(&c.relay) || self.body_elsewhere(&c)))
+        {
             self.held
                 .entry(c.relay)
                 .or_default()
@@ -476,6 +489,7 @@ impl Cold {
         // The receive time of the oldest cold row of each relay, and the number of its first.
         let pinned = self.least(|s| s.oldest_ms, |w| w.row.first_seen);
         let first = self.least(|s| s.first, |w| w.sent);
+        let (bodies, lane) = (&self.bodies, self.lane);
         self.held.retain(|relay, queue| {
             // The cursors of the rows that stay: a later row that moves one of them stays too.
             let mut waiting: Vec<Stream> = Vec::new();
@@ -484,7 +498,10 @@ impl Cold {
                 let wait = streams.iter().any(|m| waiting.contains(m))
                     || match &next {
                         Held::Final(s, ..) => pinned.get(relay).is_some_and(|&p| p <= s.ended_ms),
-                        Held::Move(_, before) => first.get(relay).is_some_and(|n| n < before),
+                        Held::Move(c, before) => {
+                            first.get(relay).is_some_and(|n| n < before)
+                                || bodies.any_elsewhere(lane, c.wanted.iter().map(|id| &id.0))
+                        }
                     };
                 if wait {
                     waiting.extend(streams);
@@ -500,17 +517,16 @@ impl Cold {
         });
         // A crash loses the cold rows of history with the final rows that wait for them, so their windows are asked
         // again: only the live rows need the time from which a live cursor holds.
-        if self.lane == Lane::Bulk {
-            return;
-        }
-        for (&relay, &p) in &pinned {
-            if self.pinned.get(&relay) != Some(&p) {
-                open.push_cursor(live(relay, Change::Keep, Change::Set(p)));
+        if self.lane == Lane::Live {
+            for (&relay, &p) in &pinned {
+                if self.pinned.get(&relay) != Some(&p) {
+                    open.push_cursor(live(relay, Change::Keep, Change::Set(p)));
+                }
             }
-        }
-        for &relay in self.pinned.keys() {
-            if !pinned.contains_key(&relay) {
-                open.push_cursor(live(relay, Change::Keep, Change::Clear));
+            for &relay in self.pinned.keys() {
+                if !pinned.contains_key(&relay) {
+                    open.push_cursor(live(relay, Change::Keep, Change::Clear));
+                }
             }
         }
         self.pinned = pinned;

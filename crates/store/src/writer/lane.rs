@@ -178,9 +178,20 @@ impl Bodies {
 
     /// Whether a sighting of `id` in `lane` must wait: the other lane has the body and has not acknowledged it.
     pub(crate) fn elsewhere(&self, lane: Lane, id: &[u8; 32]) -> bool {
-        let hash = self.hash(id);
+        self.any_elsewhere(lane, std::iter::once(id))
+    }
+
+    /// `elsewhere` of one of `ids`.
+    pub(crate) fn any_elsewhere<'a>(
+        &self,
+        lane: Lane,
+        mut ids: impl Iterator<Item = &'a [u8; 32]>,
+    ) -> bool {
         let sent = self.sent(lane.other());
-        sent.open.contains(&hash) || sent.flight.contains(&hash)
+        ids.any(|id| {
+            let hash = self.hash(id);
+            sent.open.contains(&hash) || sent.flight.contains(&hash)
+        })
     }
 
     /// Changes at each acknowledgement of the lane beside `lane`.
