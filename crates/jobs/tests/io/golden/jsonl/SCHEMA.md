@@ -161,6 +161,20 @@ One row per event id. Files: `events/month=YYYY-MM/part-NNNN.jsonl.zst`.
 | `content` | VARCHAR | The content. |
 | `sig` | VARCHAR | Signature, lower-case hex. |
 
+## requests
+
+One row per request to delete (kind 5) or to vanish (kind 62) that is no row of `events`, because the filter leaves it out, and that names an event of the filter: a mark rests on it. Files: `requests/part-NNNN.jsonl.zst`.
+
+| Column | Type | Meaning |
+|---|---|---|
+| `id` | VARCHAR | Event id, lower-case hex. |
+| `pubkey` | VARCHAR | Public key of the author, lower-case hex. |
+| `created_at` | UBIGINT | The time the author wrote, Unix seconds, as signed: any value up to 2^64 - 1. |
+| `kind` | USMALLINT | Event kind. |
+| `tags` | VARCHAR[][] | The tags. |
+| `content` | VARCHAR | The content. |
+| `sig` | VARCHAR | Signature, lower-case hex. |
+
 ## sightings
 
 One row per event, relay URL, method, access and import run: when that copy was seen first. Files: `sightings/month=YYYY-MM/part-NNNN.jsonl.zst`.

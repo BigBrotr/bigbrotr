@@ -9,6 +9,7 @@ mod fixture;
 mod format;
 mod import;
 mod keep;
+mod pages;
 mod presence;
 mod prune;
 mod recipes;

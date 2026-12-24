@@ -2,15 +2,15 @@
 # v1.0 exit, row 18 of docs/EXIT.md#v1.0: import at size. The export folder of the size data set
 # (docs/spec/flow.md#size-data-set: the staging record after row 2, topped up by the event generator, at least 1 G
 # events, start value) imported with `import` into an empty installation (docs/spec/data.md#import,
-# docs/spec/api.md#reference-analyses). The empty installation is the install folder /work/staging/import (its own
-# Compose project); the export folder lies inside it, at /work/staging/import/size-export, because the `cli` container
+# docs/spec/api.md#reference-analyses). The empty installation is the install folder /data/staging/import (its own
+# Compose project); the export folder lies inside it, at /data/staging/import/size-export, because the `cli` container
 # sees only the install folder (docs/spec/cli.md#import). Two modes:
 #   sh tests/acceptance/v1.0-import.sh start   runs the import, under tmux or systemd-run: checks that the installation
 #                                              holds no event and runs no collect, writes RUN_COMMIT (the label
 #                                              org.opencontainers.image.revision of the BigBrotr image that
 #                                              $INSTALL/compose.yaml pins: the build that imports), the start and end
 #                                              time and the exit code of `./bigbrotr import size-export` into
-#                                              the run folder /work/staging/run-import, and every 60 s
+#                                              the run folder /data/staging/run-import, and every 60 s
 #                                              "<unix s> <bytes>" of its data folder to disk.tsv
 #   sh tests/acceptance/v1.0-import.sh         the check, after the import
 # Pass values:
@@ -38,9 +38,9 @@ ACC_NAME=v1.0-import
 # shellcheck source=tests/acceptance/lib.sh
 . tests/acceptance/lib.sh
 need "docker compose" duckdb jq
-INSTALL=/work/staging/import
+INSTALL=/data/staging/import
 EXPORT=$INSTALL/size-export
-RUN_LOG=/work/staging/run-import
+RUN_LOG=/data/staging/run-import
 name=$ACC_NAME
 fail() { acc_fail "$@"; }
 [ -x "$INSTALL/bigbrotr" ] || fail "no installation at $INSTALL ($INSTALL/bigbrotr): the empty installation of the row does not exist yet"

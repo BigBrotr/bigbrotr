@@ -1,7 +1,7 @@
 #!/bin/sh
 # v0.3 exit, rows 1 and 11 of docs/EXIT.md#v0.3: 65 minutes of `collect` and `census` on every relay of the registry,
 # on the staging stack (project bigbrotr-staging; the run replaces the soak for its time). STAGING is its install
-# folder (default /work/staging/current when it holds a compose.yaml, else /work/staging); the script reads the
+# folder (default /data/staging/current when it holds a compose.yaml, else /data/staging); the script reads the
 # engines through it, as admin with its secrets/ch_admin (lib.sh ch and pg). Two modes:
 #   sh tests/acceptance/v0.3-run.sh start   when the run starts, under tmux or systemd-run: a new run folder $RUN_LOG
 #                                           with RUN_START (Unix ms), RUN_COMMIT (the label
@@ -102,9 +102,9 @@ ACC_NAME=v0.3-run
 . tests/acceptance/lib.sh
 need docker "docker compose" jq curl python3 awk df git
 if [ -z "${STAGING:-}" ]; then
-  STAGING=/work/staging; [ -e /work/staging/current/compose.yaml ] && STAGING=/work/staging/current
+  STAGING=/data/staging; [ -e /data/staging/current/compose.yaml ] && STAGING=/data/staging/current
 fi
-RUN_LOG=${RUN_LOG:-/work/staging/run-v0.3}
+RUN_LOG=${RUN_LOG:-/data/staging/run-v0.3}
 export RUN_LOG STAGING
 ORACLE=tests/acceptance/oracle/oracle.py
 # cid SERVICE: the container of a staging service.

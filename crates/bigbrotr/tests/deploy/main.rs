@@ -4,7 +4,7 @@
 //! is the pinned one, and a command that a test runs in a container reads no stdin. Each file is read as text here; the
 //! sources of truth are the spec rules each test names. The staging installer and its restore drill: install.rs. The image and the static binary that the Dockerfile builds: image.rs; the guard of its release tests:
 //! release.rs; the system logs of the release ClickHouse: logs.rs; the health check of PostgreSQL: postgres.rs; the
-//! `cli` service of an install folder: cli.rs, and the paths that `import` and `export` take in it: io.rs; the files
+//! `cli` service of an install folder: cli.rs, `./bigbrotr` and the service `reader`: reader.rs, and the paths that `import` and `export` take in it: io.rs; the files
 //! that `config env` generates: config_env.rs, and on real containers: generated.rs; the completion scripts:
 //! completions.rs; the folder that `init` writes, with its wrapper: init.rs; the release compose.yaml, and its stack on
 //! real containers: stack.rs, how an edit reaches its roles: apply.rs, its backup on a
@@ -34,8 +34,10 @@ mod init;
 mod install;
 mod io;
 mod logs;
+mod moves;
 mod network;
 mod postgres;
+mod reader;
 mod release;
 mod security_run;
 mod serve;

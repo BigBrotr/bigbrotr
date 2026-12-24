@@ -77,7 +77,7 @@ pub(crate) fn references() -> Vec<Reference> {
     let mut candidate = upgraded();
     (candidate.from, candidate.to) = ("0.3.0".into(), Some(build.into()));
     (candidate.candidate, candidate.backup) = (true, None);
-    candidate.source = Some(format!("/work/{}", "a".repeat(80)));
+    candidate.source = Some(format!("/run/bigbrotr/{}", "a".repeat(80)));
     candidate.kept = Some("compose.yaml.0.3.0".into());
     for image in &mut candidate.images {
         image.pinned = false;

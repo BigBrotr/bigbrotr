@@ -12,7 +12,7 @@
 #        the image that serve runs, docs/spec/code.md#artefacts), then "<id> <ms> <http status>" per id. Never run it on
 #        this VM.
 #   sh tests/acceptance/v1.0-disks-cold.sh                       here, after the owner copied the run into
-#        /work/staging/disks: cold.tsv names its commit and holds at least 1,000 timed ids. v1.0-disks.sh judges the
+#        /data/staging/disks: cold.tsv names its commit and holds at least 1,000 timed ids. v1.0-disks.sh judges the
 #        commit and computes and judges the p95 (at most 200 ms).
 # Tools: docker compose, curl, awk, sudo on the target-disk host.
 set -eu
@@ -53,11 +53,11 @@ if [ "${1:-}" = probe ]; then
       "http://127.0.0.1:7070/v1/events/$id" < /dev/null | awk '{ printf "%s %.1f %s\n", $1, $2 * 1000, $3 }' >> "$out/cold.tsv"
     n=$((n + 1))
   done < "$out/ids.txt"
-  echo "$ACC_NAME: $n ids timed into $out/cold.tsv; copy it into /work/staging/disks on the development VM"
+  echo "$ACC_NAME: $n ids timed into $out/cold.tsv; copy it into /data/staging/disks on the development VM"
   exit 0
 fi
 
-f=/work/staging/disks/cold.tsv
+f=/data/staging/disks/cold.tsv
 test -s "$f" || acc_fail "no $f: run 'sh tests/acceptance/v1.0-disks-cold.sh probe <install folder>' on the target-disk host and copy cold.tsv here"
 c=$(sed -n '1s/^#commit \([0-9a-f]*\)$/\1/p' "$f")
 echo "$c" | grep -qxE '[0-9a-f]{40}' || acc_fail "the first line of $f is not '#commit <sha>': run the probe of this version of the script"

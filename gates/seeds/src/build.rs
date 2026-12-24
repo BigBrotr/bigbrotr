@@ -82,7 +82,7 @@ pub struct Args {
     #[arg(long, required_unless_present = "self_test")]
     out: Option<PathBuf>,
     /// The install folder of the staging instance, for the header
-    #[arg(long, default_value = "/work/staging")]
+    #[arg(long, default_value = "/data/staging")]
     staging: String,
     /// The bigbrotr version that staging runs, for the header
     #[arg(long = "bigbrotr-version", required_unless_present = "self_test")]

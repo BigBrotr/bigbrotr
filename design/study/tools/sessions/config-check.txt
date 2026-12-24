@@ -36,7 +36,8 @@ publication
   effect    census publishes NIP-66: no
 note        encrypted content is not stored;
             to keep it: encrypted = "full" in [collect.kinds]
-setup       backup none {dim}·{/} notify off {dim}·{/} heartbeat off
+setup       backup none {dim}·{/} notify off {dim}·{/} heartbeat off {dim}·{/} ranking off: set [rank]
+            seeds, for example your own key
             how: https://bigbrotr.com/docs/0.5/setup
 files       .env generated block matches
             bind sources under ./data owned by uid 1000
@@ -49,23 +50,23 @@ $ bigbrotr config check
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
   keep kind 7, so every audit downloads those bodies again to drop them;
   consider "meta" (about 42 B per event)
-file        hash 5be091c2 {dim}·{/} not applied: collect, census
+file        hash 5be091c2 {dim}·{/} not applied: collect, census, serve
             collect has run since 2027-11-02 08:14 UTC
 changes since the last bigbrotr config env
-  collect.kinds."5"           meta → lean                 bigbrotr.toml:22
-      new and imported events of kind 5 are stored with tags and signature
-      rows already stored stay meta. To make them lean:
+  collect.kinds."5"           meta → full                 bigbrotr.toml:22
+      new and imported events of kind 5 are stored full
+      rows already stored stay meta. To make them full:
         bigbrotr refetch --kinds 5
       it asks the relays that served each id; an id that no relay serves any
       more stays meta
       then maintain rebuilds deletion, facet_day, facet_month
-  collect.kinds."30023"       lean → full                 bigbrotr.toml:21
-      new and imported events of kind 30023 are stored full
-      rows already stored stay lean. To make them full:
+  collect.kinds."30023"       meta → lean                 bigbrotr.toml:21
+      new and imported events of kind 30023 are stored with tags and signature
+      rows already stored stay meta. To make them lean:
         bigbrotr refetch --kinds 30023
       it asks the relays that served each id; an id that no relay serves any
-      more stays lean
-      then maintain rebuilds facet_month
+      more stays meta
+      then maintain rebuilds facet_day, facet_month
   collect.kinds.encrypted     full → lean                 line removed: default
       new events of kinds 4, 13, 445, 1059, 1234, 7374-7376, 10013, 17375,
       30024, 31234 are stored without content
@@ -81,7 +82,7 @@ changes since the last bigbrotr config env
 exposed
   pages, api    with a token only
 apply       bigbrotr config env && docker compose up -d
-            it restarts collect and census: live sockets close for a few
+            it restarts collect, census and serve: live sockets close for a few
             seconds, and the gap is fetched again as req
 filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
@@ -110,8 +111,8 @@ files       generated files stale
 [collect]
   relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
 [collect.kinds]
-  "30023"       full                                      bigbrotr.toml:21
-  "5"           lean                                      bigbrotr.toml:22
+  "30023"       lean                                      bigbrotr.toml:21
+  "5"           full                                      bigbrotr.toml:22
   "7"           skip                                      bigbrotr.toml:23
 [resources]
   memory        11GB                                      bigbrotr.toml:19

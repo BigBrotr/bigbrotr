@@ -166,7 +166,7 @@ sweep   = SWEEP merged PRs, or SWEEP_DAYS days with a merge, since the Close iss
           comment of a sweep or of the close pass (Sweep <target>:, Dogfood:, Simplify:, Tests:); the targets rotate:
           code, drift, rules, tests, ci. None while the close pass is due; with one worker (C = 1), only when no
           issue is READY.
-soak    = the staging instance exists (BB_STAGING, default /work/staging/current/bigbrotr.toml) and the Close issue
+soak    = the staging instance exists (BB_STAGING, default /data/staging/current/bigbrotr.toml) and the Close issue
           has no "Soak:" comment in the last SOAK_HOURS: the sweeper reads staging and opens one correctness issue
           per defect (docs/LOOP.md). None while fixes come first.
 The phase build (tools/project.json: "phase": {"name": "build", "through": "T"}; DECISIONS.md, "Build first, harden
@@ -193,8 +193,9 @@ bundle  = the issues in the lanes of the bundle, or with a section or file in co
 start   = every free worker takes the next READY item of that order; no worker slot is kept. A replan line has an
           issue of any stage up to T, needs no free worker and says no "claim". No study line: a study is parked.
 close   = none, also for a milestone with only its Close issue open; no record line. A stage of the build needs no
-          Close issue: the first open Close issue in stage order (the one of v1.0) holds the "CI:", "Soak:" and
-          "Sweep <target>:" comments, and the ci and soak lines are as above; with no open Close issue there is none.
+          Close issue: the first open Close issue in stage order (the one of v1.0) holds the "CI:" and "Sweep
+          <target>:" comments, and the ci line is as above; with no open Close issue there is none. No soak line: the
+          lead reads staging, by use, and writes what it finds as one issue for each theme.
 sweep   = on the rhythm above, counted on that Close issue; the targets are the two that keep the code lean, in turn:
           simplify (the sweeper target code), tests. Every other target, and the mutants, wait for the phase harden.
 current = the first line names the earliest stage with an open issue that is not parked: a milestone with only
@@ -223,7 +224,7 @@ JOIN = 3              # code files that two open PRs share before they are joine
 STARTABLE_DAYS = 3    # a choice
 SWEEP, SWEEP_DAYS = 25, 7   # merged PRs, or days with a merge, between two sweeps: choices
 SOAK_HOURS = 6        # hours between two soak passes: a choice
-STAGING = os.environ.get("BB_STAGING", "/work/staging/current/bigbrotr.toml")  # the soak instance (deploy.md#staging)
+STAGING = os.environ.get("BB_STAGING", "/data/staging/current/bigbrotr.toml")  # the soak instance (deploy.md#staging)
 DEFECT_HOURS, LAG_HOURS = 24, 48  # choices; LAG 6 -> 48 on 2026-12-19: a red hosted CI froze every start for 18 h while its fix was in flight
 TRIES, PAUSE = 3, 10  # a failed gh call: tries and seconds between them (choices)
 TARGETS = ("code", "drift", "rules", "tests", "ci")
@@ -939,7 +940,7 @@ def actions(rows, milestone, prof, now, close=None, comments=(), merged=0, restr
             out.append("  sweep   %s #%d  <- %d PRs merged in %d d since the last sweep or close pass" % (target, close["number"], merged, days))
         passes = [c.get("createdAt") for c in comments if (c.get("body") or "").startswith("Soak:") and c.get("createdAt")]
         hours = (now - stamp(max(passes))).total_seconds() / 3600 if passes else None
-        if soak and (hours is None or hours >= SOAK_HOURS):
+        if soak and not build and (hours is None or hours >= SOAK_HOURS):
             out.append("  soak    #%d  <- %s" % (close["number"], "no Soak: comment yet" if hours is None else
                                                  "%d h since the last Soak: comment" % hours))
     shown = {(milestone, m) for l in out if l.startswith("  record  ") for m in l.split("<- ")[1].split(" model=")[0].split(", ")}
@@ -1904,16 +1905,16 @@ def self_test():
     listed = [n for ns in json.load(open(os.path.join(ROOT, "tools", "subjects.json"))).values() for n in ns] if os.path.exists(os.path.join(ROOT, "tools", "subjects.json")) else []
     assert len(listed) == len(set(listed)), "an issue stands in one feature"
     assert not [n for n in set(subjects_of().values()) if "," in n], "a name with a comma cannot stand on a line Feature:"
-    print("--- the phase build: no close, record or study line; the ci and soak lines stay; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
+    print("--- the phase build: no close, record, soak or study line; the ci line stays; a due sweep names simplify and tests in turn; a replan line of any stage, with no claim")
     end = one(730, "Close v0.1", "v0.1", lab=["needs-owner"], createdAt="2025-12-01T00:00:00Z")
     swept = [{"body": p} for p in ("Dogfood: 0", "Simplify: 0", "Tests: 0", "Sweep drift: none")]
     more = dict(close=end, record=["backup"], report=True, merged=25, soak=True, restructure=True, early=[("v0.1", 730, ["walk"])], prof={"ci_signal": True})
     lean = lambda *last, **k: act(built([end, one(731, "Study: parked", "v0.1")]), build=True, comments=swept + [{"body": b} for b in last], **dict(more, **k))
     due = lambda target: "sweep   %s #730  <- 25 PRs merged in 0 d since the last sweep or close pass" % target
     assert act(built([end]), build=True, comments=[], **dict(more)) == lean() == [
-        "start   nothing  <- workers 2, 0 in flight", "ci      #730  <- a flaky train", due("simplify"), "soak    #730  <- no Soak: comment yet"], lean()
+        "start   nothing  <- workers 2, 0 in flight", "ci      #730  <- a flaky train", due("simplify")], lean()
     assert lean("Sweep simplify: 0")[2] == due("tests") and lean("Sweep simplify: 0", "Sweep tests: 0")[2] == due("simplify"), "the two targets, in turn"
-    assert [l.split()[0] for l in lean(merged=24)] == ["start", "ci", "soak"], "under the rhythm: no sweep line"
+    assert [l.split()[0] for l in lean(merged=24)] == ["start", "ci"], "under the rhythm: no sweep line"
     old = plan([end], set(), "v0.1", [], now, trusted={"o"}, stages=long)
     assert [l.split()[0] for l in act(old, comments=[], **dict(more))] == ["start", "close", "record", "ci", "soak", "record"] and \
         [l.split()[0] for l in act(old, comments=swept, **dict(more))] == ["start", "record", "ci", "sweep", "soak", "record"], "no phase build: as today"
@@ -1947,9 +1948,10 @@ def self_test():
         "the build is done: v1.0 has the open issues that are not parked; only parked issues: the first open milestone"
     closes = {"v1.0": final[6]}
     assert keeper(long, closes) == "v1.0" and keeper(long, {}) == "v0.1", "(a) no Close issue in a stage: the first open one, of v1.0, holds the comments"
-    assert act(rows, close=closes[keeper(long, closes)], soak=True, restructure=True, build=True)[1:] == ["soak    #796  <- no Soak: comment yet"], \
-        "(a) the soak line goes on, on the Close issue of v1.0"
-    assert act(rows, soak=True, restructure=True, build=True) == ["start   #790 (a), #791 (b)  <- workers 2, 0 in flight"], "(a) no open Close issue: no soak line"
+    assert act(rows, close=closes[keeper(long, closes)], soak=True, restructure=True, build=True)[1:] == [], \
+        "(a) no soak line in the build"
+    assert act(rows, close=closes[keeper(long, closes)], soak=True, restructure=True)[-1] == "soak    #796  <- no Soak: comment yet", \
+        "(a) after the build the soak goes on, on the Close issue of v1.0"
     assert next_row(long, "v0.3", closes, "v0.10") is None and next_row(long, "v0.3", {}, "v0.10") == "v1.0" and next_row(long, "v0.3", closes) == "v0.9", \
         "(a) the phase build: a stage up to v0.10 with no Close issue is planned, no plan line names it; no phase build: the row to plan, as today"
     dry = lambda **k: [l for l in render(built(final), "v0.3", ["a", "b", "c", "d", "zz"], long, **k).splitlines() if l.startswith("  dry")]

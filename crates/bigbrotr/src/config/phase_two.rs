@@ -2,7 +2,7 @@
 //! values in force that `config check` prints.
 
 use bigbrotr_core::Level;
-use bigbrotr_core::policy::{EPHEMERAL, KindClass};
+use bigbrotr_core::policy::EPHEMERAL;
 use bigbrotr_core::url::RelayUrl;
 use bigbrotr_jobs::io::keep::Limit;
 use bigbrotr_store::disk::AUTO_FLOOR;
@@ -22,8 +22,18 @@ impl File {
     pub(super) fn phase_two(&mut self, config: &Config, derived: &Derived, seeds: &Seeds) {
         let collects = config.collects();
         if !collects {
+            let why = if config.names_relays() {
+                "every kind is skip; census measures the relays of [collect] relays"
+            } else {
+                "relays = [] names no relay; the record holds what you import"
+            };
+            self.notes.push(format!("collect does not run: {why}"));
+        }
+        if derived.seeds_date.is_none() && config.census.canary.is_empty() {
             self.notes.push(
-                "collect does not run: every kind is skip; census measures the relays of [collect] relays".into(),
+                "this build has no seed list: the census proves its own network with your relays; [census] canary names \
+                 others"
+                    .into(),
             );
         }
         let sized = collects
@@ -86,11 +96,11 @@ impl File {
         {
             let message = format!(
                 "expected live traffic is about {} GB a month (estimate: {} copies a day, 2,500 B a copy, 30.4 days; \
-                 seed list {}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
+                 {}), above transfer_per_month = {} GB; live is never limited, so history gets no quota. \
                  Raise transfer_per_month or list fewer relays",
                 gb(live_month),
                 thousands(derived.load.copies_per_day),
-                derived.seeds_date,
+                Seeds::name(derived.seeds_date.as_deref()),
                 gb(cap),
             );
             self.warn("resources.transfer_per_month", "transfer", message);
@@ -147,12 +157,12 @@ impl File {
             return;
         }
         let parts = format!(
-            "{} GB of message pool, {} GB of dedupe map ({} events a day, seed list {}), {} GB of working memory \
+            "{} GB of message pool, {} GB of dedupe map ({} events a day, {}), {} GB of working memory \
              and the {} GB pool floor",
             gb(MESSAGE_POOL),
             gb(c.map_bytes),
             thousands(c.events_per_day),
-            derived.seeds_date,
+            Seeds::name(derived.seeds_date.as_deref()),
             gb(WORKING_MEMORY),
             gb(POOL_FLOOR),
         );
@@ -274,13 +284,13 @@ impl File {
         let last = fixes.pop().unwrap_or_default();
         format!(
             "memory = \"{}GB\" gives collect {} GB; with relays = \"discovered\" ({} active relays, {} events a day, \
-             seed list {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
+             {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
              history floor {HISTORY_FLOOR} × 576 KiB = {}. Write {}, or {last}",
             gb_short(derived.memory),
             gb(derived.split.collect),
             thousands(load.relays),
             millions(load.events_per_day),
-            derived.seeds_date,
+            Seeds::name(derived.seeds_date.as_deref()),
             gb(fixed),
             gb(MESSAGE_POOL),
             gb(c.map_bytes),
@@ -328,36 +338,29 @@ impl File {
                 self.warn(&key, "skip-refetch", message);
             }
         }
-        // Kinds 5 and 62 carry the deletion and vanish requests of the replaceable and addressable kinds kept.
-        let current: Vec<u16> = kinds
-            .kept()
-            .filter(|&k| {
-                matches!(
-                    bigbrotr_core::Kind(k).class(),
-                    Some(KindClass::Replaceable | KindClass::Addressable)
-                )
-            })
-            .take(9)
-            .collect();
-        let low: Vec<u16> = [5, 62]
+        // Kinds 5 and 62 carry the deletion and vanish requests of the events that the file stores.
+        let mut low: Vec<u16> = [5, 62]
             .into_iter()
-            .filter(|&k| kinds::rank(kinds.level(k)) < kinds::rank(Level::Lean))
+            .filter(|&k| kinds.level(k) != Level::Full)
             .collect();
-        if !current.is_empty() && !low.is_empty() {
-            let decides = kinds.decide(low[0]);
-            let kept = if current.len() <= 8 {
-                let list: Vec<String> = current.iter().map(u16::to_string).collect();
-                format!("replaceable or addressable kinds {}", list.join(", "))
+        low.sort_by_key(|&k| kinds::rank(kinds.level(k)));
+        if let Some(&lowest) = low.first().filter(|_| kinds.kept().next().is_some()) {
+            let decides = kinds.decide(lowest);
+            let why = if kinds.level(lowest) == Level::Lean {
+                "a request without its content proves nothing in another installation"
             } else {
-                "replaceable or addressable kinds".to_owned()
+                "deleted and vanished events show as live"
             };
-            let low_text: Vec<String> = low.iter().map(u16::to_string).collect();
-            let add: Vec<String> = low.iter().map(|k| format!("\"{k}\" = \"lean\"")).collect();
+            low.sort_unstable();
+            let add: Vec<String> = low.iter().map(|k| format!("\"{k}\" = \"full\"")).collect();
+            let what = match low[..] {
+                [5] => "deletion requests (kind 5)",
+                [62] => "vanish requests (kind 62)",
+                _ => "deletion and vanish requests (kinds 5 and 62)",
+            };
             let message = format!(
-                "{} keeps {kept} but not kind {} at lean or richer: deleted and vanished events show as live in \
-                 bb.current_*; add {}",
+                "{} does not keep the {what} whole: {why}; add {}",
                 decides.rule,
-                low_text.join(" and "),
                 add.join(" and "),
             );
             let f = Finding {

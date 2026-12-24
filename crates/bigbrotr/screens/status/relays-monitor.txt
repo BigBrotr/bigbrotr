@@ -1,6 +1,5 @@
 $ bigbrotr status relays
-This installation only measures relays: every kind is skip, so collect does not
-run. Nothing to do.
+Collect does not run: the file names no relay, or stores no kind. Nothing to do.
 waiting   2 hosts that refused
   relay.example.com · waits (rate limit) · 429 · ends in 12 min · 1 relay
   filter.example.org · refuses this installation · 403 · ends in 21 h 30 min

@@ -23,7 +23,7 @@
 # Printed, no pass value: per relay, the judged share, the lowest minutes, the pairs that came while the other socket
 # was down, and each reconnect of an oracle socket with its times.
 set -eu
-RUN_LOG=${RUN_LOG:-/work/staging/run65m}
+RUN_LOG=${RUN_LOG:-/data/staging/run65m}
 python3 tests/acceptance/oracle/oracle.py self-test > /dev/null
 test "$(grep -c '^wss\?://' config/tracer-relays.txt)" -eq 20
 python3 tests/acceptance/oracle/oracle.py check-live --log "$RUN_LOG/oracle" --min-covered 0.9 --min-seconds 3540

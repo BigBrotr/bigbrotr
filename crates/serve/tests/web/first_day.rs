@@ -399,7 +399,7 @@ async fn reads_no_relay() {
     };
     let home = read("/").await;
     for says in [
-        "holds imported events and reads no relay",
+        "holds imported data and asks no relay",
         "kind 1 (short text note) 3",
         "bb.event",
     ] {

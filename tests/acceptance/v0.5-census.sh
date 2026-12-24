@@ -1,5 +1,5 @@
 #!/bin/sh
-# v0.5 exit, row 5 of docs/EXIT.md#v0.5: the census on real relays, on the staging stack ($STAGING, default /work/staging,
+# v0.5 exit, row 5 of docs/EXIT.md#v0.5: the census on real relays, on the staging stack ($STAGING, default /data/staging,
 # project bigbrotr-staging; its install folder $STAGING_DIR, default $STAGING/current; the run folder $RUN, default
 # $STAGING/run-v0.5-census, outside the install folder), at most about 2 h (estimate) (docs/spec/census.md#exit-tests;
 # docs/EXIT.md#runs; docs/spec/deploy.md#staging). Compose in the install folder must resolve to the project
@@ -91,7 +91,7 @@
 # Tools: docker compose, docker, git, python3 with the module websockets (13 or later; Debian: python3-websockets),
 # awk, comm.
 set -eu
-STAGING=${STAGING:-/work/staging}
+STAGING=${STAGING:-/data/staging}
 RUN=${RUN:-$STAGING/run-v0.5-census}
 FAMILIES=tests/acceptance/data/families.tsv
 ACC_NAME=v0.5-census

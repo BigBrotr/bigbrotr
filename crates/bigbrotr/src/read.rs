@@ -295,7 +295,8 @@ pub(crate) fn with_core(
 
 /// The query core on the engines `ch` and `pg`, as the user of the URL.
 pub(crate) async fn open(ch: &str, pg: &str, config: &Config) -> Result<Query, ReadError> {
-    on(Store::connect(ch, pg).await?, pg, config).await
+    let store = Store::connect(ch, pg).await?.ending_dropped_reads();
+    on(store, pg, config).await
 }
 
 /// The query core on `store`, whose PostgreSQL is `pg`.

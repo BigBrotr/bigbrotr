@@ -28,6 +28,7 @@
 - [Questions and views](sql-questions.md)
 - [SQL recipes](sql-recipes.md)
 - [Reference analyses](reference-analyses.md)
+- [Bring your own data](bring-your-own-data.md)
 - [Ask with an AI agent (MCP)](mcp.md)
 
 # Reference
