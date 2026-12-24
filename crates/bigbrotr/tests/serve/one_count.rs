@@ -17,7 +17,7 @@ async fn shown(db: &TempDb, day: u16, events: u64, pairs: u64) {
     record::ch(db, &sql).await;
 }
 
-/// Property (`serve::sightings_are_one_count`, #2735, row 12): `status`, `/v1/status`, its page, `doctor` and `stats
+/// Property (#2735, row 12): `status`, `/v1/status`, its page, `doctor` and `stats
 /// summary` give one number of sightings with one day, whatever rows the table `sightings` has: the numbers here are none
 /// of its counts. Before the first closed day each says `not_yet`; an
 /// installation whose provenance was always off says `not_recorded`, never 0; a later day replaces the number and its
@@ -88,7 +88,7 @@ async fn sightings_are_one_count() {
         let of = |v: &&Value| v["name"] == "events_on_relays_total";
         let shown = summary["items"].as_array().unwrap().iter().find(of);
         let value = shown.and_then(|v| v["last"]["value"].as_f64());
-        assert_eq!(value, Some(f64::from(pairs)), "{summary}");
+        assert_eq!(value, json!(pairs).as_f64(), "{summary}");
     }
 
     let dead = format!("http://nobody@127.0.0.1:{}", closed_port());

@@ -29,8 +29,8 @@ pub const STALE_MS: i64 = 30_000;
 pub struct File {
     /// The path of `-c`.
     pub path: String,
-    /// The hash of its bytes, which only names it.
-    pub hash: String,
+    /// The hash of its bytes, which only names it; `None` when it cannot be read.
+    pub hash: Option<String>,
     /// The first error that `config check` finds in it.
     pub error: Option<String>,
     /// `None`: the file or the folder has an error, which `config check` names.

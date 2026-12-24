@@ -242,11 +242,13 @@ pub(crate) fn file(path: &Path) -> Option<applied::File> {
         return Some(applied::File {
             path: path.display().to_string(),
             error,
-            hash: checked.hash?,
+            hash: checked.hash,
             installed: Some(installed),
         });
     }
-    if !env::is_install_folder() || !env::is_own_file(&checked.text) {
+    // One that cannot be read, as while an editor saves it, is the file of the folder with an error.
+    let is_other = checked.hash.is_some() && !env::is_own_file(&checked.text);
+    if !env::is_install_folder() || is_other {
         return None;
     }
     let toml = env::Toml::of(&checked);
@@ -254,7 +256,7 @@ pub(crate) fn file(path: &Path) -> Option<applied::File> {
     Some(applied::File {
         path: path.display().to_string(),
         error,
-        hash: checked.hash?,
+        hash: checked.hash,
         installed: installed.map(|found| found.now()),
     })
 }

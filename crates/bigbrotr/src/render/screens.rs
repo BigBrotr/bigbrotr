@@ -473,6 +473,79 @@ fn a_detail_screen_starts_with_its_answer() {
     assert_eq!(found, ANSWERED.map(str::to_owned).into());
 }
 
+/// The documents that say how the installation is.
+const JUDGED: [&str; 8] = [
+    "bigbrotr.doctor/1",
+    "bigbrotr.status.backup/1",
+    "bigbrotr.status.census/1",
+    "bigbrotr.status.collect/1",
+    "bigbrotr.status.disk/1",
+    "bigbrotr.status.history/1",
+    "bigbrotr.status.relays/1",
+    "bigbrotr.status/1",
+];
+
+// screens::no_calm_beside_an_alert (#2735, rows 1 to 4). Property: with a verdict that is not `ok`, whatever rule gave
+// it and however calm the numbers of a screen are, each screen that says how the installation is starts with that
+// verdict and its reason, prints its way forward, and nowhere says that there is nothing to do; with `-q` too the
+// verdict stands first. Hostile: a value with a control character prints inert. Restricted: a verdict with no reason
+// and no way forward, as while maintain does not run, is as good as an alert. Source of truth: docs/spec/cli.md#judges.
+#[test]
+fn no_calm_beside_an_alert() {
+    let rules = crate::alerts::RULES.iter().map(|rule| ("fail", rule.name));
+    let others = [
+        ("warn", "RoleLate"),
+        ("fail", "SchemaRefused"),
+        ("starting", ""),
+        ("unknown", ""),
+    ];
+    let verdicts: Vec<Value> = rules
+        .chain(others)
+        .map(|(state, reason)| {
+            let (reason, fix) = match reason {
+                "" => (Value::Null, json!([])),
+                name => (
+                    json!(name),
+                    json!(["docker compose logs collect --tail 50"]),
+                ),
+            };
+            json!({ "state": state, "reason": reason, "value": "a \u{1b}[2J value", "fix": fix })
+        })
+        .collect();
+    let mut found = BTreeSet::new();
+    for screen in all() {
+        let format = screen.doc["format"].as_str().unwrap_or_default().to_owned();
+        if !JUDGED.contains(&&*format) {
+            continue;
+        }
+        for verdict in &verdicts {
+            let mut doc = screen.doc.clone();
+            doc["verdict"] = verdict.clone();
+            for quiet in [false, true] {
+                let text = screen.of(&doc, &Style { quiet, ..PIPE }).unwrap();
+                let name = screen.name;
+                let first = text.lines().next().unwrap();
+                let state = verdict["state"].as_str().unwrap();
+                assert!(
+                    first.starts_with(&format!("verdict\t{state}\t")),
+                    "{name}: {first}"
+                );
+                let reason = verdict["reason"].as_str().unwrap_or_default();
+                assert!(first.contains(reason), "{name}: {first}");
+                assert!(!text.contains('\u{1b}'), "{name}: {text:?}");
+                let calm = text.to_lowercase().contains("nothing to do");
+                assert!(!calm, "{name} is calm beside {first}: {text}");
+                let ways = verdict["fix"].as_array().unwrap().iter();
+                let printed =
+                    |way: &Value| text.contains(&format!("fix\t{}\n", way.as_str().unwrap()));
+                assert!(quiet || ways.clone().all(printed), "{name}: {text}");
+            }
+        }
+        found.insert(format);
+    }
+    assert_eq!(found, JUDGED.map(str::to_owned).into());
+}
+
 // Property: the command above each screen is one of this binary, with options that it has; the command of a screen of
 // the largest values can leave its arguments out. Source of truth: the command tree.
 #[test]

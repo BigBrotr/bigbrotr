@@ -559,7 +559,7 @@ impl View {
     pub fn compare(mut self, file: Option<File>, rows: &Rows) -> View {
         let doc = &mut self.doc;
         let Some(file) = file else { return self };
-        doc.config_hash = Some(file.hash);
+        doc.config_hash = file.hash;
         if file.error.is_some() {
             doc.config_error = file.error;
             doc.config_fix = Some(vec!["bigbrotr config check".to_owned()]);

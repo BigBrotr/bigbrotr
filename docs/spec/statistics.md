@@ -1545,7 +1545,7 @@ Release: v0.4; `relays_answered` v0.5
 | `not_recorded` | there are events and not one sighting: provenance was always off |
 | `not_read` | ClickHouse gave no answer in 1 s (start value) |
 
-A removal of whole months does not lower it, as no other sum of `seen_day` ([data.md#exact-counts](data.md#exact-counts)). Test: `serve::sightings_are_one_count`.
+A removal of whole months does not lower it, as no other sum of `seen_day` ([data.md#exact-counts](data.md#exact-counts)). Test: `one_count::sightings_are_one_count`.
 
 <a id="facet-month"></a>
 ### facet_month

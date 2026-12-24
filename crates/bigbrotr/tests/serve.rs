@@ -22,6 +22,8 @@ mod conformance;
 mod one_count;
 #[path = "common/record.rs"]
 mod record;
+#[path = "serve/relays.rs"]
+mod relays;
 #[path = "serve/token.rs"]
 mod token;
 

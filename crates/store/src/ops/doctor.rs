@@ -139,8 +139,8 @@ pub struct NotChecked {
 pub struct ConfigState {
     /// The path of the file, as `-c` names it.
     pub path: String,
-    /// The first 8 hex digits of the SHA-256 of its bytes.
-    pub hash: String,
+    /// The first 8 hex digits of the SHA-256 of its bytes; null when it cannot be read.
+    pub hash: Option<String>,
     /// `config check` finds no error in it.
     pub valid: bool,
     /// Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding
