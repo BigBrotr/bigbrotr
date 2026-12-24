@@ -210,3 +210,40 @@ async fn one_key_cannot_lead() {
     ];
     assert_eq!(rig.read(&of_all).await, want);
 }
+
+// Property: an event has one place, also when its author and a key that begins with the same 4 bytes refer to it: the
+// two together take one author from its counts, and the event after it keeps its place. Source of truth: the references
+// written here, `first` with the own one, the one of the like key and three more, `second` with two.
+#[tokio::test]
+async fn one_place_for_an_event() {
+    let rig = Rig::new().await;
+    let numbers = &mut Numbers(2696);
+    let [first, second, third] = [numbers.id(), numbers.id(), numbers.id()];
+    let own = hex32(1, 1);
+    let like = format!("{}{}", &own[..8], &hex32(2, 2)[..56]);
+    let mut events = vec![Ev::new(1, &own, T, &first, D)];
+    let cites: [(&str, &[&str]); 3] = [
+        (&first, &[&own, &like, &hex32(3, 3), &hex32(4, 4), &hex32(5, 5)]),
+        (&second, &[&hex32(3, 3), &hex32(4, 4)]),
+        (&third, &[&hex32(3, 3)]),
+    ];
+    for (target, keys) in cites {
+        for key in keys {
+            events.push(Ev::new(1, key, T, &numbers.id(), D).tag(&["e", target]));
+        }
+    }
+    rig.write(&events).await;
+    rig.ch(LOCATE).await;
+    let limits = Limits {
+        most_cited: 2,
+        ..200.into()
+    };
+    let ran = rig.run_k(D, limits).await;
+    assert!(ran.failed.is_empty(), "{:?}", ran.failed);
+    let of_all = ROWS.replace("FINAL", "FINAL WHERE ref = 'any'");
+    let want = [
+        format!("{D} any {first} 4 4 0 0 0 0"),
+        format!("{D} any {second} 2 2 0 0 0 0"),
+    ];
+    assert_eq!(rig.read(&of_all).await, want);
+}

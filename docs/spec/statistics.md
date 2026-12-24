@@ -2442,7 +2442,7 @@ The most cited events of an insert day: those that the most different authors re
 Rules:
 
 - One author counts once for an event, a day and a kind of reference, and once in `authors` of `any`. So 10,000 replies of one key are one. The order is `authors`, then the id. It is never the number of events, which one key can make alone, and never a score that mixes the kinds.
-- An author who refers to an own event does not count. `id_index` gives the author of an event by 4 bytes of the key ([data.md#locators](data.md#locators)). So an own reference to an event that the record does not hold counts; a rebuild knows the authors of the events that came since.
+- An author who refers to an own event does not count. `id_index` gives the author of an event by 4 bytes of the key ([data.md#locators](data.md#locators)). A key that begins with the same 4 bytes is taken for this author, and all such keys together take one author from a count: a number is one too low at most. An own reference to an event that the record does not hold counts; a rebuild knows the authors of the events that came since.
 - The author of a zap receipt is the service that signed it. The payer that a receipt names is a claim that anyone can write 10,000 times, so it counts for nothing, and `zaps` is a small number.
 - The day is the insert day of the reference, as in `seen_day`. A reference dated long ago counts on the day that it came.
 - An event that the record does not hold has its row, and so has one that its author deleted.
@@ -2452,7 +2452,7 @@ The table keeps for each insert day the 1,000 events with the most authors of ea
 
 How: the facet `cited` holds the references of each new event, so the step reads no table for them ([#day-tags](#day-tags)). `cited_day.sql` writes one row for a target and an author into `cited_day_part`, with the kinds of reference as bits, slice by slice; `cited_day_sum.sql` counts them for each insert day ([#parts](#parts)). An own reference takes one author from a count at most. So only the events whose count is at most one below that of the last place can have a place, and only their authors are looked up: the result is exact, and a day of a million targets costs some thousand lookups.
 
-Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one; the day job in slices and a rebuild), `cited::one_key_cannot_lead`.
+Tests: `cited::equals_direct_count` (own references, one author with 1,000 replies, a repeated reaction, an unknown event, a deleted one, a late one; the day job in slices and a rebuild), `cited::one_key_cannot_lead`, `cited::one_place_for_an_event`.
 
 Question: q-127. Needs: `lean` or `full` for the six kinds. Measured on one insert day of the test corpus (1,143,478 events; own engine, 26.8.73, 4 threads, 4 rounds, a loaded host): the facet costs the copy of the bodies 0.5 CPU s on 3.9, and `day_new` 4 MiB on 139; the two statements 0.4 and 0.7 CPU s, at most 60 MiB; 6,000 rows, 167 KiB.
 

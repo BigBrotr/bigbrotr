@@ -1,8 +1,9 @@
 -- The {places} most cited events of the insert day {d}, by the different authors of all references and of each kind of
 -- them (docs/spec/statistics.md#cited-day), from cited_day_part. The author of the event itself does not count: id_index
--- names it by 4 bytes of its key. Such a reference takes one author from a count at most, so only the events whose count
--- is at most one below that of the last place can have a place, and only these are looked up. toFixedString: a comparison
--- of a FixedString with a String drops the zero bytes at its end.
+-- names it by 4 bytes of its key, so a key that begins with the same bytes counts as this author, and the two together are
+-- one. An event so loses one author at most: only the events whose count is at most one below that of the last place can
+-- have a place, and only these are looked up. toFixedString: a comparison of a FixedString with a String drops the zero
+-- bytes at its end.
 INSERT INTO cited_day_next
 WITH refs AS (
   SELECT target, pk8, groupBitOr(refs) AS mask FROM cited_day_part WHERE ins = {d:UInt16} GROUP BY target, pk8),
@@ -17,11 +18,12 @@ counted AS (
        GROUP BY k)) AS least,
 near AS (SELECT target, n FROM counted WHERE arrayExists((c, k) -> c > 0 AND c >= least[k], n, arrayEnumerate(n))),
 own AS (
-  SELECT r.target AS target, r.mask AS mask FROM refs AS r
+  SELECT r.target AS target, groupBitOr(r.mask) AS mask FROM refs AS r
   INNER JOIN (SELECT DISTINCT id8, pk4 FROM id_index
               WHERE id8 IN (SELECT toFixedString(substring(target, 1, 8), 8) FROM near)) AS i
           ON i.id8 = toFixedString(substring(r.target, 1, 8), 8) AND i.pk4 = toFixedString(substring(r.pk8, 1, 4), 4)
-  WHERE r.target IN (SELECT target FROM near))
+  WHERE r.target IN (SELECT target FROM near)
+  GROUP BY r.target)
 SELECT {d:UInt16}, k - 1 AS ref, target, c AS authors, others[2], others[3], others[4], others[5], others[6]
 FROM (
   SELECT near.target AS target,
