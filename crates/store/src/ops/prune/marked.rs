@@ -14,7 +14,7 @@ use super::{Form, Lock, Plan, Poorer, Stop, freed, keys, room};
 use crate::calendar::date;
 use crate::ops::PER_PARTITION;
 use crate::pg::rows::repeats::{self, Table};
-use crate::pg::rows::{derived, own_events};
+use crate::pg::rows::{derived, job, own_events};
 use crate::writer::{Lowering, REQUESTS};
 use crate::{Error, Store, ch_error};
 
@@ -68,7 +68,8 @@ struct Marks {
 }
 
 impl Marks {
-    /// `None` before the first closed day: no mark is known.
+    /// `None` before the first closed day: no mark is known. `Err(PruneIndexIncomplete)` while `deletion` waits for its
+    /// rebuild.
     async fn read(store: &Store) -> Result<Option<Marks>, Error> {
         let pg = store.postgres();
         let Some(deletion) = derived::get(pg, "deletion").await? else {
@@ -76,6 +77,19 @@ impl Marks {
         };
         if deletion.done_ins <= 0 {
             return Ok(None);
+        }
+        // A restore brings back the checkpoint and no row of the table, and a mark that is not there is no "nothing to
+        // lower".
+        let rebuild = job::states(pg, &["rebuild:deletion".to_owned()]).await?;
+        if deletion.state != derived::State::Ok
+            || rebuild.iter().any(|(_, state)| *state != job::State::Done)
+        {
+            return Err(Error::PruneIndexIncomplete {
+                detail: "the table deletion, which has the requests, is not built again yet, so the marked events are \
+                         not known; nothing was changed"
+                    .to_owned(),
+                fix: "bigbrotr rebuild deletion, if no rebuild of it runs; then the same prune".to_owned(),
+            });
         }
         let requests: Vec<(u8, u64)> = store
             .clickhouse()
