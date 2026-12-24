@@ -32,7 +32,7 @@ use super::bulk::Ids;
 use super::progress::{self, Bar};
 use super::prune::kept;
 use super::publication;
-use super::rebuild::{self, Statistics};
+use super::rebuild::{self, Left, Statistics};
 use super::reconcile::{self, ReconcileDoc};
 use super::scrub::{self, ScrubDoc};
 use super::stop::Stop;
@@ -522,7 +522,7 @@ async fn restore(
             return Err(e);
         }
     };
-    for row in &loaded.locators {
+    for row in &loaded.states {
         rebuild::copy_state(store, row).await?;
     }
     record.months().await?;
@@ -796,8 +796,8 @@ INSERT INTO job (name, state, started, ended, checkpoint)
 SELECT 'nip85', 'done', now(), now(), said.after FROM said WHERE NOT EXISTS (SELECT FROM up)";
 
 /// Every PostgreSQL file of the backup, checked by its BLAKE3 and loaded in one transaction with the state of the
-/// locators (`rebuild::lost`) and the jobs of the statistics tables (`rebuild::queue_statistics`): a file that fails
-/// leaves no row of any.
+/// locators (`rebuild::lost`) and the jobs and the state of the statistics tables (`rebuild::queue_statistics`,
+/// `rebuild::statistics_lost`): a file that fails leaves no row of any.
 async fn load_postgres(
     store: &Store,
     pg: &tokio_postgres::Client,
@@ -832,10 +832,11 @@ async fn load_postgres(
         // The installation that wrote the backup can still run: its target is not the one of this record until a person
         // says so.
         installation::renew(pg).await?;
-        let locators = rebuild::lost(pg, &REBUILT).await?;
+        let mut states = rebuild::lost(pg, &REBUILT).await?;
         let cause = serde_json::json!({ "cause": "restore" });
         let statistics = rebuild::queue_statistics(store, pg, &cause).await?;
-        Ok::<_, Error>((loaded, locators, statistics))
+        states.extend(rebuild::statistics_lost(pg, &statistics.queued, Left::Nothing).await?);
+        Ok::<_, Error>((loaded, states, statistics))
     }
     .await;
     // A file that fails can fail those that name its rows: the one whose own bytes are wrong is the cause.
@@ -855,14 +856,14 @@ async fn load_postgres(
         let hopeless = hopeless(target, (of.all, of.there), (m, from), (&table, detail));
         return Err(hopeless.await?);
     }
-    let (per_file, locators, statistics) = loaded?;
+    let (per_file, states, statistics) = loaded?;
     pg.batch_execute("COMMIT")
         .await
         .map_err(pg_error("end the PostgreSQL load"))?;
     Ok(Loaded {
         tables: count(files.len()),
         rows: per_file.iter().filter_map(|(rows, _)| *rows).sum(),
-        locators,
+        states,
         statistics,
     })
 }
@@ -871,8 +872,8 @@ async fn load_postgres(
 struct Loaded {
     tables: u64,
     rows: u64,
-    /// The new state of each locator, for `derived_state`.
-    locators: Vec<Derived>,
+    /// The new state of each locator and each statistics table, for `derived_state`.
+    states: Vec<Derived>,
     statistics: Statistics,
 }
 

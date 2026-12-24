@@ -931,6 +931,36 @@ async fn a_lost_lock_holds_back_no_alert() {
     assert_eq!(row.state, alert_state::State::Firing);
 }
 
+/// A new pair with the record of `a`, by a backup at `kept` and its restore.
+async fn on_a_new_host(a: &TempDb, kept: &S3) -> TempDb {
+    let facts = Facts {
+        config: Some(checked()),
+        users: Vec::new(),
+        restored: std::env::temp_dir().join(format!("{}-restored.toml", a.name())),
+        ..kept.facts.clone()
+    };
+    let cmd = OpsCmd::Backup(BackupCmd::Run {
+        take_over: false,
+        tag: None,
+        facts: facts.clone(),
+    });
+    Box::pin(cmd.run(a.store())).await.unwrap();
+    let id = kept.target.children("backups").await.unwrap().remove(0);
+    let b = TempDb::unmigrated().await;
+    let cmd = OpsCmd::Restore(Box::new(restore::Args {
+        id: id.clone(),
+        confirm: Some(id),
+        from: None,
+        dry_run: false,
+        facts: facts.clone(),
+    }));
+    Box::pin(cmd.run(b.store())).await.unwrap();
+    std::fs::remove_file(&facts.restored).unwrap();
+    let b = b.with_own_users().await;
+    admin(&b, 0).await;
+    b
+}
+
 // maintain::locators_after_a_restore. Property: a restore into new engines leaves the five locators open: an event of an
 // insert day before the backup, and an id that no event has, answer "index incomplete". The ticks of a maintain with a
 // go-ahead rebuild them with no command, `id_index` first: the event is then found and the unknown id is "not found",
@@ -949,32 +979,7 @@ async fn locators_after_a_restore() {
     // An event of a day after that start, for which the restore marks the day of each locator.
     events(&a, FEBRUARY, 1).await;
     mark(&a, Locator::Tags).await;
-    let facts = Facts {
-        config: Some(checked()),
-        users: Vec::new(),
-        restored: std::env::temp_dir().join(format!("{}-restored.toml", a.name())),
-        ..kept.facts.clone()
-    };
-    let cmd = OpsCmd::Backup(BackupCmd::Run {
-        take_over: false,
-        tag: None,
-        facts: facts.clone(),
-    });
-    Box::pin(cmd.run(a.store())).await.unwrap();
-    let id = kept.target.children("backups").await.unwrap().remove(0);
-
-    let b = TempDb::unmigrated().await;
-    let cmd = OpsCmd::Restore(Box::new(restore::Args {
-        id: id.clone(),
-        confirm: Some(id),
-        from: None,
-        dry_run: false,
-        facts: facts.clone(),
-    }));
-    Box::pin(cmd.run(b.store())).await.unwrap();
-    std::fs::remove_file(&facts.restored).unwrap();
-    let b = b.with_own_users().await;
-    admin(&b, 0).await;
+    let b = on_a_new_host(&a, &kept).await;
     assert!(marked(&b).await.contains(&Locator::Tags));
     let unknown = EventId([0xab; 32]);
     assert_eq!(answer(&b, old[0].id).await, "incomplete");
@@ -1995,6 +2000,96 @@ async fn rank_daily_after_follow_span() {
     };
     assert_eq!(over.over, Some(need));
     assert_eq!(runs().await.len(), 3);
+}
+
+// maintain::statistics_after_a_restore (#2744). Property: a restore on a later day than its backup leaves each statistics
+// table empty, with no day and in the state `rebuilding`. The day job comes first and writes into none of them, nothing
+// into `headline_log`, and the ranking does not start; the rebuilds then make each table of the whole record, and only
+// then the ranking runs. The day after the backup never gets a row in the log, and the day after that one does. Source
+// of truth: docs/spec/statistics.md#rebuild (the row "a restore") and #headline-log, the number of events and the list
+// written here, a second rebuild of each table.
+#[tokio::test]
+async fn statistics_after_a_restore() {
+    let day = |n: i64| JUNE + n * DAY_MS;
+    let second = |n: i64| u64::try_from(day(n) / 1000).unwrap();
+    let bring = async |db: &TempDb, relay: RelayId, n: i64, more: Option<Event>| {
+        let from = second(-20) + u64::try_from(n + 1).unwrap() * 100;
+        let mut events = synthetic_at(5, from);
+        events.extend(more);
+        Box::pin(import_at(db, day(n) + 12 * HOUR_MS, [seen(&events, relay)])).await;
+    };
+    let jobs: &'static [Job] = TABLE
+        .into_iter()
+        .filter(|job| ["statistics", "rank", "rebuilds"].contains(&job.name))
+        .collect::<Vec<Job>>()
+        .leak();
+    let a = TempDb::new().await;
+    let kept = s3(&a).await;
+    admin(&a, 0).await;
+    let seen_on = relay(&a, "a").await;
+    bring(&a, seen_on, -1, Some(list(0, second(-1), &[1, 2]))).await;
+    let mut m = with_table(&a, &no_target(), jobs, 1).await;
+    let (made, _) = until_idle(&mut m, day(0) + 15 * MINUTE_MS).await;
+    assert_eq!(made, ["statistics", "rebuilds"]);
+    let first = JUNE / DAY_MS - 1;
+    assert_eq!(done(&a, &["kind_day", "list_span"]).await, [first; 2]);
+
+    let b = on_a_new_host(&a, &kept).await;
+    kept.clean().await;
+    let names = tables::names().unwrap();
+    let held = async |state: &str| -> Vec<String> {
+        let sql = "SELECT tbl FROM derived WHERE state = $1 AND tbl = ANY($2) ORDER BY tbl";
+        let rows = b.postgres().query(sql, &[&state, &names]).await.unwrap();
+        rows.iter().map(|r| r.get(0)).collect()
+    };
+    let logged_days = async || -> Vec<i64> {
+        let sql = "SELECT DISTINCT toInt64(insert_day) AS d FROM headline_log ORDER BY d";
+        b.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let runs = async || -> Vec<(i64, u64)> {
+        let sql = "SELECT toInt64(as_of), toUInt64(nodes) FROM rank_runs FINAL ORDER BY run";
+        b.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let lost = held("rebuilding").await;
+    assert!(lost.contains(&"author_counts".to_owned()), "{lost:?}");
+    bring(&b, relay(&b, "a").await, 0, None).await;
+    let mut m = with_table(&b, &no_target(), jobs, 1).await;
+    Arc::get_mut(&mut m.jobs.with).unwrap().rank = Some(seed(0));
+    let now = day(1) + 15 * MINUTE_MS;
+    assert_eq!(step(&mut m, now).await, Some("statistics"));
+    assert_eq!(held("rebuilding").await, lost);
+    assert_eq!(held("ok").await, Vec::<String>::new());
+    assert_eq!(done(&b, &["kind_day", "list_span"]).await, [0; 2]);
+    assert_eq!((logged_days().await, runs().await), (vec![], vec![]));
+
+    let mut started = Vec::new();
+    for minutes in [0, 10, 20] {
+        let from = now + minutes * MINUTE_MS + TICK_MS;
+        started.extend(until_idle(&mut m, from).await.0);
+    }
+    assert_eq!(started, ["rebuilds", "rank"]);
+    assert_eq!(held("rebuilding").await, Vec::<String>::new());
+    assert_eq!(runs().await, [(first + 1, 3)]);
+    assert_eq!(logged_days().await, Vec::<i64>::new());
+    let events = "SELECT toUInt64(sum(n)) FROM kind_day";
+    let events: u64 = b.clickhouse().query(events).fetch_one().await.unwrap();
+    assert_eq!(events, 11);
+    let mut before = Vec::new();
+    for table in &names {
+        before.push(table_rows(&b, table).await);
+    }
+    let job = m.jobs.with.job(b.store());
+    let again = tables::run(job, &names, tables::Removed::Keep, at(now), m.jobs.with.k());
+    let again = Box::pin(again).await.unwrap().unwrap();
+    assert!(again.failed.is_empty(), "{:?}", again.failed);
+    for (table, before) in names.iter().zip(before) {
+        assert_eq!(table_rows(&b, table).await, before, "{table}");
+    }
+
+    bring(&b, relay(&b, "a").await, 1, None).await;
+    let (started, _) = until_idle(&mut m, day(2) + 15 * MINUTE_MS).await;
+    assert_eq!(started, ["statistics", "rank"]);
+    assert_eq!(logged_days().await, [first + 2]);
 }
 
 /// Every byte that a signing leaves in the database and in the status row, as text and in hex.

@@ -2139,20 +2139,39 @@ async fn with_derived(tables: &[&str]) -> (TempDb, RestoreDoc, Vec<(String, Stri
 
 // Property (#2539): a restore queues one rebuild of each statistics table that the backup names in `derived`, and none of
 // a locator (its state asks for the rebuild), of the runs of the ranking and the log of the headline (no rebuild makes
-// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. A name that the
-// schema does not have as a table queues nothing, and the document names it apart. Source of truth: the row "a restore" of
-// the triggers in docs/spec/statistics.md#rebuild, the rows of `job` by SQL, the names written here.
+// them again) or of the step `marked`, which has no table; `statistics_queued` names the same tables. Each of these is
+// empty now, so its row says `rebuilding` and no day in both engines, and the rows of the others stay as the backup has
+// them. A name that the schema does not have as a table queues nothing, and the document names it apart. Source of
+// truth: the row "a restore" of the triggers in docs/spec/statistics.md#rebuild, the rows of `job`, `derived` and
+// `derived_state` by SQL, the names written here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn queues_statistics_rebuild() {
     let rows = ["relay_day", "id_index", "rank_runs", "marked", "current"];
     let more = ["rank", "headline_log", "kind_day", "gone_since"];
-    let (_b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
+    let (b, doc, jobs) = with_derived(&[&rows[..], &more[..]].concat()).await;
     let cause = r#"{"cause": "restore"}"#.to_owned();
     let queued = |tbl: &str| (format!("rebuild:{tbl}"), cause.clone(), "queued".to_owned());
     let statistics = ["current", "kind_day", "relay_day"];
     assert_eq!(jobs, statistics.map(queued));
     assert_eq!(doc.statistics_queued, statistics);
     assert_eq!(doc.statistics_unknown, ["gone_since"]);
+    let of = "tbl IN ('current', 'headline_log', 'kind_day', 'rank', 'relay_day') ORDER BY tbl";
+    let sql = format!("SELECT tbl, done_ins, state FROM derived WHERE {of}");
+    let held = b.postgres().query(&sql, &[]).await.unwrap();
+    let held: Vec<(String, i32, String)> = held
+        .iter()
+        .map(|r| (r.get(0), r.get(1), r.get(2)))
+        .collect();
+    let row = |tbl: &str, day, state: &str| (tbl.to_owned(), day, state.to_owned());
+    let lost = statistics.map(|tbl| row(tbl, 0, "rebuilding"));
+    let [current, kind_day, relay_day] = lost.clone();
+    let [log, rank] = ["headline_log", "rank"].map(|tbl| row(tbl, 20_000, "ok"));
+    assert_eq!(held, [current, log, kind_day, rank, relay_day]);
+    let sql = format!(
+        "SELECT toString(tbl), toInt32(done_ins), toString(state) FROM derived_state FINAL WHERE {of}"
+    );
+    let copied: Vec<(String, i32, String)> = b.clickhouse().query(&sql).fetch_all().await.unwrap();
+    assert_eq!(copied, lost);
 }
 
 // Property (#2539, edge: no statistics): a backup with no statistics table in `derived` queues no job. Source of truth: docs/spec/cli.md#backup, the rows of `job` by SQL.
