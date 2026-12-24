@@ -623,12 +623,16 @@ impl Epoch {
             .collect()
     }
 
-    /// Its closed sessions, for the coverage of their relays.
-    pub(crate) fn closed(&self) -> Vec<Closed> {
-        self.sessions
-            .iter()
-            .filter_map(SessionRecord::closed)
-            .collect()
+    /// What it tells once it is acknowledged; `found` as in `written`.
+    fn acked(&self, found: &Found) -> Acked {
+        let closed = self.sessions.iter().filter_map(SessionRecord::closed);
+        let unsure = self.bodies.iter().filter(|b| b.unsure);
+        Acked {
+            closed: closed.collect(),
+            unsure: unsure
+                .map(|b| (EventId(b.row.id), found.contains_key(&b.row.id)))
+                .collect(),
+        }
     }
 
     pub(crate) fn cursors(&self) -> &BTreeMap<RelayId, Move> {
@@ -726,6 +730,16 @@ pub struct Ack {
     pub locators_ms: u32,
 }
 
+/// What an acknowledged epoch tells collect beside its `Ack`. Each epoch gives its own, as the watch of the
+/// acknowledgements keeps only the newest.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Acked {
+    /// Its closed sessions, for the coverage of their relays.
+    pub closed: Vec<Closed>,
+    /// The ids of its bodies that came `Seen::Unsure`, each with whether an earlier epoch had stored a body of it.
+    pub unsure: Vec<(EventId, bool)>,
+}
+
 /// The bodies that came `Seen::Unsure`, by what the chain read of their keys: the totals of the acknowledged epochs of
 /// one writer, since the chain of collect started, as the watch of the acknowledgements keeps only the newest one. The
 /// writer ends with its chain, so the chain of a resume after a pause starts again at 0.
@@ -785,6 +799,8 @@ pub struct Writer {
     metrics: StoreMetrics,
     /// `Ack::unsure`.
     unsure: UnsureBodies,
+    /// What the last acknowledged epoch tells, until the chain takes it.
+    pub(crate) last: Acked,
     /// The relays with a sighting in an acknowledged epoch of this writer: the row `seen` names them already.
     sighted: HashSet<i32>,
     /// What the chain reads besides the rows (`chain::run`).
@@ -970,6 +986,7 @@ impl Writer {
             commits: VecDeque::with_capacity(COMMIT_WINDOW),
             metrics: StoreMetrics::default(),
             unsure: UnsureBodies::default(),
+            last: Acked::default(),
             sighted: HashSet::new(),
             inputs: Inputs::default(),
             provenance: Provenance::All,
@@ -1350,6 +1367,7 @@ impl Writer {
         }
         // Counted once per acknowledged epoch: a retry wrote no acknowledged step again.
         if let Some(w) = self.written.take() {
+            self.last = epoch.acked(&w.found);
             for (table, n) in w.done {
                 m.epoch_rows_total
                     .get_or_create(&TableLabel {

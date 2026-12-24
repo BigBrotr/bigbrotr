@@ -250,6 +250,8 @@ struct Wiring {
     room: u64,
     /// The live budget and the history pool.
     sockets: Sockets,
+    /// The shares that the stage and the runner count.
+    shares: flow::Shares,
     /// The runner starts every actor, as in the role; else the actors run before its first step, so the plan has them
     /// at once.
     runner_starts: bool,
@@ -329,6 +331,7 @@ impl Default for Wiring {
             policy: KindPolicy::all(Level::Full),
             room: ROOM,
             sockets: SOCKETS,
+            shares: flow::Shares::default(),
             runner_starts: false,
             discovered: false,
             seeds: Vec::new(),
@@ -591,7 +594,7 @@ impl Role {
             .filter(|p| p.probe.broad_filters_refused == Some(true))
             .map(|p| p.relay)
             .collect();
-        let (closed_tx, closed) = mpsc::unbounded_channel();
+        let (told, acked) = mpsc::unbounded_channel();
         let mut inputs = chain::Inputs {
             ..chain::Inputs::default()
         };
@@ -643,13 +646,13 @@ impl Role {
         });
         let (acks_tx, acks) = watch::channel(None);
         let cold = writer.cold();
-        let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx, closed_tx));
+        let chain = tokio::spawn(chain::run(chain_rx, writer, acks_tx, told));
         let mut registry = Registry::default();
         let map = admit::SharedMap::default();
         let (hub, toward, checks) = Hub::new();
         let account = Account::new(wiring.room);
         let hub = hub.with_account(account.clone());
-        let shares = flow::Shares::default();
+        let shares = wiring.shares.clone();
         let spot_checks = Family::<SpotLabel, Counter>::default();
         let (neg_tx, neg) = watch::channel(if wiring.wanted_max.is_some() {
             governor::State::START.neg
@@ -1038,7 +1041,7 @@ impl Role {
                 tally: tally.clone(),
                 neg,
                 keys,
-                closed,
+                acked,
             },
             Setup {
                 listed: (!wiring.discovered)

@@ -858,7 +858,7 @@ pub(super) async fn runner_alone(
                 limit: 1_000_000,
             })
             .1,
-            closed: mpsc::unbounded_channel().1,
+            acked: mpsc::unbounded_channel().1,
         },
         Setup {
             listed: Some(relays.iter().map(|(_, u)| u.as_str().to_owned()).collect()),

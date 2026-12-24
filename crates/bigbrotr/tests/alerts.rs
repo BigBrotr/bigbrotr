@@ -77,8 +77,7 @@ fn unix_ms() -> i64 {
     i64::try_from(now.as_millis()).unwrap()
 }
 
-/// The `governor` row of a collect that ticks now, with 1.25% repeated bodies: `RepeatedBodies` fires at once, and
-/// its severity `warn` keeps the heartbeat.
+/// The `governor` row of a collect that ticks now.
 async fn governor_ticks(db: &TempDb) {
     let (now, ms) = (SystemTime::now(), unix_ms());
     let collect = json!({
@@ -126,15 +125,16 @@ async fn governor_ticks(db: &TempDb) {
     row::upsert(db.postgres(), &g).await.unwrap();
 }
 
-/// `governor_ticks`, beside a census that its operator stopped, so it is not down.
+/// `governor_ticks`, beside a census whose host clock is off by 2 min: `ClockOffset` fires at once, and its severity
+/// `warn` keeps the heartbeat.
 async fn collect_ticks(db: &TempDb) {
     governor_ticks(db).await;
     let census = RoleStatus {
         role: Role::Census,
         at: SystemTime::now(),
-        state: State::Stopped,
+        state: State::Running,
         since: SystemTime::now(),
-        fields: serde_json::Map::new(),
+        fields: serde_json::Map::from_iter([("clock_offset_s".to_owned(), json!(120))]),
     };
     role_status::upsert(db.postgres(), &census).await.unwrap();
 }
@@ -315,7 +315,7 @@ async fn alert_urls_never_printed() {
     texts.push(("the log of maintain".to_owned(), log));
     let files = backup(&db, &dir, &env).await;
     for (file, part) in [
-        ("/postgres/alert_state.copy.zst", "RepeatedBodies"),
+        ("/postgres/alert_state.copy.zst", "ClockOffset"),
         ("/postgres/role_status.copy.zst", "maintain"),
         ("/config/env", "BIGBROTR_NOTIFY_URL_FILE="),
     ] {

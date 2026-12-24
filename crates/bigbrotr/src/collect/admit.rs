@@ -41,13 +41,13 @@ use bigbrotr_store::dedupe::known;
 use bigbrotr_store::dedupe::{KnownId, Recent, Seen};
 use bigbrotr_store::governor::Neg;
 use bigbrotr_store::writer::{
-    Ack, Change, CheckRow, ColdBytes, SampleRow, SessionMethod, SessionRow, Stream, UnsureBodies,
+    Ack, Change, CheckRow, ColdBytes, SampleRow, SessionMethod, SessionRow, Stream,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior};
 
 use super::evidence::Evidence;
-use super::flow::Shares;
+use super::flow::{New, Shares};
 use super::memory::{self, Account, Charge, Lists};
 use super::metrics::AdmitMetrics;
 use super::rows::Board;
@@ -877,7 +877,7 @@ pub(super) async fn stage(
                     Ok(()) => {
                         let ack = *acks.borrow_and_update();
                         if let Some(a) = ack {
-                            s.chain_read(a.unsure);
+                            acknowledged(&s.tally, &s.metrics, s.clock.now_ms(), &a);
                             s.confirm(a.w_ms);
                         }
                     }
@@ -936,6 +936,13 @@ pub(super) async fn stage(
     if let Some(sessions) = s.tally.sessions(s.clock.now_ms(), true) {
         sessions.log();
     }
+}
+
+/// An acknowledgement at `at_ms` on the tally, and on the metric the verdicts of the live copies that it brings.
+pub(super) fn acknowledged(tally: &stages::Tally, metrics: &AdmitMetrics, at_ms: i64, ack: &Ack) {
+    let (known, new) = tally.ack(at_ms, ack);
+    metrics.count("known", known);
+    metrics.count("new", new);
 }
 
 /// A step of the line of the stage on PostgreSQL (`Stage::line`). The steps go in order, one statement at a time, so a
@@ -1187,8 +1194,6 @@ struct Stage {
     /// The bytes of the copies in `queue`, `asked` and `waiting`.
     held_bytes: u64,
     sessions: HashMap<SessionId, Open>,
-    /// The live copies whose keys the chain has read (`Ack::unsure`).
-    unsure: UnsureBodies,
     shares: Shares,
     hub: Option<Hub>,
     refused: Option<mpsc::UnboundedSender<RelayId>>,
@@ -1229,7 +1234,6 @@ impl Stage {
             waiting: VecDeque::new(),
             held_bytes: 0,
             sessions: HashMap::new(),
-            unsure: UnsureBodies::default(),
             shares: admission.shares,
             hub: admission.hub,
             refused: admission.refused,
@@ -2150,18 +2154,21 @@ impl Stage {
         by: By,
     ) -> Result<(), Closed> {
         let now = self.clock.now_ms();
+        let how = by.decided(seen);
         self.shares.copy(
             p.copy.relay(),
             &p.copy.event().id,
             p.copy.method(),
-            (seen == Seen::New).then_some(p.copy.event().created_at),
+            (seen == Seen::New).then_some(New {
+                created_at: p.copy.event().created_at,
+                unsure: how == Decided::Unsure,
+            }),
             now,
         );
-        let how = by.decided(seen);
         match how {
             Decided::Map | Decided::Read => self.metrics.count("known", 1),
             Decided::New => self.metrics.count("new", 1),
-            // The chain decides it (`chain_read`).
+            // The chain decides it (`acknowledged`).
             Decided::Unsure => {}
         }
         // Before the copy goes: the W that covers it goes after it.
@@ -2318,13 +2325,6 @@ impl Stage {
             }
         }
         Ok(())
-    }
-
-    /// The verdicts of the live copies that the chain read, which are `now` since its start.
-    fn chain_read(&mut self, now: UnsureBodies) {
-        let (known, new) = now.since(&std::mem::replace(&mut self.unsure, now));
-        self.metrics.count("known", known);
-        self.metrics.count("new", new);
     }
 
     fn done(&mut self, session: SessionId) {

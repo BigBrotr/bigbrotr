@@ -436,7 +436,7 @@ impl Inputs<'_> {
         let (epoch, epoch_rx) = watch::channel(governor::EPOCH_MIN);
         let (hot, hot_rx) = watch::channel(Hot::History(BTreeSet::new()));
         // The scheduler counts a session of an acknowledged epoch as the record does.
-        let (closed, closed_rx) = mpsc::unbounded_channel();
+        let (told, acked) = mpsc::unbounded_channel();
         // With provenance `off` the chain writes no sighting and counts each copy after the first of its id
         // (docs/spec/config.md#provenance).
         let writer = writer
@@ -449,7 +449,6 @@ impl Inputs<'_> {
             .with_provenance(self.logged.provenance);
         let chain_out = flow::ChainOut {
             cold: writer.cold(),
-            acks: acks_rx.clone(),
             times: writer.chain_times(),
             running: writer.chain_running(),
             cold_per_relay: share.cold_per_relay,
@@ -457,11 +456,12 @@ impl Inputs<'_> {
         let keys = writer.wanted_keys();
         // The governor's `neg`: new NIP-77 sessions wait for its first read of `wanted` (docs/spec/flow.md#neg).
         let (neg, neg_rx) = watch::channel(governor::State::START.neg);
-        let mut chain = tokio::spawn(chain::run(items_rx, writer, acks, closed));
+        let mut chain = tokio::spawn(chain::run(items_rx, writer, acks, told));
         let shares = flow::Shares::default();
         let (refused, refused_rx) = mpsc::unbounded_channel();
         let account = memory::Account::new(share.lists);
         let (hub, toward, checks) = admit::Hub::new();
+        let of_stop = tally.clone();
         let hub = hub.with_account(account.clone());
         let board = rows::Board::counting(handles.collect.spot_checks.clone());
         let mut evidence = evidence::Evidence::new(shared.table.clone(), Arc::clone(&shared.clock));
@@ -582,14 +582,20 @@ impl Inputs<'_> {
                 tally,
                 neg: neg_rx,
                 keys,
-                closed: closed_rx,
+                acked,
             },
             self.setup.clone(),
         );
         let (runner_stop, runner_stopped) = oneshot::channel();
         let runner = tokio::spawn(runner.run(runner_stopped, checks));
         let (stopping, stopping_rx) = oneshot::channel();
-        let stage = tokio::spawn(admit::stage(inbox, items, acks_rx, admission, stopping_rx));
+        let stage = tokio::spawn(admit::stage(
+            inbox,
+            items,
+            acks_rx.clone(),
+            admission,
+            stopping_rx,
+        ));
         // Every clone of the session ids of the writer, which hold its lock connection, is in the actors and the
         // runner: once they end, the lock goes with the writer.
         drop(shared);
@@ -643,7 +649,13 @@ impl Inputs<'_> {
                 joined(stage).await;
                 last
             };
-            stop_end(how, stopped, chain, rows, schema.map(|s| (s, &store))).await
+            let last_ack = || {
+                if let Some(ack) = *acks_rx.borrow() {
+                    admit::acknowledged(&of_stop, &handles.admission, crate::date::now_ms(), &ack);
+                }
+            };
+            let schema = schema.map(|s| (s, &store));
+            stop_end(how, stopped, chain, last_ack, rows, schema).await
         });
         // The chain sends an epoch again for as long as its engine is away. A pause waits for that; a signal does not,
         // also one that comes during the pause.
@@ -675,11 +687,13 @@ impl Inputs<'_> {
 /// them. So only an error of the chain ends the stop before the joins: it wrote no last epoch then
 /// (docs/spec/collect.md#role, #collect-fence). So does a hold of the schema lock that cannot be proven again before
 /// the chain ends (`schema`: the lock of the role and the store on which a lost hold is taken again): the chain is
-/// stopped with no last epoch (docs/spec/collect.md#start-stop-crash, "An upgrade").
+/// stopped with no last epoch (docs/spec/collect.md#start-stop-crash, "An upgrade"). `last_ack` counts the last
+/// acknowledgement: the stage had ended before it.
 async fn stop_end(
     how: Result<Stopped, flow::Pause>,
     stopped: impl Future<Output = Vec<(RelayId, net_status::Status)>>,
     mut chain: JoinHandle<Result<(), Error>>,
+    last_ack: impl FnOnce(),
     rows: Option<rows::Writing>,
     mut schema: Option<(flow::Schema, &Arc<Store>)>,
 ) -> Result<Outcome, Ended> {
@@ -715,6 +729,7 @@ async fn stop_end(
     // session ids: those of the actors and the runner, which have ended. So the lock is free once this returns, and a
     // prune that waits for the writer of collect goes on (docs/spec/collect.md#prune-pause, step 3).
     chain_ended(ended)?;
+    last_ack();
     let why = match how {
         Ok(how) => {
             tracing::info!(
@@ -946,7 +961,6 @@ fn governed_flow(
             chain.cold_per_relay,
         ),
         cold: chain.cold,
-        acks: chain.acks,
         running: chain.running,
         rows: rows.begin(refused, summary.tally.clone()),
         starts: Starts::default(),
@@ -1465,7 +1479,7 @@ mod tests {
             joined(actor).await;
             Vec::new()
         };
-        let mut end = std::pin::pin!(stop_end(how, stopped, chain, None, None));
+        let mut end = std::pin::pin!(stop_end(how, stopped, chain, || {}, None, None));
         let first = std::future::poll_fn(|cx| Poll::Ready(end.as_mut().poll(cx))).await;
         assert!(
             first.is_pending(),
@@ -1507,7 +1521,7 @@ mod tests {
         chain_end(acks).await;
         let end = tokio::select! {
             biased;
-            end = stop_end(Ok(Stopped::Term), std::future::pending(), chain, None, None) => end,
+            end = stop_end(Ok(Stopped::Term), std::future::pending(), chain, || {}, None, None) => end,
             () = tokio::task::yield_now() => panic!("the stop waited for the joins after an error of the chain"),
         };
         drop(items);

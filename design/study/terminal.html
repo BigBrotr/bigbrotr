@@ -554,7 +554,7 @@ unknown  not asked: no ok session covers that time yet
 </ul></div></div>
 <div class="ex"><div><div class="tw"><div class="label"><b><code>bigbrotr config check</code>, the default file, then a change</b><span class="c"><!-- cols:config-check:colour -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:colour --><pre class="term cols-80 l80" tabindex="0"><span class="p">$</span> bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash d465eeca <span class="dim">·</span> 2 keys set, every other one a default
+file        hash 5de64de0 <span class="dim">·</span> 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -562,11 +562,11 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48 <span class="dim">·</span> serve 0.62
-            postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
-collect     needs 2.46 of its 2.48 GB
+memory      9GB → clickhouse 4.25 GB <span class="dim">·</span> collect 1.92 <span class="dim">·</span> serve 0.48
+            postgres 0.21 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
+collect     needs 1.82 of its 1.92 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,794 sockets)
+            history pool 400 (room for 2,423 sockets)
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -583,7 +583,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 5.49 GB,
+            memory 0.65 GB of the clickhouse share 4.25 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -598,7 +598,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:54
+  memory        9GB                                       bigbrotr.toml:54
 <span class="p">$</span> bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -644,9 +644,9 @@ relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB → clickhouse 5.49 GB <span class="dim">·</span> collect 2.48 <span class="dim">·</span> serve 0.62
             postgres 0.27 <span class="dim">·</span> fixed first: census 1.07 <span class="dim">·</span> maintain 1.07
-collect     needs 0.84 of its 2.48 GB
+collect     needs 0.77 of its 2.48 GB
             every listed relay has a live socket;
-            history pool 1 (room for 2,785 sockets)
+            history pool 1 (room for 3,602 sockets)
 disk        inserts refused at 10 GB free <span class="dim">·</span> live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
@@ -671,7 +671,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><details class="ways"><summary>Two more ways: no colour, ASCII only</summary><div class="tw"><div class="label"><b>No colour</b><span class="c"><!-- cols:config-check:plain -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:plain --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash d465eeca · 2 keys set, every other one a default
+file        hash 5de64de0 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -679,11 +679,11 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
-            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 2.46 of its 2.48 GB
+memory      9GB → clickhouse 4.25 GB · collect 1.92 · serve 0.48
+            postgres 0.21 · fixed first: census 1.07 · maintain 1.07
+collect     needs 1.82 of its 1.92 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,794 sockets)
+            history pool 400 (room for 2,423 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -700,7 +700,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 5.49 GB,
+            memory 0.65 GB of the clickhouse share 4.25 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -715,7 +715,7 @@ files       .env generated block matches
 [collect]
   relays        discovered → 1,812 active relays          bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:54
+  memory        9GB                                       bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -761,9 +761,9 @@ relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
             postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 0.84 of its 2.48 GB
+collect     needs 0.77 of its 2.48 GB
             every listed relay has a live socket;
-            history pool 1 (room for 2,785 sockets)
+            history pool 1 (room for 3,602 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
@@ -788,7 +788,7 @@ files       generated files stale
 [resources]
   memory        11GB                                      bigbrotr.toml:19</pre><!-- /term --></div><div class="tw"><div class="label"><b>ASCII only</b><span class="c"><!-- cols:config-check:ascii -->80 of 80 columns<!-- /cols --></span></div><!-- term:config-check:ascii --><pre class="term cols-80 l80" tabindex="0">$ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash d465eeca | 2 keys set, every other one a default
+file        hash 5de64de0 | 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -796,11 +796,11 @@ filters     live asks for the known kinds, history for all;
             skipped kinds are dropped at admission
 relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
-memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
-            postgres 0.27 | fixed first: census 1.07 | maintain 1.07
-collect     needs 2.46 of its 2.48 GB
+memory      9GB -&gt; clickhouse 4.25 GB | collect 1.92 | serve 0.48
+            postgres 0.21 | fixed first: census 1.07 | maintain 1.07
+collect     needs 1.82 of its 1.92 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,794 sockets)
+            history pool 400 (room for 2,423 sockets)
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free
@@ -817,7 +817,7 @@ large       contents above 16 KiB of kinds that people do not read:
             about 63 GB of history, then 4.1 GB a month (estimate)
             to leave them out: content_max = "16KiB" in [collect]
 search      text index about 120 GB once, then about 7.8 GB a month
-            memory 0.65 GB of the clickhouse share 5.49 GB,
+            memory 0.65 GB of the clickhouse share 4.25 GB,
             for 13 GB of text in a month
             (estimate; seeds.txt 2027-01-20; the archive gives its own numbers)
 publication
@@ -832,7 +832,7 @@ files       .env generated block matches
 [collect]
   relays        discovered -&gt; 1,812 active relays         bigbrotr.toml:9
 [resources]
-  memory        11GB                                      bigbrotr.toml:54
+  memory        9GB                                       bigbrotr.toml:54
 $ bigbrotr config check
 0 errors, 1 warning in bigbrotr.toml. It is not applied yet.
 warning: bigbrotr.toml:23:7: kinds."7" = "skip" with default = "full": relays
@@ -878,9 +878,9 @@ relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB -&gt; clickhouse 5.49 GB | collect 2.48 | serve 0.62
             postgres 0.27 | fixed first: census 1.07 | maintain 1.07
-collect     needs 0.84 of its 2.48 GB
+collect     needs 0.77 of its 2.48 GB
             every listed relay has a live socket;
-            history pool 1 (room for 2,785 sockets)
+            history pool 1 (room for 3,602 sockets)
 disk        inserts refused at 10 GB free | live stops at 13.3 GB
             history stops at 16.7 GB
 traffic     live about 41 GB a month (estimate)
@@ -942,7 +942,7 @@ this machine   16 cores <span class="dim">·</span> 64.0 GB RAM, 58.2 GB availab
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) <span class="dim">·</span> 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 11GB of memory
+carries        the whole seed list, 1,812 relays, with 9GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -952,7 +952,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays <span class="dim">·</span> memory need 10.0 GB
+  → 1,812 relays <span class="dim">·</span> memory need 9GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -973,7 +973,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -987,14 +987,14 @@ summary
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month <span class="dim">·</span> history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    11GB, the computed need <span class="dim">·</span> 58.2 GB available
+  memory    9GB, the computed need <span class="dim">·</span> 58.2 GB available
   setup     backup none <span class="dim">·</span> notify off <span class="dim">·</span> heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 <span class="ok">✓</span> wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash 74674fa4
+<span class="ok">✓</span> wrote bigbrotr.toml   2 active lines (relays, memory) <span class="dim">·</span> hash cf3924ac
                         every other key as a comment
 <span class="ok">✓</span> wrote .env            data ./data <span class="dim">·</span> uid 1000 <span class="dim">·</span> gid 1000 <span class="dim">·</span> instance bigbrotr
-<span class="ok">✓</span> wrote secrets/        6 engine passwords and the identity key, mode 0600
+<span class="ok">✓</span> wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 <span class="ok">✓</span> wrote deploy/         compose.yaml <span class="dim">·</span> clickhouse config and users <span class="dim">·</span> rules
@@ -1015,7 +1015,7 @@ this machine   16 cores · 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) · 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 11GB of memory
+carries        the whole seed list, 1,812 relays, with 9GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -1025,7 +1025,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  → 1,812 relays · memory need 10.0 GB
+  → 1,812 relays · memory need 9GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -1046,7 +1046,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
   → live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1060,14 +1060,14 @@ summary
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month · history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    11GB, the computed need · 58.2 GB available
+  memory    9GB, the computed need · 58.2 GB available
   setup     backup none · notify off · heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 ✓ wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash 74674fa4
+✓ wrote bigbrotr.toml   2 active lines (relays, memory) · hash cf3924ac
                         every other key as a comment
 ✓ wrote .env            data ./data · uid 1000 · gid 1000 · instance bigbrotr
-✓ wrote secrets/        6 engine passwords and the identity key, mode 0600
+✓ wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 ✓ wrote deploy/         compose.yaml · clickhouse config and users · rules
@@ -1088,7 +1088,7 @@ this machine   16 cores | 64.0 GB RAM, 58.2 GB available
 data folder    ./data on /dev/nvme0n1p2 (ext4, NVMe) | 3.6 TB free
 speed          disk 1,000 synced writes a second (200 needed)
                processor 14,200 signature checks a second for each core
-carries        the whole seed list, 1,812 relays, with 11GB of memory
+carries        the whole seed list, 1,812 relays, with 9GB of memory
 network rate   3.0 M new events a day (seed list of 2027-01-20)
 Four questions. Enter keeps the default. Every answer has a flag.
 The machine facts are shown to check the answers, never to choose them.
@@ -1098,7 +1098,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     1 discovered: every relay of the registry (now 1,812 seed relays)
     2 the best N relays of the seed list (100 cover 83.6 % of events)
     3 my own relays (URLs)                                              [1]
-  -&gt; 1,812 relays | memory need 10.0 GB
+  -&gt; 1,812 relays | memory need 9GB
     traffic: live about 2.2 TB a month
 
 ? 2/4 What to store of each event?                   per event  a month
@@ -1119,7 +1119,7 @@ To try it small first, answer 2 with 20 relays, then 7d.
     (the largest hosts set the end)
     this disk reaches the history guard in about 4 years
 
-? 4/4 Memory for the whole installation (need: 10.0 GB)              [11GB]
+? 4/4 Memory for the whole installation (need: 9GB)                   [9GB]
   -&gt; live first: 1,812 live sockets, then 400 for history
 
 summary
@@ -1133,14 +1133,14 @@ summary
             elsewhere: --data &lt;dir&gt;
   traffic   live about 2.2 TB a month | history 37 to 74 TB once (estimate)
             to cap it: transfer_per_month in [resources]
-  memory    11GB, the computed need | 58.2 GB available
+  memory    9GB, the computed need | 58.2 GB available
   setup     backup none | notify off | heartbeat off
             how: https://bigbrotr.com/docs/0.3/setup
 + wrote compose.yaml    bigbrotr 0.3.0, every image pinned by digest
-+ wrote bigbrotr.toml   2 active lines (relays, memory) | hash 74674fa4
++ wrote bigbrotr.toml   2 active lines (relays, memory) | hash cf3924ac
                         every other key as a comment
 + wrote .env            data ./data | uid 1000 | gid 1000 | instance bigbrotr
-+ wrote secrets/        6 engine passwords and the identity key, mode 0600
++ wrote secrets/        7 engine passwords and the identity key, mode 0600
                         the token and the cookie key of serve
   keep a copy of secrets/identity_key off this host: no backup holds it
 + wrote deploy/         compose.yaml | clickhouse config and users | rules
@@ -1262,8 +1262,8 @@ The record is whole: 13 checks passed. Nothing to do.
 <span class="p">$</span> bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-<span class="err">✗</span> cursors beyond acknowledged: 41 cursors claim history that the record does not
-  hold: the record lost rows after they were acknowledged, or a restore was
+<span class="err">✗</span> cursors beyond acknowledged: 41 cursors claim live events that the record does
+  not hold: the record lost rows after they were acknowledged, or a restore was
   partial
   ways forward, none deletes anything:
     bigbrotr reconcile
@@ -1315,8 +1315,8 @@ The record is whole: 13 checks passed. Nothing to do.
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-✗ cursors beyond acknowledged: 41 cursors claim history that the record does not
-  hold: the record lost rows after they were acknowledged, or a restore was
+✗ cursors beyond acknowledged: 41 cursors claim live events that the record does
+  not hold: the record lost rows after they were acknowledged, or a restore was
   partial
   ways forward, none deletes anything:
     bigbrotr reconcile
@@ -1368,8 +1368,8 @@ The record is whole: 13 checks passed. Nothing to do.
 $ bigbrotr doctor
 1 of 13 checks found a problem, with 1 warning.
 
-x cursors beyond acknowledged: 41 cursors claim history that the record does not
-  hold: the record lost rows after they were acknowledged, or a restore was
+x cursors beyond acknowledged: 41 cursors claim live events that the record does
+  not hold: the record lost rows after they were acknowledged, or a restore was
   partial
   ways forward, none deletes anything:
     bigbrotr reconcile
@@ -1626,7 +1626,10 @@ on your own machine.
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
                 events | replication | authors | author-volume | cited | delay |
-                deletions | overlap | summary | relay
+                deletions | overlap | summary | relay | arrival-spread |
+                spot-checks | deletion-compliance | no-holder-left |
+                selective-absence | relay-reach
+  rank          The newest ranking run, one key in it, or --from a key
   sql           Run SQL, or open the ClickHouse client, as the reader user
 <b>Data in and out:</b>
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -1687,7 +1690,10 @@ Read (read-only ClickHouse user):
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
                 events | replication | authors | author-volume | cited | delay |
-                deletions | overlap | summary | relay
+                deletions | overlap | summary | relay | arrival-spread |
+                spot-checks | deletion-compliance | no-holder-left |
+                selective-absence | relay-reach
+  rank          The newest ranking run, one key in it, or --from a key
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest
@@ -1748,7 +1754,10 @@ Read (read-only ClickHouse user):
   coverage      What was collected per relay and month, and what is unknown
   stats         Every statistic with its answer now, or one question
                 events | replication | authors | author-volume | cited | delay |
-                deletions | overlap | summary | relay
+                deletions | overlap | summary | relay | arrival-spread |
+                spot-checks | deletion-compliance | no-holder-left |
+                selective-absence | relay-reach
+  rank          The newest ranking run, one key in it, or --from a key
   sql           Run SQL, or open the ClickHouse client, as the reader user
 Data in and out:
   export        Write Parquet or JSONL into a folder, with a manifest
