@@ -52,10 +52,14 @@ async fn doctor(db: &TempDb) -> (OpsReport, DoctorDoc) {
 
 /// The faults, one per invariant, and the key each one must raise. The cursor invariant has two: a live cursor
 /// after W, and a history cursor below every session of its relay.
-const FAULTS: [(&str, &str); 7] = [
+const FAULTS: [(&str, &str); 8] = [
     ("sighting with no event", "sightings_without_event"),
     ("event with no sighting", "events_without_sighting"),
     ("session past W", "sessions_beyond_data"),
+    (
+        "history session past the W of history",
+        "sessions_beyond_data",
+    ),
     ("live cursor past W", "cursors_beyond_acknowledged"),
     (
         "history cursor past its sessions",
@@ -107,6 +111,17 @@ async fn plant(db: &TempDb, fault: &str, relays: &[RelayId], ids: &mut SessionId
             });
             bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS);
             db.writer().await.commit(&epoch).await.unwrap();
+        }
+        // Before the W of the live lane, which says nothing of the rows of history.
+        "history session past the W of history" => {
+            let id = ids.next().await.unwrap();
+            let mut epoch = bigbrotr_store::testkit::epoch(2);
+            epoch.push_session(bigbrotr_store::writer::SessionRow {
+                ended_ms: W_MS - 1_000,
+                ..session(id, relays[0], SessionMethod::Neg)
+            });
+            bigbrotr_store::testkit::seal(&mut epoch, super::SEAL_MS + 2_000, W_MS - 2_000);
+            db.writers().await.bulk.commit(&epoch).await.unwrap();
         }
         "live cursor past W" => {
             pg.execute(

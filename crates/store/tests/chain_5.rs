@@ -1,0 +1,414 @@
+//! The two lanes of the writer of collect on the engines of compose.yaml (docs/spec/flow.md#lanes). The checks are SQL
+//! written here from the rules of docs/spec/data.md, never read from the writer.
+#![allow(clippy::unwrap_used, clippy::panic)]
+
+mod chain_common;
+
+use bigbrotr_core::session::Status;
+use bigbrotr_core::{Event, RelayId};
+use bigbrotr_replay::fixtures::synthetic;
+use bigbrotr_store::dedupe::Seen;
+use bigbrotr_store::testkit::{Manual, TempDb};
+use bigbrotr_store::writer::{Ack, Change, Lane, Lanes, SessionRow};
+
+use chain_common::*;
+
+mod chain {
+    use std::sync::Arc;
+
+    use bigbrotr_store::chain::{self, Inputs, Item, Rows};
+    use bigbrotr_store::dedupe::{Hold, Map};
+    use bigbrotr_store::metrics::StoreMetrics;
+    use bigbrotr_store::pg::rows::open_epoch;
+    use bigbrotr_store::writer::Writer;
+    use tokio::sync::watch;
+
+    use super::*;
+
+    /// Both chains as `chain::run` has them, each lane with a clock of its own: a lane seals when the test says.
+    struct Both {
+        rows: Rows,
+        acks: Lanes<watch::Receiver<Option<Ack>>>,
+        clocks: Lanes<Manual>,
+        metrics: StoreMetrics,
+        run: tokio::task::JoinHandle<Result<(), bigbrotr_store::Error>>,
+    }
+
+    impl Both {
+        /// The clocks start at `at_ms`.
+        fn start(writers: Lanes<Writer>, at_ms: i64) -> Both {
+            let clocks = Lanes::each(|_| Manual::new(at_ms));
+            let metrics = StoreMetrics::default();
+            let of = |w: Writer, clock: &Manual| {
+                w.with_metrics(metrics.clone()).with_inputs(Inputs {
+                    clock: Arc::new(clock.clone()),
+                    ..Inputs::default()
+                })
+            };
+            let writers = Lanes {
+                live: of(writers.live, &clocks.live),
+                bulk: of(writers.bulk, &clocks.bulk),
+            };
+            let (rows, items) = chain::queues(&writers);
+            let ends = Lanes::each(|_| watch::channel(None));
+            let acks = Lanes {
+                live: ends.live.1,
+                bulk: ends.bulk.1,
+            };
+            let senders = Lanes {
+                live: ends.live.0,
+                bulk: ends.bulk.0,
+            };
+            Both {
+                rows,
+                acks,
+                clocks,
+                metrics,
+                run: tokio::spawn(chain::run(items, writers, senders)),
+            }
+        }
+
+        fn send(&self, lane: Lane, item: Item) {
+            self.rows.send(lane, item).unwrap();
+        }
+
+        /// The open epoch of `lane` is due, with every row sent to it so far. The test runtime has one thread.
+        async fn due(&self, lane: Lane) {
+            while self.rows.queued(lane) > 0 {
+                tokio::task::yield_now().await;
+            }
+            let clock = self.clocks.of(lane);
+            let due = *clock.deadline().wait_for(Option::is_some).await.unwrap();
+            clock.set(due.unwrap());
+        }
+
+        /// The acknowledgement of the next epoch of `lane`, which is due now.
+        async fn epoch(&mut self, lane: Lane) -> Ack {
+            let mut acks = self.acks.of(lane).clone();
+            acks.mark_unchanged();
+            self.due(lane).await;
+            acks.changed().await.unwrap();
+            let ack = acks.borrow().unwrap();
+            ack
+        }
+
+        /// The attempts of `step` of the chain of `lane` that have ended, failed ones too.
+        fn attempts(&self, lane: Lane, step: &str) -> u64 {
+            let mut registry = prometheus_client::registry::Registry::default();
+            registry.register("chain", "", self.metrics.chain_seconds.clone());
+            let mut text = String::new();
+            prometheus_client::encoding::text::encode(&mut text, &registry).unwrap();
+            let series = format!("chain_count{{lane=\"{}\",step=\"{step}\"}} ", lane.as_str());
+            text.lines()
+                .find_map(|l| l.strip_prefix(&series)?.parse().ok())
+                .unwrap_or(0)
+        }
+
+        /// The open epoch of `lane` is due, and an attempt of its `step` has failed.
+        async fn fails(&self, lane: Lane, step: &str) {
+            let before = self.attempts(lane, step);
+            self.due(lane).await;
+            while self.attempts(lane, step) == before {
+                assert!(!self.run.is_finished(), "the chains ended before {step}");
+                tokio::task::yield_now().await;
+            }
+        }
+
+        async fn kill(self) {
+            self.run.abort();
+            let _ = self.run.await;
+        }
+    }
+
+    /// Whether `relay` has a sighting of `e`.
+    async fn sighted(db: &TempDb, e: &Event, relay: RelayId) -> bool {
+        let id = hex::encode(e.id.0);
+        let sql = format!(
+            "SELECT count() FROM sightings WHERE id = unhex('{id}') AND relay = {}",
+            relay.0
+        );
+        ch_count(db, &sql).await > 0
+    }
+
+    /// The final rows of the session `id`.
+    async fn finals(db: &TempDb, id: u64) -> u64 {
+        ch_count(
+            db,
+            &format!("SELECT count() FROM sessions FINAL WHERE id = {id} AND status != 'open'"),
+        )
+        .await
+    }
+
+    async fn events_without_sighting(db: &TempDb) -> u64 {
+        ch_count(
+            db,
+            "SELECT count() FROM events LEFT ANTI JOIN sightings USING id",
+        )
+        .await
+    }
+
+    /// The numbers that the bulk lane holds.
+    async fn open_of_bulk(db: &TempDb) -> Vec<i64> {
+        db.postgres()
+            .query("SELECT epoch FROM open_epoch WHERE writer = 'bulk'", &[])
+            .await
+            .unwrap()
+            .iter()
+            .map(|r| r.get(0))
+            .collect()
+    }
+
+    // Property: a chain of the bulk lane that is held, first in ClickHouse before its bodies and then in PostgreSQL inside
+    // its transaction, holds no epoch of the live lane: for 30 s on the clock of the live lane each of its epochs is
+    // acknowledged with its rows, under a number above the held one, and the walk by arrival ends below the held number.
+    // The bulk epoch is acknowledged when the holds end, and the walk goes on. With one chain for both lanes no live epoch
+    // is acknowledged before the first hold ends. Source of truth: the locks that this test holds, the rows of both
+    // engines by SQL, docs/spec/flow.md#lanes and docs/spec/flow.md#epoch-number (rule 4).
+    #[tokio::test]
+    async fn live_does_not_wait_for_bulk() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(19);
+        let (of_bulk, of_live) = events.split_first().unwrap();
+        let held = format!("id = unhex('{}')", hex::encode(of_bulk.id.0));
+        let release = hold_inserts(&db, "events", &held).await;
+        let mut both = Both::start(db.writers().await, SEAL_MS);
+        let body = |e: &Event, relay| Item::Copy(copy(e, relay, SEAL_MS), Seen::New, permit());
+        both.send(Lane::Bulk, body(of_bulk, relays[0]));
+        both.due(Lane::Bulk).await;
+        let number = loop {
+            assert!(!both.run.is_finished());
+            if let [number] = open_of_bulk(&db).await[..] {
+                break number;
+            }
+        };
+
+        let (first, second) = of_live.split_at(15);
+        let live = async |both: &mut Both, e: &Event| {
+            both.send(Lane::Live, body(e, relays[1]));
+            let ack = both.epoch(Lane::Live).await;
+            assert!(i64::try_from(ack.epoch).unwrap() > number, "{ack:?}");
+            assert_eq!(ack.rows, 2);
+            assert!(sighted(&db, e, relays[1]).await);
+            assert_eq!(open_of_bulk(&db).await, [number]);
+            let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+            assert_eq!(end, Some(u64::try_from(number).unwrap() - 1));
+            ack.epoch
+        };
+        for e in first {
+            live(&mut both, e).await;
+        }
+        assert!(!sighted(&db, of_bulk, relays[0]).await);
+
+        // The transaction of the bulk epoch waits for its journal row, after every other row that it writes.
+        let (holder, connection) =
+            tokio_postgres::connect(&db.postgres_url(), tokio_postgres::NoTls)
+                .await
+                .unwrap();
+        tokio::spawn(connection);
+        holder
+            .batch_execute(&format!(
+                "BEGIN; SELECT FROM epoch_journal WHERE epoch = {number} FOR UPDATE"
+            ))
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        waiting(&db).await;
+        let mut last = 0;
+        for e in second {
+            last = live(&mut both, e).await;
+        }
+
+        let mut acks = both.acks.bulk.clone();
+        assert!(acks.borrow().is_none());
+        holder.batch_execute("COMMIT").await.unwrap();
+        let ack = acks.wait_for(Option::is_some).await.unwrap().unwrap();
+        assert_eq!(i64::try_from(ack.epoch).unwrap(), number);
+        assert!(sighted(&db, of_bulk, relays[0]).await);
+        let end = open_epoch::end_of_walk(db.postgres()).await.unwrap();
+        assert_eq!(end, Some(last));
+        drop(both.rows);
+        both.run.await.unwrap().unwrap();
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: a sighting of a body that the other lane has not acknowledged goes out only after that acknowledgement,
+    // with the final row of its session; and a kill at each step of the chain of the body, or of the chain of the
+    // sighting, leaves neither a sighting without its body nor a body without a sighting, once the next start has
+    // completed the journal. A sighting that such a kill loses is asked again: its live cursor holds at or before the
+    // sighting, or its history session has no final row. Both directions: the body in the live lane and in the bulk lane.
+    // Source of truth: the anti-joins of docs/spec/data.md#write-chain, the `cursor`, `batch` and `sessions` rows by SQL,
+    // and docs/spec/flow.md#lanes.
+    #[tokio::test]
+    async fn sighting_follows_its_body_across_lanes() {
+        let db = TempDb::without_fsync().await;
+        // (the lane of the body, whether its own chain is killed, else that of the sighting, the step)
+        let mut cases = Vec::new();
+        for lane in Lane::ALL {
+            cases.extend(STEPS.map(|step| (lane, true, step)));
+            cases.extend(["relays", "sightings", "sessions", "batch"].map(|s| (lane, false, s)));
+        }
+        // Each with a row in `tags`, so every step has something to insert.
+        let mut events = synthetic(20 * cases.len());
+        events.retain(|e| e.tags.iter().any(|t| t.len() > 1 && t[0].len() == 1));
+        assert!(events.len() >= cases.len());
+        let mut map = Map::new();
+        for (n, (&(of_body, in_body, step), e)) in cases.iter().zip(&events).enumerate() {
+            let case = format!("the body in {of_body:?}, its own chain {in_body}, {step}");
+            let at = SEAL_MS + 100_000 * i64::try_from(n).unwrap();
+            let recv = at - 1_000;
+            let of_sighting = match of_body {
+                Lane::Live => Lane::Bulk,
+                Lane::Bulk => Lane::Live,
+            };
+            let relays = relays_of(&db, &format!("case{n}.example.com"), 2).await;
+            let id = 10 * u64::try_from(n).unwrap();
+            let ended = |id, relay| {
+                let row = SessionRow {
+                    ended_ms: recv + 2,
+                    ..session(id, relay, 1, 2, Status::Ok)
+                };
+                Item::Session(row, Change::Keep)
+            };
+            let body = copy(e, relays[0], recv);
+            let known = known_copy(e, relays[1], recv + 1);
+            let new = map.enter(&body, 0, Hold::Arrival);
+            let seen = map.enter(&known, 0, Hold::Arrival);
+            assert!(matches!((new, seen), (Seen::New, Seen::Known { .. })));
+            let send = |both: &Both, new: Seen| {
+                let body = copy(e, relays[0], recv);
+                let known = known_copy(e, relays[1], recv + 1);
+                both.send(of_body, Item::Copy(body, new, permit()));
+                both.send(of_body, ended(id + 1, relays[0]));
+                both.send(of_sighting, Item::Copy(known, seen, permit()));
+                both.send(of_sighting, ended(id + 2, relays[1]));
+                for lane in Lane::ALL {
+                    both.send(lane, Item::Watermark(recv + 2));
+                }
+            };
+            let metric = if step == "batch" { "postgres" } else { step };
+
+            let mut both = Both::start(db.writers().await, at);
+            send(&both, new);
+            let before;
+            if in_body {
+                before = None;
+                refuse(&db, step).await;
+                both.fails(of_body, metric).await;
+                // The epoch of the other lane goes on without the sighting.
+                if step != "batch" {
+                    both.epoch(of_sighting).await;
+                }
+            } else {
+                before = Some(both.epoch(of_sighting).await.epoch);
+                assert_eq!(finals(&db, id + 2).await, 0, "{case}");
+                both.epoch(of_body).await;
+                assert!(sighted(&db, e, relays[0]).await, "{case}");
+                refuse(&db, step).await;
+                both.fails(of_sighting, metric).await;
+            }
+            let killed = if in_body { of_body } else { of_sighting };
+            let acked = both.acks.of(killed).borrow().map(|a| a.epoch);
+            assert_eq!(acked, before, "{case}: acknowledged");
+            assert_eq!(sightings_without_event(&db).await, 0, "{case}");
+            if in_body {
+                assert!(!sighted(&db, e, relays[1]).await, "{case}");
+                assert_eq!(finals(&db, id + 2).await, 0, "{case}");
+            }
+            both.kill().await;
+            allow(&db, step).await;
+
+            let mut writers = db.writers().await;
+            writers.live.complete_journal().await.unwrap();
+            assert_eq!(sightings_without_event(&db).await, 0, "{case}: start");
+            assert_eq!(events_without_sighting(&db).await, 0, "{case}: start");
+            if !sighted(&db, e, relays[1]).await {
+                match of_sighting {
+                    Lane::Live => {
+                        let w = "SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) \
+                                 FROM batch WHERE writer = 'live'";
+                        let pinned = pinned_of(&db, relays[1]).await;
+                        assert!(
+                            pg_count(&db, w).await <= recv || pinned.is_some_and(|p| p <= recv + 1),
+                            "{case}: pinned {pinned:?}"
+                        );
+                    }
+                    Lane::Bulk => assert_eq!(finals(&db, id + 2).await, 0, "{case}"),
+                }
+            }
+
+            // The next run asks both again, and nothing is killed.
+            let mut both = Both::start(writers, at + 50_000);
+            send(&both, Seen::Unsure);
+            both.epoch(of_sighting).await;
+            both.epoch(of_body).await;
+            assert_eq!(finals(&db, id + 1).await, 1, "{case}: again");
+            both.epoch(of_sighting).await;
+            assert!(sighted(&db, e, relays[1]).await, "{case}: again");
+            assert!(finals(&db, id + 2).await > 0, "{case}: again");
+            assert_eq!(pinned_of(&db, relays[1]).await, None, "{case}: again");
+            both.kill().await;
+            assert_eq!(sightings_without_event(&db).await, 0, "{case}: again");
+        }
+        assert_eq!(broken(&db).await, []);
+    }
+
+    // Property: at a close of both queues each lane writes the rows that wait for a body of the other lane, also when each
+    // has a sighting of a body of the other, with no epoch in between that has nothing to write; the run then ends.
+    // Source of truth: the `sightings` rows, and the number of `batch` rows by hand: a lane has one epoch at the close and
+    // one after the acknowledgement of the other lane.
+    #[tokio::test]
+    async fn close_writes_what_waits_for_the_other_lane() {
+        let db = TempDb::without_fsync().await;
+        let relays = relays(&db, 2).await;
+        let events = synthetic(2);
+        let mut map = Map::new();
+        let both = Both::start(db.writers().await, SEAL_MS);
+        for (lane, e) in Lane::ALL.into_iter().zip(&events) {
+            let body = copy(e, relays[0], SEAL_MS);
+            let new = map.enter(&body, 0, Hold::Arrival);
+            both.send(lane, Item::Copy(body, new, permit()));
+        }
+        for (lane, e) in Lane::ALL.into_iter().zip(events.iter().rev()) {
+            let known = known_copy(e, relays[1], SEAL_MS + 1);
+            let seen = map.enter(&known, 0, Hold::Arrival);
+            both.send(lane, Item::Copy(known, seen, permit()));
+        }
+        drop(both.rows);
+        both.run.await.unwrap().unwrap();
+        for e in &events {
+            for relay in &relays {
+                assert!(sighted(&db, e, *relay).await);
+            }
+        }
+        assert_eq!(broken(&db).await, []);
+        assert_eq!(pg_count(&db, "SELECT count(*) FROM batch").await, 4);
+    }
+
+    // Property: the producer waits for room only in the lane that it asks: a bulk queue past its bound, whose chain is
+    // held, gives no room, and the live queue gives it at once; the bulk queue gives it again when its chain takes rows,
+    // and both answer when the chains have ended, where a send is an error. Source of truth: docs/spec/flow.md#lanes and
+    // the number of rows sent here.
+    #[tokio::test]
+    async fn a_full_bulk_queue_leaves_room_for_live() {
+        let db = TempDb::without_fsync().await;
+        let writers = db.writers().await;
+        let (rows, items) = chain::queues(&writers);
+        for ms in 0..5_000 {
+            rows.send(Lane::Bulk, Item::Watermark(ms)).unwrap();
+        }
+        let now = std::time::Duration::ZERO;
+        rows.room(Lane::Live).await;
+        let full = tokio::time::timeout(now, rows.room(Lane::Bulk)).await;
+        assert!(full.is_err(), "{} queued", rows.queued(Lane::Bulk));
+        let acks = Lanes::each(|_| watch::channel(None).0);
+        let run = tokio::spawn(chain::run(items, writers, acks));
+        rows.room(Lane::Bulk).await;
+        run.abort();
+        let _ = run.await;
+        for lane in Lane::ALL {
+            rows.room(lane).await;
+            assert!(rows.send(lane, Item::Watermark(0)).is_err());
+        }
+    }
+}

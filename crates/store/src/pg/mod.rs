@@ -1472,7 +1472,7 @@ pub(crate) async fn commit_epoch(
     for &(tbl, part, rows) in repeated {
         repeats::add(pg, tbl, part, rows).await?;
     }
-    seen::add(pg, added).await?;
+    seen::add(pg, lane, added).await?;
     level_raise::add_late(pg, richer).await?;
     // A journal row exists exactly while its epoch is not acknowledged (docs/spec/flow.md#epoch, step 5).
     end_journal(pg, epoch).await?;

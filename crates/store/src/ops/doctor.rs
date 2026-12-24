@@ -39,6 +39,7 @@ use crate::pg::rows::governor::{self, Bulk};
 use crate::pg::rows::invariant_day::{self, Invariant as DayCheck};
 use crate::pg::rows::marked_day::Locator;
 use crate::pg::rows::role_status;
+use crate::writer::{Lane, Lanes};
 use crate::{Engine, Error, Store, ch_error, disk, pg_error};
 
 /// What `doctor` found. A section that was not checked is absent, never null.
@@ -1146,18 +1147,26 @@ async fn invariants(
     // sequences come from one snapshot: an epoch that commits between two reads is never a fault. A session of an
     // epoch whose transaction is still open when W is read counts: that window is one epoch transaction.
     let pg = store.postgres();
-    // W only grows: a session after the W of the snapshot below is after this one too.
-    let w_before: i64 = pg
-        .query_one(&format!("SELECT {W_MS}"), &[])
-        .await
-        .map_err(pg_error("read W"))?
-        .get(0);
-    let ended: Vec<i64> = ch
-        .query(
-            "SELECT toUnixTimestamp64Milli(ended) FROM sessions FINAL \
-             WHERE status != 'open' AND ended > fromUnixTimestamp64Milli(?)",
+    // Each W only grows: a session after that of the snapshot below is after this one too.
+    let w_before = pg
+        .query_one(
+            &format!("SELECT {}, {}", w_ms(Lane::Live), w_ms(Lane::Bulk)),
+            &[],
         )
-        .bind(w_before)
+        .await
+        .map_err(pg_error("read W"))?;
+    let w_before = Lanes {
+        live: w_before.get(0),
+        bulk: w_before.get(1),
+    };
+    let ended: Vec<(String, i64)> = ch
+        .query(
+            "SELECT toString(method) AS m, toUnixTimestamp64Milli(ended) FROM sessions FINAL WHERE status != 'open' \
+             AND ended > fromUnixTimestamp64Milli(multiIf(m = 'live', ?, m = 'neg', ?, ?))",
+        )
+        .bind(written(&w_before, "live"))
+        .bind(written(&w_before, "neg"))
+        .bind(written(&w_before, "req"))
         .fetch_all()
         .await
         .map_err(ch_error("read the sessions after W"))?;
@@ -1175,7 +1184,10 @@ async fn invariants(
     };
 
     let progress = Progress::read(store).await?;
-    let sessions_beyond_data = ended.iter().filter(|e| **e > progress.w).count();
+    let sessions_beyond_data = ended
+        .iter()
+        .filter(|(method, ended)| *ended > written(&progress.w, method))
+        .count();
     // The value n of `session_id` gives the ids 1000 n to 1000 n + 999 (crate::pg::SessionIds).
     let behind = [
         i128::from(progress.relay_next) <= i128::from(relay_max),
@@ -1189,7 +1201,7 @@ async fn invariants(
         events_without_sighting,
         sessions_beyond_data: crate::count(sessions_beyond_data),
         cursors_beyond_acknowledged: crate::count(
-            reconcile::beyond(store, &progress.cursors, Some(progress.w))
+            reconcile::beyond(store, &progress.cursors, Some(progress.w.live))
                 .await?
                 .len(),
         ),
@@ -1581,13 +1593,28 @@ async fn epoch_state(pg: &tokio_postgres::Client) -> Result<State, Error> {
     })
 }
 
-/// W of collect in milliseconds, 0 before the first epoch.
-const W_MS: &str =
-    "coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = 'live'";
+/// W of `lane` in milliseconds as a `bigint` value, 0 before its first acknowledged epoch.
+fn w_ms(lane: Lane) -> String {
+    format!(
+        "(SELECT coalesce((extract(epoch FROM max(w)) * 1000)::bigint, 0) FROM batch WHERE writer = '{}')",
+        lane.as_str()
+    )
+}
+
+/// The time up to which the rows of a session with `method` are written: the W of the lane that writes it. A `req`
+/// session is a recovery of the live lane or a walk of history, and its row does not say which: the later of the two.
+fn written(w: &Lanes<i64>, method: &str) -> i64 {
+    match method {
+        "live" => w.live,
+        "neg" => w.bulk,
+        _ => w.live.max(w.bulk),
+    }
+}
 
 /// W, the cursors and the next value of each id sequence, from one PostgreSQL statement and so one snapshot.
 struct Progress {
-    w: i64,
+    /// The W of each lane.
+    w: Lanes<i64>,
     relay_next: i64,
     session_next: i64,
     import_next: i64,
@@ -1603,12 +1630,14 @@ impl Progress {
             .postgres()
             .query(
                 &format!(
-                    "SELECT (SELECT {W_MS}), \
+                    "SELECT {}, {}, \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM relay_id_seq), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM session_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM import_id), \
                      (SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END FROM rank_run), \
-                     c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true"
+                     c.relay, c.stream, c.pos FROM (SELECT) one LEFT JOIN cursor c ON true",
+                    w_ms(Lane::Live),
+                    w_ms(Lane::Bulk)
                 ),
                 &[],
             )
@@ -1617,16 +1646,19 @@ impl Progress {
         let first = rows.first();
         let at = |i: usize| first.map_or(0, |r| r.get::<_, i64>(i));
         Ok(Progress {
-            w: at(0),
-            relay_next: at(1),
-            session_next: at(2),
-            import_next: at(3),
-            rank_next: at(4),
+            w: Lanes {
+                live: at(0),
+                bulk: at(1),
+            },
+            relay_next: at(2),
+            session_next: at(3),
+            import_next: at(4),
+            rank_next: at(5),
             cursors: rows
                 .iter()
                 .filter_map(|r| {
-                    let pos: i64 = r.get::<_, Option<i64>>(7)?;
-                    reconcile::Cursor::of(r.get(5), r.get(6), pos)
+                    let pos: i64 = r.get::<_, Option<i64>>(8)?;
+                    reconcile::Cursor::of(r.get(6), r.get(7), pos)
                 })
                 .collect(),
         })

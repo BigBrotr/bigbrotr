@@ -82,6 +82,11 @@ impl Rows {
         queue.items.send(item).map_err(|_| Ended)
     }
 
+    /// The rows sent to `lane` that its chain has not taken.
+    pub fn queued(&self, lane: Lane) -> usize {
+        *self.queues.of(lane).queued.borrow()
+    }
+
     /// Resolves when the queue of `lane` has room, or its chain has ended.
     pub async fn room(&self, lane: Lane) {
         let queue = self.queues.of(lane);

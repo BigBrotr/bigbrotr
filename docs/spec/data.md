@@ -1181,8 +1181,8 @@ CREATE TABLE collect_stop (              -- v0.3: one row, written by migrate (i
   clean    boolean NOT NULL DEFAULT false   -- true only after a clean stop: the chain of collect sets it when it ends normally; the first take of the collect lock by a writer clears it
 );
 
-CREATE TABLE seen (                      -- v0.3: one row, made by the first epoch transaction of collect and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
-  id            smallint PRIMARY KEY CHECK (id = 1),
+CREATE TABLE seen (                      -- v0.3: one row for each lane, made by its first epoch transaction and added to by each one (migrate writes none): what collect has written since its first start; an import is not in it
+  lane          text PRIMARY KEY CHECK (lane IN ('live', 'bulk')),
   events        bigint NOT NULL,         -- new bodies: an id that the record held before the epoch is not one
   sightings     bigint NOT NULL,         -- sighting rows
   relays        integer[] NOT NULL,      -- the relays that gave a sighting, each once
