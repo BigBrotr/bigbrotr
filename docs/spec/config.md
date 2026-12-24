@@ -513,7 +513,7 @@ Open: the kind of the probe event and its AUTH behaviour wait for a test on live
 |---|---|---|---|
 | `seeds` | array of keys (`npub1…` or hex) | the keys whose point of view the ranking takes: the personalized PageRank restarts at these keys ([statistics.md#rank](statistics.md#rank)); empty: no ranking | v0.10 |
 
-With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound, so the shares of the other roles shrink by it ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
+With no seeds there is no ranking job and no rank on any surface; `status` and `doctor` print on their `setup` line: "ranking off: set `[rank] seeds`, for example your own key". The job runs in maintain once a day, under the governor. Its memory bound is `memory` / 16 (start value): with seeds set, the fixed amount of maintain grows by the bound and serve gets it once more for the estimates from one key, so the shares shrink by twice the bound ([Shares](#shares)); at `memory = "6GB"` the bound is 375 MB, which holds the graph of the test corpus, 6.7 M keys and 50.7 M edges, in about 0.37 GB (estimate: 4 B per edge, 24 B per key, [statistics.md#rank](statistics.md#rank)). Before it loads the graph, the job counts keys and edges; over the bound it does not run, and `status` says so with the counts, the need and the bound. `config check` prints the number of seeds, their hash and the bound, and the floor set of the last run.
 
 `[rank.publish]` (v0.10, [nip85.md#enable](nip85.md#enable)):
 
@@ -524,7 +524,7 @@ With no seeds there is no ranking job and no rank on any surface; `status` and `
 
 The NIP-85 secret (`BIGBROTR_NIP85_KEY_FILE`, `nip85_key`) never signs: the service key of each view is derived from it, the algorithm version and the seed hash ([nip85.md#service-key](nip85.md#service-key)). It is never the identity key, the probe key or the `key_file` key: the separation rule covers all four. A change of `[rank] seeds` gives a new service key; `config check` says so and prints the new npub. `config check` prints where the events go (served, pushed, or both) and warns, with the size of the floor set of the last run, for each listed relay that is not the operator's own.
 
-Restart: maintain (the next run uses the new seeds and settings); census (the push list).
+Restart: maintain (the next run uses the new seeds and settings); census (the push list); serve, and with the first seed or without the last one the whole stack, whose memory limits change.
 
 Release: v0.10
 
@@ -584,7 +584,7 @@ Release: per row
 <a id="shares"></a>
 ## Shares: how memory becomes limits
 
-1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the walk graph that it holds for rank from another key: 4 B per edge and per node of the last converged run, rounded up to 64 MiB, about 230 MB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)); before the first run `config env` uses 256 MiB (start value). The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
+1. A fixed amount comes off first for each running helper role: census 1 GiB, maintain 1 GiB, and 256 MiB for the Tor proxy when it runs (start values; each constant becomes p99 × 1.25 of a 24-hour measurement, rounded to 64 MiB). With `[rank] seeds` set (v0.10), maintain adds the ranking bound, `memory` / 16 ([[rank]](#rank)), and serve adds the same amount beside its share, for the graph of rank from another key and the counters of its walks: 4 B per edge and 20 B per node, about 0.34 GB for the test corpus graph (estimate, [statistics.md#rank](statistics.md#rank)). The computation needs 4 B per edge and 24 B per node, so a run that maintain could compute always fits in serve, and `config env` needs no number of a run. The serve share below never has to hold the graph: at `"6GB"` it is 0.27 GB. The table below is without seeds.
 2. The rest is split by fixed shares: ClickHouse 62%, collect 28%, serve 7%, PostgreSQL 3%.
 3. `bigbrotr config env` writes each limit in bytes into its marked block of `.env` (`BIGBROTR_MEM_<SERVICE>`), which the release `compose.yaml` reads as `mem_limit`, and writes the settings of ClickHouse and PostgreSQL that follow the shares ([deploy.md#sizing](deploy.md#sizing)). It never touches a line of `.env` outside its block; `config check` and `status` report a block that differs from the one the file computes.
 
@@ -1393,7 +1393,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # vantage = "auto"                   # g of the 10166: from your egress address; "u0" by hand; "" for none
 
 [rank]
-# seeds = []                         # npub1… or hex keys whose point of view the ranking takes; empty: no ranking
+# seeds = []                         # npub1… or hex keys whose view the ranking takes, for 1/8 of memory; empty: none
 
 [rank.publish]
 # enabled = false                    # sign NIP-85 assertions of the floor set; first: bigbrotr key new nip85
