@@ -54,14 +54,15 @@ fn facts(s: &mut Screen<'_>, host: &Host<'_>) {
     s.row("this machine", &[vec![cores_text(host.cores), memory]]);
     s.row("data folder", &[data(host)]);
     let seeds = host.seeds;
-    s.row(
-        "network rate",
-        &[vec![format!(
+    let rate = match &seeds.date {
+        Some(date) => format!(
             "{} new events a day (seed list of {})",
             millions(seeds.network_rate),
-            inert(&seeds.date)
-        )]],
-    );
+            inert(date)
+        ),
+        None => "not known: this build has no seed list".to_owned(),
+    };
+    s.row("network rate", &[vec![rate]]);
 }
 
 /// The data folder with its disk: `./data on /dev/nvme0n1p2 (ext4, NVMe)`, `3.6 TB free`.
@@ -134,7 +135,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
     let relays = match answers.relays.strip_prefix("seeds:") {
         Some(n) => format!(
             "the best {n} of seeds.txt ({}), written as a list",
-            inert(&host.seeds.date)
+            inert(host.seeds.date.as_deref().unwrap_or_default())
         ),
         None if answers.relays == "discovered" => format!("discovered{DOT}{count} now"),
         None if estimate.relays <= 3 => answers.relays.replace(' ', DOT),
@@ -259,9 +260,9 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
         )
     } else {
         format!(
-            "{}; the computed need is {} GB",
+            "{}; the computed need is {}",
             size::text(answers.memory_bytes),
-            gb1(need)
+            size::text(super::whole_need(need))
         )
     };
     let available = format!("{} GB available", gb1(doc.machine.memory_available_bytes));
@@ -287,7 +288,7 @@ fn summary(doc: &InitDoc, host: &Host<'_>, style: &Style) -> String {
 }
 
 fn unknown(estimate: &EstimateDoc) -> String {
-    if estimate.bytes_per_event.is_some() {
+    if estimate.bytes_per_event.is_some() || estimate.seeds_date.is_none() {
         "size unknown until 24 h of collection".to_owned()
     } else {
         "size unknown: the seed list has no bytes".to_owned()

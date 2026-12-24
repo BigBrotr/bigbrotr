@@ -313,7 +313,7 @@ pub(crate) struct Derived {
     /// `None`: no history, or a listed relay is not on the seed list.
     pub(crate) history_download: Option<HistoryDownload>,
     /// The `# date:` of the seed list the estimates read.
-    pub(crate) seeds_date: String,
+    pub(crate) seeds_date: Option<String>,
 }
 
 impl Derived {
@@ -726,20 +726,24 @@ impl File {
         if !self.reads(&["collect.relays"]) {
             return None;
         }
-        let why = match seeds {
-            Some(Ok(seeds)) => {
+        let seeds = seeds.unwrap_or_else(|| match config.relays {
+            Relays::Listed(_) => Ok(Seeds::none()),
+            Relays::Discovered => Err(format!(
+                "this build ships no seed list (config/seeds.txt) and {} names none, and \"discovered\" starts from it",
+                seeds::ENV
+            )),
+        });
+        match seeds {
+            Ok(seeds) => {
                 let derived = Derived::of(config, config.memory?, self.today, &seeds);
                 self.phase_two(config, &derived, &seeds);
-                return Some(derived);
+                Some(derived)
             }
-            Some(Err(why)) => why,
-            None => format!(
-                "this build ships no seed list (config/seeds.txt) and {} names none",
-                seeds::ENV
-            ),
-        };
-        self.no_seeds(why);
-        None
+            Err(why) => {
+                self.no_seeds(why);
+                None
+            }
+        }
     }
 
     /// Whether every key of `paths` is read here: a check across keys runs only then.
@@ -817,8 +821,7 @@ impl File {
             self.at("collect.relays"),
             "seeds",
             format!(
-                "{why}; the memory need and the estimates read its header: set {} to a \
-                 seed list file",
+                "{why}: set {} to a seed list file, or name your own relays",
                 seeds::ENV
             ),
         );

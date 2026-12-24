@@ -258,7 +258,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
                 let share = host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
                 format!(
                     "the best {n} of seeds.txt ({}), in coverage order: {} of events",
-                    host.seeds.date,
+                    host.seeds.date.as_deref().unwrap_or_default(),
                     super::share_text(share)
                 )
             }

@@ -185,14 +185,9 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     if !args.yes && !asks {
         return Err(needs_yes(args));
     }
-    let seeds = match Seeds::load() {
-        Some(seeds) => seeds,
-        None => Err(format!(
-            "this build ships no seed list (config/seeds.txt) and {} names none",
-            crate::config::seeds::ENV
-        )),
-    }
-    .map_err(|why| Failure::config("init has no seed list".into(), why, Vec::new()))?;
+    let seeds = Seeds::load()
+        .unwrap_or_else(|| Ok(Seeds::none()))
+        .map_err(|why| Failure::config("the seed list cannot be read".into(), why, Vec::new()))?;
     let (uid, gid) = owner::of_a_new_installation();
     let host = Host {
         version: env!("CARGO_PKG_VERSION"),
@@ -246,6 +241,17 @@ fn run(
     if !args.yes {
         let session = Session::new(host, terminal);
         (answers, draft) = session.run(answers, draft, &Given::of(args))?;
+    }
+    if host.seeds.date.is_none() && matches!(answers.which, Which::Discovered) {
+        return Err(Failure::config(
+            "init has no seed list".into(),
+            format!(
+                "this build ships none and {} names none: it cannot find relays, only read those that you name. \
+                 Nothing was written.",
+                crate::config::seeds::ENV
+            ),
+            vec!["bigbrotr init --relay wss://relay.example.com".into()],
+        ));
     }
     let files = files::plan(&answers, &draft, host, args.backup.as_deref())?;
     // What the answers gave and what the file says are one: the file is read back as every role will.

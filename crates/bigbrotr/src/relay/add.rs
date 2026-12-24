@@ -426,7 +426,11 @@ pub(crate) fn document(items: Vec<AddItem>, relays: &Relays, file: &Path) -> Add
             relays: u64::try_from(list.len()).unwrap_or(u64::MAX),
             add: items
                 .iter()
-                .filter(|i| i.result == AddResult::Added)
+                .filter(|i| match i.result {
+                    AddResult::Added => true,
+                    AddResult::Known => i.state != Some(RelayState::Blocked),
+                    _ => false,
+                })
                 .filter_map(|i| i.url.clone())
                 .filter(|u| !list.iter().any(|l| l.as_str() == u))
                 .collect(),
@@ -461,12 +465,27 @@ pub(crate) fn text(doc: &AddDoc, style: &Style) -> String {
             )
         };
         let reason = i.reason.as_deref().map(inert_line).unwrap_or_default();
+        let unread = doc
+            .listed
+            .as_ref()
+            .is_some_and(|l| l.add.iter().any(|u| i.url.as_ref() == Some(u)));
+        let unread = if unread {
+            " · not read: the file names its relays"
+        } else {
+            ""
+        };
         let (mark, said) = match i.result {
-            AddResult::Added => (style.ok(), "candidate (operator) · validation passed · active, health unknown".to_owned()),
+            AddResult::Added => (
+                style.ok(),
+                match unread {
+                    "" => "candidate (operator) · validation passed · active, health unknown".to_owned(),
+                    _ => format!("candidate (operator) · validation passed · the census measures it{unread}"),
+                },
+            ),
             AddResult::Known => (
                 "·".to_owned(),
                 format!(
-                    "already known: relay {}, {}{}",
+                    "already known: relay {}, {}{}{unread}",
                     i.relay_id.unwrap_or_default(),
                     i.state.map(|s| word(&s)).unwrap_or_default(),
                     if i.state == Some(RelayState::Blocked) {

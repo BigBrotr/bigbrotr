@@ -722,7 +722,11 @@ fn shares(s: &mut String, doc: &ConfigCheckDoc, style: &Style) {
         summary(s, style, "estimate", &estimate_lines(e, free.is_some()));
     }
     if let Some(search) = &e.search {
-        let lines = search_lines(search, m.clickhouse_bytes, &e.seeds_date);
+        let lines = search_lines(
+            search,
+            m.clickhouse_bytes,
+            e.seeds_date.as_deref().unwrap_or_default(),
+        );
         summary(s, style, "search", &lines);
     }
     if let Some(keep) = &doc.keep {
@@ -1046,7 +1050,10 @@ fn estimate_lines(e: &EstimateDoc, free_known: bool) -> Vec<String> {
     vec![
         first,
         then.join(DOT),
-        format!("(estimate; seeds.txt {})", e.seeds_date),
+        match &e.seeds_date {
+            Some(date) => format!("(estimate; seeds.txt {date})"),
+            None => "(this build has no seed list)".to_owned(),
+        },
     ]
 }
 
