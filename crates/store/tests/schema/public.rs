@@ -41,9 +41,9 @@ async fn estimate(db: &TempDb, user: &str, sql: &str) -> Result<u64, String> {
     let sql = format!("EXPLAIN ESTIMATE {}", fixture::views(db, sql));
     db.clickhouse_as(user)
         .query_raw(&sql)
-        .fetch_one::<(String, String, u64, u64, u64)>()
+        .fetch_all::<(String, String, u64, u64, u64)>()
         .await
-        .map(|(_, _, _, rows, _)| rows)
+        .map(|reads| reads.iter().map(|(_, _, _, rows, _)| rows).sum())
         .map_err(|e| e.to_string())
 }
 
@@ -355,12 +355,16 @@ const NO_NAME: [&str; 13] = [
 
 /// The tables with an id or a key and no kind that the anonymous reader reads whole, each with the reason that no row of
 /// it tells that a person has an event of a restricted kind.
-const OPEN: [(&str, &str); 15] = [
+const OPEN: [(&str, &str); 16] = [
     (
         "author_counts",
         "counts of kinds 1, 7 and 1984, and a first time without the restricted kinds",
     ),
     ("checks", "the id of a probe event of this installation"),
+    (
+        "cited_day",
+        "the ids that events of the kinds 1, 6, 7, 16, 1111 and 9735 name",
+    ),
     ("deletion", "the targets that a public kind 5 or 62 names"),
     ("rank", "the ranking over kind 3"),
     ("rank_follows", "kind 3"),
@@ -384,6 +388,60 @@ const OPEN: [(&str, &str); 15] = [
     ("zap_month", "kind 9735"),
     ("zap_signer_month", "kind 9735"),
 ];
+
+// Property: the index of `tags` and `by_author` has the time: a slice of 2% of the time of a person with 100,000 of the
+// 1,100,000 rows takes a few granules, for the anonymous reader and for `reader`, though most granules start with another
+// person. The anonymous reader takes the same of a person with 100,000 rows of a restricted kind beside them as of one
+// with none. Source of truth: the rows written here, `index_granularity` of the two tables, and `EXPLAIN ESTIMATE`.
+#[tokio::test]
+async fn a_slice_of_a_person_is_a_slice() {
+    let db = TempDb::new().await;
+    for sql in [
+        "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
+         SELECT 'p', lower(hex(MD5(toString(number % 200000)))), number, 1, 'abcd', reinterpretAsFixedString(toUInt32(number)) \
+         FROM numbers(1000000)",
+        "INSERT INTO by_author (pk8, created_at, kind, id8) \
+         SELECT left(MD5(toString(number % 200000)), 8), number, 1, reinterpretAsFixedString(number) FROM numbers(1000000)",
+        "INSERT INTO tags (name, value, created_at, kind, pk4, id4) \
+         SELECT 'p', ['one', 'two', 'two'][1 + number % 3], number, [1, 1, 1059][1 + number % 3], 'abcd', \
+                reinterpretAsFixedString(toUInt32(number)) FROM numbers(300000)",
+        "INSERT INTO by_author (pk8, created_at, kind, id8) \
+         SELECT ['one', 'two', 'two'][1 + number % 3], number, [1, 1, 1059][1 + number % 3], reinterpretAsFixedString(number) \
+         FROM numbers(300000)",
+        "OPTIMIZE TABLE tags FINAL",
+        "OPTIMIZE TABLE by_author FINAL",
+    ] {
+        db.clickhouse().query(sql).execute().await.unwrap();
+    }
+    let (reader, public) = (db.reader().await, db.reader_public().await);
+    let key = |who: &str| format!("toFixedString('{who}', 8)");
+    for (table, granule) in [("tags", 8_192), ("by_author", 1_024)] {
+        let whole = |who: &str| match table {
+            "tags" => format!(
+                "SELECT uniqExact(created_at) FROM bigbrotr.tags WHERE name = 'p' AND value = '{who}'"
+            ),
+            _ => format!(
+                "SELECT uniqExact(created_at) FROM bigbrotr.by_author WHERE pk8 = {}",
+                key(who)
+            ),
+        };
+        let slice = |who: &str| format!("{} AND created_at BETWEEN 100000 AND 106000", whole(who));
+        let rows = async |user: &str, sql: String| estimate(&db, user, &sql).await.unwrap();
+        for who in ["one", "two"] {
+            // 2,000 rows of a kind: the granules that hold them, and one at each end
+            let most = (2_000 / granule + 3) * granule;
+            assert!(rows(&public, slice(who)).await <= most, "{table} {who}");
+            assert!(rows(&reader, slice(who)).await <= 2 * most, "{table} {who}");
+        }
+        let (one, two) = (
+            rows(&public, whole("one")).await,
+            rows(&public, whole("two")).await,
+        );
+        assert!(one.abs_diff(two) <= granule, "{table}: {one} and {two}");
+        let all = rows(&reader, whole("two")).await;
+        assert!(all > two + 90_000, "{table}: {all} and {two}");
+    }
+}
 
 // Property: the anonymous reader gets no row of a restricted kind from any table that holds a kind beside an id, a key or a
 // tag, and every row of the other kinds; `reader` gets them all. A table with an id or a key and no kind gives it no row,

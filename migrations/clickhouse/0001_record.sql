@@ -1641,7 +1641,8 @@ CREATE ROW POLICY OR REPLACE restricted ON
     bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
     bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
     bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
-    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author
+    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
+    bigbrotr.prune_keys
   USING kind NOT IN ({restricted_kinds}) TO reader_public;
 -- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
 -- many this person has (docs/spec/api.md#restricted-cost).
@@ -1649,7 +1650,7 @@ CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bi
   USING restricted = 0 TO reader_public;
 -- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
 CREATE ROW POLICY OR REPLACE closed ON
-    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_keys, bigbrotr.prune_kept
+    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept
   USING 0 TO reader_public;
 
 -- Scan views. Each merges with FINAL per partition, so its memory is bounded by the largest month

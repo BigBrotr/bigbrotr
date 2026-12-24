@@ -238,7 +238,26 @@ pub(crate) async fn done(db: &TempDb, table: &str, done: impl Display, state: &s
 /// One part for each partition of each of `tables`, as after the merges.
 pub(crate) async fn merge(db: &TempDb, tables: &[&str]) {
     for table in tables {
-        run(db, &format!("OPTIMIZE TABLE {table} FINAL")).await;
+        // the engine merges nothing, with no word, while a merge of its own runs
+        let once = format!("OPTIMIZE TABLE {table} FINAL SETTINGS optimize_throw_if_noop = 1");
+        for left in (0..50).rev() {
+            let done = db.clickhouse().query(&once).execute().await;
+            assert!(done.is_ok() || left > 0, "{table}: {done:?}");
+            let parts: u64 = db
+                .clickhouse()
+                .query(
+                    "SELECT max(n) FROM (SELECT count() AS n FROM system.parts WHERE database = currentDatabase() \
+                     AND table = ? AND active GROUP BY partition_id)",
+                )
+                .bind(table)
+                .fetch_one()
+                .await
+                .unwrap();
+            if parts < 2 {
+                break;
+            }
+            assert!(left > 0, "{table}: {parts} parts");
+        }
     }
 }
 

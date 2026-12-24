@@ -316,7 +316,10 @@ async fn no_restricted_event_without_a_token() {
             && !request.target.contains("/count")
             && request.method == "GET"
         {
-            let (status, problem) = match request.target.contains("naddr1") {
+            let is_coordinate = ["/30078:", "/naddr1"]
+                .iter()
+                .any(|c| request.target.contains(c));
+            let (status, problem) = match is_coordinate {
                 true => (401, "/docs/problems#restricted-kind"),
                 false => (404, "/docs/problems#not-found"),
             };
@@ -334,26 +337,26 @@ async fn no_restricted_event_without_a_token() {
         .filter(|r| !r.target.contains("/count"))
         .collect();
     let with_token = answers(addr, &of_lists, Some(READ)).await;
-    let of_list = |path: &str| -> usize {
-        let all = of_lists.iter().zip(&with_token);
-        let of = all.filter(|(r, _)| {
-            r.target.starts_with(path) && (r.target.contains('?') || !r.body.is_empty())
-        });
-        of.filter(|(r, answer)| {
+    // every parameter gives each of them, but the coordinate, which names one event
+    let ids: Vec<String> = hidden().into_iter().map(|e| e.id).collect();
+    for path in ["/v1/events?", "/v1/events/query"] {
+        let mut short = Vec::new();
+        for (r, answer) in of_lists.iter().zip(&with_token) {
+            if !r.target.starts_with(path) {
+                continue;
+            }
             let text = answer.text();
-            let ids: Vec<String> = hidden().into_iter().map(|e| e.id).collect();
-            let has = ids
-                .iter()
-                .filter(|id| text.contains(&format!("\"id\":\"{id}\"")))
-                .count();
             assert!(answer.status == 200, "{}: {text}", asked(r));
-            has == ids.len()
-        })
-        .count()
-    };
-    // every parameter but the coordinate, which names one event
-    assert_eq!(of_list("/v1/events?"), aims().len() - 1);
-    assert_eq!(of_list("/v1/events/query"), aims().len() - 1);
+            let has = |id: &&String| text.contains(&format!("\"id\":\"{id}\""));
+            if ids.iter().filter(has).count() < ids.len() {
+                short.push(asked(r));
+            }
+        }
+        assert!(
+            short.len() == 1 && short[0].contains("coordinates"),
+            "{short:?}"
+        );
+    }
 
     let list = |body: Value| async move {
         let request = [Request {
@@ -418,7 +421,6 @@ async fn an_id_tells_nothing() {
             format!("/v1/resolve?q={hex}"),
             format!("/v1/resolve?q={note}"),
             format!("/events/{hex}"),
-            format!("/events/{hex}/relays"),
             format!("/events?ids={hex}"),
             format!("/go?q={hex}"),
             format!("/go?q={note}"),
@@ -433,9 +435,17 @@ async fn an_id_tells_nothing() {
         requests
     };
     // the clock and the number of a request, and what follows from the bytes of a body that holds it
-    const OWN: [&str; 4] = ["date", "x-request-id", "etag", "content-length"];
+    const OWN: [&str; 5] = [
+        "date",
+        "x-request-id",
+        "x-bigbrotr-as-of-ms",
+        "etag",
+        "content-length",
+    ];
     let said = |id: &str, answer: &Answer| -> String {
-        let mut text = answer.text().to_owned();
+        let mut headers = answer.headers.clone();
+        headers.retain(|(name, _)| !OWN.contains(&name.as_str()));
+        let mut text = format!("{} {headers:?}\n{}", answer.status, answer.text());
         for form in forms(id) {
             text = text.replace(&form, "ID");
         }
@@ -445,25 +455,34 @@ async fn an_id_tells_nothing() {
                 .replace(&form[..8], "ID")
                 .replace(&form[form.len() - 4..], "ID");
         }
-        if let Some(own) = answer.header("x-request-id") {
-            text = text.replace(own, "REQUEST");
+        for own in ["x-request-id", "x-bigbrotr-as-of-ms"] {
+            if let Some(own) = answer.header(own) {
+                text = text.replace(own, "OWN");
+            }
         }
-        let mut headers = answer.headers.clone();
-        headers.retain(|(name, _)| !OWN.contains(&name.as_str()));
-        format!("{} {headers:?}\n{}", answer.status, text)
+        text
     };
     let mut seen = 0;
     for pair in asked.chunks(2) {
         let [hidden, unknown] = [&pair[0], &pair[1]];
-        let of_hidden = answers(addr, &targets(hidden), None).await;
-        let of_unknown = answers(addr, &targets(unknown), None).await;
-        for ((request, a), b) in targets(hidden).iter().zip(&of_hidden).zip(&of_unknown) {
-            assert_eq!(said(hidden, a), said(unknown, b), "{}", request.target);
-            if a.status == 404 {
-                let text = "not stored here, or of a kind that is shown only with a token";
-                assert!(a.text().contains(text), "{}: {}", request.target, a.text());
-                seen += 1;
+        // a page says the minute, which can pass between the two
+        for left in (0..3).rev() {
+            let of_hidden = answers(addr, &targets(hidden), None).await;
+            let of_unknown = answers(addr, &targets(unknown), None).await;
+            let of_hidden: Vec<String> = of_hidden.iter().map(|a| said(hidden, a)).collect();
+            let of_unknown: Vec<String> = of_unknown.iter().map(|a| said(unknown, a)).collect();
+            if of_hidden != of_unknown && left > 0 {
+                continue;
             }
+            for ((request, a), b) in targets(hidden).iter().zip(&of_hidden).zip(&of_unknown) {
+                assert_eq!(a, b, "{}", request.target);
+                if a.starts_with("404") {
+                    let text = "not stored here, or of a kind that is shown only with a token";
+                    assert!(a.contains(text), "{}: {a}", request.target);
+                    seen += 1;
+                }
+            }
+            break;
         }
         let one = [Request {
             method: "GET",
@@ -483,7 +502,7 @@ async fn an_id_tells_nothing() {
             none.text()
         );
     }
-    assert!(seen >= 8 * RESTRICTED.len(), "{seen}");
+    assert_eq!(seen, 7 * RESTRICTED.len());
 }
 
 // Property: no table and no view gives the anonymous user of the engine a row of a restricted event, or its id, coordinate

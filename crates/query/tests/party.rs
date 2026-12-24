@@ -254,6 +254,8 @@ async fn a_visitor_pays_the_same_for_everybody() {
         ));
         said
     };
+    // twice, as after it: the granules of a part follow the inserts and the merges that made it
+    summed().await;
     summed().await;
     let none = Box::pin(asked()).await;
     for (salt, kind) in [("x", "1059"), ("y", "4"), ("z", "78"), ("w", "30078")] {
@@ -261,16 +263,24 @@ async fn a_visitor_pays_the_same_for_everybody() {
     }
     summed().await;
     let many = Box::pin(asked()).await;
-    let same = |of: &[(String, u64, Value)]| -> Vec<String> {
-        let line = |(what, rows, said): &(String, u64, Value)| {
-            let mut said = said.clone();
-            said.as_object_mut().map(|doc| doc.remove("as_of_ms"));
-            format!("{what}: {rows} rows, {said}")
+    // a count reads a locator alone; a page and the document of an author read rows of `events` by their whole key, whose
+    // granule ends where the rows of other keys do
+    const GRANULES: u64 = 2 * 1_024;
+    for ((what, before, was), (_, after, is)) in none.iter().zip(&many) {
+        let mut said = [was.clone(), is.clone()];
+        for doc in &mut said {
+            doc.as_object_mut().map(|doc| doc.remove("as_of_ms"));
+        }
+        assert_eq!(said[0], said[1], "{what}");
+        let most = if what.starts_with("count") {
+            0
+        } else {
+            GRANULES
         };
-        of.iter().map(line).collect()
-    };
-    for (none, many) in same(&none).iter().zip(same(&many)) {
-        assert_eq!(*none, many);
+        assert!(
+            before.abs_diff(*after) <= most,
+            "{what}: {before} rows, then {after}"
+        );
     }
     // and an id of theirs costs what one costs that nothing has: a granule more only where it starts one
     let hidden = common::direct(

@@ -1841,16 +1841,19 @@ GRANT dictGet ON bigbrotr.canon TO reader_public;   -- the relay map that every 
 
 -- the restricted kinds, not for a reader without a token (#without-a-token); a user with no policy reads every row
 CREATE ROW POLICY OR REPLACE restricted ON
-    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.tags, bigbrotr.by_time, bigbrotr.by_author,
-    bigbrotr.by_arrival, bigbrotr.samples, bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions,
-    bigbrotr.list_span, bigbrotr.day_bodies, bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new,
-    bigbrotr.day_tags, bigbrotr.month_bodies, bigbrotr.month_events, bigbrotr.absence_pairs,
-    bigbrotr.author_month_work, bigbrotr.selective_absence_author
+    bigbrotr.events, bigbrotr.sightings, bigbrotr.id_index, bigbrotr.by_time, bigbrotr.by_arrival, bigbrotr.samples,
+    bigbrotr.current, bigbrotr.author_kind, bigbrotr.list_versions, bigbrotr.list_span, bigbrotr.day_bodies,
+    bigbrotr.day_pairs, bigbrotr.day_events, bigbrotr.day_new, bigbrotr.day_tags, bigbrotr.month_bodies,
+    bigbrotr.month_events, bigbrotr.absence_pairs, bigbrotr.author_month_work, bigbrotr.selective_absence_author,
+    bigbrotr.prune_keys
   USING kind NOT IN (4, 78, 1059, 30078) TO reader_public;
-CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.author_relay USING restricted = 0 TO reader_public;
+-- The tables whose key starts with a person: the hidden rows are a partition, so that the rows of a read do not tell how
+-- many this person has (#restricted-cost).
+CREATE ROW POLICY OR REPLACE restricted ON bigbrotr.tags, bigbrotr.by_author, bigbrotr.author_relay
+  USING restricted = 0 TO reader_public;
 -- Ids and authors of every kind with no column that tells the kind. No answer to a visitor reads them.
 CREATE ROW POLICY OR REPLACE closed ON
-    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_keys, bigbrotr.prune_kept
+    bigbrotr.author_day, bigbrotr.day_known, bigbrotr.day_faults, bigbrotr.prune_kept
   USING 0 TO reader_public;
 ```
 
@@ -2273,7 +2276,7 @@ Conformance rules:
 - **An AUTH in the middle.** A request and a subscription are read for the keys that were proven when they were sent. A subscription from before an AUTH gets no restricted event after it: the client sends its `REQ` again.
 - A restricted event that is stored `lean` goes to nobody, because its bytes are not whole; when `[collect.kinds]` stores all kinds of the filter so, the answer is `unsupported:` before a key is asked for. The kinds 4 and 1059 are stored `lean` by default ([config.md#encrypted](config.md#encrypted)).
 - No own event is of these kinds. A copy of an event that a key of the installation signed elsewhere, such as a kind 30078, goes to that key alone.
-- <a id="restricted-cost"></a>**The cost of a read tells nothing**, here and over HTTP without a token. A read by one receiver (`#p`) or one author takes all the rows of this key in `tags`, `by_author` or `author_relay`, because their keys have the kind late or not at all. The rows of the restricted kinds are a partition of their own there, which the policy closes ([data.md#restricted-partition](data.md#restricted-partition)), so the rows of the read, the estimate in a `422 query-too-broad`, the `plan` and the quota are the same whatever that person has. Measured on 26.8.73, a count as `reader_public` with 0 and with 1,000,000 hidden events of the person: 8,192 rows for a receiver and 1,024 for an author, both times; in one partition 1,007,616 and 1,000,448. What a visitor can still measure is a sum over all people, the hidden rows in the granules of a walk by time or by arrival, and [the statistics](#without-a-token) say more of it.
+- <a id="restricted-cost"></a>**The cost of a read tells nothing**, here and over HTTP without a token. A read by one receiver (`#p`) or one author takes all the rows of this key in `tags`, `by_author` or `author_relay`, because their keys have the kind late or not at all. The rows of the restricted kinds are a partition of their own there, which the policy closes ([data.md#restricted-partition](data.md#restricted-partition)), so the rows of the read, the estimate in a `422 query-too-broad`, the `plan` and the quota are the same whatever that person has. Measured on 26.8.73, a count as `reader_public` with 0 and with 1,000,000 hidden events of the person: 8,192 rows for a receiver and 1,024 for an author, both times; in one partition 1,007,616 and 1,000,448. What a visitor can still measure is of nobody: where a granule ends that also holds the rows of other keys, which every new event moves, and the hidden rows of all people together in a walk by time or by arrival, of which [the statistics](#without-a-token) say more.
 
 ```text
 t      dir  message
