@@ -27,7 +27,7 @@ and those that name a function you changed: `timeout 300 cargo nextest run
 test(<name>)'`, never a whole test binary, a crate or a plain `cargo test`.
 What has not run in these 5 minutes is not run here: push. The train runs
 every test; a red one comes back as a fix. For a large branch the coordinator
-can ask for every test before the train (docs/LOOP.md, a try). After a merge of `dev`:
+can ask the owner for every test before the train (`docs/LOOP.md`, a try). After a merge of `dev`:
 `cargo check --tests` and the tests of the files that had a conflict, no more.
 
 **Issues.**

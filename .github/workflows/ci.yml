@@ -6,7 +6,7 @@
 #   the tree of the train, so its push run would repeat them (job "changed"). Never on a pull request: a merge needs
 #   the commit status "gate/full", which tools/merge-train writes after the gate of its train. No other
 #   workflow runs tests. A branch that wants every test before its train is pushed as train/try-<PR> and started by
-#   hand: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train, and merges nothing.
+#   the owner: gh workflow run ci.yml --ref train/try-<PR>. It gets the jobs of a train, and merges nothing.
 # - The gate of a merge train: tools/merge-train pushes the train (dev plus the squash of each ready PR) as a branch
 #   train/<id> and starts this workflow on it (workflow_dispatch); the conclusion of the run is the verdict
 #   (docs/spec/code.md#ci). A run of a branch train/* has the jobs tests and checks, so every test and check of
@@ -176,12 +176,12 @@ jobs:
         run: |
           { echo "failed_${{ matrix.part }}<<END_OF_FAILED"; [ ! -f .git/gate-tests.log ] || tools/gate failed || true; echo END_OF_FAILED; } >> "$GITHUB_OUTPUT"
       # A flaky test (failed, then passed on the one retry): on dev and on a branch train/*, also in a green run: the gates
-      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. Not for a run by hand on
-      # another branch: its tests may be flaky by its own change. In the share, not in a job of its own: about 1 train in
+      # of the merges are where most tests run, and a test that is flaky there is flaky on dev. Not for a try
+      # (train/try-*) or a run by hand on another branch: its tests may be flaky by its own change. In the share, not in a job of its own: about 1 train in
       # 4 has a flaky test, and that job would wait for a runner before the train could merge. An outage of GitHub here
       # makes no share red. Also after a red share. No log: the gate ended before its tests.
       - name: One issue per flaky test
-        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) }}
+        if: ${{ !cancelled() && (github.ref == 'refs/heads/dev' || startsWith(github.ref, 'refs/heads/train/')) && !startsWith(github.ref, 'refs/heads/train/try-') }}
         continue-on-error: true
         timeout-minutes: 2
         env:

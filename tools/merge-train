@@ -1755,7 +1755,7 @@ def self_test():
         assert "!" + on_train in when("long") and "!" + on_train in when("fuzz-targets"), "no long job and no fuzz on a train branch"
         assert when("report") == "failure() && github.ref == 'refs/heads/dev'", "a reporter issue of a failed job only for dev"
         filed = job("tests").split("- name: One issue per flaky test\n")[1]
-        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train"
+        assert "github.ref == 'refs/heads/dev' || " + on_train in filed.split("\n")[0] and "&& !startsWith(github.ref, 'refs/heads/train/try-')" in filed.split("\n")[0] and "continue-on-error: true" in filed and "flaky: $test" in filed, "each share files its flaky tests, for dev and a train, not for a try"
         assert all("failed_%s: ${{ steps.failed.outputs.failed_%s }}" % (n, n) in job("tests") for n in re.search(r"part: \[(.*)\]", job("tests")).group(1).split(", ")), "each share gives its failed tests to the job report"
         assert not re.search(r"^  gate:", yml, re.M), "no job sums the others: it would wait for a runner"
         limits = lambda name, deep: [int(n) for n in re.findall(r"^ {%d}timeout-minutes: (\d+)" % deep, job(name), re.M)]  # 4: the job, 8: its steps
