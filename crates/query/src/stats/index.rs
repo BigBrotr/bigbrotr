@@ -27,7 +27,7 @@ pub async fn index(q: &Query, budget: Budget) -> Result<StatsIndexDoc, ReadError
     let tables = tables.flat_map(|tables| tables.needed.iter().chain(tables.daily));
     let tables: BTreeSet<&str> = tables.chain(written).copied().collect();
     let tables: Vec<&str> = tables.into_iter().collect();
-    let states = states(r, &[&tables]).await?;
+    let (states, _) = states(r, &[&tables]).await?;
     let done = |table: &str| states.get(table).map_or(0, |state| state.done_ins);
     // why there is no number of `kinds` from the tables `of`, as `Frame::known` says it; `None`: it is known that none
     // exists

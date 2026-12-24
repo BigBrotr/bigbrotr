@@ -216,13 +216,7 @@ impl<const N: usize> Frame<N> {
         };
         let written = written(&off);
         let of = [tables.needed, tables.daily, tables.monthly, written];
-        let mut states = states(r, &of).await?;
-        let holds_nothing = !r.q.collect.runs && states.values().all(|s| s.done_ins == 0);
-        if holds_nothing {
-            // No role is to write an event: every day that ended is closed, and no job comes to say so.
-            let nothing = |table: &&str| ((*table).to_owned(), State::of_nothing(table));
-            states = of.concat().iter().map(nothing).collect();
-        }
+        let (states, holds_nothing) = states(r, &of).await?;
         let done = |table: &str| states.get(table).map_or(0, |s| s.done_ins);
         let mut needed = tables.needed.iter().chain(written);
         if let Some(table) = needed.find(|t| done(t) == 0) {
@@ -439,11 +433,12 @@ fn not_kept(question: Question, day: u16, available: Option<AvailableDays>) -> R
     }
 }
 
-/// The rows of `derived_state` of the tables `names`.
+/// The rows of `derived_state` of the tables `names`, and whether the installation is to store no event and never stored
+/// one. No role is then to write an event: every day that ended is closed, and no job comes to say so.
 pub(super) async fn states(
     r: Reads<'_>,
     names: &[&[&str]],
-) -> Result<BTreeMap<String, State>, ReadError> {
+) -> Result<(BTreeMap<String, State>, bool), ReadError> {
     let names = names.concat();
     let sql = format!(
         "SELECT toString(tbl) AS tbl, done_ins, canon, canon_removed, kept_months, \
@@ -451,8 +446,13 @@ pub(super) async fn states(
          toUnixTimestamp64Milli(updated) AS updated_ms FROM bigbrotr.derived_state FINAL WHERE derived_state.tbl IN ('{}')",
         names.join("', '")
     );
-    let states: Vec<State> = r.rows("state of the statistics", &sql, &[]).await?;
-    Ok(states.into_iter().map(|s| (s.tbl.clone(), s)).collect())
+    let mut states: Vec<State> = r.rows("state of the statistics", &sql, &[]).await?;
+    let holds_nothing = !r.q.collect.runs && states.iter().all(|s| s.done_ins == 0);
+    if holds_nothing {
+        states = names.iter().map(|table| State::of_nothing(table)).collect();
+    }
+    let states = states.into_iter().map(|s| (s.tbl.clone(), s)).collect();
+    Ok((states, holds_nothing))
 }
 
 /// The last insert day of the daily table `table`, and the months from `first` of that day up to it that are not

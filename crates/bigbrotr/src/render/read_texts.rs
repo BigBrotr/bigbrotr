@@ -575,9 +575,7 @@ fn first_screen_fits() {
     });
     fits("stats overlap", &page(&doc, &TTY));
     let doc: StatsRelayDoc = changed("stats.relay", |doc| doc["relay"] = far.clone().into());
-    let text = stats::relay(&doc, &TTY);
-    // the relay itself is the object of the text: it stands whole on the first line
-    fits("stats relay", text.split_once('\n').unwrap().1);
+    fits("stats relay", &stats::relay(&doc, &TTY));
     fits(
         "stats authors",
         &page(&golden::<AuthorsDoc>("stats.authors"), &TTY),

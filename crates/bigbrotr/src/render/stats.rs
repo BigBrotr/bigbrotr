@@ -912,7 +912,7 @@ pub(crate) fn relay(doc: &StatsRelayDoc, style: &Style) -> String {
     }
     if style.tty {
         let mut screen = Screen::new(style, LABEL);
-        screen.line(&inert(&doc.relay));
+        screen.row("relay", &[vec![inert(&doc.relay)]]);
         screen.text("", &doc.frame().meaning);
         if let Some(since) = &doc.since {
             screen.row("since", &[vec![inert_line(since)]]);

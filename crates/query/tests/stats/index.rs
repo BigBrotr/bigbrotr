@@ -242,6 +242,21 @@ async fn available_as_the_documents() {
     assert_eq!(missing.as_object().unwrap().len(), 8, "{missing}");
     assert_eq!(before["missing"], missing);
     assert!(!before.to_string().contains("1970"), "{before}");
+
+    // an installation that is to store nothing waits for no job: its days are closed, and it has no number
+    run(&db, "TRUNCATE TABLE headline_log").await;
+    let nothing = self::index(&census).await;
+    let missing = as_the_documents(&db, &census, &nothing).await;
+    assert_eq!(nothing["missing"], missing);
+    let words = missing.as_object().unwrap();
+    assert_eq!(words.len(), 8, "{missing}");
+    assert!(words.values().all(|word| word == never), "{missing}");
+    let summary = stats::summary(&census, &SummaryAsk::default(), WHOLE, ANSWER).await;
+    let summary = doc_of(summary);
+    assert_eq!(
+        (&summary["items"], &summary["changes"]),
+        (&json!([]), &json!([]))
+    );
 }
 
 // Property: with provenance off, a question over sightings that has no recorded month left is not available and says
