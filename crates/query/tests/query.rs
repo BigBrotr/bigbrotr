@@ -40,8 +40,13 @@ fn now_ms() -> i64 {
     i64::try_from(common::now()).unwrap() * 1000
 }
 
+/// `doc` in JSON, without what its read cost: the lookup alone counts nothing.
 fn text<T: Serialize>(doc: &T) -> String {
-    serde_json::to_string(doc).unwrap()
+    let mut doc = serde_json::to_value(doc).unwrap();
+    if let Some(doc) = doc.as_object_mut() {
+        doc.remove("cost");
+    }
+    doc.to_string()
 }
 
 fn at(ms: i64) -> Option<Time> {
@@ -196,11 +201,10 @@ async fn relay_doors_equal_lookup() {
         let mut after: Option<String> = None;
         loop {
             let from = after.as_deref();
-            let mut got = q.relays(f, 2, from, ANSWER).await.unwrap();
+            let got = q.relays(f, 2, from, ANSWER).await.unwrap();
             let want = lookup::relays_with(&store, &collect, f, 2, from, now, &nothing)
                 .await
                 .unwrap();
-            got.cost = want.cost;
             assert_eq!(text(&got), text(&want), "{f:?} {after:?}");
             if from.is_none() {
                 matching.push(got.matching);
