@@ -1465,6 +1465,11 @@ GRANT SELECT(query_id) ON system.processes TO collect;
 
 GRANT SELECT ON system.detached_parts TO collect;
 
+-- What the server started with, which maintain compares with the files of the installation (docs/spec/config.md#reload):
+-- one macro of the release. system.macros holds no other value of it, and no row of any database.
+
+GRANT SELECT ON system.macros TO collect;
+
 -- The error counts of the governor tick: an insert that ClickHouse refuses for free disk (code 243,
 -- NOT_ENOUGH_SPACE) leaves RejectedInserts as it was, and only system.errors counts it by its code
 -- (docs/spec/flow.md#governor, #1936). The columns name, value and remote only: last_error_message,

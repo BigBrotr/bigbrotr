@@ -127,7 +127,12 @@ async fn full_disk_is_one_message() {
         })
         .collect();
     let of_disk = |kind: &str| ("CollectionPaused".to_owned(), kind.to_owned());
-    assert_eq!(sent, [of_disk("firing"), of_disk("resolved")]);
+    assert_eq!(
+        sent,
+        [of_disk("firing"), of_disk("resolved")],
+        "{}",
+        maintain.log()
+    );
     maintain.kill();
     std::fs::remove_dir_all(&dir).unwrap();
 }

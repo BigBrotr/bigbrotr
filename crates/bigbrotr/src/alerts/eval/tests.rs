@@ -659,6 +659,42 @@ fn a_cause_speaks_alone() {
     }
 }
 
+// alerts::refusals_of_a_cause_end_with_it. Property: the inserts that the engine refuses while the disk is full start no
+// message of their own when the disk has room again, whether each tick read their counter or none did; the first refusal
+// after that fires. Source of truth: docs/spec/flow.md#one-message, the counters written here.
+#[test]
+fn refusals_of_a_cause_end_with_it() {
+    for read in [true, false] {
+        let mut prev = Previous::default();
+        let mut said = Vec::new();
+        for k in 0_u64..=80 {
+            let mut i = calm();
+            if (1..=70).contains(&k) {
+                i.disk_free = Some(0);
+            }
+            let refused = match k {
+                0..=70 => k,
+                71..80 => 70,
+                _ => 71,
+            };
+            i.rejected_total = (read || !(1..=70).contains(&k)).then_some(refused);
+            let now = NOW + i64::try_from(k).unwrap() * 10_000;
+            let e = evaluate(&i, &prev, now);
+            said.extend(e.changes.iter().map(|c| (k, c.rule.name, c.row.state)));
+            prev = e.next;
+        }
+        assert_eq!(
+            said,
+            [
+                (1, "CollectionPaused", State::Firing),
+                (71, "CollectionPaused", State::Resolved),
+                (80, "InsertRejected", State::Firing),
+            ],
+            "read: {read}"
+        );
+    }
+}
+
 // Property: the verdict names the first firing `critical` rule even when a `warn` rule comes first in the list, with
 // the commands of its `fix`; a rule whose input stops existing (the backup target removed) ends with its row
 // `resolved` at that tick. Source of truth: docs/spec/flow.md#alerts ("Severity and verdict"; the backup rules exist

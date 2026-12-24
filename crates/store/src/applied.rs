@@ -178,8 +178,7 @@ pub fn left(not_applied: &[&str], current: Option<bool>) -> Vec<String> {
 }
 
 impl Store {
-    /// The hash that ClickHouse started with, by one statement that reads no table: an error when it does not answer
-    /// now.
+    /// The hash that ClickHouse started with; `None` for a server that was started without one.
     pub async fn clickhouse_loaded(&self) -> Result<Option<String>, Error> {
         let sql = format!("SELECT max(substitution) FROM system.macros WHERE macro = '{MACRO}'");
         let hash: String = self
@@ -187,7 +186,7 @@ impl Store {
             .query(&sql)
             .fetch_one()
             .await
-            .map_err(ch_error("connect"))?;
+            .map_err(ch_error("read the macros of ClickHouse"))?;
         Ok(Some(hash).filter(|hash| !hash.is_empty()))
     }
 }

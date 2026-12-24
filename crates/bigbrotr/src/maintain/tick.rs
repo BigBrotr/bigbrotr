@@ -148,9 +148,10 @@ impl Maintain<'_> {
         };
         // On the heap: each step waits beside the watch of the engine, which makes the future of a tick large.
         Box::pin(self.steps(now, &mut engine)).await;
-        match engine.of(self.store.clickhouse_loaded()).await {
-            Some(Ok(hash)) => {
-                self.clickhouse = hash;
+        match engine.of(self.store.clickhouse_answers()).await {
+            Some(Ok(())) => {
+                let hash = engine.of(self.store.clickhouse_loaded()).await;
+                self.clickhouse = hash.and_then(Result::ok).flatten();
                 self.silent_ms = None;
                 self.answered_ms = Some(unix_ms(now + began.elapsed()));
                 self.status(now, self.state()).await;

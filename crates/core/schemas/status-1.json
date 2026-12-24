@@ -1319,7 +1319,7 @@
           "const": "over_budget"
         },
         {
-          "description": "The engine that holds it gave no answer in the time that a screen waits.",
+          "description": "The engine that holds it did not give it in the time that a screen waits.",
           "type": "string",
           "const": "not_read"
         }

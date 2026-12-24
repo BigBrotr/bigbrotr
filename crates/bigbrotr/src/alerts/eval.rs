@@ -243,6 +243,10 @@ pub(crate) fn evaluate(i: &Inputs, prev: &Previous, now_ms: i64) -> Evaluation {
         }
         let exists = (r.exists)(&i);
         let explained = !firing && r.because.iter().any(|cause| hold.contains(cause));
+        if explained && r.name == INSERT_REJECTED {
+            // The refusals are of the cause: none starts this rule when the cause has ended.
+            (next.refused, next.rejected) = (None, i.rejected_total);
+        }
         let holds = if exists && !explained {
             (r.condition)(&i)
         } else {
