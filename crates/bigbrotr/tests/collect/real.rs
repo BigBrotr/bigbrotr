@@ -54,11 +54,14 @@ async fn by_both_methods(
     (strfry, urls, relays)
 }
 
-/// Waits until an `ok` history session of each of the two relays covers all from `oldest` to `newest`.
+/// Waits until the `ok` history sessions of each of the two relays cover every second from `oldest` to `newest`. A
+/// session lies in one month (docs/spec/collect.md#scheduler, rule 2), so at the start of a month there are two.
 async fn collected(db: &TempDb, c: &Collect, oldest: u64, newest: u64) {
+    let (end, seconds) = (newest + 1, newest + 1 - oldest);
     let sql = format!(
-        "SELECT uniqExact(relay) FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
-         AND t_from <= {oldest} AND t_to > {newest}"
+        "SELECT count() FROM (SELECT relay FROM sessions FINAL WHERE method IN ('req', 'neg') AND status = 'ok' \
+         AND t_from < {end} AND t_to > {oldest} GROUP BY relay \
+         HAVING sum(least(t_to, {end}) - greatest(t_from, {oldest})) = {seconds})"
     );
     wait_until("history covered both relays", c, || async {
         count(db, &sql).await == 2
@@ -106,22 +109,25 @@ async fn stored(db: &TempDb) -> BTreeSet<String> {
         .collect()
 }
 
-/// The closed history sessions that asked a window, a live recovery not: relay, method, status, the ids announced and
-/// not served, the size of the set of the relay (`neg`), and the copies that collect dropped as `skipped`.
-async fn sessions(db: &TempDb) -> Vec<(u32, String, String, u64, u64, u32)> {
+/// The closed history sessions that asked a window above `oldest`, a live recovery not, with one row for those of a
+/// relay, a method and a status: the ids announced and not served, the size of the set of the relay (`neg`), and the
+/// copies that collect dropped as `skipped`. The month before `oldest` holds no event, and a stop can cut its session.
+async fn sessions(db: &TempDb, oldest: u64) -> Vec<(u32, String, String, u64, u64, u64)> {
     db.clickhouse()
         .query(
-            "SELECT relay, toString(method), toString(status), missing + length(unserved), remote_ids, \
-             rejected['skipped'] FROM sessions FINAL WHERE method IN ('req', 'neg') AND status != 'open' \
-             AND t_to <= toUnixTimestamp(started) ORDER BY relay, id",
+            "SELECT relay, toString(method) AS m, toString(status) AS s, sum(missing + length(unserved)), \
+             sum(remote_ids), sum(rejected['skipped']) FROM sessions FINAL \
+             WHERE method IN ('req', 'neg') AND status != 'open' AND t_to <= toUnixTimestamp(started) AND t_to > ? \
+             GROUP BY relay, m, s ORDER BY relay, m, s",
         )
+        .bind(oldest)
         .fetch_all()
         .await
         .unwrap()
 }
 
-/// A session of `sessions` that ended `ok` and got each body that it asked for.
-fn ok(relay: u32, method: &str, set: usize, skipped: u32) -> (u32, String, String, u64, u64, u32) {
+/// A row of `sessions` that ended `ok` and got each body that it asked for.
+fn ok(relay: u32, method: &str, set: usize, skipped: u64) -> (u32, String, String, u64, u64, u64) {
     let set = u64::try_from(set).unwrap();
     (relay, method.to_owned(), "ok".to_owned(), 0, set, skipped)
 }
@@ -182,7 +188,7 @@ async fn strfry_history() {
         ok(relays[0], "neg", want.len(), 0),
         ok(relays[1], "req", 0, 0),
     ];
-    assert_eq!(sessions(&db).await, ended);
+    assert_eq!(sessions(&db, oldest).await, ended);
     let refused = "negentropy QUERY size exceeded 300";
     assert!(strfry.log().contains(refused), "{}", strfry.log());
     for relay in relays {
@@ -233,7 +239,7 @@ async fn strfry_ephemeral_in_the_window() {
         ok(relays[0], "neg", events.len() + 200, 200),
         ok(relays[1], "req", 0, 400),
     ];
-    assert_eq!(sessions(&db).await, ended);
+    assert_eq!(sessions(&db, now - 2 * HOUR).await, ended);
     for relay in relays {
         assert_eq!(sighted(&db, relay).await, ids(&events));
     }
@@ -281,7 +287,7 @@ async fn strfry_replaced_versions() {
         ok(relays[0], "neg", new.len(), 0),
         ok(relays[1], "req", 0, 0),
     ];
-    assert_eq!(sessions(&db).await, ended);
+    assert_eq!(sessions(&db, at).await, ended);
     let asked: Vec<(u32, String, String)> = db
         .clickhouse()
         .query(
@@ -313,7 +319,8 @@ async fn strfry_live() {
     let strfry = Strfry::start(&[]).await;
     let c = live_only(&db, &[strfry.url("live")]);
     live_open(&db, &c, 1).await;
-    // Events of the last 100 s: a recovery asks from 120 s before the end of the live session.
+    // Events of the last 100 s: a recovery asks from 120 s before the end of the live session, so those that live
+    // misses are made after that end, however long the stop takes.
     let fresh = || synthetic_at(100, now_s() - 100);
     let came = |method: &'static str, events: &[Event]| {
         let (db, events) = (&db, ids(events));
@@ -322,8 +329,7 @@ async fn strfry_live() {
     let before = fresh();
     strfry.publish(&before);
     wait_until("the events come live", &c, || came("live", &before)).await;
-    let missed = fresh();
-    strfry.restart(&missed);
+    let missed = strfry.restart(fresh);
     wait_until("the recovery brings what live missed", &c, || {
         came("req", &missed)
     })

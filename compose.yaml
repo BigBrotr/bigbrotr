@@ -116,6 +116,9 @@ services:
     command: ["/app/strfry", "relay"]   # not the script of the image, which can also start a router and streams
     init: true         # strfry as process 1 would ignore the stop signal
     configs: [{source: strfry, target: /etc/strfry.conf}]
+    # Its image runs as root, and the network is that of the host: with no capability it opens no raw socket there.
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     mem_limit: 256m
     healthcheck:
       test: ["CMD-SHELL", "netstat -tlnp 2> /dev/null | grep -q /strfry"]

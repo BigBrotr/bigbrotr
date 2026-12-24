@@ -79,16 +79,19 @@ impl Strfry {
         String::from_utf8_lossy(&out.stdout).into_owned()
     }
 
-    /// Stops strfry, which ends the socket of every client, and starts it again on the same database. It takes
-    /// `missed` before a client reaches it: until then the proxy closes each connection.
-    pub(crate) fn restart(&self, missed: &[Event]) {
+    /// Stops strfry, which ends the socket of every client, and starts it again on the same database. It takes the
+    /// events of `missed`, made after the stop, before a client reaches it: until then the proxy closes each
+    /// connection.
+    pub(crate) fn restart(&self, missed: impl FnOnce() -> Vec<Event>) -> Vec<Event> {
         let out = self.stack.compose(&["stop", "strfry"]);
         self.proxy.set(false);
         assert!(out.status.success(), "stop: {out:?}");
+        let missed = missed();
         let at = self.stack.up();
-        self.stack.publish(&at, missed);
+        self.stack.publish(&at, &missed);
         *self.at.lock().unwrap() = at;
         self.proxy.set(true);
+        missed
     }
 }
 
