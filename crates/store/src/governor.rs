@@ -357,6 +357,18 @@ pub fn step(
     }
 }
 
+/// Whether the line of `next` is at `info`: a decision differs from that of the last such line, or the credit is 10
+/// points of `max` away from it. Each step of the credit and of the epoch in between is `debug`
+/// (docs/spec/code.md#logs).
+fn decides(said: Option<&State>, next: &State, max: u64) -> bool {
+    let Some(said) = said else {
+        return true;
+    };
+    let moved = u128::from(said.credit.abs_diff(next.credit)) * 10;
+    (said.live, said.bulk, said.disk, said.neg) != (next.live, next.bulk, next.disk, next.neg)
+        || (moved > 0 && moved >= u128::from(max))
+}
+
 /// The source of the ticks. `None` ends `run`.
 pub trait Clock {
     fn tick(&mut self) -> impl Future<Output = Option<SystemTime>> + Send;
@@ -657,6 +669,8 @@ pub struct Governor {
     state: State,
     pressed: bool,
     reason: String,
+    /// The state of the last line at `info`; that of the row in the tick of a job, which starts with no state.
+    said: Option<State>,
     /// Since when the credit is 0; `None` while it is not, and for a governor with no history pool.
     zero_since: Option<SystemTime>,
     /// The last signals and sizes read; a tick that cannot read the engines writes these. `None` before the first
@@ -704,6 +718,7 @@ impl Governor {
             state: State::START,
             pressed: false,
             reason: "start".to_owned(),
+            said: None,
             zero_since: None,
             last: None,
             collect,
@@ -761,11 +776,17 @@ impl Governor {
         let month = match self.month {
             Some(m) => m,
             None => {
-                let stages = store
-                    .postgres_run(Again::Always, row::read)
-                    .await?
-                    .map(|r| r.stages)
-                    .unwrap_or_default();
+                let row = store.postgres_run(Again::Always, row::read).await?;
+                if self.job {
+                    self.said = row.as_ref().map(|r| State {
+                        credit: u64::try_from(r.credit).unwrap_or(0),
+                        live: r.live,
+                        bulk: r.bulk,
+                        disk: r.guard,
+                        ..State::START
+                    });
+                }
+                let stages = row.map(|r| r.stages).unwrap_or_default();
                 if self.job {
                     kept_free_min = stages["store"]["disk_free_min_bytes"].as_u64();
                     // The bound of the last collect: a job knows no PostgreSQL share.
@@ -833,16 +854,31 @@ impl Governor {
             }
         };
         if let Some(reason) = reason {
-            tracing::info!(
-                credit = next.credit,
-                epoch_ms = next.epoch.as_millis(),
-                live = next.live.as_str(),
-                bulk = next.bulk.as_str(),
-                disk = next.disk.as_str(),
-                neg = next.neg.as_str(),
-                %reason,
-                "governor"
-            );
+            macro_rules! line {
+                ($level:ident) => {
+                    tracing::$level!(
+                        credit = next.credit,
+                        epoch_ms = next.epoch.as_millis(),
+                        live = next.live.as_str(),
+                        bulk = next.bulk.as_str(),
+                        disk = next.disk.as_str(),
+                        neg = next.neg.as_str(),
+                        %reason,
+                        "governor"
+                    )
+                };
+            }
+            // The row has no `neg`, and a job starts no NIP-77 session.
+            let said = self.said.map(|s| match self.job {
+                true => State { neg: next.neg, ..s },
+                false => s,
+            });
+            if decides(said.as_ref(), &next, max) {
+                line!(info);
+                self.said = Some(next);
+            } else {
+                line!(debug);
+            }
             self.reason = reason;
         }
         self.credit.set(next.credit);
@@ -1174,6 +1210,55 @@ impl Counters {
                 self.rejected.saturating_sub(last.rejected),
             )
         }
+    }
+}
+
+#[cfg(test)]
+mod logs {
+    use super::{Bulk, Disk, Live, Neg, State, decides};
+
+    // Property: of 60 ticks whose credit wobbles by less than 10 points, and of which one changes `bulk`, two lines are
+    // at `info`: the first and that of the change. Each other decision gives one too, and the credit at 10 points and
+    // not at one byte less; with no history pool the credit never does. Source of truth: docs/spec/code.md#logs.
+    #[test]
+    fn governor_line_on_change() {
+        const MAX: u64 = 1_000;
+        let base = State {
+            credit: 500,
+            live: Live::Reading,
+            bulk: Bulk::MayStart,
+            disk: Disk::None,
+            neg: Neg::MayStart,
+            ..State::START
+        };
+        let mut said = None;
+        let mut lines = Vec::new();
+        for tick in 0..60_u64 {
+            let next = State {
+                credit: 500 + tick % 3 * 49,
+                bulk: [Bulk::MayStart, Bulk::Pause][usize::from(tick >= 30)],
+                ..base
+            };
+            if decides(said.as_ref(), &next, MAX) {
+                lines.push(tick);
+                said = Some(next);
+            }
+        }
+        assert_eq!(lines, [0, 30]);
+
+        let news = |next: State, max| decides(Some(&base), &next, max);
+        assert!(!news(base, MAX));
+        let mut other = [base; 3];
+        other[0].live = Live::Closed;
+        other[1].disk = Disk::History;
+        other[2].neg = Neg::Hold;
+        for next in other {
+            assert!(news(next, MAX), "{next:?}");
+        }
+        for (credit, is) in [(400, true), (401, false), (599, false), (600, true)] {
+            assert_eq!(news(base.with_credit(credit), MAX), is, "{credit}");
+        }
+        assert!(!news(base, 0));
     }
 }
 

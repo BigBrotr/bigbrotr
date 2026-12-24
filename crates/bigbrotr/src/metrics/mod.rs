@@ -1,8 +1,8 @@
-//! The metrics of the process (docs/spec/code.md#metrics): one explicit registry, with the sub-registry of each crate
-//! (`bb_core`, `bb_net`, `bb_store`, `bb_census`, `bb_bigbrotr`), the `bb_bigbrotr_*` names of
-//! docs/spec/flow.md#metrics, and the metrics reference that `bigbrotr schema metrics` prints from the HELP lines.
-//! The endpoints are in `serve`. The names of the admission stage are registered by `collect/metrics.rs`, and those of
-//! the alerts and of the lag of the jobs (`bb_jobs`) by `alerts/metrics.rs` and `maintain/lag.rs`.
+//! The metrics of the process (docs/spec/code.md#metrics): one explicit registry with a sub-registry for each part of
+//! the product that is measured, `bb_build`, the `bb_collect_*` names of docs/spec/flow.md#metrics, and the metrics
+//! reference that `bigbrotr schema metrics` prints from the HELP lines. The endpoints are in `serve`. The names of the
+//! admission stage are registered by `collect/metrics.rs`, and those of the verdict, of the alerts and of the lag of the
+//! jobs by `alerts/metrics.rs` and `maintain/lag.rs`.
 //!
 //! No label value comes from a relay: each label of this crate is an enum of fixed words.
 
@@ -11,11 +11,12 @@ mod serve;
 use std::sync::atomic::AtomicU64;
 
 use bigbrotr_census::metrics::RelaysLabel;
-use bigbrotr_core::doc::{Health, RelayState};
+use bigbrotr_core::doc::{Health, RelayState, VerdictState};
 use prometheus_client::encoding::{EncodeLabelSet, EncodeLabelValue, LabelValueEncoder};
 use prometheus_client::metrics::counter::Counter;
 use prometheus_client::metrics::family::Family;
 use prometheus_client::metrics::gauge::Gauge;
+use prometheus_client::metrics::info::Info;
 use prometheus_client::registry::Registry;
 
 pub(crate) use serve::{health, serving};
@@ -31,8 +32,8 @@ pub(crate) struct Handles {
     pub(crate) core: bigbrotr_core::metrics::PermitMetrics,
     pub(crate) net: bigbrotr_net::metrics::NetMetrics,
     pub(crate) store: bigbrotr_store::metrics::StoreMetrics,
-    // The reference needs no placeholder series of this crate: every series exists from the start.
-    pub(crate) bigbrotr: BigbrotrMetrics,
+    // The reference needs no placeholder series of these two: every series exists from the start.
+    pub(crate) collect: CollectMetrics,
     pub(crate) admission: AdmitMetrics,
     pub(crate) census: bigbrotr_census::metrics::CensusMetrics,
     pub(crate) alerts: AlertMetrics,
@@ -44,17 +45,30 @@ pub(crate) struct Handles {
 /// the handles to the role; a second call makes a second registry, whose counts never show in the first.
 pub(crate) fn registry() -> (Registry, Handles) {
     let mut registry = Registry::default();
+    build(&mut registry);
     let handles = Handles {
         core: bigbrotr_core::metrics::register(&mut registry),
         net: bigbrotr_net::metrics::register(&mut registry),
         store: bigbrotr_store::metrics::register(&mut registry),
-        bigbrotr: register(&mut registry),
+        collect: register(&mut registry),
         admission: crate::collect::metrics::register(&mut registry),
         census: bigbrotr_census::metrics::register(&mut registry),
         alerts: crate::alerts::metrics::register(&mut registry),
         lag: crate::maintain::lag::register(&mut registry),
     };
     (registry, handles)
+}
+
+/// The build that runs, as labels: the version of `bigbrotr --version`, and its commit apart.
+fn build(registry: &mut Registry) {
+    let mut parts = bigbrotr_net::VERSION.split('+');
+    let mut part = || parts.next().unwrap_or_default();
+    let labels = [("version", part()), ("commit", part())];
+    registry.register(
+        "bb_build",
+        "The build that runs: 1; a release has no commit, its version names it",
+        Info::new(labels),
+    );
 }
 
 /// The registry that the reference reads: `registry()`, with one series in each family whose label values are free
@@ -68,6 +82,7 @@ pub(crate) fn reference_registry() -> Registry {
             net,
             store,
             census,
+            alerts,
             lag,
             ..
         },
@@ -102,6 +117,7 @@ pub(crate) fn reference_registry() -> Registry {
     let _ = census
         .relays
         .get_or_create(&RelaysLabel::new(RelayState::Active, Health::Up));
+    alerts.verdict.set(VerdictState::Ok);
     // It has no series before the offset of the clock is known.
     let _ = census.clock_offset_seconds.get_or_create(&[]);
     lag.set(crate::maintain::lag::STATS, Some(0));
@@ -180,21 +196,21 @@ pub(crate) struct SpotLabel {
     pub(crate) result: SpotResult,
 }
 
-/// The handles of the `bb_bigbrotr_*` metrics but those of the admission stage. Clones count into the same series. The
+/// The handles of the `bb_collect_*` metrics but those of the admission stage. Clones count into the same series. The
 /// tick of collect sets each gauge from its stage summary.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct BigbrotrMetrics {
+pub(crate) struct CollectMetrics {
     pub(crate) live_lag_seconds: Gauge<f64, AtomicU64>,
     pub(crate) relays_without_live: Gauge,
     pub(crate) dedupe_hit_ratio: Gauge<f64, AtomicU64>,
     pub(crate) spot_checks: Family<SpotLabel, Counter>,
 }
 
-/// Registers every `bb_bigbrotr_*` metric but those of the admission stage and returns the handles. One call per
+/// Registers every `bb_collect_*` metric but those of the admission stage and returns the handles. One call per
 /// registry.
 /// Each series of a family exists from the start at 0, so a scrape lists every name and a rate has its first point.
-pub(crate) fn register(registry: &mut Registry) -> BigbrotrMetrics {
-    let m = BigbrotrMetrics::default();
+pub(crate) fn register(registry: &mut Registry) -> CollectMetrics {
+    let m = CollectMetrics::default();
     for kind in SpotKind::EVERY {
         for result in SpotResult::EVERY {
             let _ = m.spot_checks.get_or_create(&SpotLabel { kind, result });
@@ -202,7 +218,7 @@ pub(crate) fn register(registry: &mut Registry) -> BigbrotrMetrics {
     }
     // As in the stage summary: no copy needed a read while none came.
     m.dedupe_hit_ratio.set(1.0);
-    let r = registry.sub_registry_with_prefix("bb_bigbrotr");
+    let r = registry.sub_registry_with_prefix("bb_collect");
     r.register(
         "live_lag_seconds",
         "Age of the oldest live copy that is received and not yet in an acknowledged epoch",
@@ -226,12 +242,14 @@ pub(crate) fn register(registry: &mut Registry) -> BigbrotrMetrics {
     m
 }
 
-/// One row of the metrics reference: the name as a scrape shows it, the type, the unit and the HELP text.
+/// One row of the metrics reference: the name as a scrape shows it, the type, the unit, the names of the labels and the
+/// HELP text.
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) struct Row {
     pub(crate) name: String,
     pub(crate) kind: String,
     pub(crate) unit: Option<&'static str>,
+    pub(crate) labels: Vec<String>,
     pub(crate) help: Option<String>,
 }
 
@@ -249,11 +267,11 @@ pub(crate) fn reference(registry: &Registry) -> Vec<Row> {
             help = Some((family.to_owned(), text.to_owned()));
         } else if let Some(rest) = line.strip_prefix("# TYPE ") {
             let (family, kind) = rest.split_once(' ').unwrap_or((rest, ""));
-            // A counter is sampled as `<family>_total` (OpenMetrics).
-            let name = if kind == "counter" {
-                format!("{family}_total")
-            } else {
-                family.to_owned()
+            // OpenMetrics samples a counter as `<family>_total`, and an info family as `<family>_info`.
+            let name = match kind {
+                "counter" => format!("{family}_total"),
+                "info" => format!("{family}_info"),
+                _ => family.to_owned(),
             };
             rows.push(Row {
                 unit: unit(&name),
@@ -262,11 +280,43 @@ pub(crate) fn reference(registry: &Registry) -> Vec<Row> {
                     .take()
                     .filter(|(f, t)| f == family && has_text(t))
                     .map(|(_, t)| t),
+                labels: Vec::new(),
                 name,
             });
+        } else if let Some(row) = rows.last_mut() {
+            for label in labels(line) {
+                if !row.labels.contains(&label) {
+                    row.labels.push(label);
+                }
+            }
         }
     }
     rows
+}
+
+/// The names of the labels of one sample line, but `le`, the bound of a histogram bucket, which is no label of the
+/// family. The text between two quotes is a value.
+fn labels(sample: &str) -> Vec<String> {
+    let set = sample.split_once('{').map_or("", |(_, set)| set);
+    let mut names = Vec::new();
+    let mut quoted = false;
+    let mut name = String::new();
+    let mut chars = set.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if quoted => {
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            _ if quoted => {}
+            '}' => break,
+            '=' => names.push(std::mem::take(&mut name)),
+            ',' => {}
+            c => name.push(c),
+        }
+    }
+    names.retain(|n| n != "le");
+    names
 }
 
 /// A HELP text says something: the encoder ends each with a `.`, so an empty one is `.`.
@@ -291,10 +341,14 @@ pub(crate) fn markdown(rows: &[Row]) -> String {
             format!("`{}`", r.name),
             r.kind.clone(),
             r.unit.unwrap_or_default().to_owned(),
+            r.labels.join(", "),
             r.help.clone().unwrap_or_default(),
         ]
     };
-    table(&["Metric", "Type", "Unit", "Help"], rows.iter().map(cells))
+    table(
+        &["Metric", "Type", "Unit", "Labels", "Help"],
+        rows.iter().map(cells),
+    )
 }
 
 #[cfg(test)]
@@ -303,10 +357,11 @@ mod tests {
 
     use super::*;
 
-    /// One row of the tables of docs/spec/flow.md#metrics: the metric, its type and its unit.
+    /// One row of the tables of docs/spec/flow.md#metrics: the metric, its labels, its type and its unit.
     #[derive(Debug)]
     struct SpecRow {
         name: String,
+        labels: Vec<String>,
         kind: String,
         unit: String,
     }
@@ -360,8 +415,16 @@ mod tests {
             else {
                 return Err(format!("a row with no `bb_` name in backticks: {line}"));
             };
+            // `bb_x{a,b}`, or `bb_x{a="one value"}`.
+            let (name, set) = name.split_once('{').unwrap_or((name, ""));
+            let labels = set.trim_end_matches('}').split(',');
             rows.push(SpecRow {
-                name: name.split('{').next().unwrap_or(name).to_owned(),
+                name: name.to_owned(),
+                labels: labels
+                    .filter_map(|l| l.split('=').next())
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_owned)
+                    .collect(),
                 kind: cells[t].to_owned(),
                 unit: cells[u].to_owned(),
             });
@@ -380,6 +443,10 @@ mod tests {
                 return Some(format!("{}: only a counter ends with _total", row.name));
             }
             "gauge" | "histogram" => row.name.as_str(),
+            "info" => match row.name.strip_suffix("_info") {
+                Some(family) => family,
+                None => return Some(format!("{}: an info metric ends with _info", row.name)),
+            },
             other => return Some(format!("{}: no type {other}", row.name)),
         };
         let ok = match row.unit.as_str() {
@@ -411,7 +478,12 @@ mod tests {
             if before.ends_with("Prefix(") {
                 prefix = quoted;
             } else if before.ends_with("Descriptor { name: ") {
-                names.push(format!("{prefix}_{quoted}"));
+                // The registry itself has no prefix, and its own metrics come first.
+                let name = match prefix {
+                    "" => quoted.to_owned(),
+                    prefix => format!("{prefix}_{quoted}"),
+                };
+                names.push(name);
             }
         }
         names
@@ -437,6 +509,7 @@ mod tests {
         for row in &rows {
             let family = match row.kind.as_str() {
                 "counter" => row.name.strip_suffix("_total").unwrap_or(&row.name),
+                "info" => row.name.strip_suffix("_info").unwrap_or(&row.name),
                 _ => row.name.as_str(),
             };
             if row.help.is_none() {
@@ -467,18 +540,120 @@ mod tests {
     // Property: every metric of every crate's registry has a HELP line and a name of the rule of
     // docs/spec/code.md#metrics (erratum of plan PR #1299): no family name ends with a kept suffix, each row of the
     // tables of flow.md#metrics obeys the name rule by its type and unit, each registered metric has a row of its
-    // exact name and type, and the reference has a row for every registered metric.
+    // exact name and type, each row is a registered metric or stands in the line "Not built yet", never both, and the
+    // reference has a row for every registered metric.
     // Source of truth: the tables of docs/spec/flow.md#metrics, read from the file; the text exposition of the
     // registry, the bytes that a scrape gets; the registered descriptors, counted in the debug form of the registry.
     #[test]
     fn every_metric_has_help_and_unit() {
         let spec = spec_rows(&flow_md()).unwrap();
-        assert!(spec.iter().any(|r| r.name == "bb_bigbrotr_admitted_total"
+        assert!(spec.iter().any(|r| r.name == "bb_collect_admitted_total"
             && r.kind == "counter"
             && r.unit == "count"));
         let mut errors = registry_errors(&reference_registry(), &spec);
         errors.extend(spec.iter().filter_map(breaks_rule));
+        let built = reference(&reference_registry());
+        let flow = flow_md();
+        let to_build = flow
+            .lines()
+            .find_map(|l| l.strip_prefix("Not built yet: "))
+            .unwrap_or("");
+        for row in &spec {
+            let is_built = built.iter().any(|b| b.name == row.name);
+            if is_built == to_build.contains(&format!("`{}`", row.name)) {
+                errors.push(format!("{}: built {is_built}", row.name));
+            }
+        }
         assert!(errors.is_empty(), "{errors:#?}");
+    }
+
+    // metrics::names_follow_the_part. Property: each registered family has the prefix of the part of the product that it
+    // measures, or is one of the two that are of the whole installation. Source of truth: the prefixes of
+    // docs/spec/code.md#metrics, written here by hand.
+    #[test]
+    fn names_follow_the_part() {
+        const PARTS: [&str; 6] = [
+            "bb_collect_",
+            "bb_store_",
+            "bb_net_",
+            "bb_permits_",
+            "bb_census_",
+            "bb_jobs_",
+        ];
+        for name in descriptors(&registry().0) {
+            assert!(
+                PARTS.iter().any(|p| name.starts_with(p))
+                    || ["bb_build", "bb_verdict"].contains(&name.as_str()),
+                "{name}"
+            );
+        }
+    }
+
+    // metrics::reference_has_labels. Property: the reference has five columns, and the cell `Labels` of each metric has
+    // the names of the labels of its row in docs/spec/flow.md#metrics, in that order, and is a dash for a metric with
+    // none; the bound of a histogram bucket is none of them. Source of truth: the tables of docs/spec/flow.md#metrics.
+    #[test]
+    fn reference_has_labels() {
+        let spec = spec_rows(&flow_md()).unwrap();
+        let rows = reference(&reference_registry());
+        let text = markdown(&rows);
+        let mut lines = text.lines();
+        assert_eq!(
+            lines.next(),
+            Some("| Metric | Type | Unit | Labels | Help |")
+        );
+        assert!(rows.iter().any(|r| r.kind == "histogram"));
+        for (row, line) in rows.iter().zip(lines.skip(1)) {
+            let of_spec = spec.iter().find(|s| s.name == row.name).unwrap();
+            let want = match of_spec.labels.as_slice() {
+                [] => "-".to_owned(),
+                labels => labels.join(", "),
+            };
+            assert_eq!(line.split(" | ").nth(3), Some(want.as_str()), "{line}");
+        }
+        assert_eq!(labels(r#"bb_x{a="1,2}=\"b",le="0.5",c="d"} 1"#), ["a", "c"]);
+        assert_eq!(labels("bb_x 1"), Vec::<String>::new());
+    }
+
+    // metrics::no_crate_prefix. Property: no registry of a crate, no text of the specification and no rule of the
+    // generated rules file has a metric name with the prefix of the crate `bigbrotr` or `core`. Source of truth: the
+    // sources and the specification of this tree, and docs/spec/code.md#metrics ("never the name of a crate").
+    #[test]
+    fn no_crate_prefix() {
+        fn files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    files(&path, out);
+                } else if path.extension().is_some_and(|e| e == "rs" || e == "md") {
+                    out.push(path);
+                }
+            }
+        }
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut paths = Vec::new();
+        files(&root.join("docs/spec"), &mut paths);
+        for entry in std::fs::read_dir(root.join("crates")).unwrap() {
+            let src = entry.unwrap().path().join("src");
+            if src.is_dir() {
+                files(&src, &mut paths);
+            }
+        }
+        assert!(paths.len() > 100, "{} files", paths.len());
+        let mut texts: Vec<(String, String)> = paths
+            .iter()
+            .map(|p| (p.display().to_string(), std::fs::read_to_string(p).unwrap()))
+            .collect();
+        texts.push((
+            "the rules file".into(),
+            crate::alerts::rules_file::rules_file(),
+        ));
+        // In two parts, or this file would hold them.
+        for prefix in ["bigbrotr", "core"].map(|name| format!("bb_{name}")) {
+            for (of, text) in &texts {
+                assert!(!text.contains(&prefix), "{of}: {prefix}");
+            }
+        }
     }
 
     // Property: the check above fails on a metric whose name is only a prefix of a row, on a kept suffix, and on a
@@ -575,10 +750,13 @@ mod tests {
             ("bb_a_rows", "counter", "count", false),
             ("bb_a_free_ratio", "gauge", "state", false),
             ("bb_a_rows", "summary", "count", false),
+            ("bb_a_info", "info", "state", true),
+            ("bb_a", "info", "state", false),
             ("bb_a_rows", "gauge", "rows", false),
         ] {
             let row = SpecRow {
                 name: name.into(),
+                labels: Vec::new(),
                 kind: kind.into(),
                 unit: unit.into(),
             };
@@ -587,9 +765,9 @@ mod tests {
     }
 
     // Property: no registered metric has a label named `relay`, `url` or `host`, and no label value holds a URL or a
-    // host: each value is one lower-case word, or the name of an alert rule. Every series of this crate exists from the
-    // start; a family of another crate with a free-text label has one series in the reference registry, so that its
-    // label name shows.
+    // host: each value is one lower-case word, the name of an alert rule, or the version and the commit of the build.
+    // Every series of this crate but the verdict exists from the start; a family of another crate with a free-text label
+    // has one series in the reference registry, so that its label name shows.
     // Source of truth: docs/spec/code.md#metrics ("No per-relay label"); the text exposition of the registry.
     #[test]
     fn no_relay_label() {
@@ -610,6 +788,12 @@ mod tests {
                     continue;
                 }
                 assert!(!["relay", "url", "host"].contains(&name), "{line}");
+                if line.starts_with("bb_build_info{") {
+                    let build = bigbrotr_net::VERSION.split('+').any(|part| part == value);
+                    assert!(build || value.is_empty(), "{line}");
+                    labels += 1;
+                    continue;
+                }
                 if name == "alert" {
                     assert!(crate::alerts::rule(value).is_some(), "{line}");
                     labels += 1;
@@ -625,11 +809,12 @@ mod tests {
         // 5 x 3 spot checks with two labels each; the 12 verdicts of admission; one answer; one table in each of the two
         // table families; one step on each of the 13 bucket samples, the sum and the count of the chain histogram;
         // one pool in each of the two permit families; one method of the received bytes; one socket state; one state
-        // and health of the census relays; one job of the lags of maintain; one series per alert rule.
+        // and health of the census relays; one job of the lags of maintain; one series per alert rule; the version and
+        // the commit; the four states of the verdict.
         let rules = crate::alerts::RULES.len();
         assert_eq!(
             labels,
-            15 * 2 + 12 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2 + 1 + rules
+            15 * 2 + 12 + 1 + 2 + (13 + 2) + 2 + 1 + 1 + 2 + 1 + rules + 2 + 4
         );
     }
 
@@ -643,14 +828,16 @@ mod tests {
         let served = descriptors(&registry().0);
         assert_eq!(served, descriptors(&reference_registry()));
         for name in [
-            "bb_core_permits_bytes",
-            "bb_core_permits_capacity_bytes",
+            "bb_permits_bytes",
+            "bb_permits_capacity_bytes",
             "bb_net_requests",
             "bb_store_parts_max",
-            "bb_bigbrotr_live_lag_seconds",
-            "bb_bigbrotr_admitted",
+            "bb_collect_live_lag_seconds",
+            "bb_collect_admitted",
             "bb_census_canary_ok",
             "bb_jobs_alerts_firing",
+            "bb_build",
+            "bb_verdict",
         ] {
             assert!(served.iter().any(|n| n == name), "{name}: {served:?}");
         }
@@ -683,20 +870,21 @@ mod tests {
         let _ = register(&mut clash);
         let names = twice(&clash);
         assert!(
-            names.contains(&"bb_bigbrotr_live_lag_seconds".to_owned()),
+            names.contains(&"bb_collect_live_lag_seconds".to_owned()),
             "{names:?}"
         );
         let mut text = String::new();
         prometheus_client::encoding::text::encode(&mut text, &clash).unwrap();
         assert_eq!(
-            text.matches("# TYPE bb_bigbrotr_live_lag_seconds gauge\n")
+            text.matches("# TYPE bb_collect_live_lag_seconds gauge\n")
                 .count(),
             2
         );
     }
 
     // Property: the reference has one row per TYPE line, the sample name of a counter ends in `_total`, the unit is
-    // the unit suffix of the name rule (none for a count), and a `|` in a HELP text cannot break the table.
+    // the unit suffix of the name rule (none for a count), the labels are those of its series, and a `|` in a HELP text
+    // cannot break the table.
     // Source of truth: the OpenMetrics text format (a counter family `x` is sampled as `x_total`); the name rule of
     // docs/spec/code.md#metrics; the rows written here by hand.
     #[test]
@@ -706,6 +894,12 @@ mod tests {
         r.register("reads", "Reads | writes", Counter::<u64>::default());
         r.register("wait_seconds", "Wait", Gauge::<f64, AtomicU64>::default());
         r.register("queue", " ", Gauge::<i64>::default());
+        let checks = Family::<SpotLabel, Gauge>::default();
+        let _ = checks.get_or_create(&SpotLabel {
+            kind: SpotKind::Need,
+            result: SpotResult::Passed,
+        });
+        r.register("checks", "Checks", checks);
         let rows = reference(&registry);
         assert_eq!(
             rows,
@@ -714,25 +908,35 @@ mod tests {
                     name: "bb_test_reads_total".into(),
                     kind: "counter".into(),
                     unit: None,
+                    labels: vec![],
                     help: Some("Reads | writes.".into()),
                 },
                 Row {
                     name: "bb_test_wait_seconds".into(),
                     kind: "gauge".into(),
                     unit: Some("seconds"),
+                    labels: vec![],
                     help: Some("Wait.".into()),
                 },
                 Row {
                     name: "bb_test_queue".into(),
                     kind: "gauge".into(),
                     unit: None,
+                    labels: vec![],
                     help: None,
+                },
+                Row {
+                    name: "bb_test_checks".into(),
+                    kind: "gauge".into(),
+                    unit: None,
+                    labels: vec!["kind".into(), "result".into()],
+                    help: Some("Checks.".into()),
                 },
             ]
         );
         let md = markdown(&rows);
-        assert_eq!(md.lines().count(), 2 + 3);
-        assert!(md.contains("| `bb_test_reads_total` | counter | - | Reads \\| writes. |"));
+        assert_eq!(md.lines().count(), 2 + 4);
+        assert!(md.contains("| `bb_test_reads_total` | counter | - | - | Reads \\| writes. |"));
         assert_eq!(unit("bb_net_read_pause_seconds_total"), Some("seconds"));
         assert_eq!(unit("bb_store_disk_free_min_bytes"), Some("bytes"));
         assert_eq!(

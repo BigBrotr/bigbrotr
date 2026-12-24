@@ -28,7 +28,7 @@ const META_LOCATORS: u64 = 37;
 const HISTORY_EVENTS: u64 = 1_400_000_000;
 const HISTORY_COPIES: u64 = 35;
 /// A copy on the wire, and one of NIP-77: its id (docs/spec/collect.md#traffic).
-const COPY: u64 = 2_500;
+pub(super) const COPY: u64 = 2_500;
 const ID: u64 = 64;
 /// The days that the history of the whole network takes, by the least `bandwidth` of each range: the simulation of
 /// docs/spec/deploy.md#history-days, the one estimate that the seed list does not hold.

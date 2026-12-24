@@ -19,6 +19,7 @@ GUIDE = Path(__file__).resolve().parent
 sys.path.insert(0, str(GUIDE))
 sys.dont_write_bytecode = True
 import guide  # noqa: E402
+import session  # noqa: E402
 
 ROOT = guide.ROOT
 BIN = guide.find("bigbrotr", None, "BIGBROTR_BIN")
@@ -188,6 +189,74 @@ class Check(unittest.TestCase):
         self.assertEqual(r.returncode, 1)
         self.assertIn("page.md:6: the block exited 1", r.stderr)
 
+    def test_the_readme_shows_what_a_session_runs_and_the_image_of_this_version(self):
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        own = root / "docs/guide"
+        own.mkdir(parents=True)
+        for name in ("check", "guide.py"):
+            shutil.copy2(GUIDE / name, own / name)
+        (root / "Cargo.toml").write_text('[workspace.package]\nversion = "0.3.0"\n')
+        (own / "SUMMARY.md").write_text("# Summary\n\n- [Page](page.md)\n")
+        run = "docker run --rm \\\n  ghcr.io/bigbrotr/bigbrotr:%s init"
+        for shown, version, reason in (
+                (run, "0.3.0", None),
+                (run + "\ndocker compose up -d", "0.3.0",
+                 "README.md:3: no block run:<name> of the guide holds the command: docker compose up -d"),
+                (run, "0.2.0", "README.md: the image of BigBrotr has the version 0.2.0, not 0.3.0")):
+            with self.subTest(reason):
+                (own / "page.md").write_text("# Page\n\n<!-- test: run:try -->\n```sh\n%s\n```\n" % (run % version))
+                (root / "README.md").write_text("# It\n\n```sh\n%s\n```\n" % (shown % version))
+                r = check(own, root=root)
+                self.assertEqual(r.returncode, 0 if reason is None else 1, r.stderr)
+                self.assertIn(reason or "", r.stderr)
+
+
+class Session(unittest.TestCase):
+    """docs/guide/session.py runs the pages on a host that other projects use too."""
+
+    def test_a_removal_of_images_that_names_one_of_another_project_removes_nothing(self):
+        # The source of truth: the calls that a docker of this test got. The names of the run hold its process id.
+        folder = Path(tempfile.mkdtemp(prefix="guide-session-test-"))
+        self.addCleanup(shutil.rmtree, folder)
+        own = ["guide-%d/clickhouse:run" % os.getpid(), "127.0.0.1:5000/bigbrotr:guide-runtime@sha256:00"]
+        (folder / "docker").write_text('#!/bin/sh\necho "$*" >> "%s/calls"\n[ "$2" = down ] || cat "%s/images"\n' % (folder, folder))
+        (folder / "docker").chmod(0o755)
+        line = "docker compose down --rmi all"
+        for images, code in ((own, 0), ([*own, "postgres:18"], 1), (["other/127.0.0.1:5000/bigbrotr:guide"], 1)):
+            with self.subTest(images):
+                (folder / "calls").write_text("")
+                (folder / "images").write_text("\n".join(images) + "\n")
+                script = "\n".join(session.guarded(line, "127.0.0.1:5000/bigbrotr:"))
+                r = subprocess.run(["bash", "-e", "-o", "pipefail", "-c", script], capture_output=True, text=True,
+                                   env={"PATH": "%s:%s" % (folder, os.environ["PATH"])})
+                self.assertEqual(r.returncode, code, r.stdout)
+                removed = "compose down --rmi all" in (folder / "calls").read_text().split("\n")
+                self.assertEqual(removed, code == 0)
+
+    def test_a_command_that_fails_ends_the_session_wherever_it_stands(self):
+        # The source of truth: the page. Each of its lines is a step that the next one needs.
+        for failing in ("false", "false && true", "true && false", "false | true"):
+            with self.subTest(failing):
+                folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
+                folder.mkdir()
+                self.addCleanup(shutil.rmtree, folder.parent)
+                blocks = [("page.md:1", ["true && true", failing, "true"]), ("page.md:9", ["true"])]
+                error = session.play(blocks, folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                self.assertIn("page.md:1: the block exited 1", error or "no error")
+
+    def test_the_first_answers_are_typed_again_until_a_role_gives_them(self):
+        # The source of truth: the pages ("type it again"), and a command that fails two times, as before a first tick.
+        for line in ("./bigbrotr status", "./bigbrotr open"):
+            with self.subTest(line):
+                folder = Path(tempfile.mkdtemp(prefix="guide-session-test-")) / "run"
+                folder.mkdir()
+                self.addCleanup(shutil.rmtree, folder.parent)
+                (folder / "bigbrotr").write_text("#!/bin/sh\necho x >> calls\n[ $(wc -l < calls) -gt 2 ]\n")
+                (folder / "bigbrotr").chmod(0o755)
+                error = session.play([("page.md:1", [line])], folder, {"PATH": os.environ["PATH"]}, None, "none:")
+                self.assertIsNone(error)
+                self.assertEqual((folder / "calls").read_text().count("x"), 4)
+
 
 class Build(unittest.TestCase):
     """docs/guide/build: the site, the references from the binary, every version from its own tree and binary."""
@@ -345,7 +414,7 @@ class Build(unittest.TestCase):
                     self.assertTrue((page.parent / href).resolve().exists(), "%s links %s" % (page, href))
 
     def test_hostile_help_text_and_metric_help_are_escaped(self):
-        fake = self.fake(help='<script>alert("help")</script>', metric="| `bb_x` | gauge | - | <img src=x onerror=alert(1)> |")
+        fake = self.fake(help='<script>alert("help")</script>', metric="| `bb_x` | gauge | - | - | <img src=x onerror=alert(1)> |")
         site = guide.build(self.tmp / "hostile", fake, [], MDBOOK)
         for page in html_files(site):
             self.assertNotRegex(page.read_text(), r"(?i)<script|<img src=x", page)

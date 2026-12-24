@@ -56,4 +56,24 @@ mod texts {
         );
         assert!(std::panic::catch_unwind(|| here("no-page")).is_err());
     }
+
+    // Property: each address that the binary prints opens a page of the documentation, and its part after `#` a place
+    // on that page. Source of truth: the pages in docs/guide, where a heading names its place as `{ #move }`; the page of
+    // the alerts is made from the rules, whose places its own test holds (docs/guide/test).
+    #[test]
+    fn docs_urls_exist() {
+        let guide = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guide");
+        let listed = std::fs::read_to_string(guide.join("SUMMARY.md")).unwrap();
+        for page in PAGES {
+            let (file, place) = page.split_once('#').unwrap_or((page, ""));
+            let file = format!("{}.md", if file.is_empty() { "index" } else { file });
+            assert!(listed.contains(&format!("]({file})")), "{page}");
+            if file == "alerts.md" {
+                continue;
+            }
+            let text = std::fs::read_to_string(guide.join(&file)).unwrap();
+            let heading = |l: &str| l.starts_with('#') && l.ends_with(&format!("{{ #{place} }}"));
+            assert!(place.is_empty() || text.lines().any(heading), "{page}");
+        }
+    }
 }

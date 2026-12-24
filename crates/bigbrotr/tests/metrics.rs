@@ -15,7 +15,7 @@ mod common;
 use common::role::{Collect, get, listening, replay, urls, wait_until};
 
 // Property: during a collect run against two replay relays, as the SQL users of the role, the endpoints answer from
-// the start: `/metrics` lists the `bb_bigbrotr_*` series of the app, `/healthz`
+// the start: `/metrics` lists the `bb_collect_*` series and the build, and no verdict, which maintain gives; `/healthz`
 // answers 200, `/readyz` 503 while no epoch can commit, 200 once an epoch is acknowledged, then 503 with the age when
 // the `batch` row is set 31 s old and no newer one can commit, and 200 again when it can. The port is bound on
 // 127.0.0.1 only, and a scrape or a probe during the clean stop gets a whole answer or none.
@@ -36,9 +36,18 @@ async fn endpoints() {
     let (status, body) = get(addr, "/metrics").await.unwrap();
     assert_eq!(status, 200);
     assert!(
-        body.contains("bb_bigbrotr_spot_checks_total{kind=\"need\",result=\"passed\"} 0\n"),
+        body.contains("bb_collect_spot_checks_total{kind=\"need\",result=\"passed\"} 0\n"),
         "{body}"
     );
+    let commit = option_env!("BIGBROTR_BUILD_COMMIT").map_or("", |c| &c[..7]);
+    let version = env!("CARGO_PKG_VERSION");
+    assert!(
+        body.contains(&format!(
+            "bb_build_info{{version=\"{version}\",commit=\"{commit}\"}} 1\n"
+        )),
+        "{body}"
+    );
+    assert!(!body.contains("bb_verdict{"), "{body}");
     assert_eq!(get(addr, "/healthz").await, Some((200, "alive\n".into())));
     assert_eq!(
         get(addr, "/readyz").await,
@@ -101,7 +110,7 @@ async fn endpoints() {
 }
 
 // Property: `bigbrotr schema metrics` exits 0 and prints a Markdown table with one row per metric, each name once,
-// with every `bb_bigbrotr_*` name of the lag, politeness, admission and spot check rows, and the two permit gauges of
+// with every `bb_collect_*` name of the lag, politeness, admission and spot check rows, and the two permit gauges of
 // core, each as a gauge in bytes. The offset of the clock has a row and no source yet, so no name: a gauge that nothing
 // sets would read 0, a clock in time (#2168).
 // Source of truth: docs/spec/flow.md#metrics, the names, types and units copied here by hand.
@@ -114,13 +123,16 @@ fn schema_metrics() {
     assert_eq!(out.status.code(), Some(0), "{out:?}");
     let text = String::from_utf8(out.stdout).unwrap();
     let mut lines = text.lines();
-    assert_eq!(lines.next(), Some("| Metric | Type | Unit | Help |"));
-    assert_eq!(lines.next(), Some("|---|---|---|---|"));
+    assert_eq!(
+        lines.next(),
+        Some("| Metric | Type | Unit | Labels | Help |")
+    );
+    assert_eq!(lines.next(), Some("|---|---|---|---|---|"));
     let mut names = BTreeSet::new();
     let mut gauges = BTreeSet::new();
     for row in lines {
         let cells: Vec<&str> = row.trim_matches('|').split(" | ").collect();
-        assert_eq!(cells.len(), 4, "{row}");
+        assert_eq!(cells.len(), 5, "{row}");
         let name = cells[0].trim().trim_matches('`');
         assert!(name.starts_with("bb_"), "{row}");
         assert!(names.insert(name.to_owned()), "twice: {row}");
@@ -128,12 +140,12 @@ fn schema_metrics() {
             gauges.insert(name.to_owned());
         }
     }
-    for name in ["bb_core_permits_bytes", "bb_core_permits_capacity_bytes"] {
+    for name in ["bb_permits_bytes", "bb_permits_capacity_bytes"] {
         assert!(gauges.contains(name), "{name}: {text}");
     }
     let app: Vec<&str> = names
         .iter()
-        .filter_map(|n| n.strip_prefix("bb_bigbrotr_"))
+        .filter_map(|n| n.strip_prefix("bb_collect_"))
         .collect();
     assert_eq!(
         app,

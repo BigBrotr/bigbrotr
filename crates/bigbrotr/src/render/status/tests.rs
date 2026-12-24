@@ -295,7 +295,7 @@ fn waits(collect: &mut Option<CollectStatus>) {
 }
 
 /// The first screen while a prune runs, with the verdict that `status` gives then.
-fn a_prune_runs() -> StatusDoc {
+pub(super) fn a_prune_runs() -> StatusDoc {
     let mut doc = first_screen();
     waits(&mut doc.roles.collect);
     doc.verdict.state = VerdictState::Warn;

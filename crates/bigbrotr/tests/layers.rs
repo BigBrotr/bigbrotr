@@ -201,7 +201,7 @@ const DEV: Option<&str> = Some("dev");
 /// none of those issues changes Cargo.lock (lock `deps`). `crate/feature` also needs that feature on the line.
 /// Source of truth: the text of the issues, read by hand; not the manifests this table checks.
 const MEMBER_CRATES: &[(&str, Option<&str>, &[&str])] = &[
-    // prometheus-client: the permit gauges bb_core_permits_* (#1030, #1283).
+    // prometheus-client: the permit gauges bb_permits_* (#1030, #1283).
     ("bigbrotr-core", NORMAL, &["prometheus-client"]),
     (
         "bigbrotr-store",
