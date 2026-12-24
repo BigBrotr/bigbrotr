@@ -8,7 +8,7 @@
 # - The job scope chooses the tests from the files that the pull request brings to dev; its comments say how. A
 #   changed path outside the crates that no test names means every test, unless it is a document (docs/, design/,
 #   plan/, any *.md) or a tool of the run (PROCESS): there a test that builds its path from parts can be missed, and the train still decides.
-# - Every test of the workspace (a path of EVERY): 2 shares, tools/gate tests --part I/2, as ci.yml runs its own.
+# - Every test of the workspace (a path of EVERY): 6 shares, tools/gate tests --part I/6, as ci.yml runs its own.
 #   Chosen tests: the lines of tools/gate itself, read from the file at run time (its engines, their
 #   test addresses, its test threads, its limit of one test, its function nextest, its line of the doc tests), with
 #   the filter of nextest. So this job and a share of the train cannot drift apart: it fails loudly when tools/gate
@@ -17,11 +17,13 @@
 #   the features of the train.
 # - What a share does and the job of chosen tests does not: the check of .config/nextest.toml (units config: a key
 #   other than a test group is green here and red in the train; a change of that file runs the shares); the check
-#   of the engine versions; the cut by test binary (2 jobs share the chosen tests in turn here, nextest --partition slice); the report of a flaky test (it
+#   of the engine versions; the cut by test binary (the jobs share the chosen tests in turn here, nextest --partition slice); the report of a flaky test (it
 #   passes on its one retry, and the train files it).
-# - Jobs: scope, then 1 test job or 2. A train takes 7 at once (ci.yml), the plan runs 20 for the whole organization,
-#   and several pull requests get a push in the same minutes: a third job would cost each of them about 130 s of a
-#   runner before its first test, and the trains wait in the same queue (DECISIONS.md, the row of this check).
+# - Jobs: scope, then 1 test job, or 6 as a train has when a heavy crate or every test is in scope. 2 jobs could not
+#   hold the 25,000 test seconds of such a pull request: each of the three heavy runs of 2026-12-24 that ended stood red at
+#   the limit of the step, with 3,499 of 4,237 tests run, and a red run is a fix round for a branch with no fault.
+#   6 jobs end in about 13 minutes, like the train (computed from its shares: 11 to 14 minutes). The plan runs 20 jobs for the
+#   whole organization, a train takes 7 or 8, and this run starts once for a pull request.
 # - The result is the run "pr-tests" with its jobs: green when none of them is red. No job sums them: it would wait for
 #   a runner after the last test, up to 222 s. tools/merge-train reads the jobs, and the rule of dev
 #   asks only for the status gate/full. So a test job that hangs must fail, not end as cancelled: the timeout of its
@@ -71,7 +73,7 @@ jobs:
           # The tools of the run and the files of its agents: no crate test runs them; tools/gate checks (the train) does.
           PROCESS = ("tools/next", "tools/status", "tools/tick", "tools/merge-train", "tools/profile", "tools/publish-issues",
                      "tools/signs", "tools/subjects.json", "tools/project.json", ".claude/", ".github/ISSUE_TEMPLATE/")
-          HEAVY = {"bigbrotr", "bigbrotr-store"}  # over 2,000 test seconds each: 2 jobs; else 1 job
+          HEAVY = {"bigbrotr", "bigbrotr-store"}  # over 2,000 test seconds each: 6 jobs; else 1 job
           # --no-renames: a file that moves counts at both paths. -z: git quotes no name.
           diff = subprocess.run(["git", "diff", "--name-only", "-z", "--no-renames", "HEAD^1", "HEAD"], check=True, stdout=subprocess.PIPE)
           files = [f for f in diff.stdout.decode("utf-8", "surrogateescape").split("\0") if f]
@@ -153,7 +155,7 @@ jobs:
               assert choose(case, two, read) == want, "pr-tests: the scope is wrong for %s: %s" % (case, choose(case, two, read))
           every, crates, readers = choose(files, members, reads)
           terms = ["all()"] if every else ["package(=%s)" % c for c in crates] + ["(%s)" % r if " & " in r else r for r in readers]
-          parts = 2 if every or HEAVY & set(crates) or any(r == "package(=%s)" % h for r in readers for h in HEAVY) else 1
+          parts = 6 if every or HEAVY & set(crates) or any(r == "package(=%s)" % h for r in readers for h in HEAVY) else 1
           print("run=" + ("true" if terms else "false"))
           print("filter=" + " | ".join(terms))
           print("parts=" + json.dumps(list(range(1, parts + 1))))
