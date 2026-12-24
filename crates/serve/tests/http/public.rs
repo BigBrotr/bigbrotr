@@ -820,6 +820,20 @@ async fn no_statement_costs_a_visitor_more() {
     let hides = marks.iter().any(|(visitor, reader, _)| visitor < reader);
     assert!(hides, "the policy closes no granule to the visitor");
 
+    // the part of the restricted kinds of a table that is cut by them: `FINAL` opens it to a visitor
+    let cut = "SELECT name FROM system.tables WHERE database = currentDatabase() AND partition_key = 'restricted'";
+    let closed = |user: &str| {
+        format!(
+            "SELECT DISTINCT query FROM system.query_log WHERE event_date >= today() - 1 AND user = '{user}' \
+             AND arrayExists(t -> has(partitions, concat(currentDatabase(), '.', t, '.1')), \
+                             (SELECT groupArray(name) FROM ({cut})))"
+        )
+    };
+    let opened: Vec<String> = logged(&db, users, &closed(&visitor)).await;
+    assert_eq!(opened, [""; 0], "a visitor's read of the restricted rows");
+    let opened: Vec<String> = logged(&db, users, &closed(&reader)).await;
+    assert!(!opened.is_empty(), "no statement of the reader opens one");
+
     // an id costs a granule more where the read begins at the end of the granule before it, so not in the first one
     let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
     let granules =
