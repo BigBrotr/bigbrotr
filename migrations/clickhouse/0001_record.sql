@@ -544,7 +544,7 @@ CREATE TABLE IF NOT EXISTS day_bodies (
   content_len UInt32                                       COMMENT 'Bytes of content as received.',
   level       Enum8('meta' = 10, 'lean' = 20, 'full' = 30) COMMENT 'The level of the row.',
   tags        Array(Array(String))                         COMMENT 'The tags, only for kinds 0, 3, 5, 62, 10000-19999 and 30000-39999; else [].',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for kind 1059, and when no table asks for them.',
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the row; [] at meta, for the kinds of one-time keys, and when no table asks for them.',
   ver         UInt32                                       COMMENT 'Which row of a key counts: the one with the highest number, as in events.',
   ins         UInt16                                       COMMENT 'Insert day of the row.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
@@ -606,7 +606,7 @@ CREATE TABLE IF NOT EXISTS day_new (
   fi          UInt16                                       COMMENT 'The first insert day of the event.',
   arrival     DateTime64(3)                                COMMENT 'First sighting among the pairs with mi <= fi, or the end of day fi when there is none.',
   readded     UInt8                                        COMMENT '1: the created_at month of the event was removed from events as a whole.',
-  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for kind 1059, and in the rebuild of a table that reads none.'
+  facets      Array(Tuple(String, String))                 COMMENT 'The (facet, value) pairs of the event; [] at meta, for the kinds of one-time keys, and in the rebuild of a table that reads none.'
 ) ENGINE = MergeTree ORDER BY (created_at, id) SETTINGS storage_policy = 'derived';
 
 -- The new events of each key with each facet value, per day of created_at and kind: no event id
@@ -675,7 +675,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 
 -- n is a sum: a day is put in place once, under the mark of the table (docs/spec/statistics.md#sum-once)
 CREATE TABLE IF NOT EXISTS author_kind (
-  pubkey    FixedString(32) COMMENT 'The key, gift-wrap keys included.',
+  pubkey    FixedString(32) COMMENT 'The key, one-time keys included.',
   kind      UInt16 COMMENT 'Event kind.',
   n         SimpleAggregateFunction(sum, UInt64) COMMENT 'Events.',
   first_ca  SimpleAggregateFunction(min, UInt64) COMMENT 'Smallest created_at.',
@@ -712,7 +712,7 @@ CREATE TABLE IF NOT EXISTS coverage_month (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- The exact set of active authors per day: no kind 1059 event makes an author active
+-- The exact set of active authors per day: no event of one_time_kinds makes an author active
 CREATE TABLE IF NOT EXISTS author_day (
   day Date           COMMENT 'Day of created_at, UTC.',
   pk8 FixedString(8) COMMENT 'First 8 bytes of the author.'
@@ -805,7 +805,7 @@ CREATE TABLE IF NOT EXISTS author_relay (
   pk8   FixedString(8) COMMENT 'First 8 bytes of the author.',
   relay UInt32         COMMENT 'Canonical relay.',
   ins   UInt16         COMMENT 'Insert day.',
-  n     UInt64         COMMENT 'New (event, relay) pairs of this author, no kind 1059 event.'
+  n     UInt64         COMMENT 'New (event, relay) pairs of this author, no event of one_time_kinds.'
 ) ENGINE = ReplacingMergeTree ORDER BY (pk8, relay, ins)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
@@ -907,9 +907,12 @@ CREATE TABLE IF NOT EXISTS kinds (
   name   String                        COMMENT 'Name of the kind in its NIP, in lower case.',
   nip    LowCardinality(String)        COMMENT 'The NIP that defines the kind, such as 01 or B0; empty: none.',
   family LowCardinality(String)        COMMENT 'Group of the kind: profile, note, reaction, message, list, payment, relay, moderation, media, market, group, machine or other.',
-  marks  Array(LowCardinality(String)) COMMENT 'encrypted: the storage group of that name; restricted: relays serve the kind only to a party of the event.'
+  marks  Array(LowCardinality(String)) COMMENT 'encrypted: the storage group of that name; restricted: relays serve the kind only to a party of the event; one_time_key: a fresh key signs each event, so it makes no author.'
 ) ENGINE = MergeTree ORDER BY kind
 SETTINGS storage_policy = 'derived';
+
+-- Not a view of bb: the kinds whose events make no author (docs/spec/statistics.md#author-kind)
+CREATE OR REPLACE VIEW one_time_kinds AS SELECT kind FROM bigbrotr.kinds WHERE has(marks, 'one_time_key');
 
 -- What was shown, not a statistic: written once per closed insert day, touched by no rebuild, prune or keep
 -- (docs/spec/data.md#small-record)
@@ -957,7 +960,23 @@ CREATE TABLE IF NOT EXISTS facet_day (
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
          storage_policy = 'derived';
 
--- No kind 1059 event counts for an author
+-- The events that the most authors referred to on an insert day (docs/spec/statistics.md#cited-day): the 1,000 with the
+-- most of them, of each kind of reference and of all
+CREATE TABLE IF NOT EXISTS cited_day (
+  ins       UInt16          COMMENT 'Insert day of the references.',
+  ref       Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that gives the event its place; any: all of them.',
+  target    FixedString(32) COMMENT 'The id that the references name; the event can be unknown here.',
+  authors   UInt64          COMMENT 'Different authors of the references of any kind or of the kind ref, the author of the event left out.',
+  replies   UInt64          COMMENT 'Different authors who replied to it.',
+  quotes    UInt64          COMMENT 'Different authors who quoted it.',
+  reactions UInt64          COMMENT 'Different authors who reacted to it.',
+  reposts   UInt64          COMMENT 'Different authors who reposted it.',
+  zaps      UInt64          COMMENT 'Different keys that signed a zap receipt for it: services, not payers.'
+) ENGINE = ReplacingMergeTree ORDER BY (ins, ref, target)
+SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
+         storage_policy = 'derived';
+
+-- No event of one_time_kinds counts for an author
 CREATE TABLE IF NOT EXISTS author_volume_month (
   month   Date                   COMMENT 'Month of created_at, from 2020 to 2039.',
   scope   Enum8('all' = 1, 'family' = 2, 'nip' = 3, 'kind' = 4) COMMENT 'What makes the group: every kind, a family or a NIP of the table kinds, or one kind.',
@@ -976,7 +995,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 -- The working table of the step of author_volume_month, made new for each month: no fsync, as for day_pairs
 CREATE TABLE IF NOT EXISTS author_month_work (
   pubkey FixedString(32) COMMENT 'The author.',
-  kind   UInt16          COMMENT 'Event kind, never 1059.',
+  kind   UInt16          COMMENT 'Event kind, none of one_time_kinds.',
   n      UInt64          COMMENT 'Events of the author and kind in the month.'
 ) ENGINE = MergeTree ORDER BY (pubkey, kind)
 SETTINGS storage_policy = 'derived';
@@ -994,7 +1013,7 @@ SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_c
 CREATE TABLE IF NOT EXISTS author_dist (
   metric  LowCardinality(String) COMMENT 'What b measures, such as events, kinds, lifetime or seen_on_relays.',
   b       UInt32                 COMMENT 'The value of the metric, or its bucket.',
-  authors UInt64                 COMMENT 'Keys with this value: authors, but the keys of gift wraps in the row gift_wrap_keys, and edges in the rows of mutual.',
+  authors UInt64                 COMMENT 'Keys with this value: authors, but the keys of the row one_time_keys, and edges in the rows of mutual.',
   as_of   UInt16                 COMMENT 'Insert day of the run.'
 ) ENGINE = MergeTree ORDER BY (metric, b)
 SETTINGS fsync_after_insert = 1, fsync_part_directory = 1, default_compression_codec = 'ZSTD(3)',
@@ -1262,7 +1281,7 @@ WHERE class != 'out'
 CREATE TABLE IF NOT EXISTS author_counts (
   pubkey         FixedString(32) COMMENT 'The key.',
   ins            UInt16 COMMENT 'Insert day.',
-  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, kind 1059 left out; 18446744073709551615: none.',
+  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, those of one_time_kinds left out; 18446744073709551615: none.',
   posts          UInt64 COMMENT 'New kind 1 events of the key that are no reply.',
   replies        UInt64 COMMENT 'New kind 1 events of the key that are a reply.',
   reactions_recd UInt64 COMMENT 'New kind 7 events of other authors whose last p tag is the key.',
@@ -1416,6 +1435,7 @@ REVOKE INSERT ON headline_log FROM collect;
 REVOKE INSERT ON seen_day FROM collect;
 REVOKE INSERT ON facet_month FROM collect;
 REVOKE INSERT ON facet_day FROM collect;
+REVOKE INSERT ON cited_day FROM collect;
 REVOKE INSERT ON author_volume_month FROM collect;
 REVOKE INSERT ON author_month_work FROM collect;
 REVOKE INSERT ON author_cohort FROM collect;
@@ -1853,10 +1873,14 @@ SELECT r.url AS relay, h.day AS day, h.rounds AS rounds, h.answered AS answered,
 -- stands for the day, else the one of the alias with the most rounds
 FROM (SELECT *, dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(relay), relay) AS canonical
       FROM bigbrotr.relay_health_day FINAL
+      WHERE {relay:String} = '' OR relay IN (
+        SELECT id FROM bigbrotr.relays WHERE dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) IN (
+          SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays
+          WHERE url = {relay:String}))
       ORDER BY relay != canonical, rounds DESC, relay
       LIMIT 1 BY canonical, day) AS h
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = h.canonical
-COMMENT 'One row per canonical relay and ended UTC day: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.';
+COMMENT 'One row per ended UTC day of one relay, by its address, or of each canonical relay with an empty text: its rounds by outcome, the checks that passed, its median times, and its state, health and NIP-11 document at the end of the day.';
 
 CREATE OR REPLACE VIEW bb.derived_state (
   table_name    String           COMMENT 'The derived table.',
@@ -1990,10 +2014,12 @@ CREATE OR REPLACE VIEW bb.relay_day (
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_day') AS done
 SELECT r.url AS relay, t.day AS day, t.events AS events, toDate(nullIf(done, 0)) AS as_of
-FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL WHERE ins <= done
+FROM (SELECT relay, day, sum(n) AS events FROM bigbrotr.relay_day FINAL
+      WHERE ins <= done AND ({relay:String} = '' OR relay IN (
+        SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays WHERE url = {relay:String}))
       GROUP BY relay, day HAVING events > 0) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-COMMENT 'Distinct events seen on each canonical relay per UTC day of created_at. An event on two relays counts for both.';
+COMMENT 'Distinct events seen on one relay per UTC day of created_at, by the address of the relay; with an empty text, on each canonical relay. An event on two relays counts for both.';
 
 CREATE OR REPLACE VIEW bb.relay_kind_month (
   relay  String         COMMENT 'The canonical relay (relay map).',
@@ -2005,9 +2031,12 @@ CREATE OR REPLACE VIEW bb.relay_kind_month (
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'relay_kind_month') AS done
 SELECT r.url AS relay, t.month AS month, t.kind AS kind, t.events AS events, toDate(nullIf(done, 0)) AS as_of
 FROM (SELECT relay, toDateOrZero(toString(m.month * 100 + 1)) AS month, kind, sum(n) AS events
-      FROM bigbrotr.relay_kind_month AS m FINAL WHERE ins <= done GROUP BY relay, month, kind HAVING events > 0) AS t
+      FROM bigbrotr.relay_kind_month AS m FINAL
+      WHERE ins <= done AND ({relay:String} = '' OR relay IN (
+        SELECT dictGetOrDefault('bigbrotr.canon', 'canonical', toUInt64(id), id) FROM bigbrotr.relays WHERE url = {relay:String}))
+      GROUP BY relay, month, kind HAVING events > 0) AS t
 INNER JOIN (SELECT id, argMax(url, discovered_at) AS url FROM bigbrotr.relays GROUP BY id) AS r ON r.id = t.relay
-COMMENT 'Distinct events seen on each canonical relay per month of created_at and kind.';
+COMMENT 'Distinct events seen on one relay per month of created_at and kind, by the address of the relay; with an empty text, on each canonical relay.';
 
 CREATE OR REPLACE VIEW bb.relay_span (
   relay            String                  COMMENT 'The canonical relay (relay map).',
@@ -2055,7 +2084,7 @@ LEFT JOIN (
 COMMENT 'The events of each month of created_at and kind by the number of canonical relays seen holding them at any time, with the coverage of the month for the kind.';
 
 CREATE OR REPLACE VIEW bb.author_kind (
-  pubkey           String         COMMENT 'The key, lower-case hex, gift-wrap keys included.',
+  pubkey           String         COMMENT 'The key, lower-case hex, one-time keys included.',
   kind             UInt16         COMMENT 'Event kind.',
   events           UInt64         COMMENT 'Distinct events seen.',
   first_created_at UInt64         COMMENT 'Smallest created_at, Unix seconds, as signed.',
@@ -2067,7 +2096,7 @@ SELECT lower(hex(t.pubkey)) AS pubkey, t.kind AS kind, toUInt64(t.n) AS events,
        toUInt64(t.first_ca) AS first_created_at, toUInt64(t.last_ca) AS last_created_at, toDate(t.first_ins) AS first_insert_day,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_kind') AS as_of
 FROM bigbrotr.author_kind AS t FINAL
-COMMENT 'The events of each key per kind. One key is faster in bb.events_of, which reads its events by the key. A key whose every event is of kind 1059 is a gift-wrap key, no author. A removed month leaves it at the next rebuild.';
+COMMENT 'The events of each key per kind. One key is faster in bb.events_of, which reads its events by the key. A key whose every event is of a kind that one-time keys sign (445, 1059) is a one-time key, no author. A removed month leaves it at the next rebuild.';
 
 CREATE OR REPLACE VIEW bb.author_day (
   day           Date           COMMENT 'Day of created_at, UTC.',
@@ -2077,7 +2106,7 @@ CREATE OR REPLACE VIEW bb.author_day (
 SELECT day, lower(hex(pk8)) AS pubkey_prefix,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_day') AS as_of
 FROM bigbrotr.author_day FINAL
-COMMENT 'The authors of each UTC day of created_at, by the first 8 bytes of their key: count(DISTINCT pubkey_prefix) over any days is the number of authors. No kind 1059 event makes an author.';
+COMMENT 'The authors of each UTC day of created_at, by the first 8 bytes of their key: count(DISTINCT pubkey_prefix) over any days is the number of authors. An event that a one-time key signs (kinds 445 and 1059) makes no author.';
 
 CREATE OR REPLACE VIEW bb.active_authors (
   period  Enum8('day' = 1, 'week' = 2, 'month' = 3) COMMENT 'Length of the period.',
@@ -2088,12 +2117,12 @@ CREATE OR REPLACE VIEW bb.active_authors (
 SELECT period, start, n AS authors,
        (SELECT toDate(nullIf(max(done_ins), 0)) FROM bigbrotr.derived_state FINAL WHERE tbl = 'active_authors') AS as_of
 FROM (SELECT period, start, n FROM bigbrotr.active_authors FINAL)
-COMMENT 'Authors with an event of each UTC day, week and month of created_at. No kind 1059 event makes an author.';
+COMMENT 'Authors with an event of each UTC day, week and month of created_at. An event that a one-time key signs (kinds 445 and 1059) makes no author.';
 
 CREATE OR REPLACE VIEW bb.author_relay (
   pubkey_prefix    String         COMMENT 'The first 8 bytes of the key of the author, lower-case hex.',
   relay            String         COMMENT 'The canonical relay (relay map).',
-  events           UInt64         COMMENT 'Distinct events of the author seen on the relay, no kind 1059.',
+  events           UInt64         COMMENT 'Distinct events of the author seen on the relay, none of the kinds of one-time keys (445, 1059).',
   first_insert_day Date           COMMENT 'The insert day on which the first of them was known on the relay.',
   as_of            Nullable(Date) COMMENT 'The last insert day in the count, UTC.'
 ) AS
@@ -2107,7 +2136,7 @@ COMMENT 'The events of each author seen on each canonical relay, by the first 8 
 
 CREATE OR REPLACE VIEW bb.relay_declared (
   relay            String            COMMENT 'The canonical relay (relay map).',
-  events           UInt64            COMMENT 'Distinct events of authors seen on the relay, no kind 1059.',
+  events           UInt64            COMMENT 'Distinct events of authors seen on the relay, none of the kinds of one-time keys (445, 1059).',
   declared_events  UInt64            COMMENT 'Those of authors whose current kind 10002 lists the relay, with any marker.',
   declared_share   Nullable(Float64) COMMENT 'declared_events / events; NULL with no event.',
   authors          UInt64            COMMENT 'Authors with an event seen on the relay.',
@@ -2426,6 +2455,25 @@ FROM (SELECT facet, day, value, sum(events) AS n, max(keys) AS most, sum(keys) A
       GROUP BY facet, day, value) AS t
 COMMENT 'The hashtags, clients, bridges and kinds of note of each UTC day of created_at, with two bounds of the keys that used them. Order a list by keys_min.';
 
+CREATE OR REPLACE VIEW bb.cited_day (
+  insert_day Date           COMMENT 'The UTC day the references reached this record, whatever their created_at.',
+  reference  Enum8('any' = 0, 'reply' = 1, 'quote' = 2, 'reaction' = 3, 'repost' = 4, 'zap' = 5) COMMENT 'The kind of reference that authors counts; any: all of them, each author once.',
+  id         String         COMMENT 'The event that the references name, lower-case hex; it can be missing from this record.',
+  authors    UInt64         COMMENT 'Different authors of these references, the author of the event left out. Authors are keys: one person can hold many.',
+  replies    UInt64         COMMENT 'Different authors who replied to it (kinds 1 and 1111).',
+  quotes     UInt64         COMMENT 'Different authors who quoted it (a q tag in kinds 1 and 1111).',
+  reactions  UInt64         COMMENT 'Different authors who reacted to it (kind 7).',
+  reposts    UInt64         COMMENT 'Different authors who reposted it (kinds 6 and 16).',
+  zaps       UInt64         COMMENT 'Different keys that signed a zap receipt for it (kind 9735): the services, not the payers that a receipt names.',
+  as_of      Nullable(Date) COMMENT 'The last insert day in the table, UTC.'
+) AS
+WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'cited_day') AS done
+SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS id, t.authors AS authors,
+       t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions, t.reposts AS reposts, t.zaps AS zaps,
+       toDate(nullIf(done, 0)) AS as_of
+FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
+COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
+
 CREATE OR REPLACE VIEW bb.author_volume_month (
   month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',
   scope       Enum8('all' = 1, 'family' = 2, 'nip' = 3, 'kind' = 4) COMMENT 'What makes the group: every kind, the kinds of a family or of a NIP, or one kind. An author counts once in each group: never add two groups.',
@@ -2434,7 +2482,7 @@ CREATE OR REPLACE VIEW bb.author_volume_month (
   family      Nullable(String) COMMENT 'Scope family: the family; else NULL.',
   events_min  Nullable(UInt64) COMMENT 'The row counts the authors with this number of events of the group or more; NULL: every author of the group.',
   events_max  Nullable(UInt64) COMMENT 'And with this number or fewer; NULL: every author of the group.',
-  authors     UInt64           COMMENT 'Authors with an event of the group in the month; no kind 1059.',
+  authors     UInt64           COMMENT 'Authors with an event of the group in the month; none of the kinds of one-time keys (445, 1059).',
   events      UInt64           COMMENT 'Their events of the group.',
   in_no_other UInt64           COMMENT 'Of the authors, those whose every event of the month is in the group.',
   top10       Nullable(UInt64) COMMENT 'In the row of every author: the events of the 10 authors with the most events of the group; else NULL.',
@@ -2471,17 +2519,17 @@ GROUP BY t.class, t.month, t.key
 COMMENT 'What the authors of each ended month did before and after it. An author whose relays were not covered in a month reads as left: compare a month with bb.coverage_month.';
 
 CREATE OR REPLACE VIEW bb.author_dist (
-  metric       String           COMMENT 'What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. gift_wrap_keys: the keys with kind 1059 only, in no other row.',
-  value_min    Nullable(UInt64) COMMENT 'The row counts the authors whose metric has this value or more; NULL for first_ins and gift_wrap_keys.',
-  value_max    Nullable(UInt64) COMMENT 'And this value or less; NULL: no upper bound, and for first_ins and gift_wrap_keys.',
+  metric       String           COMMENT 'What is measured of an author: events; kinds; lifetime, seconds from the first to the last created_at; first_ins, the month in which this installation stored the first event; seen_on_relays, relays that an event was seen on. one_time_keys: the keys whose every event is of a kind that one-time keys sign (445, 1059), in no other row.',
+  value_min    Nullable(UInt64) COMMENT 'The row counts the authors whose metric has this value or more; NULL for first_ins and one_time_keys.',
+  value_max    Nullable(UInt64) COMMENT 'And this value or less; NULL: no upper bound, and for first_ins and one_time_keys.',
   insert_month Nullable(Date)   COMMENT 'Metric first_ins: the month of the insert day, as its first day; else NULL.',
-  authors      UInt64           COMMENT 'Authors; keys in the row gift_wrap_keys.',
+  authors      UInt64           COMMENT 'Authors; keys in the row one_time_keys.',
   as_of        Nullable(Date)   COMMENT 'The insert day of the run that counted the table, UTC.'
 ) AS
 SELECT toString(t.metric) AS metric,
-       multiIf(t.metric IN ('first_ins', 'gift_wrap_keys'), NULL,
+       multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL,
                t.metric IN ('events', 'lifetime'), bitXor(t.high, bitShiftRight(t.high, 1)), toUInt64(t.b)) AS value_min,
-       multiIf(t.metric IN ('first_ins', 'gift_wrap_keys'), NULL, t.metric IN ('events', 'lifetime'), t.high,
+       multiIf(t.metric IN ('first_ins', 'one_time_keys'), NULL, t.metric IN ('events', 'lifetime'), t.high,
                t.b = if(t.metric = 'kinds', 50, 100), NULL, toUInt64(t.b)) AS value_max,
        if(t.metric = 'first_ins', toDateOrNull(toString(t.b * 100 + 1)), NULL) AS insert_month,
        t.n AS authors, toDate(t.run) AS as_of
@@ -3018,7 +3066,7 @@ CREATE OR REPLACE VIEW bb.author_counts (
   reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
   reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
   reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
-  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, kind 1059 left out; NULL when none is stored.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored.',
   as_of            Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_counts') AS done
@@ -3962,14 +4010,14 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'How many events have a created_at on this day, per kind, NIP or family?',
    'ms: one row per day and kind',
    'SELECT day, sum(events) AS events FROM bb.kind_day WHERE day >= today() - 30 GROUP BY day ORDER BY day'),
-  ('bb.relay_day', 'statistics', NULL,
-   'How many events of this day did each relay have?',
-   'ms with a relay: one row per relay and day',
-   'SELECT day, events FROM bb.relay_day WHERE relay = ''wss://relay.damus.io'' AND day >= today() - 30 ORDER BY day'),
-  ('bb.relay_kind_month', 'statistics', NULL,
-   'Which kinds did each relay have, per month?',
-   'ms with a month: one row per relay, month and kind',
-   'SELECT relay, sum(events) AS events FROM bb.relay_kind_month WHERE month = ''2026-11-01'' AND kind = 1 GROUP BY relay ORDER BY events DESC LIMIT 20'),
+  ('bb.relay_day', 'lookup', 'relay String',
+   'How many events of this day did this relay have?',
+   'ms: the days of one relay; under 1 s with an empty text, which reads the days of every relay',
+   'SELECT day, events FROM bb.relay_day(relay = ''wss://relay.damus.io'') WHERE day >= today() - 30 ORDER BY day'),
+  ('bb.relay_kind_month', 'lookup', 'relay String',
+   'Which kinds did this relay have, per month?',
+   'ms: the months and kinds of one relay; under 1 s with an empty text, which reads those of every relay',
+   'SELECT kind, events FROM bb.relay_kind_month(relay = ''wss://relay.damus.io'') WHERE month = ''2026-11-01'' ORDER BY events DESC LIMIT 20'),
   ('bb.relay_span', 'statistics', NULL,
    'How far back does a relay reach, and when did we last see something new on it?',
    'ms: one row per relay',
@@ -4046,6 +4094,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'Which hashtags and clients did the most keys use on a day?',
    'ms with a facet and a day: one row per facet, day and value',
    'SELECT value, events, keys_min, keys_max FROM bb.facet_day WHERE facet = ''hashtag'' AND day = today() - 1 AND value IS NOT NULL ORDER BY keys_min DESC, value LIMIT 20'),
+  ('bb.cited_day', 'statistics', NULL,
+   'Which events did the most different authors reply to, quote, react to, repost or zap on a day?',
+   'ms with a day and a reference: at most 1,000 rows',
+   'SELECT id, authors, replies, quotes, reactions, reposts, zaps FROM bb.cited_day WHERE insert_day = today() - 1 AND reference = ''any'' ORDER BY authors DESC, id LIMIT 20'),
   ('bb.author_volume_month', 'statistics', NULL,
    'How many authors signed an event of a kind, a NIP or a family in a month, and how many events did the most active ones sign?',
    'ms: some thousand rows per month',
@@ -4198,10 +4250,10 @@ SELECT view, family, parameters, answers, cost, example FROM values(
    'What did the latest check of each type say of a relay?',
    'ms: a few rows per relay',
    'SELECT type, status, reason, checked_at FROM bb.relay_check_latest WHERE relay = ''wss://relay.damus.io'' ORDER BY type'),
-  ('bb.relay_health_day', 'scan', NULL,
-   'How often did a relay answer on each day, how fast, and with which NIP-11 document?',
-   'under 1 s: one row per relay and ended day',
-   'SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day WHERE relay = ''wss://relay.damus.io'' AND day >= today() - 30 ORDER BY day'),
+  ('bb.relay_health_day', 'lookup', 'relay String',
+   'How often did this relay answer on each day, how fast, and with which NIP-11 document?',
+   'ms: the ended days of one relay; seconds with an empty text, which reads those of every relay',
+   'SELECT day, health, answered, rounds, open_p50_ms FROM bb.relay_health_day(relay = ''wss://relay.damus.io'') WHERE day >= today() - 30 ORDER BY day'),
   ('bb.spot_check', 'scan', NULL,
    'Which ids did the spot checks ask again, and what did each relay do?',
    'ms: the spot checks of the months that a filter on asked_at leaves',

@@ -330,7 +330,7 @@ lists_of AS (
   FROM (SELECT pubkey, arrayJoin(tags) AS t FROM lists WHERE t[1] = 'r') AS l INNER JOIN relays AS r ON r.url = l.t[2]),
 pairs AS (
   SELECT DISTINCT e.pubkey AS pubkey, e.id AS id, if(s.relay = 3, 1, s.relay) AS relay
-  FROM events AS e INNER JOIN sightings AS s ON s.id = e.id WHERE e.kind != 1059 AND s.relay != 4)
+  FROM events AS e INNER JOIN sightings AS s ON s.id = e.id WHERE e.kind NOT IN (445, 1059) AND s.relay != 4)
 SELECT relay, count(), countIf((pubkey, relay) IN lists_of), uniqExact(pubkey),
        uniqExactIf(pubkey, (pubkey, relay) IN lists_of)
 FROM pairs GROUP BY relay ORDER BY relay";
@@ -357,6 +357,7 @@ async fn relay_declared_counts_authors() {
     elsewhere.seen[0].relay = 2;
     events.extend([
         Ev::new(1059, &hex32(6, 6), T, &hex32(6, 1), D),
+        Ev::new(445, &hex32(6, 6), T, &hex32(6, 3), D),
         Ev::new(1059, &hex32(6, 6), T + 1, &hex32(6, 2), D).seen(2, "req", T, D),
         list(6, A, "write"),
         elsewhere,
