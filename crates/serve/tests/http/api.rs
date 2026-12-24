@@ -588,7 +588,7 @@ async fn each_route_has_its_mark() {
 }
 
 // Property (`http::status_without_clickhouse`): once ClickHouse refuses every connection, `/v1/status` still answers
-// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document and `/v1/meta` all
+// `200` with its verdict and the running role, from the rows of PostgreSQL, `/v1/config` its document with the hash of each role that runs, and `/v1/meta` all
 // but its parts of the record, which are null; a data route answers `503 store-unavailable`. Source of truth: docs/spec/api.md#res-status and the two rows written here (every role: `query::status_without_clickhouse`).
 #[tokio::test]
 async fn status_without_clickhouse() {
@@ -624,6 +624,14 @@ async fn status_without_clickhouse() {
     for part in ["collect", "record", "imports", "statistics"] {
         assert_eq!(meta[part], serde_json::Value::Null, "{part}: {meta}");
     }
-    let doc = Ok(app.installation.config());
+    let of_roles = "UPDATE role_status SET fields = fields || '{\"config_loaded\": \"5e1d\"}' \
+                    WHERE role = 'census'; \
+                    INSERT INTO role_status VALUES \
+                    ('serve', now(), 'stopped', now(), '{\"config_loaded\": \"7a1d\"}')";
+    db.postgres().batch_execute(of_roles).await.unwrap();
+    let doc = app.installation.config().await;
     same(addr, "/v1/config", doc, "\"collect.since\"").await;
+    let hashes = asked(addr, "/v1/config", OPS).await.ok()["config_loaded"].clone();
+    let running = json!({"collect": null, "census": "5e1d", "serve": null, "maintain": null});
+    assert_eq!(hashes, running, "maintain wrote no hash, serve is stopped");
 }

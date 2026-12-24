@@ -165,7 +165,7 @@ fn up_recreates_only_changed_roles(release: &Release) {
 }
 
 /// The file that each role has as its configuration.
-fn files_of_roles(release: &Release) -> [String; 3] {
+fn files_of_roles(release: &Release) -> [String; ROLES.len()] {
     ROLES.map(|role| file_of(release, role))
 }
 

@@ -30,6 +30,8 @@ pub(super) const TOML: &str =
 const NOTHING: &str = "";
 const WAY: &str = "bigbrotr config env && docker compose up -d";
 const STEPS: [&str; 2] = ["bigbrotr config env", "docker compose up -d"];
+/// In the order in which `status` names them.
+const ROLES: [&str; 4] = ["collect", "census", "serve", "maintain"];
 
 impl Folder {
     pub(super) async fn new(db: TempDb) -> Folder {
@@ -112,15 +114,17 @@ impl Folder {
         hash
     }
 
-    /// What the three roles load when Compose starts them now. The rows are of a clock an hour ahead, which is running
-    /// too, so no run of this test is slow enough to make them stale.
-    fn load(&self, target: &str) -> [Loaded; 3] {
-        [("collect", ""), ("census", ""), ("maintain", target)]
-            .map(|(service, target)| (self.hash(service, target), State::Running, -3_600_000))
+    /// What the four roles load when Compose starts them now, `target` for maintain alone. The rows are of a clock an
+    /// hour ahead, which is running too, so no run of this test is slow enough to make them stale.
+    fn load(&self, target: &str) -> [Loaded; 4] {
+        ROLES.map(|service| {
+            let target = if service == "maintain" { target } else { "" };
+            (self.hash(service, target), State::Running, -3_600_000)
+        })
     }
 
-    /// Writes the rows of the three roles, which loaded `roles`.
-    async fn runs(&self, roles: &[Loaded; 3]) {
+    /// Writes the rows of the four roles, which loaded `roles`.
+    async fn runs(&self, roles: &[Loaded; 4]) {
         let now = SystemTime::now();
         let [(collect, _, age), others @ ..] = roles;
         rows(&self.db, now, ms(now) - age).await;
@@ -129,9 +133,15 @@ impl Folder {
         let c = Coordination::connect(&self.db.postgres_url())
             .await
             .unwrap();
-        for (role, (loaded, state, age)) in [Role::Census, Role::Maintain].into_iter().zip(others) {
+        let of_others = [Role::Census, Role::Serve, Role::Maintain];
+        for (role, (loaded, state, age)) in of_others.into_iter().zip(others) {
             let at = UNIX_EPOCH + Duration::from_millis(u64::try_from(ms(now) - age).unwrap());
-            let fields = json!({ "config_loaded": loaded, "next": [] });
+            let mut fields = json!({ "config_loaded": loaded, "next": [] });
+            if role == Role::Serve {
+                fields["listen"] = json!("0.0.0.0:7070");
+                fields["access_mode"] = json!("private");
+                fields["requests"] = json!(0);
+            }
             c.upsert_role_status(&RoleStatus {
                 role,
                 at,
@@ -154,7 +164,7 @@ impl Folder {
         let done = roles.is_empty() && current;
         let fix: &[&str] = if done { &[] } else { &STEPS };
         assert_eq!(doc["config_fix"], json!(fix), "{case}");
-        for role in ["collect", "census", "maintain"] {
+        for role in ROLES {
             let applied = &doc["roles"][role]["config_applied"];
             assert_eq!(*applied, !roles.contains(&role), "{case}: {role}");
         }
@@ -194,9 +204,9 @@ async fn applied_states() {
     f.says("no edit", &[], true);
 
     f.write("bigbrotr.toml", &since);
-    f.says("an edit, no command", &["collect"], false);
+    f.says("an edit, no command", &["collect", "serve"], false);
     f.config_env();
-    f.says("an edit, config env alone", &["collect"], true);
+    f.says("an edit, config env alone", &["collect", "serve"], true);
     f.write("bigbrotr.toml", TOML);
     f.says("taken back after config env", &[], false);
     f.config_env();
@@ -206,9 +216,9 @@ async fn applied_states() {
     f.says("taken back before config env", &[], true);
 
     f.write("bigbrotr.toml", &canary);
-    f.says("a key of the census", &["census"], false);
+    f.says("a key of the census", &["census", "serve"], false);
     f.write("bigbrotr.toml", &TOML.replace("11GB", "12GB"));
-    f.says("a key of two roles", &["collect", "maintain"], false);
+    f.says("a key of three roles", &["collect", "serve", "maintain"], false);
     f.write("bigbrotr.toml", &comment);
     f.says("a comment", &[], false);
 
@@ -217,7 +227,7 @@ async fn applied_states() {
     f.runs(&f.load("")).await;
     f.says("an edit, both commands", &[], true);
     f.write("bigbrotr.toml", TOML);
-    f.says("both commands, then taken back", &["collect"], false);
+    f.says("both commands, then taken back", &["collect", "serve"], false);
     f.config_env();
     f.runs(&a).await;
 
@@ -234,9 +244,10 @@ async fn applied_states() {
     // Not compared: the file differs from what each of them loaded.
     f.write("bigbrotr.toml", &TOML.replace("11GB", "12GB"));
     f.config_env();
-    let [mut collect, mut census, mut maintain] = a;
-    (collect.2, census.1, maintain.2) = (31_000, State::Stopped, 31_000);
-    f.runs(&[collect, census, maintain]).await;
+    let [mut collect, mut census, mut serve, mut maintain] = a;
+    (collect.2, census.1) = (31_000, State::Stopped);
+    (serve.1, maintain.2) = (State::Stopped, 31_000);
+    f.runs(&[collect, census, serve, maintain]).await;
     let doc = f.json(&["status"]);
     assert_valid(&doc);
     assert_eq!(doc["config_applied"], Value::Null, "{doc}");
@@ -244,7 +255,7 @@ async fn applied_states() {
         (&doc["generated_current"], &doc["config_fix"]),
         (&json!(true), &json!([]))
     );
-    for role in ["collect", "census", "maintain"] {
+    for role in ROLES {
         assert_eq!(doc["roles"][role]["config_applied"], Value::Null, "{role}");
     }
     fs::remove_file(f.dir.join(".env")).unwrap();

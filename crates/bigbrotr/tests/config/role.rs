@@ -6,10 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::time::{Duration, UNIX_EPOCH};
 
-use bigbrotr_query::Query;
+use bigbrotr_query::config::ConfigDoc;
 use bigbrotr_serve::settings::Settings;
+use bigbrotr_store::applied::Loaded;
 use sha2::{Digest, Sha256};
 
 use super::check_tests::seed_list;
@@ -737,15 +737,23 @@ fn config_document() {
         };
         assert_eq!(got.value, want, "{path}");
     }
-    let answer = Query::config(&doc, UNIX_EPOCH + Duration::from_millis(1_796_812_937_104));
+    // The census gave no tick since its start, and maintain does not run.
+    let runs = Loaded {
+        collect: Some("5e1d"),
+        census: None,
+        serve: Some("7a1d"),
+        maintain: None,
+    };
+    let answer = ConfigDoc::of(&doc, runs, 1_796_812_937_104);
     let json = serde_json::to_string(&answer).unwrap();
     assert!(json.contains("secrets/monitor_key") && !json.contains(secret));
     assert!(json.starts_with(
         r#"{"format":"bigbrotr.config/1","values":[{"key":"collect.relays","value":["#
     ));
-    let none = r#""config_loaded":{"collect":null,"census":null,"serve":null,"maintain":null}"#;
+    let hashes =
+        r#""config_loaded":{"collect":"5e1d","census":null,"serve":"7a1d","maintain":null}"#;
     assert!(
-        json.ends_with(&format!(r#"{none},"as_of_ms":1796812937104}}"#)),
+        json.ends_with(&format!(r#"{hashes},"as_of_ms":1796812937104}}"#)),
         "{json}"
     );
 

@@ -41,5 +41,5 @@ async fn status(State(app): State<Arc<App>>, p: Params) -> Answer<StatusDoc> {
 #[utoipa::path(get, path = "/v1/config")]
 async fn config(State(app): State<Arc<App>>, p: Params) -> Answer<ConfigDoc> {
     p.done()?;
-    Ok(Document(app.installation.config()))
+    Ok(Document(app.installation.config().await?))
 }
