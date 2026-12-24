@@ -85,10 +85,10 @@ problem_types! {
         "The token has the scope `read`, and an operator resource needs the scope that `needs` names.",
         "Use a token with that scope.";
     RestrictedKind = "restricted-kind", 401,
-        "The event is of a restricted kind (`restricted_kind`): a private message, a gift wrap or the data of an application. A public installation shows it only with a token.",
+        "The coordinate names a restricted kind (`restricted_kind`): a private message, a gift wrap or the data of an application. A public installation shows its events only with a token, and says so whether one is stored or not.",
         "Send `Authorization: Bearer <token>`, or log in at `/login`.";
     NotFound = "not-found", 404,
-        "Nothing has this name, and the index is complete; `what` says what is absent.",
+        "Nothing has this name, and the index is complete; `what` says what is absent. For an id without a token on a public installation: nothing has it, or an event of a kind that is shown only with a token.",
         "Check the identifier.";
     BodyTooLarge = "body-too-large", 413,
         "The body of the request is over 64 KiB.",

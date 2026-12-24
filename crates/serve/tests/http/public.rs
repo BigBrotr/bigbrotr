@@ -7,9 +7,10 @@ use std::sync::Arc;
 use bigbrotr_core::doc::RouteAccess;
 use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_core::nip19::{self, Coordinate, Input};
-use bigbrotr_core::{Kind, PubKey};
+use bigbrotr_core::{EventId, Kind, KindRuns, PubKey};
 use bigbrotr_serve::settings::Surface;
 use bigbrotr_serve::{http, web};
+use bigbrotr_store::ops::text_index::TextIndex;
 use bigbrotr_store::testkit::TempDb;
 use futures_util::{StreamExt, stream};
 use serde_json::{Value, json};
@@ -23,6 +24,8 @@ use crate::record::{A1, ALL, INS, T0, arrive, database, rebuild, run};
 const WRITER: &str = A1;
 /// The receiver of every one, and of the note.
 const RECEIVER: &str = A2;
+/// The content of every event.
+const WORD: &str = "text";
 /// The words that only a restricted event has.
 const MARK: &str = "of-a-party";
 
@@ -67,11 +70,25 @@ fn hidden() -> Vec<Ev> {
     events(true).into_iter().filter(is_hidden).collect()
 }
 
-/// A record of `events(private)`, each on relay 1, with its locators, its arrival and the statistics tables of its
-/// authors.
+/// A record of `events(private)`, each on relay 1, with its locators, its arrival, the text index of every kind and the
+/// statistics tables of its authors.
 async fn record(private: bool) -> TempDb {
     let db = database().await;
-    run(&db, &insert_events(&events(private))).await;
+    let index = TextIndex::of(db.store()).await.unwrap();
+    index.on(&KindRuns::all()).await.unwrap();
+    let ready = json!({ "text_index": { "state": "ready", "progress": 100, "kinds": [[0, 65_535]], "stop": null } });
+    db.postgres()
+        .batch_execute(&format!(
+            "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), '{ready}')"
+        ))
+        .await
+        .unwrap();
+    let indexed = " SETTINGS exclude_materialize_skip_indexes_on_insert = '' VALUES ";
+    run(
+        &db,
+        &insert_events(&events(private)).replacen(" VALUES ", indexed, 1),
+    )
+    .await;
     let of = "SELECT created_at, id, 1, 'live', 0, fromUnixTimestamp64Milli(toInt64(created_at) * 1000), ins, kind FROM events";
     let restricted = RESTRICTED.map(|k| k.0.to_string()).join(", ");
     for sql in [
@@ -133,6 +150,7 @@ fn aims() -> Vec<(&'static str, Value)> {
         ("#p", json!([RECEIVER])),
         ("#t", json!([MARK])),
         ("since", json!(least)),
+        ("search", json!(WORD)),
         ("arrived_since", json!(least)),
     ]
 }
@@ -275,10 +293,10 @@ fn told(text: &str, asked: &str) -> Vec<String> {
         .collect()
 }
 
-// Property: no route and no page of the router, asked by its path, by id, coordinate, author, `p` and `t` tag, kind, time and
-// arrival, tells a request without a token of a restricted event, and an id of one, its coordinate and a filter of its
-// kinds alone get the word of the refusal, never "not found". With a token each parameter gives them. Source of truth: the route table and the OpenAPI document of the
-// code, and docs/spec/security.md#public-mode.
+// Property: no route and no page of the router, asked by its path, by id, coordinate, author, `p` and `t` tag, kind, time,
+// word and arrival, tells a request without a token of a restricted event. An id of one is not found, and its coordinate
+// and a filter of its kinds alone get the word of the refusal. With a token each parameter gives them. Source of truth:
+// the route table and the OpenAPI document of the code, and docs/spec/security.md#public-mode.
 #[tokio::test(flavor = "multi_thread")]
 async fn no_restricted_event_without_a_token() {
     let db = record(true).await;
@@ -298,12 +316,12 @@ async fn no_restricted_event_without_a_token() {
             && !request.target.contains("/count")
             && request.method == "GET"
         {
-            assert_eq!(answer.status, 401, "{asked}: {text}");
-            assert_eq!(
-                answer.json()["type"],
-                "/docs/problems#restricted-kind",
-                "{asked}"
-            );
+            let (status, problem) = match request.target.contains("naddr1") {
+                true => (401, "/docs/problems#restricted-kind"),
+                false => (404, "/docs/problems#not-found"),
+            };
+            assert_eq!(answer.status, status, "{asked}: {text}");
+            assert_eq!(answer.json()["type"], problem, "{asked}");
             refused += 1;
         }
     }
@@ -352,8 +370,8 @@ async fn no_restricted_event_without_a_token() {
     let unknown = "ab".repeat(32);
     let named = list(json!({ "ids": [id(0x20), unknown, id(1)] })).await;
     assert_eq!(named["items"].as_array().unwrap().len(), 1);
-    assert_eq!(named["not_found"], json!([unknown]));
-    assert_eq!(named["restricted"], json!([id(0x20)]));
+    assert_eq!(named["not_found"], json!([id(0x20), unknown]));
+    assert_eq!(named["restricted"], json!([]));
     assert_eq!(named["restricted_kinds"], json!(kinds));
     // the kind stands in a coordinate, so one that no event has gets the same answer, and a guess tells nothing
     let (coordinate, none) = (
@@ -364,6 +382,108 @@ async fn no_restricted_event_without_a_token() {
     assert_eq!(named["items"], json!([]));
     assert_eq!(named["not_found"], json!([]));
     assert_eq!(named["restricted"], json!([coordinate, none]));
+}
+
+// Property: without a token every route and page answers an id of a restricted event as an id that nothing has: the same
+// status, the same headers, and the same body but for the id itself. The answer says that a token may open it. With a
+// token the first is an event and the second is not. Source of truth: docs/spec/api.md#without-a-token, and the two
+// answers beside each other.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_id_tells_nothing() {
+    let db = record(true).await;
+    let addr = serve(&db).await;
+    let mut asked = Vec::new();
+    // an id of each kind, each beside one of its own length that nothing has
+    for n in 0..RESTRICTED.len() {
+        asked.extend([id(0x20 + n), id(0x60 + n)]);
+    }
+    let forms = |id: &str| {
+        let bytes = EventId(hex::decode(id).unwrap().try_into().unwrap());
+        [id.to_owned(), nip19::encode(&Input::Event(bytes))]
+    };
+    let targets = |id: &str| -> Vec<Request> {
+        let [hex, note] = forms(id);
+        let get = |target: String| Request {
+            method: "GET",
+            target,
+            body: String::new(),
+        };
+        let mut requests: Vec<Request> = [
+            format!("/v1/events/{hex}"),
+            format!("/v1/events/{note}"),
+            format!("/v1/events/{hex}/relays"),
+            format!("/v1/events?ids={hex}"),
+            format!("/v1/events?ids={hex},{}", self::id(1)),
+            format!("/v1/events/count?ids={hex}"),
+            format!("/v1/resolve?q={hex}"),
+            format!("/v1/resolve?q={note}"),
+            format!("/events/{hex}"),
+            format!("/events/{hex}/relays"),
+            format!("/events?ids={hex}"),
+            format!("/go?q={hex}"),
+            format!("/go?q={note}"),
+        ]
+        .map(get)
+        .into();
+        requests.push(Request {
+            method: "POST",
+            target: "/v1/events/query".to_owned(),
+            body: json!({ "ids": [hex] }).to_string(),
+        });
+        requests
+    };
+    // the clock and the number of a request, and what follows from the bytes of a body that holds it
+    const OWN: [&str; 4] = ["date", "x-request-id", "etag", "content-length"];
+    let said = |id: &str, answer: &Answer| -> String {
+        let mut text = answer.text().to_owned();
+        for form in forms(id) {
+            text = text.replace(&form, "ID");
+        }
+        for form in forms(id) {
+            // a page cuts an id
+            text = text
+                .replace(&form[..8], "ID")
+                .replace(&form[form.len() - 4..], "ID");
+        }
+        if let Some(own) = answer.header("x-request-id") {
+            text = text.replace(own, "REQUEST");
+        }
+        let mut headers = answer.headers.clone();
+        headers.retain(|(name, _)| !OWN.contains(&name.as_str()));
+        format!("{} {headers:?}\n{}", answer.status, text)
+    };
+    let mut seen = 0;
+    for pair in asked.chunks(2) {
+        let [hidden, unknown] = [&pair[0], &pair[1]];
+        let of_hidden = answers(addr, &targets(hidden), None).await;
+        let of_unknown = answers(addr, &targets(unknown), None).await;
+        for ((request, a), b) in targets(hidden).iter().zip(&of_hidden).zip(&of_unknown) {
+            assert_eq!(said(hidden, a), said(unknown, b), "{}", request.target);
+            if a.status == 404 {
+                let text = "not stored here, or of a kind that is shown only with a token";
+                assert!(a.text().contains(text), "{}: {}", request.target, a.text());
+                seen += 1;
+            }
+        }
+        let one = [Request {
+            method: "GET",
+            target: format!("/v1/events/{hidden}"),
+            body: String::new(),
+        }];
+        assert_eq!(answers(addr, &one, Some(READ)).await[0].status, 200);
+        let one = [Request {
+            method: "GET",
+            target: format!("/v1/events/{unknown}"),
+            body: String::new(),
+        }];
+        let none = answers(addr, &one, Some(READ)).await.remove(0);
+        assert!(
+            none.status == 404 && !none.text().contains("token"),
+            "{}",
+            none.text()
+        );
+    }
+    assert!(seen >= 8 * RESTRICTED.len(), "{seen}");
 }
 
 // Property: no table and no view gives the anonymous user of the engine a row of a restricted event, or its id, coordinate
@@ -450,6 +570,9 @@ async fn counts_do_not_tell() {
         format!("{count}?authors={WRITER}&{p}={RECEIVER}"),
         format!("{count}?ids={},{}", id(1), id(0x20)),
         format!("{count}?%23t={MARK}"),
+        format!("{count}?search={WORD}"),
+        format!("{count}?search={WORD}&authors={WRITER}"),
+        format!("/v1/events?search={WORD}&limit=2"),
         format!("/v1/authors/{WRITER}"),
         format!("/v1/events?{p}={RECEIVER}"),
         format!("/v1/events?authors={WRITER}&limit=1"),

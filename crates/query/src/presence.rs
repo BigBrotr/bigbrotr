@@ -135,14 +135,11 @@ impl Query {
             Input::Address(_) => Sought::Coordinate,
             _ => Sought::Event,
         };
-        let refused = |e| refused(e, what, Some(budget), vec![USE_SQL.to_owned()]);
+        let refused = |e| self.of_id(refused(e, what, Some(budget), vec![USE_SQL.to_owned()]));
         if matches!(input, Input::Address(coordinate) if self.hides(coordinate.kind)) {
             return Err(ReadError::RestrictedKind);
         }
         let found = lookup::event(self.door(rest), input, at_ms, Wall.now_ms()).await;
-        if let (Err(LookupError::NotFound), Input::Event(id) | Input::Hex(id)) = (&found, input) {
-            self.unless_hidden(id, rest).await?;
-        }
         let mut doc = found.map_err(refused)?.doc;
         // An address finds its event by the key of `events`, also while `id_index` lacks it.
         let by_key = matches!(input, Input::Address(_));
@@ -262,12 +259,10 @@ impl Query {
         let rest = Rest::of(budget);
         let (door, now_ms) = (self.door(rest), Wall.now_ms());
         let found = lookup::event_relays(door, id, at, now_ms, filter, limit, after).await;
-        if let Err(LookupError::NotFound) = &found {
-            self.unless_hidden(id, rest).await?;
-        }
+        let fix = || vec![USE_SQL.to_owned()];
         found
             .map(|doc| self.give(doc))
-            .map_err(|e| refused(e, Sought::Event, Some(budget), vec![USE_SQL.to_owned()]))
+            .map_err(|e| self.of_id(refused(e, Sought::Event, Some(budget), fix())))
     }
 
     /// Fills the marks that the lookup leaves out: `expired` from the tags of the event, the other two from the

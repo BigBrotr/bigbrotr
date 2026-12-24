@@ -67,7 +67,7 @@ impl Query {
             rest: Rest::of(budget),
         };
         let named = |reason: String| invalid(vec![ProblemField::new("q", reason)]);
-        let none = |what| ReadError::NotFound { what };
+        let none = |what| self.of_id(ReadError::NotFound { what });
         let (first, also) = match resolve(input, &record).await? {
             Target::Event(id) if record.event(&id).await? => (an_event(&id), None),
             Target::Event(_) | Target::NoEventNorAuthor => return Err(none(Sought::Event)),
@@ -249,7 +249,6 @@ impl Known for Record<'_> {
             .map_err(|e| self.refused(e, Sought::Event))?
             .is_empty();
         if !is_found {
-            self.q.unless_hidden(id, self.rest).await?;
             self.q.missed(&before).await?;
         }
         Ok(is_found)

@@ -7,7 +7,7 @@
 {% if doc.errors.len() > 1 %}
 <dl class="facts">{% for error in doc.errors %}<dt>{% if error.field.is_empty() %}the filter{% else %}<code>{{ fmt::visible(error.field) }}</code>{% endif %}</dt><dd class="w">{{ fmt::visible(error.reason) }}</dd>{% endfor %}</dl>
 {% endif %}
-{% if (kind == "token-required" || kind == "restricted-kind") && page.login() %}
+{% if self.needs_token() && page.login() %}
 {% call b::block("login", "Log in") %}<ul class="marks">
 {% call b::line() %}<a href="/login">Operator login</a>: paste the token.{% endcall %}
 {% call b::line() %}On the host, <code>bigbrotr open</code> prints a link that logs this browser in.{% endcall %}

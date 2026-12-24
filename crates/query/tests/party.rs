@@ -7,14 +7,16 @@ mod common;
 
 use std::cmp::Reverse;
 
-use bigbrotr_core::PubKey;
-use bigbrotr_core::doc::EventBody;
-use bigbrotr_query::{Party, Query, RowCount};
+use bigbrotr_core::doc::{EventBody, GroupBy};
+use bigbrotr_core::nip19::Input;
+use bigbrotr_core::{EventId, PubKey};
+use bigbrotr_query::{NOT_SHOWN, Party, Query, RowCount};
 use common::fixture::{A2, A3, Ev, insert_events, tag};
 use common::{
-    A1, ALL, ANSWER, T0, anonymous, bodies, database, filter, merge, query, rebuild, run,
-    with_limit,
+    A1, ALL, ANSWER, INS, T0, anonymous, bodies, budget, database, done, filter, merge, query,
+    rebuild, run, with_limit,
 };
+use serde_json::{Value, json};
 
 fn key(hex: &str) -> PubKey {
     PubKey(hex::decode(hex).unwrap().try_into().unwrap())
@@ -160,6 +162,158 @@ async fn one_set_for_a_party() {
             assert_eq!(n, u64::try_from(want.len()).unwrap(), "{case}");
         }
     }
+}
+
+// Property: what a request without a token reads for a receiver, an author or both, in a list, a slice of time, a count
+// and the document of the author, the plan that the answer names, and the estimate and the words of a refusal for its
+// size are the same when the person has no restricted event and when it has 20,000, in every read that aims at it. So
+// neither the quota nor an answer tells the two apart. An id of a restricted event has the answer and the cost of one that
+// nothing has. Source of truth: docs/spec/api.md#restricted-cost and #without-a-token, the rows that
+// ClickHouse says it read, and the same requests on the same record before and after.
+#[tokio::test]
+async fn a_visitor_pays_the_same_for_everybody() {
+    let db = database().await;
+    let at = |step: u64| format!("{T0} + number * {step}");
+    let person = |n: &str| format!("SHA256(toString({n} % 500))");
+    let to = |n: &str| format!("[['p', lower(hex({}))]]", person(n));
+    // other people, with every kind: more rows than one granule of any table
+    for (salt, kind) in [("a", "1"), ("b", "1059"), ("c", "4")] {
+        let rows = [kind, &person("number"), &at(3), &to("number * 7")];
+        bodies(&db, salt, 12_000, rows).await;
+    }
+    let hex = |key: &str| format!("unhex('{key}')");
+    let mine = format!("[['p', '{A2}']]");
+    bodies(&db, "mine", 150, ["1", &hex(A1), &at(200), &mine]).await;
+    let summed = async || {
+        for sql in [
+            "TRUNCATE TABLE author_kind",
+            "TRUNCATE TABLE author_relay",
+            "INSERT INTO author_kind SELECT pubkey, kind, count(), min(created_at), max(created_at), min(ins) \
+             FROM events GROUP BY pubkey, kind",
+            // each event on a relay and a day of its own, the worst for the rows of its author
+            "INSERT INTO author_relay SELECT substring(pubkey, 1, 8), n % 300, intDiv(n, 300), kind IN (4, 78, 1059, 30078), 1 \
+             FROM (SELECT pubkey, kind, row_number() OVER (PARTITION BY pubkey, kind ORDER BY id) AS n FROM events)",
+        ] {
+            run(&db, sql).await;
+        }
+        rebuild(&db, &ALL).await;
+        let tables = ["events", "by_time", "by_author", "tags", "id_index"];
+        merge(&db, &tables).await;
+        merge(&db, &["author_kind", "author_relay"]).await;
+    };
+    for table in [
+        "author_kind",
+        "author_relay",
+        "current",
+        "deletion",
+        "relay_declared",
+        "write_relay_span",
+    ] {
+        done(&db, table, INS, "ok").await;
+    }
+    let q = anonymous(&db).await;
+    let later = T0 + 10_000;
+    let aims = [
+        format!(r##"{{"#p": ["{A2}"]}}"##),
+        format!(r#"{{"authors": ["{A1}"]}}"#),
+        format!(r##"{{"authors": ["{A1}"], "#p": ["{A2}"]}}"##),
+        format!(r##"{{"#p": ["{A2}"], "since": {T0}, "until": {later}}}"##),
+        format!(r#"{{"authors": ["{A1}"], "since": {T0}, "until": {later}}}"#),
+        format!(r##"{{"#p": ["{A2}"], "kinds": [1, 4]}}"##),
+    ];
+    let asked = async || {
+        let mut said: Vec<(String, u64, Value)> = Vec::new();
+        for json in &aims {
+            let f = filter(&with_limit(json, 100));
+            let small = budget(500);
+            for by in [None, Some(GroupBy::Kind)] {
+                let rows = RowCount::new(u64::MAX);
+                let doc = Box::pin(rows.over(q.count(&f, by, ANSWER))).await.unwrap();
+                let doc = serde_json::to_value(doc).unwrap();
+                let kept = json!([doc["count"], doc["plan"], doc["items"]]);
+                said.push((format!("count {by:?} {json}"), rows.rows(), kept));
+                let refused = q.count(&f, by, small).await.unwrap_err();
+                let refused = serde_json::to_value(refused.problem()).unwrap();
+                assert_eq!(refused["type"], "/docs/problems#query-too-broad", "{json}");
+                said.push((format!("refused {by:?} {json}"), 0, refused));
+            }
+            let rows = RowCount::new(u64::MAX);
+            let page = rows.over(q.events(&f, None, ANSWER)).await.unwrap();
+            let kept = json!([common::ids_of(&page), page.page.plan]);
+            said.push((format!("list {json}"), rows.rows(), kept));
+            let refused = q.events(&f, None, small).await.unwrap_err();
+            let refused = serde_json::to_value(refused.problem()).unwrap();
+            said.push((format!("refused list {json}"), 0, refused));
+        }
+        let rows = RowCount::new(u64::MAX);
+        let doc = rows.over(q.author(&key(A1), ANSWER)).await.unwrap();
+        said.push((
+            "author".to_owned(),
+            rows.rows(),
+            serde_json::to_value(doc).unwrap(),
+        ));
+        said
+    };
+    summed().await;
+    let none = Box::pin(asked()).await;
+    for (salt, kind) in [("x", "1059"), ("y", "4"), ("z", "78"), ("w", "30078")] {
+        bodies(&db, salt, 5_000, [kind, &hex(A1), &at(5), &mine]).await;
+    }
+    summed().await;
+    let many = Box::pin(asked()).await;
+    let same = |of: &[(String, u64, Value)]| -> Vec<String> {
+        let line = |(what, rows, said): &(String, u64, Value)| {
+            let mut said = said.clone();
+            said.as_object_mut().map(|doc| doc.remove("as_of_ms"));
+            format!("{what}: {rows} rows, {said}")
+        };
+        of.iter().map(line).collect()
+    };
+    for (none, many) in same(&none).iter().zip(same(&many)) {
+        assert_eq!(*none, many);
+    }
+    // and an id of theirs costs what one costs that nothing has: a granule more only where it starts one
+    let hidden = common::direct(
+        &db,
+        &format!("pubkey = unhex('{A1}') AND kind IN (4, 1059)"),
+    )
+    .await;
+    let unknown = (0..9).map(|n| format!("{n}{}", "ab7".repeat(21)));
+    let mut costs = Vec::new();
+    for ids in [
+        hidden
+            .into_iter()
+            .step_by(1_000)
+            .take(9)
+            .collect::<Vec<_>>(),
+        unknown.collect(),
+    ] {
+        let mut of_each = Vec::new();
+        for id in &ids {
+            let rows = RowCount::new(u64::MAX);
+            let of_id = Input::Event(EventId(key(id).0));
+            let f = filter(&format!(r#"{{"ids": ["{id}"]}}"#));
+            let answers = rows.over(async {
+                let doc = q.event(&of_id, None, ANSWER).await.unwrap_err();
+                let page = q.events(&f, None, ANSWER).await.unwrap();
+                (doc.problem(), page.not_found, page.restricted)
+            });
+            let (doc, not_found, restricted) = Box::pin(answers).await;
+            assert_eq!(doc.detail, format!("this id is {NOT_SHOWN}"));
+            assert_eq!(
+                (not_found, restricted),
+                (Some(vec![id.clone()]), Some(vec![]))
+            );
+            of_each.push(rows.rows());
+        }
+        of_each.sort_unstable();
+        costs.push(of_each[4]);
+    }
+    assert_eq!(costs[0], costs[1]);
+    // the operator reads them, so they are there
+    let whole = query(&db).await;
+    let all = whole.count(&filter(&aims[0]), None, ANSWER).await.unwrap();
+    assert_eq!(all.count, Some(20_150));
 }
 
 // Property: the restricted events of others cost a reader no read: 40,000 more of them beside 20,000, newer than

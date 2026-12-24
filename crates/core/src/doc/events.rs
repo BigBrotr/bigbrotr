@@ -29,12 +29,13 @@ pub struct EventsDoc {
     /// has no token; `[]` with one.
     pub restricted_kinds: Vec<u16>,
     /// The asked ids (hex), then the asked coordinates (`kind:pubkey:d`), with no stored event, in the order of the
-    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped.
+    /// request; absent when the filter has neither, or when nothing was read because every kind is skipped. To a request
+    /// without a token an id of an event of `restricted_kinds` is one of these, as an id that nothing has.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub not_found: Option<Vec<String>>,
-    /// The asked ids, then the asked coordinates, whose event is of a restricted kind, which a request without a token
-    /// does not get; present when `not_found` is.
+    /// The asked coordinates of a restricted kind, stored or not, which a request without a token does not get; present
+    /// when `not_found` is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[schemars(with = "Vec<String>")]
     pub restricted: Option<Vec<String>>,

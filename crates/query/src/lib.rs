@@ -54,13 +54,12 @@ pub use bigbrotr_store::reading::RowCount;
 pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
-pub use error::{Estimate, NoSearch, ReadError, TooBroad};
+pub use error::{Estimate, NOT_SHOWN, NoSearch, ReadError, TooBroad};
 pub use filter::{EventSort, Filter};
 pub use installation::{Frame, Installation};
 pub use party::Party;
 pub use plan::{Path, Plan};
 
-use doors::{USE_SQL, refused};
 use filter::invalid;
 use party::{Part, Share};
 use search::Question;
@@ -277,10 +276,8 @@ impl Query {
         doc.page.plan = page.plan.as_str().to_owned();
         doc.matching_at_most = page.matching_at_most;
         if let Some(not_found) = page.not_found {
-            let split = self.split_hidden(not_found, Rest::of(budget)).await;
-            let fix = || vec![USE_SQL.to_owned()];
-            let split = split.map_err(|e| refused(e, Sought::Event, Some(budget), fix()))?;
-            (doc.not_found, doc.restricted) = (Some(split.0), Some(split.1));
+            let (not_found, restricted) = self.split_hidden(not_found);
+            (doc.not_found, doc.restricted) = (Some(not_found), Some(restricted));
         }
         doc.missing = self.unknown_marks(&page.items);
         doc.items = Some(page.items);
