@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use bigbrotr_core::url::HIDDEN_PATH;
 use bigbrotr_core::verify::Reject;
-use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Method};
+use bigbrotr_core::{Access, EventId, Kind, KindPolicy, Level, Method};
 use bigbrotr_store::ops::prune::Poorer;
 use bigbrotr_store::writer::{Block, ImportSighting};
 use clickhouse::query::{Query, RowCursor};
@@ -480,12 +480,12 @@ impl EventRow {
     fn admit(&self, admission: &Admission) -> admit::Read {
         let json = self.json();
         let row = match self.wrong.as_str() {
-            "" => match self.level.as_str() {
-                "full" if self.has_content => admission.signed(&json),
-                "full" => Err(Reject::MissingField),
-                "lean" => admission.stated(&json, Poorer::Lean, self.content_bytes),
-                "meta" => admission.stated(&json, Poorer::Meta, self.content_bytes),
-                _ => Err(Reject::BadField),
+            "" => match Level::named(&self.level) {
+                Some(Level::Full) if self.has_content => admission.signed(&json),
+                Some(Level::Full) => Err(Reject::MissingField),
+                Some(Level::Lean) => admission.stated(&json, Poorer::Lean, self.content_bytes),
+                Some(Level::Meta) => admission.stated(&json, Poorer::Meta, self.content_bytes),
+                Some(Level::Skip) | None => Err(Reject::BadField),
             },
             "missing_field" => Err(Reject::MissingField),
             "bad_field" => Err(Reject::BadField),

@@ -3535,11 +3535,14 @@ async fn requests_of_its_marks() {
     put_sightings(&db, &seen).await;
     close_day(&db, CUT).await;
     let ids = |of: &[&Stored]| sorted(of.iter().map(|e| e.id()).collect());
-    let of_folder = |folder: &Path, table: &str| {
+    let read = has_duckdb();
+    let holds = |folder: &Path, table: &str, of: &[&Stored]| {
         let sql = format!(
             "SELECT id FROM read_parquet('{table}/**/*.parquet', hive_partitioning = false)"
         );
-        sorted(rows(folder, &sql))
+        if read {
+            assert_eq!(sorted(rows(folder, &sql)), ids(of), "{table}");
+        }
     };
     let export_to = async |name: &str, relay: Option<&str>, format: Form| {
         let out = dir.join(name);
@@ -3557,8 +3560,8 @@ async fn requests_of_its_marks() {
     };
 
     let (base, manifest, said) = export_to("base", None, Form::Parquet).await;
-    assert_eq!(of_folder(&base, "events"), ids(&events));
-    assert_eq!(of_folder(&base, "requests"), ids(&named));
+    holds(&base, "events", &events);
+    holds(&base, "requests", &named);
     assert_eq!(manifest.tables["requests"].rows, count(named.len()));
     assert!(
         said.contains(&format!("requests  {} rows · ", named.len())),
@@ -3569,7 +3572,7 @@ async fn requests_of_its_marks() {
         .into_iter()
         .filter(|e| e.id() != of_elsewhere.id())
         .collect();
-    assert_eq!(of_folder(&one, "requests"), ids(&on_a));
+    holds(&one, "requests", &on_a);
     let (as_lines, ..) = export_to("lines", None, Form::Jsonl).await;
     let lines = lines(&as_lines, "requests").into_iter().map(|(_, line)| {
         let line: serde_json::Value = serde_json::from_str(&line).unwrap();
@@ -3617,15 +3620,15 @@ async fn requests_of_its_marks() {
         readme.contains("an event of theirs does not show a deletion"),
         "{readme}"
     );
-    assert_eq!(of_folder(&dir.join("delta"), "events"), [late.id()]);
-    assert_eq!(of_folder(&dir.join("delta"), "requests"), [of_late.id()]);
+    holds(&dir.join("delta"), "events", &[&late]);
+    holds(&dir.join("delta"), "requests", &[&of_late]);
     let both = "SELECT concat(id, ' ', deletion_requested, ' ', vanish_requested) FROM bb.event";
     let mut expected: Vec<String> = events.map(marks).to_vec();
     expected.push(marks(&late));
-    assert_eq!(
-        sorted(over(&dir.join("delta"), &["../base", "."], both)),
-        sorted(expected)
-    );
+    if read {
+        let found = over(&dir.join("delta"), &["../base", "."], both);
+        assert_eq!(sorted(found), sorted(expected));
+    }
 }
 
 // Property: the manifest, the plan and `README.md` say what the installation removed on purpose from the rows of the

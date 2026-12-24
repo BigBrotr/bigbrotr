@@ -295,9 +295,9 @@ impl ExportCmd {
                 rows,
                 files,
             });
-            // Before the files, because the last look at the prunes is at the end of the last table: a prune that begins
-            // after it takes nothing from the folder.
-            let [.., events, asking, _] = &SOURCES;
+            // Before the files, because the last look at the prunes is after the last table: a prune that begins after it
+            // takes nothing from the folder.
+            let [.., events, asking, sightings] = &SOURCES;
             let mut left_out = BTreeMap::new();
             if self.format == Form::Jsonl {
                 let selects = work.selects(events, &months);
@@ -307,6 +307,7 @@ impl ExportCmd {
             if let Some(asked) = &work.asked {
                 asked.begin(job).await?;
             }
+            let (mut evidence, mut removed) = (None, Vec::new());
             for source in &SOURCES {
                 let selects = work.selects(source, &months);
                 if source.table.name == asking.table.name
@@ -318,6 +319,13 @@ impl ExportCmd {
                     }
                 }
                 let (rows, files) = work.table(source, selects).await?;
+                if source.table.name == sightings.table.name {
+                    // What the manifest says of these files, before the last look too. A mark of an event can go down
+                    // while they are written, so `removed` is not the one of the plan.
+                    evidence = work.evidence(&months).await?;
+                    removed = removed::removed(job.store, &work.select).await?;
+                }
+                work.no_prune().await?;
                 said(Said::Table {
                     name: source.table.name,
                     rows,
@@ -352,9 +360,6 @@ impl ExportCmd {
                 vantage: vantage(job, work.select.as_of).await?,
                 networks: run.networks.to_vec(),
             };
-            let evidence = work.evidence(&months).await?;
-            // A mark of an event can go down while the files are written: no other action begins then.
-            let removed = removed::removed(job.store, &work.select).await?;
             let Work {
                 folder,
                 tables,
@@ -604,6 +609,7 @@ impl Work<'_> {
         for source in &stats::SOURCES {
             let whole = vec![(source.table.name.to_owned(), select.clone())];
             let (rows, files) = self.table(source, whole).await?;
+            self.no_prune().await?;
             total = (total.0 + rows, total.1 + files);
         }
         let now = stats::epochs(self.job).await?;
@@ -617,9 +623,8 @@ impl Work<'_> {
     }
 
     /// Writes the files of a table, the rows of each of `selects` into its folder, and gives its rows and files. A table
-    /// with no row has one file with no row, so its columns are in the folder and each view reads. Its last look at the
-    /// prunes is after its last read, also when a month that went gave no file: an action that begins after the one of
-    /// the last table takes nothing from the folder.
+    /// with no row has one file with no row, so its columns are in the folder and each view reads. The caller looks at the
+    /// prunes after it, also when a month that went gave no file.
     async fn table(
         &mut self,
         source: &Source,
@@ -655,7 +660,6 @@ impl Work<'_> {
             self.file(source, name, 0, &first, None).await?;
             total.files = 1;
         }
-        self.no_prune().await?;
         let counts = (total.rows, total.files);
         self.tables.insert(name.to_owned(), total);
         Ok(counts)
