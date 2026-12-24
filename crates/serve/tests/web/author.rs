@@ -80,6 +80,15 @@ async fn author_blocks_equal_document() {
     let path = moved.header("location").unwrap().to_owned();
     assert!(path.starts_with("/authors/npub1"), "{path}");
 
+    // a path that can be a secret is for the operator only
+    for target in [path.clone(), format!("/v1{path}")] {
+        let answer = get(addr, &target).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        let text = answer.text();
+        assert!(text.contains("nwc.example/…"), "{target}: {text}");
+        assert!(!text.contains(SECRET), "{target}: {text}");
+    }
+
     let doc = asked(addr, &format!("/v1{path}"), OPS).await.ok();
     let answer = asked(addr, &path, OPS).await;
     assert_eq!(answer.status, 200, "{}", answer.text());

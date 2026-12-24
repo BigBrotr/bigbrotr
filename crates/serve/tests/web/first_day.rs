@@ -31,6 +31,13 @@ fn words(tags: &[Tag]) -> String {
     said(tags).split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Collect gives a sign of life now, with its numbers.
+pub(crate) async fn collecting(db: &TempDb) {
+    let mut row = tick();
+    row.stages["collect"] = collect(unix_ms(row.at));
+    governor::upsert(db.postgres(), &row).await.unwrap();
+}
+
 /// The first hour: a profile, a relay list, a reaction, two notes, one of them dated 2100, a report and an article draft.
 pub(crate) async fn first_hour() -> TempDb {
     let db = TempDb::new().await;
@@ -78,9 +85,7 @@ pub(crate) async fn first_hour() -> TempDb {
     ch(&db, &sighted).await;
     recorded::located(&db).await;
 
-    let mut row = tick();
-    row.stages["collect"] = collect(unix_ms(row.at));
-    governor::upsert(db.postgres(), &row).await.unwrap();
+    collecting(&db).await;
     db.postgres()
         .batch_execute("DELETE FROM role_status WHERE role = 'census'")
         .await

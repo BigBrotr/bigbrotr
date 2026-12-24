@@ -9,7 +9,7 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinSet;
 
 use crate::common::{OPS, asked, get};
-use crate::first_day::{first_hour, serve};
+use crate::first_day::{collecting, first_hour, serve};
 use crate::markup::tags;
 use crate::story::story;
 
@@ -104,6 +104,7 @@ async fn links(addr: SocketAddr, target: &str, from: &str, is_operator: bool) ->
 async fn every_link_leads_somewhere() {
     let small = story("mara", "a text").await;
     crate::author::listed(&small).await;
+    collecting(&small).await;
     let first = first_hour().await;
     let every = async |db: &TempDb| {
         let addr = serve(db).await;

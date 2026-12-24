@@ -766,15 +766,15 @@ mod tests {
         assert!(!page.contains("Rank and counts") && !page.contains("Follows gained"));
     }
 
-    // Property (`web::author_answer_lines`, `web::author_outbox`): the first line names each relay of the list with its
-    // counts or its reason, a one-time key and a key with no list have their sentence, and a kind stored without
+    // Property (`web::author_answer_lines`, `web::author_outbox`): the first line names each write relay of the list with
+    // its counts or its reason, a one-time key and a key with no list have their sentence, and a kind stored without
     // its content says that its count is exact. Source of truth: the document of the core and docs/spec/web.md#author.
     #[test]
     fn the_answer_stands_first() {
         let mut doc = golden();
         let page = text(&doc, None, Operator::default());
         let line = "Declares 2 write relays Seen of expected , last 90 days: relay.damus.io 54 of 61 · \
-                    inbox.example.org a read relay · paid.example.net not covered Seen on 2 relays in all";
+                    paid.example.net not covered Seen on 2 relays in all";
         let (answer, blocks) = (page.find(line), page.find("Declared relays"));
         assert!(answer.is_some() && answer < blocks, "{page}");
         says(
