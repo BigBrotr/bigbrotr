@@ -176,10 +176,20 @@ async fn a_visitor_pays_the_same_for_everybody() {
     let at = |step: u64| format!("{T0} + number * {step}");
     let person = |n: &str| format!("SHA256(toString({n} % 500))");
     let to = |n: &str| format!("[['p', lower(hex({}))]]", person(n));
-    // other people, with every kind: more rows than one granule of any table
-    for (salt, kind) in [("a", "1"), ("b", "1059"), ("c", "4")] {
+    // Other people, with each restricted kind and each kind that the document of an author reads, more of them than one
+    // granule: as in a record of the network, what lies beside the rows of the person is of somebody else.
+    for (kind, n) in [
+        ("1", 12_000),
+        ("1059", 12_000),
+        ("4", 12_000),
+        ("78", 3_000),
+        ("30078", 3_000),
+        ("0", 3_000),
+        ("3", 3_000),
+        ("10002", 3_000),
+    ] {
         let rows = [kind, &person("number"), &at(3), &to("number * 7")];
-        bodies(&db, salt, 12_000, rows).await;
+        bodies(&db, &format!("other{kind}"), n, rows).await;
     }
     let hex = |key: &str| format!("unhex('{key}')");
     let mine = format!("[['p', '{A2}']]");

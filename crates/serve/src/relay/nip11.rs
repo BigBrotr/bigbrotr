@@ -111,7 +111,7 @@ async fn write(app: &App) -> Result<String, Problem> {
         (77, true),
     ];
     let document = Document {
-        name: app.installation.name().unwrap_or("bigbrotr archive"),
+        name: app.installation.name().unwrap_or("a BigBrotr installation"),
         description: if has_search {
             "Read-only archive of a BigBrotr installation. Events are served unchanged and verifiable. search: newest \
              first."

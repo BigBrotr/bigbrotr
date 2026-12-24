@@ -2329,8 +2329,8 @@ t      dir  message
 
 ```json
 {
-  "name": "bigbrotr archive",
-  "description": "Read-only archive of this BigBrotr install. Events are served unchanged and verifiable.",
+  "name": "a BigBrotr installation",
+  "description": "Read-only archive of a BigBrotr installation. Events are served unchanged and verifiable.",
   "software": "https://github.com/BigBrotr/bigbrotr", "version": "0.9.0",
   "self": "d2a94b10…3f7c", "contact": "mailto:ops@example.org",
   "supported_nips": [1, 11, 42, 45, 50, 67, 77],

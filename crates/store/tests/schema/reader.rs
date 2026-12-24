@@ -1,10 +1,12 @@
 //! The read-only users `reader` and `reader_public`, what they cannot do, their profiles and the CPU workloads
 //! (docs/spec/api.md#sql-limits, docs/spec/flow.md#reader-limits, docs/spec/security.md).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use bigbrotr_core::Kind;
 use bigbrotr_store::Store;
 use bigbrotr_store::migrations::users::{USERS, set_users};
 use bigbrotr_store::migrations::{self, CLICKHOUSE, Machine, Options, Target, statements};
@@ -34,9 +36,9 @@ fn refused(error: Option<&str>, code: &str) -> bool {
 }
 
 // Property: reader and reader_public change nothing: INSERT, ALTER, DROP and CREATE fail in both their databases, and
-// the record is unchanged after them; each reads the raw tables and the views of its database and no table of another
-// database or of the access system, no query of another user and no file; and PostgreSQL has no such user. Source of
-// truth: docs/spec/api.md#sql-limits (readonly = 2 and 1; SELECT on bigbrotr.* and bb.*; the READONLY error of its
+// the record is unchanged after them; each reads the raw tables and the views of its database, reader_public without the
+// rows of a restricted kind, and no table of another database or of the access system, no query of another user and no
+// file; and PostgreSQL has no such user. Source of truth: docs/spec/api.md#sql-limits (readonly = 2 and 1; SELECT on bigbrotr.* and bb.*; the READONLY error of its
 // example), docs/spec/data.md#global-objects (PostgreSQL has the one role of the image) and the row count that the
 // admin user reads before and after.
 #[tokio::test]
@@ -108,7 +110,22 @@ async fn reader_cannot_write() {
     }
     assert_eq!(count().await, before);
 
-    for (role, user) in &users {
+    // The rows of each user: `reader_public` gets no event of a restricted kind (docs/spec/security.md#public-mode), and
+    // the fixture has one, of kind 4.
+    let bodies = |is_read: fn(&fixture::Body) -> bool| {
+        let ids: BTreeSet<&str> = fixture::BODIES
+            .iter()
+            .filter(|body| is_read(body))
+            .map(|body| body.id)
+            .collect();
+        u64::try_from(ids.len()).unwrap()
+    };
+    let of_users = [
+        bodies(|_| true),
+        bodies(|body| !Kind(body.kind).is_restricted()),
+    ];
+    assert_eq!(of_users, [8, 7]);
+    for ((role, user), rows) in users.iter().zip(of_users) {
         for from in ["bb.event", "bigbrotr.events FINAL"] {
             let events: u64 = db
                 .clickhouse_as(user)
@@ -116,7 +133,7 @@ async fn reader_cannot_write() {
                 .fetch_one()
                 .await
                 .unwrap();
-            assert_eq!(events, 8, "{role}: {from}");
+            assert_eq!(events, rows, "{role}: {from}");
         }
         for sql in [
             format!("SELECT count() FROM {}.events", other.name()),
