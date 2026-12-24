@@ -1037,7 +1037,7 @@
         },
         "chain_s": {
           "title": "Write",
-          "description": "The seconds of the write of an epoch.",
+          "description": "The seconds of the write of an epoch of live events.",
           "type": [
             "number",
             "null"
@@ -1055,7 +1055,7 @@
         },
         "epoch_s": {
           "title": "Epoch",
-          "description": "The seconds that an epoch is open.",
+          "description": "The seconds that an epoch of live events is open.",
           "type": [
             "number",
             "null"
