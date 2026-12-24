@@ -23,7 +23,7 @@ use crate::cli::args::InitArgs;
 use crate::cli::{Failure, Out, Style};
 use crate::config::kinds::{SearchKinds, level_name};
 use crate::config::seeds::Seeds;
-use crate::config::{Config, Derived, Helpers, QuietHour, SMALLEST_MEMORY, best_list};
+use crate::config::{Derived, Helpers, QuietHour, SMALLEST_MEMORY, best_list, defaults};
 use crate::date::Date;
 use crate::deploy::env::Toml;
 use crate::deploy::owner::{self, Owner};
@@ -380,7 +380,7 @@ fn active(answers: &Answers, draft: &Draft) -> Vec<String> {
     let of_collect = |name: &str| {
         let path = format!("collect.{name}");
         let of = |config| crate::config::written_value(&path, config);
-        of(&draft.config) != of(&Config::default())
+        of(&draft.config) != of(defaults())
     };
     let set = ["since", "provenance", "default"].into_iter();
     keys.extend(set.filter(|name| of_collect(name)).map(str::to_owned));
@@ -448,8 +448,8 @@ fn carries(host: &Host<'_>) -> Option<Carries> {
         return None;
     }
     let whole = host.memory.available / crate::config::GB * crate::config::GB;
-    let config = Config::default();
-    let text = Derived::of(&config, whole, host.today, host.seeds).text_per_event();
+    let config = defaults();
+    let text = Derived::of(config, whole, host.today, host.seeds).text_per_event();
     let (relays, need) = best_list(host.seeds, config.bandwidth, whole, config.helpers(), text)?;
     Some(Carries {
         relays: u64::try_from(relays).unwrap_or(u64::MAX),
