@@ -14,8 +14,7 @@ use serde::Deserialize;
 use super::ask::{Filter, Paging, Range};
 use super::frame::{Frame, Reads, Start, Tables};
 use crate::cursor::hex32;
-use crate::doors::USE_SQL;
-use crate::{Budget, Query, ReadError, TooBroad};
+use crate::{Budget, Query, ReadError};
 
 const TABLES: Tables = Tables {
     needed: &["cited_day"],
@@ -49,7 +48,8 @@ const COUNTS: [(&str, Reference); 5] = [
     ("items.zaps", Reference::Zap),
 ];
 
-/// The events of one insert day, the one with the most different authors first, then by id.
+/// The events of one insert day, the one with the most different authors first, then by id. A page has at most the bytes
+/// of a page of events (docs/spec/api.md#page-bytes): the items that have no room are on the next one.
 pub async fn cited(
     q: &Query,
     ask: &CitedAsk,
@@ -75,10 +75,9 @@ pub async fn cited(
         frame.limit + 1,
     );
     let mut found: Vec<Counted> = r.rows("cited events of the day", &sql, &[]).await?;
-    let has_next = found.len() > frame.limit;
+    let mut has_next = found.len() > frame.limit;
     found.truncate(frame.limit);
-    let places = u32::try_from(found.len()).unwrap_or(u32::MAX);
-    let next = has_next.then(|| frame.next([before.saturating_add(places)]));
+    let mut places = found.len();
 
     let mut missing = Missing::default();
     let mut known = |(field, reference): (&str, Reference)| {
@@ -88,7 +87,13 @@ pub async fn cited(
     };
     let items = if known(("items", ask.reference)) {
         let [replies, quotes, reactions, reposts, zaps] = COUNTS.map(&mut known);
-        let (mut events, marks) = stored(r, &found).await?;
+        let (mut events, marks) = loop {
+            if let Some(read) = stored(r, &found).await? {
+                break read;
+            }
+            found.truncate(found.len() / 2);
+            (has_next, places) = (true, found.len());
+        };
         missing.0.extend(marks.0);
         let items = found.into_iter().map(|c| {
             let event = events.remove(&c.id);
@@ -110,6 +115,8 @@ pub async fn cited(
     } else {
         None
     };
+    let places = u32::try_from(places).unwrap_or(u32::MAX);
+    let next = has_next.then(|| frame.next([before.saturating_add(places)]));
     Ok(CitedDoc {
         format: CitedFormat::V1,
         meaning: CitedMeaning::Sentence,
@@ -140,13 +147,13 @@ fn unknown(q: &Query, reference: Reference) -> Option<MissingWord> {
 }
 
 /// The stored events among `found`, by id, and what is not known of their marks. An event that is not here is proved
-/// missing, so one that the budget did not reach refuses the answer.
+/// missing, so `None` when they have no room on one page; one event always has.
 async fn stored(
     r: Reads<'_>,
     found: &[Counted],
-) -> Result<(HashMap<String, EventItem>, Missing), ReadError> {
+) -> Result<Option<(HashMap<String, EventItem>, Missing)>, ReadError> {
     if found.is_empty() {
-        return Ok(Default::default());
+        return Ok(Some(Default::default()));
     }
     let ids: Vec<EventId> = found
         .iter()
@@ -157,17 +164,11 @@ async fn stored(
         ids,
         ..crate::filter::Filter::default()
     };
-    let budget = r.rest.left();
-    let page = r.q.events(&filter, None, budget).await?;
+    let page = r.q.events(&filter, None, r.rest.left()).await?;
     if page.page.next.is_some() {
-        return Err(ReadError::QueryTooBroad {
-            budget: Some(budget),
-            cause: TooBroad::Time(None),
-            fix: vec!["a lower limit".to_owned(), USE_SQL.to_owned()],
-            fits: None,
-        });
+        return Ok(None);
     }
     let items = page.items.unwrap_or_default().into_iter();
     let items = items.map(|item| (item.event.id.clone(), item)).collect();
-    Ok((items, page.missing))
+    Ok(Some((items, page.missing)))
 }

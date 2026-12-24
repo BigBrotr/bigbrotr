@@ -2459,7 +2459,7 @@ SELECT toDate(t.ins) AS insert_day, t.ref AS reference, lower(hex(t.target)) AS 
        t.replies AS replies, t.quotes AS quotes, t.reactions AS reactions, t.reposts AS reposts, t.zaps AS zaps,
        toDate(nullIf(done, 0)) AS as_of
 FROM bigbrotr.cited_day AS t FINAL WHERE t.ins <= done
-COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time.';
+COMMENT 'The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.';
 
 CREATE OR REPLACE VIEW bb.author_volume_month (
   month       Date             COMMENT 'Month of created_at, UTC, as its first day, from 2020 to 2039.',

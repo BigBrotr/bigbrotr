@@ -2056,6 +2056,36 @@ async fn cited_events_of_a_day() {
     }
 }
 
+// Property: the events of a page have at most 1 MiB: where the bodies of a page have no room, the page has fewer items and
+// a `next`, and the walk gives each event once, in its order, with its body. Source of truth: the rows of `cited_day`, and
+// three events of 600,000 bytes written by hand; docs/spec/api.md#page-bytes.
+#[tokio::test]
+async fn cited_page_of_large_events() {
+    let db = world().await;
+    for id in ["c1", "c2", "c3"] {
+        run(
+            &db,
+            &format!(
+                "INSERT INTO events (kind, pubkey, created_at, id, sig, tags, content, content_len, level, ins) \
+                 VALUES (1, unhex(repeat('{AUTHOR}', 32)), 1795824000, unhex(repeat('{id}', 32)), \
+                 unhex(repeat('00', 64)), [], repeat('x', 600000), 600000, 'full', {})",
+                common::INS
+            ),
+        )
+        .await;
+    }
+    common::rebuild(&db, &[Locator::IdIndex]).await;
+    let q = query(&db).await;
+    let mut ids = Vec::new();
+    for page in walk(&db, &q, "cited", 100).await {
+        for item in page["items"].as_array().unwrap() {
+            assert_eq!(item["event"]["content"].as_str().unwrap().len(), 600_000);
+            ids.push(item["id"].as_str().unwrap()[..2].to_owned());
+        }
+    }
+    assert_eq!(ids, ["c2", "c1", "c3"]);
+}
+
 // Property: an empty answer says why it is empty: `[]` when nothing exists, null with `not_collected` when none of the
 // kinds asked for is stored, collect does not run or it does not read the relay asked for, and with `not_recorded` when
 // the numbers come from sightings that the installation did not record. A list with rows is never null. Source of truth: docs/spec/api.md#res-stats, "An
@@ -2192,6 +2222,10 @@ async fn before_the_first_day() {
     assert_eq!(
         whole(&db, &q, "authors").await["missing"],
         json!({"one_time_keys": not})
+    );
+    assert_eq!(
+        whole(&db, &q, "authors --period month").await["missing"],
+        json!({"one_time_keys": not, "items.two_days": not})
     );
     let requests = whole(&db, &q, "deletions").await;
     assert_eq!(requests["missing"], json!({"targets": not, "marked": not}));

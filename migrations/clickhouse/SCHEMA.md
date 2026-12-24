@@ -218,7 +218,7 @@ SELECT family, authors, events, top10 / events AS top10_share FROM bb.author_vol
 
 Statistics view.
 
-The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time.
+The most cited events of each insert day: the 1,000 that the most different authors referred to, of each kind of reference and of all. A count of what the collected relays gave, no judgement. Read one reference at a time. A removed month leaves it at the next rebuild.
 
 Answers: Which events did the most different authors reply to, quote, react to, repost or zap on a day?
 

@@ -93,7 +93,7 @@ pub async fn authors(
     let two_days: BTreeMap<u16, u64> = if period != Period::Month {
         BTreeMap::new()
     } else if let Some(word) = frame.left_out("author_cohort") {
-        missing.0.push(("two_days".to_owned(), word));
+        missing.0.push(("items.two_days".to_owned(), word));
         BTreeMap::new()
     } else {
         let sql = "SELECT toUInt16(month), sumIf(authors, key != '1') FROM bigbrotr.author_cohort \
