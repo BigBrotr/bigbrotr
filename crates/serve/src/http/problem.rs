@@ -103,7 +103,7 @@ impl Problem {
             Quota::Address if standing.unit == "logins" => {
                 "this address has tried to log in too often in this minute"
             }
-            Quota::Address if standing.left > 0 => {
+            Quota::Address if standing.left.is_none() => {
                 "this address has as many requests open as one may have at once"
             }
             Quota::Address => "this address has used its rows of this minute",

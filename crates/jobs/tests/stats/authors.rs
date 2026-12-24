@@ -1,6 +1,7 @@
 //! The tables that read authors: `author_kind`, `author_day`, `active_authors`, the lists, `author_relay`,
 //! `author_counts`.
 
+use bigbrotr_core::kinds::RESTRICTED;
 use bigbrotr_jobs::stats::rebuild::{self, Removed};
 
 use crate::graph::open;
@@ -304,7 +305,7 @@ async fn lists_in_parts() {
     );
 }
 
-/// The counts of each key at the cut `{x}`, by the direct query over `events`: the first event that is no gift wrap, the
+/// The counts of each key at the cut `{x}`, by the direct query over `events`: the first event of no restricted kind, the
 /// kind 1 events without and with an `e` tag that is no mention, the reactions of others whose last `p` tag with a key is
 /// the key, the reports of others that name it, and its own. A kind at `meta` has no tag to say so. The events of May
 /// 2026, that came again after their month was removed, count in nothing.
@@ -317,7 +318,7 @@ WITH e AS (SELECT kind, pubkey, created_at, level, tags,
              AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605)
 SELECT key, min(first), sum(a), sum(b), sum(c), sum(d), sum(s) FROM (
   SELECT lower(hex(pubkey)) AS key, created_at AS first, 0 AS a, 0 AS b, 0 AS c, 0 AS d, 0 AS s
-  FROM events FINAL WHERE ins <= {x} AND kind != 1059 AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605
+  FROM events FINAL WHERE ins <= {x} AND kind NOT IN (4, 78, 1059, 30078) AND toYYYYMM(toDateTime(least(created_at, 4294967295))) != 202605
   UNION ALL SELECT lower(hex(pubkey)), 18446744073709551615, NOT replies, replies, 0, 0, 0 FROM e WHERE kind = 1
   UNION ALL SELECT keys[-1], 18446744073709551615, 0, 0, 1, 0, 0 FROM e
             WHERE kind = 7 AND notEmpty(keys) AND keys[-1] != lower(hex(pubkey))
@@ -333,8 +334,8 @@ FROM author_counts FINAL WHERE ins <= {x} GROUP BY pubkey ORDER BY pubkey";
 // Property: at each cut the counts of a key are those of the events stored up to it: a note whose only `e` tag is a
 // mention, and a quote, are posts; a marked and a positional reply are replies; a reaction counts once, for the last
 // key that it names, whatever its content; a report counts once for each key that it names, and two reports of one
-// author against one key count twice; nobody reacts to or reports himself; a gift wrap and an event of a removed month
-// that came again count in nothing, and a key that only others name has no first time. A rebuild gives the same rows,
+// author against one key count twice; nobody reacts to or reports himself; an event of a restricted kind and one of a
+// removed month that came again count in nothing, and a key that only others name has no first time. A rebuild gives the same rows,
 // one per key and insert day though the events of a key lie in several months. Source of truth: the direct query over
 // `events`, which reads the keys in hex, and the rows written here.
 #[tokio::test]
@@ -375,8 +376,11 @@ async fn author_counts_equals_direct() {
         add(ev(1984, &c).tag(&["p", &a]).level("meta"));
         add(ev(1059, &hex32(9, ins.unsigned_abs().into())).tag(&["p", &b]));
     }
-    // its first event is a gift wrap, which gives it no first time
-    add(Ev::new(1059, &a, 1, "", D));
+    // its first events are of the restricted kinds, which give it no first time; a key with one of them alone has no row
+    for kind in RESTRICTED {
+        add(Ev::new(kind.0, &a, 1, "", D));
+    }
+    add(Ev::new(4, &hex32(7, 7), 1, "", D));
     // the month of these was removed
     for by in [&a, &hex32(8, 8)] {
         add(Ev::new(1, by, T - 200 * DAY, "", D + 1));

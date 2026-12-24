@@ -1262,7 +1262,7 @@ WHERE class != 'out'
 CREATE TABLE IF NOT EXISTS author_counts (
   pubkey         FixedString(32) COMMENT 'The key.',
   ins            UInt16 COMMENT 'Insert day.',
-  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, kind 1059 left out; 18446744073709551615: none.',
+  first_ca       UInt64 COMMENT 'Smallest created_at of the new events of the key, the restricted kinds left out; 18446744073709551615: none.',
   posts          UInt64 COMMENT 'New kind 1 events of the key that are no reply.',
   replies        UInt64 COMMENT 'New kind 1 events of the key that are a reply.',
   reactions_recd UInt64 COMMENT 'New kind 7 events of other authors whose last p tag is the key.',
@@ -3023,7 +3023,7 @@ CREATE OR REPLACE VIEW bb.author_counts (
   reactions_recd   UInt64           COMMENT 'Kind 7 events of other authors whose last p tag is the key.',
   reports_recd     UInt64           COMMENT 'Kind 1984 events of other authors that name the key.',
   reports_sent     UInt64           COMMENT 'Kind 1984 events of the key.',
-  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, kind 1059 left out; NULL when none is stored.',
+  first_created_at Nullable(UInt64) COMMENT 'Smallest created_at of the events of the key, the restricted kinds left out; NULL when none is stored.',
   as_of            Nullable(Date)   COMMENT 'The last insert day in the counts, UTC.'
 ) AS
 WITH (SELECT max(done_ins) FROM bigbrotr.derived_state FINAL WHERE tbl = 'author_counts') AS done

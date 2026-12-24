@@ -524,12 +524,13 @@ pub(crate) async fn apply(store: &Store, todo: &[(Engine, &Migration)]) -> Resul
     Ok(())
 }
 
-/// The CPU slots of the anonymous reads, the workload `reads_public`: half of the `reads` it is in
-/// (docs/spec/api.md#sql-limits).
+/// The kinds of a row policy (docs/spec/security.md#public-mode).
 fn restricted_kinds() -> String {
     RESTRICTED.map(|kind| kind.0.to_string()).join(", ")
 }
 
+/// The CPU slots of the anonymous reads, the workload `reads_public`: half of the `reads` it is in
+/// (docs/spec/api.md#sql-limits).
 fn public_threads(reads: u64) -> u64 {
     (reads / 2).max(1)
 }
