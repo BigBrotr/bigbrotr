@@ -98,6 +98,7 @@ pub(crate) async fn first_hour() -> TempDb {
         .await
         .unwrap();
     db.postgres().batch_execute(ROLES).await.unwrap();
+    db.census_measures(SystemTime::now()).await;
     let hour = seen::Added {
         events: EVENTS,
         relays: vec![1],
