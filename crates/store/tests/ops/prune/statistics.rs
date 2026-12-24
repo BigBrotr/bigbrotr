@@ -3,7 +3,7 @@
 
 use std::time::SystemTime;
 
-use bigbrotr_store::ops::prune::statistics::{Copied, Kept, Of, TABLES, back, copies};
+use bigbrotr_store::ops::prune::statistics::{Copied, Kept, Of, TABLES, back, copies, forget};
 use bigbrotr_store::pg::rows::derived::{self, Derived, State};
 
 use super::super::clean_stop;
@@ -25,6 +25,8 @@ async fn rows(db: &TempDb, table: &Kept) {
         .fetch_all()
         .await
         .unwrap();
+    let has_ins = columns.iter().any(|(name, _)| name == "ins");
+    assert_eq!(table.ins, has_ins, "{}", table.table);
     let is = |name: &str| table.month.contains(&format!("({name} <")) || table.month == name;
     let values: Vec<String> = columns
         .iter()
@@ -71,6 +73,10 @@ async fn hash(db: &TempDb, table: &Kept, from: &str, month: u32) -> (u64, u64) {
 }
 
 async fn built(db: &TempDb, table: &str, done_ins: i32, canon: i32) {
+    stands(db, table, State::Ok, done_ins, canon).await;
+}
+
+async fn stands(db: &TempDb, table: &str, state: State, done_ins: i32, canon: i32) {
     let row = Derived {
         tbl: table.to_owned(),
         done_ins,
@@ -79,7 +85,7 @@ async fn built(db: &TempDb, table: &str, done_ins: i32, canon: i32) {
         canon_removed: None,
         kept_months: Vec::new(),
         rolled: 0,
-        state: State::Ok,
+        state,
         updated: SystemTime::now(),
     };
     derived::put(db.postgres(), &row).await.unwrap();
@@ -144,9 +150,10 @@ async fn a_month_goes_into_the_record() {
 }
 
 // Property: a second removal of a month, after events of it came again, copies its rows as they are then and leaves no
-// row of the first copy. A table that lost its rows since keeps the first one. `prune --provenance` copies the tables
-// that count sightings and no other. `prune --before` copies each month apart, also the time before 2020. Source of truth:
-// docs/spec/data.md#prune-stats, the rows written here.
+// row of the first copy. A table that lost its rows since, all of them or a part of them, keeps the first one, and the prune
+// names it, as one that no job made yet. `prune --provenance` copies the tables that count sightings and no other. `prune
+// --before` copies each month apart, also the time before 2020. Source of truth: docs/spec/data.md#prune-stats, the rows
+// written here.
 #[tokio::test]
 async fn the_newest_copy_counts() {
     let (db, _, relays) = setup().await;
@@ -166,9 +173,10 @@ async fn the_newest_copy_counts() {
         since: History::LiveOnly,
         sightings: None,
     };
-    prune::apply(db.store(), gone, Some("2024-12"), false)
+    let doc = prune::apply(db.store(), gone, Some("2024-12"), false)
         .await
         .unwrap();
+    assert!(doc.not_counted_by.is_empty(), "{:?}", doc.not_counted_by);
     assert_eq!(
         (
             made(Of::Events).await,
@@ -182,7 +190,13 @@ async fn the_newest_copy_counts() {
     sql("INSERT INTO kind_day VALUES ('2024-11-20', 1, 80, 0, 0, 5), ('1999-01-01', 1, 66, 2, 9, 0)").await;
     sql("TRUNCATE TABLE relay_day").await;
     built(&db, "relay_day", 0, 3).await;
-    let first = of(&db, "relay_day").await;
+    sql("ALTER TABLE seen_day DELETE WHERE ins > 60 SETTINGS mutations_sync = 1").await;
+    stands(&db, "seen_day", State::Rebuilding, DONE, 3).await;
+    db.postgres()
+        .execute("DELETE FROM derived WHERE tbl = 'facet_day'", &[])
+        .await
+        .unwrap();
+    let first = (of(&db, "relay_day").await, of(&db, "seen_day").await);
     let old = synthetic_at(1, 1_000).remove(0);
     let mut writer = db.writer().await;
     let mut again = testkit::epoch(3);
@@ -190,7 +204,7 @@ async fn the_newest_copy_counts() {
     testkit::seal(&mut again, SEAL_MS + 60_000, W_MS + 60_000);
     writer.commit(&again).await.unwrap();
     clean_stop(&db).await;
-    prune::before(
+    let doc = prune::before(
         db.store(),
         month("2024-12"),
         History::LiveOnly,
@@ -199,12 +213,14 @@ async fn the_newest_copy_counts() {
     )
     .await
     .unwrap();
+    assert_eq!(doc.not_counted_by, ["relay_day", "seen_day", "facet_day"]);
     let kinds: Vec<(u32, u16)> = (of(&db, "kind_day").await.iter())
         .map(|copy| (copy.month, copy.done))
         .collect();
     // The rows of the day 80 are in place, and the checkpoint does not name it yet.
     assert_eq!(kinds, [(0, 70), (202_411, 80)]);
-    assert_eq!(of(&db, "relay_day").await, first);
+    let kept = (of(&db, "relay_day").await, of(&db, "seen_day").await);
+    assert_eq!(kept, first);
     let copies_of = async |table: &str| -> u64 {
         db.clickhouse()
             .query("SELECT uniqExact(at) FROM prune_stats WHERE tbl = ? AND month = 202411")
@@ -217,4 +233,135 @@ async fn the_newest_copy_counts() {
         assert_eq!(copies_of(table).await, 1, "{table}");
     }
     assert_eq!(doctor(&db).await.0, 0);
+}
+
+/// The lock of the day job, as `crates/jobs` takes it.
+const DAY_PASS: &str = "SELECT pg_advisory_lock(hashtext('day_pass')::bigint)";
+const DAY_DONE: &str = "SELECT pg_advisory_unlock(hashtext('day_pass')::bigint)";
+
+/// The insert day 80 of the day job: a row of 2024-11 in `kind_day`, then its checkpoint; and a run of 2024-11 in `overlap`
+/// up to the same day as the last one, with twice its rows.
+async fn a_day_ends(db: &TempDb) {
+    let sql = async |sql: &str| db.clickhouse().query(sql).execute().await.unwrap();
+    sql("INSERT INTO kind_day VALUES ('2024-11-20', 1, 80, 0, 0, 5)").await;
+    built(db, "kind_day", 80, 3).await;
+    sql("INSERT INTO overlap SELECT * FROM overlap WHERE month = 202411").await;
+    built(db, "overlap", DONE, 3).await;
+}
+
+/// The last day of the copy of 2024-11 of `kind_day`, and the rows of the one of `overlap`.
+async fn copied(db: &TempDb) -> (u16, u64) {
+    let (kinds, overlap) = (of(db, "kind_day").await, of(db, "overlap").await);
+    let ([kinds], [overlap]) = (&kinds[..], &overlap[..]) else {
+        panic!("{kinds:?} {overlap:?}")
+    };
+    (kinds.done, overlap.rows)
+}
+
+/// A record with the rows of the two tables of `a_day_ends`.
+async fn with_two_tables() -> TempDb {
+    let (db, _, _) = setup().await;
+    for name in ["kind_day", "overlap"] {
+        rows(&db, TABLES.iter().find(|t| t.table == name).unwrap()).await;
+        built(&db, name, DONE, 3).await;
+    }
+    db
+}
+
+// Property (race): a day of the statistics that ends between the copy of a month and its drop is in the copy, with no lock
+// that holds the day back, as under a disk guard. Source of truth: docs/spec/data.md#prune-stats, the rows of `a_day_ends`
+// at a point of the run that the test holds.
+#[tokio::test]
+async fn a_day_that_ends_before_the_drop_is_in_the_copy() {
+    let db = with_two_tables().await;
+    let at = Hooks::awaiting(0, a_day_ends(&db));
+    prune::keep_with(db.store(), month("2024-11"), at)
+        .await
+        .unwrap();
+    assert_eq!(copied(&db).await, (80, 80));
+}
+
+// Property: so is a day that ends while a removal stands still, stopped after its row, until the next start finishes it,
+// which takes nothing while a day is counted, or a table rebuilt, in another process. Source of truth: as above, and the
+// lock that this test holds.
+#[tokio::test]
+async fn a_removal_finished_later_copies_again() {
+    let db = with_two_tables().await;
+    prune::keep_with(db.store(), month("2024-11"), Hooks::killed(0))
+        .await
+        .unwrap();
+    assert_eq!(copied(&db).await, (70, 40));
+    db.postgres().execute(DAY_PASS, &[]).await.unwrap();
+    let none: [u64; 0] = [];
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), none);
+    assert_eq!(copied(&db).await, (70, 40));
+    a_day_ends(&db).await;
+    db.postgres().execute(DAY_DONE, &[]).await.unwrap();
+    assert_eq!(prune::finish_running(db.store()).await.unwrap(), [1]);
+    assert_eq!(copied(&db).await, (80, 80));
+}
+
+// Property (race, restricted): `prune --before` waits for the lock of the day job, which a rebuild holds too, before it
+// copies or writes anything: the day that ended meanwhile is in the copy. Source of truth: docs/spec/data.md#prune-stats,
+// `pg_locks`, and the rows of `a_day_ends`.
+#[tokio::test]
+async fn a_prune_waits_for_the_day_job() {
+    const WAITS: &str = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted \
+                         AND database = (SELECT oid FROM pg_database WHERE datname = current_database())";
+    let db = with_two_tables().await;
+    db.postgres().execute(DAY_PASS, &[]).await.unwrap();
+    let store = another_store(&db).await;
+    let mut run = tokio::spawn(async move { prune_m(&store).await });
+    let waits = within("the prune waits for the lock", async {
+        while db
+            .postgres()
+            .query_one(WAITS, &[])
+            .await
+            .unwrap()
+            .get::<_, i64>(0)
+            == 0
+        {}
+    });
+    tokio::select! {
+        () = waits => {}
+        ended = &mut run => panic!("the prune ended beside a day of the day job: {ended:?}"),
+    }
+    assert!(log(&db).await.is_empty());
+    assert_eq!(of(&db, "kind_day").await, []);
+    a_day_ends(&db).await;
+    db.postgres().execute(DAY_DONE, &[]).await.unwrap();
+    let doc = within("the prune ends after the day", run).await.unwrap();
+    assert_eq!(doc.unwrap().id, Some(1));
+    assert_eq!(copied(&db).await, (80, 80));
+}
+
+// Property (restricted: a full disk): under a disk guard, where the holder of that lock stands still, `prune --before` does
+// not wait. Source of truth: docs/spec/flow.md#disk ("The guards must not block the way out").
+#[tokio::test]
+async fn a_prune_on_a_full_disk_waits_for_no_day() {
+    let db = with_two_tables().await;
+    db.postgres().execute(DAY_PASS, &[]).await.unwrap();
+    engine_refusal(&db, u64::MAX / 2).await;
+    let doc = within("a prune under a disk guard", prune_m(db.store())).await;
+    assert_eq!(doc.unwrap().id, Some(1));
+    assert_eq!(copied(&db).await, (70, 40));
+}
+
+// Property: the copies that a person has forgotten (`rebuild --drop-removed`) are off the disk, not hidden in it, and those
+// of the other tables stay. Source of truth: the rows of the parts, read without the mask of the engine.
+#[tokio::test]
+async fn a_forgotten_copy_is_off_the_disk() {
+    let db = with_two_tables().await;
+    prune::keep(db.store(), month("2024-11")).await.unwrap();
+    // One part with both copies, so none goes with its whole part, and no merge comes that could take it out.
+    let merge = "OPTIMIZE TABLE prune_stats PARTITION ID '202411' FINAL";
+    db.clickhouse().query(merge).execute().await.unwrap();
+    let left = async || -> Vec<(String, u64)> {
+        let sql = "SELECT toString(tbl), count() FROM prune_stats GROUP BY tbl ORDER BY tbl SETTINGS apply_deleted_mask = 0";
+        db.clickhouse().query(sql).fetch_all().await.unwrap()
+    };
+    let before = left().await;
+    assert_eq!(before.len(), 2, "{before:?}");
+    forget(db.store(), "kind_day", &[202_411]).await.unwrap();
+    assert_eq!(left().await, before[1..]);
 }

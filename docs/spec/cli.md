@@ -1151,7 +1151,7 @@ $ echo $?
 2
 ```
 
-The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). Screens: [prune/before.txt](../../crates/bigbrotr/screens/prune/before.txt), [prune/before-dry-run.txt](../../crates/bigbrotr/screens/prune/before-dry-run.txt), [prune/before-damaged.txt](../../crates/bigbrotr/screens/prune/before-damaged.txt), [prune/before-none.txt](../../crates/bigbrotr/screens/prune/before-none.txt).
+The plan, which a person reads before the question, then the result. Every form that removes events says that collect stands still until it ends ([collect.md#prune-pause](collect.md#prune-pause)). Screens: [prune/before.txt](../../crates/bigbrotr/screens/prune/before.txt), [prune/before-dry-run.txt](../../crates/bigbrotr/screens/prune/before-dry-run.txt), [prune/before-damaged.txt](../../crates/bigbrotr/screens/prune/before-damaged.txt), [prune/before-none.txt](../../crates/bigbrotr/screens/prune/before-none.txt), and with statistics tables that are not built, which never count what goes (`not_counted_by` of the document), [prune/before-not-counted.txt](../../crates/bigbrotr/screens/prune/before-not-counted.txt).
 
 Each plan has a line `backup`: until when the newest complete backup holds what goes, the days of `[resources] backups` after its start at least, and how much of it no proof has passed, so a person knows if there is a way back (`held` of the document: `id`, `kept_days`, `until_ms`, `partitions`, `unproven`, `damaged`, the parts that failed their last proof; `null` with no backup). A tag keeps a backup for longer: `bigbrotr backup run --tag <name>` before the prune.
 

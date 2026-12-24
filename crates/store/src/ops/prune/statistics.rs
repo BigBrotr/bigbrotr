@@ -4,18 +4,22 @@
 //! removed months from the newest copy and from nowhere else.
 
 use std::collections::BTreeMap;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::unix_ms;
 use serde::Deserialize;
 
-use super::Lock;
+use super::{Lock, room};
 use crate::ops::bulk;
+use crate::pg::lock::{JobLock, Key};
 use crate::pg::rows::derived::{self, State};
 use crate::pg::rows::part_snapshot;
 use crate::{Error, Store, ch_error};
 
 const COPIES: &str = "prune_stats";
+
+/// How often a removal that waits for the day job looks for a disk guard: a tick of the governor.
+const GUARD_EVERY: Duration = Duration::from_secs(10);
 
 /// The record rows whose removal takes a month from a statistics table.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -113,12 +117,50 @@ impl Months<'_> {
     }
 }
 
-/// The checkpoints of the tables at their last copy: `(epoch, done_ins)`.
-pub(super) type Seen = BTreeMap<&'static str, (i32, i32)>;
+/// What a removal has from before the copy to after the drop: the lock of the day job, which a rebuild holds too, so no
+/// day counts rows that go and that the copy lacks. `None`: a disk guard holds, so the holder of the lock stands still,
+/// and only a removal ends the guard.
+pub(super) struct Alone(Option<JobLock>);
 
-/// Copies the rows of `months` of every table that keeps them, under a proof of the lock, and returns the checkpoints
-/// that the copies are of. A table with the checkpoint of `seen` is copied already. A table that is not built holds no
-/// such row, so the copy that it has stays the newest one.
+impl Alone {
+    pub(super) async fn release(self) -> Result<(), Error> {
+        match self.0 {
+            Some(lock) => lock.release("free the lock of the day job").await,
+            None => Ok(()),
+        }
+    }
+}
+
+/// `None` while a day is counted or a table rebuilt.
+pub(super) async fn alone_now(store: &Store) -> Result<Option<Alone>, Error> {
+    let lock = JobLock::try_take(store, Key::DAY_PASS).await?;
+    Ok((lock.is_some() || room::guarded(store).await?).then_some(Alone(lock)))
+}
+
+/// It waits for the end of the day or of the rebuild. `keep` has the lock from its caller.
+pub(super) async fn alone(store: &Store) -> Result<Alone, Error> {
+    if let Some(alone) = alone_now(store).await? {
+        return Ok(alone);
+    }
+    tracing::warn!(
+        "the prune waits: a day of the statistics is counted, or one of their tables is rebuilt; nothing is removed yet"
+    );
+    loop {
+        if let Some(lock) = JobLock::take_within(store, Key::DAY_PASS, GUARD_EVERY).await? {
+            return Ok(Alone(Some(lock)));
+        }
+        if room::guarded(store).await? {
+            return Ok(Alone(None));
+        }
+    }
+}
+
+/// When the row of `derived` of each table was last written, at its last copy: every change of its rows writes it.
+pub(super) type Seen = BTreeMap<&'static str, SystemTime>;
+
+/// Copies the rows of `months` of every table that keeps them, under a proof of the lock, and returns what the copies are
+/// of. A table that did not change since `seen` is copied already. A table that is not built holds no such row, and one
+/// that waits for its rebuild can lack some: the copy that a month has stays the newest one.
 ///
 /// A copy is one or more inserts of rows, then one row for each month that has some, which says that the copy is whole
 /// (`row = ''`): a run that stops between them leaves rows that no reader takes, and the next copy removes them.
@@ -140,31 +182,38 @@ pub(super) async fn copy(
         if row.done_ins == 0 {
             continue;
         }
-        let checkpoint = (row.epoch, row.done_ins);
-        now.insert(table.table, checkpoint);
-        if seen.get(table.table) == Some(&checkpoint) {
+        now.insert(table.table, row.updated);
+        if seen.get(table.table) == Some(&row.updated) {
+            continue;
+        }
+        let earlier = copies(store, table.table).await?;
+        let mut gone = gone.to_vec();
+        if row.state != State::Ok {
+            gone.retain(|month| earlier.iter().all(|copy| copy.month != *month));
+        }
+        if gone.is_empty() {
             continue;
         }
         lock.prove().await?;
-        one(store, table, gone, row.done_ins, row.canon).await?;
+        one(store, table, &gone, &earlier, (row.done_ins, row.canon)).await?;
     }
     Ok(now)
 }
 
-/// The copy of one table. `done`: its last insert day. The rows of a later day can be in place before the checkpoint
-/// names it, all of them at once (docs/spec/statistics.md#in-place), so the copy counts up to the last day that a row of
-/// the month names. `canon`: its relay map; rows that an earlier removal copied can be of an older one.
+/// The copy of one table, which has the copies `earlier`. `done`: its last insert day. The rows of a later day can be in
+/// place before the checkpoint names it, all of them at once (docs/spec/statistics.md#in-place), so the copy counts up to
+/// the last day that a row of the month names. `canon`: its relay map; rows that an earlier removal copied can be of an
+/// older one.
 async fn one(
     store: &Store,
     table: &Kept,
     gone: &[u32],
-    done: i32,
-    canon: i32,
+    earlier: &[Copied],
+    (done, canon): (i32, i32),
 ) -> Result<(), Error> {
     let name = table.table;
     let ch = bulk::limited(store.clickhouse());
     let failed = || ch_error(format!("copy the removed months of {name}"));
-    let earlier = copies(store, name).await?;
     let at = u64::try_from(unix_ms(SystemTime::now())).unwrap_or(0);
     let at = at.max(earlier.iter().map(|c| c.at + 1).max().unwrap_or(0));
     let ins = if table.ins { "ins" } else { "0" };
@@ -199,8 +248,9 @@ async fn one(
     delete(store, &old).await
 }
 
-/// Deletes the rows that `filter` keeps. Their parts leave the part snapshot, so `doctor` never takes an emptied part
-/// for a lost one.
+/// Deletes the rows that `filter` keeps, off the disk too: nothing compacts this table, so rows that a lightweight delete
+/// hides would stay in it and in every later backup. Their parts leave the part snapshot, so `doctor` never takes an
+/// emptied part for a lost one.
 async fn delete(store: &Store, filter: &str) -> Result<(), Error> {
     let ch = bulk::limited(store.clickhouse());
     let failed = || ch_error("delete old copies of removed months");
@@ -214,7 +264,8 @@ async fn delete(store: &Store, filter: &str) -> Result<(), Error> {
     if partitions.is_empty() {
         return Ok(());
     }
-    ch.query(&format!("DELETE FROM {COPIES} WHERE {filter}"))
+    ch.query(&format!("ALTER TABLE {COPIES} DELETE WHERE {filter}"))
+        .with_setting("mutations_sync", "1")
         .execute()
         .await
         .map_err(failed())?;
@@ -286,13 +337,13 @@ pub async fn forget(store: &Store, table: &str, months: &[u32]) -> Result<(), Er
     delete(store, &format!("tbl = '{table}' AND month IN {months:?}")).await
 }
 
-/// The tables that wait for a rebuild, as each one after a restore, or whose last job failed: what a removal takes from
-/// the record now, they never count. A table with no checkpoint had no job yet and lost nothing.
+/// The tables that are not built, as each one before its first rebuild and after a restore, or whose last job failed: what
+/// a removal takes from the record now, they never count.
 pub async fn not_whole(store: &Store) -> Result<Vec<&'static str>, Error> {
     let mut waiting = Vec::new();
     for table in &TABLES {
         let row = derived::get(store.postgres(), table.table).await?;
-        if row.is_some_and(|row| row.state != State::Ok || row.done_ins == 0) {
+        if row.is_none_or(|row| row.state != State::Ok || row.done_ins == 0) {
             waiting.push(table.table);
         }
     }

@@ -398,7 +398,7 @@ pub(crate) async fn restored(db: &TempDb, piece: &str, name: &str) -> u64 {
 /// table is made first and its merges are stopped, so no merge of repeat rows runs between the restore and the count.
 /// It writes its parts and its metadata file with no fsync: the copy is read once and dropped, and with the settings of
 /// the record table the restore waits for the disk at each part.
-async fn restored_of(db: &TempDb, table: &str, piece: &str, name: &str) -> u64 {
+pub(crate) async fn restored_of(db: &TempDb, table: &str, piece: &str, name: &str) -> u64 {
     let ch = db.clickhouse();
     for query in [
         format!(

@@ -2,7 +2,7 @@
 //! author, id or import deletes rows with a lightweight delete or writes poorer copies; it frees space only when maintain
 //! compacts the partition, and needs room for one partition until then. So it runs under the history guard, never under
 //! the collection guard, one partition at a time, smallest first, and only while free space minus the partition stays
-//! above the engine refusal. A drop runs under every guard and reads none of this.
+//! above the engine refusal. A drop runs under every guard, and reads only whether one holds (`guarded`).
 //!
 //! The refusal is the one that maintain writes into the record tables from `disk_free_min` of the file
 //! (`disk::apply_engine_setting`), so this reads the engine and needs no file: the collection guard is 4/3 of it
@@ -36,20 +36,7 @@ struct Room {
 impl Room {
     async fn read(store: &Store, table: &str) -> Result<Room, Error> {
         let volume = disk::volume(store).await?;
-        // A table setting shows only in `engine_full`; the engine refuses below the larger of the two.
-        let refuse: u64 = store
-            .clickhouse()
-            .query(
-                "SELECT greatest( \
-                   toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
-                   toUInt64(toFloat64OrZero(extract(engine_full, 'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) * ?)) \
-                 FROM system.tables WHERE database = currentDatabase() AND name = ?",
-            )
-            .bind(volume.total)
-            .bind(table)
-            .fetch_one()
-            .await
-            .map_err(ch_error("read the engine refusal"))?;
+        let refuse = refusal_of(store, table, volume.total).await?;
         Ok(Room {
             free: volume.free,
             refuse,
@@ -80,6 +67,31 @@ impl Room {
         }
         None
     }
+}
+
+/// The engine refusal of `table`, on a disk of `total` bytes.
+async fn refusal_of(store: &Store, table: &str, total: u64) -> Result<u64, Error> {
+    // A table setting shows only in `engine_full`; the engine refuses below the larger of the two.
+    store
+        .clickhouse()
+        .query(
+            "SELECT greatest( \
+               toUInt64OrZero(extract(engine_full, 'min_free_disk_bytes_to_perform_insert = ([0-9]+)')), \
+               toUInt64(toFloat64OrZero(extract(engine_full, 'min_free_disk_ratio_to_perform_insert = ([0-9.e+-]+)')) * ?)) \
+             FROM system.tables WHERE database = currentDatabase() AND name = ?",
+        )
+        .bind(total)
+        .bind(table)
+        .fetch_one()
+        .await
+        .map_err(ch_error("read the engine refusal"))
+}
+
+/// Whether a disk guard holds the jobs back now (`governor::disk_guarded`).
+pub(super) async fn guarded(store: &Store) -> Result<bool, Error> {
+    let total = disk::volume(store).await?.total;
+    let refuse = refusal_of(store, "events", total).await?;
+    governor::disk_guarded(store, DiskFreeMin::Bytes(refuse)).await
 }
 
 /// The bytes on disk of each active partition of `table`.

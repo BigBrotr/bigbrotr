@@ -22,7 +22,7 @@ use bigbrotr_store::governor::{self as go, Bulk, Disk, Live};
 use bigbrotr_store::migrations::Target;
 use bigbrotr_store::ops::compact::snapshot;
 use bigbrotr_store::ops::doctor::{self, DoctorDoc};
-use bigbrotr_store::ops::prune::{self, Month};
+use bigbrotr_store::ops::prune::{self, Month, statistics};
 use bigbrotr_store::ops::{Hooks, LOCATORS, OpsReport, rebuild, repair};
 use bigbrotr_store::pg::rows::governor as row;
 use bigbrotr_store::testkit::{self, TempDb};
@@ -50,6 +50,15 @@ const W_MS: i64 = SEAL_MS - 300_000;
 /// 2100-01-01, after every row of a test.
 const LATER_MS: i64 = 4_102_444_800_000;
 
+/// The row of `table` in `derived`: `done_ins`, `epoch`, `canon`, `rolled` and `state` in SQL.
+async fn built(db: &TempDb, table: &str, row: &str) {
+    let sql = format!(
+        "INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) VALUES ('{table}', {row}, now()) \
+         ON CONFLICT (tbl) DO UPDATE SET done_ins = EXCLUDED.done_ins, state = EXCLUDED.state"
+    );
+    db.postgres().batch_execute(&sql).await.unwrap();
+}
+
 struct Rig {
     db: TempDb,
     url: String,
@@ -70,6 +79,9 @@ impl Rig {
     async fn of(n: usize) -> Rig {
         let db = TempDb::new().await;
         let url = db.postgres_url();
+        for table in statistics::TABLES {
+            built(&db, table.table, "20795, 1, 0, 0, 'ok'").await;
+        }
         // The reads of presence need the user of the dictionary.
         for sql in [
             "CREATE USER IF NOT EXISTS canon_loader IDENTIFIED WITH no_password HOST IP '127.0.0.1', IP '::1'"
@@ -1306,9 +1318,10 @@ async fn waits_for_the_go_ahead() {
     rig.holds_all_but(&["202601"]).await;
 }
 
-// Property: a month that is due stays while a statistics table waits for its rebuild, as each one after a restore, and while
-// a day of the day job or a rebuild runs: the announcement stands, and the same round removes the month once both are over.
-// Under a disk guard, where no rebuild runs, the month goes all the same. Source of truth: docs/spec/data.md#prune-stats, the
+// Property: a month that is due stays while a statistics table waits for its rebuild, as each one before its first and after
+// a restore, and while a day of the day job or a rebuild runs: the announcement stands, and the same round removes the month
+// once both are over. Under a disk guard, where no rebuild runs, the month goes all the same, and the round names the table
+// that never counts it. Source of truth: docs/spec/data.md#prune-stats, the
 // rows of `derived` and the lock written here.
 #[tokio::test]
 async fn waits_for_the_statistics() {
@@ -1317,13 +1330,7 @@ async fn waits_for_the_statistics() {
     rig.quiet(&keep, JULY).await;
     let announced = rig.announced().await;
     let pg = rig.db.postgres();
-    let built = async |sql: &str| {
-        let sql = format!(
-            "INSERT INTO derived (tbl, done_ins, epoch, canon, rolled, state, updated) VALUES ('relay_day', {sql}, now()) \
-             ON CONFLICT (tbl) DO UPDATE SET done_ins = EXCLUDED.done_ins, state = EXCLUDED.state"
-        );
-        pg.batch_execute(&sql).await.unwrap();
-    };
+    let built = async |sql: &str| built(&rig.db, "relay_day", sql).await;
     let waits = async |tables: &[&str]| {
         let round = rig.round(&keep, JULY + DAY).await;
         assert_eq!(round.waits.as_deref(), Some(tables));
@@ -1331,6 +1338,10 @@ async fn waits_for_the_statistics() {
         assert_eq!(rig.announced().await, announced);
         rig.holds_all_but(&[]).await;
     };
+    pg.batch_execute("DELETE FROM derived WHERE tbl = 'relay_day'")
+        .await
+        .unwrap();
+    waits(&["relay_day"]).await;
     built("0, 1, 0, 0, 'rebuilding'").await;
     waits(&["relay_day"]).await;
     built("20795, 1, 0, 0, 'failed'").await;
@@ -1352,7 +1363,9 @@ async fn waits_for_the_statistics() {
         ..rig.job()
     };
     let round = keep::round(guarded, &keep, at(JULY + 2 * DAY)).await;
-    assert_eq!(round.unwrap().unwrap().removed.unwrap().0, month("2026-02"));
+    let round = round.unwrap().unwrap();
+    assert_eq!(round.removed.unwrap().0, month("2026-02"));
+    assert_eq!(round.not_counted_by, ["relay_day"]);
 }
 
 /// Writes a fresh `governor` row, with no disk guard.

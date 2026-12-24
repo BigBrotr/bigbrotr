@@ -1130,6 +1130,13 @@ async fn removal(with: &With, now: SystemTime) -> Result<End, Error> {
     }
     if let Some((month, _)) = round.removed {
         tracing::info!(%month, keep = with.keep.written, "the oldest month is removed");
+        if !round.not_counted_by.is_empty() {
+            tracing::warn!(
+                %month,
+                tables = ?round.not_counted_by,
+                "the disk is too full to wait for the statistics: these tables were not built, and never count the month"
+            );
+        }
     }
     if let Some(next) = round.plan.next.filter(|_| round.plan.asked) {
         tracing::info!(month = %next.month, at_ms = next.at_ms, "the removal of a month is announced");
