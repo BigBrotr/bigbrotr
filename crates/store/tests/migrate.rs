@@ -371,9 +371,9 @@ async fn newer_schema_refused() {
     );
 }
 
-/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, and each grant
-/// on the database, sorted here: an `ORDER BY` after a `UNION ALL` sorts only its last `SELECT`, and the server
-/// returns the two parts in either order.
+/// The ClickHouse schema of a pair: each table with its `CREATE` text, the database name taken out, also where a view
+/// has it as the argument of `merge`, and each grant on the database, sorted here: an `ORDER BY` after a `UNION ALL`
+/// sorts only its last `SELECT`, and the server returns the two parts in either order.
 async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
     let rows: Vec<(String, String)> = db
         .clickhouse()
@@ -387,7 +387,10 @@ async fn ch_schema(db: &TempDb) -> Vec<(String, String)> {
         .unwrap();
     let mut rows: Vec<_> = rows
         .into_iter()
-        .map(|(n, q)| (n, q.replace(&format!("{}.", db.name()), "")))
+        .map(|(n, q)| {
+            let q = q.replace(&format!("{}.", db.name()), "");
+            (n, q.replace(&format!("'{}'", db.name()), "''"))
+        })
         .collect();
     rows.sort();
     rows
