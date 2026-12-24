@@ -40,6 +40,9 @@ async fn home_numbers_are_fields() {
     let health = "UPDATE relay SET health = CASE id WHEN 1 THEN 'up' WHEN 2 THEN 'up' WHEN 3 THEN 'down' ELSE health END";
     db.postgres().batch_execute(health).await.unwrap();
     db.census_measures(SystemTime::now()).await;
+    // of the 18 relays the census has checked the three below
+    let unchecked = "UPDATE relay SET health_until = NULL WHERE id > 3";
+    db.postgres().batch_execute(unchecked).await.unwrap();
     let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status, ip) \
          SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok', \
                 toIPv6(concat('::ffff:203.0.113.', toString(number))) FROM numbers(1, 3)";

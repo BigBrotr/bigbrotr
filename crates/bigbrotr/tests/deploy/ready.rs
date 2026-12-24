@@ -37,8 +37,8 @@ fn is_up_in_one_command(relays: &[String]) -> Release {
 }
 
 /// Property: with a last value of collect that says one free byte, `status` gives the free space of the data disk as it
-/// is, in the service `reader` and in a container of the `cli`. Source of truth: the row written here; a disk that holds
-/// this stack has more than one byte.
+/// is, in the service `reader` and in a container of the `cli`. Source of truth: the row written here; a disk that
+/// holds this stack has more than one byte.
 fn the_free_space_is_of_now(release: &Release) {
     text(&release.compose(&["stop", "collect"]), "stop collect");
     let sql = "UPDATE governor SET disk_free = 1";

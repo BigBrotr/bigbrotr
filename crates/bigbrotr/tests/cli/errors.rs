@@ -30,7 +30,8 @@ fn moved(url: &str, at: &str) -> String {
     format!("{head}@{at}/{database}")
 }
 
-/// `line` without its number of seconds, which has to be at least the `waits` between the tries: a slow host adds to it.
+/// `line` without its number of seconds, which has to be at least the `waits` between the tries: a slow host adds to
+/// it.
 fn at_least(waits: u64, line: &str) -> String {
     let (tries, s) = line.rsplit_once(" in ").unwrap();
     let s: u64 = s.strip_suffix(" s.").unwrap().parse().unwrap();
@@ -38,11 +39,11 @@ fn at_least(waits: u64, line: &str) -> String {
     tries.to_owned()
 }
 
-// Property: a command whose engine takes no connection says where it looked, why, that it tried 3 times in 6 s, or in 2 s
-// where the answer is that an engine is down, and three ways forward, each a whole command with what it shows, the start
-// of that engine first; with ClickHouse down it says that PostgreSQL answers.
-// The document has the same facts as fields, and no text of either holds the password. Source of truth:
-// docs/spec/cli.md#errors, its text for people line by line; a port of this host where nothing listens.
+// Property: a command whose engine takes no connection says where it looked, why, that it tried 3 times in 6 s, or in 2
+// s where the answer is that an engine is down, and three ways forward, each a whole command with what it shows, the
+// start of that engine first; with ClickHouse down it says that PostgreSQL answers. The document has the same facts as
+// fields, and no text of either holds the password. Source of truth: docs/spec/cli.md#errors, its text for people line
+// by line; a port of this host where nothing listens.
 #[tokio::test]
 async fn engine_down_names_address_and_cause() {
     let db = TempDb::new().await;
