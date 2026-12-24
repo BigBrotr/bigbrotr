@@ -5,10 +5,11 @@
 # - the `# date: YYYY-MM-DD` line of config/seeds.txt and the first line `# date: YYYY-MM-DD` of config/cdn-ranges.txt
 #   are at most 60 days before the tag and not after it (the date of the tag v0.3.0, before it today);
 # - the seed header has the lines of census.md#seeds, in this order, each `# <key>: <value>`: date, staging, criteria,
-#   window (`<start>/<end>`, UTC, at least 6 h), network_rate (a number), relays_per_event (a number), then the
+#   window (`<start>/<end>`, UTC, at least 6 h), network_rate (a number), relays_per_event (a number), nip77_share when
+#   the staging record has it (two numbers in [0, 1]), then the
 #   `bytes` lines: `<group> <share> <bytes per event> <of large contents>`, one for each kind group of
 #   data.md#kind-group-ids (encrypted, app, social, other), the last number never above the one before it; and one
-#   `total 1 <bytes per event>`; each once;
+#   `total 1 <bytes per event>`; each once; then text and text_all (each two numbers, uncompressed and compressed);
 # - each URL line ends with `# <cumulative share> <mean relays per event>`: cumulative, so in (0, 1] and never lower
 #   than the line above; a mean over the relays that served an event, so at least 1;
 # - each range line of config/cdn-ranges.txt is `<CIDR> <provider> <source URL>`.
@@ -27,9 +28,10 @@ cdn=$(git show "$c:config/cdn-ranges.txt" 2> /dev/null) || cdn=""
 tag=$(git for-each-ref --format='%(creatordate:short)' refs/tags/v0.3.0)
 [ -n "$tag" ] || tag=$(date -u +%F)
 h=$(printf '%s\n' "$seeds" | awk '/^#/ { print; next } { exit }')
-keys=$(echo "$h" | sed -n 's/^# \([a-z_]*\): .*/\1/p' | uniq | tr '\n' ' ')
-[ "$keys" = "date staging criteria window network_rate relays_per_event bytes " ] \
-  || acc_fail "the seed header keys are '$keys', want 'date staging criteria window network_rate relays_per_event bytes'"
+keys=$(echo "$h" | sed -n 's/^# \([a-z0-9_]*\): .*/\1/p' | uniq | tr '\n' ' ')
+want="date staging criteria window network_rate relays_per_event bytes text text_all "
+[ "$(echo "$keys" | sed 's/relays_per_event nip77_share /relays_per_event /')" = "$want" ] \
+  || acc_fail "the seed header keys are '$keys', want '$want', with nip77_share after relays_per_event or without it"
 val() { echo "$h" | sed -n "s/^# $1: //p"; }
 age() {  # age FILE DATE: fail unless DATE is within 60 days before the tag
   echo "$2" | grep -qxE '[0-9]{4}-[0-9]{2}-[0-9]{2}' || acc_fail "$1: the date '$2' is not YYYY-MM-DD"
@@ -49,6 +51,11 @@ to=$(utc "${w#*/}") || to=""
 check "$(( to - from ))" ">=" 21600 "the validation window in s"
 val network_rate | grep -qxE '[0-9]+' || acc_fail "network_rate '$(val network_rate)' is not a number of events per day"
 val relays_per_event | grep -qxE '[0-9]+(\.[0-9]+)?' || acc_fail "relays_per_event '$(val relays_per_event)' is not a number"
+for k in text text_all; do
+  val "$k" | awk '!/^[0-9]+ [0-9]+$/ { bad = 1 } END { exit bad || NR != 1 }' || acc_fail "$k '$(val "$k")' is not one line of two numbers"
+done
+val nip77_share | awk '!/^[0-9.]+ [0-9.]+$/ || $1 > 1 || $2 > 1 { bad = 1 } END { exit bad || NR > 1 }' \
+  || acc_fail "nip77_share '$(val nip77_share)' is not one line of two numbers from 0 to 1"
 val bytes | awk '!/^((encrypted|app|social|other) [0-9.]+ [0-9.]+ [0-9]+|total 1 [0-9.]+)$/ || $4 + 0 > $3 + 0 { print "bad bytes line: " $0; bad = 1 }
                  { seen[$1]++ }
                  END { split("encrypted app social other total", g, " ")

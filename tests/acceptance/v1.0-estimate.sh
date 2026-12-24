@@ -3,14 +3,13 @@
 # /work/staging/run7d) on the staging stack (project bigbrotr-staging), the bytes per event of each kind group whose
 # share of the events is over 1%, and the bytes per event in total, measured by the definition of
 # docs/spec/data.md#kind-group-ids, are each inside the range that `init` prints, or within +-30% of its middle (start
-# value; docs/spec/deploy.md#sizing). The high end is `estimate.bytes_per_event` of `init --yes --json`; the low end is
-# that number without the content above 16 KiB, the fourth number of the `# bytes:` line of config/seeds.txt of the
-# commit under test. A group with no such content has one number, and its rule is +-30% of it. Run it after the 7-day run.
+# value; docs/spec/deploy.md#sizing). The low end is `estimate.bytes_per_event_low` of `init --yes --json`, the high end
+# `estimate.bytes_per_event`. Where the two are equal the rule is +-30% of that number. Run it after the 7-day run.
 # The run must count for the commit under test: RUN_COMMIT is an ancestor with the same record path (run_commit).
 # What init gives: `init --yes --json` of the build of the commit under test (the image of the CI artefact
 # `candidate`), in an empty temporary folder; staging runs the default levels (docs/spec/census.md#seeds), so the
 # defaults are its answers: the script checks that the levels of the staging bigbrotr.toml (`[collect] default` and
-# the table `[collect.kinds]`, read with Python's tomllib; an absent key is its default) equal those of the
+# `content_max`, and the table `[collect.kinds]`, read with Python's tomllib; an absent key is its default) equal those of the
 # bigbrotr.toml that `init --yes` wrote. The keys: estimate.bytes_per_event.{encrypted, app, social, other, total}.
 # What was stored, by the script's own SQL on the staging ClickHouse (as admin, through the install folder of the
 # project bigbrotr-staging: the label com.docker.compose.project.working_dir of its collect container) (docs/spec/data.md#kind-group-ids):
@@ -53,14 +52,16 @@ trap cleanup EXIT
 docker run --rm --user "$(id -u):$(id -g)" -v "$dir:/work" -w /work "$image" init --yes --json \
   > "$dir/init.json" 2> "$dir/init.err" || { tail -n 5 "$dir/init.err" >&2; acc_fail "init --yes --json failed"; }
 jq -e '.format == "bigbrotr.init/1" and ([.estimate.bytes_per_event | (.encrypted, .app, .social, .other, .total)
-  | type == "number"] | all)' "$dir/init.json" > /dev/null \
-  || acc_fail "bigbrotr.init/1 has no number in estimate.bytes_per_event for each of encrypted, app, social, other, total"
+  | type == "number"] | all)
+  and (.estimate | [.bytes_per_event_low, .bytes_per_event] | map([.encrypted, .app, .social, .other, .total]) | transpose
+  | all(.[0] != null and .[0] > 0 and .[0] <= .[1]))' "$dir/init.json" > /dev/null \
+  || acc_fail "bigbrotr.init/1 has no number in estimate.bytes_per_event_low and bytes_per_event for each of encrypted, app, social, other, total, or a low one above its high one"
 test -s "$dir/bigbrotr.toml" || acc_fail "init --yes --json wrote no bigbrotr.toml"
 test -s "$DIR/bigbrotr.toml" || acc_fail "no bigbrotr.toml of the staging stack at $DIR/bigbrotr.toml"
 python3 -c 'import sys, tomllib
 def levels(p):
     c = tomllib.load(open(p, "rb")).get("collect", {})
-    return {"default": c.get("default", "full"), "kinds": c.get("kinds", {})}
+    return {"default": c.get("default", "full"), "kinds": c.get("kinds", {}), "content_max": c.get("content_max", "none")}
 a, b = levels(sys.argv[1]), levels(sys.argv[2])
 print("levels of staging: %s; of init --yes: %s" % (a, b))
 sys.exit(0 if a == b else 1)' "$DIR/bigbrotr.toml" "$dir/bigbrotr.toml" \
@@ -86,13 +87,17 @@ grep -q '^CREATE TABLE bb_estimate.g' "$dir/events.sql" || acc_fail "SHOW CREATE
 sch "CREATE DATABASE bb_estimate" || acc_fail "CREATE DATABASE in the scratch ClickHouse failed"
 group() {  # group NAME KINDS-CONDITION: prints "NAME rows bytes"
   sch "$(cat "$dir/events.sql")" || acc_fail "the DDL of events does not run in the scratch ClickHouse"
+  # The text of the search and its index are no bytes of the record: init counts them by themselves (config.md#search-cost).
+  { sch "ALTER TABLE bb_estimate.g DROP INDEX IF EXISTS search_text" && sch "ALTER TABLE bb_estimate.g DROP COLUMN IF EXISTS search_text"; } \
+    || acc_fail "the search column cannot be left out of the scratch table"
   rm -f "$dir/select.failed"
   { ch "$DIR" "SELECT * FROM bigbrotr.events FINAL WHERE ins >= $d0 AND ins < $d1 AND ($2) FORMAT Native" || : > "$dir/select.failed"; } \
     | sin "INSERT INTO bb_estimate.g FORMAT Native" || acc_fail "the copy of the $1 events into the scratch ClickHouse failed"
   [ ! -e "$dir/select.failed" ] || acc_fail "the SELECT of the $1 events on staging failed"
   sch "OPTIMIZE TABLE bb_estimate.g FINAL" || acc_fail "OPTIMIZE FINAL in the scratch ClickHouse failed"
-  echo "$1 $(sch "SELECT sum(rows), sum(bytes_on_disk) FROM system.parts
-    WHERE database = 'bb_estimate' AND table = 'g' AND active FORMAT TSV")"
+  stored=$(sch "SELECT sum(rows), sum(bytes_on_disk) FROM system.parts
+    WHERE database = 'bb_estimate' AND table = 'g' AND active FORMAT TSV") || acc_fail "the bytes of the $1 events cannot be read"
+  echo "$1 $stored"
   sch "DROP TABLE bb_estimate.g SYNC"
 }
 enc="kind IN (4, 13, 445, 1059, 1234, 7374, 7375, 7376, 10013, 17375, 30024, 31234)"
@@ -104,32 +109,27 @@ soc="kind IN (0, 1, 3, 5, 6, 7, 9735, 10002)"
   group social "$soc"
   group other "NOT ($enc) AND NOT ($app) AND NOT ($soc)"
 } > "$dir/stored.txt"
-total=$(ch "$DIR" "SELECT (SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
+total=$(ch "$DIR" "SELECT ((SELECT sum(bytes_on_disk) FROM system.parts WHERE database = 'bigbrotr' AND active)
+    - (SELECT sum(data_compressed_bytes) FROM system.data_skipping_indices WHERE database = 'bigbrotr' AND name = 'search_text')
+    - (SELECT sum(data_compressed_bytes) FROM system.columns WHERE database = 'bigbrotr' AND name = 'search_text'))
   / (SELECT uniqExact(id) FROM bigbrotr.events)")
 
-commit=$(sha) || exit 1
-seeds=$(git show "$commit:config/seeds.txt" 2> /dev/null | awk '/^# bytes: / { print $3, $4, $5, $6 + 0; next } !/^#/ { exit }') || seeds=""
-[ "$(echo "$seeds" | wc -l)" -eq 5 ] || acc_fail "config/seeds.txt of $commit has not five '# bytes:' lines"
-large() {  # large NAME: the bytes per event of large contents of a group; of the total, by the shares of the groups
-  echo "$seeds" | awk -v g="$1" '$1 != "total" { sum += $2 * $4 } $1 == g { own = $4 } END { printf "%.1f", g == "total" ? sum : own }'
-}
-judge() {  # judge NAME STORED INIT: prints the numbers; false when STORED is outside
-  awk -v g="$1" -v b="$2" -v high="$3" -v large="$(large "$1")" 'BEGIN {
-    low = high - large; middle = (low + high) / 2
+judge() {  # judge NAME STORED: prints the numbers; false when STORED is outside the range of init
+  init=$(jq -r --arg g "$1" '.estimate | "\(.bytes_per_event_low[$g]) \(.bytes_per_event[$g])"' "$dir/init.json")
+  awk -v g="$1" -v b="$2" -v low="${init% *}" -v high="${init#* }" 'BEGIN {
+    middle = (low + high) / 2
     printf "  %s: %.0f B per event stored, %.0f to %.0f B by init (%.3f of the middle)\n", g, b, low, high, b / middle
     exit !((b >= low && b <= high) || (b >= 0.7 * middle && b <= 1.3 * middle)) }'
 }
 echo "$ACC_NAME: init of $image; the events of the whole days of the run ($((d1 - d0)) days): $run_rows"
 bad=0
 while read -r g rows bytes; do
-  init=$(jq -r --arg g "$g" '.estimate.bytes_per_event[$g]' "$dir/init.json")
   if [ "${rows:-0}" -eq 0 ] || [ $((rows * 100)) -le "$run_rows" ]; then
     echo "  $g: ${rows:-0} events, 1% of the run or less: not checked"; continue
   fi
   echo "  $g: $rows events"
-  judge "$g" "$(awk -v b="$bytes" -v n="$rows" 'BEGIN { print b / n }')" "$init" || bad=1
+  judge "$g" "$(awk -v b="$bytes" -v n="$rows" 'BEGIN { print b / n }')" || bad=1
 done < "$dir/stored.txt"
-init=$(jq -r '.estimate.bytes_per_event.total' "$dir/init.json")
-judge total "$total" "$init" || bad=1
+judge total "$total" || bad=1
 [ "$bad" = 0 ] || acc_fail "a kind group over 1% of the events, or the total, is outside the range of init and more than 30% from its middle"
 echo "$ACC_NAME: every kind group over 1% and the total are in the range of init, or within 30% of its middle"
