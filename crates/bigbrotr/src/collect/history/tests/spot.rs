@@ -392,16 +392,20 @@ async fn walk_check_unread_covers_nothing() {
         .unwrap();
     role.hold_chain.send_replace(false);
     role.until("a later walk of 2023-11 caught W", || async {
-        asked_november(&db, w, "req").await.len() >= 2
+        let rows = asked_november(&db, w, "req").await;
+        rows.iter().any(|r| r.0 != "interrupted")
     })
     .await;
     role.stop().await;
 
+    // More than one walk can end before the grant is back.
     let rows = asked_november(&db, w, "req").await;
-    let (status, t_from, t_to, ..) = &rows[0];
-    assert_eq!(status, "interrupted");
-    assert_eq!(t_from, t_to, "covers nothing");
-    assert_eq!(rows[1].0, "inconsistent");
+    let refused = rows.iter().take_while(|r| r.0 == "interrupted").count();
+    assert!(refused > 0, "{rows:?}");
+    for (_, t_from, t_to, ..) in &rows[..refused] {
+        assert_eq!(t_from, t_to, "covers nothing");
+    }
+    assert_eq!(rows[refused].0, "inconsistent");
 }
 
 /// Whether a session waits for a lock on `wanted` that the session of `db` holds.
