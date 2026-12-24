@@ -90,7 +90,8 @@ pub(crate) fn compare(
 /// What the archive in the engines at `urls` holds of the contents that `content_max = "16KiB"` leaves out.
 fn large_content(checked: &mut Checked, urls: Urls) -> Option<LargePlan> {
     let (config, _) = checked.valid.as_ref()?;
-    let is_stored = (0..=u16::MAX).any(|k| config.kinds.level(k) == Level::Full);
+    let mut levels = config.kinds.policy().runs().map(|(_, level)| level);
+    let is_stored = levels.any(|level| level == Level::Full);
     let is_limited = config.kinds.content_max.is_some_and(|most| most <= LARGE);
     // `search` says when the engines do not answer, or cannot be named.
     let (clickhouse, postgres) = urls.ok().flatten().filter(|_| is_stored && !is_limited)?;
