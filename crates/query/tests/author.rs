@@ -12,8 +12,8 @@ mod fixture;
 use std::collections::BTreeMap;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, DeclaredRelay, FoundOn, Marker, MissingWord, OutboxReason, PresenceWord, Stored,
-    UnknownReason,
+    AuthorDoc, AuthorMarked, DeclaredRelay, FoundOn, Marker, MissingWord, OutboxReason,
+    PresenceWord, Stored, UnknownReason,
 };
 use bigbrotr_core::policy::{KindPolicy, Selector};
 use bigbrotr_core::{EventId, Kind, Level, PubKey};
@@ -1263,7 +1263,8 @@ async fn provenance_off_is_no_miss() {
         run(
             &db,
             &format!(
-                "INSERT INTO config_log (at, provenance, levels, since) VALUES ({at}, '{provenance}', '{{}}', 0)"
+                "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+                 ({at}, '{provenance}', '{{\"default\":\"full\"}}', 0)"
             ),
         )
         .await;
@@ -1493,7 +1494,8 @@ async fn parts_and_their_words() {
     let months = doc.months.iter().flatten();
     let months: Vec<(&str, u64)> = months.map(|m| (m.month.as_str(), m.events)).collect();
     assert_eq!(months, [("2026-11", 2), ("2026-12", 3)]);
-    let not_yet = ["events", "kinds", "found_on"].map(|field| (field, MissingWord::NotYet));
+    let not_yet =
+        ["events", "kinds", "found_on", "marked"].map(|field| (field, MissingWord::NotYet));
     assert_eq!(missing(&doc), not_yet);
     let before = (doc.profile, doc.follows, doc.relay_list);
 
@@ -1548,9 +1550,131 @@ async fn parts_and_their_words() {
     assert_eq!(too_broad(&e).1, ["use SQL for scans"]);
 }
 
-// Property: an author with more events than the budget reads has every part of the document but `months`, which is
-// `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a budget for all of its rows,
-// and the number of rows written here.
+// Property: the published count of an author holds each event, and beside it stands how many of the same events carry
+// each mark: 100 events, 10 of them that the author asked to delete by id or by coordinate, 2 expired and 3 replaced.
+// Marked by nothing are an event that another author asked to delete, a request that a request names, a version newer
+// than the request for its coordinate, a target that is no id, and an `expiration` that is no number. An event on a later
+// day is in no number, nor one of a kind that one-time keys sign; a request to vanish at every relay marks what is not
+// newer, and one to some relays marks nothing. With kind 5 at `meta` its count alone is not known. Source of truth:
+// docs/spec/data.md#current-state, read by hand against the events below.
+#[tokio::test]
+async fn counts_with_marks() {
+    let db = database().await;
+    let (b, id) = ([0xbb; 32], |n: u8| hex::encode([n; 32]));
+    let me = hex::encode(A);
+    // notes 1 to 85, of which 80 is named by the other author, 81 expired, 82 expired with a request, and 83 to 85 do not
+    // expire: a time to come, no number, 0
+    for n in 1..=85 {
+        let tags = match n {
+            81 | 82 => expires(ago(1)),
+            83 => expires(4_000_000_000_u64),
+            84 => expires("soon"),
+            85 => expires(0),
+            _ => TAGS.to_owned(),
+        };
+        event(&db, n, A, 1, ago(20), &tags).await;
+    }
+    // two coordinates: one of three versions, with a request between the second and the third, and one of two
+    for (n, d, days) in [
+        (90, "a", 19),
+        (91, "a", 18),
+        (92, "a", 10),
+        (93, "b", 19),
+        (94, "b", 18),
+    ] {
+        event(&db, n, A, 30_023, ago(days), &format!("[['d', '{d}']]")).await;
+    }
+    // the requests: 7 notes and the expired one by id, then the versions of `a` up to it; the last names another request
+    let named: Vec<String> = [1, 2, 3, 4, 5, 6, 7, 82]
+        .map(|n| format!("['e', '{}']", id(n)))
+        .to_vec();
+    let requests = [
+        (
+            100,
+            format!(
+                "[{}, ['e', 'x'], ['e'], ['p', '{}']]",
+                named.join(", "),
+                id(9)
+            ),
+        ),
+        (101, format!("[['a', '30023:{me}:a']]")),
+        (102, format!("[['e', '{}'], ['a', '']]", id(100))),
+    ];
+    for (n, tags) in &requests {
+        event(&db, *n, A, 5, ago(15), tags).await;
+    }
+    for n in 103..=109 {
+        event(&db, n, A, 7, ago(3), TAGS).await;
+    }
+    event(
+        &db,
+        200,
+        b,
+        5,
+        ago(5),
+        &format!("[['e', '{}'], ['a', '30023:{me}:b']]", id(80)),
+    )
+    .await;
+    // after the last closed day, and of the kinds that one-time keys sign
+    insert(&db, 201, A, 1, ago(1), &expires(ago(1)), "full", D + 1).await;
+    for (n, kind) in [(202, 445), (203, 1059)] {
+        event(&db, n, A, kind, ago(4), &expires(ago(1))).await;
+    }
+    // two authors who asked to vanish: from every relay, and from one
+    let (c, d) = ([0xcc; 32], [0xdd; 32]);
+    for (key, first, relay) in [(c, 210, "ALL_RELAYS"), (d, 220, "wss://r1.example")] {
+        event(&db, first, key, 1, ago(9), TAGS).await;
+        event(
+            &db,
+            first + 1,
+            key,
+            62,
+            ago(8),
+            &format!("[['relay', '{relay}']]"),
+        )
+        .await;
+        event(&db, first + 2, key, 1, ago(7), TAGS).await;
+    }
+    close(&db, D).await;
+    rebuild_by_author(&db).await;
+
+    let q = query(&db).await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.events.unwrap().total, 100);
+    let marked = |deletion_requested, vanish_requested, expired, replaced| AuthorMarked {
+        deletion_requested,
+        vanish_requested,
+        expired,
+        replaced,
+    };
+    assert_eq!(doc.marked, Some(marked(Some(10), Some(0), 2, 3)));
+    assert_eq!(missing(&doc), []);
+    // the note and the request itself, not the note after it
+    assert_eq!(
+        author(&q, c).await.marked,
+        Some(marked(Some(0), Some(2), 0, 0))
+    );
+    assert_eq!(
+        author(&q, d).await.marked,
+        Some(marked(Some(0), Some(0), 0, 0))
+    );
+
+    // a period with kind 5 at `meta`: a request without its tags can name any event
+    run(
+        &db,
+        "INSERT INTO config_log (at, provenance, levels, since) VALUES \
+         (now64(3), 'all', '{\"default\":\"full\",\"5\":\"meta\"}', 0)",
+    )
+    .await;
+    let doc = author(&q, A).await;
+    assert_eq!(doc.marked, Some(marked(None, Some(0), 2, 3)));
+    let words = [("marked.deletion_requested", MissingWord::NotMeasured)];
+    assert_eq!(missing(&doc), words);
+}
+
+// Property: an author with more events than the budget reads has every part of the document but `months` and `marked`,
+// which are `null` with `over_budget`; the time is in `months_with_no_time`. Source of truth: the same document with a
+// budget for all of its rows, and the number of rows written here.
 #[tokio::test]
 async fn months_over_the_budget() {
     let db = database().await;
@@ -1560,26 +1684,36 @@ async fn months_over_the_budget() {
     lists(&db, A, &[(ago(8), 1, &[1])], &[]).await;
     sessions(&db, vec![walk(1, 1, (0, start(0)), D)]).await;
     seen(&db, 1, 1, D).await;
-    close(&db, D).await;
-    rebuild_by_author(&db).await;
     run(
         &db,
         &format!(
-            "INSERT INTO by_author SELECT unhex('{}'), 1700000000 + number, 1, reinterpretAsFixedString(sipHash64(number)) \
-             FROM numbers(200000)",
-            hex::encode(&A[..8])
+            "INSERT INTO events (kind, pubkey, created_at, id, level, ins) \
+             SELECT 1, unhex('{}'), 1700000000 + number, SHA256(toString(number)), 'meta', {D} FROM numbers(200000)",
+            hex::encode(A)
         ),
     )
     .await;
+    run(
+        &db,
+        "INSERT INTO by_author SELECT substring(pubkey, 1, 8), created_at, kind, substring(id, 1, 8) FROM events \
+         WHERE level = 'meta'",
+    )
+    .await;
+    close(&db, D).await;
+    rebuild_by_author(&db).await;
     let q = query(&db).await;
     let mut whole = author(&q, A).await;
     let events: u64 = whole.months.iter().flatten().map(|m| m.events).sum();
     assert_eq!(events, 200_002);
     let mut cut = q.author(&PubKey(A), budget(100_000)).await.unwrap();
     assert_eq!(cut.months, None);
-    assert_eq!(missing(&cut), [("months", MissingWord::OverBudget)]);
+    assert_eq!(cut.marked, None);
+    let over = ["months", "marked"].map(|field| (field, MissingWord::OverBudget));
+    assert_eq!(missing(&cut), over);
     assert_eq!(outbox(&cut), ["r1 1/2"]);
+    assert_eq!(whole.marked.map(|m| (m.expired, m.replaced)), Some((0, 0)));
     whole.months = None;
+    whole.marked = None;
     whole.missing = cut.missing.clone();
     cut.as_of_ms = whole.as_of_ms;
     assert_eq!(cut, whole);

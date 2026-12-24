@@ -1,0 +1,44 @@
+{
+  "format": "bigbrotr.kinds/1",
+  "items": [
+    {
+      "kind_min": 1,
+      "kind_max": 1,
+      "name": "short text note",
+      "nip": "10",
+      "family": "note",
+      "class": "regular",
+      "level": "full",
+      "marks": [
+        "text"
+      ]
+    },
+    {
+      "kind_min": 1059,
+      "kind_max": 1059,
+      "name": "gift wrap",
+      "nip": "59",
+      "family": "message",
+      "class": "regular",
+      "level": "lean",
+      "marks": [
+        "encrypted",
+        "restricted",
+        "one_time_key"
+      ]
+    },
+    {
+      "kind_min": 30023,
+      "kind_max": 30023,
+      "name": "long-form content",
+      "nip": "23",
+      "family": "note",
+      "class": "addressable",
+      "level": "full",
+      "marks": [
+        "text"
+      ]
+    }
+  ],
+  "as_of_ms": 1796812937104
+}

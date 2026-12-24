@@ -3,7 +3,7 @@
 -- that history asks for at the cut, before the end of each of the months; each of them has begun at the cut.
 -- {cfg_skipped}: the kinds that history does not ask for, as runs (first, last). {read}: the rows of collected.sql from
 -- the first month on, a statement of its own, so that the rows of `checks` and those of `relay_day` do not add up to
--- one limit.
+-- one limit. {weighed}: those of the months whose weighted_share is asked for; it is NULL for the others.
 WITH
   toDateTime64(toDate({T:UInt16}) + 1, 3, 'UTC') AS cut,
   dictGetOrDefault('canon', 'canonical', toUInt64(relay), relay) AS canonical,
@@ -15,8 +15,16 @@ WITH
    FROM (SELECT DISTINCT x.1 AS m, makeDate(intDiv(m, 100), m % 100, 1) AS day, toUInt64(toUInt16(day)) * 86400 AS m_from,
                 toUInt64(toUInt16(addMonths(day, 1))) * 86400 AS m_to
          FROM (SELECT arrayJoin({of:Array(Tuple(UInt32, Bool, UInt16))}) AS x))) AS months,
-  arrayMin(x -> x.2, months) AS first_day,
   addMonths(arrayMax(x -> x.2, months), 1) AS last_day,
+  -- the days of relay_day that have the weights, those of the 3 months before each month; every day while not stored
+  arrayFilter(x -> has({weighed:Array(UInt32)}, x.1), months) AS weights,
+  notEmpty(weights) OR NOT stored AS has_weights,
+  if(stored, addMonths(arrayMin(x -> x.2, weights), -3), toDate(0)) AS weights_from,
+  if(stored, arrayMax(x -> x.2, weights), last_day) AS weights_to,
+  -- relay_span has the oldest event of every relay up to the cut: its step has the day, and no month was removed, which
+  -- a build after it would not find
+  (SELECT count() FROM derived_state FINAL WHERE tbl = 'relay_span' AND done_ins >= {T:UInt16}) > 0
+    AND (SELECT count() FROM prune_log WHERE what IN ('months', 'keep', 'provenance')) = 0 AS is_span_whole,
   read AS (SELECT arrayJoin(bitmapToArray(CAST(unhex(x.2) AS AggregateFunction(groupBitmap, UInt32)))) AS r, x.1 AS last
            FROM (SELECT arrayJoin({read:Array(Tuple(UInt32, String))}) AS x)),
   cov AS (
@@ -40,17 +48,17 @@ WITH
     GROUP BY r, access, method, m),
   -- of each relay with an event before the end of the last month: the month of the oldest one, and the events of the 3
   -- months before each month. relay_day grows with the age of the record, so at the current cut only these months are
-  -- read from it: relay_span has the oldest event, but not its insert day. A relay that has no event there up to the
-  -- first month is looked up in all its days: it is young, or a rebuild took its removed months from relay_span.
+  -- read from it: relay_span has the oldest event, but not its insert day. While relay_span can lack one, a relay that
+  -- has no event there up to the first month is looked up in all its days: it is young, or its events are not there.
   held AS (
     SELECT relay AS r, 1 AS is_there, min(day) AS first,
            sumMap(map(addMonths(day, 1), n, addMonths(day, 2), n, addMonths(day, 3), n)) AS before
     FROM (SELECT relay, toStartOfMonth(day) AS day, sum(n) AS n FROM relay_day FINAL
           WHERE ins <= {T:UInt16} AND day < last_day
-            AND (day >= if(stored, addMonths(first_day, -3), toDate(0))
+            AND (has_weights AND day >= weights_from AND day < weights_to
                  OR relay IN (SELECT r FROM read
                               WHERE stored AND r NOT IN (SELECT relay FROM relay_span
-                                                         WHERE first_ca < arrayMin(x -> x.4, months))))
+                                                         WHERE is_span_whole OR first_ca < arrayMin(x -> x.4, months))))
           GROUP BY relay, day HAVING n > 0
           UNION ALL
           SELECT relay, toStartOfMonth(toDate(toUInt16(least(intDiv(first_ca, 86400), 49709)))), 0 FROM relay_span
@@ -77,7 +85,7 @@ SELECT a.x.1 AS month, a.x.2 AS any_kind, a.x.3 AS kind,
          s -> if(a.x.2,
                  arrayAll(k -> arrayExists(c -> c.1 <= k.1 AND k.2 <= c.2, {cfg_skipped:Array(Tuple(UInt16, UInt16))}), s),
                  NOT arrayExists(k -> a.x.3 BETWEEN k.1 AND k.2, s)), l.covering) AS is_covered)) AS relays_covered,
-       sumIf(l.w, is_covered) / nullIf(sum(l.w), 0) AS weighted_share,
+       if(has({weighed:Array(UInt32)}, month), sumIf(l.w, is_covered) / nullIf(sum(l.w), 0), NULL) AS weighted_share,
        ifNull(relays_covered / nullIf(relays_collected, 0) < 0.8, 1) OR ifNull(weighted_share < 0.8, 0) AS low_coverage
 FROM (SELECT arrayJoin(arrayDistinct({of:Array(Tuple(UInt32, Bool, UInt16))})) AS x) AS a
 LEFT JOIN relays AS l ON l.m = a.x.1

@@ -11,6 +11,7 @@ mod doors;
 mod error;
 pub mod filter;
 mod installation;
+mod kinds;
 pub mod meta;
 pub mod missing;
 pub mod plan;
@@ -53,8 +54,9 @@ pub use coverage::{By, CoverageFilter};
 pub use cursor::Cursor;
 pub use doors::{Rest, country_code};
 pub use error::{Estimate, NoSearch, ReadError, TooBroad};
-pub use filter::{EventSort, Filter};
+pub use filter::{EventSort, Filter, MAX_LIMIT_WITH_RELAYS};
 pub use installation::{Frame, Installation};
+pub use kinds::{KindsAsk, kinds};
 pub use plan::{Path, Plan};
 pub use so_far::KindsSoFar;
 
@@ -227,10 +229,10 @@ impl Query {
         doc.page.plan = page.plan.as_str().to_owned();
         doc.matching_at_most = page.matching_at_most;
         doc.not_found = page.not_found;
-        doc.missing = self.unknown_marks(&page.items);
+        doc.missing = self.unknown_of(&page.items);
         doc.items = Some(page.items);
         doc.page.next = page.next.map(|key| Cursor::after(f, key).to_string());
-        Ok(doc)
+        Ok(self.give(doc))
     }
 
     /// The exact count of the distinct events of `f`, and of each group of `by` (docs/spec/api.md#counts); refused with
@@ -275,6 +277,10 @@ impl Query {
         path: Option<Path>,
         budget: Budget,
     ) -> Result<CountDoc, ReadError> {
+        if f.with_relays {
+            let reason = "a count has no items".to_owned();
+            return Err(invalid(vec![ProblemField::new("with", reason)]));
+        }
         let f = &Filter {
             sort: EventSort::CreatedAt,
             ..f.clone()

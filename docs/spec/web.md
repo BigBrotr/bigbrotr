@@ -535,7 +535,7 @@ Release: v0.6.
 | Money and graph | `money` | receipt amounts (unverified) (`/stats/zaps`, v0.10); the ranking ([#rank](#rank)) |
 
 - One row per question: the question in words, as a link; "the answer now", one sentence with its period; a small series of 13 months where the question has one; the change on the period before. "complete to" stands once, in the head of the page; a question whose table is behind shows its own in its row.
-- A question that this installation cannot answer says why in its row, with the words of [#states](#states): "not collected: this installation runs only the census"; "not measured by this installation: kind 5 is stored at `meta`, which does not keep the tags it needs" for the deletion requests. A question of a later release is not listed.
+- A question that this installation cannot answer says why in its row, with the words of [#states](#states): "not collected: this installation runs only the census"; "not recorded" for the spread of an installation with provenance off; "not counted yet" before the first closed day. A question with no answer now, whose number the log does not have yet (`<question>.now` in `missing`), has the same words in the place of the number, never a 0. A question of a later release is not listed.
 - The page reads one document, `GET /v1/stats` ([api.md#res-stats-index](api.md#res-stats-index)): the list of the questions, each with its name, `meaning`, `theme` (a token of the table above), `now` (the answer now, with its `change` and its `series`) and its state; a part of a row whose field is `null` is not drawn. A question with a q number enters the index with its document.
 
 <a id="stats-page"></a>**One page per question.** Every question page has the same parts in the same order:

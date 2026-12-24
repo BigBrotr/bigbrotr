@@ -1,0 +1,5 @@
+$ bigbrotr kinds --kinds 1,1059,30023
+KIND   NAME               NIP  FAMILY   CLASS        KEPT
+1      short text note    10   note     regular      full
+1059   gift wrap          59   message  regular      lean
+30023  long-form content  23   note     addressable  full

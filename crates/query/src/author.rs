@@ -9,8 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
 use bigbrotr_core::doc::{
-    AuthorDoc, AuthorEvents, AuthorFormat, DeclaredRelay, DeclaredRelayFields, FoundOn, KindEvents,
-    Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought, Stored, share,
+    AuthorDoc, AuthorEvents, AuthorFormat, AuthorMarked, DeclaredRelay, DeclaredRelayFields,
+    FoundOn, KindEvents, Marker, Missing, MissingWord, MonthEvents, OutboxReason, Profile, Sought,
+    Stored, share,
 };
 use bigbrotr_core::policy::RESTRICTED;
 use bigbrotr_core::{Kind, Level, PubKey, url};
@@ -23,6 +24,7 @@ use serde::Deserialize;
 use crate::denominator::month_name;
 use crate::doors::{Rest, USE_SQL, refused};
 use crate::error::date;
+use crate::presence::{DELETION, VANISH};
 use crate::provenance::{Days, is_in};
 use crate::walk::competes;
 use crate::{Budget, Query, ReadError};
@@ -93,12 +95,18 @@ impl Query {
         let author = Author::of(self, pubkey, rest);
         let refused = |e| refused(e, Sought::Author, Some(budget), vec![USE_SQL.to_owned()]);
         let doc = rest.within(author.document(hex::encode(pubkey.0), as_of_ms));
-        let mut doc = doc.await.map_err(refused)?;
+        let (mut doc, day) = doc.await.map_err(refused)?;
         // Last, so that a count that takes the time of the request takes it from no other part.
         match author.months(doc.one_time_key).await.map_err(refused)? {
             Ok(months) => doc.months = Some(months),
             Err(word) => doc.missing.0.push(("months".to_owned(), word)),
         }
+        let day = day.filter(|_| doc.events.is_some());
+        let marked = author.marked(day, doc.one_time_key).await;
+        let (marked, words) = marked.map_err(refused)?;
+        doc.marked = marked;
+        let words = words.into_iter().map(|(field, w)| (field.to_owned(), w));
+        doc.missing.0.extend(words);
         Ok(self.give(doc))
     }
 
@@ -147,8 +155,12 @@ impl<'a> Author<'a> {
         }
     }
 
-    /// The document without `months`.
-    async fn document(&self, pubkey: String, as_of_ms: i64) -> Result<AuthorDoc, LookupError> {
+    /// The document without `months` and `marked`, and its last closed insert day.
+    async fn document(
+        &self,
+        pubkey: String,
+        as_of_ms: i64,
+    ) -> Result<(AuthorDoc, Option<u16>), LookupError> {
         let stored = self.stored().await?;
         let one_time_key = stored.iter().all(|kind| Kind(*kind).has_one_time_key());
         let day = self.q.last_day(&TABLES, self.rest).await?.ok();
@@ -218,12 +230,13 @@ impl<'a> Author<'a> {
             .map_err(|word| missing.push(("found_on", word)))
             .ok();
 
-        Ok(AuthorDoc {
+        let doc = AuthorDoc {
             format: AuthorFormat::V1,
             pubkey,
             profile,
             kinds: events.map(|_| kinds.into_iter().map(|(k, ..)| k).collect()),
             events,
+            marked: None,
             follows,
             one_time_key,
             last: "90d".to_owned(),
@@ -242,7 +255,8 @@ impl<'a> Author<'a> {
                     .collect(),
             ),
             as_of_ms,
-        })
+        };
+        Ok((doc, day))
     }
 
     /// Why no current version of `kind` is known, for `missing`; none when the author has none.
@@ -481,6 +495,50 @@ impl<'a> Author<'a> {
             .read(&sql, "events of the author not recorded", self.rest)
             .await?;
         Ok(!found.is_empty())
+    }
+
+    /// How many events up to `day` carry each mark, and the word of each number that is not known: with no closed day, over
+    /// the budget of the request, or where the requests of a kind were stored with no tags.
+    async fn marked(
+        &self,
+        day: Option<u16>,
+        one_time_key: bool,
+    ) -> Result<(Option<AuthorMarked>, Vec<(&'static str, MissingWord)>), LookupError> {
+        let Some(day) = day else {
+            return Ok((None, vec![("marked", MissingWord::NotYet)]));
+        };
+        let sql = include_str!("../sql/author_marks.sql")
+            .replace("{P}", &self.key)
+            .replace("{T}", &day.to_string())
+            .replace("{W}", if one_time_key { "1" } else { "0" });
+        let reads = async {
+            let rows: Vec<(u64, u64, u64, u64)> =
+                self.q.read(&sql, "marks of the author", self.rest).await?;
+            Ok((rows, self.q.periods(self.rest).await?))
+        };
+        let (rows, periods) = match self.rest.within(reads).await {
+            Err(e) if e.limit().is_some() => {
+                return Ok((None, vec![("marked", MissingWord::OverBudget)]));
+            }
+            reads => reads?,
+        };
+        let (deleted, vanished, expired, replaced) = rows.first().copied().unwrap_or_default();
+        let mut words = Vec::new();
+        // One request without its tags can name any of the events, so the count would be too low.
+        let mut known = |field, kind, n| {
+            let is_known = self.q.has_tags(kind, &periods);
+            if !is_known {
+                words.push((field, self.q.not_known(kind)));
+            }
+            is_known.then_some(n)
+        };
+        let marked = AuthorMarked {
+            deletion_requested: known("marked.deletion_requested", DELETION, deleted),
+            vanish_requested: known("marked.vanish_requested", VANISH, vanished),
+            expired,
+            replaced,
+        };
+        Ok((Some(marked), words))
     }
 
     /// The events per month of `created_at`, or why no count would be exact: it does not fit the request, or

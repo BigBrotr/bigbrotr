@@ -1,6 +1,7 @@
 //! The text of `query` (docs/spec/cli.md#author-coverage-query): a page of `bigbrotr.events/1`, and `bigbrotr.count/1`.
 //! The content is stranger text: it passes `inert`, one line for an event.
 
+use std::collections::HashSet;
 use std::fmt::Write;
 
 use bigbrotr_core::doc::{CountBasis, CountDoc, CountGroup, EventsDoc, GroupBy, thousands};
@@ -8,43 +9,63 @@ use bigbrotr_core::time::{AFTER_9999, created};
 
 use super::event::content;
 use super::form::{Columns, DASH, Listing, count as number, or_dash, second, table, word};
+use super::inert::inert;
+use super::screen::{WIDTH, words};
 use crate::cli::Style;
 
-/// One row per event, by arrival with the time at which it arrived here; `--quiet` prints the ids alone. A page of a
+/// One row per event, by arrival with the time at which it arrived here, and with `--with relays` the number of its
+/// relays; `--quiet` prints the ids alone. A page of a
 /// filter with ids or coordinates ends with how many of them are not stored: `--json` names them. `limit`: of the page.
 pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut Listing) -> String {
     let mut s = String::new();
     let items = doc.items.as_deref().unwrap_or_default();
     if style.quiet {
         for item in items {
-            let _ = writeln!(s, "{}", item.event.id);
+            let _ = writeln!(s, "{}", inert(&item.event.id));
         }
         return s;
     }
     let by_arrival = items.iter().any(|i| i.arrived_ms.is_some());
+    let with_relays = items.iter().any(|i| i.relays.is_some());
     let rows: Vec<Vec<String>> = items
         .iter()
         .map(|i| {
-            let mut row = vec![
-                created(i.event.created_at),
-                i.event.kind.to_string(),
-                word(&i.level),
-                or_dash(i.event.content.as_deref(), |text| content(text, style)),
-            ];
+            let created = created(i.event.created_at);
+            let mut row = vec![created, i.event.kind.to_string(), word(&i.level)];
             if by_arrival {
                 row.insert(0, or_dash(i.arrived_ms, second));
             }
+            if let Some(relays) = &i.relays {
+                row.push(or_dash(relays.as_deref(), |seen| {
+                    // a relay has a row for each method
+                    let relays: HashSet<&str> = seen.iter().map(|s| s.relay.as_str()).collect();
+                    relays.len().to_string()
+                }));
+            }
+            row.push(or_dash(i.event.content.as_deref(), |text| {
+                content(text, style)
+            }));
             row
         })
         .collect();
-    let header = ["ARRIVED (UTC)", "CREATED (UTC)", "KIND", "LEVEL", "CONTENT"];
     // A page that found no event has no row to align, so the first page with one prints the header.
     if !rows.is_empty() {
+        let at = usize::from(by_arrival);
+        let mut header = vec!["CREATED (UTC)", "KIND", "LEVEL"];
+        let mut right = vec![1 + at];
+        if by_arrival {
+            header.insert(0, "ARRIVED (UTC)");
+        }
+        if with_relays {
+            right.push(header.len());
+            header.push("RELAYS");
+        }
+        header.push("CONTENT");
         let columns = Columns {
-            header: &header[usize::from(!by_arrival)..],
-            right: &[1 + usize::from(by_arrival)],
+            header: &header,
+            right: &right,
             from: &[],
-            cut: Some(3 + usize::from(by_arrival)),
+            cut: Some(header.len() - 1),
         };
         listing.rows(&mut s, style, &columns, &rows);
     }
@@ -58,7 +79,9 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
             skipped(&doc.skipped_kinds)
         );
     } else if let Some(short) = short(doc, limit) {
-        let _ = writeln!(s, "{short}");
+        for line in words(&short, WIDTH) {
+            let _ = writeln!(s, "{line}");
+        }
     } else if listing.first() && doc.page.next.is_some() {
         let _ = writeln!(s, "no events in this part of the walk; it goes on");
     } else if listing.first() {
@@ -85,20 +108,24 @@ pub(crate) fn events(doc: &EventsDoc, limit: u16, style: &Style, listing: &mut L
 }
 
 /// What a list of the newest events leaves out: the events dated after now, counted in `doc`, and how to see them from
-/// `since`. `None` without one.
-pub(crate) fn later(doc: &CountDoc, since: Option<u64>) -> Option<String> {
+/// `since`, in the lines of a terminal. `None` without one.
+pub(crate) fn later(doc: &CountDoc, since: Option<u64>, style: &Style) -> Option<String> {
     let n = doc.count.filter(|n| *n > 0)?;
     let (events, them) = if n == 1 {
         ("event is", "it")
     } else {
         ("events are", "them")
     };
-    Some(format!(
+    let said = format!(
         "{} {events} dated later than now and not in this list; --since {} --until {} shows {them}",
         thousands(n),
         since?,
         u64::MAX
-    ))
+    );
+    Some(match style.tty {
+        true => words(&said, WIDTH).join("\n"),
+        false => said,
+    })
 }
 
 /// What a page says that its budget ended before it had `limit` events; `None` for any other page.
@@ -200,6 +227,10 @@ mod tests {
         .unwrap()
     }
 
+    fn show(doc: &EventsDoc, style: &Style) -> String {
+        events(doc, 2, style, &mut Listing::default())
+    }
+
     fn item(id: &str, content: &str) -> serde_json::Value {
         json!({
             "event": { "id": id, "pubkey": "ab", "created_at": 1_795_874_591, "kind": 1, "tags": [],
@@ -215,7 +246,6 @@ mod tests {
     // truth: docs/spec/cli.md#author-coverage-query (`not found`) and docs/spec/api.md#res-events (null `items`).
     #[test]
     fn what_a_page_says() {
-        let show = |doc: &EventsDoc, style: &Style| events(doc, 2, style, &mut Listing::default());
         let cursor = "x".repeat(300);
         let doc = page(
             json!([item("e1", "gm")]),
@@ -253,7 +283,8 @@ mod tests {
             &TTY,
         );
         let where_ended = "down to 2026-11-28 14:03:11, where the budget of the request ended; the walk goes on\n";
-        assert_eq!(none, format!("no events {where_ended}next: --cursor abc\n"));
+        let lines = where_ended.replace("ended; ", "ended;\n");
+        assert_eq!(none, format!("no events {lines}next: --cursor abc\n"));
         let one = page(json!([item("e1", "gm")]), &[], Some("abc"));
         assert_eq!(super::short(&ended(one.clone(), 1_795_874_591), 1), None);
         let there = super::short(&ended(one.clone(), 1_795_874_591), 2);
@@ -269,6 +300,38 @@ mod tests {
         assert_eq!(walks, goes_on);
         let skipped = "—  no kind of this filter is stored (kind 4, 1059)\n";
         assert_eq!(show(&page(json!(null), &[], None), &TTY), skipped);
+    }
+
+    // Property: with `--with relays` each row has the number of the relays of its event before the content, a relay with
+    // two methods once, `0` for none and `—` where it is not recorded, also in a pipe; without it no column is there.
+    // Source of truth: docs/spec/cli.md#author-coverage-query, written by hand.
+    #[test]
+    fn a_page_with_its_relays() {
+        let seen = |relays: serde_json::Value| {
+            let mut item = item("e1", "gm");
+            item["relays"] = relays;
+            item
+        };
+        let on = |relay: &str, method: &str| json!({ "relay": relay, "method": method, "first_seen_ms": 5 });
+        let both = json!([
+            on("wss://a.example", "live"),
+            on("wss://a.example", "req"),
+            on("wss://b.example", "neg")
+        ]);
+        let doc = page(
+            json!([seen(both), seen(json!([])), seen(json!(null))]),
+            &[],
+            None,
+        );
+        let want = "CREATED (UTC)        KIND  LEVEL  RELAYS  CONTENT\n\
+                    2026-11-28 14:03:11     1  full        2  gm\n\
+                    2026-11-28 14:03:11     1  full        0  gm\n\
+                    2026-11-28 14:03:11     1  full        —  gm\n";
+        assert_eq!(show(&doc, &TTY), want);
+        let pipe = Style { tty: false, ..TTY };
+        let rows = |relays: &str| format!("2026-11-28 14:03:11\t1\tfull\t{relays}\tgm\n");
+        assert_eq!(show(&doc, &pipe), ["2", "0", "—"].map(rows).concat());
+        assert!(!show(&page(json!([item("e1", "gm")]), &[], None), &TTY).contains("RELAYS"));
     }
 
     // Property: `--count` prints the bare number in a pipe; with every kind of the filter at `skip` there is no number,

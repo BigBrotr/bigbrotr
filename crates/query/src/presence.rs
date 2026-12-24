@@ -195,7 +195,7 @@ impl Query {
         Ok(())
     }
 
-    async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
+    pub(crate) async fn periods(&self, rest: Rest) -> Result<Periods, LookupError> {
         let sql = Periods::sql();
         let rows = self.read(&sql, "levels of the periods", rest).await?;
         self.periods_of(rows).await.map_err(LookupError::Store)
@@ -414,7 +414,7 @@ impl Query {
     }
 
     /// The marks that are `null` in some item of a page, with the reason that they share.
-    pub(crate) fn unknown_marks(&self, items: &[EventItem]) -> Missing {
+    pub(crate) fn unknown_of(&self, items: &[EventItem]) -> Missing {
         let mut missing = Missing::default();
         for (field, kind, is_null) in [
             (
@@ -431,6 +431,10 @@ impl Query {
             if is_null {
                 missing.0.push((field.to_owned(), self.not_known(kind)));
             }
+        }
+        if items.iter().any(|i| i.relays == Some(None)) {
+            let field = "items.relays".to_owned();
+            missing.0.push((field, MissingWord::NotRecorded));
         }
         missing
     }
