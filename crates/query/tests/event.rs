@@ -442,13 +442,10 @@ async fn kinds_with_no_tags() {
             ]),
             [false, false, true],
         ),
+        // the marked events alone lost their tags
         (
-            pruned(&[(
-                "level",
-                r#"{"marked":true,"to":"meta","day":20808}"#,
-                "done",
-            )]),
-            [false, true, true],
+            pruned(&[("level", r#"{"marked":true,"to":"meta"}"#, "done")]),
+            [true; 3],
         ),
     ] {
         run(&db, &sql).await;

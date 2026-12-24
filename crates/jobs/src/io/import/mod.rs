@@ -611,6 +611,10 @@ impl<'s> Work<'s> {
                 }),
                 Source::File(..) => None,
             },
+            not_read: match source {
+                Source::Folder(export) => export.not_read(),
+                Source::File(..) => Vec::new(),
+            },
         };
         self.write_report(&report)?;
         self.progress.report = Some(report.clone());

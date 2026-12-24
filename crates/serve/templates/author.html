@@ -112,16 +112,18 @@
   {%- endif %}</div>
 </section>
 </div>
-{%- if let Some(c) = doc.counts %}
+{%- if doc.counts.is_some() || doc.rank.is_some() %}
 <section class="block" id="rank" aria-labelledby="h-rank">
   <div class="head"><h2 id="h-rank">Rank and counts</h2><span class="aside">measured counts first; the rank is an opinion of the seeds</span></div>
-  <div class="figs" role="group" aria-label="Measured counts"><div><p class="fig-label">Followers</p><p class="fig-num">{{ self.counted(c, "followers") }}</p><p class="fig-sub">current kind <span class="d">3</span> lists</p></div><div><p class="fig-label">Muted by</p><p class="fig-num">{{ self.counted(c, "muted_by") }}</p><p class="fig-sub">current public kind <span class="d">10000</span> lists</p></div><div><p class="fig-label">Reports received</p><p class="fig-num">{{ self.counted(c, "reports_recd") }}</p><p class="fig-sub">{{ self.counted(c, "reports_sent") }} sent&nbsp;· kind <span class="d">1984</span></p></div><div><p class="fig-label">Notes</p><p class="fig-num">{{ self.counted(c, "notes") }}</p><p class="fig-sub">every kind <span class="d">1</span></p></div></div>
-  <dl class="facts"><dt>replies</dt><dd>{{ self.counted(c, "replies") }}<span class="note">the notes that answer another event</span></dd><dt>reactions received</dt><dd>{{ self.counted(c, "reactions_recd") }}<span class="note">kind <span class="d">7</span></span></dd>{% if let Some(first) = c.first_created_at %}<dt>first event</dt><dd>{{ self.at(first) }}</dd>{% endif %}<dt>counted to</dt><dd><span class="d nowrap">{{ c.as_of }}</span></dd></dl>
+  {%- if let Some(c) = doc.counts %}
+  <div class="figs" role="group" aria-label="Measured counts"><div><p class="fig-label">Followers</p><p class="fig-num">{{ self.counted(c, "followers") }}</p><p class="fig-sub">lists of <a href="{{ self.naming("3") }}">kind <span class="d">3</span></a>, the last one of each key</p></div><div><p class="fig-label">Muted by</p><p class="fig-num">{{ self.counted(c, "muted_by") }}</p><p class="fig-sub">public lists of <a href="{{ self.naming("10000") }}">kind <span class="d">10000</span></a></p></div><div><p class="fig-label">Reports received</p><p class="fig-num">{{ self.counted(c, "reports_recd") }}</p><p class="fig-sub">{{ self.own(c, "reports_sent", "1984") }} sent&nbsp;· <a href="{{ self.naming("1984") }}">kind <span class="d">1984</span></a></p></div><div><p class="fig-label">Notes</p><p class="fig-num">{{ self.own(c, "notes", "1") }}</p><p class="fig-sub">every kind <span class="d">1</span></p></div></div>
+  <dl class="facts"><dt>replies</dt><dd>{{ self.counted(c, "replies") }}<span class="note">the notes that answer another event</span></dd><dt>reactions received</dt><dd>{{ self.counted(c, "reactions_recd") }}<span class="note"><a href="{{ self.naming("7") }}">kind <span class="d">7</span></a></span></dd>{% if let Some(first) = c.first_created_at %}<dt>first event</dt><dd>{{ self.at(first) }}</dd>{% endif %}<dt>counted to</dt><dd><span class="d nowrap">{{ c.as_of }}</span></dd></dl>
+  {%- endif %}
   {%- if let Some(r) = doc.rank %}
   <h3 class="sub-h">Rank of run {{ fmt::number(r.run.run) }}</h3>
   <div class="figs n3" role="group" aria-label="Rank of the newest converged run"><div><p class="fig-label">Rank</p><p class="fig-num"><span class="d">{{ r.rank }}</span><span class="unit">&nbsp;of&nbsp;<span class="d">100</span></span></p></div><div><p class="fig-label">Position</p><p class="fig-num">{{ fmt::number(r.position) }}</p><p class="fig-sub">of {{ fmt::number(r.run.nodes) }} nodes</p></div><div><p class="fig-label">Score</p><p class="fig-num"><span class="d">{{ self.score(r.score) }}</span></p><p class="fig-sub">personalized PageRank</p></div></div>
   <p class="say">Run {{ fmt::number(r.run.run) }}&nbsp;· counted to <span class="d nowrap">{{ r.run.as_of }}</span>&nbsp;· seeds: {{ fmt::number(r.run.seeds.len()) }} {% if r.run.seeds.len() == 1 %}key{% else %}keys{% endif %}&nbsp;· hash {{ self.hash(r.run) }}&nbsp;· {{ fmt::number(r.run.nodes) }} nodes&nbsp;· {{ fmt::number(r.run.listed) }} with a stored list&nbsp;· {{ fmt::number(r.run.dangling) }} with no out-edge&nbsp;· {{ fmt::number(r.run.edges) }} edges&nbsp;· {{ fmt::number(r.run.passes) }} passes&nbsp;· {% if r.run.converged %}converged{% else %}not converged{% endif %}.</p>
-  <details class="fold"><summary>The seeds</summary><div class="fold-b"><ul class="found">{% for npub in r.run.seeds %}<li><a href="/authors/{{ npub }}"><span class="id">{{ npub }}</span></a></li>{% endfor %}</ul></div></details>
+  <details class="fold"><summary>The seeds</summary><div class="fold-b"><ul class="found">{% for npub in r.run.seeds %}<li><span class="id">{{ npub }}</span></li>{% endfor %}</ul></div></details>
   <p class="say"><b>An opinion from the point of view of these seeds.</b> The rank says how close this key is to the seeds in the follow lists that this installation stored; the counts above are measured.</p>
   {%- else %}
   <h3 class="sub-h">Rank</h3>
@@ -131,7 +133,7 @@
 {%- endif %}
 {%- if let Some(f) = self.follows() %}
 <section class="block" id="follows" aria-labelledby="h-follows">
-  <div class="head"><h2 id="h-follows">Follows gained and lost</h2><span class="aside">since <span class="d nowrap">{{ f.since }}</span></span></div>
+  <div class="head"><h2 id="h-follows">Followers gained and lost</h2><span class="aside">since <span class="d nowrap">{{ f.since }}</span></span></div>
   <div class="figs n2" role="group" aria-label="Followers since {{ f.since }}"><div><p class="fig-label">Followers gained</p><p class="fig-num">{{ fmt::number(f.gained) }}</p></div><div><p class="fig-label">Followers lost</p><p class="fig-num">{{ fmt::number(f.lost) }}</p></div></div>
   <p class="say">Only the follow lists this installation stored: a list version that no collected relay served is not seen, so a change in it is not counted.</p>
 </section>

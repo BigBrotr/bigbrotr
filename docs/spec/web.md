@@ -477,8 +477,8 @@ Line 1 is `relay_list`. Line 2 is `found_on` and the field of q-142. Line 3 is `
 | What is kept of this key | the words below | `kinds`; `levels` in the periods of `collect` and `[identity]` of `/v1/meta` | v0.4 |
 | Activity | events per month by `created_at` | `months` (`by_author`) | v0.4 |
 | Profile | the "about" text, the date of the profile version and the number of stored versions | `profile` (`events`) | v0.4 |
-| Rank and counts (v0.10) | the measured counts first: followers, muted by, reports received and sent, notes, replies, reactions received, first `created_at`, the cut; then the rank (0 to 100), its position and score, with the run line (cut, seeds and their hash, nodes, with a stored list, with no out-edge, edges, passes, converged; [statistics.md#rank](statistics.md#rank)) and the sentence "an opinion from the point of view of these seeds"; "no ranking: set [rank] seeds, for example your own key", "no converged run yet", "the follow graph is over the memory bound" or "not in the follow graph" in place of a rank; the counts stay | `counts`, `rank` (`author_counts`, `mutes`, `rank`, `rank_runs`) | v0.10 |
-| Follows gained and lost (v0.10) | followers gained and lost in the last 30 days, with "only the follow lists this installation stored" | `follows_change` (`list_span`) | v0.10 |
+| Rank and counts (v0.10) | the measured counts first: followers, muted by, reports received and sent, notes, replies, reactions received, first `created_at`, the cut; then the rank (0 to 100), its position and score, with the run line (cut, seeds and their hash, nodes, with a stored list, with no out-edge, edges, passes, converged; [statistics.md#rank](statistics.md#rank)) and the sentence "an opinion from the point of view of these seeds"; "no ranking: set [rank] seeds, for example your own key", "no converged run yet", "the follow graph is over the memory bound" or "not in the follow graph" in place of a rank; the counts stay. A count that is not known says why in place of its number: `not yet: after the next closed day` for the own events of a key that is stored since today, never 0. The notes and the reports sent lead to the list of these events; beside a count of what others wrote stands the link to the list of the events that name the key, with the older versions of a list too. A seed is a text: this installation can hold no event of it | `counts`, `rank` (`author_counts`, `list_span`, `rank`, `rank_runs`) | v0.10 |
+| Followers gained and lost (v0.10) | followers gained and lost in the last 30 days, with "only the follow lists this installation stored" | `follows_change` (`list_span`) | v0.10 |
 
 "declared since" is `declared_since` of an item of `relay_list`; the first insert day is `first_insert_day` of an item of `found_on` (a day, not an instant: the table keeps no first-seen time per author and relay). Two blocks are reads of the statistics plan (#2285) with a cap, and say how many they counted: the relays per event of 90 days (q-142: the latest 2,000 events of the window) and the deletion requests (q-143: the latest 20 requests). Fields provisional: their names in the author document. A column or a block whose field does not exist is not drawn.
 
@@ -883,7 +883,7 @@ Release: v0.6.
 | Login with token, signed cookie | 150 |
 | Search on the event list (v0.9) | 100 |
 | Analytics pages and relay blocks (v0.8) | 350 |
-| Reach, zaps, rank and counts block, follows gained and lost, ranking page (v0.10) | 300 |
+| Reach, zaps, rank and counts block, followers gained and lost, ranking page (v0.10) | 300 |
 
 The sum is about 5,450 lines; about 4,700 at v0.6 (estimate).
 

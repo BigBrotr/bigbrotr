@@ -148,8 +148,16 @@ const _: () = assert!(STEP_ROWS * WEIGHT_MIN > FILE_BYTES + WEIGHT_MIN);
 const SPAN_IDS: u64 = 500_000;
 
 impl Source {
-    /// The table of the record that the rows come from.
+    /// The table that the rows come from.
     pub(super) fn stored(&self) -> &'static str {
+        match self.table.name {
+            "follows" | "follow_span" => "list_span",
+            _ => self.name(),
+        }
+    }
+
+    /// The name of its files, with no folder.
+    fn name(&self) -> &'static str {
         let name = self.table.name;
         name.rsplit_once('/').map_or(name, |(_, last)| last)
     }
@@ -191,7 +199,7 @@ impl Source {
             .fill(include_str!("sql/files.sql"), select, form, "1")
             .replace("{{first}}", &self.texts("min"))
             .replace("{{last}}", &self.texts("max"));
-        let kind = format!("export.{}.files", self.stored());
+        let kind = format!("export.{}.files", self.name());
         let (mut files, mut before) = (Vec::<Rows>::new(), 0_u64);
         loop {
             let after = files
@@ -291,7 +299,8 @@ impl Source {
         form: Form,
     ) -> Result<u64, Error> {
         let sql = self.fill(
-            "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}}",
+            // A count of a whole partition reads no row, and its estimate has none.
+            "EXPLAIN ESTIMATE SELECT count() FROM (\n{{rows}}\n) WHERE {{only}} SETTINGS optimize_use_implicit_projections = 0",
             select,
             form,
             "1",

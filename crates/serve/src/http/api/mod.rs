@@ -7,6 +7,7 @@ pub(crate) mod events;
 mod given;
 mod index;
 mod installation;
+mod rank;
 mod relays;
 mod stats;
 
@@ -26,6 +27,7 @@ pub fn api() -> Routes {
     let routes = events::routes(routes);
     let routes = relays::routes(routes);
     let routes = authors::routes(routes);
+    let routes = rank::routes(routes);
     let routes = coverage::routes(routes);
     let routes = stats::routes(routes);
     installation::routes(routes)

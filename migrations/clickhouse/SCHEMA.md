@@ -685,7 +685,7 @@ Which author followed which key, from when to when: one row per unbroken run of 
 
 Answers: Who followed a key, and from when to when?
 
-Cost: seconds on a large record: a filter on a key reads every row; bigbrotr.follow_span is sorted by target.
+Cost: seconds on a large record: a filter on a key reads every row; bigbrotr.list_span is sorted by kind and target.
 
 ```sql
 SELECT count() AS followers FROM bb.follow_span WHERE followed = '74b5e5ee60b911b3e732c05bad4e1188179bd4ee88d801d71c043fb8d46e9742' AND t_to IS NULL
@@ -1048,7 +1048,7 @@ SELECT pubkey, position, rank, score, followers, run, as_of FROM bb.rank WHERE p
 | reactions_recd | UInt64 | Kind 7 events of other authors whose last p tag is the key. |
 | reports_recd | UInt64 | Kind 1984 events of other authors that name the key. |
 | reports_sent | UInt64 | Kind 1984 events of the key. |
-| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key; NULL when none is stored. |
+| first_created_at | Nullable(UInt64) | Smallest created_at of the events of the key, those of the kinds 445 and 1059 left out; NULL when none is stored. |
 | run | UInt32 | The run, and with the columns after it what bb.rank_runs says of it. |
 | as_of | Nullable(Date) | The cut of the graph and of the counts: the last insert day in them, UTC. |
 | started | DateTime64(3) | Start of the computation, UTC milliseconds. |

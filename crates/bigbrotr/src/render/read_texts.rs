@@ -3,9 +3,9 @@
 use bigbrotr_core::PubKey;
 use bigbrotr_core::doc::{
     ArrivalSpreadDoc, AuthorDoc, AuthorVolumeDoc, AuthorsDoc, CitedDoc, CoverageDoc,
-    DeletionComplianceDoc, DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc,
-    RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc, StatsDelayDoc,
-    StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
+    DeletionComplianceDoc, DeletionsDoc, EventsDoc, KindsDoc, NoHolderLeftDoc, OverlapDoc, RankDoc,
+    RankEstimateDoc, RelayReachDoc, ReplicationDoc, SelectiveAbsenceDoc, SpotChecksDoc,
+    StatsDelayDoc, StatsEventsDoc, StatsIndexDoc, StatsRelayDoc, StatsSummaryDoc,
 };
 use bigbrotr_core::nip19::{Input, encode};
 use serde::Serialize;
@@ -17,7 +17,7 @@ use super::form::Listing;
 use super::screen::{WIDTH, width};
 use super::screens::{PIPE, Reference, TTY};
 use super::stats::Paged;
-use super::{author, coverage, kinds, query, stats};
+use super::{author, coverage, kinds, query, rank, stats};
 use crate::cli::Style;
 
 fn of_author(doc: &AuthorDoc, style: &Style) -> String {
@@ -31,6 +31,10 @@ fn of_author(doc: &AuthorDoc, style: &Style) -> String {
 
 fn of_events(doc: &EventsDoc, style: &Style) -> String {
     query::events(doc, 100, style, &mut Listing::default())
+}
+
+fn of_rank(doc: &RankDoc, style: &Style) -> String {
+    rank::rank(doc, style, &mut Listing::default())
 }
 
 fn of_coverage(doc: &CoverageDoc, style: &Style) -> String {
@@ -106,6 +110,8 @@ fn text_renders_from_document() {
     );
     same("stats cited", &golden::<CitedDoc>("stats.cited"), page);
     same("stats delay", &golden::<StatsDelayDoc>("stats.delay"), page);
+    same("rank", &golden("rank"), of_rank);
+    same("rank --from", &golden("rank_estimate"), rank::estimate);
     same("kinds", &golden("kinds"), kinds::kinds);
     same(
         "stats deletions",
@@ -168,6 +174,57 @@ fn by_relay() -> CoverageDoc {
     })
 }
 
+// Property (`render::v010_words`): the author text keeps its measured counts whatever the state of the ranking, says that
+// only the stored lists count, and has the words of the state in place of a rank; a count that is not known is on the
+// line of its word and is no 0. Source of truth: the sentences of docs/spec/web.md#states, and the document.
+#[test]
+fn v010_words() {
+    let shown = |state: &str| {
+        let doc: AuthorDoc = changed("author", |doc| {
+            (doc["rank"], doc["rank_state"]) = (Value::Null, state.into());
+            doc["counts"]["muted_by"] = Value::Null;
+            doc["missing"]["counts.muted_by"] = "not_collected".into();
+        });
+        of_author(&doc, &TTY)
+    };
+    for (state, words) in [
+        (
+            "no_seeds",
+            "no ranking: set [rank] seeds, for example your own key",
+        ),
+        ("no_converged_run", "no converged run yet"),
+        (
+            "over_memory_bound",
+            "the follow graph is over the memory bound",
+        ),
+        ("not_in_graph", "not in the follow graph"),
+    ] {
+        let text = shown(state);
+        assert!(text.contains(&format!("rank       {words}\n")), "{text}");
+        for part in [
+            "1,873 followers",
+            "1,203 notes, 101 of them replies",
+            "41 gained · 9 lost since 2026-11-09",
+            "only the kind 3 versions this installation stored count",
+            "counts.muted by: not collected",
+        ] {
+            assert!(text.contains(part), "{part}: {text}");
+        }
+        assert!(
+            !text.contains("mutes") && !text.contains("of 100"),
+            "{text}"
+        );
+    }
+    let text = of_author(&golden("author"), &TTY);
+    for part in [
+        "25 of 100 · position 20,518",
+        "point of view of 10 seeds",
+        "run 412 of insert day 2026-12-09",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+}
+
 /// The screens of the read commands, most of them from the documents of docs/spec/api.md.
 pub(crate) fn references() -> Vec<Reference> {
     fn of<D: Paged + Serialize + DeserializeOwned + 'static>(
@@ -206,6 +263,7 @@ pub(crate) fn references() -> Vec<Reference> {
     });
     let one_time: AuthorDoc = changed("author", |doc| {
         for key in [
+            "counts",
             "profile",
             "events",
             "marked",
@@ -217,8 +275,11 @@ pub(crate) fn references() -> Vec<Reference> {
         ] {
             doc[key] = Value::Null;
         }
-        (doc["rank"], doc["follows_change"], doc["one_time_key"]) =
-            (Value::Null, Value::Null, true.into());
+        (doc["rank"], doc["rank_state"]) = (Value::Null, "not_in_graph".into());
+        (doc["follows_change"], doc["one_time_key"]) = (Value::Null, true.into());
+        let unknown = "not_measured";
+        doc["missing"] =
+            json!({ "found_on": unknown, "counts": unknown, "follows_change": unknown });
     });
     // the budget ended after one event
     let mut short = events_page();
@@ -238,6 +299,10 @@ pub(crate) fn references() -> Vec<Reference> {
         (doc["items"], doc["next"]) = (json!([]), Value::Null);
         doc["not_stored"] = json!([{ "month": "2026-11", "recipe": 13 }]);
     });
+    let from = "npub180cvv07tjdrrgpa0j7j7tmnyl2yr6yr7l8j4s3evf6u64th6gkwsyjh6w6";
+    let no_seeds: AuthorDoc = changed("author", |doc| {
+        (doc["rank"], doc["rank_state"]) = (Value::Null, "no_seeds".into());
+    });
     let one_spread: ArrivalSpreadDoc = changed("stats.arrival_spread", |doc| {
         let items = doc["items"].as_array_mut().unwrap();
         items.retain(|item| item["k_band"] == 50);
@@ -251,6 +316,19 @@ pub(crate) fn references() -> Vec<Reference> {
         doc["missing"] = json!({ "items": "not_measured" });
     });
     vec![
+        Reference::new("rank/rank", "bigbrotr rank", &golden("rank"), of_rank),
+        Reference::new(
+            "rank/from",
+            format!("bigbrotr rank --from {from}"),
+            &golden::<RankEstimateDoc>("rank_estimate"),
+            rank::estimate,
+        ),
+        Reference::new(
+            "author/no-seeds",
+            format!("bigbrotr author {npub}"),
+            &no_seeds,
+            of_author,
+        ),
         Reference::new(
             "stats/rebuilding",
             "bigbrotr stats replication --since 2026-09 --until 2026-11",

@@ -24,7 +24,7 @@ use crate::{Budget, Query, ReadError, TooBroad, from_lookup};
 pub(crate) const USE_SQL: &str = "use SQL for scans";
 
 /// The limits of SQL, those of the profile `bb_reader`: no row limit, and its `max_execution_time`.
-const SQL: Budget = Budget {
+pub(crate) const SQL: Budget = Budget {
     max_rows_to_read: u64::MAX,
     max_time: Duration::from_secs(600),
 };
@@ -357,7 +357,7 @@ fn late(what: &str) -> LookupError {
     unread(what, clickhouse::error::Error::TimedOut)
 }
 
-fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
+pub(crate) fn unread(what: &str, source: clickhouse::error::Error) -> LookupError {
     LookupError::Store(bigbrotr_store::Error::ClickHouse {
         at: format!("read {what}"),
         source,

@@ -9,7 +9,7 @@ use axum::extract::{Path, State};
 use axum::response::{IntoResponse, Redirect, Response};
 use bigbrotr_core::doc::{
     AuthorCounts, AuthorDoc, AuthorRankRun, DeclaredRelay, EventsDoc, FollowsChange, FoundOn,
-    KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile, RankState, Stored,
+    KindEvents, Marker, MissingWord, MonthEvents, OutboxReason, Profile, Stored,
 };
 use bigbrotr_core::nip19::{self, Input};
 use bigbrotr_core::time::created_day;
@@ -361,16 +361,34 @@ impl<'a> AuthorPage<'a> {
         state::value(value.map(fmt::number), &path, &self.doc.missing)
     }
 
+    /// `counted` of the events of `kind` that the key signed, a link to their list.
+    fn own(&self, counts: &AuthorCounts, field: &str, kind: &str) -> Html {
+        #[derive(Template)]
+        #[template(ext = "html", source = r#"<a href="{{ href }}">{{ count }}</a>"#)]
+        struct Listed {
+            href: String,
+            count: Html,
+        }
+        let count = self.counted(counts, field);
+        if state::word(&format!("counts.{field}"), &self.doc.missing).is_some() {
+            return count;
+        }
+        let own = ("authors".to_owned(), self.person.npub.clone());
+        let href = Address(vec![own]).to("/events", &[], &[("kinds", kind)]);
+        Html::of(&Listed { href, count })
+    }
+
+    /// The list of the events of `kind` that name the key: each stored version of a list, those of now with those before.
+    fn naming(&self, kind: &str) -> String {
+        Address::default().to("/events", &[], &[("kinds", kind), ("#p", &self.doc.pubkey)])
+    }
+
     /// Why there is no rank.
     fn no_rank(&self) -> Html {
-        let words = match self.doc.rank_state {
-            Some(RankState::NoSeeds) => "no ranking: set [rank] seeds, for example your own key",
-            Some(RankState::NoConvergedRun) => "no converged run yet",
-            Some(RankState::OverTheMemoryBound) => "the follow graph is over the memory bound",
-            Some(RankState::NotInTheGraph) => "not in the follow graph",
-            None => return self.missing("rank"),
-        };
-        state::unknown(words)
+        match self.doc.rank_state {
+            Some(state) => state::unknown(state.sentence()),
+            None => self.missing("rank"),
+        }
     }
 
     /// `3.10e-6`.
@@ -493,6 +511,16 @@ fn absent(doc: &AuthorDoc, has_months: bool) -> Vec<String> {
             doc.found_on.is_some(),
         ),
         ("its events per month", "months", doc.months.is_some()),
+        (
+            "its followers and other counts",
+            "counts",
+            doc.counts.is_some(),
+        ),
+        (
+            "the followers that it gained and lost",
+            "follows_change",
+            doc.follows_change.is_some(),
+        ),
     ];
     let missing = parts.iter().filter(|(.., is_there)| !is_there);
     let missing = missing
@@ -608,7 +636,7 @@ fn about(profile: &Profile) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use bigbrotr_core::doc::{Missing, MissingWord};
+    use bigbrotr_core::doc::{Missing, MissingWord, RankState};
 
     use super::*;
 
@@ -777,7 +805,7 @@ mod tests {
         doc.counts = None;
         doc.follows_change = None;
         let page = text(&doc, None, Operator::default());
-        assert!(!page.contains("Rank and counts") && !page.contains("Follows gained"));
+        assert!(!page.contains("Rank and counts") && !page.contains("Followers gained"));
     }
 
     // Property (`web::author_answer_lines`, `web::author_outbox`): the first line names each write relay of the list with
