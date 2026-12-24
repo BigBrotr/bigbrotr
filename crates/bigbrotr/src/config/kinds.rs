@@ -271,12 +271,6 @@ impl Kinds {
             },
         }
     }
-
-    /// The kinds stored at some level, ephemeral ones included.
-    pub(crate) fn kept(&self) -> impl Iterator<Item = u16> + '_ {
-        let kept = |(run, level)| (level != Level::Skip).then_some(run);
-        self.policy.runs().filter_map(kept).flatten()
-    }
 }
 
 /// `"7" = "meta"`, `default = "full"`.
