@@ -24,10 +24,10 @@
 #                                    the test time of a log, the hard limit of one test, the priority.
 #
 # BigBrotr: a Rust workspace tested on real engines, ClickHouse 26.8 and PostgreSQL 18, from compose.yaml (127.0.0.1).
-# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the design site check when the branch changes design/. Under one minute when warm.
+# fast: format, clippy with -D warnings (the workspace and each crate gates/*/Cargo.toml; not for a change of texts and tools alone), no tracked home path, the profile caps, the design site check when the branch changes design/. Under one minute when warm.
 # full: fast (the engines start in the background meanwhile), the engines up and at their pinned versions, the tests
 # of the whole workspace (unit, property, integration on the engines, the layer table), the doc tests, the check that
-# each test binary is in a share of "tests", the profile caps and every tool self-test. No release build: hosted
+# each test binary is in a share of "tests", and every tool self-test. No release build: hosted
 # CI builds the artefact once (release-build). The last line says the seconds, the tests run ("N passed" of
 # the test runner, summed), the test seconds and the flaky tests, when there are any; tools/merge-train logs them,
 # tools/profile compares seconds per test, and tools/signs holds the test seconds against a ceiling.
@@ -199,6 +199,9 @@ rust() {
 
 # $1: the line of state, from "tools/gate fast" alone. The train and hosted CI always run the whole of it.
 fast() {
+  # The words of the rule files, the agents and the host against tools/profile (0.1 s), before
+  # the compiler: its lines show only when red.
+  out=$(python3 tools/profile --check --offline 2>&1) || { printf '%s\n' "$out" >&2; exit 1; }
   if [ -n "${1:-}" ] && [ "${GITHUB_ACTIONS:-}" != true ] && [ "${GATE_TRAIN:-}" != 1 ] && texts_only "$1"; then
     echo "format and clippy: skipped, no file that they read differs from origin/dev"
   else
@@ -693,7 +696,6 @@ SELF_TESTS=6
 # gate runs that case when tools/longrun differs from origin/dev, and with no origin/dev; the other cases always.
 longrun_differs() { ! git diff --quiet origin/dev HEAD -- tools/longrun 2> /dev/null; }
 rest() {
-  python3 tools/profile --check --offline
   {
     for t in profile next status merge-train promote publish-issues tick signs; do
       if [ -f "tools/$t" ]; then echo "python3 tools/$t --self-test"; fi
@@ -952,7 +954,7 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
   ( cd "$ws"; unset GITHUB_ACTIONS GATE_TRAIN; git init -q .; mkdir -p tools docs crates/a design
     echo a > tools/x; echo a > docs/a.md; echo a > crates/a/a.rs; git add .
     ci() { git add -A; git -c user.name=t -c user.email=t@example.com commit -qm "$1"; }
-    rust() { echo ran; }; out() { fast "$(state)" 2> /dev/null | grep -qx ran; }
+    rust() { echo ran; }; python3() { :; }; out() { fast "$(state)" 2> /dev/null | grep -qx ran; }
     ci base; out || exit 1
     git update-ref refs/remotes/origin/dev HEAD; echo b > tools/x; echo b > "docs/due à.md"
     if out; then exit 2; fi
@@ -962,12 +964,14 @@ out of b" ] && [ -e "$ws/ran-a" ] && [ -e "$ws/ran-c" ] || fail "17. the self-te
     echo b > crates/a/new.rs; out || exit 7; rm crates/a/new.rs; if out; then exit 8; fi
     rm docs/a.md; out || exit 9; git checkout -q docs/a.md
     mkdir -p design/x; echo a > design/x/a; git add design; ci design
-    drew() { rm -f drawn; ( python3() { echo drawn > "$ws/drawn"; }; fast "$(state)" > /dev/null 2>&1 ); [ -e drawn ]; }
+    drew() { rm -f drawn; ( python3() { case "$1" in study/*) echo drawn > "$ws/drawn" ;; esac; }; fast "$(state)" > /dev/null 2>&1 ); [ -e drawn ]; }
     drew || exit 10; git update-ref refs/remotes/origin/dev HEAD; git switch -q -c mine; if drew; then exit 11; fi
     git switch -q -c theirs; echo b > design/x/a; ci theirs; git update-ref refs/remotes/origin/dev HEAD; git branch dev-now; git switch -q mine
     if drew; then exit 12; fi
     git switch -q --orphan alone; git checkout -q dev-now -- . ; ci alone; if drew; then exit 13; fi  # no common commit, the same design
-    echo c > design/x/a; drew || exit 14 ) || fail "19. fast and a change of texts: case $?"
+    echo c > design/x/a; drew || exit 14
+    # A rule file over its cap stops fast before the compiler.
+    if said=$(python3() { return 1; }; fast "$(state)" 2>&1); then exit 15; fi; [ -z "$said" ] || exit 16 ) || fail "19. fast and a change of texts: case $?"
   rm -rf "$ws"
   echo "self-test ok: 2 slots and a refusal, the slot of a killed gate is free, TERM and HUP remove the checkout, a dead checkout is removed, the hosted-only variables, each test unit in exactly one share, a test target in no unit fails, full fails on it, a target that opts out or an example or bench with test = true fails, a share and full run nextest with one retry and no default filter and then the doc tests, hosted CI gives nextest the hard limit of one test, the test count, the flaky tests and the test time of a log, the seconds of each unit, a nextest file with more than test groups fails, nice +10 but for the train and hosted CI, the self-tests at once with the output of a red one, the log on stdout only on hosted CI with the exit status kept, fast without clippy for a change of texts and tools alone"
 }
