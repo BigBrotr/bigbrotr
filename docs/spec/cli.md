@@ -338,7 +338,7 @@ relays = "discovered"                # every active relay; the census adds new o
 # "0" = "full"                       # profiles; "30000-30099" = "lean" for a range; replaceable = "full" for a class
 
 [resources]
-memory = "11GB"                      # the whole installation; computed need for these answers: 10.9 GB
+memory = "11GB"                      # the whole installation; computed need for these answers: 10.0 GB
 # disk_free_min = "auto"             # max(10 GB, 1.2 × the largest partition); history stops at × 5/3
 ```
 

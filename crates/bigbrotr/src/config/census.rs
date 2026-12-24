@@ -16,7 +16,7 @@ const GEOHASH: &str = "0123456789bcdefghjkmnpqrstuvwxyz";
 /// The longest `name` of a directory: it is the `discovered_source` of every relay that comes from it.
 const NAME_MAX: usize = 32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Census {
     /// Empty: the pool of the census (docs/spec/census.md#canary).
     pub(crate) canary: Vec<RelayUrl>,
@@ -26,8 +26,6 @@ pub(crate) struct Census {
     pub(crate) geo_database: Option<String>,
     /// `None`: no network check.
     pub(crate) asn_database: Option<String>,
-    /// The digits of the `g` tag of a 30166; 0: no tag.
-    pub(crate) geohash_precision: u8,
 }
 
 /// An external list of relays (docs/spec/census.md#sources).
@@ -77,19 +75,6 @@ impl Vantage {
             Vantage::Auto => "auto",
             Vantage::Cell(cell) => cell,
             Vantage::Unsaid => "",
-        }
-    }
-}
-
-impl Default for Census {
-    fn default() -> Census {
-        Census {
-            canary: Vec::new(),
-            directories: Vec::new(),
-            write_probe: false,
-            geo_database: None,
-            asn_database: None,
-            geohash_precision: 4,
         }
     }
 }
@@ -170,18 +155,6 @@ impl File {
             return None;
         }
         Some(path)
-    }
-
-    pub(super) fn geohash_precision(&mut self, item: &Item<'_>) -> Option<u8> {
-        let key = "census.geohash_precision";
-        let digits = match item.get_ref() {
-            DeValue::Integer(n) => n.as_str().parse().ok().filter(|n| *n <= 9),
-            _ => None,
-        };
-        if digits.is_none() {
-            self.wrong_type(key, item, "a whole number from 0 (no g tag) to 9");
-        }
-        digits
     }
 
     pub(super) fn vantage(&mut self, item: &Item<'_>) -> Option<Vantage> {

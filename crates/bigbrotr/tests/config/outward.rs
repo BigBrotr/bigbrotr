@@ -2,6 +2,7 @@
 //! the write probe and publication.
 
 use super::*;
+use crate::census::tests::mmdb;
 use crate::config::role::for_role;
 use crate::config::{Service, Setting, identity};
 
@@ -194,8 +195,6 @@ fn errors_v05() {
         ("vantage-upper", "", "[census.publish]\nvantage = \"U0\"\n".into(), "geohash", 6, "census.publish.vantage"),
         ("vantage-type", "", "[census.publish]\nvantage = 0\n".into(), "type", 6, "census.publish.vantage"),
         ("flag", "", "[census]\nwrite_probe = \"true\"\n".into(), "type", 6, "census.write_probe"),
-        ("digits", "", "[census]\ngeohash_precision = 10\n".into(), "type", 6, "census.geohash_precision"),
-        ("digits-minus", "", "[census]\ngeohash_precision = -1\n".into(), "type", 6, "census.geohash_precision"),
         ("database", "", "[census]\ngeo_database = \"GeoLite2.tar.gz\"\n".into(), "type", 6, "census.geo_database"),
         ("publish-relay", "", format!("{publish}relays = [\"wss://10.0.0.1\"]\n"), "url-rules", 8, "census.publish.relays[0]"),
         ("publish-key", "", "[census.publish]\nenable = true\n".into(), "unknown-key", 6, "enable"),
@@ -511,6 +510,51 @@ fn probe_key_is_not_identity_key() {
             !text.contains(&HEX[8..]) && !text.contains(&NSEC[8..]),
             "{text}"
         );
+    }
+}
+
+/// Property: a geo database that holds countries alone is one warning at its line; one with places, and a file that
+/// cannot be read here, give none. Source of truth: docs/spec/census.md#geo; the files are written by the test.
+#[test]
+fn geo_file_with_no_place() {
+    use mmdb::Value;
+    let country = ("country", Value::Map(vec![("iso_code", Value::Text("IT"))]));
+    let location = Value::Map(vec![
+        ("latitude", Value::Double(41.5)),
+        ("longitude", Value::Double(12.5)),
+    ]);
+    let at = |third| std::net::Ipv4Addr::new(192, 0, 2, third);
+    for (case, bytes, warned) in [
+        (
+            "country",
+            Some(vec![(at(0), 24, Value::Map(vec![country.clone()]))]),
+            true,
+        ),
+        (
+            "city",
+            Some(vec![
+                (at(0), 25, Value::Map(vec![country.clone()])),
+                (at(128), 25, Value::Map(vec![country, ("location", location)])),
+            ]),
+            false,
+        ),
+        ("missing", None, false),
+    ] {
+        let path = whole(&format!("geo-{case}"), "", "");
+        let database = path.with_file_name(format!("{case}.mmdb"));
+        if let Some(prefixes) = bytes {
+            std::fs::write(&database, mmdb::file("Test", 1_750_000_000, &prefixes)).unwrap();
+        }
+        let table = format!("[census]\ngeo_database = \"{}\"\n", database.display());
+        let path = whole(&format!("geo-{case}"), "", &table);
+        let (code, doc) = check(&path, &["--strict"]);
+        assert_eq!(code, if warned { 3 } else { 0 }, "{case}: {doc}");
+        let warnings = findings(&doc, "warnings");
+        assert_eq!(warnings.len(), usize::from(warned), "{case}: {doc}");
+        if let Some(warning) = warnings.first() {
+            assert_eq!(warning["rule"], "geo-places");
+            assert_eq!(warning["line"], 6);
+        }
     }
 }
 

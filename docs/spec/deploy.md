@@ -587,7 +587,7 @@ Disk, memory and traffic follow from the answers of `init` ([cli.md#init](cli.md
 | `--store meta` | same | 204 B | 19 GB | 286 GB | 2.2 TB | 11 GB |
 | `--relays seeds:100 --since 180d` | 100 · 2.51 M (83.6% of events) · 2.04 | 282 + 14 + 117 + 15 = 428 B | 33 GB | 193 GB (180 days) | 0.39 TB | 7 GB |
 | `--relays seeds:20 --since 180d` | 20 · 1.94 M (64.8% of events) · 1.56 | 282 + 11 + 117 + 15 = 425 B | 25 GB | 149 GB (180 days) | 0.23 TB | 6 GB |
-| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 15 GB |
+| the default at the planning rate | about 1,800 · 10 M · 9.69 | 481 B (4.8 GB a day) | 146 GB | 673 GB | 7.4 TB | 14 GB |
 
 The table is the record without the text index: with search on it adds about 86 B per event (estimate, [config.md#search-cost](config.md#search-cost)), at the default answers 7.8 GB a month and 120 GB for all history, and `init` counts it; with `[search] kinds = "all"` about 247 B, 23 GB and 346 GB. Monthly figures use 30.4 days. Live traffic = events × r × 2,500 B. Sightings cost about 6.9 B per copy (67 B at r = 9.69). For `seeds:N` the share of events is the coverage curve of the seed-list header (64.8% and 83.6% at 20 and 100 lines, measured on the test corpus), and r is the mean relays per event of the first N lines, one relay per host (1.56 and 2.04, measured on test corpus bucket 00) ([census.md#seeds](census.md#seeds)). Memory need is the computed need of [config.md#shares](config.md#shares): one live socket per active relay plus a history pool sized from `bandwidth`, with the per-socket reserve of that section; the whole network needs about 11 GB at 3 M events a day and about 15 GB at 10 M (estimate). The dedupe map of a `seeds:N` answer uses the scaled rate (the `seeds:20` row: 1.94 M a day, a need of 5.9 GB, written as `"6GB"`). The history pool and the per-socket reserve are start values that the v0.2 and v0.3 load tests measure. With less memory than the need, the installation stays correct and live comes first: the live sockets get the memory before the history pool, which keeps a floor of 20 sockets (start value) for the daily `req` revisit of the relays that get no live socket; `status` names those relays ([config.md#shares](config.md#shares), [collect.md#relays](collect.md#relays)).
 
@@ -1181,7 +1181,7 @@ The project runs a staging instance on the development VM, under `/work/staging`
 |---|---|---|---|
 | v0.1 | the 20 tracer relays, live only | 6.34 GB (measured: `config check --json`; each listed relay counts at the upper bound of [config.md#shares](config.md#shares)) | `"8GB"` |
 | v0.2 | 200 relays with history | 7.10 GB on the v0.1 binary (measured the same way); computed again when its staging starts | about `"9GB"` |
-| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 10.9 GB at 3 M events a day, 14.1 GB at 10 M ([Sizing](#sizing)) | about `"14GB"` to `"18GB"` |
+| v0.3 and later | every relay of the registry: the default installation, not a smaller one | about 10.0 GB at 3 M events a day, 13.2 GB at 10 M ([Sizing](#sizing)) | about `"14GB"` to `"18GB"` |
 
 Who computes the size, and when: at v0.1 and v0.2 the relay set was a list, and its size was committed with it. From v0.3 the relay set is the registry, which changes, so `deploy/staging/install` computes `⌈1.25 × .collect.need_bytes / 10⁹⌉` GB with `config check --json` at each install, on the file that `init --yes` wrote, and writes it in place of the value of `init`.
 

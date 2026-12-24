@@ -214,9 +214,10 @@ impl File {
         };
         let reserve = u128::from(asked) * u128::from(SOCKET);
         let message = format!(
-            "{what} {} GB of socket reserve ({asked} × 576 KiB), plus {parts}: {} GB; the collect share of memory \
+            "{what} {} GB of socket reserve ({asked} × {} KiB), plus {parts}: {} GB; the collect share of memory \
              {} GB is {} GB. {fixes}",
             gb(reserve),
+            SOCKET / 1024,
             gb(reserve + u128::from(derived::fixed_parts(c.map_bytes))),
             gb(derived.memory),
             gb(share),
@@ -268,7 +269,7 @@ impl File {
         format!(
             "memory = \"{}GB\" gives collect {} GB; with relays = \"discovered\" ({} active relays, {} events a day, \
              seed list {}) its fixed parts need {} GB: message pool {}, dedupe map {}, work {}, pool floor {}, \
-             history floor {HISTORY_FLOOR} × 576 KiB = {}. Write {}, or {last}",
+             history floor {HISTORY_FLOOR} × {} KiB = {}. Write {}, or {last}",
             gb_short(derived.memory),
             gb(derived.split.collect),
             thousands(load.relays),
@@ -279,6 +280,7 @@ impl File {
             gb(c.map_bytes),
             gb(WORKING_MEMORY),
             gb(POOL_FLOOR),
+            SOCKET / 1024,
             gb(HISTORY_FLOOR * SOCKET),
             fixes.join(", "),
         )
@@ -506,7 +508,6 @@ impl File {
             ("census.write_probe", json!(census.write_probe)),
             ("census.geo_database", path(&census.geo_database)),
             ("census.asn_database", path(&census.asn_database)),
-            ("census.geohash_precision", json!(census.geohash_precision)),
         ] {
             if set(key) {
                 values.push(plain(key, value));

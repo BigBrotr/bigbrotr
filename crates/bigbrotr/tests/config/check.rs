@@ -975,9 +975,9 @@ fn socket_room_holds_the_dedupe_map() {
     let gb = fix(&m, "memory >= \"").unwrap_or_else(|| panic!("no memory fix: {m}"));
     assert_ne!(gb, "658812291", "{m}");
     pass("memory", 6, &format!("{gb}GB"), Some(n));
-    // 10^13 sockets need more than u64::MAX bytes: no memory holds them, so the error names only a smaller
+    // 2 × 10^13 sockets need more than u64::MAX bytes: no memory holds them, so the error names only a smaller
     // `connections` (floor held) or "auto" with its memory (floor not held), and each passes.
-    let n = 10_000_000_000_000;
+    let n = 20_000_000_000_000;
     let m = message(6, "16GB", n);
     assert!(!m.contains("memory >="), "{m}");
     let room = fix(&m, "connections <= ").unwrap_or_else(|| panic!("no connections fix: {m}"));
@@ -1320,7 +1320,7 @@ fn relays_of(case: &str) -> String {
 }
 
 /// Property: each worked case gives its socket room, its live and history sockets and its computed need, the one
-/// without room the error that names `seeds:20`. Source of truth: the worked-cases table of
+/// without room the error that names `seeds:23`. Source of truth: the worked-cases table of
 /// docs/spec/config.md#shares, read from the spec text, with the seed list fixture at the network rate of its row
 /// (3.0 M, and 10 M for the planning rate).
 #[test]
@@ -1389,7 +1389,7 @@ fn shares_worked_cases() {
     }
 }
 
-/// Property: `config check` on `memory = "6GB"` with `relays = "discovered"` exits 2 and names `seeds:20`, in the
+/// Property: `config check` on `memory = "6GB"` with `relays = "discovered"` exits 2 and names `seeds:23`, in the
 /// text for people too: the `config check` half of `relays::live_first_under_memory`. Source of truth:
 /// docs/spec/config.md#shares (the test sentence) and the error example of docs/spec/config.md#errors.
 #[test]
@@ -1407,8 +1407,8 @@ fn live_first_under_memory() {
     for part in [
         "1,812 active relays, 3.0 M events a day",
         "its fixed parts need 1.16 GB",
-        "Write memory >= \"7GB\" (331 of 1,812 relays live), memory >= \"11GB\" (every relay live), or relays = \
-         the first 20 URLs of config/seeds.txt (seeds:20, need 5.9 GB)",
+        "Write memory >= \"7GB\" (416 of 1,812 relays live), memory >= \"11GB\" (every relay live), or relays = \
+         the first 23 URLs of config/seeds.txt (seeds:23, need 6.0 GB)",
     ] {
         assert!(text.contains(part), "{part}: {text}");
     }
@@ -3011,10 +3011,10 @@ fn errors_v03() {
         ),
         (
             "write it in [census]",
-            collect("geohash_precision = 4\n"),
+            collect("write_probe = true\n"),
             "unknown-key",
             3,
-            "geohash_precision",
+            "write_probe",
         ),
         (
             "wrong type",

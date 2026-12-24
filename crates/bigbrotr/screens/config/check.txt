@@ -1,6 +1,6 @@
 $ bigbrotr config check
 0 errors, 0 warnings in bigbrotr.toml. Nothing to do.
-file        hash ad9bec97 · 2 keys set, every other one a default
+file        hash 0f43a859 · 2 keys set, every other one a default
             bigbrotr config check -v has them all
 exposed
   pages, api    with a token only
@@ -10,9 +10,9 @@ relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
             no operator contact
 memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
             postgres 0.27 · fixed first: census 1.07 · maintain 1.07
-collect     needs 2.46 of its 2.48 GB
+collect     needs 2.20 of its 2.48 GB
             every active relay has a live socket;
-            history pool 400 (room for 2,250 sockets)
+            history pool 400 (room for 2,794 sockets)
 disk        inserts refused at 10 GB free · live stops at 13.3 GB
             history stops at 16.7 GB
             ./data has 3.6 TB free

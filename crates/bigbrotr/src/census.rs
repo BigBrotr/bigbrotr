@@ -202,7 +202,6 @@ pub(crate) fn publish(config: &Config) -> Publish {
             .map(|url| (url.clone(), Limits::default()))
             .collect(),
         extended: publish.extended,
-        geohash_precision: census.geohash_precision.into(),
         write_probe: census.write_probe,
         name: identity.name.clone(),
         nip05: identity.nip05.clone(),

@@ -19,8 +19,8 @@ pub(crate) const TOR: u64 = GIB / 4;
 const RANK_PART: u64 = 16;
 /// Shares of what the helper roles leave, in percent: ClickHouse, collect, serve, PostgreSQL.
 const SHARES: [u64; 4] = [62, 28, 7, 3];
-/// R: 2 × SO_RCVBUF 128 KiB + 128 KiB read + 128 KiB message + 64 KiB.
-pub(crate) const SOCKET: u64 = 576 * KIB;
+/// R: 2 × SO_RCVBUF 128 KiB + 16 KiB read + 128 KiB message + 64 KiB, which holds what TLS and the task take.
+pub(crate) const SOCKET: u64 = 464 * KIB;
 pub(crate) const MESSAGE_POOL: u64 = 64 * MIB;
 pub(crate) const WORKING_MEMORY: u64 = GB / 2;
 pub(crate) const POOL_FLOOR: u64 = GB / 5;
@@ -29,10 +29,9 @@ pub(crate) const HISTORY_FLOOR: u64 = 20;
 /// History sockets per MB/s of `bandwidth`.
 const HISTORY_PER_MBS: u64 = 80;
 const MB: u64 = 1_000_000;
-/// The pools of docs/spec/flow.md#permits, as parts of the rest: live 1/64 and at least 16 MB, the history cap 1/8 and
+/// The pools of docs/spec/flow.md#permits, as parts of the rest: live 1/8, the history cap 1/8 and
 /// at most 1 GB, the cold buffers 1/8 and at most 512 MB; one relay holds 1/8 of the cold buffers, from 2 MiB to 32 MB
 /// (docs/spec/flow.md#cold-quota).
-const LIVE_POOL_MIN: u64 = 16 * MB;
 const HISTORY_CAP_MAX: u64 = GB;
 const COLD_TOTAL_MAX: u64 = 512 * MB;
 /// The most cold bytes of one relay (`Collect::cold_per_relay`).
@@ -284,7 +283,7 @@ impl Collect {
             events_per_day,
             map_bytes,
             rest,
-            live_bytes: (rest / 64).max(LIVE_POOL_MIN),
+            live_bytes: rest / 8,
             history_cap: (rest / 8).min(HISTORY_CAP_MAX),
             cold_total,
             cold_per_relay: (cold_total / 8).clamp(COLD_PER_RELAY_MIN, COLD_PER_RELAY),

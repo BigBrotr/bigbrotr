@@ -756,8 +756,9 @@ fn collect_lines(m: &MemorySplit, c: &CollectPlan, style: &Style) -> Vec<String>
     )];
     let of_needs = [
         format!(
-            "sockets {} × 576 KiB = {} GB{DOT}message pool {}",
+            "sockets {} × {} KiB = {} GB{DOT}message pool {}",
             thousands(c.sockets),
+            c.socket_bytes / 1024,
             gb(reserve),
             gb(c.message_pool_bytes)
         ),
@@ -857,12 +858,11 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
         Some(name) => format!("name \"{}\"", inert(name)),
         None => "no name ([identity] name is not set): it says what the key is".to_owned(),
     };
-    let place = match p.geohash_precision {
-        None => "none: there is no [census] geo_database".to_owned(),
-        Some(0) => "none ([census] geohash_precision = 0)".to_owned(),
-        Some(most) => format!(
-            "most precise {most} (from geo_database and its accuracy radius); none for CDN addresses"
-        ),
+    let place = match p.places {
+        false => "none: there is no [census] geo_database",
+        true => {
+            "at most 4 characters (39 × 20 km), fewer by the accuracy radius of geo_database; none for CDN addresses"
+        }
     };
     let vantage = match (&p.vantage, p.vantage_auto) {
         (Some(cell), true) => format!("{cell} in the 10166 (auto: egress address in geo_database)"),
@@ -887,7 +887,7 @@ fn publication(s: &mut String, publish: Option<&PublishPlan>, style: &Style) {
         ),
         ("extended", vec![extended.to_owned()]),
         ("kind 0", vec![profile]),
-        ("g tag", vec![place]),
+        ("g tag", vec![place.to_owned()]),
         ("vantage", vec![vantage]),
     ];
     block(s, style, "publication", lines);

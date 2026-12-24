@@ -112,7 +112,7 @@ Tests: `neg::more_sessions_than_the_room` (six sessions, room for two: the room 
 
 ```
 R              = 2 × SO_RCVBUF + read buffer + message part + write slack
-               = 2 × 128 KiB + 128 KiB + 128 KiB + 64 KiB = 576 KiB per socket   (estimate)
+               = 2 × 128 KiB + 16 KiB + 128 KiB + 64 KiB = 464 KiB per socket    (estimate)
 message pool   = 64 MiB
 sockets held   = (collector share − message pool − 48 h map − 0.5 GB working memory − 0.2 GB) ÷ R
 history floor  = 20 sockets                                              (start value)
@@ -135,30 +135,32 @@ The kernel doubles `SO_RCVBUF` for its metadata, and cgroup v2 charges this memo
 |---|---|---|---|
 | memory · active relays · `bandwidth` · new events a day | 6 GB · 20 (`seeds:20`) · 5 MB/s · 1.94 M | 11 GB · 1,812 · 5 MB/s · 3 M | 24 GB · 2,000 · 20 MB/s · 10 M |
 | sockets: live + history pool | 20 + 20 = 40 | 1,812 + 400 = 2,212 | 2,000 + 1,600 = 3,600 |
+<a id="socket-memory"></a>**What a socket holds, measured** (2026-12-24, 1,000 sockets on loopback, `/proc/self/status` of a client with our crate versions, after 20 and after 400 messages of 2,500 B): 144 KiB with the library's read buffer of 128 KiB, 29 to 45 KiB with 16 KiB; over TLS 152 to 161 KiB and 37 to 50 KiB. So TLS takes 5 to 9 KiB more, inside the 64 KiB of slack, and the CPU of a message does not grow with the smaller buffer. The library fills its read buffer with zeros, and the layer below hands over 8 KiB at once: 16 KiB lose nothing. Test: `dial::read_buffer_holds_a_chunk`.
+
 | collector share: (memory − 2.15 GB) × 28% | 1.08 GB | 2.48 GB | 6.12 GB |
-| socket reserve: sockets × 576 KiB | 0.02 GB | 1.30 GB | 2.12 GB |
+| socket reserve: sockets × 464 KiB | 0.02 GB | 1.05 GB | 1.71 GB |
 | message pool | 0.07 GB | 0.07 GB | 0.07 GB |
 | dedupe map, last 48 h and the live range: 2 × events a day × 64 B | 0.25 GB | 0.38 GB | 1.28 GB |
 | working memory (runtime, parsing, epoch buffers) | 0.50 GB | 0.50 GB | 0.50 GB |
-| rest: pools and open windows | 0.24 GB | 0.22 GB | 2.15 GB |
-| live pool: 1/64 of the rest, at least 16 MB | 16 MB | 16 MB | 34 MB |
-| history cap: min(1 GB, 1/8 of the rest) | 30 MB | 28 MB | 269 MB |
-| cold buffers: min(512 MB, 1/8 of the rest) | 30 MB | 28 MB | 269 MB |
-| cold per relay: 1/8 of the cold buffers, from 2 MiB to 32 MB | 3.7 MB | 3.5 MB | 32 MB |
-| left for open windows of the dedupe map, for the lists of the history sessions, and 1/8 of the rest for the lists of the running reconciliations ([#history-memory](#history-memory), [#neg-lists](#neg-lists)) | 0.16 GB | 0.15 GB | 1.58 GB |
+| rest: pools and open windows | 0.24 GB | 0.48 GB | 2.56 GB |
+| live pool: 1/8 of the rest | 31 MB | 60 MB | 320 MB |
+| history cap: min(1 GB, 1/8 of the rest) | 31 MB | 60 MB | 320 MB |
+| cold buffers: min(512 MB, 1/8 of the rest) | 31 MB | 60 MB | 320 MB |
+| cold per relay: 1/8 of the cold buffers, from 2 MiB to 32 MB | 3.8 MB | 7.4 MB | 32 MB |
+| left for open windows of the dedupe map, for the lists of the history sessions, and 1/8 of the rest for the lists of the running reconciliations ([#history-memory](#history-memory), [#neg-lists](#neg-lists)) | 0.15 GB | 0.30 GB | 1.60 GB |
 
-All values are estimates (the shares, the 2.15 GB, R, the 64 B per entry, the 0.5 GB and the 0.2 GB). The pools are fractions of the rest, so they shrink by themselves; the 0.2 GB floor keeps room for them and for the smallest window. The events a day for the 48 h map are measured over the last 7 days. Before there is data, `init`, `config check` and collect use the network rate in the header of the seed list scaled by the coverage share of the chosen relays: for `seeds:N` the cumulative event share of the first N lines of the header; for `"discovered"` the whole rate; for a listed URL that is not in the seed list the rate of the first line, an upper bound for one relay ([config.md#shares](config.md#shares)), until 24 h of collection give a measurement ([census.md#seeds](census.md#seeds), [deploy.md#sizing](deploy.md#sizing)). The computed need of the whole network is about 11 GB at 3 M events a day and about 15 GB at 10 M ([config.md#shares](config.md#shares)). The scheduler sizes history windows to their part of the last row ([collect.md#dedupe-map](collect.md#dedupe-map)). On the default machine the small history cap (28 MB) limits history pages in flight, not correctness: the walk is slower and `status history` says so.
+All values are estimates (the shares, the 2.15 GB, R, the 64 B per entry, the 0.5 GB and the 0.2 GB). The pools are fractions of the rest, so they shrink by themselves; the 0.2 GB floor keeps room for them and for the smallest window. The events a day for the 48 h map are measured over the last 7 days. Before there is data, `init`, `config check` and collect use the network rate in the header of the seed list scaled by the coverage share of the chosen relays: for `seeds:N` the cumulative event share of the first N lines of the header; for `"discovered"` the whole rate; for a listed URL that is not in the seed list the rate of the first line, an upper bound for one relay ([config.md#shares](config.md#shares)), until 24 h of collection give a measurement ([census.md#seeds](census.md#seeds), [deploy.md#sizing](deploy.md#sizing)). The computed need of the whole network is about 10 GB at 3 M events a day and about 13 GB at 10 M ([config.md#shares](config.md#shares)). The scheduler sizes history windows to their part of the last row ([collect.md#dedupe-map](collect.md#dedupe-map)). On the default machine the small history cap (60 MB) limits history pages in flight, not correctness: the walk is slower and `status history` says so.
 
 ```
 $ bigbrotr config check
 …
-warning: memory = "8GB" holds 826 sockets: 806 live and the history floor of 20
-         (bandwidth 5MB/s would use 400). 1,006 of 1,812 active relays get no live socket;
+warning: memory = "8GB" holds 1,026 sockets: 1,006 live and the history floor of 20
+         (bandwidth 5MB/s would use 400). 806 of 1,812 active relays get no live socket;
          they are read by the daily req revisit of the last 48 h, without arrival times.
          memory >= "11GB" gives every active relay a live socket and the full history pool.
 ```
 
-Calculation: collector share at 8 GB = (8 − 2.15) × 28% = 1.64 GB; minus the message pool 0.07, the map 0.38 (3 M events a day), 0.5 and 0.2 leaves 0.49 GB; ÷ 576 KiB = 826 sockets held (rounded down, with 2 GiB fixed and 64 MiB of message pool); live = min(1,812, 826 − 20) = 806; history pool = min(1,812, 400, 826 − 806) = 20. At 11 GB the share is 2.48 GB and holds 2,250 sockets: 1,812 live and a history pool of min(400, 438) = 400 (the column "Whole network" above). At 10 GB it holds 1,776 sockets, so 1,756 live: 11 GB is the smallest whole number of GB that gives every relay a live socket.
+Calculation: collector share at 8 GB = (8 − 2.15) × 28% = 1.64 GB; minus the message pool 0.07, the map 0.38 (3 M events a day), 0.5 and 0.2 leaves 0.49 GB; ÷ 464 KiB = 1,026 sockets held (rounded down, with 2 GiB fixed and 64 MiB of message pool); live = min(1,812, 1,026 − 20) = 1,006; history pool = min(1,812, 400, 1,026 − 1,006) = 20. At 11 GB the share is 2.48 GB and holds 2,794 sockets: 1,812 live and a history pool of min(400, 982) = 400 (the column "Whole network" above). At 10 GB it holds 2,204 sockets, so 1,812 live and a history pool of 392: 11 GB is the smallest whole number of GB that gives every relay a live socket and history its full pool.
 
 A share that cannot hold the fixed parts is an error, not a warning:
 
@@ -171,17 +173,17 @@ error: memory = "6GB" cannot hold the fixed parts of relays = "discovered": coll
        from the header of config/seeds.txt.
 ```
 
-Calculation: at 6 GB the share is (6 − 2.15) × 28% = 1.08 GB; the fixed parts at 3 M events a day are 0.07 + 0.38 + 0.5 + 0.2 = 1.15 GB, plus 20 × 576 KiB = 0.01 GB for the floor. The printed N is the largest number of seed lines whose scaled map still fits; it depends on the header of the release.
+Calculation: at 6 GB the share is (6 − 2.15) × 28% = 1.08 GB; the fixed parts at 3 M events a day are 0.07 + 0.38 + 0.5 + 0.2 = 1.15 GB, plus 20 × 464 KiB = 0.01 GB for the floor. The printed N is the largest number of seed lines whose scaled map still fits; it depends on the header of the release.
 
 **How full the live pool is.** Little's law: bytes in flight = flow × time in RAM. A live byte stays at most one epoch plus one chain: 2 s + 0.27 s (the chain p50 measured at 100,000 sightings/s, more than live; [#epoch](#epoch)).
 
 | Case (estimate, 2,500 B per copy) | Raw flow | Raw bytes in flight | In flight with permits reduced after admission | Live pool |
 |---|---|---|---|---|
-| Small machine, 20 relays (1,000 copies/s, 50 new/s) | 2.5 MB/s | 5.7 MB | 0.4 MB | 16 MB |
-| Whole network, 1 × live (2,671 copies/s, 116 new/s) | 6.7 MB/s | 15.2 MB | 0.9 MB | 16 MB |
-| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 34 MB |
+| Small machine, 20 relays (1,000 copies/s, 50 new/s) | 2.5 MB/s | 5.7 MB | 0.4 MB | 31 MB |
+| Whole network, 1 × live (2,671 copies/s, 116 new/s) | 6.7 MB/s | 15.2 MB | 0.9 MB | 60 MB |
+| Load test machine, 10 × live | 66.8 MB/s | 152 MB | 9.4 MB | 320 MB |
 
-Counting raw bytes until confirmation would fill the live pool at 10 × live (read pauses, load test row 1 fails); counting what stays in RAM needs about 10 MB.
+Counting what stays in RAM needs about 10 MB at 10 × live. The rest of the pool is time: while the chain waits for a slow disk the rows of live stay in RAM, and the pool of the whole network holds those of about 2 minutes at 1 × live (computed: 60 MB at 116 new events/s × 2,500 B and 2,555 known copies/s × 48 B).
 
 **The credit is not a speed brake.** History at 60 MB/s of mostly known copies holds a few MB in RAM. `bandwidth` caps the speed; the credit caps the history memory in flight. The credit matters when the store slows down: new bodies pile up in the epoch, the chain grows, permits do not return, the credit runs out and actors stop sending history requests.
 
