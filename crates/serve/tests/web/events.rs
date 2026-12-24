@@ -43,7 +43,8 @@ fn link<'a>(page: &'a [Tag], text: &str) -> Option<&'a str> {
 #[tokio::test]
 async fn events_filter_url() {
     let db = story("mara", "a text").await;
-    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(app(&db).await, http::api(), pages).await;
     let (note, gone) = (id(NOTE), "ab".repeat(32));
     for query in [
         "kinds=1&limit=50".to_owned(),

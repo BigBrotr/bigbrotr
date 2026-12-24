@@ -17,6 +17,8 @@ use super::share::{BUSY_RETRY_S, Standing};
 /// How long a client waits before it asks again for what an index of a marked day misses (start value): maintain
 /// starts the rebuild of a marked day at its next tick.
 const INDEX_RETRY_S: u32 = 60;
+/// The way on from `token-required` that only a serve with the pages has.
+pub(super) const LOG_IN: &str = "log in at /login";
 
 /// One error of docs/spec/api.md#errors. `?` in a handler makes it from a `ReadError` of the query core.
 #[derive(Debug)]
@@ -63,7 +65,7 @@ impl Problem {
             ProblemType::TokenRequired,
             "A token is required",
             "this request has no valid token, and this resource needs one",
-            &["send Authorization: Bearer <token>", "log in at /login"],
+            &["send Authorization: Bearer <token>", LOG_IN],
         )
     }
 

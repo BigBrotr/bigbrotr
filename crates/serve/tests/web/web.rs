@@ -416,7 +416,11 @@ fn visible_escapes() {
         url: "wss://relay\u{200b}.example".to_owned(),
         content: String::new(),
     };
-    let page = blocks(&written, Reader::Visitor, web::pages().mounted());
+    let page = blocks(
+        &written,
+        Reader::Visitor,
+        web::with_api(web::pages()).mounted(),
+    );
     let text: String = tags(page.as_str()).into_iter().map(|t| t.text).collect();
     for shown in ["al\\u{202e}ice\\u{2066}", "wss://relay\\u{200b}.example"] {
         assert!(text.contains(shown), "{shown}");
@@ -609,6 +613,12 @@ fn the_bar_hides_what_is_closed() {
     let api = web::with_api(web::base()).mounted();
     assert_eq!(of(Reader::Visitor, api.clone()), ["/docs"]);
     assert_eq!(of(Reader::Stranger, api), [""; 0]);
+    let has_twin = |mounted| {
+        let page = blocks(&Written::harmless(), Reader::Visitor, mounted);
+        let tags = tags(page.as_str());
+        tags.iter().any(|t| t.text.contains("this page as JSON"))
+    };
+    assert!(has_twin(all) && !has_twin(web::pages().mounted()));
 }
 
 // Property: an error page says what happened, its type and its status, and holds the same document as the API, as text.

@@ -21,7 +21,7 @@ use super::conn::Peer;
 use super::document;
 use super::origins::{Crossing, Operator, is_preflight};
 use super::params;
-use super::problem::Problem;
+use super::problem::{LOG_IN, Problem};
 use super::relay_path;
 use super::routes::Mounted;
 use super::share::{Open, Standing};
@@ -325,7 +325,10 @@ impl Head {
     ) -> Response {
         let (mut parts, _) = response.into_parts();
         parts.status = problem.status();
-        let doc = problem.doc(id);
+        let mut doc = problem.doc(id);
+        if !self.context.leads("/login") {
+            doc.fix.retain(|way| way != LOG_IN);
+        }
         let (kind, body) = if self.api {
             let body = serde_json::to_vec(&doc).unwrap_or_default();
             ("application/problem+json", body)

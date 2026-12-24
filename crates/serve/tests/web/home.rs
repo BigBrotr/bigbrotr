@@ -45,7 +45,8 @@ async fn home_numbers_are_fields() {
     let checked = "INSERT INTO checks (type, host, relay, at, round, monitor, method, status) \
          SELECT 'open', number, number, now64(3), 1, 1, 1, 'ok' FROM numbers(1, 3)";
     ch(&db, checked).await;
-    let addr = start(app(&db).await, http::api(), web::pages()).await;
+    let pages = web::with_api(web::pages());
+    let addr = start(app(&db).await, http::api(), pages).await;
     let answer = asked(addr, "/", OPS).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let page = tags(answer.text());

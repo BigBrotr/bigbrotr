@@ -372,6 +372,18 @@ async fn an_unknown_address_links_what_is_there() {
         listed.push(there.len());
     }
     assert_eq!((listed[0], listed[2]), (4, 0));
+
+    // without a token in `private` mode, the page and the document name the login of a serve that has one
+    for (pages, has_login) in [(web::pages(), true), (web::with_api(web::base()), false)] {
+        let app = private(&db, query(&db, "bigbrotr").await).await;
+        let addr = start(app, http::api(), pages).await;
+        for target in ["/none", "/v1/none"] {
+            let answer = get(addr, target).await;
+            assert_eq!(answer.status, 401, "{target}");
+            assert_eq!(answer.text().contains("/login"), has_login, "{target}");
+            assert!(answer.text().contains("Bearer"), "{target}");
+        }
+    }
 }
 
 /// The paths of the sitemap of the serve at `addr`, whose addresses are all of this serve.

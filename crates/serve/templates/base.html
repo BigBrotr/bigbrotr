@@ -44,7 +44,8 @@
   <p><b>BigBrotr <span class="d">{{ page.version() }}</span></b>&nbsp;· read-only&nbsp;· {{ page.mode() }} mode
   {%- if page.context.leads("/docs") %}&nbsp;· <a href="/docs">API reference</a>{% endif %}
   {%- if page.login() %}&nbsp;· <a href="/login">operator login</a>{% endif %}</p>
-  {%- for json in page.json %}
+  {#- a serve has the reference exactly when it has the API #}
+  {%- for json in page.json if page.context.leads("/docs") %}
   <p class="twin">this page as JSON: <a href="{{ json }}"><code>{{ json }}</code></a></p>
   {%- endfor %}
   {%- if let Some(instant) = page.instant %}
