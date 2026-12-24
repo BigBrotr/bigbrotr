@@ -7,13 +7,98 @@ use tokio::net::TcpListener;
 
 use super::*;
 use crate::cli::Style;
+use crate::render::screens::{PIPE, Reference, TTY};
 
-const TTY: Style = Style {
-    tty: true,
-    color: false,
-    quiet: false,
-    width: 80,
-};
+/// The document of an upgrade from 1.4.0 to 1.5.0 with a backup.
+fn upgraded() -> UpgradeDoc {
+    let image = |name: &str, version: &str, was: Option<&str>| Image {
+        name: name.into(),
+        version: version.into(),
+        was: was.map(Into::into),
+        pinned: true,
+    };
+    UpgradeDoc {
+        format: UpgradeFormat::V1,
+        ok: true,
+        from: "1.4.0".into(),
+        to: Some("1.5.0".into()),
+        released: None,
+        newest: None,
+        candidate: false,
+        source: Some("github.com/BigBrotr/bigbrotr/releases/tag/v1.5.0".into()),
+        images: vec![
+            image("bigbrotr", "1.5.0", Some("1.4.0")),
+            image("clickhouse", "26.8.62.4", Some("26.8.59.11")),
+            image("postgres", "18.1", None),
+        ],
+        backup: Some(PreBackup {
+            tag: "pre-1.5.0".into(),
+            target: "s3://bucket/attic".into(),
+            id: Some("2027-05-18T0911Z".into()),
+            bytes_written: Some(700_000_000),
+            elapsed_s: Some(31),
+        }),
+        dry_run: false,
+        kept: Some("compose.yaml.1.4.0".into()),
+        wrote: Some(COMPOSE.into()),
+        next: STEPS.map(Into::into).to_vec(),
+    }
+}
+
+/// The text that `upgrade` prints in two parts, before and after it writes.
+fn text(doc: &UpgradeDoc, style: &Style) -> String {
+    render::upgrade::checked(doc, style) + &render::upgrade::done(doc, style)
+}
+
+/// The reference screens of `upgrade`.
+pub(crate) fn references() -> Vec<Reference> {
+    let next = |newest: Option<&str>, to: Option<&str>| UpgradeDoc {
+        to: to.map(Into::into),
+        released: to.map(|_| "2027-04-28".into()),
+        newest: newest.map(Into::into),
+        source: None,
+        images: Vec::new(),
+        backup: None,
+        dry_run: true,
+        kept: None,
+        wrote: None,
+        next: to
+            .map(|to| format!("bigbrotr upgrade {to}"))
+            .into_iter()
+            .collect(),
+        ..upgraded()
+    };
+    let mut dry = upgraded();
+    dry.dry_run = true;
+    dry.next = vec!["bigbrotr upgrade 1.5.0".into()];
+    let backup = dry.backup.as_mut().unwrap();
+    (backup.id, backup.bytes_written, backup.elapsed_s) = (None, None, None);
+    let build = "0.4.0-next.20270518.dev-0123456789abcdef0123456789abcdef01234567";
+    let mut candidate = upgraded();
+    (candidate.from, candidate.to) = ("0.3.0".into(), Some(build.into()));
+    (candidate.candidate, candidate.backup) = (true, None);
+    candidate.source = Some(format!("/work/{}", "a".repeat(80)));
+    candidate.kept = Some("compose.yaml.0.3.0".into());
+    for image in &mut candidate.images {
+        image.pinned = false;
+    }
+    let screen = |name, typed: &str, doc: &UpgradeDoc| Reference::new(name, typed, doc, text);
+    let line = |name, doc: &UpgradeDoc| {
+        Reference::new(name, "bigbrotr upgrade", doc, render::upgrade::next)
+    };
+    vec![
+        screen("upgrade/upgrade", "bigbrotr upgrade 1.5.0", &upgraded()),
+        screen("upgrade/dry-run", "bigbrotr upgrade 1.5.0 --dry-run", &dry),
+        screen(
+            "upgrade/candidate",
+            "bigbrotr upgrade --from ./next --confirm=0.4.0-next",
+            &candidate,
+        ),
+        line("upgrade/next", &next(Some("1.6.0"), Some("1.5.0"))),
+        line("upgrade/newest", &next(Some("1.4.0"), None)),
+    ]
+}
+
 const OLD: &str = "# compose.yaml · BigBrotr 1.4.0 · attached to the release\n\
     x-bigbrotr: &bb\n  image: ghcr.io/bigbrotr/bigbrotr:1.4.0@sha256:01\n\
     services:\n  clickhouse:\n    image: clickhouse/clickhouse-server:26.8.59.11@sha256:02\n";
@@ -42,6 +127,7 @@ impl Folder {
             version: "1.4.0",
             folder: &self.0,
             in_service: false,
+            owner: Owner::default(),
         }
     }
 
@@ -260,6 +346,7 @@ async fn no_argument_names_the_next() {
             version,
             folder: &folder.0,
             in_service: false,
+            owner: Owner::default(),
         };
         let doc = next(&here, &github).await.unwrap();
         render::upgrade::next(&doc, &TTY)
@@ -295,8 +382,8 @@ async fn no_argument_names_the_next() {
 }
 
 // Property: the two files of a release come through the redirect of GitHub, are checked, and take the place of the old
-// file, which `compose.yaml.1.4.0` keeps byte for byte; the document names the images with their old versions. The
-// text is that of the specification. Source of truth: the files written here and docs/spec/cli.md#upgrade.
+// file, which `compose.yaml.1.4.0` keeps byte for byte; the document names the images with their old versions. Source of
+// truth: the files written here and the document written by hand.
 #[tokio::test]
 async fn release_takes_the_place() {
     let folder = Folder::new("place");
@@ -350,21 +437,13 @@ async fn release_takes_the_place() {
         bytes_written: Some(700_000_000),
         elapsed_s: Some(31),
     });
-    let text =
-        render::upgrade::checked(&planned.doc, &TTY) + &render::upgrade::done(&planned.doc, &TTY);
-    let spec = include_str!("../../../../docs/spec/cli.md");
-    let (_, example) = spec.split_once("$ ./bigbrotr upgrade 1.5.0\n").unwrap();
-    let (example, _) = example.split_once("$ ./bigbrotr upgrade 1.6.0\n").unwrap();
-    assert!(text == example, "\n--- got\n{text}--- want\n{example}");
+    assert_eq!(planned.doc, upgraded());
 
     // In a pipe each line is one tab-separated record, with a word for each mark.
     planned.doc.images[0].pinned = false;
-    let shown = |style: &Style| {
-        render::upgrade::checked(&planned.doc, style) + &render::upgrade::done(&planned.doc, style)
-    };
-    let pipe = Style { tty: false, ..TTY };
+    let shown = |style: &Style| text(&planned.doc, style);
     assert_eq!(
-        shown(&pipe),
+        shown(&PIPE),
         "release\t1.4.0 -> 1.5.0\tthe next release ok\n\
          fetch\tcompose.yaml, SHA256SUMS\tchecksum ok\tfrom github.com/BigBrotr/bigbrotr/releases/tag/v1.5.0\n\
          images\tbigbrotr 1.5.0\tclickhouse 26.8.62.4 (was 26.8.59.11)\tpostgres 18.1\n\

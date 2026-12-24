@@ -182,7 +182,7 @@ def ok_rows():
         SETUP,
         ("collect", W.lens("role_state", "running"), [
             f"{n(LIVE)} of {n(S.COLLECTED)} relays live{SEP}{n(BACKOFF)} in backoff",
-            f"{n(S.PAUSED)} paused (rate limit){SEP}{n(S.REFUSING)} refuse this installation",
+            f"{n(S.PAUSED)} waiting (rate limit){SEP}{n(S.REFUSING)} refuse this installation",
             f"{d('34.7')} events/s new{SEP}live {q('3.4', 's')} behind (p95)"]),
         ("census", W.lens("role_state", "running"), [f"last check {q(2, 'min')} ago", HEALTH_LINE]),
         ("maintain", W.lens("role_state", "idle"), [f"next: backup in {q(16, 'h')} {q(18, 'min')}{SEP}verify in {q(16, 'h')} {q(48, 'min')}"]),
@@ -445,18 +445,18 @@ BACKOFF_ROWS = [("wss://nostr.oxtr.dev", "dns", "no A or AAAA record", "11:02Z")
 
 
 def relays_part(mode="ok"):
-    """The relays with no live socket (`status relays`): paused (rate limit) and refusing, by the daily revisit only,
+    """The relays with no live socket (`status relays`): waiting (rate limit) and refusing, by the daily revisit only,
     and in backoff, each with its reason. A relay links to its page; a count leads to its relays in the list."""
     def more(socket, total, shown=1):
         return a(f"/relays?view=collection&socket={socket}", f"{n(total - shown)} more") if total > shown else ""
     if mode == "first":
-        body = facts([("paused (rate limit)", n(0), None), ("refuse this installation", n(0), None),
+        body = facts([("waiting (rate limit)", n(0), None), ("refuse this installation", n(0), None),
                       ("daily revisit only", n(0), None),
                       ("in backoff", n(0), f"{n(9)} relays are connecting for the first time: no backoff yet")])
         return part("relays", "Relays", body, mode, aside="<code>bigbrotr status relays</code>")
     p, r = S.ROW[PAUSED_RELAY], S.ROW[REFUSING_RELAY]
     body = (facts([
-        ("paused (rate limit)", n(S.PAUSED),
+        ("waiting (rate limit)", n(S.PAUSED),
          f'{W.relay(PAUSED_RELAY)} until {d(p["paused_until"])} ({W.esc(p["refusal"])}){SEP}{more("paused", S.PAUSED)}'),
         ("refuse this installation", n(S.REFUSING),
          f'{W.relay(REFUSING_RELAY)} since {W.day(r["refuses_since"])} ({W.esc(r["refusal"])}){SEP}{more("refused", S.REFUSING)}'),

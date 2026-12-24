@@ -654,14 +654,17 @@ async fn too_many_addresses() {
         let f = |of: &[(String, String)]| filter(&format!("{{{}}}", fields(of)));
         let page = q.events(&f(&newest), None, budget(max)).await.unwrap_err();
         assert_eq!(too_broad(&page).1, [fewer, sql]);
-        let count = q.count(&f(&newest), budget(max)).await.unwrap_err();
+        let count = q.count(&f(&newest), None, budget(max)).await.unwrap_err();
         assert_eq!(too_broad(&count).1, [fewer, sql]);
         let mut got = Vec::new();
         for part in newest.chunks(5) {
             got.extend(ids_of(
                 &q.events(&f(part), None, budget(max)).await.unwrap(),
             ));
-            assert_eq!(q.count(&f(part), budget(max)).await.unwrap().count, Some(5));
+            assert_eq!(
+                q.count(&f(part), None, budget(max)).await.unwrap().count,
+                Some(5)
+            );
         }
         got.sort();
         let mut expected: Vec<String> = newest.iter().map(|(_, id)| id.clone()).collect();

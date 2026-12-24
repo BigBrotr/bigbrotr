@@ -539,7 +539,7 @@ async fn refusing_live_answers() {
 // Property: a relay that refuses this installation is never judged by it: HTTP 429, 403 and 503 with `Retry-After` on
 // the upgrade, `CLOSED rate-limited:` and a `NOTICE` about the rate leave the health `up` after 100 rounds, and no
 // connection of the census comes in the pause of the host, which is in the rows that collect reads. The run reads
-// "paused (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
+// "waiting (rate limit)" before 7 days and "refuses this installation" after them; after 30 days the relay is `dormant`
 // with the reason `refused-30d`, with one connection a day, and its first answered round makes it `active`. An HTTP 503
 // without `Retry-After`, with no socket to its host, is a failure: `down`, then `dormant` with `down-7d`. Source of
 // truth: docs/spec/census.md#exit-tests (`cycle::refused_never_judges`), #refusals (the table), #life-cycle; the rows
@@ -614,7 +614,7 @@ async fn refused_never_judges() {
         }
     };
     step(&mut w, 1..=6).await;
-    say(&w, "paused (rate limit)").await;
+    say(&w, "waiting (rate limit)").await;
     step(&mut w, 7..=8).await;
     say(&w, "refuses this installation since {since} (").await;
     // The reconnects of collect are rounds of the relay that is down: the third failed one in a row.

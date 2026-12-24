@@ -14,9 +14,12 @@ use bigbrotr_store::pg::rows::governor::Bulk;
 use crate::fixture::{CUT, NOV, OCT, Stored, stored};
 use crate::import::{Here, collect, folder_of, line, session, waits_for_go_ahead, write_dump};
 
-/// `doctor` finds nothing, and exits 0.
+/// `doctor --full` finds nothing, and exits 0: no day job checks the days of these tests.
 async fn doctor_clean(here: &Here) {
-    let args = doctor::Args::waiting(Duration::ZERO);
+    let args = doctor::Args {
+        full: true,
+        ..doctor::Args::waiting(Duration::ZERO)
+    };
     let doc = doctor::run_with(here.db.store(), args).await.unwrap();
     assert!(doc.findings.is_empty(), "{:?}", doc.findings);
     assert_eq!(OpsReport::Doctor(Box::new(doc)).exit_code(), 0);

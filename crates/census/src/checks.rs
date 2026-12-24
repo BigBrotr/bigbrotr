@@ -24,8 +24,8 @@
 //! after it.
 //!
 //! The day counters of the relay (docs/spec/collect.md#limits, the refusal measure): each `REQ` that a check sends
-//! counts as a request, each refused answer as a refusal by its answer; a refused upgrade within 24 h after a success of
-//! the relay counts as refused after a success.
+//! counts as a request, each refused answer as a refusal by its answer, in memory until the next tick
+//! (`Net::write_asks`). The subscriptions of the discovery and the comparisons of the alias test count there too.
 //!
 //! Hostile relays: an open, a read, a `GET` and a handshake each end at their timeout (10 s), a resolution at its own
 //! (5 s), a message is read up to `MESSAGE_MAX` and a document up to `DOCUMENT_MAX`, and a relay text never enters a
@@ -35,14 +35,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::future::poll_fn;
 use std::net::{IpAddr, Ipv6Addr};
 use std::pin::pin;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::task::Poll;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bigbrotr_core::asks::Asks;
 use bigbrotr_core::doc::{CheckStatus, Health, RelayState};
 use bigbrotr_core::pace::host_interval_s;
 use bigbrotr_core::refusal::{Pause, Refusal};
-use bigbrotr_core::relay_state::Writer;
 use bigbrotr_core::retry;
 use bigbrotr_core::sign::Signer;
 use bigbrotr_core::url::{Network, RelayUrl};
@@ -51,12 +51,12 @@ use bigbrotr_net::addr::{
     CONNECTIONS_PER_HOST, CONNECTIONS_PER_RELAY, Clock, Kind, LIVE_PER_HOST, LIVE_PER_RELAY, Part,
     RequestSlot, Table,
 };
-use bigbrotr_net::dial::{self, DialError, Guard, Kept, Resolve, Socket};
+use bigbrotr_net::dial::{self, Guard, Kept, Resolve, Socket};
 use bigbrotr_net::fetch::{DOCUMENT_MAX, Fail, Fetch, Fetched, HttpUrl, NIP11, NotFollowed, Step};
 use bigbrotr_net::msg::{ClientMsg, Filter};
 use bigbrotr_net::validate::READ_TIMEOUT;
 use bigbrotr_store::Store;
-use bigbrotr_store::census_reads::{CensusRelay, Check as StoredCheck, DocVersion, Periodic};
+use bigbrotr_store::census_reads::{CensusRelay, DocVersion, Periodic};
 use bigbrotr_store::chain;
 use bigbrotr_store::coordination::{Coordination, RelayLookup, UrlRow};
 use bigbrotr_store::pg::rows::relay_status::{RelayStatus, Socket as SocketState};
@@ -109,9 +109,8 @@ pub(crate) const CLOSE_WAIT: Duration = Duration::from_secs(1);
 /// The send of the `REQ` waits this long at most.
 pub(crate) const SEND_WAIT: Duration = Duration::from_secs(10);
 const HOUR_MS: i64 = 3_600_000;
-/// A refused upgrade at most this long after a success of the relay is refused after a success
-/// (docs/spec/collect.md#limits, the refusal measure).
-const SUCCESS_MS: i64 = 86_400_000;
+/// The stored checks of the runs before are read this far back (`Checks::read_before`).
+const BEFORE_MS: i64 = 86_400_000;
 
 /// What the checks of a round, the probes of the canary, the validation attempts and the alias tests dial with: the one guard, resolver and per-address table of the process, its clock (the waits between
 /// two starts on a host), the coordination rows of the shared budget, and the turns of the hosts (`Net::turn`), which
@@ -126,6 +125,8 @@ pub struct Net<R> {
     pub(crate) monitor: Option<Monitor>,
     /// The relays of the assertions that maintain signs; `None`: that publication is off.
     pub(crate) ranks: Option<Vec<RelayUrl>>,
+    /// What the role asked since the last write (`Net::write_asks`).
+    pub(crate) asks: Asks,
     turns: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<Option<Duration>>>>>,
     /// The hosts of the relays whose NIP-11 document changed in a stored round since the alias tests took them: their
     /// tests move forward (docs/spec/census.md#alias-retest).
@@ -210,6 +211,7 @@ impl<R> Net<R> {
             probe: None,
             monitor: None,
             ranks: None,
+            asks: Asks::default(),
             turns: std::sync::Mutex::default(),
             changed: Mutex::default(),
             tor: Semaphore::new(TOR_PARALLEL),
@@ -261,6 +263,17 @@ impl<R> Net<R> {
     /// The key of the write probe, when it is on.
     pub(crate) fn probe_key(&self) -> Option<&Signer> {
         self.probe.as_ref()
+    }
+
+    /// Writes what the role asked since the last write, and how the relays refused, into the day counters of their
+    /// rows. The run calls it at each tick and at its clean stop. Not written: the next call writes it.
+    pub async fn write_asks(&self) {
+        let asked = self.asks.take();
+        let at = system_time(self.clock.unix_ms());
+        if let Err(e) = self.coordination.add_asked(at, &asked).await {
+            tracing::warn!(error = %e, "the requests of the census are not counted; the next tick counts them");
+            self.asks.give_back(asked);
+        }
     }
 
     /// Waits for the room of one request to the host of `url` (`Table::request_room`), then for the turn of the host.
@@ -372,10 +385,9 @@ impl Seen {
 
 /// The checks of a census run on the dialer of the run: the relays that the run measures, the relays that waited in
 /// the last round, those that the last probe checked, those that a failed probe leaves due, the last check of each
-/// `dormant` relay and the `active` `unknown` relays checked in a stored round of this run, the last check of each
-/// relay that answered the census and the relays whose last check made its `nip11` check, in this run or in the stored
-/// checks of the last 24 h before it, the version of each NIP-11 document, the last checks of the 6 h cadence, and the
-/// address databases.
+/// `dormant` relay and the `active` `unknown` relays checked in a stored round of this run, the relays whose last check
+/// made its `nip11` check, in this run or in the stored checks of the last 24 h before it, the version of each NIP-11
+/// document, the last checks of the 6 h cadence, and the address databases.
 pub struct Checks<'n, R> {
     net: &'n Net<R>,
     of: Installation,
@@ -391,9 +403,8 @@ pub struct Checks<'n, R> {
     retried: HashSet<RelayId>,
     dormant_checked: HashMap<RelayId, i64>,
     first_done: HashSet<RelayId>,
-    answered: Mutex<HashMap<RelayId, i64>>,
     nip11_made: HashSet<RelayId>,
-    /// The stored checks of the runs before were read into `answered` and `nip11_made` (at the first round).
+    /// The stored checks of the runs before were read into `nip11_made` (at the first round).
     before_read: bool,
     documents: Documents,
     periodic: HashMap<Periodic, i64>,
@@ -481,7 +492,6 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
             retried: HashSet::new(),
             dormant_checked: HashMap::new(),
             first_done: HashSet::new(),
-            answered: Mutex::default(),
             nip11_made: HashSet::new(),
             before_read: false,
             documents: Documents::default(),
@@ -752,30 +762,16 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         self.places.editions()
     }
 
-    /// Reads what the checks of the runs before say of this one, from the 24 h before `started`. Into `answered` the
-    /// newest census `read` row of each relay that says that the relay answered (`monitor::answered`): the success time
-    /// of a relay survives a restart of the census (docs/spec/collect.md#limits, the refusal measure). collect's
-    /// answered connections are in its status row. Into `nip11_made` the relays whose last check made its `nip11`
-    /// check, and into `periodic` the checks of the interval of 6 h that is open.
+    /// Reads what the checks of the runs before say of this one: into `nip11_made`, from the 24 h before `started`, the
+    /// relays whose last check made its `nip11` check, and into `periodic` the checks of the interval of 6 h that is
+    /// open.
     async fn read_before(&mut self, store: &Store, started: i64) -> Result<(), Error> {
-        let from = system_time(started.saturating_sub(SUCCESS_MS));
+        let from = system_time(started.saturating_sub(BEFORE_MS));
         self.nip11_made
             .extend(store.nip11_checked(from).await.map_err(Error::Store)?);
         let open = system_time(started.saturating_sub(periodic::PERIOD_MS));
         self.periodic
             .extend(store.periodic_checks(open).await.map_err(Error::Store)?);
-        let rows = store
-            .census_rows(from, system_time(started))
-            .await
-            .map_err(Error::Store)?;
-        // In `at` order, so the last one of a relay is its newest.
-        for row in rows {
-            if let (Writer::Census, StoredCheck::Read(read)) = (row.writer, row.check)
-                && monitor::answered(read.status, read.reason, read.auth_challenge)
-            {
-                self.successes().insert(row.relay, row.at_ms);
-            }
-        }
         self.before_read = true;
         Ok(())
     }
@@ -856,10 +852,6 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
         if self.pool != pool {
             self.pool = pool.to_vec();
         }
-    }
-
-    fn successes(&self) -> MutexGuard<'_, HashMap<RelayId, i64>> {
-        self.answered.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// The checks of a round, each with its start: the relays of one host one after the other, the hosts side by side,
@@ -1212,7 +1204,7 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
     ) {
         let table = &self.net.table;
         if requested {
-            self.net.requests(s.relay, s.at_ms, 1).await;
+            self.net.asks.request(s.relay, s.at_ms);
         }
         let refused = monitor::refusal(open, read, s.at_ms);
         // The first answer that is no 403 after the 403 rule ends the run of refusals of the host, and a refusal among
@@ -1226,31 +1218,10 @@ impl<'n, R: Resolve + Sync> Checks<'n, R> {
                 -bigbrotr_core::refusal::SPREAD_PERMILLE..=bigbrotr_core::refusal::SPREAD_PERMILLE,
             );
             let pause = table.refused(url, refusal, own, spread);
-            // A refused request on an open socket is never refused after a success: only a refused upgrade is.
-            let upgrade = matches!(open.failure, Some(DialError::Http(_)));
-            let after_success = upgrade
-                && self
-                    .success_ms(s.relay, status)
-                    .is_some_and(|t| (0..=SUCCESS_MS).contains(&(s.at_ms - t)));
-            self.net
-                .refusal(s.relay, s.at_ms, pause, refusal, after_success)
-                .await;
+            self.net.refusal(s.relay, s.at_ms, pause, refusal).await;
         } else if read.is_some_and(|r| matches!(r.end, ReadEnd::Eose | ReadEnd::Event)) {
             table.on_success(url);
         }
-        if read.is_some_and(Read::answered) {
-            self.successes().insert(s.relay, s.at_ms);
-        }
-    }
-
-    /// The success time of `relay` (docs/spec/collect.md#limits, the refusal measure): the newest of its last check
-    /// that it answered (`answered`), the answered new connection of collect and the last event on collect's live
-    /// socket that its status row holds.
-    fn success_ms(&self, relay: RelayId, status: Option<&RelayStatus>) -> Option<i64> {
-        status
-            .and_then(|s| s.tick.success_at())
-            .map(unix_ms)
-            .max(self.successes().get(&relay).copied())
     }
 }
 
@@ -1299,39 +1270,15 @@ impl<R: Resolve + Sync> Net<R> {
         })
     }
 
-    /// Counts `requests` that went out to `relay` at `at_ms`, in its day.
-    pub(crate) async fn requests(&self, relay: RelayId, at_ms: i64, requests: u32) {
-        for _ in 0..requests {
-            let counted = self.coordination.count_request(relay, system_time(at_ms));
-            if let Err(e) = counted.await {
-                tracing::warn!(relay = relay.0, error = %e, "a request is not counted");
-            }
-        }
-    }
-
     /// Tells both roles of `refusal`, the answer of `relay` at `url` to a check of `at_ms`: `pause`, the pause of its
-    /// host in the table, and its count in the day of the relay. `after_success`: docs/spec/collect.md#limits, the
-    /// refusal measure.
-    pub(crate) async fn refusal(
-        &self,
-        relay: RelayId,
-        at_ms: i64,
-        pause: Pause,
-        refusal: Refusal,
-        after_success: bool,
-    ) {
-        let at = system_time(at_ms);
+    /// host in the table, and its count in the day of the relay.
+    pub(crate) async fn refusal(&self, relay: RelayId, at_ms: i64, pause: Pause, refusal: Refusal) {
         let wait = i32::try_from(pause.wait_s).unwrap_or(i32::MAX);
-        let until = system_time(pause.until_ms);
+        let (at, until) = (system_time(at_ms), system_time(pause.until_ms));
         if let Err(e) = self.coordination.pause_host(relay, at, until, wait).await {
             tracing::warn!(relay = relay.0, error = %e, "the pause of a host is not written");
         }
-        let counted = self
-            .coordination
-            .count_refusal(relay, at, refusal.into(), after_success);
-        if let Err(e) = counted.await {
-            tracing::warn!(relay = relay.0, error = %e, "a refusal is not counted");
-        }
+        self.asks.refusal(relay, at_ms, refusal);
     }
 
     /// The `open` on a fresh connection to `url`, in the `turn` of its host, and, when it opened, the `read` on its

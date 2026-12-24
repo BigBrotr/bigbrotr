@@ -2,7 +2,7 @@
 //! (docs/spec/cli.md#author-coverage-query, #stats). A flag that a question does not take is no flag of its variant,
 //! so clap refuses it.
 
-use bigbrotr_core::doc::{CountBy as Counted, Question};
+use bigbrotr_core::doc::{CountBy as Counted, GroupBy, Question};
 use bigbrotr_core::session::Status;
 use bigbrotr_core::time::DayOrMonth;
 use bigbrotr_store::ops::page::Page;
@@ -105,6 +105,27 @@ pub(crate) struct QueryArgs {
     /// Print the exact count of the filter in place of the events
     #[arg(long, conflicts_with_all = ["sort", "arrived_since", "arrived_until", "cursor", "all"])]
     pub(crate) count: bool,
+    /// With --count, the count of each UTC day, UTC month or kind too
+    #[arg(long, value_enum, requires = "count")]
+    pub(crate) by: Option<Groups>,
+}
+
+/// The groups of `--count`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+pub(crate) enum Groups {
+    Day,
+    Month,
+    Kind,
+}
+
+impl From<Groups> for GroupBy {
+    fn from(by: Groups) -> GroupBy {
+        match by {
+            Groups::Day => GroupBy::Day,
+            Groups::Month => GroupBy::Month,
+            Groups::Kind => GroupBy::Kind,
+        }
+    }
 }
 
 /// The fields of a filter as flags, each the parameter of the same name of `GET /v1/events`

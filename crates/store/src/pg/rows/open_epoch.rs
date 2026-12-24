@@ -124,6 +124,14 @@ pub(crate) async fn writers(c: &Client) -> Result<Vec<BodyWriter>, Error> {
     .collect()
 }
 
+/// The oldest open number of collect, the ms of its seal or later; `None` with none.
+pub(crate) async fn of_collect(c: &impl GenericClient) -> Result<Option<i64>, Error> {
+    let at = "read the open epoch of collect";
+    let sql = "SELECT min(epoch) FROM open_epoch WHERE writer = 'collect'";
+    let row = c.query_one(sql, &[]).await.map_err(pg_error(at))?;
+    get(&row, 0, at)
+}
+
 /// The open numbers, each with its writer.
 pub(crate) async fn list(c: &impl GenericClient) -> Result<Vec<(i64, BodyWriter)>, Error> {
     let at = "read the open epoch numbers";

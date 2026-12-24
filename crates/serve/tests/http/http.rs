@@ -1,17 +1,19 @@
 use std::collections::BTreeSet;
 use std::io::Write;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
-use axum::Router;
-use axum::extract::{Path, RawQuery, State};
+use axum::extract::{Path, RawQuery};
 use axum::http::StatusCode;
 use bigbrotr_core::EventId;
 use bigbrotr_core::doc::{CountDoc, Instead, Sought};
 use bigbrotr_core::nip19::Input;
 use bigbrotr_core::url::canonical;
 use bigbrotr_query::{Budget, ReadError};
-use bigbrotr_serve::http::{self, App, Asked, Document, Problem, Relay, Routes, link, params};
+use bigbrotr_serve::http::{
+    self, Asked, Caller, Document, Limits, Pages, Problem, Relay, Routes, Trust, link, params,
+};
 use bigbrotr_store::chain::Wall;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::ops::{Hooks, repair};
@@ -21,7 +23,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-use crate::common::{Answer, app, bare, get, send, start};
+use crate::common::{Answer, HOUR, OPS, READ, app, bare, get, limited, send, start};
 
 /// The insert day of the fixture: 2026-11-28.
 const INS: i32 = 20_785;
@@ -68,9 +70,9 @@ async fn events(db: &TempDb) {
 
 /// A list of the query core as `/v1/events` gives it: the ids, the next cursor, the time of the data.
 #[utoipa::path(method(get, post), path = "/v1/probe/events")]
-async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Value>, Problem> {
-    let page = app
-        .query
+async fn list(caller: Caller, asked: Asked) -> Result<Document<Value>, Problem> {
+    let page = caller
+        .query()
         .events(&asked.filter, asked.cursor.as_ref(), ANSWER)
         .await?;
     Ok(Document(json!({
@@ -82,12 +84,13 @@ async fn list(State(app): State<Arc<App>>, asked: Asked) -> Result<Document<Valu
 
 #[utoipa::path(get, path = "/v1/probe/events/{id}")]
 async fn event(
-    State(app): State<Arc<App>>,
+    caller: Caller,
     Path(id): Path<String>,
 ) -> Result<Document<bigbrotr_core::doc::EventDoc>, Problem> {
     let id = EventId(hex::decode(id).unwrap().try_into().unwrap());
     Ok(Document(
-        app.query
+        caller
+            .query()
             .event(&Input::Hex(id), None, Budget::OPERATOR)
             .await?,
     ))
@@ -180,15 +183,15 @@ async fn relay_path_vs_subresource() {
     assert_eq!(stored.len(), 6, "{stored:?}");
 
     let api = Routes::default()
-        .add(__path_relay, relay)
-        .add(__path_sessions, sessions)
-        .add(__path_checks, checks)
-        .add(__path_docs, docs)
-        .add(__path_version, version)
-        .add(__path_counts, counts)
-        .add(__path_stats, stats);
+        .public(__path_relay, relay)
+        .public(__path_sessions, sessions)
+        .public(__path_checks, checks)
+        .public(__path_docs, docs)
+        .public(__path_version, version)
+        .public(__path_counts, counts)
+        .public(__path_stats, stats);
     // the web form of a relay page: the same path, no sub-resource (docs/spec/web.md#pages)
-    let web = Router::new().route(
+    let web = Pages::default().public(
         "/relays/{relay}",
         axum::routing::get(async |Relay(relay): Relay| relay.as_str().to_owned()),
     );
@@ -262,17 +265,14 @@ fn documented_types() -> BTreeSet<(String, u16)> {
 
 // Property: every type of the specification comes with its status and its headers, as a problem document that names
 // the id of its request, and with input cut at 256 characters. Source of truth: the table of docs/spec/api.md#errors;
-// the eight cases that this build can meet are met on the engines, by a request.
+// the cases that this build can meet are met on the engines, by a request.
 #[tokio::test]
 async fn problem_types() {
-    /// The types that no code of this build reaches yet (access and quotas, a cut that a question does not keep), and
-    /// an engine that does not answer.
+    /// The type that no code of this build reaches yet (a cut that a question does not keep), and an engine that does
+    /// not answer.
     #[utoipa::path(get, path = "/v1/probe/problem/{name}")]
     async fn problem(Path(name): Path<String>) -> Problem {
         match name.as_str() {
-            "token-required" => Problem::token_required(),
-            "rate-limited" => Problem::rate_limited(7),
-            "busy" => Problem::busy(7),
             "store" => ReadError::Store(bigbrotr_store::Error::Timeout {
                 at: "SELECT 'secret-of-the-record'".to_owned(),
                 after_s: 5,
@@ -287,25 +287,38 @@ async fn problem_types() {
         }
     }
     #[utoipa::path(get, path = "/v1/probe/broad")]
-    async fn broad(
-        State(app): State<Arc<App>>,
-        asked: Asked,
-    ) -> Result<Document<CountDoc>, Problem> {
+    async fn broad(caller: Caller, asked: Asked) -> Result<Document<CountDoc>, Problem> {
         let budget = Budget {
             max_rows_to_read: 1,
             ..ANSWER
         };
-        Ok(Document(app.query.count(&asked.filter, budget).await?))
+        Ok(Document(
+            caller.query().count(&asked.filter, None, budget).await?,
+        ))
+    }
+
+    #[utoipa::path(get, path = "/v1/probe/ops")]
+    async fn ops(_: Caller) -> Document<Value> {
+        Document(json!({}))
     }
 
     let db = TempDb::new().await;
     events(&db).await;
     let api = Routes::default()
-        .add(__path_problem, problem)
-        .add(__path_broad, broad)
-        .add(__path_list, list)
-        .add(__path_event, event);
-    let addr = start(app(&db).await, api, Router::new()).await;
+        .public(__path_problem, problem)
+        .public(__path_broad, broad)
+        .public(__path_list, list)
+        .public(__path_event, event)
+        .ops(__path_ops, ops);
+    let addr = start(app(&db).await, api, Pages::default()).await;
+    // The two serves in which no anonymous request finds a place.
+    let refusing = async |limits: Limits| {
+        let app = limited(&db, limits, Trust::default()).await;
+        let api = Routes::default().public(__path_list, list);
+        let addr = start(app, api, Pages::default()).await;
+        get(addr, "/v1/probe/events?kinds=1").await
+    };
+    let read = format!("authorization: Bearer {READ}");
 
     let long = "é".repeat(300);
     let next = get(addr, "/v1/probe/events?%23t=a,b&limit=1").await.ok()["next"]
@@ -325,12 +338,22 @@ async fn problem_types() {
         get(addr, "/v1/probe/problem/cut-not-kept").await,
         get(addr, "/v1/probe/events?kinds=1&search=nostr").await,
         get(addr, &format!("/v1/probe/events?%23t=c&cursor={next}")).await,
-        get(addr, "/v1/probe/problem/token-required").await,
+        get(addr, "/v1/probe/ops").await,
+        send(addr, "GET", "/v1/probe/ops", &[&read], "").await,
         get(addr, &format!("/v1/probe/events/{MISSING}")).await,
         send(addr, "POST", "/v1/probe/events", &[], &body).await,
         get(addr, "/v1/probe/broad?kinds=1").await,
-        get(addr, "/v1/probe/problem/rate-limited").await,
-        get(addr, "/v1/probe/problem/busy").await,
+        refusing(Limits {
+            address_open: 0,
+            ..HOUR
+        })
+        .await,
+        refusing(Limits {
+            anonymous_slots: 0,
+            waiting: 0,
+            ..HOUR
+        })
+        .await,
         get(addr, "/v1/probe/problem/store").await,
     ];
     // a miss is no 404 while the index of a day is rebuilt
@@ -338,6 +361,10 @@ async fn problem_types() {
         .await
         .unwrap();
     answers.push(get(addr, &format!("/v1/probe/events/{MISSING}")).await);
+    // the engine refuses a read of a table that is gone
+    let gone = "DROP TABLE events SYNC";
+    db.clickhouse().query(gone).execute().await.unwrap();
+    answers.push(get(addr, "/v1/probe/events?kinds=1").await);
 
     let mut met = BTreeSet::new();
     for answer in &answers {
@@ -373,6 +400,10 @@ async fn problem_types() {
         );
         let waits = ["rate-limited", "index-incomplete", "busy"].contains(&name);
         assert_eq!(answer.header("retry-after").is_some(), waits, "{name}");
+        let wait = doc["retry_after_s"].as_u64().map(|s| s.to_string());
+        assert_eq!(answer.header("retry-after"), wait.as_deref(), "{name}");
+        assert_eq!(doc.get("needs").is_some(), name == "token-scope", "{doc}");
+        assert_eq!(doc.get("quota").is_some(), name == "rate-limited", "{doc}");
         assert_eq!(
             answer.header("www-authenticate").is_some(),
             name == "token-required"
@@ -381,10 +412,9 @@ async fn problem_types() {
         assert!(!answer.text().contains("secret-of-the-record"));
         met.insert((name.to_owned(), answer.status));
     }
-    // no answer has these types yet: there is no token scope, no text index, no ranking and no route of a statistic
+    // no answer has these types yet: there is no text index, no ranking and no route of a statistic
     let mut documented = documented_types();
     for (later, status) in [
-        ("token-scope", 403),
         ("search-building", 503),
         ("rank-unavailable", 503),
         ("statistics-unavailable", 503),
@@ -426,8 +456,10 @@ async fn etag_304() {
         )
     }
     let db = TempDb::unmigrated().await;
-    let api = Routes::default().add(__path_doc, doc).add(__path_cut, cut);
-    let addr = start(bare(&db).await, api, Router::new()).await;
+    let api = Routes::default()
+        .public(__path_doc, doc)
+        .public(__path_cut, cut);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
 
     let first = get(addr, "/v1/probe/doc?fact=a&at=1796000000000").await;
     let later = get(addr, "/v1/probe/doc?fact=a&at=1796000009999").await;
@@ -515,7 +547,8 @@ fn log() -> Arc<Mutex<Vec<u8>>> {
 }
 
 // Property: a request leaves one line with its method, the template of its route, its status and its id, and no line
-// of any level holds a byte of its path, its query string or its headers. Source of truth: docs/spec/code.md#logs.
+// of any level holds a byte of its path, its query string or its headers: a token is its name. Source of truth:
+// docs/spec/code.md#logs.
 #[tokio::test]
 async fn log_has_route_template() {
     #[utoipa::path(get, path = "/v1/probe/events/{id}")]
@@ -525,13 +558,13 @@ async fn log_has_route_template() {
     let log = log();
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_missing, missing)
-        .add(__path_echo, echo);
-    let web = Router::new().route("/login", axum::routing::get(async || "a page"));
+        .public(__path_missing, missing)
+        .public(__path_echo, echo);
+    let web = Pages::default().public("/login", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
 
     let secret = "nsec1x";
-    let token = "tok3nabc";
+    let token = OPS;
     let bearer = format!("authorization: Bearer {token}");
     let id = format!("{MISSING}?token={token}&q={secret}");
     let cases = [
@@ -608,6 +641,7 @@ async fn log_has_route_template() {
         assert_eq!(fields["method"], word);
         assert_eq!(fields["status"], json!(status));
         assert!(fields["ms"].is_u64());
+        assert_eq!(fields["token"], "ops");
         assert_eq!(lines[0]["level"], "INFO");
     }
     let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
@@ -637,8 +671,8 @@ async fn get_and_post_ask_the_same() {
     events(&db).await;
     let addr = start(
         app(&db).await,
-        Routes::default().add(__path_list, list),
-        Router::new(),
+        Routes::default().public(__path_list, list),
+        Pages::default(),
     )
     .await;
     let id = |i: u8| format!("{i:064x}");
@@ -685,8 +719,8 @@ async fn hostile_requests() {
     let db = TempDb::unmigrated().await;
     let addr = start(
         bare(&db).await,
-        Routes::default().add(__path_echo, echo),
-        Router::new(),
+        Routes::default().public(__path_echo, echo),
+        Pages::default(),
     )
     .await;
     let blank = |answer: &Answer, status: u16| {
@@ -818,13 +852,14 @@ async fn errors_of_the_router() {
     async fn conflict() -> StatusCode {
         StatusCode::CONFLICT
     }
+    let log = log();
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_name, name)
-        .add(__path_number, number)
-        .add(__path_fault, fault)
-        .add(__path_conflict, conflict);
-    let addr = start(bare(&db).await, api, Router::new()).await;
+        .public(__path_name, name)
+        .public(__path_number, number)
+        .public(__path_fault, fault)
+        .public(__path_conflict, conflict);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
 
     assert_eq!(
         get(addr, "/v1/probe/name/%C3%A9").await.ok()["name"],
@@ -868,6 +903,12 @@ async fn errors_of_the_router() {
         for text in ["Invalid URL", "abc", "u32", "path arguments"] {
             assert!(!answer.text().contains(text), "{target}: {doc}");
         }
+        // `internal` sends the reader to the logs: the line of this request has the words of the library.
+        let id = answer.header("x-request-id").unwrap();
+        let text = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        let mut lines = text.lines().filter(|l| l.contains(id));
+        let cause = lines.any(|l| l.contains("\"ERROR\"") && l.contains("path arguments"));
+        assert_eq!(cause, status == 500, "{target}");
     }
 }
 
@@ -888,10 +929,10 @@ async fn slow_clients_end() {
     }
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_large, large)
-        .add(__path_long, long)
-        .add(__path_echo, echo);
-    let addr = start(bare(&db).await, api, Router::new()).await;
+        .public(__path_large, large)
+        .public(__path_long, long)
+        .public(__path_echo, echo);
+    let addr = start(bare(&db).await, api, Pages::default()).await;
     tokio::time::pause();
     let started = tokio::time::Instant::now();
     let took = move |from: Duration| (started.elapsed() - from).as_secs();
@@ -976,7 +1017,7 @@ async fn stop_after_the_answers() {
     let (entered, asked) = tokio::sync::oneshot::channel::<()>();
     let (release, held) = tokio::sync::oneshot::channel::<()>();
     let once = Arc::new(Mutex::new(Some((entered, held))));
-    let web = Router::new().route(
+    let web = Pages::default().public(
         "/held",
         axum::routing::get(move || {
             let (entered, held) = once.lock().unwrap().take().unwrap();
@@ -1018,9 +1059,9 @@ async fn stop_after_the_answers() {
 async fn openapi_names_the_routes() {
     let db = TempDb::unmigrated().await;
     let api = Routes::default()
-        .add(__path_event, event)
-        .add(__path_list, list);
-    let web = Router::new().route("/page", axum::routing::get(async || "a page"));
+        .public(__path_event, event)
+        .public(__path_list, list);
+    let web = Pages::default().public("/page", axum::routing::get(async || "a page"));
     let addr = start(bare(&db).await, api, web).await;
     let answer = get(addr, "/openapi.json").await;
     assert_eq!(answer.header("content-type"), Some("application/json"));
@@ -1043,4 +1084,172 @@ async fn openapi_names_the_routes() {
             (&"/v1/probe/events/{id}".to_owned(), vec![&"get".to_owned()]),
         ]
     );
+}
+
+// Property: a browser keeps an answer to a token and asks again with its tag, for a statistic also when a later day has
+// closed since; a proxy keeps an anonymous answer for a minute, and it says nothing of a quota; nobody keeps an
+// operator resource, a problem, the login or a page with a session; and no answer to a token is for a shared cache.
+// Source of truth: docs/spec/api.md#conventions ("Headers") and docs/spec/web.md#speed (the table of the headers).
+#[tokio::test]
+async fn cache_rules() {
+    static CLOSED: AtomicU64 = AtomicU64::new(9);
+    #[utoipa::path(get, path = "/v1/probe/cut")]
+    async fn cut(_: Caller) -> Document<Value> {
+        let day = CLOSED.fetch_add(1, Ordering::Relaxed);
+        let rebuilding = (day > 9).then(|| json!({"from": "2026-12-01"}));
+        Document(json!({
+            "cut": {"as_of": "2026-12-09"},
+            "complete_to": format!("2026-12-{day:02}"),
+            "rebuilding": rebuilding,
+            "n": 7,
+        }))
+    }
+    #[utoipa::path(get, path = "/v1/status")]
+    async fn status(_: Caller) -> Document<Value> {
+        Document(json!({"as_of_ms": 1}))
+    }
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default()
+        .public(__path_cut, cut)
+        .public(__path_echo, echo)
+        .ops(__path_status, status);
+    let web = bigbrotr_serve::web::pages().public("/page", axum::routing::get(async || "a page"));
+    let addr = start(bare(&db).await, api, web).await;
+    let cache = |answer: &Answer| answer.header("cache-control").unwrap().to_owned();
+    let bearer = |secret: &str| format!("authorization: Bearer {secret}");
+    let set = get(addr, &format!("/login?token={OPS}")).await;
+    let set = set.header("set-cookie").unwrap().to_owned();
+    let cookie = format!("cookie: {}", set.split(';').next().unwrap());
+
+    for who in [&bearer(OPS), &bearer(READ), &cookie] {
+        for target in ["/v1/probe/cut", "/v1/probe/asked?kinds=1"] {
+            let first = send(addr, "GET", target, &[who], "").await;
+            assert_eq!(
+                (first.status, cache(&first).as_str()),
+                (200, "private, no-cache")
+            );
+            let tag = format!("if-none-match: {}", first.header("etag").unwrap());
+            let again = send(addr, "GET", target, &[who, &tag], "").await;
+            assert_eq!((again.status, again.body.len()), (304, 0), "{target}");
+            assert_eq!(cache(&again), "private, no-cache");
+            assert_eq!(again.header("etag"), first.header("etag"));
+        }
+        for target in [
+            "/v1/status",
+            "/v1/none",
+            "/v1/probe/asked?kinds=x",
+            "/login",
+            "/page",
+        ] {
+            let answer = send(addr, "GET", target, &[who], "").await;
+            assert_eq!(cache(&answer), "no-store", "{target}");
+        }
+    }
+    for target in [
+        "/v1/probe/cut",
+        "/v1/probe/asked?kinds=1",
+        "/openapi.json",
+        "/page",
+    ] {
+        let answer = get(addr, target).await;
+        assert_eq!(
+            (answer.status, cache(&answer).as_str()),
+            (200, "public, max-age=60")
+        );
+        assert_eq!(answer.header("ratelimit"), None);
+        assert_eq!(answer.header("ratelimit-policy"), None);
+    }
+    for target in ["/v1/status", "/v1/none", "/none", "/login"] {
+        assert_eq!(cache(&get(addr, target).await), "no-store", "{target}");
+    }
+}
+
+// Property: a body of 1 KiB or more comes as `zstd` to a client that names it, and is the plain body after decoding; a
+// smaller one, one for a client that names another encoding or gives `zstd` the weight 0, and one of a font come as they
+// are. `HEAD` has the headers of the `GET` in each encoding and no body, and a `304` has no encoding. Source of truth:
+// docs/spec/api.md#conventions ("Headers"), RFC 9110, 9.3.2 and 12.5.3, and the bodies written here.
+#[tokio::test]
+async fn compression() {
+    #[utoipa::path(get, path = "/v1/probe/bytes/{n}")]
+    async fn bytes(Path(n): Path<usize>) -> Document<Value> {
+        Document(json!({ "text": "nostr ".repeat(n / 6) }))
+    }
+    let db = TempDb::unmigrated().await;
+    let api = Routes::default().public(__path_bytes, bytes);
+    let addr = start(bare(&db).await, api, bigbrotr_serve::web::pages()).await;
+    let large = "/v1/probe/bytes/102400";
+    let plain = get(addr, large).await;
+    assert_eq!(plain.header("content-encoding"), None);
+    assert!(plain.body.len() > 100 * 1024 - 6);
+    for (takes, is_packed) in [
+        ("zstd", true),
+        ("gzip, deflate, br, zstd", true),
+        ("gzip;q=1.0, ZSTD;q=0.5", true),
+        ("gzip", false),
+        ("*", false),
+        ("zstd;q=0", false),
+        ("zstd; q=0.000, gzip", false),
+        ("identity", false),
+    ] {
+        let takes = format!("accept-encoding: {takes}");
+        let answer = send(addr, "GET", large, &[&takes], "").await;
+        let encoding = answer.header("content-encoding");
+        assert_eq!(encoding, is_packed.then_some("zstd"), "{takes}");
+        let length = answer.body.len().to_string();
+        assert_eq!(
+            answer.header("content-length"),
+            Some(length.as_str()),
+            "{takes}"
+        );
+        let body = if is_packed {
+            assert!(answer.body.len() < 10 * 1024, "{length}");
+            zstd::decode_all(answer.body.as_slice()).unwrap()
+        } else {
+            answer.body.clone()
+        };
+        assert!(body == plain.body, "{takes}: another body");
+        assert_eq!(answer.header("etag"), plain.header("etag"));
+
+        let head = send(addr, "HEAD", large, &[&takes], "").await;
+        assert_eq!((head.status, head.body.len()), (200, 0), "{takes}");
+        for name in ["content-length", "content-encoding", "etag", "content-type"] {
+            assert_eq!(head.header(name), answer.header(name), "{takes} {name}");
+        }
+        let tag = format!("if-none-match: {}", plain.header("etag").unwrap());
+        let same = send(addr, "GET", large, &[&takes, &tag], "").await;
+        assert_eq!((same.status, same.body.len()), (304, 0), "{takes}");
+        assert_eq!(same.header("content-encoding"), None, "{takes}");
+    }
+    let takes = ["accept-encoding: zstd"];
+    let small = send(addr, "GET", "/v1/probe/bytes/900", &takes, "").await;
+    assert_eq!(small.header("content-encoding"), None);
+    assert!(small.ok()["text"].as_str().unwrap().starts_with("nostr"));
+    // The limit itself: `{"text":"…"}` around 1,014 bytes of text is 1,025 bytes.
+    let edge = send(addr, "GET", "/v1/probe/bytes/1014", &takes, "").await;
+    assert_eq!(edge.header("content-encoding"), Some("zstd"));
+
+    let page = get(addr, "/login").await;
+    let packed = send(addr, "GET", "/login", &takes, "").await;
+    assert_eq!(packed.header("content-encoding"), Some("zstd"));
+    assert_eq!(zstd::decode_all(packed.body.as_slice()).unwrap(), page.body);
+    let style = page
+        .text()
+        .split('"')
+        .find(|t| t.ends_with(".css"))
+        .unwrap();
+    let sheet = get(addr, style).await;
+    let font = sheet.text().split("url(").find_map(|t| {
+        let name = t.split(')').next()?.trim_matches('"');
+        name.ends_with(".woff2").then(|| name.to_owned())
+    });
+    let folder = style.rsplit_once('/').unwrap().0;
+    let font = send(
+        addr,
+        "GET",
+        &format!("{folder}/{}", font.unwrap()),
+        &takes,
+        "",
+    )
+    .await;
+    assert_eq!((font.status, font.header("content-encoding")), (200, None));
 }

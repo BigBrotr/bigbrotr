@@ -373,10 +373,9 @@ async fn no_write_while_collect_uses() {
 }
 
 // Property: each `REQ` and `NEG-OPEN` of a check adds 1 to `requests_day` of the relay, and each refused answer 1 to
-// its word in `refusals_day`: two checks of a relay that answers `rate-limited:` add 2, though neither gives a class. A
-// refused request on an open socket is no connection refused after a success; a refused upgrade within 24 h of the last
-// success is, and one after an older success is not. Source of truth: the requests in the log of the replay relay, its
-// answers, and docs/spec/collect.md#limits, the refusal measure.
+// its word in `refusals_day`: two checks of a relay that answers `rate-limited:` add 2, though neither gives a class,
+// and a check of one that refuses the upgrade adds 1 and no request. Source of truth: the requests in the log of the
+// replay relay, its answers, and docs/spec/collect.md#limits, the refusal measure.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn counts_requests_and_refusals() {
     // The day counters start again at 00:00 UTC: a run that meets it starts again.
@@ -385,31 +384,22 @@ async fn counts_requests_and_refusals() {
         let started = day();
         let counts = counts().await;
         if day() == started {
-            let [served, limited, late, soon] = counts;
-            assert_eq!(served, (3, json!(3), Value::Null, json!(0)));
-            assert_eq!(
-                limited,
-                (
-                    limited.0,
-                    json!(limited.0),
-                    json!({ "rate-limited": 2 }),
-                    json!(0)
-                )
-            );
-            assert_eq!((late.2, late.3), (json!({ "429": 1 }), json!(0)));
-            assert_eq!((soon.2, soon.3), (json!({ "429": 2 }), json!(1)));
+            let [served, limited, closed] = counts;
+            assert_eq!(served, (3, json!(3), Value::Null));
+            let both = json!({ "rate-limited": 2 });
+            assert_eq!(limited, (limited.0, json!(limited.0), both));
+            assert_eq!(closed, (0, json!(0), json!({ "429": 1 })));
             return;
         }
     }
 }
 
-/// The requests that the replay relay parsed, and `requests_day`, `refusals_day` and `refused_after_success` of its
-/// row.
-type Counts = (usize, Value, Value, Value);
+/// The requests that the replay relay parsed, and `requests_day` and `refusals_day` of its row.
+type Counts = (usize, Value, Value);
 
 /// The counts of a relay that serves, after one check; of one that answers `rate-limited:`, after two; and of one that
-/// answers HTTP 429, after a check with a success older than 24 h and after a second one with a success within 24 h.
-async fn counts() -> [Counts; 4] {
+/// answers HTTP 429, after one.
+async fn counts() -> [Counts; 3] {
     let db = record::database().await;
     let served = relay(old(5), Class::Paged, None).await;
     let limited = Refusal::RateLimited { per_minute: 0 };
@@ -433,13 +423,6 @@ async fn counts() -> [Counts; 4] {
         envs.push(env);
     }
     record::registry(&db, &relays, now).await;
-    let success = |ago: i64| {
-        format!(
-            "INSERT INTO relay_status (relay, at, socket, attempts, live_event_at) \
-             VALUES (3, now(), 'probe', 0, now() - interval '{ago} minutes') \
-             ON CONFLICT (relay) DO UPDATE SET live_event_at = EXCLUDED.live_event_at"
-        )
-    };
     let counts = async |relay: i32, net: &Handle| {
         let row = row(&db, relay).await;
         let of = |key: &str| row[key].clone();
@@ -447,7 +430,6 @@ async fn counts() -> [Counts; 4] {
             net.counters(0).requests.len(),
             of("requests_day"),
             of("refusals_day"),
-            of("refused_after_success"),
         )
     };
 
@@ -456,15 +438,10 @@ async fn counts() -> [Counts; 4] {
         let doc = check("2", &envs[1], 1).await;
         assert_eq!(doc["type"], "/docs/problems#relay-refused", "{doc}");
     }
-    record::pg(&db, &success(24 * 60 + 5)).await;
-    check("3", &envs[2], 1).await;
-    let late = counts(3, &closed).await;
-    record::pg(&db, &success(24 * 60 - 5)).await;
     check("3", &envs[2], 1).await;
     [
         counts(1, &served).await,
         counts(2, &limited).await,
-        late,
         counts(3, &closed).await,
     ]
 }

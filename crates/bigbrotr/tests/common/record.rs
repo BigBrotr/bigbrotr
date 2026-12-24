@@ -424,6 +424,15 @@ pub(crate) async fn event(db: &TempDb, e: &Ev) {
         ),
     )
     .await;
+    // the rows of docs/spec/data.md#locators: one of each tag with a one-letter name and a value
+    ch(
+        db,
+        &format!(
+            "INSERT INTO tags SELECT t[1], t[2], created_at, kind, substring(pubkey, 1, 4), substring(id, 1, 4), ins \
+             FROM events ARRAY JOIN tags AS t {only} AND length(t) >= 2 AND match(t[1], '^[a-zA-Z]$')"
+        ),
+    )
+    .await;
 }
 
 /// A `live` sighting of `e` on `relay`, first seen at `first_seen`.

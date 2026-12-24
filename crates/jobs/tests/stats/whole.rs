@@ -183,9 +183,9 @@ async fn a_refetched_list_has_its_keys() {
     follows_stand(&rig, D + 1).await;
 }
 
-// Property: a prune that takes only sightings asks for a rebuild too: a list dated more than a day after it came does
-// not compete, and does once its arrival is only its insert day. The lists after it close the right one. Source of
-// truth: the lists written here, and a rebuild.
+// Property: a prune that takes only sightings asks for a rebuild too, and until it has run no day goes into a table of
+// lists: a list dated more than a day after it came does not compete, and does once its arrival is only its insert day.
+// The lists after it close the right one. Source of truth: the lists written here, and a rebuild.
 #[tokio::test]
 async fn a_prune_of_sightings_rebuilds_the_lists() {
     let rig = whole_rig().await;
@@ -202,7 +202,14 @@ async fn a_prune_of_sightings_rebuilds_the_lists() {
         .await;
     rig.ch("ALTER TABLE sightings DROP PARTITION ID '202612'")
         .await;
-    let ended = trigger(&rig, D).await.unwrap().ended;
+    rig.run(D + 1).await;
+    let stands = rig.checkpoints().await;
+    let of = |table: &str| stands.iter().find(|row| row.0 == table).unwrap().1;
+    assert_eq!(
+        (of("list_span"), of("write_relay_span"), of("current")),
+        (D, D, D + 1)
+    );
+    let ended = trigger(&rig, D + 1).await.unwrap().ended;
     assert!(ended.iter().any(|ended| ended.table == "list_span"));
     rig.write(&[list(T + 3 * DAY, 3, D + 3)]).await;
     rig.run(D + 3).await;

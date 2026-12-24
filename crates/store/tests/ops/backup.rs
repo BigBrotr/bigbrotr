@@ -815,22 +815,18 @@ async fn refuses_same_file_system() {
     assert_eq!(last_error(&db).await, refusals.last().map(Error::to_string));
 }
 
-// Property (`backup_has_no_keys`, docs/spec/security.md#secrets): no file at the target holds a byte of the S3 secret or
-// of a line of the block of .env that config env writes, the PostgreSQL copies decompressed included; the copy of .env
-// holds the operator's line. Source of truth: every file at the target, read back.
+// Property (`backup_has_no_keys`, docs/spec/security.md#secrets): no file at the target holds a byte of the S3 secret,
+// the PostgreSQL copies decompressed included, and the copy of .env is the one of the install folder, which holds no
+// line of the block (`deploy::config_env_writes_the_copy`). Source of truth: every file at the target, read back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn backup_has_no_keys() {
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
-    let block_marker = "MARKER-IN-THE-GENERATED-BLOCK";
-    let env = format!(
-        "BIGBROTR_DATA=./data\n# >>> bigbrotr config env · generated\nX={block_marker}\n# <<< bigbrotr config env\n"
-    );
     let mut p = plan(start());
     p.config.push(ConfigFile {
         name: "env",
-        bytes: bigbrotr_store::ops::backup::env_lines(&env).into_bytes(),
+        bytes: b"BIGBROTR_DATA=./data\n".to_vec(),
     });
     let doc = run(db.store(), &target, p).await.unwrap();
     let all = files(&target).await;
@@ -847,10 +843,6 @@ async fn backup_has_no_keys() {
         }
         let text = String::from_utf8_lossy(&plain);
         assert!(!text.contains(SECRET), "{path} holds the S3 secret");
-        assert!(
-            !text.contains(block_marker),
-            "{path} holds a line of the generated block"
-        );
         if path.ends_with("/config/env") {
             assert_eq!(text, "BIGBROTR_DATA=./data\n");
         }
@@ -2329,18 +2321,33 @@ pub(crate) fn credentials_file(path: &std::path::Path) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)).unwrap();
 }
 
-/// The `Facts` that the binary gives `backup run` for the target of `db`, with no configuration file, and the
-/// credentials file that they name, written here; the caller removes it.
+/// The bytes of the two copies that `config env` leaves for a backup in the install folder of the test of `db`.
+fn copied(db: &TempDb) -> [(&'static str, String); 2] {
+    let toml = format!("# the file of {}\n[collect]\n", db.name());
+    [
+        ("bigbrotr.toml", toml),
+        ("env", "BIGBROTR_DATA=./data\n".into()),
+    ]
+}
+
+/// The `Facts` that the binary gives `backup run` for the target of `db`, with no configuration file, and the folder
+/// of the files that they name, written here: the credentials and the two copies. The caller removes it.
 fn binary_facts(db: &TempDb) -> (Facts, std::path::PathBuf) {
-    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{}-credentials", db.name()));
-    credentials_file(&file);
+    let dir =
+        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-install", db.name()));
+    std::fs::create_dir(&dir).unwrap();
+    let credentials = dir.join("backup_credentials");
+    credentials_file(&credentials);
+    for (name, text) in copied(db) {
+        std::fs::write(dir.join(name), text).unwrap();
+    }
     let facts = Facts {
         backup_url: Some(target_url(db)),
-        credentials: file.clone(),
+        credentials,
+        copies: dir.clone(),
         ..Facts::default()
     };
-    (facts, file)
+    (facts, dir)
 }
 
 /// `backup run` of the binary with `facts`.
@@ -2351,12 +2358,10 @@ fn backup_run(facts: &Facts) -> BackupCmd {
     }
 }
 
-/// `facts` with the configuration file `path`, checked, with a `disk_free_min` of 1 byte and the ClickHouse share of
-/// `"6GB"`.
-fn checked(facts: &Facts, path: &std::path::Path) -> Facts {
+/// `facts` with a checked configuration: a `disk_free_min` of 1 byte and the ClickHouse share of `"6GB"`.
+fn checked(facts: &Facts) -> Facts {
     Facts {
         config: Some(Checked {
-            path: path.to_owned(),
             disk_free_min: DiskFreeMin::Bytes(1),
             clickhouse_share: super::SHARE_6GB,
         }),
@@ -2375,7 +2380,7 @@ async fn backup_run_needs_disk_free_min() {
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
-    let (facts, credentials_file) = binary_facts(&db);
+    let (facts, install) = binary_facts(&db);
     let verify = BackupCmd::Verify {
         id: None,
         all: false,
@@ -2401,10 +2406,7 @@ async fn backup_run_needs_disk_free_min() {
     assert!(files(&target).await.is_empty());
     assert_eq!(backup_jobs(&db).await, 0);
 
-    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{}-bigbrotr.toml", db.name()));
-    std::fs::write(&file, "[collect]\n").unwrap();
-    let Report::Run(done) = backup_run(&checked(&facts, &file))
+    let Report::Run(done) = backup_run(&checked(&facts))
         .run(db.store(), &mut |_| {})
         .await
         .unwrap()
@@ -2423,7 +2425,7 @@ async fn backup_run_needs_disk_free_min() {
         let verify = BackupCmd::Verify {
             id: Some(done.id.clone()),
             all,
-            facts: checked(&facts, &file),
+            facts: checked(&facts),
         };
         let mut plans = 0;
         let doc = verify.run(db.store(), &mut |_| plans += 1).await.unwrap();
@@ -2435,55 +2437,75 @@ async fn backup_run_needs_disk_free_min() {
         });
         assert_eq!(doc.get("stop"), all.then_some(&stop), "{doc}");
     }
-    std::fs::remove_file(&file).unwrap();
-    std::fs::remove_file(&credentials_file).unwrap();
+    std::fs::remove_dir_all(&install).unwrap();
     clean(&target).await;
 }
 
-// Property (review of #1813, finding on #607; docs/spec/deploy.md#backup: `backup run` takes `disk_free_min` from the
-// configuration file and copies `bigbrotr.toml`; docs/spec/cli.md, the global option `-c`): `backup run` of the binary
-// copies into the backup the file whose `disk_free_min` the app checked (`Checked::path`), byte for byte, and no other
-// file: not the `BIGBROTR_CONFIG` of the process or `/etc/bigbrotr/bigbrotr.toml`, which `-c` overrides. Hostile: the
-// file is gone when the copy reads it (removed after the check). Restricted: it is of mode 000 then. Each is refused
-// with exit 2 and names the file, before the job lock and before any write at the target. Source of truth: the bytes
-// written here, read back from the target, and the `job` rows of PostgreSQL.
+// backup::missing_install_files. Property: `backup run` holds the two copies of `config env`, byte for byte, and names
+// them in its manifest. With one of the two missing, a FIFO that a writer waits on, of mode 000, or in a folder of mode
+// 000, it is refused with exit 2, the path and the fix, before the job lock and before any write at the target. Sources
+// of truth: docs/spec/deploy.md#backup, the files made here and those read back from the target, the `job` rows of
+// PostgreSQL.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn backup_run_copies_the_checked_file() {
+async fn missing_install_files() {
     use std::os::unix::fs::PermissionsExt;
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
-    let (facts, credentials_file) = binary_facts(&db);
-    let file = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"))
-        .join(format!("{}-bigbrotr.toml", db.name()));
-    let refused = |e: Error, kind: std::io::ErrorKind| {
-        assert_eq!(e.exit_code(), 2, "{e}");
-        assert!(
-            e.to_string()
-                .contains(&format!("{} cannot be read: {kind}", file.display())),
-            "{e}"
-        );
+    let (facts, install) = binary_facts(&db);
+    let copies = install.join("copies");
+    std::fs::create_dir(&copies).unwrap();
+    let facts = Facts {
+        copies: copies.clone(),
+        ..checked(&facts)
     };
-
-    let gone = backup_run(&checked(&facts, &file))
-        .run(db.store(), &mut |_| {})
-        .await;
-    refused(gone.unwrap_err(), std::io::ErrorKind::NotFound);
-    let bytes = format!("# the file of -c, {}\n[collect]\n", db.name()).into_bytes();
-    std::fs::write(&file, &bytes).unwrap();
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let unreadable = backup_run(&checked(&facts, &file))
-        .run(db.store(), &mut |_| {})
-        .await;
-    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
-    refused(
-        unreadable.unwrap_err(),
-        std::io::ErrorKind::PermissionDenied,
-    );
+    let refused = async |name: &str, why: &str| {
+        let run = backup_run(&facts).run(db.store(), &mut |_| {}).await;
+        let e = run.unwrap_err();
+        assert_eq!(e.exit_code(), 2, "{name}: {e}");
+        let Error::BackupRefused { reason, fix } = &e else {
+            panic!("{name} {why}: {e}");
+        };
+        let head = format!("{} {why}: ", copies.join(name).display());
+        assert!(reason.starts_with(&head), "{reason}");
+        assert_eq!(fix, "bigbrotr config env");
+    };
+    let mode = |path: &std::path::Path, mode: u32| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+    };
+    let write = || {
+        for (name, text) in copied(&db) {
+            std::fs::write(copies.join(name), text).unwrap();
+        }
+    };
+    refused("bigbrotr.toml", "is missing").await;
+    write();
+    mode(&copies, 0o000);
+    refused("bigbrotr.toml", "cannot be read: permission denied").await;
+    mode(&copies, 0o700);
+    for (name, _) in copied(&db) {
+        let file = copies.join(name);
+        mode(&file, 0o000);
+        refused(name, "cannot be read: permission denied").await;
+        std::fs::remove_file(&file).unwrap();
+        refused(name, "is missing").await;
+        let made = std::process::Command::new("mkfifo").arg(&file).status();
+        assert!(made.unwrap().success());
+        // Its open waits for a reader: the run, if it opened the FIFO, or the read of the test below.
+        let writer = std::thread::spawn({
+            let file = file.clone();
+            move || std::fs::write(file, "later")
+        });
+        refused(name, "is not a regular file").await;
+        assert_eq!(std::fs::read(&file).unwrap(), b"later", "it still waits");
+        writer.join().unwrap().unwrap();
+        std::fs::remove_file(&file).unwrap();
+        write();
+    }
     assert!(files(&target).await.is_empty());
     assert_eq!(backup_jobs(&db).await, 0);
 
-    let Report::Run(done) = backup_run(&checked(&facts, &file))
+    let Report::Run(done) = backup_run(&facts)
         .run(db.store(), &mut |_| {})
         .await
         .unwrap()
@@ -2491,114 +2513,15 @@ async fn backup_run_copies_the_checked_file() {
         panic!("not the document of backup run")
     };
     assert!(done.ok);
-    assert!(
-        manifest(&target, &done.id)
-            .await
-            .config
-            .contains(&"config/bigbrotr.toml".to_owned())
-    );
-    assert_eq!(
-        target
-            .get(&format!("backups/{}/config/bigbrotr.toml", done.id))
-            .await
-            .unwrap(),
-        Some(bytes)
-    );
-    std::fs::remove_file(&file).unwrap();
-    std::fs::remove_file(&credentials_file).unwrap();
-    clean(&target).await;
-}
-
-// Property (review of #1845, finding on #607; docs/spec/deploy.md#backup): `backup run` copies `Checked::path`, which
-// the check of the app has read once already, only when it is a regular file. Any other path is refused with exit 2
-// and named, before the job lock and before any write at the target: a second read of it does not give the checked
-// bytes. Hostile: `-c /dev/stdin` from a pipe that the check has drained (`/proc/self/fd/<n>`, where `/dev/stdin`
-// leads), and a device; before the fix the run exited 0 with an empty `config/bigbrotr.toml`. Race: the checked file
-// is a FIFO by the time of the copy (a file swapped for one, or `-c` of a FIFO that a loop writes), and a later writer
-// waits on it; before the fix the copy held that writer's bytes, and with no writer it waited for one, before the job
-// lock. Restricted: the folder of the file is of mode 000, so the type of the file cannot be read. Source of truth: the
-// file types of the paths made here, the files at the target and the `job` rows of PostgreSQL.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn backup_run_copies_only_a_regular_file() {
-    use std::io::Write;
-    use std::os::fd::AsRawFd;
-    use std::os::unix::fs::PermissionsExt;
-    let db = TempDb::new().await;
-    let target = target(&db).await;
-    insert(&db, DEC, 2, 0).await;
-    let (facts, credentials_file) = binary_facts(&db);
-    let refused = |e: Error, path: &std::path::Path, why: &str| {
-        assert_eq!(e.exit_code(), 2, "{e}");
-        assert!(
-            e.to_string().contains(&format!("{} {why}", path.display())),
-            "{e}"
-        );
-    };
-    let bytes = b"[collect]\n";
-    let not_regular = "is not a regular file";
-
-    let (mut reader, mut writer) = std::io::pipe().unwrap();
-    writer.write_all(bytes).unwrap();
-    drop(writer);
-    let mut read = Vec::new();
-    reader.read_to_end(&mut read).unwrap();
-    assert_eq!(read, bytes, "the check reads the pipe");
-    let stdin = std::path::PathBuf::from(format!("/proc/self/fd/{}", reader.as_raw_fd()));
-    for path in [stdin.as_path(), std::path::Path::new("/dev/null")] {
-        let e = backup_run(&checked(&facts, path))
-            .run(db.store(), &mut |_| {})
-            .await;
-        refused(e.unwrap_err(), path, not_regular);
+    let names = ["config/bigbrotr.toml", "config/env"];
+    assert_eq!(done.config, names);
+    assert_eq!(manifest(&target, &done.id).await.config, names);
+    for (name, text) in copied(&db) {
+        let path = format!("backups/{}/config/{name}", done.id);
+        let held = target.get(&path).await.unwrap();
+        assert_eq!(held, Some(text.into_bytes()), "{name}");
     }
-    drop(reader);
-
-    let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(db.name());
-    std::fs::create_dir(&dir).unwrap();
-    let file = dir.join("bigbrotr.toml");
-    let fifo = dir.join("fifo");
-    std::fs::write(&file, bytes).unwrap();
-    assert_eq!(
-        std::fs::read(&file).unwrap(),
-        bytes,
-        "the check reads the file"
-    );
-    let made = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(made.success(), "mkfifo: {made}");
-    std::fs::rename(&fifo, &file).unwrap();
-    let later = b"# a later writer\n";
-    // Its open waits for a reader: the copy before the fix, or the read of the test below.
-    let writer = std::thread::spawn({
-        let file = file.clone();
-        move || std::fs::write(file, later)
-    });
-    let e = backup_run(&checked(&facts, &file))
-        .run(db.store(), &mut |_| {})
-        .await;
-    refused(e.unwrap_err(), &file, not_regular);
-    assert_eq!(
-        std::fs::read(&file).unwrap(),
-        later,
-        "the writer still waits"
-    );
-    writer.join().unwrap().unwrap();
-
-    std::fs::remove_file(&file).unwrap();
-    std::fs::write(&file, bytes).unwrap();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let e = backup_run(&checked(&facts, &file))
-        .run(db.store(), &mut |_| {})
-        .await;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let denied = std::io::ErrorKind::PermissionDenied;
-    refused(e.unwrap_err(), &file, &format!("cannot be read: {denied}"));
-
-    assert!(files(&target).await.is_empty());
-    assert_eq!(backup_jobs(&db).await, 0);
-    std::fs::remove_dir_all(&dir).unwrap();
-    std::fs::remove_file(&credentials_file).unwrap();
+    std::fs::remove_dir_all(&install).unwrap();
     clean(&target).await;
 }
 
@@ -2665,20 +2588,10 @@ async fn key_file_rules() {
     let db = TempDb::new().await;
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
-    let dir =
-        std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("{}-secrets", db.name()));
-    std::fs::create_dir(&dir).unwrap();
-    let config = dir.join("bigbrotr.toml");
-    std::fs::write(&config, "[collect]\n").unwrap();
-    let file = dir.join("backup_credentials");
-    let facts = checked(
-        &Facts {
-            backup_url: Some(target_url(&db)),
-            credentials: file.clone(),
-            ..Facts::default()
-        },
-        &config,
-    );
+    let (facts, dir) = binary_facts(&db);
+    let facts = checked(&facts);
+    let file = facts.credentials.clone();
+    std::fs::remove_file(&file).unwrap();
     let mode =
         |m: u32| std::fs::set_permissions(&file, std::fs::Permissions::from_mode(m)).unwrap();
 
@@ -3077,7 +2990,7 @@ async fn list_from_before_env() {
     let target = target(&db).await;
     insert(&db, DEC, 2, 0).await;
     let done = run(db.store(), &target, plan(start())).await.unwrap();
-    let (set, credentials_file) = binary_facts(&db);
+    let (set, install) = binary_facts(&db);
     let url = target_url(&db);
     let fresh = TempDb::unmigrated().await;
     let listed = async |store: &Store, backup_url: Option<&str>| {
@@ -3110,7 +3023,7 @@ async fn list_from_before_env() {
         let (code, text) = command(db.store(), args, &set).await.unwrap_err();
         assert_eq!(code, 2, "{args:?}: {text}");
     }
-    std::fs::remove_file(&credentials_file).unwrap();
+    std::fs::remove_dir_all(&install).unwrap();
     clean(&target).await;
 }
 

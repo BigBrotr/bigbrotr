@@ -27,7 +27,7 @@ use self::target::{Target, failed, safe_segment};
 use self::verify::{NO_DROP_LIMIT, Scope, Verify, VerifyDoc, space};
 use super::bulk::{self, Ids};
 use super::page::Page;
-use super::{Begin, Facts, Hooks, Plan, restore};
+use super::{APPLY, Begin, Facts, Hooks, Plan, restore};
 use crate::disk::DiskFreeMin;
 use crate::migrations::secret::{O_NONBLOCK, read_secret};
 use crate::pg::lock::{JobLock, Key};
@@ -45,8 +45,12 @@ const DRAIN_POLL: Duration = Duration::from_secs(1);
 /// no session beyond the data. The other record tables follow in name order.
 pub(crate) const ORDER: [&str; 5] = ["sessions", "samples", "sightings", "transitions", "events"];
 
-/// The markers of the block of `.env` that `config env` writes; the lines between them are not the operator's.
-const ENV_BLOCK: (&str, &str) = ("# >>> bigbrotr config env", "# <<< bigbrotr config env");
+/// The folder of the copies that `config env` makes of the files of the installation, from the install folder
+/// (docs/spec/deploy.md#install-files), and its place in the container of maintain, which has no install folder.
+pub const COPIES: &str = "deploy/config";
+pub const COPIES_MOUNTED: &str = "/etc/bigbrotr/install";
+/// The copies: `bigbrotr.toml` as `config env` checked it, and the operator's lines of `.env`.
+pub const COPIED: [&str; 2] = ["bigbrotr.toml", "env"];
 
 #[derive(clap::Subcommand, Debug)]
 pub enum BackupCmd {
@@ -55,6 +59,16 @@ pub enum BackupCmd {
         /// A name for this backup; the newest backup with a tag is kept apart from the 35 days
         #[arg(long, value_name = "T", value_parser = tag)]
         tag: Option<String>,
+        #[arg(skip)]
+        facts: Facts,
+    },
+    /// The complete backups at the target, newest first
+    List {
+        /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
+        #[arg(long, value_name = "URL")]
+        from: Option<String>,
+        #[command(flatten)]
+        page: Page,
         #[arg(skip)]
         facts: Facts,
     },
@@ -68,17 +82,6 @@ pub enum BackupCmd {
         #[arg(skip)]
         facts: Facts,
     },
-    /// The complete backups at the target, newest first
-    #[command(after_help = "Examples:\n  bigbrotr backup list --json --all | jq -c '.items[]'")]
-    List {
-        /// An s3:// backup target, before .env names BIGBROTR_BACKUP_URL
-        #[arg(long, value_name = "URL")]
-        from: Option<String>,
-        #[command(flatten)]
-        page: Page,
-        #[arg(skip)]
-        facts: Facts,
-    },
 }
 
 pub(crate) fn tag(s: &str) -> Result<String, String> {
@@ -89,7 +92,7 @@ pub(crate) fn tag(s: &str) -> Result<String, String> {
     }
 }
 
-/// One file of the installation copied into the backup: `bigbrotr.toml`, or `env`, the operator's lines of `.env`.
+/// One file of the installation in the backup, one of `COPIED`.
 #[derive(Clone, Debug)]
 pub struct ConfigFile {
     pub name: &'static str,
@@ -111,10 +114,8 @@ pub struct Run {
 }
 
 impl BackupCmd {
-    /// The command of the binary: the target and the checked configuration file of `Facts`; for `run` the config
-    /// files: that file, which the check has just read, so a failed read or a path that is not a regular file is a
-    /// refusal (`read_again`); and the `.env` of the working folder (the install folder in the `cli` container) when
-    /// it exists (`read_env`).
+    /// The command of the binary: the target and the checked configuration of `Facts`; for `run` also the copies of the
+    /// files of the installation (`install_files`).
     pub async fn run(self, store: &Store, begin: Begin<'_>) -> Result<Report, Error> {
         match self {
             BackupCmd::Run { tag, facts } => {
@@ -154,20 +155,11 @@ impl BackupCmd {
     }
 }
 
-/// The target and the run of `backup run`, from the checked file, the target and the `.env` of `facts`.
+/// The target and the run of `backup run`, from the checked file, the target and the copies of `facts`.
 fn planned(tag: Option<String>, facts: &Facts) -> Result<(Target, Run), Error> {
     let checked = facts.config("backup run")?;
     let target = facts.target()?;
-    let mut config = vec![ConfigFile {
-        name: "bigbrotr.toml",
-        bytes: read_again(&checked.path)?,
-    }];
-    if let Some(bytes) = read_env(Path::new(".env"))? {
-        config.push(ConfigFile {
-            name: "env",
-            bytes: env_lines(&String::from_utf8_lossy(&bytes)).into_bytes(),
-        });
-    }
+    let config = install_files(&facts.copies)?;
     let at = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
@@ -246,48 +238,27 @@ pub(crate) fn credentials_in(path: &Path) -> Result<String, Error> {
         .map_err(|_| refused("not UTF-8 text".to_owned()))
 }
 
-/// The bytes of the checked configuration file `path`, which the check of the app has read once already
-/// (`read_regular`); a missing file is a refusal too.
-fn read_again(path: &Path) -> Result<Vec<u8>, Error> {
-    read_regular(
-        path,
-        "a copy of it is not the bytes that the check read",
-        "give -c the path of bigbrotr.toml in the install folder",
-    )?
-    .ok_or_else(|| unreadable(path, std::io::ErrorKind::NotFound))
-}
-
-/// The bytes of `.env` at `path` (`read_regular`), `None` when it does not exist.
-fn read_env(path: &Path) -> Result<Option<Vec<u8>>, Error> {
-    read_regular(
-        path,
-        "its lines cannot be copied",
-        "make .env in the install folder a regular file",
-    )
-}
-
-/// The bytes of a config file that `backup run` copies, `None` when `path` does not exist. Only a regular file: a
-/// pipe (`-c /dev/stdin`, `-c <(…)`), a FIFO or a device gives its bytes to the first read, so a second read copies
-/// none or other bytes, and the open of a FIFO waits for a writer that has ended (review of #1845). The type is read on
-/// the path, so such a file there is never opened, and again on the opened file (`read_checked`).
-fn read_regular(path: &Path, why: &str, fix: &str) -> Result<Option<Vec<u8>>, Error> {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(unreadable(path, e.kind())),
-        Ok(checked) => read_checked(path, &checked, why, fix).map(Some),
-    }
-}
-
-/// `read_regular` once `checked`, the facts of the path, is read. A file of another type is refused with `<path> is
-/// not a regular file, so <why>` and `fix`, before the job lock. The file is opened with `O_NONBLOCK`
-/// (`open_nonblocking`) and its type read again on the opened file: a FIFO put in place of the checked file after
-/// `checked` was read opens at once, with no writer too, and is refused (review of #1882).
-fn read_checked(path: &Path, checked: &Metadata, why: &str, fix: &str) -> Result<Vec<u8>, Error> {
-    let cannot = |e: std::io::Error| unreadable(path, e.kind());
-    let not_regular = || Error::BackupRefused {
-        reason: format!("{} is not a regular file, so {why}", path.display()),
-        fix: fix.to_owned(),
+/// The copies in `folder`. Without both of them there is no backup: a restore would find no configuration in it.
+fn install_files(folder: &Path) -> Result<Vec<ConfigFile>, Error> {
+    let read = |name| {
+        let bytes = read_regular(&folder.join(name))?;
+        Ok(ConfigFile { name, bytes })
     };
+    COPIED.into_iter().map(read).collect()
+}
+
+/// The bytes of the regular file `path`. The open of a FIFO would wait for a writer, and its bytes are gone after one
+/// read, so the type is read on the path and again on the opened file (`read_checked`).
+fn read_regular(path: &Path) -> Result<Vec<u8>, Error> {
+    let checked = std::fs::metadata(path).map_err(|e| no_copy(path, &unreadable(&e)))?;
+    read_checked(path, &checked)
+}
+
+/// `read_regular` once `checked`, the facts of the path, is read. A FIFO that took the place of the checked file opens
+/// at once, with no writer too, and is refused.
+fn read_checked(path: &Path, checked: &Metadata) -> Result<Vec<u8>, Error> {
+    let cannot = |e: std::io::Error| no_copy(path, &unreadable(&e));
+    let not_regular = || no_copy(path, "is not a regular file");
     if !checked.is_file() {
         return Err(not_regular());
     }
@@ -308,29 +279,22 @@ fn open_nonblocking(path: &Path) -> std::io::Result<File> {
         .open(path)
 }
 
-/// The refusal of a config file that `backup run` copies and cannot read.
-fn unreadable(path: &Path, kind: std::io::ErrorKind) -> Error {
-    Error::BackupRefused {
-        reason: format!("{} cannot be read: {kind}", path.display()),
-        fix: "make the file readable by the user of bigbrotr".to_owned(),
+fn unreadable(e: &std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::NotFound => "is missing".to_owned(),
+        kind => format!("cannot be read: {kind}"),
     }
 }
 
-/// The operator's lines of `.env`: every line outside the block that `config env` writes.
-pub fn env_lines(text: &str) -> String {
-    let mut inside = false;
-    let mut out = String::new();
-    for line in text.lines() {
-        if line.starts_with(ENV_BLOCK.0) {
-            inside = true;
-        } else if line.starts_with(ENV_BLOCK.1) {
-            inside = false;
-        } else if !inside {
-            out.push_str(line);
-            out.push('\n');
-        }
+/// The refusal of a copy that cannot be read: `config env` writes the file again, whatever is at its place.
+fn no_copy(path: &Path, why: &str) -> Error {
+    Error::BackupRefused {
+        reason: format!(
+            "{} {why}: it is the copy of the configuration that a backup holds",
+            path.display()
+        ),
+        fix: "bigbrotr config env".to_owned(),
     }
-    out
 }
 
 /// `bigbrotr.backup.run/1`: what one `backup run` wrote and removed.
@@ -390,64 +354,6 @@ pub struct TableDone {
     /// The partitions copied whole, and as an increment on the piece of the newest complete manifest.
     pub bases: Vec<String>,
     pub increments: Vec<String>,
-}
-
-impl RunDoc {
-    /// The text of docs/spec/cli.md#backup.
-    pub fn render(&self, marks: super::Marks) -> String {
-        let mut out = format!(
-            "backup {} -> {} · job lock backup held\n",
-            self.id, self.target
-        );
-        out.push_str(&expiry_line("before", self.expiry_before));
-        out.push_str(&format!(
-            "postgres     {} tables copied in one transaction (COPY text, zstd) · {} rows · {} bytes\n",
-            self.postgres.tables,
-            super::thousands(self.postgres.rows),
-            super::thousands(self.postgres.bytes)
-        ));
-        for t in &self.tables {
-            let changed = t.bases.len() + t.increments.len();
-            let mut kinds: Vec<String> = t.bases.iter().map(|p| format!("{p} base")).collect();
-            kinds.extend(t.increments.iter().map(|p| format!("{p} increment")));
-            out.push_str(&format!(
-                "{:<12} {} partitions · {changed} changed{}{} · {} unchanged\n",
-                t.table,
-                t.partitions,
-                if kinds.is_empty() { "" } else { ": " },
-                kinds.join(", "),
-                t.partitions
-                    .saturating_sub(u64::try_from(changed).unwrap_or(u64::MAX))
-            ));
-        }
-        out.push_str(&format!(
-            "config       {} (no secrets)\n",
-            if self.config.is_empty() {
-                "none found".to_owned()
-            } else {
-                self.config.join(", ")
-            }
-        ));
-        out.push_str("derived      locators skipped: rebuilt after a restore\n");
-        out.push_str(&format!(
-            "manifest     {} BACKUP.json · {} pieces named, {} of them from earlier backups\n",
-            marks.ok, self.pieces, self.pieces_shared
-        ));
-        out.push_str(&expiry_line("after", self.expiry_after));
-        out.push_str(&format!(
-            "{} backup {} · {} s\n",
-            marks.ok, self.id, self.elapsed_s
-        ));
-        out
-    }
-}
-
-fn expiry_line(when: &str, e: Expired) -> String {
-    format!(
-        "expiry       {when}: {} backups outside the kept set, {} incomplete backups, {} pieces that no kept backup \
-         names removed\n",
-        e.backups, e.incomplete, e.pieces
-    )
 }
 
 /// One backup to `target`. A `file://` target on the file system of the ClickHouse data is refused before the lock.
@@ -558,7 +464,7 @@ async fn refuse_same_file_system(store: &Store) -> Result<(), Error> {
             _ => {
                 return Err(Error::BackupRefused {
                     reason: "ClickHouse has no disk backups for the file:// target".to_owned(),
-                    fix: "bigbrotr config env, then docker compose up -d".to_owned(),
+                    fix: APPLY.to_owned(),
                 });
             }
         }
@@ -1488,15 +1394,14 @@ async fn backup_piece(
 #[cfg(test)]
 mod tests {
     use std::fs::Permissions;
-    use std::io::Read;
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::{
-        O_NONBLOCK, SAME_FS_SLACK, Target, credentials_in, env_lines, one_file_system,
-        open_nonblocking, read_checked, read_env,
+        O_NONBLOCK, SAME_FS_SLACK, Target, credentials_in, install_files, one_file_system,
+        open_nonblocking, read_checked,
     };
     use crate::Error;
 
@@ -1718,63 +1623,69 @@ mod tests {
             .unwrap_or_else(|| panic!("no flags line: {fdinfo}"));
         assert_eq!(flags & O_NONBLOCK, O_NONBLOCK, "flags {flags:o}");
         drop(opened);
-        let (why, fix) = ("why", "fix");
-        assert!(read_checked(&regular, &checked, why, fix).unwrap() == right);
+        assert!(read_checked(&regular, &checked).unwrap() == right);
         let fifo = dir.join("fifo");
         mkfifo(&fifo);
         for swapped in [fifo.as_path(), Path::new("/dev/null")] {
-            let e = read_checked(swapped, &checked, why, fix).unwrap_err();
+            let e = read_checked(swapped, &checked).unwrap_err();
             assert_eq!(e.exit_code(), 2, "{e}");
-            assert_eq!(
-                e.to_string(),
-                format!(
-                    "{} is not a regular file, so why; nothing was written",
-                    swapped.display()
-                )
-            );
+            let head = format!("{} is not a regular file: ", swapped.display());
+            assert!(e.to_string().starts_with(&head), "{e}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
-    // Property (hostile; review of #1882): `.env` is copied only when it is a regular file, as the checked file is. A
-    // FIFO is never opened: a writer that waits on it still waits after the read, so with no writer the read could not
-    // have waited either; a device is refused too. Each refusal is exit 2 and names the path. A missing `.env` is no
-    // file to copy, and a regular one gives its bytes. Before the fix the read opened the FIFO and copied the bytes of
-    // its writer. Source of truth: the file types made here, and fifo(7): the open of the writer returns only once a
+    // Property: a run takes the bytes of the two copies, and neither is left out: with one missing, a FIFO or a device
+    // in its place, or no right to read it, the run is refused with exit 2, the path and the command that writes the
+    // copy again. Hostile: a writer waits on the FIFO, and still waits after the refusal, so it was never opened.
+    // Sources of truth: the bytes and the file types made here, and fifo(7): the open of a writer returns only once a
     // reader opens the FIFO.
     #[test]
-    fn env_only_a_regular_file() {
-        let dir = folder("env");
-        let path = dir.join(".env");
-        assert!(read_env(&path).unwrap().is_none());
-        mkfifo(&path);
-        let later = b"BIGBROTR_DATA=./later\n";
-        let writer = std::thread::spawn({
-            let path = path.clone();
-            move || std::fs::write(path, later)
-        });
-        for refused in [path.as_path(), Path::new("/dev/null")] {
-            let e = read_env(refused).unwrap_err();
-            assert_eq!(e.exit_code(), 2, "{e}");
-            assert_eq!(
-                e.to_string(),
-                format!(
-                    "{} is not a regular file, so its lines cannot be copied; nothing was written",
-                    refused.display()
-                )
-            );
+    fn install_files_are_both_there() {
+        let dir = folder("copies");
+        let texts = [("bigbrotr.toml", &b"[collect]\n"[..]), ("env", b"X=1\n")];
+        for (name, bytes) in texts {
+            file(&dir, name, bytes, 0o600);
         }
-        let mut waited = Vec::new();
-        std::fs::File::open(&path)
+        let read: Vec<_> = install_files(&dir)
             .unwrap()
-            .read_to_end(&mut waited)
-            .unwrap();
-        assert!(waited == later, "the writer still waits");
-        writer.join().unwrap().unwrap();
-        std::fs::remove_file(&path).unwrap();
-        let lines = b"BIGBROTR_DATA=./data\n";
-        file(&dir, ".env", lines, 0o600);
-        assert_eq!(read_env(&path).unwrap().as_deref(), Some(&lines[..]));
+            .into_iter()
+            .map(|f| (f.name, f.bytes))
+            .collect();
+        assert_eq!(read, texts.map(|(name, bytes)| (name, bytes.to_vec())));
+
+        let refused = |name: &str, why: &str| {
+            let Err(Error::BackupRefused { reason, fix }) = install_files(&dir) else {
+                panic!("{name} {why}: the run was not refused");
+            };
+            let head = format!("{} {why}: ", dir.join(name).display());
+            assert!(reason.starts_with(&head), "{reason}");
+            assert_eq!(fix, "bigbrotr config env");
+        };
+        for (name, bytes) in texts {
+            let path = dir.join(name);
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+            refused(name, "cannot be read: permission denied");
+            std::fs::remove_file(&path).unwrap();
+            refused(name, "is missing");
+            symlink("/dev/null", &path).unwrap();
+            refused(name, "is not a regular file");
+            std::fs::remove_file(&path).unwrap();
+            mkfifo(&path);
+            let writer = std::thread::spawn({
+                let path = path.clone();
+                move || std::fs::write(path, b"later")
+            });
+            refused(name, "is not a regular file");
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                b"later",
+                "the writer still waits"
+            );
+            writer.join().unwrap().unwrap();
+            std::fs::remove_file(&path).unwrap();
+            file(&dir, name, bytes, 0o600);
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1804,17 +1715,5 @@ mod tests {
             (total, 500_000_000_000),
             (total + 4096, 500_000_000_000)
         ));
-    }
-
-    // Property: the copy of .env holds the operator's lines and none of the block that config env writes. Source of
-    // truth: the example .env of docs/spec/deploy.md#compose.
-    #[test]
-    fn env_lines_skip_the_generated_block() {
-        let text = "BIGBROTR_DATA=./data\n# >>> bigbrotr config env · generated · do not edit between these lines\n\
-                    BIGBROTR_MEM_COLLECT=1\n# <<< bigbrotr config env\nBIGBROTR_BACKUP_URL=s3://b/p\n";
-        assert_eq!(
-            env_lines(text),
-            "BIGBROTR_DATA=./data\nBIGBROTR_BACKUP_URL=s3://b/p\n"
-        );
     }
 }

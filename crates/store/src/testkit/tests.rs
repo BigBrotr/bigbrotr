@@ -18,8 +18,8 @@ fn name_at(unix: u64) -> String {
 }
 
 /// The admin connections of a test, as the drop of a `TempDb` opens them, and its clock. Every test on these engines
-/// removes leftovers at its end, so a leftover of a test here is old by the clock of that test only, two days ahead:
-/// for every other process it is new.
+/// removes leftovers at its end, so a leftover of a test here is old by the clock of that test only, twice
+/// `LEFT_AFTER_S` ahead: for every other process it is new.
 struct Admin {
     ch: clickhouse::Client,
     pg: tokio_postgres::Client,
@@ -184,7 +184,7 @@ fn only_a_whole_name_has_a_pair() {
     }
 }
 
-// Property: what a killed test left goes once its name is older than a day: the pair, its companions, its users, and the
+// Property: what a killed test left goes once its name is older than `LEFT_AFTER_S`: the pair, its companions, its users, and the
 // grants of a shared user on each; also where only a user and a grant are left of a database that is gone. All that
 // has another name stays: a pair one second younger, and a name that only starts as an old pair. An old pair with a client on its
 // PostgreSQL database stays until that client ends. Race: two processes at once, each on its own connection, both end
@@ -359,7 +359,7 @@ async fn own_postgres_goes_first() {
 }
 
 // Property: an old database with no PostgreSQL side, as a harness of `gates/` makes it, stays while it is in use: while it
-// has a part of the last 24 h, and while a query runs in it; then it goes. Source of truth: the system tables of
+// has a part or a SELECT of the last `LEFT_AFTER_S`, and while a query runs in it; then it goes. Source of truth: the system tables of
 // ClickHouse. The name is old for every process, so the test holds the lock of the step from the start to the end, and
 // the time moves by the clock of the step.
 #[tokio::test]
@@ -376,9 +376,14 @@ async fn database_in_use_stays() {
             "CREATE TABLE {left}.x (a UInt8) ENGINE = MergeTree ORDER BY a"
         ))
         .await;
-    admin.ch(&format!("INSERT INTO {left}.x VALUES (1)")).await;
+    // Read by its name in the text, with no part and from another database: only the query log knows.
+    admin.ch(&format!("SELECT a FROM {left}.x")).await;
+    admin.ch("SYSTEM FLUSH LOGS query_log").await;
     let whole = admin.holds(&left).await;
     let there = admin.read(&[&left]).await;
+    leftovers(&there, &admin.ch, &admin.pg, now).await.unwrap();
+    assert_eq!(admin.holds(&left).await, whole);
+    admin.ch(&format!("INSERT INTO {left}.x VALUES (1)")).await;
 
     leftovers(&there, &admin.ch, &admin.pg, now).await.unwrap();
     let new_part = admin.holds(&left).await;

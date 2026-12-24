@@ -1,4 +1,5 @@
 {
+  "$id": "bigbrotr.doctor/1",
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "DoctorDoc",
   "description": "`bigbrotr.doctor/1`, settled at v0.1: its committed schema is `crates/store/schemas/doctor-1.json`. A section of a\nlater stage is absent, never `null`.",
@@ -9,6 +10,17 @@
       "anyOf": [
         {
           "$ref": "#/$defs/BackupState"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "config": {
+      "description": "Absent when the working folder is not the install folder of the file of `-c` (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/ConfigState"
         },
         {
           "type": "null"
@@ -89,6 +101,17 @@
         }
       ]
     },
+    "invariants_part": {
+      "description": "The part of the open insert days that this run checked, when they have more rows than its bound: `--full` checks\nall. Absent when it checked all of them (v0.3).",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/InvariantsPart"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "ok": {
       "description": "No finding is a problem and, with `--strict`, none a warning.",
       "type": "boolean"
@@ -141,6 +164,16 @@
     },
     "summary": {
       "$ref": "#/$defs/Summary"
+    },
+    "wrong_folders": {
+      "description": "The bind folders that another uid owns, so a service of the installation cannot write in them; absent with none.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
@@ -148,6 +181,8 @@
     "ok",
     "engines",
     "schema",
+    "data",
+    "invariants",
     "disk",
     "findings",
     "summary"
@@ -175,17 +210,60 @@
       },
       "required": [
         "target",
+        "last_ok_ms",
         "verify"
       ]
     },
+    "ConfigState": {
+      "description": "The file of `-c` and whether the roles run it (docs/spec/config.md#reload).",
+      "type": "object",
+      "properties": {
+        "config_applied": {
+          "description": "Every role that runs has loaded what the install folder gives it now; null with no role to compare. The finding\n`config` names the roles that have not.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "generated_current": {
+          "description": "No input of `config env` changed after its last run; null with an error in the file or in the folder.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "hash": {
+          "description": "The first 8 hex digits of the SHA-256 of its bytes.",
+          "type": "string"
+        },
+        "path": {
+          "type": "string"
+        },
+        "valid": {
+          "description": "`config check` finds no error in it.",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "path",
+        "hash",
+        "valid",
+        "config_applied",
+        "generated_current"
+      ]
+    },
     "Data": {
-      "description": "Exact counts of the record (docs/spec/data.md#exact-counts).",
+      "description": "The counts of the record: exact (docs/spec/data.md#exact-counts), or, over the bound of a run without `--full`, the\nrows of the parts.",
       "type": "object",
       "properties": {
         "events": {
           "type": "integer",
           "format": "uint64",
           "minimum": 0
+        },
+        "exact": {
+          "description": "`false`: `events` and `sightings` count the rows of the parts, where a row that no merge has joined yet is there\nmore than once, and the keys after them are `null` (v0.3).",
+          "type": "boolean"
         },
         "first_seen_max": {
           "type": [
@@ -201,7 +279,10 @@
           ]
         },
         "relays_with_sightings": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "format": "uint64",
           "minimum": 0
         },
@@ -222,9 +303,13 @@
         }
       },
       "required": [
+        "exact",
         "events",
         "sightings",
-        "relays_with_sightings"
+        "relays_with_sightings",
+        "first_seen_min",
+        "first_seen_max",
+        "span_s"
       ]
     },
     "DiskFree": {
@@ -388,6 +473,34 @@
         "cursors_beyond_acknowledged",
         "relays_missing_in_clickhouse",
         "identity_sequences_behind_data"
+      ]
+    },
+    "InvariantsPart": {
+      "description": "The part of the open insert days that this run checked.",
+      "type": "object",
+      "properties": {
+        "epochs": {
+          "description": "The acknowledged epochs of the open insert days.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "epochs_checked": {
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        },
+        "events_checked": {
+          "description": "The events of these epochs whose body and sightings were looked up.",
+          "type": "integer",
+          "format": "uint64",
+          "minimum": 0
+        }
+      },
+      "required": [
+        "epochs",
+        "epochs_checked",
+        "events_checked"
       ]
     },
     "NotChecked": {
@@ -650,7 +763,8 @@
       },
       "required": [
         "cycle_done",
-        "cycle_total"
+        "cycle_total",
+        "last_failure_ms"
       ]
     }
   }

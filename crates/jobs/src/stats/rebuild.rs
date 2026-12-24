@@ -110,6 +110,8 @@ pub struct Leaving {
     /// The tables that this one is made from and whose numbers it counts: with no month in its rows, what they hold now;
     /// else those that still hold every one of `months`, so nothing goes for good.
     pub made_from: Vec<&'static str>,
+    /// `depends_on` of this table.
+    pub depends_on: Option<&'static str>,
 }
 
 impl Report {
@@ -227,6 +229,14 @@ impl Table {
             Table::Whole(_) => false,
         }
     }
+
+    /// `Step::depends_on`, with the removed months `gone`.
+    fn depends_on(self, gone: &[u32]) -> Option<&'static str> {
+        match self {
+            Table::Day(step) if !gone.is_empty() => step.depends_on(),
+            _ => None,
+        }
+    }
 }
 
 fn find(name: &str) -> Result<Table, Error> {
@@ -250,6 +260,7 @@ pub async fn leaving(job: Job<'_>, name: &str) -> Result<Leaving, Error> {
     let mut leaving = Leaving {
         months,
         rows,
+        depends_on: table.depends_on(&gone),
         ..Leaving::default()
     };
     if !leaving.months.is_empty() {
@@ -285,6 +296,13 @@ pub async fn uncounted(job: Job<'_>, name: &str) -> Result<Vec<u32>, Error> {
         lost.retain(|month| !held.contains(month));
     }
     Ok(lost)
+}
+
+/// What a row of the table `name` needs of the months that a prune removed, though its own month is in the record: every
+/// rebuild counts such rows otherwise, or not at all. `None`: nothing, or no month was removed.
+pub async fn depends_on(job: Job<'_>, name: &str) -> Result<Option<&'static str>, Error> {
+    let table = find(name)?;
+    Ok(table.depends_on(&table.gone(job).await?))
 }
 
 /// The tables that lose a month when `table` loses it: those of its step, and those that are made from it, or from one of
@@ -564,9 +582,9 @@ async fn needed(
             Table::Day(step) => step.lists(),
             _ => None,
         };
-        let is_pruned = match lists {
-            Some(kinds) => last_prune(job, kinds).await? > pruned(session, name).await?,
-            None => false,
+        let is_pruned = match table {
+            Table::Day(step) => is_pruned(job, session, step).await?,
+            _ => false,
         };
         let tags_of = lists.or((name == "deletion").then_some(OF_DELETION));
         let is_asked = asked.contains(&lock_of(name))
@@ -584,6 +602,14 @@ async fn needed(
 
 /// The kinds whose tags `deletion` reads.
 const OF_DELETION: &[u16] = &[5, 62];
+
+/// Whether a prune action took lists of `step` since its last rebuild: until the next one a day would count by them.
+pub(super) async fn is_pruned(job: Job<'_>, session: &Session, step: &Step) -> Result<bool, Error> {
+    let Some(kinds) = step.lists() else {
+        return Ok(false);
+    };
+    Ok(last_prune(job, kinds).await? > pruned(session, step.table).await?)
+}
 
 /// The last prune action that took events or sightings of `kinds`: a day writes only the authors with a new version, so the versions
 /// that a prune took stay in a table of lists until its rebuild (docs/spec/statistics.md#lists).

@@ -1,0 +1,41 @@
+$ bigbrotr relay show wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+This relay is up, and is read live. Nothing to do.
+relay       wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+            204 · clearnet · class nip77
+state       ● active    health up
+discovered  2024-03-11 08:02:51 UTC · source event
+aliases     5 URLs:
+            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…,
+            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…,
+            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa… … 2
+            more
+            their sightings count here
+twin        same host also as
+            wss://relay.example.org/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa…
+live        socket connected · sockets live 1, history 1
+            session 4,118,022 open since 2026-12-09 04:20:00 UTC
+            412 events/s now · 3.40 GB of history today
+            asks the known kinds
+            2,147,483,647 attempts failed · next attempt 2027-05-13 08:54:03 UTC
+            last error: a cause of many words a cause of many words a cause of
+            many words a cause of many words a cause of many words a cause of
+            many words a cause of many words a cause of many words a cause of
+            many words a…
+            0.4 % of the new events of the last 24 h came from no other relay
+received    18,446,744,073,709,551,615 in the sessions of the last 24 h
+            0 announced
+            18,446,744,073,709,551,615 in all sessions · 9,104,331 announced
+            0 rejected
+history     from 2021-01-01 · 98.0 % of the window covered
+            last history session ok
+checks      14:05 UTC
+            open 187 ms ok timeout: a reason of many words a reason of many
+            words a reason of many words a reason of many words a reason of many
+            words a reason of many words a reason of many words a reason of many
+            words a reason of man… · v4
+            dns 18 · tcp 61 · tls 72 · upgrade 54
+            read 243 ms ok
+latency     24 h median from this installation · 48 checks
+            open 188 ms · read 240 ms
+rounds      7 d: 331 ok · 2 limited · 0 refused · 3 unknown of 336
+alerts      none

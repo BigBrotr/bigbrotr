@@ -1,0 +1,5 @@
+$ bigbrotr relay alias wss://relay.example.com/inbox --of wss://relay.example.com
+✓ wss://relay.example.com/inbox is an alias of wss://relay.example.com now
+relay     4118 · alias
+counts    the counts say it from the next day pass · relay map version 12
+undo      bigbrotr relay alias wss://relay.example.com/inbox --none

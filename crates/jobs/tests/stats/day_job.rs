@@ -558,8 +558,8 @@ async fn sum_table_fails_before_and_after_its_mark() {
     assert_eq!(rig.read("SELECT sum(versions) FROM current").await, ["4"]);
 }
 
-// Property: with the step of `write_relay_span` failed, `relay_lag` alone waits a day behind the others, and a folder
-// ends at the day before; when the next run of the job has ended both, it holds that day too. Source of truth: the
+// Property: with the step of `write_relay_span` failed, the tables that read it alone wait a day behind the others, and a
+// folder ends at the day before; when the next run of the job has ended them all, it holds that day too. Source of truth: the
 // checkpoints, and "whose statistics job has ended" of docs/spec/data.md#export.
 #[tokio::test]
 async fn a_table_that_waits_holds_the_export() {
@@ -577,12 +577,17 @@ async fn a_table_that_waits_holds_the_export() {
             relay: None,
             format: Form::Parquet,
             after: None,
+            public: false,
             dry_run: true,
         };
         let run = export::Run {
             job: rig.job(),
             version: "0.4.0",
             commit: "3f9c2ab",
+            site: "https://bigbrotr.com",
+            source: &bigbrotr_core::doc::Source::default(),
+            licence: None,
+            networks: &[],
             now_ms: i64::try_from((T + 2 * DAY + 900) * 1_000).unwrap(),
         };
         let mut day = String::new();
@@ -599,7 +604,12 @@ async fn a_table_that_waits_holds_the_export() {
         .await;
     let report = rig.run_k(D + 1, ONE).await;
     assert_eq!(failed(&report), [("write_relay_span", D + 1)]);
-    let waits = [("write_relay_span", D, "failed"), ("relay_lag", D, "ok")];
+    let waits = [
+        ("write_relay_span", D, "failed"),
+        ("relay_lag", D, "ok"),
+        ("relay_list_stats", D, "ok"),
+        ("relay_declared", D, "ok"),
+    ];
     assert_eq!(rig.checkpoints().await, all_but(D + 1, &waits));
     assert_eq!(cut().await, "2026-12-09");
 
@@ -695,10 +705,10 @@ async fn locks_keep_a_second_run_out() {
         "author_day",
         "active_authors",
         "deletion",
-        "relay_list_stats",
         "author_relay",
-        "relay_declared",
         "relay_removal_month",
+        "relay_list_stats",
+        "relay_declared",
     ];
     assert_eq!(steps(&report), [(D, rest)]);
     assert_eq!(rig.checkpoints().await, all_at(D));
@@ -869,7 +879,7 @@ async fn closed(rig: &Rig, day: i32) -> Vec<i32> {
 // Property: with the collect lock free and the clean-stop mark false the job does not work on day D, though D has ended:
 // not after a writer whose epoch of D was cut between its steps, and not after the next start has completed the journal
 // row of that epoch; a `batch` row of collect with `ins` D + 1 closes D, and the job then counts the events of the cut
-// epoch too. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
+// epoch too, and checks D. D + 1 closes once a chain ends cleanly. Source of truth: docs/spec/statistics.md#clean-stop, the epochs
 // that the writer of collect writes here, and the count of their events.
 #[tokio::test]
 async fn closure() {
@@ -913,7 +923,7 @@ async fn closure() {
     assert_eq!(rig.read(counts).await, ["5 5"]);
 
     clean_end(&collect, D + 1).await;
-    assert_eq!(closed(&rig, D + 1).await, [D, D + 1]);
+    assert_eq!(closed(&rig, D + 1).await, [D + 1], "the pass checked D");
     rig.run(D + 1).await;
     assert_eq!(rig.checkpoints().await, all_at(D + 1));
 }

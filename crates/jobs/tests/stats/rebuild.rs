@@ -1029,6 +1029,8 @@ async fn kept_rows_name_their_relay_map() {
             let stands = match table.as_str() {
                 table if MONTHS_OF_RELAYS.contains(&table) => format!(" {version} 0 ok"),
                 table if OF_RELAYS.contains(&table) => format!(" {version} none ok"),
+                // The prune took lists, so these two are built again, with the loaded map.
+                "list_span" | "write_relay_span" => format!(" {version} none ok"),
                 _ => " 0 none ok".to_owned(),
             };
             assert!(checkpoint.ends_with(&stands), "{table}: {checkpoint}");
@@ -1307,32 +1309,42 @@ async fn a_failed_table_starts_again() {
         .await;
     }
     let good = ["kind_day", "relay_day"];
-    let bad = [
+    // A month reads `write_relay_span`, so `overlap` has its own failure only in a rebuild that leaves that table out.
+    let of_months = ["overlap", "replication_month"];
+    let others = [
         "write_relay_span",
         "relay_lag",
         "author_relay",
         "relay_declared",
-        "overlap",
-        "replication_month",
+        "seen_only_here",
         "author_cohort",
         "author_dist",
     ];
+    let mut failed = Vec::new();
+    for tables in [&of_months[..], &[&good[..], &others].concat()] {
+        let report = rebuild::run(rig.job(), tables, Removed::Keep, after(D + 2), ONE).await;
+        failed.extend(report.unwrap().unwrap().failed);
+    }
+    let bad = [&of_months[..], &others].concat();
     let tables = [&good[..], &bad].concat();
-    let report = rebuild::run(rig.job(), &tables, Removed::Keep, after(D + 2), ONE).await;
-    let failed = report.unwrap().unwrap().failed;
     let names: Vec<&str> = failed.iter().map(|f| f.table).collect();
     assert_eq!(names, bad);
-    for n in [0, 2, 4, 6] {
+    for n in [0, 2, 4, 7] {
         let cause = failed[n].error.to_string();
         assert!(cause.contains("held"), "{cause}");
     }
     for (n, read) in [
-        (1, "write_relay_span"),
-        (3, "author_relay"),
-        (5, "overlap"),
-        (7, "author_relay"),
+        (1, "overlap"),
+        (3, "write_relay_span"),
+        (5, "write_relay_span"),
+        (6, "write_relay_span"),
+        (8, "author_relay"),
     ] {
-        assert!(matches!(&failed[n].error, Error::NotBuilt { table } if table == read));
+        let error = &failed[n].error;
+        assert!(
+            matches!(error, Error::NotBuilt { table } if table == read),
+            "{n}: {error}"
+        );
     }
     let at = checkpoints(&rig).await;
     let mut jobs = Vec::new();

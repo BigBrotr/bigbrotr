@@ -432,33 +432,38 @@ mod monitor {
 mod counters {
     use super::*;
 
-    /// `requests_day`, `refusals_day` as JSON text and `refused_after_success` of the `relay_status` row of `relay`.
-    async fn day(db: &TempDb, relay: RelayId) -> (i32, Option<String>, i32) {
+    /// `requests_day` and `refusals_day` as JSON text of the `relay_status` row of `relay`.
+    async fn day(db: &TempDb, relay: RelayId) -> (i32, Option<String>) {
         let row = db
             .postgres()
             .query_one(
-                "SELECT requests_day, refusals_day::text, refused_after_success FROM relay_status WHERE relay = $1",
+                "SELECT requests_day, refusals_day::text FROM relay_status WHERE relay = $1",
                 &[&i32::try_from(relay.0).unwrap()],
             )
             .await
             .unwrap();
-        (row.get(0), row.get(1), row.get(2))
+        (row.get(0), row.get(1))
+    }
+
+    /// The rows with a request or a refusal.
+    async fn asked_rows(db: &TempDb) -> i64 {
+        db.postgres()
+            .query_one(
+                "SELECT count(*) FROM relay_status WHERE requests_day > 0 OR refusals_day IS NOT NULL",
+                &[],
+            )
+            .await
+            .unwrap()
+            .get(0)
     }
 
     // Property: each `REQ` of a check counts one request of its relay that day, and each refused answer one refusal by
     // its answer: `rate-limited` for a `CLOSED rate-limited:` on the open socket, `notice` for a `NOTICE` of the
-    // refused class, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A refused request on an open
-    // socket is never refused after a success, also 1 h after an event on collect's live socket. A refused upgrade is
-    // refused after a success only at most 24 h after a success of the relay: its own answered check about 30 min
-    // before in the same run, its own answered check about 1 h before read from the stored rows by a new run (a
-    // restart of the census), the last event on collect's live socket 23 h before, or an answered new connection of
-    // collect 2 h before; not 25 h after that event, nor 1 h after a failed new connection, nor with no success at
-    // all. A failed upgrade (HTTP 502) and a closed port count no
-    // request and no refusal. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
-    // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted; "a refused
-    // upgrade at most 24 h after the success time of the relay, which is the newest of a new connection of this
-    // installation that the relay answered and an event received on collect's live socket"; "a refused request on an
-    // open socket is not one"); the day counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
+    // refused class, and `429`, `403` or `503` (with `Retry-After`) for a refused upgrade. A failed upgrade (HTTP 502)
+    // and a closed port count no request and no refusal. The checks send no statement for them: the rows get them with
+    // `Net::write_asks`. Hostile: the refusals themselves; restricted: the census store is the ClickHouse user
+    // `census`. Source of truth: docs/spec/collect.md#limits, the refusal measure (the answers counted); the day
+    // counters of docs/spec/data.md#postgresql; `relay_status` read with SQL.
     #[tokio::test]
     async fn day_counters() {
         let db = TempDb::new().await;
@@ -469,32 +474,28 @@ mod counters {
                 headers: Vec::new(),
             })
         };
-        // 0 EOSE, then 429 after a restart; 1 CLOSED rate-limited; 2, 3, 4 and 7 HTTP 429; 5 HTTP 502; 6 port closed;
-        // 8 HTTP 403; 9 HTTP 503 with `Retry-After`; 10 a `NOTICE` about its rate; 11 EOSE (no mode in the first
-        // round), then 429 in the same run.
-        let net = Server::spawn(config(
-            1,
-            vec![
+        // What each relay does, and its counts; relay 4 has its port closed.
+        let relays = [
+            (Hostile::NoEose, 1, None),
+            (
                 Hostile::Refuse(Refusal::RateLimited { per_minute: 0 }),
-                refuse(429),
-                refuse(429),
-                refuse(429),
-                refuse(502),
-                Hostile::NoEose,
-                refuse(429),
-                refuse(403),
-                refuse(503),
-                Hostile::Refuse(Refusal::Notice),
-                refuse(429),
-            ],
-        ))
-        .await
-        .unwrap();
-        net.kill(6).await;
-        net.set_hostile(11, None).unwrap();
+                1,
+                Some("rate-limited"),
+            ),
+            (refuse(429), 0, Some("429")),
+            (refuse(502), 0, None),
+            (Hostile::NoEose, 0, None),
+            (refuse(403), 0, Some("403")),
+            (refuse(503), 0, Some("503")),
+            (Hostile::Refuse(Refusal::Notice), 1, Some("notice")),
+        ];
+        let modes = relays.iter().map(|(mode, ..)| mode.clone()).collect();
+        let net = Server::spawn(config(0, modes)).await.unwrap();
+        net.kill(4).await;
+        net.set_hostile(0, None).unwrap();
         let mut hosts = Fixed::default();
         let mut ids = Vec::new();
-        for i in 0..12 {
+        for i in 0..relays.len() {
             let name = format!("c{i}.test");
             hosts
                 .0
@@ -502,95 +503,22 @@ mod counters {
             let url = format!("ws://{name}:{}", net.addr(i).port());
             ids.push(relay(&db, &url, "active", "up").await);
         }
-        // collect's last live event: 1 h before the round for relay 1, 23 h for relay 2, 25 h for relay 3.
-        for (i, hours) in [(1, 1), (2, 23), (3, 25)] {
-            db.postgres()
-                .execute(
-                    "INSERT INTO relay_status (relay, at, socket, attempts, live_event_at) VALUES ($1, $2, 'probe', 0, $2)",
-                    &[&i32::try_from(ids[i].0).unwrap(), &at(T0 - hours * 60 * MIN)],
-                )
-                .await
-                .unwrap();
-        }
-        // collect's last new connection: failed 1 h before for relay 4, answered 2 h before for relay 7.
-        for (i, hours, outcome) in [(4, 1, "failed"), (7, 2, "answered")] {
-            db.postgres()
-                .execute(
-                    "INSERT INTO relay_status (relay, at, socket, attempts, outcome, outcome_at) \
-                     VALUES ($1, $2, 'probe', 0, $3, $2)",
-                    &[
-                        &i32::try_from(ids[i].0).unwrap(),
-                        &at(T0 - hours * 60 * MIN),
-                        &outcome,
-                    ],
-                )
-                .await
-                .unwrap();
-        }
         let clock = Manual::new(T0);
         let dialer = dialer(&db, &clock, hosts, CdnRanges::default()).await;
         let store = db.store_as("census").await;
-        let held = bigbrotr_census::cycle::start(&store, &clock, STILL)
-            .await
-            .unwrap();
-
-        let mut run = Checks::new(&dialer, STILL, None);
-        let mut checked = run
+        let checked = Checks::new(&dialer, STILL, None)
             .round(&store, &Going(&clock), T0, T0 + PERIOD)
             .await
             .unwrap();
         // `open`, `read`, `http` and `nip11`.
         assert!(by_relay(&checked).values().all(|rows| rows.len() == 4));
-        assert_eq!(by_relay(&checked).len(), 12);
-        run.stored(std::mem::take(&mut checked.seen));
-        commit(&db, &held, checked, 1, T0, T0 + PERIOD).await;
-        net.set_hostile(0, Some(refuse(429))).unwrap();
-        net.set_hostile(11, Some(refuse(429))).unwrap();
-        // The slice of 1 s from the check point of relay `i` in period `p`, which holds that of no other relay, so only
-        // `i` is checked in it.
-        let alone = |i: usize, p: i64| {
-            let from = T0 + p * PERIOD;
-            let points = ids
-                .iter()
-                .filter_map(|id| STILL.point(*id, OPEN_READ_MS, from, from + PERIOD));
-            let points: Vec<i64> = points.collect();
-            let slice = points[i]..points[i] + SEC;
-            assert_eq!(points.iter().filter(|at| slice.contains(at)).count(), 1);
-            slice.start
-        };
-        // The same run checks relay 11 in the next period; a new run, as after a clean restart, checks relay 0 in the
-        // period after it.
-        for (i, slice, mut census) in [
-            (11, alone(11, 1), run),
-            (0, alone(0, 2), Checks::new(&dialer, STILL, None)),
-        ] {
-            clock.set(slice);
-            let checked = census
-                .round(&store, &Going(&clock), slice, slice + SEC)
-                .await
-                .unwrap();
-            let rows = by_relay(&checked);
-            assert_eq!(rows.len(), 1, "{:?}", checked.rows);
-            // No `nip11` row; an `http` row comes when an interval of 6 h of the relay starts in between.
-            let of: Vec<CheckKind> = rows[&ids[i].0].iter().map(|r| r.kind).collect();
-            assert_eq!(of[..2], [CheckKind::Open, CheckKind::Read]);
-            assert!(of[2..].iter().all(|kind| *kind == CheckKind::Http));
-            assert_eq!(rows[&ids[i].0][0].http_status, Some(429));
+        assert_eq!(by_relay(&checked).len(), relays.len());
+        assert_eq!(asked_rows(&db).await, 0, "a statement of a check");
+        dialer.write_asks().await;
+        for (id, (mode, requests, answer)) in ids.iter().zip(&relays) {
+            let refused = answer.map(|a| format!("{{\"{a}\": 1}}"));
+            assert_eq!(day(&db, *id).await, (*requests, refused), "{mode:?}");
         }
-
-        let refused = |answer: &str| Some(format!("{{\"{answer}\": 1}}"));
-        assert_eq!(day(&db, ids[0]).await, (1, refused("429"), 1));
-        assert_eq!(day(&db, ids[1]).await, (1, refused("rate-limited"), 0));
-        assert_eq!(day(&db, ids[2]).await, (0, refused("429"), 1));
-        assert_eq!(day(&db, ids[3]).await, (0, refused("429"), 0));
-        assert_eq!(day(&db, ids[4]).await, (0, refused("429"), 0));
-        assert_eq!(day(&db, ids[5]).await, (0, None, 0));
-        assert_eq!(day(&db, ids[6]).await, (0, None, 0));
-        assert_eq!(day(&db, ids[7]).await, (0, refused("429"), 1));
-        assert_eq!(day(&db, ids[8]).await, (0, refused("403"), 0));
-        assert_eq!(day(&db, ids[9]).await, (0, refused("503"), 0));
-        assert_eq!(day(&db, ids[10]).await, (1, refused("notice"), 0));
-        assert_eq!(day(&db, ids[11]).await, (1, refused("429"), 1));
     }
 }
 

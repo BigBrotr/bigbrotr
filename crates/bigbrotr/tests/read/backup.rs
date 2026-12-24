@@ -162,7 +162,7 @@ async fn list_without_target() {
                     .unwrap()
                     .contains("BIGBROTR_BACKUP_URL in .env")
             );
-            assert_eq!(fix[1], "bigbrotr config env");
+            assert_eq!(fix[1], "bigbrotr config env && docker compose up -d");
         }
     }
 }

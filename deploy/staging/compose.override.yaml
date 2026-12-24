@@ -12,6 +12,7 @@ x-role: &role
 services:
   clickhouse: {cpuset: "24-27", ports: !override ["127.0.0.1:28123:8123"]}
   postgres: {cpuset: "24-27"}
+  tor: {cpuset: "24-27"}
   migrate: *role
   collect: *role
   census: *role

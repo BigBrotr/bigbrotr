@@ -68,7 +68,10 @@ pub(in crate::stats) async fn fill(
     let wants = |table| wanted.contains(&table);
     let (facets, pairs) = (wants(FACETS), wants(PAIRS) || wants(FAULTS));
     let (off, unseen) = if wants(FAULTS) {
-        (off_days(job.store).await?, months(&["provenance"]).await?)
+        (
+            off_days(job.store, days).await?,
+            months(&["provenance"]).await?,
+        )
     } else {
         Default::default()
     };

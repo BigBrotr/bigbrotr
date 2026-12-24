@@ -107,6 +107,31 @@ pub async fn upsert(c: &impl GenericClient, g: &Governor) -> Result<(), Error> {
     Ok(())
 }
 
+/// The part of collect says that its operator stopped it, with the values of its last tick. The next tick of collect
+/// writes a new part.
+pub async fn stop_collect(c: &impl GenericClient) -> Result<(), Error> {
+    c.execute(
+        "UPDATE governor SET stages = jsonb_set(stages, '{collect,stopped}', 'true') WHERE stages ? 'collect'",
+        &[],
+    )
+    .await
+    .map_err(pg_error("write the stop of collect into the governor row"))?;
+    Ok(())
+}
+
+/// A start of collect at `at_ms`: a part that says `stopped` says when collect started in its place, so the part of a
+/// start that fails grows old and `RoleDown` judges it. Any other part stays as it is, as in `role_status::start`.
+pub async fn start_collect(c: &impl GenericClient, at_ms: i64) -> Result<(), Error> {
+    c.execute(
+        "UPDATE governor SET stages = jsonb_set(stages #- '{collect,stopped}', '{collect,started_ms}', to_jsonb($1::bigint)) \
+         WHERE stages #> '{collect,stopped}' = 'true'",
+        &[&at_ms],
+    )
+    .await
+    .map_err(pg_error("write the start of collect into the governor row"))?;
+    Ok(())
+}
+
 /// The row, or `None` before the first upsert. A reader treats a row older than 30 s as "no headroom".
 pub async fn read(c: &impl GenericClient) -> Result<Option<Governor>, Error> {
     let at = "read the governor row";

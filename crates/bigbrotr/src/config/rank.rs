@@ -12,14 +12,14 @@ use crate::key::{KeyFile, Need};
 const ENABLED: &str = "rank.publish.enabled";
 const RELAYS: &str = "rank.publish.relays";
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct Rank {
     /// In byte order, none twice, as `rank_runs.seeds`: the order of the file means nothing. Empty: no ranking.
     pub(crate) seeds: Vec<PubKey>,
     pub(crate) publish: RankPublish,
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct RankPublish {
     pub(crate) enabled: bool,
     /// Empty: served only, by the relay interface.

@@ -1,0 +1,7 @@
+$ bigbrotr backup verify
+✓ backup 2027-05-16T0911Z: what this step restored is as it was written
+events      202611 · 74,118,904 rows as written ✓
+            restored from 16 pieces · 26.40 GB
+            id and signature of 10,000 events checked
+postgres    2 tables · 25,208 rows as written ✓
+proven      42 of 112 partitions in cycle 3

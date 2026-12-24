@@ -1,0 +1,7 @@
+$ bigbrotr event 9d2dc522bf353675b9d3a40c5c392286e04454296933fd2ed9914b55ca8bf06b --relays --presence absent --limit 2
+RELAY                     PRESENCE  AS OF (UTC)
+wss://relay.snort.social  ○ absent  2026-12-02 15:10
+  served live 2026-11-28 14:03:11.902, gone in session 81630044 (unexplained)
+wss://atlas.nostr.land    ○ absent  2026-12-03 13:00
+  session 81388120 neg anon over 2026-11-28 → 2026-11-29, ok
+next: --cursor eyJrIjpbbnVsbCwid3NzOi8vYXRsYXMubm9zdHIubGFuZCJdLCJmIjoiM2YxYzhhNmU1MmQ5MGI0NyJ9

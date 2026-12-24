@@ -1,0 +1,55 @@
+$ bigbrotr config check
+0 errors, 0 warnings in bigbrotr.toml. The files that config env made of it are
+old.
+file        hash 1a12bd5e · 3 keys set, every other one a default
+            bigbrotr config check -v has them all
+changes since the last bigbrotr config env
+  serve.access                private → public            bigbrotr.toml:6
+      anyone who reaches the port reads the pages and /v1 with no token
+exposed
+  pages, api    to anyone, read-only: the record as it is stored
+                with a token only: the status and configuration pages,
+                the path of a relay with a secret path
+                never on this port: SQL, /metrics
+  one request   at most 20 M rows, 5 s, 1 GB
+  one address   200 M rows a minute, 4 requests at once
+  all readers   with no token, together: 2 G rows a minute (then 429),
+                8 requests at once and 64 waiting (then 503)
+  events        marked deleted, vanished or expired: served as they are
+                stored, with their marks
+  relay         off: "relay" is not in [serve] surfaces
+  published     NIP-66 off · NIP-85 off
+  proxy         ✓ COMPOSE_PROFILES holds proxy · BIGBROTR_DOMAIN is set
+apply       bigbrotr config env && docker compose up -d
+then        from another network:
+              curl -sI https://bigbrotr.example.org/          → 200
+              curl -s  https://bigbrotr.example.org/v1/status → 401
+filters     live asks for the known kinds, history for all;
+            skipped kinds are dropped at admission
+relays see  bigbrotr/0.5.0 (+https://bigbrotr.com/operators),
+            no operator contact
+memory      11GB → clickhouse 5.49 GB · collect 2.48 · serve 0.62
+            postgres 0.27 · fixed first: census 1.07 · maintain 1.07
+collect     needs 0.84 of its 2.48 GB
+            every listed relay has a live socket;
+            history pool 1 (room for 2,785 sockets)
+disk        inserts refused at 10 GB free · live stops at 13.3 GB
+            history stops at 16.7 GB
+traffic     live about 41 GB a month (estimate)
+            history at most 5MB/s
+estimate    about 421 B per event
+            size unknown until 24 h of collection
+            (estimate; seeds.txt 2027-01-20)
+publication
+  effect    census publishes NIP-66: no
+note        encrypted content is not stored;
+            to keep it: encrypted = "full" in [collect.kinds]
+alerts      notify on · heartbeat on
+files       generated files stale
+            bind sources under ./data owned by uid 1000
+[collect]
+  relays        1 relay: wss://relay.example.com          bigbrotr.toml:2
+[resources]
+  memory        11GB                                      bigbrotr.toml:4
+[serve]
+  access        public                                    bigbrotr.toml:6
