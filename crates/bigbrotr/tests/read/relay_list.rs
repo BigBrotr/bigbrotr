@@ -128,7 +128,7 @@ async fn socket_filter() {
         let shown = on_terminal(args, &env);
         let lines: Vec<&str> = shown.lines().collect();
         assert_eq!(
-            lines[0], "URL                 STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC",
+            lines[0], "RELAY               STATE     HEALTH  SOCKET   ATTEMPTS  NEXT UTC",
             "{shown}"
         );
         assert!(lines[1].starts_with("wss://r002.example  "), "{shown}");
