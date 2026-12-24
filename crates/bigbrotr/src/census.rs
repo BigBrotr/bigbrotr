@@ -1,7 +1,7 @@
 //! The census role and `health census` (docs/spec/census.md#life-cycle, docs/spec/cli.md#short-commands):
 //! the file of `-c`, the engines of the environment, the census lock, the dialer of the role, the seed list, the
 //! metrics port of the role and the exit codes. The loop is `bigbrotr_census::cycle`; the status row beside it is
-//! `heartbeat`; the document and the readiness rule are `bigbrotr_census::status`.
+//! `heartbeat`; the document is `bigbrotr_census::status`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -33,9 +33,7 @@ use crate::config::seeds::Seeds;
 use crate::config::{self, Config, Directory, Relays, Service};
 use crate::date::now_ms;
 use crate::heartbeat::{Heartbeat, WRITE_WAIT};
-use crate::host::{
-    Resolver, Signals, Stopped, cause, engine_addresses, no_address, starts, tor_proxy,
-};
+use crate::host::{Resolver, Signals, Stopped, engine_addresses, no_address, starts, tor_proxy};
 use crate::key::{KeyFile, Keys};
 use crate::login::User;
 
@@ -280,23 +278,6 @@ pub(crate) async fn document(
     let as_of = now_ms();
     let beside = status::beside(&store, &read, pools, outward, as_of).await?;
     Ok(move |verdict| status::document(&read, &beside, verdict, as_of))
-}
-
-/// The check of `health census` and of `/readyz` of the role: `Err` is the line that says why the census is not
-/// ready. Each check connects anew.
-pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
-    let store = Store::connect_once(ch, pg).await.map_err(|e| {
-        format!(
-            "census is not reachable: {}: {}",
-            e.problem().title,
-            cause(&e)
-        )
-    })?;
-    let read = store
-        .census_status(&lookup::Relays::Discovered, SystemTime::now())
-        .await
-        .map_err(|e| format!("census is not ready: {}", cause(&e)))?;
-    status::ready(&read).map_err(|why| format!("census is not ready: {why}"))
 }
 
 #[cfg(test)]

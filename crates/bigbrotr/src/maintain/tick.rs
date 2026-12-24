@@ -7,7 +7,7 @@
 //! drives the tick over any span of time.
 
 use std::collections::BTreeSet;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, SystemTime};
 
 use bigbrotr_core::RelayId;
 use bigbrotr_core::doc::{RelayState, VerdictState};
@@ -30,7 +30,6 @@ use crate::alerts::notify::{Courier, Sent};
 use crate::alerts::{self, Backup, Beside, Change, Evaluation, Inputs, Previous, RelayDown};
 use crate::config::FromKeys;
 use crate::date::unix_ms;
-use crate::maintain::health::ANSWERED;
 use crate::maintain::jobs::Jobs;
 use crate::maintain::lag::Lag;
 use crate::status::{
@@ -87,8 +86,6 @@ pub(crate) struct Maintain<'a> {
     pub(crate) lock_wait: Duration,
     /// `ANSWER_WAIT`.
     pub(crate) answer_wait: Duration,
-    /// The end of the last tick that both engines answered, Unix ms, which the readiness reads from the status row.
-    pub(crate) answered_ms: Option<i64>,
     /// The first of the last ticks that ClickHouse did not answer, Unix ms; `None` after one that it answered. Counted
     /// over ticks, so the time that maintain itself was held is no silence of the engine.
     pub(crate) silent_ms: Option<i64>,
@@ -140,7 +137,6 @@ impl Engine<'_> {
 impl Maintain<'_> {
     /// The tick at `now`, and its end in the status row when both engines answer then.
     pub(crate) async fn tick(&mut self, now: SystemTime) {
-        let began = Instant::now();
         let mut engine = Engine {
             store: self.store,
             wait: self.answer_wait,
@@ -153,7 +149,6 @@ impl Maintain<'_> {
                 let hash = engine.of(self.store.clickhouse_loaded()).await;
                 self.clickhouse = hash.and_then(Result::ok).flatten();
                 self.silent_ms = None;
-                self.answered_ms = Some(unix_ms(now + began.elapsed()));
                 self.status(now, self.state()).await;
             }
             no => {
@@ -611,7 +606,6 @@ impl Maintain<'_> {
         fields.insert(KEEP.into(), serde_json::json!(keep));
         let index = self.jobs.text_index().flatten();
         fields.insert(TEXT_INDEX.into(), serde_json::json!(index));
-        fields.insert(ANSWERED.into(), serde_json::json!(self.answered_ms));
         fields.insert(EVALUATED.into(), serde_json::json!(self.evaluated_ms));
         fields.insert(WAITS.into(), serde_json::json!(self.waits));
         fields.insert(PENDING.into(), serde_json::json!(self.previous.pending()));

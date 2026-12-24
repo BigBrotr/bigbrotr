@@ -696,9 +696,16 @@ fn stored(s: &mut Screen<'_>, style: &Style, doc: &StatusDoc, first: bool) {
     let sightings = vec![sightings(&doc.sightings, short)];
     let Some(n) = &doc.seen else {
         // Without collect, or before it has written, an import can have brought all there is.
+        // An installation that never collected has no such line.
+        let why = doc.sightings.why(Sightings::COUNT);
+        let some =
+            doc.sightings.count.is_some_and(|n| n > 0) || why == Some(MissingWord::NotRecorded);
         let nothing = doc.collects.then(|| vec!["nothing yet".to_owned()]);
-        let lines: Vec<_> = nothing.into_iter().chain([sightings]).collect();
-        s.row("stored", &lines);
+        let counted = (doc.collects || some).then_some(sightings);
+        let lines: Vec<_> = nothing.into_iter().chain(counted).collect();
+        if !lines.is_empty() {
+            s.row("stored", &lines);
+        }
         return;
     };
     let events =

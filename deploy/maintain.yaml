@@ -1,5 +1,5 @@
 # The Compose piece of the maintain role (docs/spec/deploy.md#compose-yaml, #services): the service as the release
-# compose.yaml holds it under `services:`, after the anchors `&bb`, `&bbenv` and `&disk`. Its metrics,
+# compose.yaml holds it under `services:`, after the anchors `&bb`, `&health`, `&bbenv` and `&disk`. Its metrics,
 # /healthz and /readyz listen on port 9467 of the internal network; nothing is published on the host.
 maintain:                         # v0.3
   <<: *bb
@@ -9,4 +9,4 @@ maintain:                         # v0.3
   secrets: [ch_admin, pg_bigbrotr]
   volumes: [*disk]
   environment: {<<: *bbenv, BIGBROTR_DISK_DIR: /disk}
-  healthcheck: {test: ["CMD", "bigbrotr", "health", "maintain"], interval: 60s}
+  healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "maintain"]}

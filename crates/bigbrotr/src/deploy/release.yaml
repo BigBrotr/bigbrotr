@@ -6,6 +6,7 @@ x-bigbrotr-env: &bbenv
   BIGBROTR_POSTGRES_URL: postgres://bigbrotr@postgres:5432/bigbrotr
   BIGBROTR_TOR_PROXY: socks5h://tor:9050  # read only when networks holds "tor" (v0.5)
 x-disk: &disk ${BIGBROTR_DATA:?run bigbrotr init}/disk:/disk:ro   # an empty folder of the data disk: a role reads its free space there
+x-health: &health {interval: 30s, timeout: 10s, start_period: 2m, start_interval: 2s}   # some seconds after its start; health waits on an engine that hangs, and the timeout ends the try
 x-bigbrotr: &bb
   image: __IMAGE__
   environment: *bbenv

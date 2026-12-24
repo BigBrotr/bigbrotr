@@ -10,8 +10,8 @@ use bigbrotr_store::applied::STALE_MS;
 use bigbrotr_store::pg::rows::alert_state::{Alert, State as AlertState};
 use bigbrotr_store::pg::rows::role_status::{PRUNE_PAUSE, RESTARTS_MS, Role, Sessions, State};
 
-use super::Rows;
 use super::stages::Collect;
+use super::{Rows, field};
 
 /// `RoleDown`: more starts of one role after a run with no clean stop than this in `RESTARTS_MS` (start values).
 pub const RESTARTS: usize = 3;
@@ -26,11 +26,18 @@ const FIRST_TICK_MS: i64 = 120_000;
 const LATE: &str = " late ";
 /// What holds a late collect when an epoch of it has been open for longer than 3 ticks.
 const CHAIN: &str = "chain";
+/// What a census that lives and ends no round is late with, and after how long (start value): it ends one every 5 min,
+/// whatever its relays answer.
+const STILL: &str = "still";
+/// The end of its newest round, in its row.
+pub const LAST_ROUND: &str = "last_round_ms";
+const STILL_MS: i64 = 1_800_000;
 /// What a person reads for the stage that holds a role: no word for a part of the program
 /// (docs/spec/cli.md#first-screen, rule 5).
 pub fn held(stage: Option<&str>) -> &'static str {
     match stage {
         Some(CHAIN) => "a write takes long",
+        Some(STILL) => "it ends no round of checks",
         _ => "an engine or the disk is slow",
     }
 }
@@ -130,12 +137,19 @@ fn role_rows(rows: &Rows, started_ms: Option<i64>, now_ms: i64) -> Vec<RoleRow> 
         let name = role_name(role);
         let row = rows.roles.iter().find(|r| r.role == role);
         let at_ms = row.map(|r| unix_ms(r.at)).or(started_ms)?;
+        let age_ms = last_sign(sessions, name, at_ms, now_ms);
+        let alive = sessions.live.contains_key(name);
+        let still = row.filter(|_| alive && role == Role::Census).map(|r| {
+            let ended = field(r, LAST_ROUND).unwrap_or(0);
+            last_sign(sessions, name, unix_ms(r.since).max(ended), now_ms)
+        });
+        let still = still.filter(|still_ms| *still_ms > STILL_MS);
         Some(RoleRow {
-            age_ms: last_sign(sessions, name, at_ms, now_ms),
-            alive: sessions.live.contains_key(name),
+            age_ms: still.unwrap_or(age_ms),
+            alive,
             no_row: row.is_none(),
             starts: starts(sessions, name, row.map(|r| unix_ms(r.at)), now_ms),
-            held_by: None,
+            held_by: still.map(|_| STILL),
             engine_down: false,
             stopped: row.is_some_and(|r| r.state == State::Stopped),
             restarts: restarts(sessions, name, now_ms),

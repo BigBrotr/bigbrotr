@@ -517,10 +517,10 @@ fn store(cmd: StoreCmd, global: &Global, out: &Out) -> u8 {
         }
         Ok(Report::Ops(mut report)) => {
             if let (Some((strict, probe)), OpsReport::Doctor(doc)) = (doctor, &mut report) {
-                let ((verdict, stopped), sightings) = runtime.block_on(async {
+                let ((verdict, census, stopped), sightings) = runtime.block_on(async {
                     tokio::join!(status::judged(global, pg), status::sightings(Some(&ch)))
                 });
-                doc.installation((verdict, sightings), &stopped, strict);
+                doc.installation((verdict, census, &stopped), sightings, strict);
                 if probe {
                     let (host, short) = probed(global, out);
                     let short = short.into_iter().map(Short::finding).collect();

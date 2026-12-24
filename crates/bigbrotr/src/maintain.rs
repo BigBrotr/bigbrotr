@@ -2,7 +2,6 @@
 //! keep action that stopped in the middle (docs/spec/data.md#prune-restart); then it runs its 10 s tick (`tick`), which
 //! starts its jobs (`jobs`).
 
-pub(crate) mod health;
 mod jobs;
 pub(crate) mod lag;
 mod search;
@@ -31,8 +30,6 @@ use crate::machine;
 use jobs::{Jobs, Settings};
 use lag::Lag;
 use tick::Maintain;
-
-pub(crate) use health::readiness;
 
 /// The tick of maintain, as the tick of every role (docs/spec/code.md#roles).
 const TICK: Duration = Duration::from_secs(10);
@@ -172,7 +169,6 @@ async fn run(
         locked_ms: 0,
         lock_wait: tick::LOCK_WAIT,
         answer_wait: tick::ANSWER_WAIT,
-        answered_ms: None,
         waits: false,
         silent_ms: None,
         evaluated_ms: None,
@@ -192,10 +188,6 @@ async fn run(
             },
         ),
     };
-    // With the last tick of a run before it, this one would be ready before its first.
-    m.coordination
-        .forget_role_field(Role::Maintain, health::ANSWERED)
-        .await?;
     start(&store).await?;
     let mut signals = Signals::new().map_err(Ended::Signals)?;
     tracing::info!("maintain starts");

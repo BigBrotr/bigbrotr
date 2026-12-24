@@ -823,7 +823,8 @@ async fn counts<R>(
         let read = store.census_status(measured, now).await?;
         metrics.set_relays(&read.relays);
         let clock_offset_s = net.clock_offset_s();
-        status::role_fields(store, measured, read.last_check_ms, clock_offset_s).await
+        let ended = read.newest_round.as_ref().map(|r| r.row.finished_ms);
+        status::role_fields(store, measured, (read.last_check_ms, ended), clock_offset_s).await
     };
     match read.await {
         Ok(read) => {

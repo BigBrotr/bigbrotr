@@ -77,7 +77,6 @@ pub(in crate::maintain) async fn maintain<'a>(
         // The test waits for the lock, never for a time (docs/spec/code.md#flaky).
         lock_wait: Duration::from_secs(86_400),
         answer_wait: Duration::from_secs(86_400),
-        answered_ms: None,
         waits: false,
         silent_ms: None,
         evaluated_ms: None,
@@ -592,7 +591,7 @@ async fn state_survives_a_restart() {
     );
     unlock(m).await;
 
-    let fourth = NOW + 180_000;
+    let fourth = NOW + 300_000;
     put(counting(fourth, 7, 0.0)).await;
     let mut m = maintain(&db, &url, courier(Some(hook.clone()), Some(beats.clone()))).await;
     m.tick(at(fourth)).await;
@@ -627,7 +626,7 @@ async fn state_survives_a_restart() {
     let end = doc(&got.recv().await.unwrap());
     assert_eq!(
         (end.alert.as_str(), end.kind, end.at.as_str()),
-        ("InsertRejected", Kind::Resolved, "2027-05-12T09:07:03Z")
+        ("InsertRejected", Kind::Resolved, "2027-05-12T09:09:03Z")
     );
     assert_eq!(beat.recv().await.unwrap().method, "GET");
     for _ in 0..2 {

@@ -17,8 +17,8 @@ use bigbrotr_serve::settings::{self, Block};
 use bigbrotr_serve::tokens::Token;
 use bigbrotr_store::coordination::Coordination;
 use bigbrotr_store::governor::{Every, TICK};
+use bigbrotr_store::migrations::SchemaLock;
 use bigbrotr_store::migrations::secret::{Refused, Secret, read_secret};
-use bigbrotr_store::migrations::{self, Mode, SchemaLock};
 use bigbrotr_store::pg::rows::role_status;
 use bigbrotr_store::{Error, Store};
 use tokio::net::TcpListener;
@@ -402,22 +402,4 @@ fn password(path: &Path) -> Result<String, Failure> {
         open::unusable(what, path, rule.to_owned(), fix)
     })?;
     Ok(line.to_owned())
-}
-
-/// The check of `/readyz` and `bigbrotr health serve`: both engines answer and hold the schema of this binary. `Err` is
-/// the line that says why serve is not ready.
-pub(crate) async fn readiness(ch: &str, pg: &str) -> Result<(), String> {
-    let pending = async {
-        let store = Store::connect(ch, pg).await?;
-        migrations::migrate(&store, Mode::Check).await
-    };
-    match pending.await {
-        Ok(pending) if pending.is_empty() => Ok(()),
-        Ok(_) => Err("serve is not ready: the schema is older than this binary".into()),
-        Err(e) => Err(format!(
-            "serve is not ready: {}: {}",
-            e.problem().title,
-            cause(&e)
-        )),
-    }
 }

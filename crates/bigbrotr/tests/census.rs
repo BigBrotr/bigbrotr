@@ -183,27 +183,6 @@ impl bigbrotr_net::dial::Resolve for Fixed {
     }
 }
 
-/// The dialer of a census run in this process that names no relay, paced at the census gap of the default key (200
-/// ms, docs/spec/census.md#pace, rule 6).
-async fn idle_net(db: &TempDb) -> bigbrotr_census::checks::Net<Fixed> {
-    use std::sync::Arc;
-    let clock: Arc<dyn bigbrotr_net::addr::Clock> =
-        Arc::new(bigbrotr_net::addr::TokioClock::default());
-    bigbrotr_census::checks::Net::new(
-        bigbrotr_net::dial::Guard::default(),
-        Fixed::default(),
-        bigbrotr_net::addr::Table::new(
-            Arc::clone(&clock),
-            &bigbrotr_net::metrics::NetMetrics::default(),
-        ),
-        clock,
-        bigbrotr_store::coordination::Coordination::connect(&db.postgres_url())
-            .await
-            .unwrap(),
-        Duration::from_millis(200),
-    )
-}
-
 /// The address of the endpoints of `role`, from its log line.
 async fn listening(role: &Role) -> SocketAddr {
     until("the endpoints listen", || async {
@@ -947,10 +926,6 @@ mod status {
 }
 
 mod health {
-    use bigbrotr_census::cycle;
-    use bigbrotr_census::metrics::CensusMetrics;
-    use bigbrotr_store::testkit::Manual;
-    use tokio::sync::oneshot;
 
     use super::*;
 
@@ -961,24 +936,19 @@ mod health {
     }
 
     // Property: the census role serves its three metrics with a HELP line each on its port, and the registry counts
-    // by state and health from its start, the URL of its list among them, `active` `unknown`; `health census` and
-    // `/readyz` say not ready, with one line, before a census holds the lock and before it has stored a round, and
-    // ready once a round of the holding census is stored, until that census stops; SIGTERM exits 0. The role closes
-    // its own rounds on the wall clock, so while the test reads it, ClickHouse refuses its `rounds` inserts (REVOKE
-    // INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census rows of
-    // docs/spec/flow.md#metrics; docs/spec/deploy.md#monitoring; docs/spec/census.md#scope (a listed URL enters
-    // `active` `unknown`); `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` before the role starts, and the
-    // `rounds` rows, read here.
+    // by state and health from its start, the URL of its list among them, `active` `unknown`; `health census` says not
+    // ready, with one line, while no census runs, and it and `/readyz` say ready beside one that has stored no round;
+    // SIGTERM exits 0. The role closes its own rounds on the wall clock, so ClickHouse refuses its `rounds` inserts
+    // (REVOKE INSERT from `census`): it stores no round, at whatever time the test runs. Source of truth: the census
+    // rows of docs/spec/flow.md#metrics; docs/spec/deploy.md#ready; docs/spec/census.md#scope (a listed URL enters
+    // `active` `unknown`); `SELECT state, health, count(*) FROM relay GROUP BY 1, 2` before the role starts.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn metrics_then_ready_after_a_round() {
+    async fn metrics_and_ready_before_a_round() {
         let db = TempDb::new().await;
         let mut counts = seed(&db).await;
         assert_eq!(
             health(&db),
-            (
-                Some(1),
-                "census is not ready: no census holds the census lock of this database\n".into()
-            )
+            (Some(1), "census is not ready: it does not run\n".into())
         );
 
         db.revoke_insert_from("census", "rounds").await;
@@ -1022,91 +992,13 @@ mod health {
                 .count(),
             counts.len()
         );
-        let not_yet = "census is not ready: no round is stored yet";
-        assert_eq!(get(addr, "/readyz").await, (503, format!("{not_yet}\n")));
-        assert_eq!(health(&db), (Some(1), format!("{not_yet}\n")));
+        assert_eq!(get(addr, "/readyz").await, (200, "ready\n".to_owned()));
+        assert_eq!(health(&db), (Some(0), String::new()));
         // A round that the role closed meanwhile is committed at the stop.
         db.grant_insert_to("census", "rounds").await;
         let (status, log) = role.term().await;
         assert_eq!(status.code(), Some(0), "{log}");
 
-        // The loop of the role on a clock that the test moves, from the wall clock on.
-        let store = db.store_as("census").await;
-        let held = cycle::start(&store, &bigbrotr_store::chain::Wall, STILL)
-            .await
-            .unwrap();
-        let first = held.first();
-        // Read after the take: the first round ends after this time, so after the start of the lock session, which
-        // is what the readiness asks of a round. Read before the take, a 5-minute boundary of the wall clock between
-        // the two would end the round before that session started, and the census would never be ready.
-        let now = i64::try_from(
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_millis(),
-        )
-        .unwrap();
-        let clock = Manual::new(now);
-        let (stop, stopped) = oneshot::channel::<()>();
-        let net = idle_net(&db).await;
-        let run = {
-            let clock = clock.clone();
-            tokio::spawn(async move {
-                let metrics = CensusMetrics::default();
-                cycle::run(
-                    &store,
-                    held,
-                    &net,
-                    None,
-                    bigbrotr_census::places::Places::default(),
-                    bigbrotr_census::discover::Options::default(),
-                    bigbrotr_census::canary::Canary::new(
-                        &[],
-                        &[],
-                        Box::new(|| Ok(Fixed::default())),
-                    ),
-                    &clock,
-                    &metrics,
-                    bigbrotr_store::governor::Every::new(),
-                    async {
-                        let _ = stopped.await;
-                    },
-                )
-                .await
-            })
-        };
-        let end = cycle::slice_end(now);
-        // The round goes on to each of its checks, then waits for its end.
-        until("the checks of the first round have ended", || async {
-            let next = *clock.deadline().borrow();
-            if let Some(at) = next.filter(|at| (clock.now()..end).contains(at)) {
-                clock.set(at);
-            }
-            next == Some(end)
-        })
-        .await;
-        // Not ready: no round yet, or only one of the stopped role, which ended before this lock session started.
-        let (code, line) = health(&db);
-        assert_eq!(code, Some(1));
-        assert!(
-            line.starts_with("census is not ready: no round is stored ")
-                && line.lines().count() == 1,
-            "{line}"
-        );
-        clock.set(end + cycle::EVIDENCE_WAIT_MS);
-        until("the first round of the run is stored", || async {
-            db.clickhouse()
-                .query("SELECT count() FROM rounds WHERE round = ?")
-                .bind(first)
-                .fetch_one::<u64>()
-                .await
-                .unwrap()
-                == 1
-        })
-        .await;
-        assert_eq!(health(&db), (Some(0), String::new()));
-        stop.send(()).unwrap();
-        run.await.unwrap().unwrap();
         // PostgreSQL frees the key when its backend has read the end of the dropped session, not when the run returns.
         until("the census key is free", || async {
             holder(&db).await.is_none()
@@ -1114,10 +1006,7 @@ mod health {
         .await;
         assert_eq!(
             health(&db),
-            (
-                Some(1),
-                "census is not ready: no census holds the census lock of this database\n".into()
-            )
+            (Some(1), "census is not ready: it does not run\n".into())
         );
     }
 }

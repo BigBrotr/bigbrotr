@@ -129,13 +129,13 @@ pub async fn beside(
 }
 
 /// Reads the fields that the census keeps for `roles.census` of `bigbrotr.status/1` (docs/spec/api.md#res-status):
-/// `last_check_ms` as given (`CensusStatus::last_check_ms`), the offset of the clock (`Net::clock_offset_s`), and the
-/// addresses of the `active` relays of the registry that `measured` holds (`lookup::address_counts`). The counts by
-/// health are of the time of the reader (`Coordination::relay_words`).
+/// the time of the newest check and the end of the newest round as given (`CensusStatus`), the offset of the clock
+/// (`Net::clock_offset_s`), and the addresses of the `active` relays of the registry that `measured` holds
+/// (`lookup::address_counts`). The counts by health are of the time of the reader (`Coordination::relay_words`).
 pub async fn role_fields(
     store: &Store,
     measured: &Relays,
-    last_check_ms: Option<i64>,
+    (last_check_ms, last_round_ms): (Option<i64>, Option<i64>),
     clock_offset_s: Option<i64>,
 ) -> Result<Map<String, Value>, bigbrotr_store::Error> {
     let registry = store.census_relays().await?.relays;
@@ -159,6 +159,7 @@ pub async fn role_fields(
     };
     Ok(Map::from_iter([
         ("last_check_ms".to_owned(), json!(last_check_ms)),
+        ("last_round_ms".to_owned(), json!(last_round_ms)),
         ("clock_offset_s".to_owned(), json!(clock_offset_s)),
         ("relays".to_owned(), json!(relays)),
     ]))
@@ -317,24 +318,6 @@ pub fn document(
             acknowledged: own_events.map(|c| c.acknowledged),
             waiting: own_events.map(|c| c.waiting),
         },
-    }
-}
-
-/// The readiness of the census, for `bigbrotr health census` and `/readyz` (docs/spec/deploy.md#monitoring): a census
-/// holds the census lock and has stored a round since it took it. `Err` is the reason, one line. With
-/// `pg_stat_activity` hidden from the user that reads, the start of the holder is unknown, and any stored round counts.
-pub fn ready(s: &CensusStatus) -> Result<(), &'static str> {
-    let Some(holder) = s.holder else {
-        return Err("no census holds the census lock of this database");
-    };
-    let Some(round) = &s.newest_round else {
-        return Err("no round is stored yet");
-    };
-    match holder.started.map(unix_ms) {
-        Some(since) if round.row.finished_ms < since => {
-            Err("no round is stored since the census that holds the lock started")
-        }
-        _ => Ok(()),
     }
 }
 
@@ -741,40 +724,5 @@ mod tests {
             T0,
         );
         assert!(doc.ok && doc.running_since_ms.is_none());
-    }
-
-    // Property: the census is ready only while a census holds the lock and has stored a round since its session
-    // started; with the start of the holder hidden (`pg_stat_activity` of another user), any stored round counts.
-    // Source of truth: "health census exits 0 once the lock is held and a round is stored" (issue #1741), and
-    // docs/spec/deploy.md#monitoring (`/readyz`: the role does its job); the times written here by hand.
-    #[test]
-    fn ready_needs_the_lock_and_a_round_of_the_holder() {
-        let since = |ms| {
-            Some(Holder {
-                started: Some(at(ms)),
-            })
-        };
-        assert_eq!(
-            ready(&read(None, Some(round(3, T0, false)))),
-            Err("no census holds the census lock of this database")
-        );
-        assert_eq!(ready(&read(since(T0), None)), Err("no round is stored yet"));
-        assert_eq!(
-            ready(&read(since(T0 + 1), Some(round(3, T0, false)))),
-            Err("no round is stored since the census that holds the lock started")
-        );
-        assert_eq!(ready(&read(since(T0), Some(round(3, T0, false)))), Ok(()));
-        assert_eq!(
-            ready(&read(
-                Some(Holder { started: None }),
-                Some(round(3, T0, false))
-            )),
-            Ok(())
-        );
-        // A round stored `unknown` is a stored round: the census does its job, the network of the host does not.
-        assert_eq!(
-            ready(&read(since(T0 - 1), Some(round(4, T0, true)))),
-            Ok(())
-        );
     }
 }

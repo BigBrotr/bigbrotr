@@ -59,6 +59,9 @@ pub struct DoctorDoc {
     /// no status row can be read, as before the first start.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verdict: Option<Verdict>,
+    /// Absent when no census runs.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub census: Option<CensusRounds>,
     /// Absent when the working folder is not the install folder of the file of `-c` (v0.3).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub config: Option<ConfigState>,
@@ -121,6 +124,13 @@ pub const ROLES_STOPPED: &str = "roles_stopped";
 pub enum DoctorFormat {
     #[serde(rename = "bigbrotr.doctor/1")]
     V1,
+}
+
+/// How far the census is: a fact, no check.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct CensusRounds {
+    /// The end of its newest round of checks, one every 5 min; null before the first.
+    pub last_round_ms: Option<i64>,
 }
 
 /// Closed insert days with no stored check, `YYYY-MM-DD`, both ends included.
@@ -582,15 +592,15 @@ impl DoctorDoc {
         });
     }
 
-    /// Adds what `status` says of the installation: its verdict, the one count of sightings, and the roles that do not
-    /// run, a warning. The exit code is that of the record.
+    /// Adds what `status` says of the installation: its verdict, how far the census is, the one count of sightings, and
+    /// the roles that do not run, a warning. The exit code is that of the record.
     pub fn installation(
         &mut self,
-        (verdict, sightings): (Option<Verdict>, Sightings),
-        stopped: &[Service],
+        (verdict, census, stopped): (Option<Verdict>, Option<CensusRounds>, &[Service]),
+        sightings: Sightings,
         strict: bool,
     ) {
-        self.verdict = verdict;
+        (self.verdict, self.census) = (verdict, census);
         if let Some(data) = &mut self.data {
             data.sightings = sightings;
         }
@@ -804,6 +814,7 @@ impl DoctorDoc {
             ok: fail == 0,
             stop: None,
             verdict: None,
+            census: None,
             config: None,
             engines,
             schema,

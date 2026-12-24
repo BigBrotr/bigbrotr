@@ -34,7 +34,9 @@ use bigbrotr_query::ReadError;
 pub(crate) use bigbrotr_query::status::*;
 use bigbrotr_store::coordination::{Coordination, RelayLookup};
 use bigbrotr_store::lookup::LookupError;
+use bigbrotr_store::ops::doctor::CensusRounds;
 use bigbrotr_store::pg::rows::relay_status::{HostStatus, RelayStatus};
+use bigbrotr_store::pg::rows::role_status::Role;
 use bigbrotr_store::{Error, interrupt, migrations};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -341,11 +343,14 @@ pub(crate) fn health(global: &Global, out: &Out) -> u8 {
 }
 
 /// What `doctor` says of the installation of `postgres` beside its record: the verdict of `status`, `None` when no rows
-/// give one, and the roles that do not run. `doctor` has compared the schema itself.
-pub(crate) async fn judged(global: &Global, postgres: String) -> (Option<Verdict>, Vec<Service>) {
+/// give one, how far a census that runs is, and the roles that do not run. `doctor` has compared the schema itself.
+pub(crate) async fn judged(
+    global: &Global,
+    postgres: String,
+) -> (Option<Verdict>, Option<CensusRounds>, Vec<Service>) {
     let Some((_, keys)) = crate::deploy::applied_file(&global.config).and_then(Checked::sound)
     else {
-        return (None, Vec::new());
+        return (None, None, Vec::new());
     };
     let engines = Engines::of_postgres(postgres);
     let (limits, now_ms) = (keys.limits(), crate::date::now_ms());
@@ -354,11 +359,17 @@ pub(crate) async fn judged(global: &Global, postgres: String) -> (Option<Verdict
         let mut c = Coordination::connect_now(&engines.postgres).await.ok()?;
         read(&mut c, instant(now_ms)).await.ok()
     };
-    let stopped = rows.await.map(|rows| not_running(&rows, limits.collects));
-    (
-        verdict.ok().map(|view| view.doc.verdict),
-        stopped.unwrap_or_default(),
-    )
+    let rows = rows.await;
+    let stopped = rows.as_ref().map(|r| not_running(r, limits.collects));
+    let stopped = stopped.unwrap_or_default();
+    let census = rows.filter(|_| !stopped.contains(&Service::Census));
+    let census = census.and_then(|rows| {
+        let row = rows.roles.iter().find(|r| r.role == Role::Census)?;
+        Some(CensusRounds {
+            last_round_ms: field(row, roles::LAST_ROUND),
+        })
+    });
+    (verdict.ok().map(|view| view.doc.verdict), census, stopped)
 }
 
 /// Why the installation of `engines` is not ready at `now_ms`, by the rule of the heartbeat: its verdict is neither

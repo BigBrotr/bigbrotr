@@ -49,8 +49,7 @@ docker run --rm --network none --user "$(id -u):$(id -g)" -v "$PWD:/run/bigbrotr
   -v "$at/seeds.txt:$seeds:ro" -e BIGBROTR_SEEDS="$seeds" "$image" \
   init --yes --force --memory 7GB --since 7d --relay wss://relay.example.com > "$at/init.log" || { cat "$at/init.log"; fail "init failed"; }
 cmp compose.yaml "$files/compose.yaml" || fail "init wrote another compose.yaml"
-# The census is healthy after its first round only, which takes up to 5 minutes; that it runs is read below.
-docker compose up -d --wait --quiet-pull collect maintain
+docker compose up -d --wait --quiet-pull
 docker compose up -d
 for role in collect census maintain; do
   state=$(docker inspect --format '{{.State.Status}} {{.RestartCount}}' "$(docker compose ps --all --quiet "$role")")

@@ -1,5 +1,5 @@
 # The Compose piece of the serve role (docs/spec/deploy.md#compose-yaml, #services): the service as the release
-# compose.yaml holds it under `services:`, after the anchors `&bb`, `&bbenv` and `&disk`.
+# compose.yaml holds it under `services:`, after the anchors `&bb`, `&health`, `&bbenv` and `&disk`.
 # The API and the web interface listen on port 7070, published for this computer only; the metrics, /healthz and
 # /readyz listen on port 9466 of the internal network. The network `edge` is the one of the proxy service.
 serve:                            # v0.6
@@ -20,4 +20,4 @@ serve:                            # v0.6
   volumes: [*disk]
   networks: [default, edge]
   ports: ["127.0.0.1:${BIGBROTR_HTTP_PORT:-7070}:7070"]   # this computer only
-  healthcheck: {test: ["CMD", "bigbrotr", "health", "serve"], interval: 15s}
+  healthcheck: {<<: *health, test: ["CMD", "bigbrotr", "health", "serve"]}

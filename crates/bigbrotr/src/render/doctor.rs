@@ -5,8 +5,8 @@
 use bigbrotr_core::doc::Sightings;
 use bigbrotr_query::missing::label;
 use bigbrotr_store::ops::doctor::{
-    ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked, ROLES_STOPPED,
-    Severity,
+    CensusRounds, ConfigState, Data, DoctorDoc, Finding, HostProbe, InvariantsPart, NotChecked,
+    ROLES_STOPPED, Severity,
 };
 
 use super::form::{count, counted, disk_size, gb1, minute, second, span, thousands};
@@ -218,6 +218,7 @@ fn draw(s: &mut Screen<'_>, group: &Group, doc: &DoctorDoc, style: &Style) {
 fn groups(doc: &DoctorDoc, style: &Style) -> Vec<Group> {
     let mut groups = vec![engines(doc), schema(doc)];
     groups.extend(doc.config.as_ref().map(|c| config(doc, c)));
+    groups.extend(doc.census.map(census));
     groups.extend(doc.data.as_ref().map(data));
     groups.extend(invariants(doc));
     groups.extend(doc.invariants_part.map(|part| open_day(part, style)));
@@ -361,6 +362,21 @@ fn config(doc: &DoctorDoc, c: &ConfigState) -> Group {
         name: "config",
         keys: &["config"],
         lines,
+    }
+}
+
+fn census(c: CensusRounds) -> Group {
+    let (text, bare) = match c.last_round_ms {
+        Some(ms) => (
+            format!("last round ended {} UTC", minute(ms)),
+            ms.to_string(),
+        ),
+        None => ("no round has ended yet".to_owned(), String::new()),
+    };
+    Group {
+        name: "census",
+        keys: &["census"],
+        lines: vec![vec![Item::fact("last_round", text, bare)]],
     }
 }
 

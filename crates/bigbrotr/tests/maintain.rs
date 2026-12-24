@@ -41,13 +41,13 @@ async fn field(db: &TempDb, sql: &str) -> Option<String> {
     row.and_then(|r| r.get(0))
 }
 
-// maintain::endpoints. Property: while the first tick waits (another session holds `alert_state`, which it reads),
-// `/healthz` answers 200, `/readyz` answers 503 with the reason and `bigbrotr health maintain` exits 1 with the same
-// line, also right after a run whose last tick is seconds old. After the first tick both are ready, and a scrape has a
-// series per alert rule. While ClickHouse does not answer both say so at once, and no tick counts; with it back both are
-// ready again. A second maintain on the port exits 1 with the address and writes no status row. After a clean stop
-// `health maintain` exits 1. No answer holds a password. Source of truth: docs/spec/deploy.md#monitoring,
-// docs/spec/cli.md#short-commands (`health`), the lock and the proxy of this test.
+// maintain::endpoints. Property: with no maintain, `bigbrotr health maintain` exits 1 with one line, also beside a row
+// of a run whose last tick is seconds old. A maintain that runs is ready with its first tick still open (another session
+// holds `alert_state`, which it reads): `/healthz` and `/readyz` answer 200, `health maintain` exits 0, and a scrape has
+// a series per alert rule. While ClickHouse does not answer both say so at once; with it back both are ready again. A
+// second maintain on the port exits 1 with the address and writes no status row. After a clean stop `health maintain`
+// exits 1. No answer holds a password. Source of truth: docs/spec/deploy.md#ready, docs/spec/cli.md#short-commands
+// (`health`), the lock and the proxy of this test.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn endpoints() {
     let db = TempDb::new().await;
@@ -61,39 +61,36 @@ async fn endpoints() {
         "BIGBROTR_CLICKHOUSE_URL",
         format!("{login}@{}/{name}", proxy.addr),
     ));
-    let no_tick = "maintain is not ready: no tick that both engines answered has ended yet\n";
-    assert_eq!(health(&env), (Some(1), no_tick.to_owned()));
+    let gone = "maintain is not ready: it does not run\n";
+    assert_eq!(health(&env), (Some(1), gone.to_owned()));
 
     db.postgres()
         .batch_execute(
-            "INSERT INTO role_status (role, at, state, since, fields) VALUES ('maintain', now(), 'running', now(), \
-               jsonb_build_object('answered_ms', (extract(epoch FROM now()) * 1000)::bigint))",
+            "INSERT INTO role_status (role, at, state, since, fields) \
+             VALUES ('maintain', now(), 'running', now(), '{}')",
         )
         .await
         .unwrap();
-    // The row of the earlier run counts until maintain starts. In one query with `BEGIN` it would be part of the block
-    // and appear only at the `COMMIT`, as if a tick had ended.
-    assert_eq!(health(&env), (Some(0), String::new()));
+    assert_eq!(health(&env), (Some(1), gone.to_owned()));
     db.postgres()
         .batch_execute("BEGIN; LOCK TABLE alert_state")
         .await
         .unwrap();
     let maintain = Collect::role("maintain", &env, &[], Stdio::null());
     let at = listening(&maintain).await;
-    wait_until("/readyz knows the run", &maintain, || async {
-        get(at, "/readyz").await == Some((503, no_tick.to_owned()))
-    })
-    .await;
-    assert_eq!(get(at, "/healthz").await.unwrap().0, 200);
-    assert_eq!(health(&env), (Some(1), no_tick.to_owned()));
-
-    db.postgres().batch_execute("COMMIT").await.unwrap();
     let ready = Some((200, "ready\n".to_owned()));
-    wait_until("the first tick", &maintain, || async {
+    wait_until("maintain is ready", &maintain, || async {
         get(at, "/readyz").await == ready
     })
     .await;
+    assert_eq!(get(at, "/healthz").await.unwrap().0, 200);
     assert_eq!(health(&env), (Some(0), String::new()));
+    db.postgres().batch_execute("COMMIT").await.unwrap();
+    wait_until("the first tick", &maintain, || async {
+        let scrape = get(at, "/metrics").await.unwrap().1;
+        scrape.contains("bb_jobs_alerts_firing{")
+    })
+    .await;
     let (status, scrape) = get(at, "/metrics").await.unwrap();
     assert_eq!(status, 200);
     for series in [
@@ -133,12 +130,6 @@ async fn endpoints() {
         maintain.count(down) == 1
     })
     .await;
-    let answered = field(&db, "fields->'answered_ms'").await;
-    wait_until("the second one", &maintain, || async {
-        maintain.count(down) == 2
-    })
-    .await;
-    assert_eq!(field(&db, "fields->'answered_ms'").await, answered);
 
     proxy.set(true);
     wait_until("ready again", &maintain, || async {
@@ -152,8 +143,7 @@ async fn endpoints() {
     let row: Value =
         serde_json::from_str(&field(&db, "to_jsonb(role_status)").await.unwrap()).unwrap();
     assert_eq!(row["state"], "stopped");
-    let stopped = "maintain is not ready: it is stopped\n".to_owned();
-    assert_eq!(health(&env), (Some(1), stopped));
+    assert_eq!(health(&env), (Some(1), gone.to_owned()));
 }
 
 /// Writes one event of `days` days ago for each of `ages`, by the import writer.

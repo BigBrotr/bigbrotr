@@ -38,6 +38,7 @@ fn healthy() -> Value {
                     "postgres": { "applied": 9, "expected": 9, "hashes_match": true } },
         "config": { "path": "bigbrotr.toml", "hash": "5e1d07c2", "valid": true, "config_applied": true,
                     "generated_current": true },
+        "census": { "last_round_ms": 1_810_625_700_000_i64 },
         "data": { "exact": true, "events": 857_204_118, "sightings":
                   { "count": 8_301_557_004_u64, "relays": 1688, "first_seen_ms": 1_810_113_101_000_i64,
                     "last_seen_ms": 1_810_598_289_000_i64, "span_s": 485_188, "as_of": "2027-05-17", "so_far_ms": null,
@@ -95,6 +96,7 @@ fn first_doctor() -> Value {
     let mut doc = with(
         healthy(),
         json!({
+            "census": { "last_round_ms": null },
             "data": { "exact": true, "events": 0, "sightings":
                       { "count": 0, "relays": 0, "first_seen_ms": null, "last_seen_ms": null, "span_s": null, "as_of": null,
                         "so_far_ms": 1_810_625_990_000_i64, "missing": {} } },
@@ -685,6 +687,7 @@ ok\tschema\thashes_match\ttrue
 ok\tconfig\tvalid\ttrue
 ok\tconfig\tapplied\ttrue
 ok\tconfig\tgenerated\ttrue
+census\tlast_round\t1810625700000
 data\tevents\t857204118
 data\tsightings\t8301557004 sightings up to 2027-05-17
 data\trelays_with_sightings\t1688

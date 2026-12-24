@@ -368,16 +368,6 @@ impl Coordination {
         .await
     }
 
-    /// Takes `field` out of the row of `role`: what a run before this one wrote there says nothing of this one. The
-    /// heartbeat stays as it was, so a role that ends at each start is not taken for one that runs.
-    pub async fn forget_role_field(&self, role: Role, field: &str) -> Result<(), Error> {
-        self.run(Again::Always, |c| async move {
-            let forgotten = role_status::forget(&c, role, field).await;
-            (c, forgotten)
-        })
-        .await
-    }
-
     /// Counts one new connection attempt to `relay` at `at`, in its hour and its day (docs/spec/collect.md#limits). A
     /// count whose connection ended with no answer is not sent again: it can have counted. Its error is the answer,
     /// and the next call opens a new connection.

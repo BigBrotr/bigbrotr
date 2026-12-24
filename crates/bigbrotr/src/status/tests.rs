@@ -2085,6 +2085,58 @@ fn roles_of_the_rows() {
     assert_eq!(closed(NOW - 30_001), RoleState::Stale);
 }
 
+// status::a_census_that_stands_still. Property: a census that lives and ticks, and has ended no round for more than
+// 30 min, is late and down, with its restart as the fix; one that has just started has the 30 min from its start, also
+// beside an old round, and with no round at all, so the first hour of an installation is no fault. Restricted: one that
+// its operator stopped is well. Source of truth: docs/spec/flow.md#late-role; the ages written here, one ms at each side
+// of the bound.
+#[test]
+fn a_census_that_stands_still() {
+    const STILL: i64 = 1_800_000;
+    let of = |since_ms: i64, round_ms: Option<i64>, state: State| {
+        let mut rows = rows(governor(NOW, Some(part(NOW))));
+        let live = &mut rows.sessions.live;
+        live.insert("census".to_owned(), Some(at(NOW - since_ms)));
+        let census = rows.roles.iter_mut().find(|r| r.role == Role::Census);
+        let census = census.unwrap();
+        (census.since, census.state) = (at(NOW - since_ms), state);
+        let ended = round_ms.map(|age| NOW - age);
+        census.fields.insert("last_round_ms".into(), json!(ended));
+        build(&rows, &derived().limits(), NOW).unwrap().doc
+    };
+    let day = 86_400_000;
+    for (since_ms, round_ms) in [
+        (STILL, None),
+        (STILL, Some(day)),
+        (day, Some(STILL)),
+        (0, None),
+    ] {
+        let doc = of(since_ms, round_ms, State::Running);
+        assert_eq!(
+            doc.verdict.state,
+            VerdictState::Ok,
+            "{since_ms} {round_ms:?}"
+        );
+        assert_eq!(doc.roles.census.unwrap().state, RoleState::Running);
+    }
+    for (since_ms, round_ms) in [(STILL + 1, None), (day, Some(STILL + 1))] {
+        let doc = of(since_ms, round_ms, State::Running);
+        let v = &doc.verdict;
+        assert_eq!(
+            (v.state, v.reason.as_deref(), v.value.as_deref()),
+            (
+                VerdictState::Fail,
+                Some("RoleDown"),
+                Some("census late 30 min: it ends no round of checks")
+            )
+        );
+        assert_eq!(v.fix[0], "docker compose restart census");
+        assert_eq!(doc.roles.census.unwrap().state, RoleState::Late);
+    }
+    let stopped = of(day, None, State::Stopped);
+    assert_eq!(stopped.verdict.state, VerdictState::Ok);
+}
+
 // status::a_late_role_is_not_down. Property: at a fixed reading time, a collect whose process lives (its session holds
 // the schema lock) and whose last tick is older than 30 s is `late` with the verdict `warn` and the stage that holds it;
 // after 10 min the verdict is `RoleDown` with a restart as its fix, and no line starts a role that runs. One with no
