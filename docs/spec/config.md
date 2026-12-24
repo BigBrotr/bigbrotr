@@ -120,12 +120,14 @@ Release: v0.3
 
 | # | Question | Answers | Flag | Default | Written into the file |
 |---|---|---|---|---|---|
-| 1 | Which relays? | `discovered`: every active relay of the registry · `seeds:N`: the best N relays of the seed list · your own URLs | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) | `discovered` | `relays = "discovered"`, or the list of URLs; `seeds:N` is written as the N URLs, never as a name |
+| 1 | Which relays? | `discovered`: every active relay of the registry · `seeds:N`: the best N relays of the seed list on the networks of the file ([below](#seeds-networks)) · your own URLs | `--relays discovered\|seeds:N`, `--relay <url>` (repeatable) | `discovered` | `relays = "discovered"`, or the list of URLs; `seeds:N` is written as the N URLs, never as a name |
 | 2 | What to store of each event? | `full` · `lean` · `meta` (the [level](#levels) names); from v0.5 also `nothing`: measure relays only | `--store full\|lean\|meta\|nothing` | `full` | `full`: nothing. `lean`: `default = "lean"`. `meta`: `default = "meta"` and `encrypted = "meta"`. `nothing`: `default = "skip"` and `encrypted = "skip"`. Beside them the two lines of [the requests](#requests-whole) |
 | 3 | How far back should history go? | `all` · a duration (`180d`) · a month (`2025-01`) or a date · `none` (live only) | `--since` | `all` | `since`, unless `all`: a duration in its long form (`180d` → `since = "180 days"`), a month as its first day (`2025-01` → `since = "2025-01-01"`) |
 | 4 | How much memory may BigBrotr use? | a size | `--memory` | the computed need of answers 1 to 3, rounded up to a whole GB; with search on, at least the `memory` of the row of the estimated month in [What the index costs](#search-cost) | `memory` |
 
 At v0.3 and v0.4 `"discovered"` means the relays of the seed list plus the relays the user adds (`bigbrotr relay add`); discovery from events arrives at v0.5.
+
+<a id="seeds-networks"></a>**The seed list and `networks`.** The seed list also holds relays on Tor, and the file that `init` writes reads `clearnet`. So `seeds:N` takes the best N lines on the networks of the file, and every count and estimate of the list, of `init` and of `config check`, reads those lines alone. Each line keeps its numbers, which count the lines above it that the file does not read: an estimate is never too low for that. With fewer lines than N the file has all of them, and `init` says how many, and that `networks` brings the others. Test: `init::seeds_on_the_networks_of_the_file`.
 
 The other flags, which no question asks:
 

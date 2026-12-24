@@ -165,7 +165,7 @@ fn toml(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
 fn header(answers: &Answers, draft: &Draft, host: &Host<'_>) -> String {
     let relays = match &answers.which {
         Which::Discovered => "discovered".to_owned(),
-        Which::Seeds(n) => format!("seeds:{n}"),
+        Which::Seeds { n, .. } => format!("seeds:{n}"),
         Which::Own(own) => own
             .iter()
             .map(RelayUrl::shown)
@@ -292,7 +292,7 @@ fn reason(path: &str, answers: &Answers, draft: &Draft, host: &Host<'_>) -> Stri
     match path {
         "collect.relays" => match &answers.which {
             Which::Discovered => of_default("every active relay; the census adds new ones"),
-            Which::Seeds(n) => {
+            Which::Seeds { n, .. } => {
                 let share = host.seeds.lines.get(n - 1).map_or(0, |l| l.share);
                 format!(
                     "the best {n} of seeds.txt ({}), in coverage order: {} of events",

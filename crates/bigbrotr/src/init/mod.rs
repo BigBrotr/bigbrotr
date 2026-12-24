@@ -83,7 +83,8 @@ pub(crate) struct InitDoc {
     /// The value of the commented `keep` line, when the disk reaches the history guard in less than 3 months; `null`:
     /// that line shows the default.
     keep_proposed: Option<String>,
-    /// The answers that this machine does not hold, each with a narrower one that fits. The files are written.
+    /// The answers that this machine does not hold, each with a narrower one that fits, and a number of relays above what
+    /// the seed list has. The files are written.
     warnings: Vec<String>,
     /// The kind of the backup target, `file` or `s3`; `null`: none.
     backup: Option<String>,
@@ -210,6 +211,8 @@ pub(crate) fn command(args: &InitArgs, out: &Out) -> Result<u8, Failure> {
     let seeds = Seeds::load()
         .unwrap_or_else(|| Ok(Seeds::none()))
         .map_err(|why| Failure::config("the seed list cannot be read".into(), why, Vec::new()))?;
+    // No question asks for `networks`, so the file has its default.
+    let seeds = seeds.on(&defaults().networks);
     if out.style().tty && !out.style().quiet {
         out.line(machine::probe::RUNS);
     }
@@ -381,7 +384,7 @@ fn document(
         answers: AnswersDoc {
             relays: match &answers.which {
                 Which::Discovered => "discovered".into(),
-                Which::Seeds(n) => format!("seeds:{n}"),
+                Which::Seeds { n, .. } => format!("seeds:{n}"),
                 Which::Own(own) => own
                     .iter()
                     .map(RelayUrl::shown)
@@ -402,6 +405,7 @@ fn document(
         warnings: slow
             .iter()
             .map(Short::sentence)
+            .chain(answers.short(host.seeds))
             .chain(misfits.iter().map(|m| m.sentence(true)))
             .collect(),
         backup: backup.map(|target| match target {

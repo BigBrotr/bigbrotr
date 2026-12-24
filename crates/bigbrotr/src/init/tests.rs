@@ -12,7 +12,8 @@ use clap::Parser;
 use super::*;
 use crate::cli::{Cli, Command};
 use crate::config::check_tests::{block, fixture, large_machine, seed_list, spec};
-use crate::config::{Finding, GB, QuietHour};
+use crate::config::{Finding, GB, QuietHour, Relays};
+use crate::render::form::thousands;
 use crate::render::screens::{Reference, TTY};
 
 /// The bytes of a release `compose.yaml` that is no other file.
@@ -430,6 +431,91 @@ fn smallest_memory_of_the_answers() {
             found.contains(&format!("write {written}")),
             "{relays}: {found}"
         );
+    }
+}
+
+/// Property: the file of `seeds:N` has the best N relays of the seed list that its `networks` reach, in the order of the
+/// list, and all of them where there are fewer, with the numbers and the key in a warning. No role finds a fault in it, and
+/// its estimate and its memory are those of a list that never held the others; `discovered` counts the same relays. The
+/// guide names the same memory. Source of truth: the URLs of the list by their names, a list without the others, and
+/// docs/guide/requirements.md. The list that the program ships is one of the two, whatever it holds.
+#[test]
+fn seeds_on_the_networks_of_the_file() {
+    let overlay = |url: &str| {
+        [".onion", ".i2p", ".loki"]
+            .iter()
+            .any(|end| url.contains(end))
+    };
+    let mut made = String::new();
+    let mut lines = 0;
+    for line in seed_list::text(3_000_000).lines() {
+        made.push_str(&format!("{line}\n"));
+        let Some((_, numbers)) = line.split_once("  #").filter(|_| !line.starts_with('#')) else {
+            continue;
+        };
+        lines += 1;
+        if [1, 150, 900].contains(&lines) {
+            let name = format!("{:a>56}", ["b", "c", "d"][lines / 400]);
+            made.push_str(&format!("ws://{name}.onion  #{numbers}\n"));
+        }
+        if lines == 500 {
+            made.push_str(&format!("ws://{:a>52}.b32.i2p  #{numbers}\n", "b"));
+        }
+    }
+    let made = crate::config::seeds::parse(&made).unwrap();
+    assert_eq!(made.lines.len(), 1_816);
+    let shipped = Seeds::load_from(None).map(Result::unwrap);
+    let guide = spec("../guide/requirements.md");
+    for (full, is_made) in [(Some(made), true), (shipped, false)] {
+        let Some(full) = full else { continue };
+        let there: Vec<&str> = full
+            .lines
+            .iter()
+            .map(|l| l.url.as_str())
+            .filter(|url| !overlay(url))
+            .collect();
+        let seeds = full.on(&crate::config::defaults().networks);
+        let host = host(&seeds);
+        let read = |flags: &[&str]| {
+            let checked = crate::config::check_text(planned(flags, &host), host.today, &full);
+            assert!(checked.errors.is_empty(), "{flags:?}: {:?}", checked.errors);
+            checked.valid.unwrap()
+        };
+        assert_eq!(read(&[]).1.load.relays, u64::try_from(there.len()).unwrap());
+        for n in [20, 200, 1_000, there.len(), 5_000] {
+            let text = format!("seeds:{n}");
+            let flags = ["--relays", text.as_str()];
+            let (config, derived) = read(&flags);
+            let Relays::Listed(relays) = &config.relays else {
+                panic!("{n}: no list");
+            };
+            let relays: Vec<&str> = relays.iter().map(RelayUrl::as_str).collect();
+            let want = &there[..n.min(there.len())];
+            assert_eq!(relays, want, "{n}");
+            let of = u64::try_from(want.len()).unwrap();
+            assert_eq!((derived.load.relays, derived.load.known), (of, true), "{n}");
+            let own: Vec<&str> = want.iter().flat_map(|url| ["--relay", url]).collect();
+            let answers = Answers::of(&args(&own), &seeds).unwrap();
+            let need = draft(&answers, &host).unwrap().derived.need;
+            assert_eq!(derived.need, need, "{n}: the memory of as many relays");
+
+            let answers = Answers::of(&args(&flags), &seeds).unwrap();
+            let short = answers.short(&seeds);
+            assert_eq!(short.is_some(), n > there.len(), "{n}: {short:?}");
+            if let (Some(short), true) = (short, is_made) {
+                let text = "The file has 1,812 relays, not 5,000: the seed list has no more on clearnet. On tor it \
+                            has 3: to read them, add \"tor\" to networks in [collect] and their URLs to relays. On \
+                            i2p it has 1: this release does not read that network.";
+                assert_eq!(short, text);
+            }
+            let row = format!("| {} | {} GB |", thousands(of), config.memory.unwrap() / GB);
+            if is_made && [20, 1_000].contains(&n) {
+                assert!(
+                    guide.contains(&row),
+                    "docs/guide/requirements.md has no {row}"
+                );
+            }
+        }
     }
 }
 
@@ -1243,10 +1329,13 @@ fn relays_flag_names_relay() {
         assert_eq!((code, text.contains("hunter2")), (2, false), "{text}");
         assert!(text.contains(&format!("\n{sentence}\n")), "{text}");
     }
-    for n in ["0", "1813", "-1", "99999999999999999999", ""] {
+    for n in ["0", "-1", "99999999999999999999", ""] {
         let (code, text) = said(&format!("seeds:{n}"));
         assert_eq!(
-            (code, text.contains("write a number from 1 to 1812")),
+            (
+                code,
+                text.contains("the seed list has 1812 relays: write how many of them, from 1 on")
+            ),
             (2, true),
             "{text}"
         );

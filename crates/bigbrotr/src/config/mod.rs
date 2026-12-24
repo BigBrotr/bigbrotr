@@ -398,9 +398,10 @@ impl Derived {
     pub(crate) fn of(config: &Config, memory: u64, today: Date, seeds: &Seeds) -> Derived {
         let keys = FromKeys::of(config, memory, today);
         let (split, collects) = (keys.split, keys.collects);
+        let on_networks = seeds.on(&config.networks);
         let load = match &config.relays {
-            Relays::Discovered => Load::discovered(seeds),
-            Relays::Listed(list) => Load::listed(seeds, list.iter().map(RelayUrl::as_str)),
+            Relays::Discovered => Load::discovered(&on_networks),
+            Relays::Listed(list) => Load::listed(&on_networks, list.iter().map(RelayUrl::as_str)),
         };
         let load = if collects { load } else { load.unread() };
         // The relays that collect reads: none where it does not run.
